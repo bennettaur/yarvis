@@ -30,7 +30,7 @@ const MAX_SESSION_BODY: usize = 1024 * 1024;
 /// The API takes requests up to 32 MB.
 const MAX_MODEL_BODY: usize = 32 * 1024 * 1024;
 /// Request line and headers.
-const MAX_HEAD: usize = 64 * 1024;
+pub(super) const MAX_HEAD: usize = 64 * 1024;
 
 /// The hook and gh routes a build calls. Everything else under `/ingest`
 /// (the channel relay, which container sessions don't run) and outside it
@@ -156,7 +156,7 @@ const SESSION_READ_TIMEOUT: Duration = Duration::from_secs(6 * 60);
 /// user (`PERMISSION_HOLD` in the server). A little past that is a stall.
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(86_400 + 60);
 /// The container has this long to send a request's head.
-const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub(super) struct Clients {

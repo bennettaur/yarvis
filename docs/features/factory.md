@@ -681,10 +681,12 @@ What its sandbox allows:
   session, not Claude Code's own. The proxy answers npm's registry itself,
   with a certificate from a CA Yarvis makes each time it starts, which can
   sign for `registry.npmjs.org` and nothing else. The builder trusts it
-  through `NODE_EXTRA_CA_CERTS`. Yarvis forwards only `GET` and `HEAD`
-  requests with no body and no login, so `npm install` and `bun install`
-  work and `npm publish` gets a 405. npm audit's report is refused the same
-  way, which npm shrugs off.
+  through `NODE_EXTRA_CA_CERTS`, which npm, Bun, pnpm and yarn read; a
+  tool that doesn't, such as `curl`, needs the file passed to it. Yarvis
+  forwards only `GET` and `HEAD` requests with no body and no login, so
+  `npm install` and `bun install` work and `npm publish` gets a 405. npm audit's report is refused the same
+  way, which npm shrugs off. Claude Code's own SOCKS proxy, which would
+  tunnel to npm unread, is pointed at Yarvis's proxy too, which refuses it.
 - Its commands can't read your home folder, except the workspace, its
   repos' clones' `.git` folders (not the rest of a clone, which can hold
   untracked files such as a `.env`), the toolchains and their download caches (cargo, rustup,
@@ -729,7 +731,7 @@ What its sandbox allows:
 - One Unix socket: its own, which its `gh` reads GitHub through (see below).
   No other socket, so no SSH or 1Password agent, Docker or Postgres socket.
   No loopback either, so a dev server the build starts can't be reached from
-  another command.
+  another command. The one loopback port it can reach is its own proxy's.
 - No login shell runs for it. Yarvis starts its launch script directly,
   from an empty folder of its own, and the script moves into the workspace
   and starts Claude Code. Your shell's startup files, its prompt and hooks
@@ -751,7 +753,8 @@ What its sandbox allows:
   `PATH` minus relative folders and any in the workspace), the app
   builder's `gh` and git setup, with git's fsmonitor off (a repo's
   pre-commit hooks still run on the builder's commits, inside the sandbox),
-  `CLAUDE_CODE_TMPDIR` pointing at that `tmp` folder, and
+  `CLAUDE_CODE_TMPDIR` pointing at that `tmp` folder, `NODE_EXTRA_CA_CERTS`
+  naming the registry CA beside it, and
   `ZDOTDIR` pointing at an empty folder. Claude Code runs Bash in zsh, and
   zsh reads its startup files from there, so none of yours run. Nothing
   else your shell or Yarvis's own process exports reaches it. A harness
@@ -954,9 +957,10 @@ from it as hostile and lets through only:
 
 What the bridge doesn't stop:
 
-- **Domain fronting.** Yarvis sees the host a tunnel names, not what is
-  sent inside the TLS. A registry on a shared CDN may serve another site on
-  the same edge to a request whose inner `Host` names it.
+- **Domain fronting.** For every registry but npm's, Yarvis sees the host a
+  tunnel names, not what is sent inside the TLS. A registry on a shared CDN
+  may serve another site on the same edge to a request whose inner `Host`
+  names it.
 - **Its PR.** A builder can put anything in what it publishes through its
   PR. It holds no credential Yarvis didn't give it, but its code and its PR
   text are still its own.

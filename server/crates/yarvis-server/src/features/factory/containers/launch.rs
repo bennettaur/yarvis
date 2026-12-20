@@ -417,8 +417,8 @@ async fn start_bridge(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result
         old.stop().await;
     }
     builder::kill_user(state.factory_containers.runner(), run.id, BRIDGE_ID).await?;
-    let handle = bridge::start(state, &container_name(run.id), run, &step).await?;
     write_registry_ca(state, run.id).await?;
+    let handle = bridge::start(state, &container_name(run.id), run, &step).await?;
     if let Some(stray) = live.bridges.lock().await.insert(run.id, handle) {
         stray.stop().await;
     }

@@ -603,8 +603,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   with the TLS server name held to the host. npm's registry, whose uploads
   share its host, is answered by the bridge itself (`host/read_only.rs`)
   with a certificate from a per-process CA name-constrained to that host,
-  and only body-less `GET` and `HEAD` go on; a locked builder's commands use
-  the same proxy on loopback (`pty/egress_proxy.rs`, its `httpProxyPort`). On a keyed line it parses each
+  and only body-less `GET` and `HEAD` go on. A locked builder's commands
+  use the same proxy on loopback (`pty/egress_proxy.rs`) as both its
+  `httpProxyPort` and its `socksProxyPort`, since Claude Code's own SOCKS
+  proxy would tunnel to npm unread. On a keyed line it parses each
   Messages body as it streams (`host/inspect.rs`) and refuses anything that
   makes Anthropic fetch for the builder (URL or file sources, server tools,
   MCP servers), since that would carry the repo out on the user's key;

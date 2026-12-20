@@ -3,15 +3,15 @@
 //! other, and a published package is a way out for anything the builder
 //! read. The egress proxy answers a `CONNECT` to [`READ_ONLY_HOST`] itself
 //! instead: it ends the builder's TLS with a certificate from
-//! [`RegistryCa`], which the builder trusts through [`crate::container::REGISTRY_CA_ENV`], and
-//! passes on only GET and HEAD, without a body or credentials, over a TLS
-//! connection of its own to the real registry.
+//! [`RegistryCa`], which the builder trusts through
+//! [`crate::container::REGISTRY_CA_ENV`], and passes on only GET and HEAD,
+//! without a body or credentials, over a TLS connection of its own to the
+//! real registry.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use http::header::HeaderName;
 use http::{Method, Request, Response, StatusCode};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -25,7 +25,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::Instant;
 
 use super::egress::{Watched, until_idle};
-use super::http::{Body, relay, text};
+use super::http::{Body, HEAD_TIMEOUT, MAX_HEAD, relay, text};
 
 /// The one registry host that is read-only rather than tunnelled.
 pub const READ_ONLY_HOST: &str = "registry.npmjs.org";
@@ -57,9 +57,6 @@ fn kept_response_header(name: &str) -> bool {
     )
 }
 
-const MAX_HEAD: usize = 64 * 1024;
-const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// The certificate authority the builder trusts for [`READ_ONLY_HOST`], and
 /// the certificate the proxy answers with. One per server process, kept in
 /// memory: a server restart makes a new one, and every session start writes
@@ -70,17 +67,18 @@ pub struct RegistryCa {
     server: Arc<rustls::ServerConfig>,
 }
 
-static SHARED: OnceLock<Result<RegistryCa, String>> = OnceLock::new();
+static REGISTRY_CA: OnceLock<Result<RegistryCa, String>> = OnceLock::new();
 
 impl RegistryCa {
     pub fn shared() -> Result<&'static RegistryCa, String> {
-        SHARED
+        REGISTRY_CA
             .get_or_init(Self::generate)
             .as_ref()
             .map_err(Clone::clone)
     }
 
-    /// The CA certificate, as the file [`crate::container::REGISTRY_CA_ENV`] names.
+    /// The CA certificate, as the file [`crate::container::REGISTRY_CA_ENV`]
+    /// names.
     pub fn pem(&self) -> &str {
         &self.pem
     }
@@ -122,23 +120,41 @@ impl RegistryCa {
     }
 }
 
-/// Serves the builder's requests to the registry, after the proxy said
-/// `200`, until it closes or nothing moves for `idle`. `addresses` are the
-/// registry's, already checked to be public.
-pub(super) async fn serve<S>(
+/// What one builder connection to the registry is served with, made before
+/// the proxy answers `200` so a failure can still be reported.
+pub(super) struct Registry {
+    ca: &'static RegistryCa,
+    client: reqwest::Client,
+}
+
+impl Registry {
+    /// `addresses` are the registry's, already checked to be public.
+    pub(super) fn new(addresses: &[SocketAddr], step: Duration) -> Result<Self, String> {
+        Ok(Self {
+            ca: RegistryCa::shared()?,
+            client: upstream_client(addresses, step)?,
+        })
+    }
+
+    /// Serves the builder's requests, after the proxy said `200`, until it
+    /// closes or nothing moves for `idle`.
+    pub(super) async fn serve<S>(self, stream: S, step: Duration, idle: Duration)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send,
+    {
+        serve(stream, self.ca, self.client, step, idle).await
+    }
+}
+
+async fn serve<S>(
     mut stream: S,
-    addresses: Vec<SocketAddr>,
+    ca: &'static RegistryCa,
+    client: reqwest::Client,
     step: Duration,
     idle: Duration,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    let Ok(ca) = RegistryCa::shared() else {
-        return;
-    };
-    let Ok(client) = upstream_client(&addresses, step) else {
-        return;
-    };
     let moved = Arc::new(Mutex::new(Instant::now()));
     let watched = Watched::new(&mut stream, moved.clone());
     let serving = async {
@@ -174,7 +190,9 @@ pub(super) async fn serve<S>(
 
 /// A client that reaches only the registry, at the addresses checked, with
 /// no proxy and no redirects followed: a redirect goes back to the builder,
-/// whose next request comes through the proxy again.
+/// whose next request comes through the proxy again. One per builder
+/// connection, since each is pinned to the addresses its own `CONNECT`
+/// resolved and checked.
 fn upstream_client(addresses: &[SocketAddr], step: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .no_proxy()
@@ -225,17 +243,15 @@ async fn forward(client: &reqwest::Client, request: Request<Incoming>) -> Respon
     if let Some((status, why)) = refusal(&request) {
         return text(status, why);
     }
-    let path = request
-        .uri()
-        .path_and_query()
-        .map(|p| p.as_str())
-        .unwrap_or("/");
+    let Some(path) = request.uri().path_and_query().map(|p| p.as_str()) else {
+        return text(StatusCode::BAD_REQUEST, "the request names no path");
+    };
     let mut upstream = client.request(
         request.method().clone(),
         format!("https://{READ_ONLY_HOST}{path}"),
     );
     for name in FORWARDED_HEADERS {
-        for value in request.headers().get_all(HeaderName::from_static(name)) {
+        for value in request.headers().get_all(name) {
             upstream = upstream.header(name, value.clone());
         }
     }

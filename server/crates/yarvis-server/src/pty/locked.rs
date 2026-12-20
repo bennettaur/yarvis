@@ -17,8 +17,8 @@ use yarvis_agent_cli::locked_builder::{
     locked_builder_cache_env, locked_builder_settings, workspace_instructions,
     write_workspace_plugin,
 };
-
 use yarvis_bridge::container::REGISTRY_CA_ENV;
+use yarvis_bridge::host::RegistryCa;
 
 use super::gh_socket::GH_SOCKET_ENV;
 use super::guards::{agent_launch_command, shell_single_quote};
@@ -269,11 +269,7 @@ pub(crate) fn write_locked_launch(
     create_private_dir(&claude_tmp)?;
     let gitconfig = write_review_file(&dir, GITCONFIG_FILE, LOCKED_BUILDER_GITCONFIG_FILE)?;
     // Written at every start: the server makes a new CA each time it starts.
-    let registry_ca = write_review_file(
-        &dir,
-        REGISTRY_CA_FILE,
-        yarvis_bridge::host::RegistryCa::shared()?.pem(),
-    )?;
+    let registry_ca = write_review_file(&dir, REGISTRY_CA_FILE, RegistryCa::shared()?.pem())?;
     let plugin_dir = dir.join(PLUGIN_DIR);
     // The model may read a skill's files, which are only in the copy.
     let readable: Vec<PathBuf> = launch
@@ -830,7 +826,7 @@ mod tests {
         let ca = script_file.start_dir.with_file_name(REGISTRY_CA_FILE);
         assert_eq!(
             std::fs::read_to_string(&ca).unwrap(),
-            yarvis_bridge::host::RegistryCa::shared().unwrap().pem()
+            RegistryCa::shared().unwrap().pem()
         );
         assert!(script.contains("'--setting-sources' '' "));
         assert!(!script.contains("--add-dir"));

@@ -19,7 +19,7 @@ pub use egress::{
     EgressPolicy, PublicDns, REGISTRY_HOSTS, Resolve, ResolveFuture, serve as serve_egress,
 };
 pub use http::{ALLOWED_BETAS, ModelCredential, ModelUpstream, SessionUpstream};
-pub use read_only::{READ_ONLY_HOST, RegistryCa};
+pub use read_only::RegistryCa;
 
 /// Whether the bridge would pass this Messages API body on a line with a
 /// credential.

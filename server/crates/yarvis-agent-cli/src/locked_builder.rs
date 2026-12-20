@@ -36,8 +36,8 @@ use crate::args::{DISABLED_BUILTIN_PLUGINS, SECRET_HOME_PATHS};
 use crate::locked_edit_guard::{LOCKED_EDIT_GUARD_ARG, LOCKED_READ_GUARD_ARG};
 
 /// The package registries a locked builder's commands may reach, through
-/// Yarvis's proxy ([`LockedBuilderPaths::proxy_port`]), which answers npm's
-/// read-only. No GitHub host: the builder's `gh` goes through Yarvis, and
+/// Yarvis's proxy ([`LockedBuilderPaths::proxy_port`]), which serves npm's
+/// registry read-only. No GitHub host: the builder's `gh` goes through Yarvis, and
 /// the engine publishes. Not `crates.io` itself: that is the API host, which
 /// takes uploads, and cargo downloads only from the index and
 /// `static.crates.io`.
@@ -351,6 +351,10 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
             "network": {
                 "allowedDomains": LOCKED_BUILDER_DOMAINS,
                 "httpProxyPort": paths.proxy_port,
+                // Claude Code otherwise runs a SOCKS proxy of its own, which
+                // would tunnel to npm's registry and let a publish through.
+                // Yarvis's proxy speaks no SOCKS, so this refuses it.
+                "socksProxyPort": paths.proxy_port,
                 "allowUnixSockets": [paths.gh_socket.to_string_lossy()],
             },
             "filesystem": {
@@ -892,6 +896,7 @@ mod tests {
         // Every command's traffic goes through Yarvis's proxy, which holds
         // npm's registry to reads.
         assert_eq!(sandbox["network"]["httpProxyPort"], 41234);
+        assert_eq!(sandbox["network"]["socksProxyPort"], 41234);
         let deny = strings(&settings["permissions"]["deny"]);
         for rule in [
             "WebFetch",

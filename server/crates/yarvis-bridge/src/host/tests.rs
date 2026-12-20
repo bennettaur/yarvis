@@ -421,9 +421,17 @@ async fn read_only_registry(
     proxy: u16,
     server_name: &str,
 ) -> std::io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    read_only_registry_at(proxy, "registry.npmjs.org:443", server_name).await
+}
+
+async fn read_only_registry_at(
+    proxy: u16,
+    authority: &str,
+    server_name: &str,
+) -> std::io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
     use rustls::pki_types::CertificateDer;
     use rustls::pki_types::pem::PemObject;
-    let (socket, head) = connect_through(proxy, "registry.npmjs.org:443").await;
+    let (socket, head) = connect_through(proxy, authority).await;
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     let mut roots = rustls::RootCertStore::empty();
     roots
@@ -482,6 +490,11 @@ async fn the_npm_registry_is_answered_read_only() {
             "no body",
         ),
         (
+            "GET /left-pad HTTP/1.1\r\nHost: registry.npmjs.org\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nsecret\r\n0\r\n\r\n",
+            "400",
+            "no body",
+        ),
+        (
             "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n",
             "400",
             "no path",
@@ -509,11 +522,91 @@ async fn a_read_only_connection_whose_tls_names_another_host_is_cut() {
         resolver: Arc::new(To(address)),
     };
     let bridge = bridge(config(1, no_model(), egress)).await;
-    assert!(
-        read_only_registry(bridge.proxy, "example.com")
+    let refused = read_only_registry(bridge.proxy, "example.com")
+        .await
+        .unwrap_err();
+    // Cut before the proxy sends a certificate, not refused by this client
+    // for one that names another host, which rustls reports as invalid data.
+    assert_ne!(refused.kind(), std::io::ErrorKind::InvalidData, "{refused}");
+    assert!(received.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_read_from_the_npm_registry_goes_to_the_checked_address() {
+    // The stub speaks no TLS, so the forward fails there, after showing which
+    // address it went to and which host it named.
+    for request in [
+        "GET /left-pad?x=1 HTTP/1.1\r\nHost: registry.npmjs.org\r\nAuthorization: Bearer npm_x\r\nConnection: close\r\n\r\n",
+        "HEAD /left-pad HTTP/1.1\r\nHost: registry.npmjs.org\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    ] {
+        let (address, received) = registry().await;
+        let egress = EgressPolicy {
+            allowed_hosts: vec!["registry.npmjs.org".into()],
+            resolver: Arc::new(To(address)),
+        };
+        let bridge = bridge(config(1, no_model(), egress)).await;
+        let mut tls = read_only_registry(bridge.proxy, "registry.npmjs.org")
             .await
-            .is_err()
-    );
+            .unwrap();
+        let response = ask(&mut tls, request).await;
+        assert!(
+            response.starts_with("HTTP/1.1 502"),
+            "{request}: {response}"
+        );
+        let hello = received.await.unwrap();
+        assert!(
+            hello
+                .windows(b"registry.npmjs.org".len())
+                .any(|w| w == b"registry.npmjs.org"),
+            "the forward didn't name the registry"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_npm_registry_is_read_only_however_its_name_is_written() {
+    let (address, mut received) = registry().await;
+    let egress = EgressPolicy {
+        allowed_hosts: vec!["registry.npmjs.org".into()],
+        resolver: Arc::new(To(address)),
+    };
+    let bridge = bridge(config(1, no_model(), egress)).await;
+    let mut tls = read_only_registry_at(
+        bridge.proxy,
+        "REGISTRY.NPMJS.ORG.:443",
+        "registry.npmjs.org",
+    )
+    .await
+    .unwrap();
+    let response = ask(
+        &mut tls,
+        "PUT /left-pad HTTP/1.1\r\nHost: registry.npmjs.org\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+    )
+    .await;
+    assert!(response.starts_with("HTTP/1.1 405"), "{response}");
+    assert!(received.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn bytes_sent_with_a_connect_to_the_npm_registry_end_it() {
+    let (address, mut received) = registry().await;
+    let egress = EgressPolicy {
+        allowed_hosts: vec!["registry.npmjs.org".into()],
+        resolver: Arc::new(To(address)),
+    };
+    let bridge = bridge(config(1, no_model(), egress)).await;
+    let mut socket = TcpStream::connect(("127.0.0.1", bridge.proxy))
+        .await
+        .unwrap();
+    socket
+        .write_all(
+            b"CONNECT registry.npmjs.org:443 HTTP/1.1\r\nHost: registry.npmjs.org:443\r\n\r\nearly",
+        )
+        .await
+        .unwrap();
+    let mut rest = Vec::new();
+    let _ = socket.read_to_end(&mut rest).await;
+    assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
     assert!(received.try_recv().is_err());
 }
 

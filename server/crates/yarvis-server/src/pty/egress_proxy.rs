@@ -5,15 +5,22 @@
 //! server name held to the host asked for, public addresses only, and npm's
 //! registry answered read-only, so `npm publish` has nowhere to go.
 //!
-//! Each builder session gets its own, closed when the session's shell
-//! exits. Any local process can connect to the port, which gives it no more
+//! Each builder session gets its own, closed with every connection through
+//! it when the session's shell exits. Any local process can connect to the port, which gives it no more
 //! than it already has: the public registries.
 
 use std::sync::Arc;
 
 use yarvis_bridge::host::{EgressPolicy, serve_egress};
 
-/// A listening proxy. Dropping it stops serving.
+const ACCEPT_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Connections open at once. An install opens a few dozen at most, and each
+/// read-only one holds TLS state and a client of its own in the server.
+const MAX_CONNECTIONS: usize = 64;
+
+/// A listening proxy. Dropping it stops serving and ends the connections it
+/// had open.
 pub struct EgressProxy {
     port: u16,
     task: tokio::task::JoinHandle<()>,
@@ -43,19 +50,28 @@ pub fn open(hosts: &[&str]) -> Result<EgressProxy, String> {
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
         .map_err(|e| format!("couldn't open the builder's proxy: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let listener = {
-        let _entered = runtime.enter();
-        tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())?
-    };
+    let listener = tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())?;
     let policy = Arc::new(EgressPolicy::hosts(hosts));
     let task = runtime.spawn(async move {
+        // Held by this task, so aborting it aborts every connection too.
+        let mut connections = tokio::task::JoinSet::new();
         loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                continue;
+            while connections.try_join_next().is_some() {}
+            let stream = match listener.accept().await {
+                Ok((stream, _)) => stream,
+                Err(e) => {
+                    // Out of file descriptors, say: retrying at once would spin.
+                    tracing::warn!("[factory] a builder's proxy couldn't accept: {e}");
+                    tokio::time::sleep(ACCEPT_RETRY).await;
+                    continue;
+                }
             };
+            if connections.len() >= MAX_CONNECTIONS {
+                continue;
+            }
             let _ = stream.set_nodelay(true);
             let policy = policy.clone();
-            tokio::spawn(async move { serve_egress(stream, &policy).await });
+            connections.spawn(async move { serve_egress(stream, &policy).await });
         }
     });
     Ok(EgressProxy { port, task })

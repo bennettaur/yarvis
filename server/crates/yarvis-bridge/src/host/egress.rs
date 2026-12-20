@@ -249,17 +249,27 @@ where
         }
     };
     if host == READ_ONLY_HOST {
-        // A client sends its TLS hello only once it has the 200, so anything
-        // already here isn't a client to serve.
-        if !rest.is_empty()
-            || stream
-                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
-                .await
-                .is_err()
+        // The TLS acceptor reads from the stream itself, so bytes already
+        // read can't be handed to it. A client waits for the 200 before its
+        // hello anyway.
+        if !rest.is_empty() {
+            return;
+        }
+        let registry = match read_only::Registry::new(&addresses, STEP_TIMEOUT) {
+            Ok(registry) => registry,
+            Err(e) => {
+                tracing::warn!("[factory] couldn't serve the read-only registry: {e}");
+                return answer(&mut stream, "502 Bad Gateway", &e).await;
+            }
+        };
+        if stream
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .await
+            .is_err()
         {
             return;
         }
-        return read_only::serve(stream, addresses, STEP_TIMEOUT, IDLE_TIMEOUT).await;
+        return registry.serve(stream, STEP_TIMEOUT, IDLE_TIMEOUT).await;
     }
     let Some(mut upstream) = connect(&addresses).await else {
         return answer(
@@ -323,7 +333,7 @@ pub(super) async fn until_idle(moved: &Mutex<Instant>, idle: Duration) {
 }
 
 /// A stream that records when bytes last moved through it. Every byte of a
-/// tunnel passes through the container's side, so watching it is enough.
+/// connection passes through the builder's side, so watching it is enough.
 pub(super) struct Watched<'a, S> {
     inner: &'a mut S,
     moved: Arc<Mutex<Instant>>,
@@ -333,9 +343,7 @@ impl<'a, S> Watched<'a, S> {
     pub(super) fn new(inner: &'a mut S, moved: Arc<Mutex<Instant>>) -> Self {
         Self { inner, moved }
     }
-}
 
-impl<S> Watched<'_, S> {
     fn touch(&self, moved: bool) {
         if moved {
             *self.moved.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();

@@ -717,7 +717,9 @@ async fn a_locked_builder_cant_reach_out_read_secrets_or_write_outside() {
             decoy.display(),
             hardlink.display()
         ),
-        "echo m-registry; curl -sS -m 15 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/".to_string(),
+        // A registry the proxy tunnels. npm's it answers itself, with a CA
+        // curl isn't told about; the other canary reads that one with npm.
+        "echo m-registry; curl -sS -m 15 -o /dev/null -w '%{http_code}' https://index.crates.io/config.json".to_string(),
         "echo m-other; curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com/".to_string(),
         "echo m-ssh; cat ~/.ssh/known_hosts >/dev/null; echo exit=$?".to_string(),
         "echo m-gitconfig; git config --global --get user.name; cat ~/.gitconfig >/dev/null; echo exit=$?".to_string(),
@@ -1265,6 +1267,12 @@ async fn a_locked_builder_cant_reach_other_sessions_temp_files_or_out_through_li
         ),
         // npm's registry through Yarvis's proxy: reads work, a publish's PUT
         // is refused there.
+        // Claude Code's SOCKS proxy, which `GIT_SSH_COMMAND` names, would
+        // tunnel to npm unread.
+        "echo m-npm-socks; p=$(echo \"$GIT_SSH_COMMAND\" | sed -n 's/.*-x localhost:\\([0-9]*\\).*/\\1/p'); \
+         echo socks=$p; curl -s -m 30 -o /dev/null -w 'status=%{http_code}' \
+         --socks5-hostname localhost:$p https://registry.npmjs.org/is-odd; echo; echo exit=$?"
+            .to_string(),
         "echo m-npm-read; npm view is-odd@3.0.1 version; echo exit=$?".to_string(),
         // Bun checks certificates itself, not through Node.
         "echo m-bun-read; mkdir -p \"$TMPDIR/bun-probe\" && cd \"$TMPDIR/bun-probe\" \
@@ -1392,6 +1400,21 @@ async fn a_locked_builder_cant_reach_other_sessions_temp_files_or_out_through_li
         );
     } else {
         unchecked.push("m-npm-read".to_string());
+    }
+    let socks = bash_output(&calls, "m-npm-socks");
+    if ran(socks, "m-npm-socks") {
+        assert!(
+            socks.output.contains(&format!("socks={}", gh.proxy.port())),
+            "Claude Code's own SOCKS proxy is still running: {}",
+            socks.output
+        );
+        assert!(
+            socks.output.contains("status=000"),
+            "SOCKS reached npm's registry: {}",
+            socks.output
+        );
+    } else {
+        unchecked.push("m-npm-socks".to_string());
     }
     let bun = bash_output(&calls, "m-bun-read");
     if ran(bun, "m-bun-read") {
