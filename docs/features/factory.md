@@ -652,7 +652,9 @@ What it loads:
   it loads, are dropped. The workspace's own `.claude/skills` never load
   directly, only this copy.
 - The workspace's own `CLAUDE.md`, with the files it imports (the
-  workspace's `AGENTS.md` among them).
+  workspace's `AGENTS.md` among them). Claude Code follows an `@` import to
+  a file outside the workspace too, even one the builder's tools can't
+  read, and the builder can write that `CLAUDE.md`.
 - The `AGENTS.md` at the top of each repo folder, or its `CLAUDE.md` when it
   has no `AGENTS.md`, which Yarvis adds to the system prompt at each start.
   The workspace root's `AGENTS.md` is added too, unless its `CLAUDE.md`
@@ -702,8 +704,11 @@ What its sandbox allows:
   (`/private/tmp/claude-<uid>`, whatever `$TMPDIR` says). The rest of
   `/private/tmp`, `/private/var/folders` and `/Volumes` are closed to its
   commands' reads, and the last two to writes too. That one temp folder is
-  shared with your other Claude Code sessions, so a builder can read and
-  write their temp files there.
+  shared with your other Claude Code sessions. Their task output and
+  scratchpads there are closed to the builder's commands, but the caches and
+  build folders their commands leave there aren't. Claude Code's own temp
+  files for the builder (its command output and notes) go in a folder of
+  Yarvis's instead, beside its settings.
 - Its package downloads go to caches of its own in the workspace's
   `.yarvis-cache` folder (cargo's registry, bun, npm and uv), never the
   shared ones in your home folder, which your own builds read. Rust
@@ -761,6 +766,8 @@ It still can't be trusted the way a container can. The sandbox doesn't block
 the login Keychain, so a command can read what's in it, such as `gh`'s GitHub
 login. With GitHub's hosts blocked it can't use a GitHub token directly, but
 anything a registry accepts on upload (a published package) is a way out.
+The Read tool's guard checks a path before the tool opens it, so a link the
+builder swaps in between can let it read a file outside what it may.
 
 `yarvis-server`'s `tests/locked_builder_canary.rs` checks these limits
 against the real Claude Code CLI, in the builder's auto mode. It is ignored by default; run it from the

@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use yarvis_agent_cli::locked_builder::{
-    LOCKED_BUILDER_COMMAND_GIT_CONFIG, LOCKED_BUILDER_ENV, LOCKED_BUILDER_GITCONFIG_FILE,
-    LockedBuilderFiles, LockedBuilderPaths, locked_builder_args, locked_builder_cache_env,
-    locked_builder_settings, workspace_instructions, write_workspace_plugin,
+    CLAUDE_CODE_TMPDIR_ENV, LOCKED_BUILDER_COMMAND_GIT_CONFIG, LOCKED_BUILDER_ENV,
+    LOCKED_BUILDER_GITCONFIG_FILE, LockedBuilderFiles, LockedBuilderPaths, locked_builder_args,
+    locked_builder_cache_env, locked_builder_settings, workspace_instructions,
+    write_workspace_plugin,
 };
 
 use super::gh_socket::GH_SOCKET_ENV;
@@ -78,6 +79,9 @@ const LAUNCH_FILE: &str = "launch.sh";
 const PLUGIN_DIR: &str = "plugin";
 const INSTRUCTIONS_FILE: &str = "agents.md";
 const START_DIR: &str = "start";
+/// Claude Code's own temp files ([`CLAUDE_CODE_TMPDIR_ENV`]), beside its start
+/// folder. Kept short: Claude Code binds its messaging socket in it.
+const CLAUDE_TMP_DIR: &str = "tmp";
 
 /// Everything a locked builder's Claude Code keeps from the server's
 /// environment, besides its harness's plain variables. The launch runs under
@@ -253,6 +257,8 @@ pub(crate) fn write_locked_launch(
     {
         return Err(format!("couldn't create {}: {e}", start_dir.display()));
     }
+    let claude_tmp = dir.join(CLAUDE_TMP_DIR);
+    create_private_dir(&claude_tmp)?;
     let gitconfig = write_review_file(&dir, GITCONFIG_FILE, LOCKED_BUILDER_GITCONFIG_FILE)?;
     let plugin_dir = dir.join(PLUGIN_DIR);
     // The model may read a skill's files, which are only in the copy.
@@ -268,6 +274,7 @@ pub(crate) fn write_locked_launch(
         gh_socket: launch.gh_socket,
         server_program: launch.server_program,
         readable: &readable,
+        claude_tmp: &claude_tmp,
     });
     merge_workspace_settings(
         &mut settings,
@@ -398,6 +405,10 @@ fn locked_env(path: &str, start_dir: &Path, launch: &LockedLaunch<'_>) -> Vec<(S
         // keeps it off the user's startup files.
         ("SHELL".into(), "/bin/zsh".into()),
         ("ZDOTDIR".into(), display(start_dir)),
+        (
+            CLAUDE_CODE_TMPDIR_ENV.into(),
+            display(&start_dir.with_file_name(CLAUDE_TMP_DIR)),
+        ),
         // An app builder's `gh` and git: no login for the real `gh`, no
         // prompts, no SSH agent, and the command-scope config below.
         ("GH_CONFIG_DIR".into(), display(launch.gh_config_dir)),
@@ -481,6 +492,27 @@ fn merge_settings(locked: &mut Value, extra: &Value) {
         }
         _ => {}
     }
+}
+
+/// `dir`, created mode 0700 when missing, refused when it is a link or
+/// another user's.
+fn create_private_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(dir)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(format!("couldn't create {}: {e}", dir.display()));
+    }
+    let meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+    // SAFETY: getuid has no preconditions and can't fail.
+    if !meta.is_dir() || meta.uid() != unsafe { libc::getuid() } {
+        return Err(format!("{} is not a folder of this user's", dir.display()));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("couldn't tighten {}: {e}", dir.display()))?;
+    }
+    Ok(())
 }
 
 /// `<base>/<workspace_id>`, created when missing, refused when it is a link.
@@ -710,6 +742,13 @@ mod tests {
         )));
         assert!(script.contains(" 'SHELL=/bin/zsh' "));
         assert!(script.contains(&format!(" 'ZDOTDIR={}' ", script_file.start_dir.display())));
+        let claude_tmp = script_file.start_dir.with_file_name(CLAUDE_TMP_DIR);
+        assert!(script.contains(&format!(" 'CLAUDE_CODE_TMPDIR={}' ", claude_tmp.display())));
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&claude_tmp).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
         assert!(script.contains(" 'GIT_CEILING_DIRECTORIES=/Users/someone/w' "));
         assert!(script.contains(" 'GIT_CONFIG_KEY_2=core.fsmonitor' 'GIT_CONFIG_VALUE_2=false' "));
         // Hooks stay on, so a builder's commits run the repo's pre-commit checks.
@@ -929,6 +968,7 @@ mod tests {
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
                 server_program: Path::new("/opt/yarvis-server"),
                 readable: &[],
+                claude_tmp: Path::new("/Users/someone/.yarvis/factory-locked/ws1/tmp"),
             });
         assert_eq!(settings["sandbox"]["network"], locked["sandbox"]["network"]);
         assert_eq!(settings["sandbox"]["enabled"], locked["sandbox"]["enabled"]);
