@@ -41,6 +41,9 @@ remote control off. The other files are:
 `ask_user` is in `questions.json`, `headsDownPass.json` and `mcpServer.json`, with a
 different definition in each place it differs.
 
+Changed in `mcpServer.json` since the snapshot, so it now records the server's own
+tools: `ask_user` takes `wait`, and `list_questions` was added.
+
 ## Variants
 
 A `<family>.<variant>.json` file holds the whole family as composed for that case.

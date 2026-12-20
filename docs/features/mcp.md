@@ -219,7 +219,8 @@ Not exposed, on purpose:
 | Tool | What it does |
 | --- | --- |
 | `ask_user` | Asks one to four questions, each with optional choices, and waits for your answer. The agent must say what it is working on (`task`) and may say why it is asking (`reason`) |
-| `wait_for_answer` | Keeps waiting on an `ask_user` call that came back `pending` |
+| `wait_for_answer` | Keeps waiting on an `ask_user` call that came back `pending`, or picks up the answer to one asked with `wait: false` by a client Yarvis didn't launch |
+| `list_questions` | Lists the questions this terminal asked, newest first (up to 20), with each one's status and your answers |
 
 A question rings the attention bell. Its row opens a dialog over whatever page
 you are on, so you can answer without switching to the session. A question
@@ -236,6 +237,29 @@ that doesn't ask for progress updates waits four minutes instead; past that the
 tool returns `pending` with a `questionId`, and the agent calls
 `wait_for_answer` to keep waiting. An answer given in between is kept and
 returned straight away.
+
+A question that shouldn't hold the agent up can be asked without waiting:
+`ask_user` with `wait: false` rings the bell the same way and returns at once,
+and the agent carries on with its work. You answer from the bell whenever you
+get to it, on the web, the Mac app or Android, and the agent picks the answer
+up with `list_questions`. Agents are told to check it again before they finish
+or open a pull request, and to list a question still unanswered there as open
+rather than decide it themselves, so open questions reach you in the inbox
+instead of sitting in a PR description. Yarvis doesn't type the answer into the
+session: the agent sees it only when it asks. `list_questions` works only
+from a terminal Yarvis launched, since the answers are listed by the
+terminal's verified session; the questions of every session that ran in that
+terminal show, so a restarted session can still pick up an answer its
+predecessor asked for. A client Yarvis didn't launch can still ask without
+waiting, and picks the answer up with `wait_for_answer` and the
+`questionId` it was given.
+
+At most 20 questions can wait for an answer at once: per terminal for a
+session Yarvis launched, and per workspace for clients it didn't (all of them
+together, since Yarvis can't tell them apart; a client that names no workspace,
+or one that doesn't exist, shares one allowance with the others like it). Past that, `ask_user` refuses
+a new question until you answer or decline some. Answered and declined
+questions don't count.
 
 The question is shown against the workspace and terminal it came from. The
 session tells Yarvis which ones through the `X-Yarvis-Workspace` and
@@ -330,7 +354,8 @@ is always the app's.
 
 While the run is in flight, building or shipping its PR, that terminal
 doesn't get `remember`,
-`take_note`, `forget`, `ask_user` or `wait_for_answer`, even between steps:
+`take_note`, `forget`, `ask_user`, `wait_for_answer` or `list_questions`,
+even between steps:
 a planner keeps its session while its criteria are reviewed and while they
 wait at gate A. On a public repo, or one whose visibility Yarvis couldn't read
 when the run was queued, it doesn't get `recall` or `list_memories` either,
