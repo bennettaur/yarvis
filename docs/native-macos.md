@@ -38,6 +38,13 @@ Native:
 - Chat: tabs with concurrent turns, queued messages, reasoning, effort, tool
   cards, edit and resend, the approval bar, artifacts and the MCP
   connection bar.
+- Omni Chat: a floating `NSPanel` (`QuickChatPanel.swift`) on a thread
+  from `ChatModel.detachedThread()`, summoned by Control-Shift-Space
+  through Carbon's `RegisterEventHotKey` (`GlobalHotKey.swift`;
+  `parseHotKey` in `HotKey.swift` reads the Tauri app's accelerator),
+  and a `MenuBarExtra` (`MenuBarItem.swift`) with the attention count.
+  Turns carry `context` in the web's `[tab] Viewing the … tab` form
+  (`OmniChatContext.swift`).
 - Omni: the canvas, the Builder and saved layouts. The model's prose and
   spec patches are split, patched and prompted as `@json-render/core`
   does (`OmniSpec.swift`), except that an array index more than one past
@@ -306,7 +313,9 @@ A chat turn is `POST /api/chat` answered as SSE (`delta`, `tool_call`,
 `tool_result`, `tool_approval_request`, `error`, `done`), read through
 `URLSession.bytes`; cancelling the request stops the turn. The body
 carries `reasoning` and `effort` only when set, and `effort` only for a
-model the catalogue tags `reasoning` (`modelTakesEffort`). The attention
+model the catalogue tags `reasoning` (`modelTakesEffort`). Omni Chat's
+turns add `context`, the screen description, capped at 7,000 characters
+as the web caps it, under the server's 8,000. The attention
 stream (`/api/attention/stream`) replays nothing, so the list is reloaded
 each time it reconnects, and every 30 seconds for anything it missed.
 

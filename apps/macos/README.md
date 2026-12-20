@@ -142,6 +142,18 @@ Native:
   artifact, `yarvis://` links stay inert; web links still open in the
   browser. An MCP bar offers sign-in or reconnect for
   servers that aren't usable, and says so with Retry when it couldn't check.
+- **Omni Chat.** Control-Shift-Space opens a floating panel over any app,
+  with no Accessibility permission (Carbon's `RegisterEventHotKey`); so do
+  Go → Omni Chat and the menu bar item. Esc or clicking elsewhere hides it,
+  and a reply keeps streaming while it's hidden. New chat starts a fresh
+  session. Each turn sends the page the main window is on as screen
+  context ("Viewing the PRs tab"); the web's detailed PR, issue and
+  calendar descriptions aren't built here. A link to a place in Yarvis
+  hides the panel and opens the page; an artifact opens on the Chat page.
+  The menu bar item shows the attention count and offers Open Yarvis, Omni
+  Chat, Attention, and a switch for the shortcut, kept on this Mac. Not
+  built: Send to heads down, voice, and floating an approval from the
+  hidden panel; the panel's conversation lasts until the app quits.
 - **Omni.** Describe a layout in the Builder and press Build; the canvas
   fills in as the model streams, and follow-ups edit it. The Builder
   shares the Chat tab's model pick, collapses to a rail, and has Clear.
