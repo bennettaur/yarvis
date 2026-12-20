@@ -183,9 +183,11 @@ Native:
   checks (every check, the failing ones on top with Fix with Claude), and
   the Stack (layers, View for a layer in another worktree, and Merge
   stack up to the current layer). A ready repo with a run script has a
-  Run button that opens its run terminal as a tab; files open as a diff (click a line number, then shift-click
-  another, to comment on a range) or in an editor (Cmd-S saves) that won't
-  overwrite a change made since it loaded. New workspaces are created with repos and
+  Run button that opens its run terminal as a tab; files open as a diff in
+  the review's code view (syntax colours, wrapping, folding with Whole file,
+  a Split layout and Cmd-F find; click a line's +, then shift-click another,
+  to comment on a range) or in an editor (Cmd-S saves) that won't overwrite
+  a change made since it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This

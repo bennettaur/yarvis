@@ -59,14 +59,14 @@ struct ReviewCodeView: NSViewRepresentable {
     var reveal: CodeReveal?
     var annotation: @MainActor (CodeAnnotationSlot) -> AnyView = { _ in AnyView(EmptyView()) }
     var onLineAction: (@MainActor (CodeLineAction) -> Void)?
+    /// False where there's no one to ask: the gutter offers comments only.
+    var canAsk = true
     var symbols: CodeSymbols?
     var find: CodeFind?
     /// Told how many matches `find` has whenever that changes.
     var onFindCount: (@MainActor (Int) -> Void)?
     /// False while the tab is hidden: updates are ignored until it shows again.
     var active = true
-    /// Shows the "?" gutter action and Ask About in the context menu.
-    var canAsk = true
     /// A click on a line number comments there (shift-click stretches the
     /// open comment) instead of selecting the line.
     var commentsOnNumberClick = false
@@ -871,7 +871,8 @@ final class CodeTableView: NSTableView {
         let shift = event.modifierFlags.contains(.shift)
         switch at.spot {
         case .comment, .ask:
-            guard coordinator.actionSides(row: at.row).contains(at.side),
+            guard at.spot == .comment || coordinator.canAsk(on: at.side),
+                  coordinator.actionSides(row: at.row).contains(at.side),
                   let line = coordinator.line(row: at.row, side: at.side) else { return }
             coordinator.lineAction(at.spot == .comment ? .comment : .ask, side: at.side, line: line, extend: shift)
         case .number:

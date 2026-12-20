@@ -347,9 +347,9 @@ private struct PrsFileCode: View {
                                                        anchor: ZoneAnchor(side: slot.side, line: slot.line)))
                     },
                     onLineAction: { perform($0) },
+                    canAsk: false,
                     find: finding ? detail.find.codeFind : nil,
                     onFindCount: { count in if detail.findPath == path { detail.find.count = count } },
-                    canAsk: false,
                     commentsOnNumberClick: true,
                     fitsContent: true,
                     onContentHeight: { height = $0 })
