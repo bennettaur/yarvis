@@ -1018,10 +1018,12 @@ async fn workspace_shells_get_the_session_listeners_scoped_tokens() {
         printed_var(&mut client, "YARVIS_MCP_TOKEN").await,
         tokens.mcp
     );
-    assert_eq!(
-        printed_var(&mut client, "YARVIS_SIDECAR_PORT").await,
-        common::pty::SESSION_PORT.to_string()
-    );
+    for name in ["YARVIS_SERVER_PORT", "YARVIS_SIDECAR_PORT"] {
+        assert_eq!(
+            printed_var(&mut client, name).await,
+            common::pty::SESSION_PORT.to_string()
+        );
+    }
     // The signing key only signs; no shell sees it.
     assert_eq!(printed_var(&mut client, "YARVIS_SIDECAR_TOKEN").await, "");
 }
