@@ -562,6 +562,26 @@ Devices and the account (token needed):
   replacing every old one.
 - `POST   /api/account/sign-out-others` (admin, fresh) → `{ revokedDevices }`:
   every live device but this one, tokens included.
+- `POST   /api/security-keys/registration` (admin, fresh) → `{ challengeId,
+  publicKey }`, the options for `navigator.credentials.create()` in
+  WebAuthn's JSON form. Then `POST /api/security-keys` `{ challengeId, name,
+  clientDataJson, attestationObject }` (admin, fresh, base64url) → the key's
+  row. Only a hardware key whose `packed` attestation chains to a pinned
+  YubiKey or Google Titan root registers, with an ES256 credential that isn't
+  backup-eligible, after a touch and the key's PIN
+  (`security_keys/webauthn.rs`). Both need the request's `Origin` to be
+  `localhost` on any port or an HTTPS origin in `auth.origins` (`400`
+  otherwise), and the key works only on that host. A challenge lasts two
+  minutes and is good once, for the device and page it was issued to.
+- `GET    /api/security-keys` (admin) → `[{ id, name, vendor, rpId,
+  createdBy, createdAt, lastUsedAt, revokedAt }]`, revoked ones included.
+- `DELETE /api/security-keys/{id}` (admin, fresh) → `{ revokedAt }`.
+
+  Signing with a key is not a route of its own: a feature that needs a
+  signature calls `security_keys::begin_signing` with a challenge derived
+  from what is being approved, and `finish_signing` checks the browser's
+  answer (a touch and the PIN, the page's host and origin, a counter that
+  only moves forward).
 
 "Fresh" means a sign-in or a TOTP code in the last 10 minutes. Without one
 these routes answer `403 { "error": "reauth_required" }`.

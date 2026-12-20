@@ -1,0 +1,559 @@
+//! `/api/security-keys`: the hardware security keys (YubiKey, Titan) that
+//! sign approvals.
+//!
+//! A key is registered from a browser page served by this server, behind
+//! [`Fresh<Admin>`], and only with attestation that chains to a pinned vendor
+//! root ([`webauthn`]). Signing is a library call ([`begin_signing`] and
+//! [`finish_signing`]) for the feature that needs a signature, which picks
+//! what the key signs by choosing the challenge.
+//!
+//! A credential works only on the host it was registered on (its RP ID), so a
+//! key registered on `localhost` signs nothing for a page on a Tailscale name.
+//! Each challenge is stored for one ceremony and taken once.
+
+pub mod webauthn;
+
+use std::sync::Arc;
+
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::request::Parts;
+use axum::http::{StatusCode, header};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use self::webauthn::{Assertion, AttestationRoots, Expected};
+use crate::AppState;
+use crate::auth::fresh::Fresh;
+use crate::auth::{Admin, Authed};
+use crate::devices::device_name;
+use crate::error::{ApiError, ApiResult};
+use crate::store::{StoreError, now_ms};
+
+/// How long the browser, and the user with their key, have to answer.
+const CEREMONY_TIMEOUT_MS: i64 = 2 * 60 * 1000;
+
+/// The keys are non-discoverable, so this handle is never stored on them;
+/// WebAuthn still requires one.
+const USER_HANDLE: &[u8] = b"yarvis-account";
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/security-keys", get(list).post(register))
+        .route("/api/security-keys/registration", post(start_registration))
+        .route("/api/security-keys/{id}", delete(revoke))
+}
+
+/// The roots registrations are checked against: the pinned vendor roots,
+/// or a test's own.
+pub type Roots = Arc<AttestationRoots>;
+
+/// The page a ceremony runs on, from the request's `Origin`. A key signs for
+/// the page's host, so it has to be one this server is served on:
+/// `localhost` on any port, or one of `auth.origins` over HTTPS. WebAuthn
+/// takes no IP address as an RP ID, and needs HTTPS anywhere but
+/// `localhost`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub origin: String,
+    pub rp_id: String,
+}
+
+impl Page {
+    pub fn from_origin(origin: &str, configured: &[String]) -> Option<Self> {
+        let uri: axum::http::Uri = origin.parse().ok()?;
+        let authority = uri.authority()?;
+        let host = authority.host();
+        let plain = matches!(uri.path(), "" | "/")
+            && uri.query().is_none()
+            && !authority.as_str().contains('@')
+            && host == host.to_ascii_lowercase();
+        if !plain {
+            return None;
+        }
+        let page = Self {
+            origin: origin.trim_end_matches('/').to_string(),
+            rp_id: host.to_string(),
+        };
+        if host == "localhost" && matches!(uri.scheme_str(), Some("http" | "https")) {
+            return Some(page);
+        }
+        let listed = configured
+            .iter()
+            .any(|o| o.trim_end_matches('/') == page.origin);
+        (uri.scheme_str() == Some("https") && listed).then_some(page)
+    }
+}
+
+impl FromRequestParts<AppState> for Page {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let origin = parts
+            .headers
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        Page::from_origin(origin, &state.config.auth.origins).ok_or_else(|| {
+            ApiError::bad_request("security keys work only from this server's own pages")
+                .with_detail(
+                    "open Yarvis on localhost, or on an HTTPS origin listed in auth.origins",
+                )
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Ceremony {
+    challenge_id: String,
+    /// The options for `navigator.credentials`, in WebAuthn's JSON form
+    /// (binary fields base64url), so `parseCreationOptionsFromJSON` or
+    /// `parseRequestOptionsFromJSON` takes them as they are.
+    public_key: Value,
+}
+
+async fn start_registration(
+    State(state): State<AppState>,
+    Fresh { device, .. }: Fresh<Admin>,
+    page: Page,
+) -> ApiResult<Json<Ceremony>> {
+    let (challenge_id, challenge) =
+        issue_challenge(&state, "register", &device.device_id, &page).await?;
+    let exclude: Vec<Value> = active_keys(&state, &page.rp_id)
+        .await?
+        .iter()
+        .map(
+            |key| json!({ "type": "public-key", "id": URL_SAFE_NO_PAD.encode(&key.credential_id) }),
+        )
+        .collect();
+    Ok(Json(Ceremony {
+        challenge_id,
+        public_key: json!({
+            "rp": { "id": page.rp_id, "name": "Yarvis" },
+            "user": {
+                "id": URL_SAFE_NO_PAD.encode(USER_HANDLE),
+                "name": "yarvis",
+                "displayName": "Yarvis",
+            },
+            "challenge": URL_SAFE_NO_PAD.encode(challenge),
+            "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }],
+            "timeout": CEREMONY_TIMEOUT_MS,
+            "attestation": "direct",
+            "authenticatorSelection": {
+                "authenticatorAttachment": "cross-platform",
+                "residentKey": "discouraged",
+                "requireResidentKey": false,
+                "userVerification": "required",
+            },
+            "excludeCredentials": exclude,
+            "hints": ["security-key"],
+        }),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterBody {
+    challenge_id: String,
+    name: String,
+    /// base64url, as the browser's `PublicKeyCredential.toJSON()` gives it.
+    client_data_json: String,
+    attestation_object: String,
+}
+
+async fn register(
+    State(state): State<AppState>,
+    Fresh { device, .. }: Fresh<Admin>,
+    page: Page,
+    Json(body): Json<RegisterBody>,
+) -> ApiResult<Json<KeyRow>> {
+    let name = device_name(&body.name)?;
+    let challenge = take_challenge(
+        &state,
+        &body.challenge_id,
+        "register",
+        &device.device_id,
+        &page,
+    )
+    .await?;
+    let client_data = decode(&body.client_data_json, "clientDataJSON")?;
+    let attestation = decode(&body.attestation_object, "attestationObject")?;
+    let credential = webauthn::verify_registration(
+        &client_data,
+        &attestation,
+        Expected {
+            rp_id: &page.rp_id,
+            origin: &page.origin,
+            challenge: &challenge,
+        },
+        &state.security_key_roots,
+    )
+    .map_err(|refused| ApiError::bad_request(refused.0))?;
+
+    let id = Uuid::new_v4().to_string();
+    let created_at = now_ms();
+    let inserted = sqlx::query(
+        "INSERT INTO security_keys
+             (id, name, credential_id, public_key, rp_id, vendor, aaguid, sign_count,
+              created_by, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (credential_id) DO NOTHING",
+    )
+    .bind(&id)
+    .bind(&name)
+    .bind(&credential.credential_id)
+    .bind(&credential.public_key)
+    .bind(&page.rp_id)
+    .bind(credential.vendor)
+    .bind(Uuid::from_bytes(credential.aaguid).to_string())
+    .bind(i64::from(credential.sign_count))
+    .bind(&device.device_id)
+    .bind(created_at)
+    .execute(state.store.db()?)
+    .await
+    .map_err(StoreError::from)?
+    .rows_affected();
+    if inserted == 0 {
+        return Err(ApiError::conflict("that key is already registered"));
+    }
+    state
+        .events
+        .append(
+            Some(&device.device_id),
+            "security_key.added",
+            json!({ "keyId": id, "name": name, "vendor": credential.vendor, "rpId": page.rp_id }),
+        )
+        .await?;
+    Ok(Json(KeyRow {
+        id,
+        name,
+        vendor: credential.vendor.to_string(),
+        rp_id: page.rp_id,
+        created_by: Some(device.device_id),
+        created_at,
+        last_used_at: None,
+        revoked_at: None,
+    }))
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyRow {
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    pub rp_id: String,
+    pub created_by: Option<String>,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+}
+
+/// Every key, revoked ones included for the audit trail.
+async fn list(State(state): State<AppState>, _: Authed<Admin>) -> ApiResult<Json<Vec<KeyRow>>> {
+    let rows = sqlx::query_as(
+        "SELECT id, name, vendor, rp_id, created_by, created_at, last_used_at, revoked_at
+         FROM security_keys ORDER BY created_at",
+    )
+    .fetch_all(state.store.db()?)
+    .await
+    .map_err(StoreError::from)?;
+    Ok(Json(rows))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Revoked {
+    revoked_at: i64,
+}
+
+async fn revoke(
+    State(state): State<AppState>,
+    Fresh { device, .. }: Fresh<Admin>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Revoked>> {
+    let revoked_at = now_ms();
+    let changed = sqlx::query(
+        "UPDATE security_keys SET revoked_at = $1 WHERE id = $2 AND revoked_at IS NULL",
+    )
+    .bind(revoked_at)
+    .bind(&id)
+    .execute(state.store.db()?)
+    .await
+    .map_err(StoreError::from)?
+    .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such active key"));
+    }
+    state
+        .events
+        .append(
+            Some(&device.device_id),
+            "security_key.revoked",
+            json!({ "keyId": id }),
+        )
+        .await?;
+    Ok(Json(Revoked { revoked_at }))
+}
+
+/// A signing ceremony the browser runs with `navigator.credentials.get()`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignRequest {
+    pub challenge_id: String,
+    pub public_key: Value,
+}
+
+/// Starts a signature over `challenge`, which the caller derives from what
+/// is being approved, by any of the active keys registered on `page`'s host.
+pub async fn begin_signing(
+    state: &AppState,
+    device_id: &str,
+    page: &Page,
+    challenge: [u8; 32],
+) -> ApiResult<SignRequest> {
+    let keys = active_keys(state, &page.rp_id).await?;
+    if keys.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "no security key is registered on {}",
+            page.rp_id
+        ))
+        .with_detail("register one from this address first"));
+    }
+    let challenge_id = store_challenge(state, "sign", &challenge, device_id, page).await?;
+    let allow: Vec<Value> = keys
+        .iter()
+        .map(
+            |key| json!({ "type": "public-key", "id": URL_SAFE_NO_PAD.encode(&key.credential_id) }),
+        )
+        .collect();
+    Ok(SignRequest {
+        challenge_id,
+        public_key: json!({
+            "rpId": page.rp_id,
+            "challenge": URL_SAFE_NO_PAD.encode(challenge),
+            "allowCredentials": allow,
+            "userVerification": "required",
+            "timeout": CEREMONY_TIMEOUT_MS,
+            "hints": ["security-key"],
+        }),
+    })
+}
+
+/// What a browser's `PublicKeyCredential.toJSON()` holds for an assertion,
+/// base64url throughout.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssertionBody {
+    pub credential_id: String,
+    pub authenticator_data: String,
+    pub client_data_json: String,
+    pub signature: String,
+}
+
+/// A signature that passed, by which key.
+#[derive(Debug, Clone)]
+pub struct Signed {
+    pub key_id: String,
+    pub sign_count: u32,
+}
+
+/// Checks the browser's answer to [`begin_signing`] and records the key's
+/// use. The challenge is taken whether or not the signature passes, so each
+/// one is tried once.
+pub async fn finish_signing(
+    state: &AppState,
+    device_id: &str,
+    page: &Page,
+    challenge_id: &str,
+    body: &AssertionBody,
+) -> ApiResult<Signed> {
+    let challenge = take_challenge(state, challenge_id, "sign", device_id, page).await?;
+    let credential_id = decode(&body.credential_id, "credentialId")?;
+    let authenticator_data = decode(&body.authenticator_data, "authenticatorData")?;
+    let client_data_json = decode(&body.client_data_json, "clientDataJSON")?;
+    let signature = decode(&body.signature, "signature")?;
+
+    let key = active_keys(state, &page.rp_id)
+        .await?
+        .into_iter()
+        .find(|key| key.credential_id == credential_id)
+        .ok_or_else(|| ApiError::bad_request("that key isn't registered here, or was revoked"))?;
+    let stored_count = u32::try_from(key.sign_count).unwrap_or(u32::MAX);
+    let sign_count = webauthn::verify_assertion(
+        Assertion {
+            authenticator_data: &authenticator_data,
+            client_data_json: &client_data_json,
+            signature: &signature,
+        },
+        Expected {
+            rp_id: &page.rp_id,
+            origin: &page.origin,
+            challenge: &challenge,
+        },
+        &key.public_key,
+        stored_count,
+    )
+    .map_err(|refused| ApiError::bad_request(refused.0))?;
+
+    // Conditional on the count read, so two signatures racing with the same
+    // counter can't both pass.
+    let updated = sqlx::query(
+        "UPDATE security_keys SET sign_count = $1, last_used_at = $2
+         WHERE id = $3 AND sign_count = $4 AND revoked_at IS NULL",
+    )
+    .bind(i64::from(sign_count))
+    .bind(now_ms())
+    .bind(&key.id)
+    .bind(key.sign_count)
+    .execute(state.store.db()?)
+    .await
+    .map_err(StoreError::from)?
+    .rows_affected();
+    if updated == 0 {
+        return Err(ApiError::conflict(
+            "the key was used or revoked while this signature was checked",
+        ));
+    }
+    Ok(Signed {
+        key_id: key.id,
+        sign_count,
+    })
+}
+
+#[derive(sqlx::FromRow)]
+struct ActiveKey {
+    id: String,
+    credential_id: Vec<u8>,
+    public_key: Vec<u8>,
+    sign_count: i64,
+}
+
+async fn active_keys(state: &AppState, rp_id: &str) -> ApiResult<Vec<ActiveKey>> {
+    let keys = sqlx::query_as(
+        "SELECT id, credential_id, public_key, sign_count FROM security_keys
+         WHERE rp_id = $1 AND revoked_at IS NULL ORDER BY created_at",
+    )
+    .bind(rp_id)
+    .fetch_all(state.store.db()?)
+    .await
+    .map_err(StoreError::from)?;
+    Ok(keys)
+}
+
+async fn issue_challenge(
+    state: &AppState,
+    purpose: &str,
+    device_id: &str,
+    page: &Page,
+) -> ApiResult<(String, [u8; 32])> {
+    let mut challenge = [0u8; 32];
+    rand::rng().fill_bytes(&mut challenge);
+    let id = store_challenge(state, purpose, &challenge, device_id, page).await?;
+    Ok((id, challenge))
+}
+
+async fn store_challenge(
+    state: &AppState,
+    purpose: &str,
+    challenge: &[u8],
+    device_id: &str,
+    page: &Page,
+) -> ApiResult<String> {
+    let db = state.store.db()?;
+    let now = now_ms();
+    sqlx::query("DELETE FROM security_key_challenges WHERE expires_at <= $1")
+        .bind(now)
+        .execute(db)
+        .await
+        .map_err(StoreError::from)?;
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO security_key_challenges
+             (id, purpose, challenge, rp_id, origin, device_id, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(&id)
+    .bind(purpose)
+    .bind(challenge)
+    .bind(&page.rp_id)
+    .bind(&page.origin)
+    .bind(device_id)
+    .bind(now + CEREMONY_TIMEOUT_MS)
+    .execute(db)
+    .await
+    .map_err(StoreError::from)?;
+    Ok(id)
+}
+
+/// Removes the challenge and returns it, if it was issued to this device,
+/// for this purpose, on this page, and hasn't expired.
+async fn take_challenge(
+    state: &AppState,
+    id: &str,
+    purpose: &str,
+    device_id: &str,
+    page: &Page,
+) -> ApiResult<Vec<u8>> {
+    let challenge: Option<Vec<u8>> = sqlx::query_scalar(
+        "DELETE FROM security_key_challenges
+         WHERE id = $1 AND purpose = $2 AND device_id = $3 AND rp_id = $4 AND origin = $5
+           AND expires_at > $6
+         RETURNING challenge",
+    )
+    .bind(id)
+    .bind(purpose)
+    .bind(device_id)
+    .bind(&page.rp_id)
+    .bind(&page.origin)
+    .bind(now_ms())
+    .fetch_optional(state.store.db()?)
+    .await
+    .map_err(StoreError::from)?;
+    challenge.ok_or_else(|| {
+        ApiError::bad_request("that request expired or was already used: start again")
+    })
+}
+
+fn decode(value: &str, field: &str) -> ApiResult<Vec<u8>> {
+    URL_SAFE_NO_PAD
+        .decode(value.trim_end_matches('='))
+        .map_err(|_| ApiError::bad_request(format!("{field} isn't base64url")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Page;
+
+    fn page(origin: &str) -> Option<Page> {
+        Page::from_origin(origin, &["https://mini.example.ts.net".to_string()])
+    }
+
+    #[test]
+    fn a_page_is_localhost_or_a_listed_https_origin() {
+        assert_eq!(
+            page("http://localhost:1420"),
+            Some(Page {
+                origin: "http://localhost:1420".into(),
+                rp_id: "localhost".into()
+            })
+        );
+        assert_eq!(
+            page("https://mini.example.ts.net").map(|p| p.rp_id),
+            Some("mini.example.ts.net".into())
+        );
+        // Not listed, not HTTPS, an IP address, or not an origin at all.
+        assert_eq!(page("https://evil.example.com"), None);
+        assert_eq!(page("http://mini.example.ts.net"), None);
+        assert_eq!(page("http://127.0.0.1:7878"), None);
+        assert_eq!(page("http://localhost:7878/settings"), None);
+        assert_eq!(page("null"), None);
+        assert_eq!(page(""), None);
+    }
+}

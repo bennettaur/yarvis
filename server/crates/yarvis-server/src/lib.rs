@@ -24,6 +24,7 @@ pub mod rate_limit;
 pub mod secret_blob;
 pub mod secret_migration;
 pub mod secret_store;
+pub mod security_keys;
 pub mod session_listener;
 pub mod session_tokens;
 pub mod settings;
@@ -132,6 +133,9 @@ pub struct AppState {
     pub help: features::help::State,
     /// The runner the factory's container runtime support starts programs with.
     pub factory_containers: features::factory::containers::State,
+    /// The vendor roots a security key's attestation must chain to. A field so
+    /// a test can register a key of its own making.
+    pub security_key_roots: security_keys::Roots,
 }
 
 impl AppState {
@@ -222,6 +226,7 @@ impl AppState {
             agents: Default::default(),
             help: Default::default(),
             factory_containers: Default::default(),
+            security_key_roots: Arc::new(security_keys::webauthn::AttestationRoots::pinned()),
         }
     }
 }
@@ -250,6 +255,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/events", get(events::ws))
         .merge(auth::routes::router(&state))
         .merge(devices::router())
+        .merge(security_keys::router())
         .merge(approvals::router())
         .merge(vault::routes::router(&state))
         .merge(ssh_agent::router(&state))
