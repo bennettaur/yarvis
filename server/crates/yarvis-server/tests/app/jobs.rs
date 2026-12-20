@@ -532,6 +532,7 @@ async fn leaves_a_paused_job_out() {
     assert!(!names.contains(&job_scheduler_name(paused.id)));
     let built_in: Vec<String> = all_jobs()
         .into_iter()
+        .chain(yarvis_server::features::factory::instance_jobs(&api.state))
         .map(|j| j.name.into_owned())
         .collect();
     assert_eq!(names, built_in);
