@@ -175,6 +175,29 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
+/// `GET /api/workspaces/{id}/repos/{repoId}/stack`: the Stack tab's read.
+public struct WorkspaceStack: Codable, Sendable, Equatable {
+    public var stack: PrStack?
+    /// Why `gh stack` didn't contribute, when it didn't. The stack is then
+    /// derived from branch names and can't be merged from Yarvis.
+    public var ghStackError: String?
+    /// Why GitHub didn't, when it didn't: the reason each layer's status is blank.
+    public var prStackError: String?
+
+    public init(stack: PrStack?, ghStackError: String? = nil, prStackError: String? = nil) {
+        self.stack = stack
+        self.ghStackError = ghStackError
+        self.prStackError = prStackError
+    }
+}
+
+/// What a stack merge did.
+public struct StackMergeResult: Codable, Sendable, Equatable {
+    public var merged: Bool
+    /// What `gh` said, so a refusal keeps its reason.
+    public var output: String
+}
+
 /// One file that differs from the workspace's base branch.
 public struct ChangedFile: Codable, Sendable, Equatable, Hashable {
     public var path: String

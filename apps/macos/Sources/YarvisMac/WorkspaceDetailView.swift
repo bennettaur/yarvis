@@ -78,7 +78,7 @@ private struct WorkspaceHeader: View {
             if !detail.repos.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(detail.repos) { RepoChip(model: model, repo: $0, showsPath: !detail.codeInContainer) }
+                        ForEach(detail.repos) { RepoChip(model: model, repo: $0, hasCheckout: !detail.codeInContainer) }
                     }
                 }
             }
@@ -157,15 +157,23 @@ private struct WorkspaceNameHeading: View {
 private struct RepoChip: View {
     let model: WorkspaceDetailModel
     let repo: WorkspaceRepoDetail
-    /// False for a build whose code lives in a container: there is no worktree here to copy.
-    let showsPath: Bool
+    /// False for a build whose code lives in a container: there is no worktree here to copy or run in.
+    let hasCheckout: Bool
 
     var body: some View {
         HStack(spacing: 5) {
             Text(repo.repo.name).font(.caption.weight(.medium))
             Text(repo.branch).font(.caption.monospaced()).foregroundStyle(.secondary)
             RepoStatusChip(status: repo.status)
-            if showsPath { CopyButton(text: repo.worktreePath, help: "Copy the worktree's path") }
+            if hasCheckout {
+                CopyButton(text: repo.worktreePath, help: "Copy the worktree's path")
+                if let script = runScript(repo) {
+                    Button("Run") { model.openTab(.run(repo: repo.id)) }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .help(script)
+                }
+            }
             if repo.status == "error" {
                 Button("Setup log") { model.openTab(.setupLog(repo: repo.id)) }
                     .buttonStyle(.borderless)
@@ -533,6 +541,21 @@ private struct WorkspaceMainTabs: View {
                     Text("exit code \(code)").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
                 }
                 LogPane(text: wr?.setupLog ?? "No setup output.")
+            }
+        case .run(let repo):
+            let wr = model.repo(repo)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    Text("run · \(wr?.repo.name ?? "repo")")
+                    Text(wr?.repo.runScript ?? "").font(.caption.monospaced()).foregroundStyle(.tertiary)
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                if let controller = model.runs[repo] {
+                    TerminalHost(controller: controller).id(ObjectIdentifier(controller))
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
     }

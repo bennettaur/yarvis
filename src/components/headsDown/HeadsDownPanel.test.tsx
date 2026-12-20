@@ -38,6 +38,7 @@ const APPROVAL = {
   id: "q2",
   kind: "approval",
   question: "Heads-down mode wants to run mcp:slack:post_message.",
+  situation: "A heads-down pass called mcp:slack:post_message with its arguments.",
   options: ["approve", "deny"],
   action: "mcp:slack:post_message",
   toolArgs: { channel: "#billing-reviews", text: "Could someone review this?" },

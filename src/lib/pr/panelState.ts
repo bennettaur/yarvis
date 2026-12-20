@@ -41,7 +41,7 @@ function isTabKey(value: unknown): value is PrsTabKey {
  * says it's a number, so a deserializer that doesn't prove that is handing the
  * rest of the app a lie.
  */
-function isPrRef(value: unknown): value is PrRef {
+export function isPrRef(value: unknown): value is PrRef {
   if (typeof value !== "object" || value === null) return false;
   const ref = value as Record<string, unknown>;
   if (ref.provider === "github") {
@@ -73,7 +73,7 @@ function isHttpUrl(value: unknown): boolean {
  * detail view reloads everything else from the ref, so the remaining `PrSummary`
  * fields aren't worth gating a restore on.
  */
-function isPrSummary(value: unknown): value is PrSummary {
+export function isPrSummary(value: unknown): value is PrSummary {
   if (typeof value !== "object" || value === null) return false;
   const { ref, title, url } = value as Record<string, unknown>;
   return isPrRef(ref) && typeof title === "string" && isHttpUrl(url);
