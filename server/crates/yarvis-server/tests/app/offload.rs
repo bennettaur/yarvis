@@ -96,10 +96,10 @@ impl Offload {
         Self::build(max_concurrent, |state| state).await
     }
 
-    /// A queue that beats every 50ms and times a task out after one second.
-    async fn fast(max_concurrent: u32) -> Self {
+    /// A queue that beats every 50ms and times a task out after `timeout`.
+    async fn fast(max_concurrent: u32, timeout: Duration) -> Self {
         Self::build(max_concurrent, |state| {
-            state.with_timings(Duration::from_millis(50), Duration::from_secs(1))
+            state.with_timings(Duration::from_millis(50), timeout)
         })
         .await
     }
@@ -557,20 +557,24 @@ async fn fails_a_running_task_whose_server_stopped_and_starts_the_next() {
 
 #[tokio::test]
 async fn fails_a_task_that_runs_past_its_time_limit_and_starts_the_next() {
-    let offload = Offload::fast(1).await;
+    let offload = Offload::fast(1, Duration::from_secs(1)).await;
     let slow = offload.enqueue("slow", &[]).await;
-    let next = offload.enqueue("next", &[]).await;
+    offload.enqueue("next", &[]).await;
     let failed = offload.until_status(&slow["taskId"], "failed").await;
     assert!(
         failed["error"].as_str().unwrap().contains("timed out"),
         "{failed}"
     );
-    offload.until_status(&next["taskId"], "running").await;
+    // "next" times out a second later too, so wait on it starting, not on
+    // its status.
+    offload.until_started(2).await;
+    assert_eq!(offload.gate.started(), vec!["slow", "next"]);
 }
 
 #[tokio::test]
 async fn stops_a_task_cancelled_through_another_instance() {
-    let offload = Offload::fast(1).await;
+    // A timeout far past the test, so only the heartbeat can stop the task.
+    let offload = Offload::fast(1, Duration::from_secs(600)).await;
     let a = offload.enqueue("a", &[]).await;
     let b = offload.enqueue("b", &[]).await;
     offload.until_status(&a["taskId"], "running").await;
