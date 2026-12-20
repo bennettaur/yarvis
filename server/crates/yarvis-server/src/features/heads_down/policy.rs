@@ -31,7 +31,7 @@ use super::auto_approve::{
 };
 use super::merge_feedback::{
     MergeFeedbackLoader, MergeFeedbackResult, MergeSubject, PrFeedback, feedback_summary,
-    hand_off_feedback, holds_merge, with_handoffs,
+    hand_off_feedback, holds_merge, utf16_prefix, with_handoffs,
 };
 use super::service::{
     AutoApprovalInput, HeadsDownRun, QuestionInput, QuestionKind, denied_approval_exists,
@@ -43,11 +43,12 @@ use crate::features::chat::destructive_tools::{always_confirm, destructive};
 use crate::features::chat::tool_family::ToolFamily;
 use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequest, ApprovalRequested};
 use crate::features::pr::resolve_conflicts::SendInstruction;
-use crate::features::web::extract::strip_invisible;
+use crate::features::web::extract::{StrippedText, strip_invisible};
 use crate::features::work_streams::service::{OPEN_STREAM_STATUSES, ref_key_of};
 use crate::features::work_streams::ship::AFTER_MERGE_STAGES;
 use crate::features::work_streams::types::{PrProvider, TicketProvider, WorkStreamLinkRef};
 use crate::features::workspaces::service::get_repo;
+use crate::pty::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 
 /// Tools a pass never runs, so asking the user about them would be noise.
 /// Answers are recorded by the page; heads-down mode doesn't start, stop,
@@ -487,13 +488,18 @@ static MERGE_VERB: LazyLock<Regex> =
 
 /// Whether an instruction to a workspace's session asks it to merge a PR.
 /// "Resolve the merge conflicts" or "merge main into the branch" doesn't.
-/// Auto-merge and a merge queue count on their own, since a session can only
-/// apply them to its own PR; "enqueue" needs a PR named, like "merge" does.
+/// Any other mention of merging a PR counts, even "don't merge PR #12 until
+/// CI is green", which a session reads as a merge once CI is green: one
+/// missed here skips the feedback check, the working-hours hold and the
+/// merge alert. Invisible and fullwidth characters are read as the text they
+/// hide or stand for. Auto-merge and a merge queue count on their own, since
+/// a session can only apply them to its own PR; "enqueue" needs a PR named, like "merge" does.
 pub fn is_merge_instruction(instruction: Option<&str>) -> bool {
     let Some(instruction) = instruction.filter(|i| !i.is_empty()) else {
         return false;
     };
-    let text = NOT_A_PR_MERGE.replace_all(instruction, "");
+    let instruction = readable(instruction);
+    let text = NOT_A_PR_MERGE.replace_all(&instruction, "");
     if MERGES_LATER.is_match(&text) {
         return true;
     }
@@ -1479,12 +1485,14 @@ impl PassHooks {
             CallDecision::Ask => {}
         }
         if let Some(feedback) = feedback.filter(|_| held) {
-            let answer = self.hold_merge(tool, args, feedback).await?;
+            let answer = self
+                .hold_merge(tool, args, request.reason.as_deref(), feedback)
+                .await?;
             (self.on_changed)();
             return Ok(answer);
         }
-        let question = approval_question(tool);
-        let situation = approval_situation(tool, args);
+        let question = call_question(tool, args);
+        let situation = with_reason(approval_situation(tool, args), request.reason.as_deref());
         // A failed review is a no, never a reason to drop the question. A
         // merge outside working hours, a revert, a deploy and anything acting
         // on a factory PR are never the decision model's to allow.
@@ -1543,6 +1551,7 @@ impl PassHooks {
         &self,
         tool: &str,
         args: &Value,
+        pass_reason: Option<&str>,
         feedback: MergeFeedbackResult,
     ) -> sqlx::Result<ApprovalRequested> {
         let db = &self.db;
@@ -1583,9 +1592,14 @@ impl PassHooks {
             });
         }
         let (question, why) = match &feedback.unchecked {
-            Some(reason) => (
-                "Merge this PR? Heads down couldn't check it for open review feedback.".to_string(),
-                format!("Couldn't check the PR for open review feedback: {reason}."),
+            Some(unchecked) => (
+                held_merge_question(
+                    tool,
+                    args,
+                    "this PR",
+                    "Heads down couldn't check it for open review feedback.",
+                ),
+                format!("Couldn't check the PR for open review feedback: {unchecked}."),
             ),
             None => {
                 let labels: Vec<String> = prs
@@ -1594,18 +1608,27 @@ impl PassHooks {
                     .collect();
                 let summaries: Vec<String> = prs.iter().map(feedback_summary).collect();
                 (
-                    format!("Merge {}? It has open review feedback.", labels.join(", ")),
+                    held_merge_question(
+                        tool,
+                        args,
+                        &labels.join(", "),
+                        "It has open review feedback.",
+                    ),
                     format!("{}.", summaries.join(". ")),
                 )
             }
         };
-        let situation = format!("{why} {}", approval_situation(tool, args));
+        let situation = with_reason(
+            format!("{why} {}", approval_situation(tool, args)),
+            pass_reason,
+        );
         let review = MergeReview {
             prs: prs
                 .iter()
                 .map(|pr| serde_json::to_value(pr).expect("PR feedback serializes"))
                 .collect(),
             unchecked: feedback.unchecked.clone(),
+            instruction: displayed_session_text(tool, args),
         };
         ask_user(
             db,
@@ -1614,6 +1637,77 @@ impl PassHooks {
         )
         .await?;
         Ok(denied(QUEUED_FOR_APPROVAL))
+    }
+}
+
+/// At most this much of the pass's reason for a call goes into its situation.
+const MAX_REASON_IN_SITUATION: usize = 300;
+
+/// What a call would type into a workspace's session, for the user to
+/// approve. Line breaks become spaces as they do when typed, so model text
+/// can't start lines that pass for the app's own. Invisible characters can't
+/// be shown, so a note says how many the session would get. A session rejects
+/// text over `MAX_INSTRUCTION_CHARS`, so nothing it accepts is cut here.
+pub fn displayed_session_text(tool: &str, args: &Value) -> Option<String> {
+    // Outer `?`: not a call that types. Inner: one with no text argument.
+    let typed = sanitize_prompt_text(&session_text(tool, args)??);
+    let StrippedText { text, removed } = strip_invisible(&typed);
+    let total = text.chars().count();
+    let mut shown: String = text.chars().take(MAX_INSTRUCTION_CHARS).collect();
+    if total > MAX_INSTRUCTION_CHARS {
+        shown.push_str(&format!(
+            " [{} more characters not shown]",
+            total - MAX_INSTRUCTION_CHARS
+        ));
+    }
+    if removed > 0 {
+        shown.push_str(&format!(
+            " [plus {removed} invisible character{}, which the session would also get]",
+            if removed == 1 { "" } else { "s" }
+        ));
+    }
+    Some(shown)
+}
+
+fn workspace_label(args: &Value) -> String {
+    string_arg(args, "workspaceId")
+        .map_or_else(|| "a workspace".to_string(), |id| format!("workspace {id}"))
+}
+
+/// The approval question for a call. A call that types into a workspace's
+/// session says so and quotes the text, so the user approves what is sent.
+pub fn call_question(tool: &str, args: &Value) -> String {
+    match displayed_session_text(tool, args) {
+        Some(text) => format!(
+            "Heads-down mode wants to send this to {}'s session:\n\n{text}",
+            workspace_label(args)
+        ),
+        None => approval_question(tool),
+    }
+}
+
+/// The question for a merge held for review feedback. `hold_reason` says
+/// what about the PR holds it, as in "It has open review feedback."
+fn held_merge_question(tool: &str, args: &Value, merge_label: &str, hold_reason: &str) -> String {
+    match displayed_session_text(tool, args) {
+        Some(text) => format!(
+            "Send this to {}'s session? It mentions merging {merge_label}, so it is held. {hold_reason}\n\n{text}",
+            workspace_label(args)
+        ),
+        None => format!("Merge {merge_label}? {hold_reason}"),
+    }
+}
+
+/// The situation with the pass's own reason for the call appended, on one
+/// line, so it can't add lines that read as the app's.
+pub fn with_reason(situation: String, pass_reason: Option<&str>) -> String {
+    let reason = pass_reason.map(|r| sanitize_prompt_text(&strip_invisible(r).text));
+    match reason.filter(|r| !r.is_empty()) {
+        Some(reason) => format!(
+            "{situation}\nThe pass's reason: {}",
+            utf16_prefix(&reason, MAX_REASON_IN_SITUATION)
+        ),
+        None => situation,
     }
 }
 

@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import type { AttentionItem, AttentionNavTarget } from "../../lib/attention";
-import { answerQuestion, type MergeReview, type PrFeedback } from "../../lib/headsDown";
+import {
+  answerQuestion,
+  denialAnswer,
+  MAX_ANSWER_CHARS,
+  type MergeReview,
+  type PrFeedback,
+} from "../../lib/headsDown";
 import { AUTO_OPEN_ARMING_MS } from "../attention/PermissionRequestModal";
 
 /**
  * Asks the user about a merge heads-down mode held back because the PR has
  * open review feedback. Approve lets the merge run on the next pass. Review
- * denies it and opens the PR, so the user can look at the feedback themselves.
+ * denies it and opens the PR, and passes any directions the user typed to the
+ * next pass. When the held call is an instruction to a workspace's session
+ * (held because it mentions merging), the modal says so and shows its text.
  * Escape puts it away for now; it still waits under Needs you.
  */
 export default function MergeReviewDialog({
@@ -34,6 +42,7 @@ export default function MergeReviewDialog({
   const [busy, setBusy] = useState(false);
   const [armed, setArmed] = useState(armingMs <= 0);
   const [error, setError] = useState<string | null>(null);
+  const [directions, setDirections] = useState("");
   const reviewRef = useRef<HTMLButtonElement>(null);
   const firstPr = review.prs[0];
   const label = firstPr ? `${firstPr.repo}#${firstPr.number}` : "a PR";
@@ -64,7 +73,10 @@ export default function MergeReviewDialog({
     setBusy(true);
     setError(null);
     try {
-      await answerQuestion(review.questionId, { choice });
+      await answerQuestion(
+        review.questionId,
+        choice === "deny" ? denialAnswer(directions) : { choice },
+      );
       if (choice === "deny") {
         const [owner, repo] = firstPr?.repo.split("/") ?? [];
         // With no PR to open (one it couldn't check), the Heads down page has the merge.
@@ -80,10 +92,13 @@ export default function MergeReviewDialog({
     }
   };
 
-  const heading =
-    review.unchecked !== null
-      ? "Heads down wants to merge a PR it couldn't check for feedback"
-      : "Heads down wants to merge a PR with open feedback";
+  const instruction = review.instruction;
+  const sendsInstruction = instruction !== undefined;
+  const whichPr =
+    review.unchecked !== null ? "a PR it couldn't check for feedback" : "a PR with open feedback";
+  const heading = sendsInstruction
+    ? `Heads down wants to send an instruction that mentions merging ${whichPr}`
+    : `Heads down wants to merge ${whichPr}`;
   const disabled = busy || !armed;
 
   return (
@@ -92,13 +107,27 @@ export default function MergeReviewDialog({
       <div
         role="alertdialog"
         aria-modal="true"
-        aria-label={`Heads down wants to merge ${label}`}
+        aria-label={
+          sendsInstruction
+            ? `Heads down wants to send an instruction about ${label}`
+            : `Heads down wants to merge ${label}`
+        }
         className="relative flex max-h-[85vh] w-[600px] max-w-full flex-col rounded-lg border-2 border-amber-500/70 bg-zinc-900 shadow-2xl"
       >
         <div className="space-y-3 overflow-y-auto px-5 py-4">
           <div className="text-xs font-semibold uppercase tracking-wide text-amber-300">
             {heading}
           </div>
+          {sendsInstruction && (
+            <div>
+              <div className="text-xs text-zinc-400">
+                It would send this to the workspace's session:
+              </div>
+              <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-zinc-950 p-2 text-sm text-zinc-200 [overflow-wrap:anywhere]">
+                {instruction}
+              </pre>
+            </div>
+          )}
           {review.unchecked !== null && (
             <p className="text-sm text-zinc-300">
               It couldn't check the PR for open review feedback: {review.unchecked}
@@ -107,6 +136,16 @@ export default function MergeReviewDialog({
           {review.prs.map((pr) => (
             <PrFeedbackView key={`${pr.repo}#${pr.number}`} pr={pr} />
           ))}
+          <textarea
+            value={directions}
+            onChange={(e) => setDirections(e.target.value)}
+            disabled={disabled}
+            placeholder="If you don't approve, what should heads down do instead? (optional)"
+            aria-label="Directions with a denial"
+            maxLength={MAX_ANSWER_CHARS}
+            rows={2}
+            className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-sm"
+          />
           {error && <p className="text-sm text-red-300">{error}</p>}
           {more > 0 && (
             <p className="text-xs text-zinc-500">
@@ -122,7 +161,7 @@ export default function MergeReviewDialog({
             onClick={() => void answer("deny")}
             className="rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
           >
-            Review, don't merge
+            {sendsInstruction ? "Review, don't send" : "Review, don't merge"}
           </button>
           <button
             type="button"
@@ -130,7 +169,7 @@ export default function MergeReviewDialog({
             onClick={() => void answer("approve")}
             className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
           >
-            Approve merge
+            {sendsInstruction ? "Approve sending it" : "Approve merge"}
           </button>
         </footer>
       </div>
