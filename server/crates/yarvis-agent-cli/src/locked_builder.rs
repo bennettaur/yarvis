@@ -188,11 +188,12 @@ const UNWRITABLE_SHARED_FOLDERS: [&str; 2] = ["/private/var/folders", "/Volumes"
 
 /// What the user's other sessions keep in [`claude_code_tmp`] that a builder's
 /// commands are denied: each project's task output (`-<project path>`) and
-/// session scratchpads (`s`). Its caches and build folders there have
-/// arbitrary names, so they stay open. Denying these is only safe with
+/// session scratchpads (`s`), and Claude Code's own edit diffs and plugin
+/// staging, which its sandbox denies to the user's sessions too. Their caches
+/// and build folders there have arbitrary names, so they stay open. Denying these is only safe with
 /// [`CLAUDE_CODE_TMPDIR_ENV`] set, or the builder's own task output lands in
 /// a `-*` folder and every command fails (checked against 2.1.353).
-const OTHER_SESSIONS_TMP: [&str; 2] = ["-*", "s"];
+const OTHER_SESSIONS_TMP: [&str; 4] = ["-*", "s", "bash-edit-diff", "plugin-tool-staging"];
 
 /// Moves Claude Code's own temp files (task output, notes, its messaging
 /// socket) to [`LockedBuilderPaths::claude_tmp`]. It doesn't move the
@@ -257,12 +258,12 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
         )
         .chain(edit_denies)
         .collect();
-    // The home folder is denied as a whole, and the credential folders again
-    // by name, so an allowed folder above one never re-opens it.
     let other_sessions_tmp: Vec<String> = OTHER_SESSIONS_TMP
         .iter()
         .map(|name| format!("{}/{name}", claude_code_tmp()))
         .collect();
+    // The home folder is denied as a whole, and the credential folders again
+    // by name, so an allowed folder above one never re-opens it.
     let deny_read: Vec<String> = std::iter::once(home.to_path_buf())
         .chain(SECRET_HOME_PATHS.iter().map(|p| home.join(p)))
         .chain(SHARED_FOLDERS.iter().map(PathBuf::from))
@@ -858,9 +859,11 @@ mod tests {
             gh_socket: Path::new("/tmp/yarvis-gh/a.sock"),
             server_program: Path::new("/Applications/Yarvis.app/yarvis-server"),
             readable,
-            claude_tmp: Path::new("/Users/someone/.yarvis/factory-locked/ws1/tmp"),
+            claude_tmp: Path::new(CLAUDE_TMP),
         })
     }
+
+    const CLAUDE_TMP: &str = "/Users/someone/.yarvis/factory-locked/ws1/tmp";
 
     fn strings(value: &Value) -> Vec<&str> {
         value
@@ -933,16 +936,20 @@ mod tests {
         let settings = settings_for(Path::new("/Users/someone/w/ws1"), &[]);
         let filesystem = &settings["sandbox"]["filesystem"];
         let shared = claude_code_tmp();
-        assert!(
-            strings(&filesystem["allowRead"])
-                .contains(&"/Users/someone/.yarvis/factory-locked/ws1/tmp")
-        );
+        assert!(strings(&filesystem["allowRead"]).contains(&CLAUDE_TMP));
         for list in ["denyRead", "denyWrite"] {
             let denied = strings(&filesystem[list]);
-            for path in [format!("{shared}/-*"), format!("{shared}/s")] {
+            for name in ["-*", "s", "bash-edit-diff", "plugin-tool-staging"] {
+                let path = format!("{shared}/{name}");
                 assert!(denied.contains(&path.as_str()), "{list} {path}: {denied:?}");
             }
+            // Denying either breaks every Bash call.
             assert!(!denied.contains(&shared.as_str()), "{list}: {denied:?}");
+            assert!(!denied.contains(&CLAUDE_TMP), "{list}: {denied:?}");
+        }
+        let deny_write = strings(&filesystem["denyWrite"]);
+        for path in ["/private/var/folders", "/Volumes"] {
+            assert!(deny_write.contains(&path), "{path}: {deny_write:?}");
         }
     }
 
@@ -977,10 +984,7 @@ mod tests {
             .unwrap()
             .iter()
             .map(|root| root.as_str().unwrap())
-            .filter(|root| {
-                *root != claude_code_tmp()
-                    && *root != "/Users/someone/.yarvis/factory-locked/ws1/tmp"
-            })
+            .filter(|root| *root != claude_code_tmp() && *root != CLAUDE_TMP)
             .map(shell_quote)
             .collect();
         assert_eq!(

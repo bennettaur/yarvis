@@ -494,8 +494,8 @@ fn merge_settings(locked: &mut Value, extra: &Value) {
     }
 }
 
-/// `dir`, created mode 0700 when missing, refused when it is a link or
-/// another user's.
+/// `dir`, created mode 0700 when missing and tightened to 0700 when looser.
+/// Refused when it is a link or another user's.
 fn create_private_dir(dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(dir)
@@ -651,6 +651,31 @@ mod tests {
     }
 
     #[test]
+    fn a_private_folder_is_made_tightened_and_never_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = base.path().join("tmp");
+        create_private_dir(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        std::fs::write(dir.join("kept"), "x").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        create_private_dir(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert!(dir.join("kept").exists());
+        let elsewhere = base.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        assert!(create_private_dir(&link).is_err());
+        assert_eq!(mode(&elsewhere), 0o755);
+        let file = base.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(create_private_dir(&file).is_err());
+    }
+
+    #[test]
     fn a_worktree_whose_git_file_was_rewritten_gets_no_launch() {
         let base = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -749,6 +774,18 @@ mod tests {
             let mode = std::fs::metadata(&claude_tmp).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
         }
+        // The folder Claude Code is told to use is one its commands may read,
+        // or every command fails on its own output file.
+        let settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(script_file.start_dir.with_file_name(SETTINGS_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            settings["sandbox"]["filesystem"]["allowRead"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(claude_tmp.to_string_lossy().into_owned()))
+        );
         assert!(script.contains(" 'GIT_CEILING_DIRECTORIES=/Users/someone/w' "));
         assert!(script.contains(" 'GIT_CONFIG_KEY_2=core.fsmonitor' 'GIT_CONFIG_VALUE_2=false' "));
         // Hooks stay on, so a builder's commits run the repo's pre-commit checks.

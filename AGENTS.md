@@ -535,7 +535,12 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   Yarvis's hooks and grants in its own settings file at each start, so a
   hook or grant added there reaches it too. It starts with no login shell, from an
   empty folder of the server's (`pty/locked.rs`), since a shell's startup
-  and prompt act on the folder they open in, outside any sandbox. A locked
+  and prompt act on the folder they open in, outside any sandbox. Its
+  Claude Code keeps its own temp files in a folder beside its settings
+  (`CLAUDE_CODE_TMPDIR`), which is what lets its commands be denied what
+  other sessions keep in the shared `/private/tmp/claude-<uid>`
+  (`OTHER_SESSIONS_TMP`): without it, its own command output lands there and
+  every command fails. A locked
   builder's sandbox blocks loopback, so its `gh` reaches the session
   listener through a Unix socket of its own (`pty/gh_socket.rs`), the one
   socket its sandbox allows. It serves only `/ingest/github-read`, only for
