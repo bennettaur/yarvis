@@ -25,7 +25,7 @@ use super::notes::{brief_with_notes, notes_started, send_step_message};
 use super::protocol::{
     NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP, NEXT_AFTER_VAGUE, NO_LONGER_LIVE,
     OPEN_QUESTION_BLOCKS_DONE, PLANNER_PREAMBLE, planner_steps, refine_again_message,
-    send_back_message,
+    send_back_message, ticket_heading,
 };
 use super::report::{ReportError, lock_live, ticket};
 use super::requests::{
@@ -126,6 +126,9 @@ pub async fn question_rounds_asked<'e>(db: impl PgExecutor<'e>, run_id: Uuid) ->
 /// the workspace was being created.
 pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<Started, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
+    if let Some(reason) = run.unreadable_line() {
+        return Ok(Started::Refused(reason));
+    }
     let settings = RefineSettings::of(run);
     let (brief, notes_through) =
         brief_with_notes(db, run.id, planner_brief(run, settings.max_question_rounds))
@@ -160,7 +163,7 @@ pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<S
         Ok(true) => {
             start_kick_off(state, workspace.id);
             notes_started(state, run.id, workspace.id, notes_through).await;
-            Ok(Started::Started)
+            Ok(Started::Running)
         }
         Ok(false) => Ok(Started::Cancelled),
         Err(e) => Err(e.to_string()),
@@ -178,7 +181,7 @@ fn planner_brief(run: &FactoryRun, question_rounds: u32) -> String {
         "{PLANNER_PREAMBLE}
 ## The ticket
 
-{owner}/{repo} issue #{number}: {url}
+{heading}
 
 {warning}
 
@@ -187,10 +190,13 @@ Title: {title}
 {body}
 
 {steps}",
-        owner = run.repo_owner,
-        repo = run.repo_name,
-        number = run.source_number,
-        url = run.source_url,
+        heading = ticket_heading(
+            &run.repo_owner,
+            &run.repo_name,
+            run.source_number,
+            &run.source_url,
+            run.queued_by == "feeder",
+        ),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),
@@ -602,13 +608,22 @@ pub(super) async fn fail_from_request(
     if !record_answer(&mut tx, request.id, text, Some(FAIL_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
-    let mut bells = fail_run_in(&mut tx, run.id, error)
-        .await?
-        .unwrap_or_default();
+    let failed = fail_run_in(&mut tx, run.id, error).await?;
+    let ended_here = failed.is_some();
+    let mut bells = failed.unwrap_or_default();
     tx.commit().await?;
     bells.push(request.id);
     clear_request_bells(db, &bells).await;
     stop_run_sessions(state, run.id, [run.workspace_id, run.planning_workspace_id]).await;
+    // An app-identity run may already have the bot's PR open: it goes too.
+    if ended_here {
+        super::app_identity::approve::retire_bot_pr(
+            state,
+            &run,
+            "The user failed this factory run in Yarvis.",
+        )
+        .await;
+    }
     tick_soon(state);
     Ok(Answered::Failed)
 }

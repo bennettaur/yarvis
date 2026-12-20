@@ -37,6 +37,17 @@ const EXPORT_TIMEOUT: Duration = Duration::from_secs(120);
 /// review fails rather than read part of it.
 const MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
 
+/// The lock every fetch into `repo_id`'s snapshot repo holds.
+pub fn snapshot_lock(repo_id: uuid::Uuid) -> String {
+    format!("factory-snapshot:{repo_id}")
+}
+
+/// Where the snapshot repo keeps container run `run_id`'s PR branch, for
+/// its publishes.
+pub fn published_ref(run_id: uuid::Uuid) -> String {
+    format!("refs/factory/published/{run_id}")
+}
+
 /// The server-owned bare repo the factory reviews `repo_id`'s PRs from,
 /// beside `settings.json` like the server's other state. Its git data is the
 /// folder's `.git`, so the runner's symlink scan covers it.
@@ -60,6 +71,9 @@ pub struct Checkout<'a> {
     pub target_branch: &'a str,
     pub clone: &'a Path,
     pub worktree: &'a Path,
+    /// The build workspace's `code_in_container`, read from the database:
+    /// there is no host checkout to check for tampering.
+    pub code_in_container: bool,
     /// The lock fetches into `repo` take.
     pub repo_lock: String,
 }
@@ -107,7 +121,7 @@ const HARDENING: [&str; 8] = [
 /// Runs git on the snapshot repo with no work tree. `--git-dir` names it
 /// outright, and the repo folder is the working directory so the runner's
 /// symlink scan covers it.
-async fn run_git(
+pub(crate) async fn run_git(
     runner: &dyn GitRunner,
     repo: &Path,
     args: &[&str],
@@ -172,7 +186,11 @@ pub async fn take(
     let runner = state.workspaces.git();
     let repo = checkout.repo;
 
-    let findings = check_before_write(runner, checkout.clone, checkout.worktree).await;
+    let findings = if checkout.code_in_container {
+        Vec::new()
+    } else {
+        check_before_write(runner, checkout.clone, checkout.worktree).await
+    };
     if !findings.is_empty() {
         return Err(format!(
             "the build's checkout shows signs of tampering: {}",
@@ -328,7 +346,7 @@ pub async fn take(
 
 /// Makes the snapshot repo on first use: an empty bare repo that borrows no
 /// objects from anywhere.
-async fn ensure_repo(runner: &dyn GitRunner, repo: &Path) -> Result<(), String> {
+pub(crate) async fn ensure_repo(runner: &dyn GitRunner, repo: &Path) -> Result<(), String> {
     if repo.join(".git").join("HEAD").is_file() {
         return Ok(());
     }
@@ -348,7 +366,7 @@ async fn ensure_repo(runner: &dyn GitRunner, repo: &Path) -> Result<(), String> 
 
 /// What the head's tree holds, from `ls-tree -r -l -z`: the total size of
 /// its files, and its symlinks, which the export leaves out.
-struct TreeListing {
+pub(crate) struct TreeListing {
     bytes: u64,
     links: Vec<String>,
     /// Every path, links and submodules included.
@@ -389,7 +407,7 @@ fn parse_tree_listing(listing: &str) -> TreeListing {
 /// first, so one past the cap is never written. `--worktree-attributes`
 /// makes the archive take attributes from the empty-tree source too; without
 /// it, archive reads the commit's own `.gitattributes`, filters included.
-async fn export(
+pub(crate) async fn export(
     runner: &dyn GitRunner,
     repo: &Path,
     sha: &str,

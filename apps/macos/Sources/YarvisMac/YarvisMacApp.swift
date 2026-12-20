@@ -4,9 +4,13 @@ import YarvisClient
 
 @main
 struct YarvisMacApp: App {
-    @State private var app = AppModel()
+    @State private var app: AppModel
+    @State private var quickChat: QuickChatController
 
     init() {
+        let app = AppModel()
+        _app = State(initialValue: app)
+        _quickChat = State(initialValue: QuickChatController(app: app))
         // Run from `swift run` there is no bundle telling macOS this is a
         // regular app, so it would open with no Dock icon or focus.
         NSApplication.shared.setActivationPolicy(.regular)
@@ -17,18 +21,26 @@ struct YarvisMacApp: App {
     var body: some Scene {
         // One main window, not a WindowGroup: every window shares the one
         // connection, so a second one would only duplicate the first.
-        Window("Yarvis", id: "main") {
+        Window("Yarvis", id: mainWindowId) {
             RootView()
                 .environment(app)
                 .frame(minWidth: 820, minHeight: 520)
                 .task { app.restore() }
         }
-        .commands { AppCommands(app: app) }
+        .commands { AppCommands(app: app, quickChat: quickChat) }
 
         Window("Keyboard Shortcuts", id: "shortcuts") {
             KeyboardShortcutsView()
         }
         .windowResizability(.contentSize)
+
+        MenuBarExtra {
+            MenuBarMenu(quickChat: quickChat)
+                .environment(app)
+        } label: {
+            MenuBarLabel()
+                .environment(app)
+        }
 
         Window("Yarvis Web", id: "web") {
             if let server = app.server {
@@ -222,10 +234,26 @@ struct CodePromptView: View {
     }
 }
 
+/// Brings the main window forward, leaving the panel and the web UI window
+/// alone. False when it was closed, which only a view can reopen.
+@MainActor @discardableResult
+func showMainWindow() -> Bool {
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    let main = NSApplication.shared.windows.first {
+        !($0 is NSPanel) && $0.identifier?.rawValue.hasPrefix(mainWindowId) == true
+    }
+    main?.makeKeyAndOrderFront(nil)
+    return main != nil
+}
+
+/// The id of the main window; its AppKit identifier starts with it.
+let mainWindowId = "main"
+
 /// The menu bar. Items that show something in the main window open it
 /// first, since closing it leaves the app signed in with nothing on screen.
 struct AppCommands: Commands {
     let app: AppModel
+    let quickChat: QuickChatController
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
@@ -265,6 +293,8 @@ struct AppCommands: Commands {
             Divider()
             Button("Attention") { inMainWindow { app.attentionOpen.toggle() } }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
+            Button("Omni Chat") { quickChat.toggle() }
+                .disabled(app.client == nil)
         }
         CommandGroup(replacing: .help) {
             Button("Keyboard Shortcuts") { openWindow(id: "shortcuts") }
@@ -276,7 +306,7 @@ struct AppCommands: Commands {
 
     /// Brings the main window forward (reopening it if closed), then acts.
     private func inMainWindow(_ action: () -> Void) {
-        openWindow(id: "main")
+        openWindow(id: mainWindowId)
         action()
     }
 }

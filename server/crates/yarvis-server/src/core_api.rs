@@ -28,6 +28,7 @@ use crate::auth::fresh::Fresh;
 use crate::auth::{Admin, Authed, Read, Scope, Terminal};
 use crate::error::ApiError;
 use crate::factory_lines::{self, FactoryLine};
+use crate::features::factory::containers::launch;
 use crate::features::factory::lines::check_repos_registered;
 use crate::harness::AgentHarness;
 use crate::settings::{BackendSwitchError, TextField};
@@ -72,6 +73,7 @@ pub const COMMANDS: &[(&str, Scope)] = &[
     ("set_channel_messaging", Scope::Admin),
     ("set_factory_lines", Scope::Admin),
     ("set_factory_in_flight_warning", Scope::Admin),
+    ("set_factory_github_app_client_id", Scope::Admin),
     ("set_attention_animation", Scope::Admin),
     ("set_secret_backend", Scope::Admin),
     // A read, but admin-only: it names the database host and role.
@@ -168,7 +170,71 @@ async fn pty_command(
         }
     }
     let args = read_args(body).await?;
-    pty::core::run(&state.pty, &command, args).await
+    // A container build's agent tab is the core's: stopping it is recorded so
+    // the factory doesn't bring it straight back, and starting it resumes the
+    // session in the container, never a host one.
+    if let Some(workspace_id) = container_tab_workspace(&command, &args) {
+        let outcome = if command == "pty_kill" {
+            launch::user_stopped(&state, workspace_id).await
+        } else {
+            launch::user_resumed(&state, workspace_id).await
+        };
+        let handled = match outcome {
+            Ok(handled) => handled,
+            // Killing is always safe, so a stop the database can't record
+            // still kills the session. A start fails closed.
+            Err(launch::TabError::Failed(cause)) if command == "pty_kill" => {
+                tracing::warn!(
+                    "[core] couldn't record the stop of {workspace_id}'s session: {cause}"
+                );
+                false
+            }
+            Err(launch::TabError::Refused(why)) => return Err(ApiError::bad_request(why)),
+            Err(launch::TabError::Failed(cause)) => return Err(ApiError::internal(cause)),
+        };
+        if handled {
+            return Ok(None);
+        }
+    }
+    let builder = if command == "pty_start_claude" {
+        Some(starts_factory_builder(&state, &args).await?)
+    } else {
+        None
+    };
+    pty::core::run(&state.pty, &command, args, builder).await
+}
+
+/// The workspace whose agent tab a `pty_kill` or `pty_start_claude` names.
+fn container_tab_workspace(command: &str, args: &Value) -> Option<uuid::Uuid> {
+    let raw = match command {
+        "pty_kill" => args.get("id")?.as_str()?.strip_prefix("ws-claude:")?,
+        "pty_start_claude" => args.get("workspaceId")?.as_str()?,
+        _ => return None,
+    };
+    uuid::Uuid::parse_str(raw).ok()
+}
+
+/// How an agent session in the workspace a `pty_start_claude` names
+/// launches: as a factory builder on the GitHub App, locked or not, or as
+/// the user's own. A session started there takes the builder's terminal, so
+/// it gets the builder's narrowed credentials and lockdown. Refused when that
+/// can't be read, rather than starting it with the user's.
+async fn starts_factory_builder(
+    state: &AppState,
+    args: &Value,
+) -> Result<crate::pty::FactoryBuilder, ApiError> {
+    let raw = args
+        .get("workspaceId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    crate::features::core::validate_workspace_id(raw).map_err(ApiError::bad_request)?;
+    // Factory workspaces are rows, so an id that isn't a row id isn't one.
+    let Ok(workspace_id) = uuid::Uuid::parse_str(raw) else {
+        return Ok(crate::pty::FactoryBuilder::No);
+    };
+    crate::features::factory::app_identity::workspace_factory_builder(&state.db, workspace_id)
+        .await
+        .map_err(ApiError::internal)
 }
 
 async fn read_args(body: Body) -> Result<Value, ApiError> {
@@ -440,6 +506,7 @@ fn run(state: &AppState, command: &str, args: Value) -> Result<Option<Value>, Ap
         "set_jira_email" => text(TextField::JiraEmail, args),
         "set_google_client_id" => text(TextField::GoogleClientId, args),
         "set_color_theme" => text(TextField::ColorTheme, args),
+        "set_factory_github_app_client_id" => text(TextField::FactoryGithubAppClientId, args),
         "set_telegram_otp_window_minutes" => {
             let Optional::<u32> { value: v } = parse(args)?;
             settings

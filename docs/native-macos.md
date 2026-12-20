@@ -38,6 +38,13 @@ Native:
 - Chat: tabs with concurrent turns, queued messages, reasoning, effort, tool
   cards, edit and resend, the approval bar, artifacts and the MCP
   connection bar.
+- Omni Chat: a floating `NSPanel` (`QuickChatPanel.swift`) on a thread
+  from `ChatModel.detachedThread()`, summoned by Control-Shift-Space
+  through Carbon's `RegisterEventHotKey` (`GlobalHotKey.swift`;
+  `parseHotKey` in `HotKey.swift` reads the Tauri app's accelerator),
+  and a `MenuBarExtra` (`MenuBarItem.swift`) with the attention count.
+  Turns carry `context` in the web's `[tab] Viewing the … tab` form
+  (`OmniChatContext.swift`).
 - Omni: the canvas, the Builder and saved layouts. The model's prose and
   spec patches are split, patched and prompted as `@json-render/core`
   does (`OmniSpec.swift`), except that an array index more than one past
@@ -54,8 +61,13 @@ Native:
   surface in the web's shape.
 - Workspaces: the list, the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
-  with review comments, and the editor. The PR checks tab reads the PR's
-  live detail and hands failing checks to the agent
+  with review comments, and the editor. A diff tab reads the file
+  (`GET .../file`) beside its patch (`GET .../diff`) and rebuilds the old
+  version by applying the patch in reverse (`reverseApplyPatch`), so it
+  shows in the review's `ReviewCodeView`. When the file can't be read as
+  text or the patch doesn't match it, the tab draws the patch as rows. The
+  web's `ReviewDiffBody` draws the patch rows in every case. The PR checks
+  tab reads the PR's live detail and hands failing checks to the agent
   (`POST /api/pr/fix-checks`, the same `AgentHandOff` as conflicts); the
   Stack tab reads and merges through
   `/api/workspaces/{id}/repos/{repoId}/stack` (`WorkspaceStack`,
@@ -85,7 +97,13 @@ Native:
   turns a patch into rows, and with the file's text at the head
   (`{PR}/content?path=&ref=`) rebuilds the old file so the code between
   hunks can be unfolded; without it only the patch's lines show. The
-  place (provider, list, open PR) is kept per server.
+  place (provider, list, open PR) is kept per server. The open PR
+  re-reads `{PR}` and `/api/pr/stack` every minute while the app is
+  active (the server sends no event for a provider's checks or
+  reviews), and `{PR}/files` plus the viewed set when the head moves.
+  The list filter, row order for the arrow keys (`filterPrs`,
+  `visiblePrOrder`, `stepSelection`) and N's next unviewed file
+  (`nextUnviewedFile`) are in `PrsLogic.swift`.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the server's
@@ -295,7 +313,9 @@ A chat turn is `POST /api/chat` answered as SSE (`delta`, `tool_call`,
 `tool_result`, `tool_approval_request`, `error`, `done`), read through
 `URLSession.bytes`; cancelling the request stops the turn. The body
 carries `reasoning` and `effort` only when set, and `effort` only for a
-model the catalogue tags `reasoning` (`modelTakesEffort`). The attention
+model the catalogue tags `reasoning` (`modelTakesEffort`). Omni Chat's
+turns add `context`, the screen description, capped at 7,000 characters
+as the web caps it, under the server's 8,000. The attention
 stream (`/api/attention/stream`) replays nothing, so the list is reloaded
 each time it reconnects, and every 30 seconds for anything it missed.
 

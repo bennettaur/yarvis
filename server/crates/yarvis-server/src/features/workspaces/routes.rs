@@ -26,6 +26,8 @@ use super::service::{
 use super::tracker::RepoTracker;
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::factory_lines::BuilderIsolation;
+use crate::features::factory::app_identity::GithubIdentity;
 use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
 
 mod views;
@@ -92,10 +94,12 @@ fn db(state: &AppState) -> ApiResult<&sqlx::PgPool> {
 }
 
 /// An error the service wrote for the user, with a status by kind:
-/// "not found" is 404, "being archived" 409, anything else 400.
+/// "not found" is 404, "being archived" 409, a missing scope 403, anything /// else 400.
 fn error_status(e: WorkspaceError) -> ApiError {
     match e {
-        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) => e.into(),
+        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) | WorkspaceError::Forbidden(_) => {
+            e.into()
+        }
         other => {
             let message = other.to_string();
             let status = if message.contains("not found") {
@@ -113,7 +117,9 @@ fn error_status(e: WorkspaceError) -> ApiError {
 /// A 400 with the service's message.
 fn bad_request(e: WorkspaceError) -> ApiError {
     match e {
-        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) => e.into(),
+        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) | WorkspaceError::Forbidden(_) => {
+            e.into()
+        }
         other => ApiError::bad_request(other.to_string()),
     }
 }
@@ -242,6 +248,14 @@ struct UpdateRepoBody {
     /// Null goes back to the app's defaults; leaving it out keeps it.
     #[serde(default)]
     verification_checks: Patch<Vec<String>>,
+    /// `user` or `app`: how factory builds on this repo reach GitHub.
+    github_identity: Option<GithubIdentity>,
+    /// The least builder isolation factory runs on this repo get. Null
+    /// clears the floor; leaving it out keeps it.
+    #[serde(default)]
+    min_builder_isolation: Patch<BuilderIsolation>,
+    /// Whether the repo builds and tests on Linux.
+    container_builds: Option<bool>,
 }
 
 async fn update_repo(
@@ -267,6 +281,9 @@ async fn update_repo(
         tracker,
         playbooks: validated_playbooks(body.playbooks)?,
         verification_checks,
+        github_identity: body.github_identity,
+        min_builder_isolation: body.min_builder_isolation.into_option(),
+        container_builds: body.container_builds,
     };
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());
@@ -458,6 +475,10 @@ async fn create_workspace(State(state): State<AppState>, body: Bytes) -> ApiResu
             brief,
             harness: body.harness,
             denied_tools: Vec::new(),
+            factory_app_builder: false,
+            factory_builder_isolation: None,
+            // Only the factory engine makes a container build's workspace.
+            code_in_container: false,
         },
     )
     .await

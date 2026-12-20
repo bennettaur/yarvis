@@ -57,6 +57,18 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         #expect(d.summaryRow.repoNames == ["api"])
     }
 
+    @Test func codeInContainerDecodesAndDefaultsToFalseForOlderServers() throws {
+        let inContainer = try JSONDecoder().decode(WorkspaceDetail.self, from: json(
+            #"{"id":"w","name":"W","status":"active","rootPath":"/w","codeInContainer":true}"#))
+        #expect(inContainer.codeInContainer)
+        let older = try JSONDecoder().decode(WorkspaceDetail.self, from: json(
+            #"{"id":"w","name":"W","status":"active","rootPath":"/w"}"#))
+        #expect(!older.codeInContainer)
+        let rows = try JSONDecoder().decode([WorkspaceSummary].self, from: json(
+            #"[{"id":"a","name":"A","status":"active","rootPath":"/w/a","codeInContainer":true}]"#))
+        #expect(rows.first?.codeInContainer == true)
+    }
+
     @Test func provisionEventsDecodeByType() throws {
         #expect(try ProvisionEvent.decode(json(#"{"type":"repo-start","workspaceRepoId":"x","repo":"api"}"#))
             == .repoStart(workspaceRepoId: "x", repo: "api"))

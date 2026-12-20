@@ -774,6 +774,7 @@ fn writes_the_settings_at_the_workspace_root_keeping_the_users_keys() {
         root_path: root.clone(),
         repos: vec![],
         denied_tools: Vec::new(),
+        code_in_container: false,
     });
     let written: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
@@ -797,6 +798,7 @@ fn a_workspaces_denied_tools_join_the_users_deny_rules_once() {
         root_path: root.clone(),
         repos: vec![],
         denied_tools: vec!["Bash".into(), "WebFetch".into()],
+        code_in_container: false,
     };
     // Written twice, as a re-provision does.
     write_claude_settings(&settings);
@@ -807,5 +809,50 @@ fn a_workspaces_denied_tools_join_the_users_deny_rules_once() {
     assert_eq!(
         written["permissions"],
         json!({ "allow": ["Read"], "deny": ["WebFetch", "Bash"] })
+    );
+}
+
+#[test]
+fn a_denied_read_of_a_home_path_also_goes_in_the_sandbox_deny_read_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let settings = WorkspaceForSettings {
+        id: WORKSPACE_ID.into(),
+        root_path: root.clone(),
+        repos: vec![],
+        denied_tools: yarvis_server::features::factory::app_identity::BUILDER_DENIED_READS
+            .map(String::from)
+            .into(),
+        code_in_container: false,
+    };
+    write_claude_settings(&settings);
+    write_claude_settings(&settings);
+    let written: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    let deny = written["permissions"]["deny"].as_array().unwrap();
+    assert!(deny.contains(&json!("Read(~/.config/gh/**)")), "{deny:?}");
+    assert!(
+        deny.contains(&json!("Read(~/.git-credentials)")),
+        "{deny:?}"
+    );
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let deny_read: Vec<&str> = written["sandbox"]["filesystem"]["denyRead"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for path in [".config/gh", ".git-credentials", ".config/git/credentials"] {
+        let full = home.join(path);
+        let count = deny_read
+            .iter()
+            .filter(|p| **p == full.to_str().unwrap())
+            .count();
+        assert_eq!(count, 1, "{deny_read:?}");
+    }
+    assert!(
+        deny_read.iter().all(|p| !p.contains('*')),
+        "globs stay with the Read rules: {deny_read:?}"
     );
 }

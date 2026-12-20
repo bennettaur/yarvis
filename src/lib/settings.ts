@@ -40,6 +40,9 @@ export interface Settings {
   jiraEmail: string | null;
   /** Google Cloud OAuth client id for the calendar integration. */
   googleClientId: string | null;
+  /** Client ID of the GitHub App factory builds use on repos set to it. Only
+   *  the admin core command writes it. */
+  factoryGithubAppClientId: string | null;
   /** Re-auth window, in minutes, for the Telegram bot's OTP gate; null means
    *  the default applies. The chat-id allowlist itself stays in the Keychain
    *  (`lib/keychain`'s `telegram_allowed_chat_ids`) — it's the bot's only
@@ -87,6 +90,20 @@ export interface Settings {
 export type FactoryLinePriority = "low" | "normal" | "high" | "urgent";
 export type FactoryLineInFlightMode = "hold" | "warn";
 
+/** A line's feeder; mirrors `Feeder` in the server's `factory_lines.rs`. */
+export interface FactoryLineFeeder {
+  kind: "github-issues";
+  /** One of the line's repo ids. */
+  repo: string;
+  /** Numeric GitHub user ids whose issues it may feed. Ids, not logins: a freed
+   *  login can be taken by someone else. */
+  authorIds: number[];
+  /** How many fed tickets the line keeps queued. */
+  keepQueued: number;
+  /** Only issues carrying every one of these labels. Empty means any. */
+  labels: string[];
+}
+
 /** One factory line; mirrors `FactoryLine` in the server's `factory_lines.rs`. */
 export interface FactoryLine {
   /** Lower-case letters, digits and dashes. Runs record it. */
@@ -117,7 +134,47 @@ export interface FactoryLine {
   /** How many times the PR reviewer may send the PR back to the builder
    *  before the user decides. 0 sends its first fix to the user. */
   fixRounds: number;
+  /** Keeps the line's queue topped up from GitHub issues. Absent or null for none. */
+  feeder?: FactoryLineFeeder | null;
+  /** Whether a fed ticket waits for the user to start it. The server treats a
+   *  missing value as true. */
+  confirmFed?: boolean;
+  /** How the line's builders are kept from the user's credentials. The
+   *  server treats a missing value as `host`. */
+  builderIsolation?: BuilderIsolation;
+  /** What a container builder's model calls are sent with. The server
+   *  treats a missing value as `apiKey`. */
+  containerCredential?: ContainerCredential;
+  /** The model server a `local` credential sends to, on loopback. */
+  localModelUrl?: string | null;
 }
+
+/** Mirrors the server's `ContainerCredential`. */
+export type ContainerCredential = "apiKey" | "oauthToken" | "local";
+
+export const CONTAINER_CREDENTIALS: readonly ContainerCredential[] = [
+  "apiKey",
+  "oauthToken",
+  "local",
+];
+
+export const CONTAINER_CREDENTIAL_LABEL: Record<ContainerCredential, string> = {
+  apiKey: "API key (factory_anthropic_api_key)",
+  oauthToken: "Claude subscription (factory_claude_oauth_token, not yet verified)",
+  local: "A model server on this Mac",
+};
+
+/** Mirrors the server's `BuilderIsolation`, least isolated first. */
+export type BuilderIsolation = "host" | "locked" | "container";
+
+/** The modes the server accepts yet; the others are refused on save. */
+export const AVAILABLE_BUILDER_ISOLATION: readonly BuilderIsolation[] = ["host", "locked"];
+
+export const BUILDER_ISOLATION_LABEL: Record<BuilderIsolation, string> = {
+  host: "Host: runs as you",
+  locked: "Locked: Claude Code's sandbox, locked down",
+  container: "Container: a Linux VM (not yet)",
+};
 
 /** The server's `MAX_LINE_IN_FLIGHT`: the highest in-flight limit a line takes. */
 export const MAX_LINE_IN_FLIGHT = 8;
@@ -130,6 +187,9 @@ export const MAX_CRITERIA_REVIEW_ROUNDS = 5;
 
 /** The server's `MAX_FIX_ROUNDS`. */
 export const MAX_FIX_ROUNDS = 5;
+
+/** The server's `MAX_KEEP_QUEUED`: the most fed tickets a line keeps queued. */
+export const MAX_KEEP_QUEUED = 10;
 
 /** The agent programs a harness can run; mirrors `HarnessKind` in `harness.rs`.
  *  `claude-code` is the only kind that takes `--resume` and Remote Control. */
@@ -265,6 +325,9 @@ export const setJiraEmail = (value: string | null) => core<Settings>("set_jira_e
 
 export const setGoogleClientId = (value: string | null) =>
   core<Settings>("set_google_client_id", { value });
+
+export const setFactoryGithubAppClientId = (value: string | null) =>
+  core<Settings>("set_factory_github_app_client_id", { value });
 
 /** Rejects zero; `null` clears back to `defaultTelegramOtpWindowMinutes`. */
 export const setTelegramOtpWindowMinutes = (value: number | null) =>

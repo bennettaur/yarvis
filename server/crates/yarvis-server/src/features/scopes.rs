@@ -98,6 +98,21 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/chat/config", Methods::Writes, Scope::Admin),
     ("/api/wip/config", Methods::Writes, Scope::Admin),
     ("/api/factory/config", Methods::Writes, Scope::Admin),
+    // A build's output is the repo's own build log.
+    (
+        "/api/factory/containers/base/output",
+        Methods::All,
+        Scope::Admin,
+    ),
+    (
+        "/api/factory/containers/repos/*/output",
+        Methods::All,
+        Scope::Admin,
+    ),
+    // A rebuild runs the repo's container setup script and spends minutes of CPU.
+    ("/api/factory/containers", Methods::Writes, Scope::Admin),
+    // Spends the user's GitHub token on a lookup only the line editor needs.
+    ("/api/factory/github-user-id", Methods::All, Scope::Admin),
     ("/api/offload/config", Methods::Writes, Scope::Admin),
     ("/api/voice/config", Methods::Writes, Scope::Admin),
     ("/api/voice/server", Methods::Writes, Scope::Admin),
@@ -629,5 +644,17 @@ mod tests {
         // A token the server doesn't know is still this device's 401.
         let response = send("not-a-token".into()).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn looking_up_a_github_user_id_needs_admin() {
+        assert_eq!(
+            required_scope(&Method::GET, "/api/factory/github-user-id"),
+            Scope::Admin
+        );
+        assert_eq!(
+            required_scope(&Method::GET, "/api/factory/feed-skips"),
+            Scope::Read
+        );
     }
 }

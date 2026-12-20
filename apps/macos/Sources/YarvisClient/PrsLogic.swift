@@ -316,6 +316,46 @@ public func prsMergePin(_ files: PrFileSet?) -> (head: String?, refusal: String?
     return (files?.headSha, nil)
 }
 
+// MARK: Keyboard and filtering
+
+/// The PRs whose title, repo, author or number hold every word of `query`,
+/// ignoring case. A blank query keeps them all.
+public func filterPrs(_ prs: [PrSummary], query: String) -> [PrSummary] {
+    let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+    guard !words.isEmpty else { return prs }
+    return prs.filter { pr in
+        let haystack = "\(pr.title) \(pr.ref.displayRepo) \(pr.author) #\(pr.ref.number)".lowercased()
+        return words.allSatisfy { haystack.contains($0) }
+    }
+}
+
+/// The rows a grouped list draws, top to bottom: repos in their order with
+/// folded ones left out, and each stack's bottom PR before its layers.
+public func visiblePrOrder(_ prs: [PrSummary], collapsed: Set<String>) -> [PrSummary] {
+    groupPrsByRepo(prs)
+        .filter { !collapsed.contains($0.repo) }
+        .flatMap { group in nestStacks(group.prs).flatMap { [$0.pr] + $0.layers } }
+}
+
+/// The item `delta` places from `current`, held at either end. With nothing
+/// picked, or a pick no longer listed, a step forward lands on the first
+/// item and a step back on the last.
+public func stepSelection(_ items: [String], from current: String?, by delta: Int) -> String? {
+    guard !items.isEmpty else { return nil }
+    guard let current, let i = items.firstIndex(of: current) else {
+        return delta < 0 ? items.last : items.first
+    }
+    return items[min(max(i + delta, 0), items.count - 1)]
+}
+
+/// The first file after `current` not yet viewed, wrapping round to the top;
+/// nil when every file is viewed. With no file picked the search starts at the top.
+public func nextUnviewedFile(_ order: [String], viewed: Set<String>, after current: String?) -> String? {
+    let start = current.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+    let rotated = order[min(start, order.count)...] + order[..<min(start, order.count)]
+    return rotated.first { !viewed.contains($0) }
+}
+
 // MARK: Where the user was
 
 /// The PRs page's provider, list and open PR, kept between launches.

@@ -46,12 +46,15 @@ use uuid::Uuid;
 use yarvis_agent_cli::args::RunPolicy;
 use yarvis_db::Timestamp;
 
+use self::reviewer::DIFF_FILE;
 pub use self::reviewer::{CriterionResult, Finding, FindingKind, PrVerdict, ReviewerAnswer};
 use self::reviewer::{DiffNote, EXPORT_DIR, answer_schema, fenced_findings, reviewer_prompt};
 use self::snapshot::forge_head;
+use super::app_identity::GithubIdentity;
 use super::engine::tick_soon;
 use super::notes::send_step_message;
 use super::protocol::{pr_fix_message, user_fix_message};
+use super::publish_scan::{HeldSecrets, scan, scan_diff};
 use super::refine::fail_from_request;
 use super::report::ticket;
 use super::requests::{
@@ -495,19 +498,21 @@ async fn launch(
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
     let pr_number = run.pr_number.ok_or("the run has no PR")?;
-    let (worktree, clone, target_branch, remote_url): (String, String, String, String) =
-        sqlx::query_as(
-            "SELECT wr.worktree_path, r.primary_clone_path, wr.base_branch, r.clone_url
+    type Row = (String, String, String, String, bool);
+    let (worktree, clone, target_branch, remote_url, code_in_container): Row = sqlx::query_as(
+        "SELECT wr.worktree_path, r.primary_clone_path, wr.base_branch, r.clone_url,
+                    w.code_in_container
              FROM workspace_repos wr
              JOIN repos r ON r.id = wr.repo_id
+             JOIN workspaces w ON w.id = wr.workspace_id
              WHERE wr.workspace_id = $1 AND wr.repo_id = $2 LIMIT 1",
-        )
-        .bind(workspace)
-        .bind(run.repo_id)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("the build workspace has no checkout")?;
+    )
+    .bind(workspace)
+    .bind(run.repo_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or("the build workspace has no checkout")?;
 
     // Kept until the run ends; a crash leaves it for the startup sweep.
     let context = tempfile::Builder::new()
@@ -522,9 +527,18 @@ async fn launch(
         target_branch: &target_branch,
         clone: Path::new(&clone),
         worktree: Path::new(&worktree),
-        repo_lock: format!("factory-snapshot:{}", run.repo_id),
+        code_in_container,
+        repo_lock: snapshot::snapshot_lock(run.repo_id),
     };
     let read = snapshot::take(state, &checkout, pr_number, &head, context.path()).await?;
+    let app_flag =
+        match secret_flag(state, &run, &head, context.path(), read.diff_truncated).await? {
+            Some(secret) => Some(match read.app_flag {
+                Some(flag) => format!("{secret} {flag}"),
+                None => secret,
+            }),
+            None => read.app_flag,
+        };
     sqlx::query(
         "UPDATE factory_pr_reviews SET head_sha = $2, diff_truncated = $3, app_flag = $4,
              base_ref = $5
@@ -533,7 +547,7 @@ async fn launch(
     .bind(review_id)
     .bind(&read.head_sha)
     .bind(read.diff_truncated)
-    .bind(read.app_flag.as_deref())
+    .bind(app_flag.as_deref())
     .bind(&head.base_ref)
     .execute(db)
     .await
@@ -602,6 +616,43 @@ async fn launch(
         advance_boxed(state, run_id).await;
     });
     Ok(())
+}
+
+/// Why a person must look at a PR the builder pushed itself, when its title,
+/// body or diff carries a credential. On the user's identity the builder
+/// pushes and opens the PR, so this only detects: the credential is on
+/// GitHub already. An app run's PR was scanned before the engine published
+/// it.
+async fn secret_flag(
+    state: &AppState,
+    run: &FactoryRun,
+    head: &yarvis_forge::types::pr::PrHead,
+    context: &Path,
+    diff_truncated: bool,
+) -> Result<Option<String>, String> {
+    if run.github_identity() == GithubIdentity::App {
+        return Ok(None);
+    }
+    let held = HeldSecrets::read(state, run).await?;
+    let diff = std::fs::read_to_string(context.join(DIFF_FILE))
+        .map_err(|e| format!("couldn't read the PR's diff back to check it: {e}"))?;
+    let finding = scan("the PR title", head.title.as_bytes(), &held)
+        .or_else(|| scan("the PR body", head.body.as_bytes(), &held))
+        .or_else(|| scan_diff(&diff, &held));
+    let found = finding.map(|f| {
+        format!(
+            "The PR carries {}. It is on GitHub already: remove it from the branch's history \
+             and replace the credential if it's real.",
+            f.located()
+        )
+    });
+    // The diff file stops at the reviewer's cap, so lines past it went
+    // unchecked.
+    Ok(found.or_else(|| {
+        diff_truncated.then(|| {
+            "Credential scan incomplete: the diff was too large to check whole.".to_string()
+        })
+    }))
 }
 
 /// [`advance`] behind a named future type, so a run that ends can settle
@@ -696,7 +747,11 @@ async fn settle_answer(
         start_step(&mut tx, run.id, StepKind::Build, ctx.workspace).await?;
         tx.commit().await?;
         let pr_number = run.pr_number.unwrap_or_default();
-        let message = pr_fix_message(pr_number, &fenced_findings(&answer.findings));
+        let message = pr_fix_message(
+            pr_number,
+            &fenced_findings(&answer.findings),
+            run.github_identity(),
+        );
         let delivered = send_step_message(state, run.id, ctx.workspace, &message).await;
         let detail = if delivered {
             "delivered"
@@ -753,8 +808,13 @@ fn unresolved_request(
     app_flag: Option<&str>,
     answer: &ReviewerAnswer,
 ) -> Unresolved {
-    let choices = "Ship it as is hands the PR to a ship stream; you still merge it. Fix again \
-                   sends what you write to the builder.";
+    let ship = if run.github_identity() == GithubIdentity::App {
+        "Ship it as is asks for your approval of the PR; the factory merges it once you approve \
+         and CI passes."
+    } else {
+        "Ship it as is hands the PR to a ship stream; you still merge it."
+    };
+    let choices = format!("{ship} Fix again sends what you write to the builder.");
     if let Some(flag) = app_flag {
         return Unresolved {
             title: format!("Factory PR needs a person: {}", ticket(run)),
@@ -778,8 +838,7 @@ fn unresolved_request(
         title: format!("Factory PR still has review findings: {}", ticket(run)),
         body: format!(
             "The PR reviewer still wants fixes after the line's {} fix round(s). Fix again sends \
-             what you write to the builder, and the reviewer gets its rounds again. Ship it as \
-             is hands the PR to a ship stream; you still merge it.",
+             what you write to the builder, and the reviewer gets its rounds again. {ship}",
             fix_rounds(run)
         ),
         recommended: FIX_AGAIN_OPTION,
@@ -972,7 +1031,7 @@ async fn fix_again(
         state,
         run.id,
         workspace,
-        &user_fix_message(pr_number, answer),
+        &user_fix_message(pr_number, answer, run.github_identity()),
     )
     .await;
     tick_soon(state);
@@ -996,4 +1055,32 @@ async fn ship_as_is(
     clear_request_bells(db, &[request.id]).await;
     hand_off_and_notify(state, run.id).await;
     Ok(Answered::Shipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn needs_human() -> ReviewerAnswer {
+        ReviewerAnswer {
+            verdict: PrVerdict::Pass,
+            needs_human: true,
+            needs_human_reason: None,
+            findings: Vec::new(),
+            criteria_results: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_app_runs_escalation_says_the_factory_merges_after_approval() {
+        let mut run = FactoryRun::for_tests();
+        run.github_identity = Some("app".into());
+        let body = unresolved_request(&run, None, &needs_human()).body;
+        assert!(body.contains("asks for your approval"), "{body}");
+        assert!(!body.contains("ship stream"), "{body}");
+
+        run.github_identity = None;
+        let body = unresolved_request(&run, None, &needs_human()).body;
+        assert!(body.contains("you still merge it"), "{body}");
+    }
 }

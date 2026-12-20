@@ -43,6 +43,9 @@ final class ChatThread: Identifiable {
     private(set) var model: String?
     /// Reasoning of saved replies, by message id.
     private(set) var reasoning: [String: FinishedReasoning] = [:]
+    /// Describes the screen for each turn as it starts. Only Omni Chat's
+    /// thread sets it.
+    @ObservationIgnored var screenContext: (@MainActor () -> String?)?
 
     private var turn: Task<Void, Never>?
     /// Which turn owns `live`, so a turn cancelled by opening another thread
@@ -184,10 +187,11 @@ final class ChatThread: Identifiable {
         let id = UUID()
         turnId = id
         let reasoningOn = chat?.reasoningOn ?? false
+        let context = screenContext?()
         let effort = modelTakesEffort(chat?.providers ?? [], provider: provider, model: model) ? chat?.effort : nil
         turn = Task {
             await runTurn(id: id, text: text, provider: provider, model: model, reasoning: reasoningOn,
-                          effort: effort, rewindTo: rewindTo, resend: resend)
+                          effort: effort, context: context, rewindTo: rewindTo, resend: resend)
         }
         return true
     }
@@ -197,7 +201,7 @@ final class ChatThread: Identifiable {
     }
 
     private func runTurn(id: UUID, text: String, provider: String, model: String, reasoning: Bool,
-                         effort: ReasoningEffort?, rewindTo: String?, resend: Bool) async {
+                         effort: ReasoningEffort?, context: String?, rewindTo: String?, resend: Bool) async {
         defer { if turnId == id { turn = nil } }
         resetLive()
         showsLive = true
@@ -215,7 +219,7 @@ final class ChatThread: Identifiable {
             messages = messagesForTurn(messages, text: text, sessionId: sessionId, rewindTo: rewindTo, resend: resend)
             let stream = try client.sendChat(ChatTurn(sessionId: sessionId, message: text, provider: provider,
                                                       model: model, reasoning: reasoning, effort: effort,
-                                                      rewindTo: rewindTo))
+                                                      rewindTo: rewindTo, context: context))
             for try await event in stream where turnId == id {
                 applyStreamed(event)
             }

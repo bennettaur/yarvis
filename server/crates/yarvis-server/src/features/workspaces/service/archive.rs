@@ -691,12 +691,22 @@ async fn remove_worktrees_and_finish(
     stop_claude_session(state, id).await;
 
     // While the worktrees still exist: removing them clears what was planted
-    // in them, but not what was planted in the shared clone.
-    check_detail_integrity(state, detail).await;
+    // in them, but not what was planted in the shared clone. A container
+    // build's workspace has neither on the host.
+    if !detail.code_in_container {
+        check_detail_integrity(state, detail).await;
+    }
 
     let mut errors = Vec::new();
     for wr in &detail.repos {
-        match tear_down_repo(state, detail, wr, input.force).await {
+        // Its branch was never made in the clone, and its code goes with the
+        // container, so there is nothing to tear down but the row.
+        let torn_down = if detail.code_in_container {
+            Ok(())
+        } else {
+            tear_down_repo(state, detail, wr, input.force).await
+        };
+        match torn_down {
             Ok(()) if wr.status == WorkspaceRepoStatus::Removed => {}
             Ok(()) => {
                 sqlx::query(

@@ -100,6 +100,16 @@ pub struct FactoryRun {
     /// When the user paused the run. While set, the engine starts nothing new
     /// for it ([`set_paused`]).
     pub paused_at: Option<Timestamp>,
+    /// `user`, or `feeder` for a ticket the line's feeder queued.
+    pub queued_by: String,
+    /// A fed ticket waiting for the user to start it. The engine passes it
+    /// over until they do.
+    pub awaiting_confirm: bool,
+    /// Who opened the issue, and when it was opened and last edited, as the
+    /// feeder read them. Unset on a run the user queued.
+    pub source_author: Option<String>,
+    pub source_opened_at: Option<Timestamp>,
+    pub source_edited_at: Option<Timestamp>,
     /// How far the run's sessions have read the user's notes (`notes.rs`).
     #[serde(skip)]
     pub notes_read_through: Option<Timestamp>,
@@ -112,6 +122,31 @@ pub struct FactoryRun {
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub updated_at: Timestamp,
+    /// `user` or `app` ([`GithubIdentity`]), as the repo was when the build
+    /// started. Null before then, which counts as `user`.
+    ///
+    /// [`GithubIdentity`]: super::app_identity::GithubIdentity
+    pub github_identity: Option<String>,
+    /// The branch the engine publishes to, on the app identity.
+    pub pr_branch: Option<String>,
+    /// The last commit the engine published there.
+    pub published_head_sha: Option<String>,
+    /// The approval the engine submitted for the user's tap, and the commit
+    /// it approved. Only this approval lets the engine merge.
+    pub approval_review_id: Option<i64>,
+    pub approval_sha: Option<String>,
+    /// When the engine took the PR out of draft. Only a check that finished
+    /// after it counts toward the merge.
+    pub pr_ready_at: Option<Timestamp>,
+    /// `host`, `locked` or `container`, as resolved when the build started
+    /// ([`super::isolation::snapshot_isolation`]). Null before then. Fix
+    /// rounds and resumes read this and never resolve it again, so editing
+    /// the line or the repo floor mid-run can't loosen a build.
+    pub builder_isolation: Option<String>,
+    /// The purpose of the run's open request, if it has one, so the list can
+    /// say what the run waits on. Filled by [`list_runs`]; `None` elsewhere.
+    #[sqlx(skip)]
+    pub open_request_purpose: Option<String>,
     /// The criteria checker's attempts, oldest first. Filled by
     /// [`list_runs`]; empty elsewhere.
     #[sqlx(skip)]
@@ -132,12 +167,28 @@ impl FactoryRun {
         serde_json::from_value(self.line_config.clone()?).ok()
     }
 
+    /// Why the run's line snapshot can't be used, when it has one this build
+    /// can't read: written by a newer build, or with a value this build
+    /// doesn't know. A stage that starts on such a run fails it, since
+    /// [`Self::line`] would otherwise give the defaults, which can be less
+    /// careful than what the line asked for.
+    pub fn unreadable_line(&self) -> Option<String> {
+        let config = self.line_config.clone()?;
+        serde_json::from_value::<FactoryLine>(config)
+            .err()
+            .map(|e| format!("the run's line settings can't be read by this build: {e}"))
+    }
+
     pub fn stage(&self) -> Option<Stage> {
         self.stage.as_deref().and_then(Stage::parse)
     }
 
     pub fn criteria(&self) -> &[String] {
         self.criteria.as_ref().map_or(&[], |c| c.0.as_slice())
+    }
+
+    pub fn github_identity(&self) -> super::app_identity::GithubIdentity {
+        super::app_identity::GithubIdentity::parse(self.github_identity.as_deref())
     }
 
     pub fn gate_a_passed_by(&self) -> Option<GateAPassedBy> {
@@ -189,9 +240,22 @@ impl FactoryRun {
             ship_stage_changed_at: None,
             shipped_head_sha: None,
             paused_at: None,
+            queued_by: "user".into(),
+            awaiting_confirm: false,
+            source_author: None,
+            source_opened_at: None,
+            source_edited_at: None,
             notes_read_through: None,
             shipped_base_ref: None,
             pr_checked_at: None,
+            github_identity: None,
+            pr_branch: None,
+            published_head_sha: None,
+            approval_review_id: None,
+            approval_sha: None,
+            pr_ready_at: None,
+            builder_isolation: None,
+            open_request_purpose: None,
             criteria_reviews: Vec::new(),
             pr_reviews: Vec::new(),
             steps: Vec::new(),
@@ -275,16 +339,41 @@ pub struct NewRun<'a> {
     pub line: &'a FactoryLine,
     /// What GitHub said about the repo's visibility; `None` when unknown.
     pub repo_private: Option<bool>,
+    /// Set when the line's feeder queued it rather than the user. A line that
+    /// confirms fed tickets holds it until the user starts it.
+    pub fed: Option<FedSource<'a>>,
+}
+
+/// What the feeder read about an issue beside its text, shown on the run's
+/// Start request.
+#[derive(Clone, Copy)]
+pub struct FedSource<'a> {
+    pub author: &'a str,
+    pub opened_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub edited_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Queues a ticket at the back of the queue. `None` when the ticket already
 /// has a run that is queued, building or shipping its PR.
 pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<FactoryRun>> {
+    let mut tx = db.begin().await?;
+    let id = enqueue_in(&mut tx, run).await?;
+    tx.commit().await?;
+    match id {
+        Some(id) => get_run(db, id).await,
+        None => Ok(None),
+    }
+}
+
+/// [`enqueue`] inside the caller's transaction, returning the new run's id.
+pub async fn enqueue_in(conn: &mut PgConnection, run: &NewRun<'_>) -> sqlx::Result<Option<Uuid>> {
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO factory_runs
             (repo_id, source_kind, source_number, source_title, source_body,
-             source_url, priority, line_id, line_config, repo_private, position)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+             source_url, priority, line_id, line_config, repo_private,
+             queued_by, awaiting_confirm, source_author, source_opened_at,
+             source_edited_at, position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM factory_runs))
          ON CONFLICT (repo_id, source_kind, source_number)
             WHERE status IN ('queued', 'building', 'pr_open')
@@ -301,13 +390,17 @@ pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<Facto
     .bind(&run.line.id)
     .bind(Json(run.line))
     .bind(run.repo_private)
-    .fetch_optional(db)
+    .bind(if run.fed.is_some() { "feeder" } else { "user" })
+    .bind(run.fed.is_some() && run.line.confirm_fed)
+    .bind(run.fed.map(|f| f.author))
+    .bind(run.fed.and_then(|f| f.opened_at))
+    .bind(run.fed.and_then(|f| f.edited_at))
+    .fetch_optional(&mut *conn)
     .await?;
-    let Some(id) = id else {
-        return Ok(None);
-    };
-    record_event(db, id, "queued", None).await?;
-    get_run(db, id).await
+    if let Some(id) = id {
+        record_event(&mut *conn, id, "queued", None).await?;
+    }
+    Ok(id)
 }
 
 pub async fn get_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRun>> {
@@ -317,11 +410,17 @@ pub async fn get_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRun>> 
         .await
 }
 
-/// Every shipping (`pr_open`) run, for the tick to follow.
+/// Every shipping (`pr_open`) run that rides a ship stream, for the tick to
+/// follow. App-identity runs have none: the engine merges them once the user
+/// approves ([`follow_app_prs`]).
+///
+/// [`follow_app_prs`]: super::app_identity::approve::follow_app_prs
 pub async fn shipping_runs(db: &PgPool) -> sqlx::Result<Vec<FactoryRun>> {
-    sqlx::query_as(select_run!("WHERE f.status = 'pr_open'"))
-        .fetch_all(db)
-        .await
+    sqlx::query_as(select_run!(
+        "WHERE f.status = 'pr_open' AND f.github_identity IS DISTINCT FROM 'app'"
+    ))
+    .fetch_all(db)
+    .await
 }
 
 /// Live runs in the order they run (building first, then shipping, then the
@@ -368,11 +467,21 @@ async fn fill_children(db: &PgPool, runs: &mut [FactoryRun]) -> sqlx::Result<()>
     for review in pr_reviews_for_runs(db, &ids).await? {
         pr_reviews.entry(review.run_id).or_default().push(review);
     }
+    let mut open: HashMap<Uuid, String> = sqlx::query_as(
+        "SELECT run_id, purpose FROM factory_requests
+         WHERE run_id = ANY($1) AND status = 'open' AND purpose IS NOT NULL",
+    )
+    .bind(&ids)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .collect();
     for step in steps_for_runs(db, &ids).await? {
         steps.entry(step.run_id).or_default().push(step);
     }
     for run in runs.iter_mut() {
         run.steps = steps.remove(&run.id).unwrap_or_default();
+        run.open_request_purpose = open.remove(&run.id);
         run.criteria_reviews = reviews.remove(&run.id).unwrap_or_default();
         run.pr_reviews = pr_reviews.remove(&run.id).unwrap_or_default();
     }
@@ -461,10 +570,10 @@ pub async fn claim_next(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Opti
         return Ok(None);
     }
     let queued: Vec<(Uuid, Option<String>, Option<serde_json::Value>)> = sqlx::query_as(
-        // A paused run is passed over, so it holds up neither its line nor
-        // the queue.
+        // A paused run, or a fed one waiting for the user to start it, is
+        // passed over, so it holds up neither its line nor the queue.
         "SELECT id, line_id, line_config FROM factory_runs
-         WHERE status = 'queued' AND paused_at IS NULL
+         WHERE status = 'queued' AND paused_at IS NULL AND NOT awaiting_confirm
          ORDER BY priority DESC, position, id",
     )
     .fetch_all(&mut *tx)
@@ -481,7 +590,8 @@ pub async fn claim_next(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Opti
             "UPDATE factory_runs
              SET status = 'building', stage = 'refine', stage_changed_at = now(),
                  started_at = now(), updated_at = now()
-             WHERE id = $1 AND status = 'queued' AND paused_at IS NULL",
+             WHERE id = $1 AND status = 'queued' AND paused_at IS NULL
+               AND NOT awaiting_confirm",
         )
         .bind(id)
         .execute(&mut *tx)
@@ -828,7 +938,10 @@ pub async fn finish_build_in(
 /// had already moved on.
 pub async fn pass_pr_review_in(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<bool> {
     let rows = sqlx::query(
+        // Shipping runs can't be paused or resumed, so a pause can't carry into
+        // pr_open and hold its requests there.
         "UPDATE factory_runs SET status = 'pr_open', stage = NULL, updated_at = now(),
+             paused_at = NULL,
              (shipped_head_sha, shipped_base_ref) = (
                  SELECT head_sha, base_ref FROM factory_pr_reviews
                  WHERE run_id = $1 AND verdict IS NOT NULL
@@ -914,12 +1027,18 @@ pub struct Cancelled {
     /// the caller drops. `None` for a stream it took over, which stays.
     /// The PR itself is left alone.
     pub owned_stream_id: Option<Uuid>,
+    /// The run as it was under the lock, just before it was cancelled: what
+    /// the caller reads an app run's approval from.
+    pub run: FactoryRun,
 }
 
 /// Cancels a queued, building or shipping run. `None` when the run had
 /// already finished.
 pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>> {
     let mut tx = db.begin().await?;
+    let Some(run) = lock_and_get_run(&mut tx, id).await? else {
+        return Ok(None);
+    };
     let cancelled: Option<(Option<Uuid>, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
         "UPDATE factory_runs
          SET status = 'cancelled', stage = NULL, finished_at = now(), updated_at = now()
@@ -942,6 +1061,7 @@ pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>
         workspace_id,
         planning_workspace_id,
         owned_stream_id,
+        run,
     }))
 }
 
@@ -1074,6 +1194,9 @@ pub async fn building_progress(db: &PgPool) -> sqlx::Result<Vec<BuildProgress>> 
               AND wr.repo_id = f.repo_id
               AND NOT p.dismissed
               AND (f.pr_number IS NULL OR p.pr_number = f.pr_number)
+              -- On the app identity the engine opens the PR itself, so a PR
+              -- the builder linked never finishes the build.
+              AND f.github_identity IS DISTINCT FROM 'app'
             ORDER BY p.pr_number
             LIMIT 1
          ) pr ON true

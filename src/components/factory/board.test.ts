@@ -6,7 +6,7 @@ import type {
   PrReview,
 } from "../../lib/factory";
 import type { FactoryLine } from "../../lib/settings";
-import { type BoardColumn, boardLanes, columnOf, waitingOn } from "./board";
+import { type BoardColumn, boardLanes, columnOf, statusLabel, waitingOn } from "./board";
 
 function run(over: Partial<FactoryRun>): FactoryRun {
   return {
@@ -28,6 +28,12 @@ const PAUSED_AT = "2026-12-13T10:00:00Z";
 describe("columnOf and waitingOn", () => {
   const cases: [string, Partial<FactoryRun>, BoardColumn, string][] = [
     ["queued", { status: "queued" }, "queued", "Waiting for a slot"],
+    [
+      "fed and waiting for Start",
+      { status: "queued", awaitingConfirm: true },
+      "queued",
+      "Waiting for you to start",
+    ],
     ["refining", { stage: "refine" }, "refine", "Planner writing criteria"],
     [
       "checking criteria",
@@ -90,6 +96,13 @@ describe("waitingOn", () => {
     ["pr_closed", "PR closed"],
     ["stream_dropped", "Ship stream gone"],
     ["pr_head_changed", "PR changed"],
+    ["fed_confirm", "Start fed ticket"],
+    ["approve_pr", "Approve the PR"],
+    ["app_pr_unpublished", "PR has commits the factory didn't publish"],
+    ["app_checks_failed", "CI failed"],
+    ["app_head_moved", "PR moved after your approval"],
+    ["app_merge_refused", "GitHub refused the merge"],
+    ["app_merge_blocked", "Merge stuck"],
   ];
   for (const [purpose, label] of purposes) {
     it(`names the user first for a ${purpose} request`, () => {
@@ -135,5 +148,67 @@ describe("boardLanes", () => {
       ["Main", ["1"]],
       ["Old line", ["2"]],
     ]);
+  });
+});
+
+describe("an app run with an open PR", () => {
+  const app = (over: Partial<FactoryRun>) =>
+    run({
+      status: "pr_open",
+      githubIdentity: "app",
+      approvalReviewId: null,
+      prReadyAt: null,
+      builderIsolation: null,
+      openRequestPurpose: null,
+      ...over,
+    });
+  const cases: [string, Partial<FactoryRun>, string][] = [
+    ["before approval", {}, "Waiting for your approval"],
+    ["asked to approve", { openRequestPurpose: "approve_pr" }, "Waiting for your approval"],
+    ["approved, still a draft", { approvalReviewId: 9 }, "Approved, marking ready"],
+    [
+      "approved and ready",
+      { approvalReviewId: 9, prReadyAt: "2026-01-01T00:00:00Z" },
+      "Approved, merging once CI passes",
+    ],
+    ["closed on GitHub", { openRequestPurpose: "pr_closed" }, "PR closed on GitHub"],
+    ["changed after review", { openRequestPurpose: "pr_head_changed" }, "PR changed after review"],
+    [
+      "with commits the factory didn't publish",
+      { openRequestPurpose: "app_pr_unpublished" },
+      "PR has commits the factory didn't publish",
+    ],
+    [
+      "with failed CI",
+      { approvalReviewId: 9, openRequestPurpose: "app_checks_failed" },
+      "CI failed",
+    ],
+    [
+      "moved after approval",
+      { approvalReviewId: 9, openRequestPurpose: "app_head_moved" },
+      "PR moved after your approval",
+    ],
+    [
+      "whose merge GitHub refused",
+      { approvalReviewId: 9, openRequestPurpose: "app_merge_refused" },
+      "GitHub refused the merge",
+    ],
+    [
+      "whose merge is stuck",
+      { approvalReviewId: 9, openRequestPurpose: "app_merge_blocked" },
+      "Merge stuck",
+    ],
+  ];
+  for (const [name, over, label] of cases) {
+    it(`labels a run ${name} "${label}", not as shipping`, () => {
+      expect(statusLabel(app(over))).toBe(label);
+      expect(columnOf(app(over))).toBe("shipping");
+      expect(waitingOn(app(over), [])).toBe(label);
+    });
+  }
+
+  it("names the open request first on the card", () => {
+    const failed = { purpose: "app_checks_failed" } as FactoryRequest;
+    expect(waitingOn(app({ approvalReviewId: 9 }), [failed])).toBe("CI failed: you");
   });
 });

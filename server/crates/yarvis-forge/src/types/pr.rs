@@ -185,6 +185,10 @@ pub struct PrHead {
     /// "open" | "closed".
     pub state: String,
     pub merged: bool,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
 }
 
 /// A merge strategy the repo allows, in GitHub's GraphQL vocabulary.

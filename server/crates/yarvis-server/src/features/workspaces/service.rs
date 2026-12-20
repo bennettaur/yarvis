@@ -42,10 +42,11 @@ pub use sync::{
 };
 pub use types::*;
 pub use workspaces::{
-    CreateWorkspaceInput, LinkIssueInput, PrLocator, add_repo_to_workspace, create_workspace,
-    find_ready_repo, find_repo_for_pr, find_workspace_for_pr, find_workspace_on_branch,
-    get_workspace, get_workspace_repo, link_issue, link_task, list_workspaces, ready_repo_folders,
-    rename_workspace, unlink_issue, unlink_task, workspace_pr_ref,
+    CreateWorkspaceInput, LinkIssueInput, PrLocator, add_repo_to_workspace, code_in_container,
+    create_workspace, find_ready_repo, find_repo_for_pr, find_workspace_for_pr,
+    find_workspace_on_branch, get_workspace, get_workspace_repo, link_issue, link_task,
+    list_workspaces, ready_repo_folders, rename_workspace, unlink_issue, unlink_task,
+    workspace_pr_ref,
 };
 
 /// Why a workspace operation didn't happen. The message of every variant but
@@ -62,6 +63,9 @@ pub enum WorkspaceError {
     /// once it ends.
     #[error("{0}")]
     Busy(String),
+    /// The device lacks a scope the request needs.
+    #[error("{0}")]
+    Forbidden(String),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -82,6 +86,7 @@ impl WorkspaceError {
             Self::Invalid(_) => StatusCode::BAD_REQUEST,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Busy(_) => StatusCode::CONFLICT,
+            Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::Db(_) | Self::Unavailable(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

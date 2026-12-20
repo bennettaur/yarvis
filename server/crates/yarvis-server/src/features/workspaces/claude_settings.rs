@@ -357,6 +357,8 @@ pub struct WorkspaceForSettings {
     /// Claude Code tools the sessions start without, merged into the
     /// settings' `permissions.deny`.
     pub denied_tools: Vec<String>,
+    /// A container build's, which gets no host settings.
+    pub code_in_container: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -458,6 +460,15 @@ pub(crate) fn write_json_file(file: &Path, value: &Map<String, Value>) -> std::i
 /// settings file here covers them. Best-effort: a corrupt existing file is
 /// overwritten and any failure is logged, never fatal to provisioning.
 pub fn write_claude_settings(detail: &WorkspaceForSettings) {
+    // A container build has no host session: settings here would grant a
+    // sandbox for worktrees it doesn't have.
+    if detail.code_in_container {
+        tracing::debug!(
+            "[workspaces] not writing host settings for container build {}",
+            detail.id
+        );
+        return;
+    }
     if let Err(e) = try_write_claude_settings(detail) {
         tracing::error!("[workspaces] failed to write .claude/settings.json: {e}");
     }
@@ -478,6 +489,23 @@ fn try_write_claude_settings(
     add_denied_tools(&mut settings, &detail.denied_tools);
     write_json_file(&file, &settings)?;
     Ok(())
+}
+
+/// What Yarvis puts in the workspace's settings file (its hooks, the sandbox
+/// grants for the worktrees, the denied tools), built without reading the
+/// file. A locked builder reads no workspace settings, since it can write
+/// them, so it gets these in its own settings file instead.
+pub fn yarvis_workspace_settings(
+    detail: &WorkspaceForSettings,
+) -> Result<Map<String, Value>, String> {
+    let repos = sandbox_repos_of(detail);
+    for repo in &repos {
+        ensure_branch_ref_dirs(repo).map_err(|e| e.to_string())?;
+    }
+    let mut settings =
+        build_claude_settings(&detail.id, &Map::new(), &repos).map_err(|e| e.to_string())?;
+    add_denied_tools(&mut settings, &detail.denied_tools);
+    Ok(settings)
 }
 
 /// Adds `denied` to the settings' `permissions.deny`, keeping what is
@@ -507,6 +535,57 @@ fn add_denied_tools(settings: &mut Map<String, Value>, denied: &[String]) {
     for tool in denied {
         if !deny.iter().any(|d| d.as_str() == Some(tool.as_str())) {
             deny.push(Value::String(tool.clone()));
+        }
+    }
+    add_sandbox_read_denies(settings, denied);
+}
+
+/// A `Read(~/<path>)` rule only stops the Read tool, so each such rule's path
+/// also goes in the sandbox's `denyRead`, which covers what Bash runs. Rules
+/// with a glob are left to the Read tool, since `denyRead` takes plain paths.
+fn add_sandbox_read_denies(settings: &mut Map<String, Value>, denied: &[String]) {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let paths: Vec<String> = denied
+        .iter()
+        .filter_map(|rule| rule.strip_prefix("Read(~/")?.strip_suffix(')'))
+        .filter(|path| !path.contains(['*', '?', '[']))
+        .map(|path| home.join(path).to_string_lossy().into_owned())
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    let sandbox = settings
+        .entry("sandbox")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !sandbox.is_object() {
+        *sandbox = Value::Object(Map::new());
+    }
+    let Some(filesystem) = sandbox.as_object_mut().map(|s| {
+        s.entry("filesystem")
+            .or_insert_with(|| Value::Object(Map::new()))
+    }) else {
+        return;
+    };
+    if !filesystem.is_object() {
+        *filesystem = Value::Object(Map::new());
+    }
+    let Some(deny_read) = filesystem.as_object_mut().map(|f| {
+        f.entry("denyRead")
+            .or_insert_with(|| Value::Array(Vec::new()))
+    }) else {
+        return;
+    };
+    if !deny_read.is_array() {
+        *deny_read = Value::Array(Vec::new());
+    }
+    let Some(deny_read) = deny_read.as_array_mut() else {
+        return;
+    };
+    for path in paths {
+        if !deny_read.iter().any(|d| d.as_str() == Some(path.as_str())) {
+            deny_read.push(Value::String(path));
         }
     }
 }

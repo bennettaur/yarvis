@@ -78,6 +78,9 @@ async fn create_with(
             brief: brief.map(str::to_string),
             harness: harness.map(str::to_string),
             denied_tools: Vec::new(),
+            factory_app_builder: false,
+            factory_builder_isolation: None,
+            code_in_container: false,
         },
     )
     .await

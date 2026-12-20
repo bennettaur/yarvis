@@ -35,7 +35,7 @@ pub(crate) async fn add_repo(api: &Api) -> Uuid {
     add_repo_named(api, "widget").await
 }
 
-async fn add_repo_named(api: &Api, name: &str) -> Uuid {
+pub(crate) async fn add_repo_named(api: &Api, name: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
          VALUES ($1, 'acme', $1, 'git@github.com:acme/' || $1 || '.git', '/tmp/' || $1)
@@ -48,7 +48,7 @@ async fn add_repo_named(api: &Api, name: &str) -> Uuid {
 }
 
 /// A line as Settings sends it.
-fn line_json(id: &str, repos: &[Uuid], mode: &str, limit: u32) -> Value {
+pub(crate) fn line_json(id: &str, repos: &[Uuid], mode: &str, limit: u32) -> Value {
     json!({
         "id": id,
         "name": format!("Line {id}"),
@@ -63,7 +63,7 @@ fn line_json(id: &str, repos: &[Uuid], mode: &str, limit: u32) -> Value {
 }
 
 /// Saves `lines` through the core command, as Settings does, and returns them.
-async fn set_lines(api: &Api, lines: Vec<Value>) -> Vec<FactoryLine> {
+pub(crate) async fn set_lines(api: &Api, lines: Vec<Value>) -> Vec<FactoryLine> {
     let (status, body) = api
         .core("set_factory_lines", json!({ "lines": lines }))
         .await;
@@ -119,6 +119,7 @@ async fn queue_on(
             priority,
             line,
             repo_private: None,
+            fed: None,
         },
     )
     .await
@@ -206,6 +207,7 @@ async fn a_ticket_can_only_be_queued_once_while_live() {
             priority: 0,
             line: &line,
             repo_private: None,
+            fed: None,
         },
     )
     .await

@@ -142,6 +142,18 @@ Native:
   artifact, `yarvis://` links stay inert; web links still open in the
   browser. An MCP bar offers sign-in or reconnect for
   servers that aren't usable, and says so with Retry when it couldn't check.
+- **Omni Chat.** Control-Shift-Space opens a floating panel over any app,
+  with no Accessibility permission (Carbon's `RegisterEventHotKey`); so do
+  Go → Omni Chat and the menu bar item. Esc or clicking elsewhere hides it,
+  and a reply keeps streaming while it's hidden. New chat starts a fresh
+  session. Each turn sends the page the main window is on as screen
+  context ("Viewing the PRs tab"); the web's detailed PR, issue and
+  calendar descriptions aren't built here. A link to a place in Yarvis
+  hides the panel and opens the page; an artifact opens on the Chat page.
+  The menu bar item shows the attention count and offers Open Yarvis, Omni
+  Chat, Attention, and a switch for the shortcut, kept on this Mac. Not
+  built: Send to heads down, voice, and floating an approval from the
+  hidden panel; the panel's conversation lasts until the app quits.
 - **Omni.** Describe a layout in the Builder and press Build; the canvas
   fills in as the model streams, and follow-ups edit it. The Builder
   shares the Chat tab's model pick, collapses to a rail, and has Clear.
@@ -183,9 +195,11 @@ Native:
   checks (every check, the failing ones on top with Fix with Claude), and
   the Stack (layers, View for a layer in another worktree, and Merge
   stack up to the current layer). A ready repo with a run script has a
-  Run button that opens its run terminal as a tab; files open as a diff (click a line number, then shift-click
-  another, to comment on a range) or in an editor (Cmd-S saves) that won't
-  overwrite a change made since it loaded. New workspaces are created with repos and
+  Run button that opens its run terminal as a tab; files open as a diff in
+  the review's code view (syntax colours, wrapping, folding with Whole file,
+  a Split layout and Cmd-F find; click a line's +, then shift-click another,
+  to comment on a range) or in an editor (Cmd-S saves) that won't overwrite
+  a change made since it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
@@ -200,7 +214,12 @@ Native:
   Filters for GitHub or Azure DevOps, with a toggle when both are set up
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
   folded repo stays folded), nest stacked PRs under their bottom PR, and
-  show stars and, on GitHub, a CI badge. A PR opens in place: status,
+  show stars and, on GitHub, a CI badge ("CI unknown" when it couldn't
+  be read, asked again on the next reload). A filter box narrows every
+  list by title, repo, author or number; ↑ and ↓ pick a row and Return
+  opens it, and a row's context menu opens it, opens it externally,
+  copies its link, stars it or opens it in a review workspace. A list
+  that fails to load says why with a Retry. A PR opens in place: status,
   review and merge actions, the PR's workspace, Open in review
   workspace, the conflict banner and a note when it moved since your
   last review, then the description and comments, reviewers, stack,
@@ -211,11 +230,19 @@ Native:
   Whole file per file. A click on a line number, or the + beside it,
   comments there (shift-click for a range); Cmd-F or a file's
   magnifying glass finds in that file. A file with no text diff links
-  to the provider. The provider, list and open PR come back after a
+  to the provider. Keys: J and K for the next or previous file, N for
+  the next unviewed one, V to mark the picked file viewed, Esc or ⌘[
+  to go back. While the app is in front the open PR is read again every
+  minute, so checks and reviews update, and a new push reloads the
+  diff. A failed read has a Retry, and a view that couldn't be recorded
+  in Activity says so. The provider, list and open PR come back after a
   relaunch.
   - Not as on the web: no "?" questions about lines, and no guided
     review or flow diagram. Those are in a review workspace (Open in
     review workspace).
+  - Mac only for now: the list filter, the arrow keys and row context
+    menu, the J/K/N/V keys, the "CI unknown" badge and the minute poll
+    of the open PR.
 - **Review.** Review workspaces, as on the web's Review page. The list
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all

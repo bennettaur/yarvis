@@ -198,6 +198,9 @@ fn input(name: &str, repo_ids: Vec<Uuid>) -> CreateWorkspaceInput {
         brief: None,
         harness: None,
         denied_tools: Vec::new(),
+        factory_app_builder: false,
+        factory_builder_isolation: None,
+        code_in_container: false,
     }
 }
 

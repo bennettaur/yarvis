@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_git::FakeGitRunner;
 use yarvis_git::runner::{exit, stdout};
+use yarvis_server::auth::Scope;
 use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::pr_review::{BUILD_WORKSPACE_GONE, advance};
 use yarvis_server::features::factory::report::{CompleteInput, ReportError, complete_step};
@@ -113,6 +114,10 @@ struct Forge {
     closed: Arc<Mutex<bool>>,
     /// Whether GitHub fails every read of the PR.
     down: Arc<Mutex<bool>>,
+    /// The PR's diff body, as `git diff` gives it.
+    diff: Arc<Mutex<String>>,
+    /// The PR's description on GitHub.
+    body: Arc<Mutex<String>>,
     /// The reviewer's git calls and the folder each ran in.
     calls: Arc<Mutex<Vec<GitCall>>>,
 }
@@ -127,6 +132,10 @@ impl Forge {
             closed: Arc::new(Mutex::new(false)),
             tree: Arc::new(Mutex::new("100644 blob aa       16\tsrc/a.rs\0".into())),
             base_ref: Arc::new(Mutex::new("main".into())),
+            diff: Arc::new(Mutex::new(
+                "diff --git a/src/a.rs b/src/a.rs\n+devices\n".into(),
+            )),
+            body: Arc::new(Mutex::new(String::new())),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -193,7 +202,7 @@ impl Forge {
                     stdout(&raw_from_names(&forge.names.lock().unwrap()))
                 }
                 Some("diff") if rest.iter().any(|a| a == "--numstat") => stdout(""),
-                Some("diff") => stdout("diff --git a/src/a.rs b/src/a.rs\n+devices\n"),
+                Some("diff") => stdout(&forge.diff.lock().unwrap()),
                 Some("archive") => {
                     let out = rest
                         .iter()
@@ -237,6 +246,7 @@ impl Forge {
                         "head": { "sha": forge.head(), "ref": "factory/7" },
                         "base": { "ref": *forge.base_ref.lock().unwrap(), "sha": BASE },
                         "node_id": "PR_kwDOfactory41",
+                        "body": *forge.body.lock().unwrap(),
                     }),
                 )
             }
@@ -1035,6 +1045,43 @@ async fn queueing_a_closed_prs_ticket_again_goes_through_the_queue() {
 }
 
 #[tokio::test]
+async fn queueing_a_fed_ticket_again_uses_the_text_it_was_built_from() {
+    let review = Review::start(2, vec![pass()]).await;
+    // As the feeder would have queued it: the checked text, not the live issue.
+    sqlx::query(
+        "UPDATE factory_runs SET queued_by = 'feeder', source_body = 'The checked text.',
+                source_author = 'octocat' WHERE id = $1",
+    )
+    .bind(review.run_id)
+    .execute(review.db())
+    .await
+    .unwrap();
+    review.review_until_shipping().await;
+    review.set_pr_state("closed").await;
+    let request = review.request_until("pr_closed").await;
+    let (status, reply) = review
+        .answer(&request, json!({ "choice": "Queue it again" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let again: Uuid = reply["requeuedRunId"].as_str().unwrap().parse().unwrap();
+    let again = run(&review.api, again).await;
+    assert_eq!(again.status, "queued");
+    assert_eq!(again.source_body, "The checked text.");
+    assert_eq!(again.source_author.as_deref(), Some("octocat"));
+    assert_eq!(again.queued_by, "feeder");
+    // The line confirms fed tickets, so it waits for Start again.
+    assert!(again.awaiting_confirm);
+    let purpose: String = sqlx::query_scalar(
+        "SELECT purpose FROM factory_requests WHERE run_id = $1 AND status = 'open'",
+    )
+    .bind(again.id)
+    .fetch_one(review.db())
+    .await
+    .unwrap();
+    assert_eq!(purpose, "fed_confirm");
+}
+
+#[tokio::test]
 async fn a_stalled_stream_asks_and_keep_waiting_restarts_the_clock() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
@@ -1217,6 +1264,62 @@ async fn a_pr_touching_ci_config_needs_a_person_even_on_a_pass() {
         "{reviews:?}"
     );
     assert_eq!(review.run().await.status, "building");
+}
+
+/// A token shape no real credential has: the scan matches on its prefix.
+const FAKE_GITHUB_TOKEN: &str = "ghp_FAKEFAKEFAKEFAKEFAKE0000";
+
+#[tokio::test]
+async fn a_credential_the_builder_pushed_sends_the_pr_to_a_person_even_on_a_pass() {
+    let review = Review::start(2, vec![pass()]).await;
+    *review.forge.diff.lock().unwrap() = format!(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+         @@ -1,1 +1,2 @@\n one\n+let key = \"{FAKE_GITHUB_TOKEN}\";\n"
+    );
+    let request = review.request_until("pr_review_unresolved").await;
+    let body = request["body"].as_str().unwrap();
+    assert!(
+        body.contains("a GitHub token on line 2 of src/a.rs"),
+        "{request}"
+    );
+    assert!(body.contains("on GitHub already"), "{request}");
+    assert!(!body.contains(FAKE_GITHUB_TOKEN), "{request}");
+    assert_eq!(review.reviews().await[0]["verdict"], "pass");
+}
+
+#[tokio::test]
+async fn a_credential_in_the_pr_description_is_caught_too() {
+    let review = Review::start(2, vec![pass()]).await;
+    *review.forge.body.lock().unwrap() = format!("Testing with\n{FAKE_GITHUB_TOKEN}");
+    let request = review.request_until("pr_review_unresolved").await;
+    let body = request["body"].as_str().unwrap();
+    assert!(
+        body.contains("a GitHub token on line 2 of the PR body"),
+        "{request}"
+    );
+    assert!(!body.contains(FAKE_GITHUB_TOKEN), "{request}");
+}
+
+#[tokio::test]
+async fn a_diff_too_big_to_scan_whole_says_the_credential_scan_is_incomplete() {
+    let review = Review::start(2, vec![pass()]).await;
+    *review.forge.diff.lock().unwrap() = format!(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,2 @@\n{}",
+        "+filler line of ordinary code\n".repeat(5000)
+    );
+    let request = review.request_until("pr_review_unresolved").await;
+    let body = request["body"].as_str().unwrap();
+    assert!(body.contains("Credential scan incomplete"), "{request}");
+}
+
+#[tokio::test]
+async fn a_credential_the_pr_removes_doesnt_count() {
+    let review = Review::start(2, vec![pass()]).await;
+    *review.forge.diff.lock().unwrap() = format!(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+         @@ -1,2 +1,1 @@\n one\n-let key = \"{FAKE_GITHUB_TOKEN}\";\n"
+    );
+    review.review_until_shipping().await;
 }
 
 #[tokio::test]
@@ -2190,4 +2293,56 @@ async fn yarvis_wont_merge_a_factory_pr_that_changed_after_review() {
         refused(status, &body),
         "an open request blocks: {status} {body}"
     );
+}
+
+#[tokio::test]
+async fn yarvis_wont_merge_a_factory_pr_mid_build_or_mid_review() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    sqlx::query("UPDATE factory_runs SET status = 'building', stage = 'pr_review' WHERE id = $1")
+        .bind(review.run_id)
+        .execute(review.db())
+        .await
+        .unwrap();
+    for route in ["merge", "auto-merge"] {
+        let path = format!("/api/github/pr/acme/widget/41/{route}");
+        let (status, body) = review
+            .api
+            .call("POST", &path, Some(json!({ "headSha": HEAD })))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{route}: {body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("still building or reviewing")),
+            "{route}: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn merging_a_factory_pr_needs_the_approve_scope() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    let chat = review.api.token_with(&[Scope::Read, Scope::Chat]).await;
+    for route in ["merge", "auto-merge"] {
+        let path = format!("/api/github/pr/acme/widget/41/{route}");
+        let (status, body) = review
+            .api
+            .call_as(Some(&chat), "POST", &path, Some(json!({ "headSha": HEAD })))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{route}: {body}");
+        // A PR no factory run opened is the chat device's to merge.
+        let other = format!("/api/github/pr/acme/widget/99/{route}");
+        let (status, body) = review
+            .api
+            .call_as(
+                Some(&chat),
+                "POST",
+                &other,
+                Some(json!({ "headSha": HEAD })),
+            )
+            .await;
+        assert_ne!(status, StatusCode::FORBIDDEN, "{route}: {body}");
+    }
 }

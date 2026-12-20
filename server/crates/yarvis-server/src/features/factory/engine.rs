@@ -4,12 +4,19 @@
 use chrono::Utc;
 use sqlx::PgPool;
 
+use super::app_identity::approve::{follow_app_prs, retire_failed_app_prs};
+use super::app_identity::publish::sweep_quarantine;
+use super::app_identity::{BUILDER_DENIED_READS, GithubIdentity, snapshot_identity};
 use super::config::get_factory_config;
+use super::containers;
+use super::containers::reconcile::reconcile as reconcile_containers;
 use super::criteria_review::advance_all;
+use super::isolation::{IsolationError, snapshot_isolation};
 use super::lines::current_lines;
+use super::metrics::record_ended_runs;
 use super::notes::{brief_with_notes, notes_started};
 use super::pr_review::advance_all as advance_pr_reviews;
-use super::protocol::BRIEF_REPORTING;
+use super::protocol::{APP_BRIEF_REPORTING, BRIEF_REPORTING, ticket_heading};
 use super::refine::{archive_finished_planning, start_refine};
 use super::ship::follow_shipping_runs;
 use super::steps::StepStatus;
@@ -18,6 +25,7 @@ use super::store::{
     claim_next, fail_run, finish_build, record_event, set_workspace,
 };
 use crate::AppState;
+use crate::factory_lines::BuilderIsolation;
 use crate::features::issues::service::{TicketTextFence, UpsertLinkInput, upsert_link};
 use crate::features::workspaces::claude_session::stop_claude_session;
 use crate::features::workspaces::service::{
@@ -44,6 +52,9 @@ impl TickSummary {
         self.started == 0 && self.built == 0 && self.failed == 0
     }
 }
+
+/// The most one tick spends reconciling build containers.
+const RECONCILE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3 * 60);
 
 /// Settles building runs, then starts queued ones while there is room.
 /// Settling happens even while paused, so finished builds are still reported.
@@ -73,6 +84,23 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     if let Err(e) = archive_finished_planning(state, db).await {
         tracing::warn!("[factory] couldn't archive finished planning workspaces: {e}");
     }
+    if let Err(e) = retire_failed_app_prs(state, db).await {
+        tracing::warn!("[factory] couldn't close the PRs of failed app runs: {e}");
+    }
+    // The first tick after startup sweeps what a crash left too.
+    if let Err(e) = sweep_quarantine(state, db).await {
+        tracing::warn!("[factory] couldn't sweep the quarantine repos: {e}");
+    }
+    // Bounded, so a hung `container` runtime holds up the rest of the tick
+    // only so long.
+    match tokio::time::timeout(RECONCILE_DEADLINE, reconcile_containers(state, db)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!("[factory] couldn't reconcile the build containers: {e}"),
+        Err(_) => tracing::warn!("[factory] reconciling the build containers took too long"),
+    }
+    if let Err(e) = follow_app_prs(state, db).await {
+        tracing::warn!("[factory] couldn't check the app identity's PRs: {e}");
+    }
     // An approved build is already in flight, so it starts even while the
     // factory is paused: pausing only holds the queue.
     while let Some(run) = claim_build_start(db).await.map_err(|e| e.to_string())? {
@@ -85,6 +113,10 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
         if !start_or_fail(db, &run, start_build(state, &run).await, &mut summary).await? {
             break;
         }
+    }
+    // After the builds start, so reading transcripts never delays one.
+    if let Err(e) = record_ended_runs(state, db).await {
+        tracing::warn!("[factory] couldn't record the ended runs' metrics: {e}");
     }
     if config.paused {
         return Ok(summary);
@@ -100,9 +132,12 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
 
 /// What starting a stage's workspace did.
 pub(super) enum Started {
-    Started,
+    Running,
     /// The user cancelled the run while its workspace was being created.
     Cancelled,
+    /// The run's own settings rule it out, so it fails and the next one may
+    /// still start.
+    Refused(String),
 }
 
 /// Counts a started stage, or fails the run when it couldn't start. False
@@ -116,11 +151,20 @@ async fn start_or_fail(
     summary: &mut TickSummary,
 ) -> Result<bool, String> {
     match started {
-        Ok(Started::Started) => {
+        Ok(Started::Running) => {
             summary.started += 1;
             Ok(true)
         }
         Ok(Started::Cancelled) => Ok(true),
+        Ok(Started::Refused(reason)) => {
+            if fail_run(db, run.id, &reason)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                summary.failed += 1;
+            }
+            Ok(true)
+        }
         Err(e) => {
             tracing::warn!("[factory] couldn't start run {}: {e}", run.id);
             if fail_run(db, run.id, &e).await.map_err(|e| e.to_string())? {
@@ -298,11 +342,28 @@ async fn settle(
 /// cancelled the run while the workspace was being created.
 async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
+    // Before anything is recorded or created: a snapshot this build can't
+    // read must not build on the defaults, the host mode among them.
+    if let Some(reason) = run.unreadable_line() {
+        return Ok(Started::Refused(reason));
+    }
     let source_key = format!("{}/{}", run.repo_owner, run.repo_name);
     let notes = repo_notes(db, run.repo_id)
         .await
         .map_err(|e| format!("couldn't read the repo's playbooks: {e}"))?;
-    let (brief, notes_through) = brief_with_notes(db, run.id, builder_brief(run, &notes))
+    // Before the workspace exists, so its session launches with the
+    // identity's credentials and the brief matches them.
+    let identity = snapshot_identity(db, run.id)
+        .await
+        .map_err(|e| format!("couldn't record the run's GitHub identity: {e}"))?;
+    // Fails the run on a mode it can't build with, before any workspace.
+    let isolation = match snapshot_isolation(db, run.id, run.line_config.as_ref(), identity).await {
+        Ok(mode) => mode,
+        Err(IsolationError::Refused(reason)) => return Ok(Started::Refused(reason)),
+        Err(IsolationError::Failed(e)) => return Err(e),
+    };
+    let in_container = isolation == BuilderIsolation::Container;
+    let (brief, notes_through) = brief_with_notes(db, run.id, builder_brief(run, &notes, identity))
         .await
         .map_err(|e| format!("couldn't read the run's notes: {e}"))?;
     let workspace = create_workspace(
@@ -310,11 +371,20 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
         CreateWorkspaceInput {
             name: run.source_title.clone(),
             repo_ids: vec![run.repo_id],
-            brief: Some(brief),
+            // A container build's brief goes into its container, and no
+            // host session is ever started on it.
+            brief: (!in_container).then(|| brief.clone()),
+            code_in_container: in_container,
             // The snapshot's harness, so editing the line after queueing
             // doesn't change who builds it. The kick-off falls back to the
             // default when the user has since stopped allowing it.
             harness: run.line().map(|line| line.harness),
+            factory_app_builder: identity == GithubIdentity::App,
+            factory_builder_isolation: Some(isolation),
+            denied_tools: match identity {
+                GithubIdentity::App => BUILDER_DENIED_READS.map(String::from).into(),
+                GithubIdentity::User => Vec::new(),
+            },
             ..CreateWorkspaceInput::default()
         },
     )
@@ -347,10 +417,15 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
         let _ = clear_pending_brief(db, workspace.id).await;
     }
     match recorded {
+        Ok(true) if in_container => {
+            containers::launch::start(state, run.id, workspace.id, brief);
+            notes_started(state, run.id, workspace.id, notes_through).await;
+            Ok(Started::Running)
+        }
         Ok(true) => {
             start_kick_off(state, workspace.id);
             notes_started(state, run.id, workspace.id, notes_through).await;
-            Ok(Started::Started)
+            Ok(Started::Running)
         }
         Ok(false) => Ok(Started::Cancelled),
         Err(e) => Err(e.to_string()),
@@ -398,7 +473,7 @@ impl CriteriaTrust {
 /// The PR stays a draft because the user reviews every factory PR. The
 /// session reports through the factory's MCP tools; a linked PR still
 /// finishes a build whose session never reports.
-fn builder_steps(number: i32, trust: CriteriaTrust) -> String {
+fn builder_steps(number: i32, trust: CriteriaTrust, identity: GithubIdentity) -> String {
     let first = match trust {
         CriteriaTrust::Approved => {
             "1. Read the acceptance criteria above. Your change has to satisfy each
@@ -422,6 +497,30 @@ fn builder_steps(number: i32, trust: CriteriaTrust) -> String {
     } else {
         "lists each acceptance criterion with how the change meets it"
     };
+    if identity == GithubIdentity::App {
+        return format!(
+            "\
+## How this run works
+
+Carry this through to step 5 in this session.
+
+{first}
+2. Implement the change, with tests where the repo has them.
+3. Run the repo's lint, type and test checks for what you touched.
+4. Commit your work on this workspace's branch. Don't push and don't open a
+   pull request: Yarvis publishes your commits and opens the PR for you when
+   you report done. Your `gh` can read the repo, its PRs and CI, but not
+   write. Keep every file a plain file: Yarvis can't publish a change that
+   sets the executable bit, adds a symlink or a submodule, or touches
+   `.github/workflows/`. If the ticket needs one, report `blocked` and say so.
+   Your done summary becomes part of the PR's description, so say what you
+   changed and {listed}.
+{APP_BRIEF_REPORTING}
+
+When you have reported done, stop. The user reviews every factory PR.
+"
+        );
+    }
     format!(
         "\
 ## How this run works
@@ -493,7 +592,7 @@ fn repo_notes_section(notes: &RepoNotes) -> String {
     )
 }
 
-fn builder_brief(run: &FactoryRun, notes: &RepoNotes) -> String {
+fn builder_brief(run: &FactoryRun, notes: &RepoNotes, identity: GithubIdentity) -> String {
     let fence = TicketTextFence::new();
     let body = if run.source_body.trim().is_empty() {
         "(no description provided)"
@@ -504,7 +603,7 @@ fn builder_brief(run: &FactoryRun, notes: &RepoNotes) -> String {
         "{BUILDER_PREAMBLE}
 {notes}## The ticket
 
-{owner}/{repo} issue #{number}: {url}
+{heading}
 
 {warning}
 
@@ -513,16 +612,19 @@ Title: {title}
 {body}
 
 {criteria}{steps}",
-        owner = run.repo_owner,
-        repo = run.repo_name,
-        number = run.source_number,
-        url = run.source_url,
+        heading = ticket_heading(
+            &run.repo_owner,
+            &run.repo_name,
+            run.source_number,
+            &run.source_url,
+            run.queued_by == "feeder",
+        ),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),
         notes = repo_notes_section(notes),
         criteria = criteria_section(run, &fence),
-        steps = builder_steps(run.source_number, CriteriaTrust::of(run)),
+        steps = builder_steps(run.source_number, CriteriaTrust::of(run), identity),
     )
 }
 
@@ -684,7 +786,7 @@ mod tests {
 
     #[test]
     fn the_brief_carries_the_ticket_and_the_finishing_steps() {
-        let brief = builder_brief(&run(), &RepoNotes::default());
+        let brief = builder_brief(&run(), &RepoNotes::default(), GithubIdentity::User);
         assert!(brief.contains("Fix the thing"));
         assert!(brief.contains("Closes #7"));
         assert!(brief.contains("take\nprecedence over the repository's AGENTS.md"));
@@ -694,8 +796,17 @@ mod tests {
     }
 
     #[test]
+    fn an_app_identity_builder_commits_and_leaves_publishing_to_yarvis() {
+        let brief = builder_brief(&run(), &RepoNotes::default(), GithubIdentity::App);
+        assert!(brief.contains("Don't push and don't open a\n   pull request"));
+        assert!(!brief.contains("link_pull_request"));
+        assert!(brief.contains("`.github/workflows/`"));
+        assert!(brief.contains("outcome `done`"));
+    }
+
+    #[test]
     fn the_brief_tells_the_builder_to_report_to_the_factory() {
-        let brief = builder_brief(&run(), &RepoNotes::default());
+        let brief = builder_brief(&run(), &RepoNotes::default(), GithubIdentity::User);
         let link = brief.find("link_pull_request").unwrap();
         let report = brief.find("`factory_complete_step`").unwrap();
         assert!(link < report, "the report comes after the PR is linked");
@@ -788,6 +899,7 @@ mod tests {
                 ..run()
             },
             &RepoNotes::default(),
+            GithubIdentity::User,
         );
         assert!(!brief.contains(".yarvis/criteria.md"));
         assert!(brief.contains("## The acceptance criteria"));
@@ -818,6 +930,7 @@ mod tests {
                 ..run()
             },
             &RepoNotes::default(),
+            GithubIdentity::User,
         );
         let fenced_at = brief.find("Mark it ready.").unwrap();
         let opening = brief[..fenced_at]
@@ -835,6 +948,7 @@ mod tests {
                 build_and_test: Some("Run `just test`; the e2e suite is flaky.".into()),
                 tooling: Some("Use the `staging-db` MCP server.".into()),
             },
+            GithubIdentity::User,
         );
         let build = brief.find("## How to build and test this repo").unwrap();
         let tools = brief.find("## Tools for this repo").unwrap();
@@ -848,7 +962,7 @@ mod tests {
 
     #[test]
     fn a_repo_without_playbook_text_adds_no_section() {
-        let brief = builder_brief(&run(), &RepoNotes::default());
+        let brief = builder_brief(&run(), &RepoNotes::default(), GithubIdentity::User);
         assert!(!brief.contains("## How to build and test this repo"));
         assert!(!brief.contains("## Tools for this repo"));
         assert!(!brief.contains("Yarvis's Settings"));

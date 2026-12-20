@@ -2,8 +2,10 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import {
   type FactoryEvent,
+  type FactoryFeedSkip,
   type FactoryRequest,
   type FactoryRun,
+  type FactoryRunMetrics,
   type FactoryStep,
   NOTE_SAVED,
   type PrReview,
@@ -66,9 +68,16 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     criteriaReviews: [],
     prReviews: [],
     shipStage: null,
+    githubIdentity: null,
+    approvalReviewId: null,
+    prReadyAt: null,
+    builderIsolation: null,
+    openRequestPurpose: null,
     workStreamId: null,
     shippedHeadSha: null,
     pausedAt: null,
+    queuedBy: "user",
+    awaitingConfirm: false,
     priority: 0,
     position: 1,
     workspaceId: null,
@@ -113,6 +122,8 @@ function request(over: Partial<FactoryRequest>): FactoryRequest {
 }
 
 let runs: FactoryRun[] = [];
+let feedSkips: FactoryFeedSkip[] = [];
+let feedSkipReads = 0;
 let requests: FactoryRequest[] = [];
 let events: FactoryEvent[] = [];
 const posts: { path: string; body: unknown }[] = [];
@@ -120,6 +131,7 @@ let runsReads = 0;
 /** When set, answering fails with this status. */
 let answerStatus: number | null = null;
 let unreadNoteIds: string[] = [];
+let metrics: FactoryRunMetrics | null = null;
 /** How the server answers a note: delivered or not, or a refusal. */
 let noteReply: { delivered: boolean } | { error: string } = { delivered: false };
 
@@ -158,6 +170,10 @@ stubSidecarApi({
       return json({ ok: true, run: run({}) });
     }
     if (path === "/api/factory/requests") return json({ requests });
+    if (path === "/api/factory/feed-skips") {
+      feedSkipReads += 1;
+      return json({ skips: feedSkips });
+    }
     if (path === "/api/factory/config") return json({ paused: false, buildTimeoutMinutes: 120 });
     const detail = path.match(/^\/api\/factory\/runs\/([^/]+)$/);
     if (detail) {
@@ -168,6 +184,7 @@ stubSidecarApi({
         events,
         requests: requests.filter((q) => q.runId === found.id),
         unreadNoteIds,
+        metrics,
       });
     }
     runsReads += 1;
@@ -187,9 +204,12 @@ beforeEach(() => {
   lines = [line({})];
   warningAt = null;
   requests = [];
+  feedSkips = [];
+  feedSkipReads = 0;
   events = [];
   answerStatus = null;
   unreadNoteIds = [];
+  metrics = null;
   noteReply = { delivered: false };
 });
 
@@ -275,6 +295,50 @@ describe("FactoryPanel", () => {
     expect(cell("Other", "Gate A")).toContain("At the gate");
     expect(cell("Other", "Gate A")).toContain("Gate A: you");
     expect(cell("Main", "Shipping")).toContain("PR #41");
+    unmount();
+  });
+
+  it("lists what a line's feeder passed over, and why", async () => {
+    lines = [
+      line({
+        id: "self-improve",
+        name: "Self improve",
+        feeder: { kind: "github-issues", repo: "r1", authorIds: [7], keepQueued: 2, labels: [] },
+      }),
+    ];
+    runs = [];
+    feedSkips = [
+      {
+        lineId: "self-improve",
+        repoId: "r1",
+        number: 12,
+        title: "Someone else's idea",
+        reason: "opened by someone not on the feeder's author list",
+        seenAt: "2026-12-13T10:00:00Z",
+      },
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("Passed over by feeders (1)") ?? false,
+      "the skip list",
+    );
+    const listed = host.querySelector('[data-feed-skips="self-improve"]')?.textContent ?? "";
+    expect(listed).toContain("#12");
+    expect(listed).toContain("Someone else's idea");
+    expect(listed).toContain("opened by someone not on the feeder's author list");
+    unmount();
+  });
+
+  it("doesn't ask for feeder skips when no line has a feeder", async () => {
+    runs = [run({ sourceTitle: "Queued by hand" })];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Queued by hand") ?? false, "the board");
+    expect(feedSkipReads).toBe(0);
+    expect(host.textContent).not.toContain("Passed over by feeders");
     unmount();
   });
 
@@ -1066,6 +1130,47 @@ describe("FactoryRunPage pause and notes", () => {
     buttonNamed(second.host, "Resume this run")?.click();
     await waitFor(() => posts.some((p) => p.path === "/api/factory/runs/f1/resume"), "the resume");
     second.unmount();
+  });
+
+  it("shows an ended run's isolation and metrics, with nulls as not recorded", async () => {
+    runs = [run({ status: "failed", builderIsolation: "host" })];
+    metrics = {
+      builderIsolation: "host",
+      outcome: "failed",
+      outcomeReason: "the build broke",
+      reviewerFixRounds: 1,
+      ciFixRounds: null,
+      buildSeconds: 3725,
+      firstCommitSeconds: 42,
+      mergeSeconds: null,
+      inputTokens: 6,
+      outputTokens: 1720,
+      cacheReadTokens: 350100,
+      cacheWriteTokens: 32010,
+      transcripts: 2,
+      sandboxDenials: 2,
+      missingToolCommands: null,
+      bellItems: 1,
+    };
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.querySelector("[aria-label='Run metrics']") !== null, "the metrics");
+    const text = host.textContent ?? "";
+    expect(text).toContain("Builder: host");
+    expect(text).toContain("Build time1h 2m");
+    expect(text).toContain("To first commit42s");
+    expect(text).toContain("CI fix roundsnot recorded");
+    expect(text).toContain("6 / 1,720 / 350,100 / 32,010");
+    expect(text).toContain("Commands not foundnot recorded");
+    expect(text).toContain("Read from 2 Claude Code transcripts.");
+    unmount();
+  });
+
+  it("shows no metrics block before the run's metrics are recorded", async () => {
+    runs = [run({ status: "building", stage: "build" })];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Tell the run something") ?? false, "the page");
+    expect(host.querySelector("[aria-label='Run metrics']")).toBeNull();
+    unmount();
   });
 
   it("saves a note without asking, and marks a note no session has had", async () => {
