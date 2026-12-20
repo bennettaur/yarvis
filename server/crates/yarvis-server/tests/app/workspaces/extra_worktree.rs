@@ -188,6 +188,7 @@ impl Fixture {
                 })
                 .collect(),
             denied_tools: Vec::new(),
+            code_in_container: false,
         });
     }
 

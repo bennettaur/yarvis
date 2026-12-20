@@ -130,6 +130,15 @@ pub struct CappedRunResult {
     pub stopped: Option<Stopped>,
 }
 
+/// [`CappedRunResult`] with stdout kept as bytes, uncut.
+#[derive(Debug)]
+pub struct CappedBytesResult {
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+    pub exit_code: i32,
+    pub stopped: Option<Stopped>,
+}
+
 /// Runs a command to completion and collects its output. Never inherits
 /// secrets.
 pub async fn run(args: &[String], opts: RunOptions) -> Result<RunResult, ExecError> {
@@ -185,6 +194,26 @@ pub async fn run_capped(
     opts: RunOptions,
     max_bytes: usize,
 ) -> Result<CappedRunResult, ExecError> {
+    let out = run_capped_bytes(args, opts, max_bytes).await?;
+    let mut stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.stopped.is_some() {
+        stdout.truncate(stdout.rfind('\n').map_or(0, |i| i + 1));
+    }
+    Ok(CappedRunResult {
+        stdout,
+        stderr: out.stderr,
+        exit_code: out.exit_code,
+        stopped: out.stopped,
+    })
+}
+
+/// [`run_capped`] with stdout as the bytes that came in, for output that
+/// isn't text or isn't split in lines.
+pub async fn run_capped_bytes(
+    args: &[String],
+    opts: RunOptions,
+    max_bytes: usize,
+) -> Result<CappedBytesResult, ExecError> {
     let timeout = opts.timeout.unwrap_or(DEFAULT_TIMEOUT);
     let io = |source| ExecError::Io {
         command: args.join(" "),
@@ -237,12 +266,8 @@ pub async fn run_capped(
         Ok(Ok(Ok(err))) => String::from_utf8_lossy(&err).into_owned(),
         _ => String::new(),
     };
-    let mut stdout = String::from_utf8_lossy(&bytes).into_owned();
-    if stopped.is_some() {
-        stdout.truncate(stdout.rfind('\n').map_or(0, |i| i + 1));
-    }
-    Ok(CappedRunResult {
-        stdout,
+    Ok(CappedBytesResult {
+        stdout: bytes,
         stderr,
         exit_code,
         stopped,

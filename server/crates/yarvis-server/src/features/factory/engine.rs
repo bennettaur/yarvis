@@ -8,6 +8,8 @@ use super::app_identity::approve::{follow_app_prs, retire_failed_app_prs};
 use super::app_identity::publish::sweep_quarantine;
 use super::app_identity::{BUILDER_DENIED_READS, GithubIdentity, snapshot_identity};
 use super::config::get_factory_config;
+use super::containers;
+use super::containers::reconcile::reconcile as reconcile_containers;
 use super::criteria_review::advance_all;
 use super::isolation::{IsolationError, snapshot_isolation};
 use super::lines::current_lines;
@@ -23,6 +25,7 @@ use super::store::{
     claim_next, fail_run, finish_build, record_event, set_workspace,
 };
 use crate::AppState;
+use crate::factory_lines::BuilderIsolation;
 use crate::features::issues::service::{TicketTextFence, UpsertLinkInput, upsert_link};
 use crate::features::workspaces::claude_session::stop_claude_session;
 use crate::features::workspaces::service::{
@@ -49,6 +52,9 @@ impl TickSummary {
         self.started == 0 && self.built == 0 && self.failed == 0
     }
 }
+
+/// The most one tick spends reconciling build containers.
+const RECONCILE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3 * 60);
 
 /// Settles building runs, then starts queued ones while there is room.
 /// Settling happens even while paused, so finished builds are still reported.
@@ -84,6 +90,13 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     // The first tick after startup sweeps what a crash left too.
     if let Err(e) = sweep_quarantine(state, db).await {
         tracing::warn!("[factory] couldn't sweep the quarantine repos: {e}");
+    }
+    // Bounded, so a hung `container` runtime holds up the rest of the tick
+    // only so long.
+    match tokio::time::timeout(RECONCILE_DEADLINE, reconcile_containers(state, db)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!("[factory] couldn't reconcile the build containers: {e}"),
+        Err(_) => tracing::warn!("[factory] reconciling the build containers took too long"),
     }
     if let Err(e) = follow_app_prs(state, db).await {
         tracing::warn!("[factory] couldn't check the app identity's PRs: {e}");
@@ -349,6 +362,7 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
         Err(IsolationError::Refused(reason)) => return Ok(Started::Refused(reason)),
         Err(IsolationError::Failed(e)) => return Err(e),
     };
+    let in_container = isolation == BuilderIsolation::Container;
     let (brief, notes_through) = brief_with_notes(db, run.id, builder_brief(run, &notes, identity))
         .await
         .map_err(|e| format!("couldn't read the run's notes: {e}"))?;
@@ -357,7 +371,10 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
         CreateWorkspaceInput {
             name: run.source_title.clone(),
             repo_ids: vec![run.repo_id],
-            brief: Some(brief),
+            // A container build's brief goes into its container, and no
+            // host session is ever started on it.
+            brief: (!in_container).then(|| brief.clone()),
+            code_in_container: in_container,
             // The snapshot's harness, so editing the line after queueing
             // doesn't change who builds it. The kick-off falls back to the
             // default when the user has since stopped allowing it.
@@ -400,6 +417,11 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
         let _ = clear_pending_brief(db, workspace.id).await;
     }
     match recorded {
+        Ok(true) if in_container => {
+            containers::launch::start(state, run.id, workspace.id, brief);
+            notes_started(state, run.id, workspace.id, notes_through).await;
+            Ok(Started::Running)
+        }
         Ok(true) => {
             start_kick_off(state, workspace.id);
             notes_started(state, run.id, workspace.id, notes_through).await;

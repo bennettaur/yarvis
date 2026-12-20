@@ -56,6 +56,9 @@ pub struct CreateWorkspaceInput {
     /// The isolation a factory build workspace's sessions launch with, set
     /// before any can start; `None` for every other workspace.
     pub factory_builder_isolation: Option<crate::factory_lines::BuilderIsolation>,
+    /// A container-built factory run: see [`Workspace::code_in_container`].
+    /// Only the factory engine sets it.
+    pub code_in_container: bool,
 }
 
 /// Finds a slug not used by any non-archived workspace, suffixing if needed.
@@ -148,8 +151,8 @@ pub async fn create_workspace(
     let workspace: Workspace = sqlx::query_as(
         "INSERT INTO workspaces
             (name, slug, root_path, status, pending_issue_prompt, pending_harness, denied_tools,
-             factory_app_builder, factory_builder_isolation)
-         VALUES ($1, $2, $3, 'creating', $4, $5, $6, $7, $8) RETURNING *",
+             factory_app_builder, factory_builder_isolation, code_in_container)
+         VALUES ($1, $2, $3, 'creating', $4, $5, $6, $7, $8, $9) RETURNING *",
     )
     .bind(input.name.trim())
     .bind(&slug)
@@ -159,6 +162,7 @@ pub async fn create_workspace(
     .bind(&input.denied_tools)
     .bind(input.factory_app_builder)
     .bind(input.factory_builder_isolation.map(|mode| mode.as_str()))
+    .bind(input.code_in_container)
     .fetch_one(&mut *tx)
     .await?;
     for (repo, existing) in &rows {
@@ -410,6 +414,7 @@ pub async fn list_workspaces(
             repo_names: names.remove(&w.id).unwrap_or_default(),
             prs: prs.remove(&w.id).unwrap_or_default(),
             last_active_at: last_active.get(&w.id).copied(),
+            code_in_container: w.code_in_container,
             id: w.id,
             name: w.name,
             slug: w.slug,
@@ -462,6 +467,17 @@ async fn last_activity(
             (w.id, latest)
         })
         .collect())
+}
+
+/// Whether workspace `id` is a container build's; `false` when there is no
+/// such workspace. Callers that guard the host decide for themselves what
+/// an error means.
+pub async fn code_in_container(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar::<_, bool>("SELECT code_in_container FROM workspaces WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map(|found| found.unwrap_or(false))
 }
 
 pub async fn get_workspace(db: &PgPool, id: Uuid) -> sqlx::Result<Option<WorkspaceDetail>> {
@@ -731,6 +747,8 @@ pub async fn find_workspace_for_pr(
          WHERE workspace_repo_pr.pr_number = $1
            AND NOT workspace_repo_pr.dismissed
            AND w.status <> 'archived'
+           -- A container build's code isn't on this Mac to open.
+           AND NOT w.code_in_container
          ORDER BY coalesce(workspace_repo_pr.head_branch = workspace_repos.branch, false) DESC,
                   workspace_repos.created_at ASC",
     )
@@ -760,6 +778,7 @@ pub async fn find_workspace_on_branch(
         "SELECT w.id, w.name, w.slug, w.status, wr.id AS workspace_repo_id
          FROM workspace_repos wr JOIN workspaces w ON w.id = wr.workspace_id
          WHERE wr.repo_id = $1 AND wr.branch = $2 AND w.status <> 'archived'
+           AND NOT w.code_in_container
          LIMIT 1",
     )
     .bind(repo_id)

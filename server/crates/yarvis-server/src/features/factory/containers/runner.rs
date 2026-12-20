@@ -4,12 +4,14 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 /// The programs the runtime support may start.
@@ -27,7 +29,8 @@ pub enum Program {
 }
 
 impl Program {
-    fn executable(&self) -> &str {
+    /// The name to show in messages.
+    fn name(&self) -> &str {
         match self {
             Self::Container => "container",
             Self::SwVers => "sw_vers",
@@ -35,6 +38,33 @@ impl Program {
             Self::Claude(program) => program,
         }
     }
+
+    /// What to start. `container` is always the file found first.
+    fn executable(&self) -> PathBuf {
+        match self {
+            Self::Container => container_program().unwrap_or_else(|| PathBuf::from("container")),
+            other => PathBuf::from(other.name()),
+        }
+    }
+}
+
+static CONTAINER_PROGRAM: OnceLock<PathBuf> = OnceLock::new();
+
+/// The `container` CLI's absolute path, found on the server's `PATH` the
+/// first time and then kept, so a file put earlier on `PATH` later can't
+/// stand in for it. `None` (not installed yet) is looked up again next time.
+pub fn container_program() -> Option<PathBuf> {
+    if let Some(found) = CONTAINER_PROGRAM.get() {
+        return Some(found.clone());
+    }
+    let found = std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("container"))
+        .find(|path| {
+            std::fs::metadata(path)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })?;
+    Some(CONTAINER_PROGRAM.get_or_init(|| found).clone())
 }
 
 /// One invocation.
@@ -56,10 +86,36 @@ pub struct Output {
 
 pub type RunFuture<'a> = Pin<Box<dyn Future<Output = Result<Output, String>> + Send + 'a>>;
 
+/// Files a [`ContainerRunner::run_piped`] program reads and writes in place
+/// of its standard streams, for bundles and archives too big or too binary
+/// for [`Output`].
+#[derive(Debug, Clone, Default)]
+pub struct Pipes {
+    /// Fed to the program's stdin.
+    pub stdin: Option<PathBuf>,
+    /// Gets the program's stdout.
+    pub stdout: Option<OutputFile>,
+}
+
+/// A file a program's stdout goes to. It must not exist yet, and the
+/// program is stopped once it writes more than `max_bytes`.
+#[derive(Debug, Clone)]
+pub struct OutputFile {
+    pub path: PathBuf,
+    pub max_bytes: u64,
+}
+
 /// Starts a program and waits for it. `Err` means it couldn't run or timed
 /// out; a program that ran and failed is `Ok` with `success` false.
 pub trait ContainerRunner: Send + Sync {
     fn run(&self, invocation: Invocation) -> RunFuture<'_>;
+
+    /// [`ContainerRunner::run`] with stdin from a file and stdout to one.
+    /// The returned `stdout` is empty when it went to a file.
+    fn run_piped(&self, invocation: Invocation, pipes: Pipes) -> RunFuture<'_> {
+        let _ = (invocation, pipes);
+        Box::pin(async { Err("this runner can't pipe files".to_string()) })
+    }
 }
 
 /// The most of each stream a run keeps: its end, where an error is.
@@ -107,48 +163,136 @@ pub(super) fn kill_group(pid: Option<u32>) {
     }
 }
 
+/// Copies `stream` into a new file at `path`, failing once more than `limit`
+/// bytes came. The file is created here, never opened through a link.
+async fn write_capped(
+    stream: Option<impl AsyncRead + Unpin>,
+    path: PathBuf,
+    limit: u64,
+) -> Result<(), String> {
+    let Some(mut stream) = stream else {
+        return Ok(());
+    };
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+        .await
+        .map_err(|e| format!("couldn't create {}: {e}", path.display()))?;
+    let mut written = 0u64;
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| format!("couldn't read the program's output: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        written += n as u64;
+        if written > limit {
+            return Err(format!("the program wrote more than {limit} bytes"));
+        }
+        file.write_all(&chunk[..n])
+            .await
+            .map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
+    }
+    file.flush()
+        .await
+        .map_err(|e| format!("couldn't write {}: {e}", path.display()))
+}
+
+impl SystemRunner {
+    async fn run_with_pipes(invocation: Invocation, pipes: Pipes) -> Result<Output, String> {
+        let name = invocation.program.name().to_string();
+        let mut command = Command::new(invocation.program.executable());
+        let stdin = match &pipes.stdin {
+            Some(path) => Stdio::from(
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(path)
+                    .map_err(|e| format!("couldn't open {}: {e}", path.display()))?,
+            ),
+            None => Stdio::null(),
+        };
+        command
+            .args(&invocation.args)
+            .env_clear()
+            .envs(
+                PASSED_ENV
+                    .iter()
+                    .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+            )
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true);
+        if let Some(cwd) = &invocation.cwd {
+            command.current_dir(cwd);
+        }
+        let mut child = command.spawn().map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => format!("`{name}` isn't installed"),
+            _ => format!("couldn't run `{name}`: {e}"),
+        })?;
+        let pid = child.id();
+        let stdout = match pipes.stdout {
+            Some(OutputFile { path, max_bytes }) => tokio::spawn({
+                let stream = child.stdout.take();
+                async move {
+                    write_capped(stream, path, max_bytes)
+                        .await
+                        .map(|()| String::new())
+                }
+            }),
+            None => tokio::spawn({
+                let stream = child.stdout.take();
+                async move { Ok(read_tail(stream).await) }
+            }),
+        };
+        let stderr = tokio::spawn(read_tail(child.stderr.take()));
+        let readers = [stdout.abort_handle(), stderr.abort_handle()];
+        let waited = async {
+            let stdout = stdout
+                .await
+                .map_err(|e| format!("couldn't read `{name}`'s output: {e}"))
+                .and_then(|copied| copied);
+            // A copy that passed its limit stops the program at once, rather
+            // than at the timeout.
+            if stdout.is_err() {
+                kill_group(pid);
+            }
+            (child.wait().await, stdout, stderr.await.unwrap_or_default())
+        };
+        match tokio::time::timeout(invocation.timeout, waited).await {
+            Ok((status, stdout, stderr)) => Ok(Output {
+                success: status
+                    .map_err(|e| format!("couldn't wait for `{name}`: {e}"))?
+                    .success(),
+                stdout: stdout?,
+                stderr,
+            }),
+            Err(_) => {
+                // Stopped means gone: nothing is left running or writing.
+                kill_group(pid);
+                readers.iter().for_each(tokio::task::AbortHandle::abort);
+                let _ = child.wait().await;
+                Err(format!("`{name}` didn't finish in time and was stopped"))
+            }
+        }
+    }
+}
+
 impl ContainerRunner for SystemRunner {
     fn run(&self, invocation: Invocation) -> RunFuture<'_> {
-        Box::pin(async move {
-            let name = invocation.program.executable().to_string();
-            let mut command = Command::new(&name);
-            command
-                .args(&invocation.args)
-                .env_clear()
-                .envs(
-                    PASSED_ENV
-                        .iter()
-                        .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
-                )
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .process_group(0)
-                .kill_on_drop(true);
-            if let Some(cwd) = &invocation.cwd {
-                command.current_dir(cwd);
-            }
-            let mut child = command.spawn().map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => format!("`{name}` isn't installed"),
-                _ => format!("couldn't run `{name}`: {e}"),
-            })?;
-            let pid = child.id();
-            let stdout = tokio::spawn(read_tail(child.stdout.take()));
-            let stderr = tokio::spawn(read_tail(child.stderr.take()));
-            let status = match tokio::time::timeout(invocation.timeout, child.wait()).await {
-                Ok(status) => status.map_err(|e| format!("couldn't wait for `{name}`: {e}"))?,
-                Err(_) => {
-                    kill_group(pid);
-                    let _ = child.wait().await;
-                    return Err(format!("`{name}` didn't finish in time and was stopped"));
-                }
-            };
-            Ok(Output {
-                success: status.success(),
-                stdout: stdout.await.unwrap_or_default(),
-                stderr: stderr.await.unwrap_or_default(),
-            })
-        })
+        Box::pin(Self::run_with_pipes(invocation, Pipes::default()))
+    }
+
+    fn run_piped(&self, invocation: Invocation, pipes: Pipes) -> RunFuture<'_> {
+        Box::pin(Self::run_with_pipes(invocation, pipes))
     }
 }
 
@@ -184,6 +328,84 @@ mod tests {
             names.iter().all(|name| PASSED_ENV.contains(name)),
             "{names:?}"
         );
+    }
+
+    fn shell(script: &str) -> Invocation {
+        Invocation {
+            program: Program::Claude("/bin/sh".into()),
+            args: vec!["-c".into(), script.into()],
+            cwd: None,
+            timeout: Duration::from_secs(10),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_piped_program_reads_one_file_and_writes_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        let output = dir.path().join("out");
+        std::fs::write(&input, b"bundle bytes\x00\xff").unwrap();
+        let out = SystemRunner
+            .run_piped(
+                shell("cat"),
+                Pipes {
+                    stdin: Some(input),
+                    stdout: Some(OutputFile {
+                        path: output.clone(),
+                        max_bytes: 1024,
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(out.success);
+        assert!(out.stdout.is_empty());
+        assert_eq!(std::fs::read(&output).unwrap(), b"bundle bytes\x00\xff");
+    }
+
+    #[tokio::test]
+    async fn a_piped_program_past_its_limit_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let err = SystemRunner
+            .run_piped(
+                shell("yes"),
+                Pipes {
+                    stdin: None,
+                    stdout: Some(OutputFile {
+                        path: dir.path().join("out"),
+                        max_bytes: 1024 * 1024,
+                    }),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("more than"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_piped_output_never_goes_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, "kept").unwrap();
+        let link = dir.path().join("out");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = SystemRunner
+            .run_piped(
+                shell("echo replaced"),
+                Pipes {
+                    stdin: None,
+                    stdout: Some(OutputFile {
+                        path: link,
+                        max_bytes: 1024,
+                    }),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("couldn't create"), "{err}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
     }
 
     #[tokio::test]

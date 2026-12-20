@@ -298,6 +298,81 @@ pub async fn git_pinned_bytes(
     stdin: Option<Vec<u8>>,
     timeout: Option<Duration>,
 ) -> Result<Vec<u8>, GitError> {
+    let (argv, env) = pinned_command(clone, args).await?;
+    let result = exec::run_bytes(
+        &argv,
+        RunOptions {
+            cwd: Some(clone.to_path_buf()),
+            timeout,
+            env,
+            stdin,
+            without_env: Vec::new(),
+        },
+    )
+    .await?;
+    if result.exit_code != 0 {
+        return Err(GitError::Failed {
+            args: args.join(" "),
+            code: result.exit_code,
+            stderr: result.stderr.trim().to_string(),
+        });
+    }
+    Ok(result.stdout)
+}
+
+/// [`git_pinned_bytes`] for output whose size the repo's author decides (a
+/// log, an object list). Refuses, rather than answering with part of it,
+/// once stdout passes `max_bytes` or the time runs out.
+pub async fn git_pinned_capped(
+    clone: &Path,
+    args: &[&str],
+    max_bytes: usize,
+    timeout: Option<Duration>,
+) -> Result<Vec<u8>, GitError> {
+    let (argv, env) = pinned_command(clone, args).await?;
+    let result = exec::run_capped_bytes(
+        &argv,
+        RunOptions {
+            cwd: Some(clone.to_path_buf()),
+            timeout,
+            env,
+            stdin: None,
+            without_env: Vec::new(),
+        },
+        max_bytes,
+    )
+    .await?;
+    match result.stopped {
+        Some(Stopped::Bytes) => {
+            return Err(GitError::Refused(format!(
+                "git {} wrote more than {max_bytes} bytes",
+                args.first().unwrap_or(&"")
+            )));
+        }
+        Some(Stopped::Timeout) => {
+            return Err(GitError::Refused(format!(
+                "git {} didn't finish in time",
+                args.first().unwrap_or(&"")
+            )));
+        }
+        None => {}
+    }
+    if result.exit_code != 0 {
+        return Err(GitError::Failed {
+            args: args.join(" "),
+            code: result.exit_code,
+            stderr: result.stderr.trim().to_string(),
+        });
+    }
+    Ok(result.stdout)
+}
+
+/// The argv and environment [`git_pinned_bytes`] runs, after the symlink
+/// scan of the clone's git data.
+async fn pinned_command(
+    clone: &Path,
+    args: &[&str],
+) -> Result<(Vec<String>, BTreeMap<String, String>), GitError> {
     let scanned = clone.to_path_buf();
     let refusal = tokio::task::spawn_blocking(move || symlink_refusal(Some(&scanned)))
         .await
@@ -318,25 +393,7 @@ pub async fn git_pinned_bytes(
     env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
     env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
     env.extend(hardened_git_env());
-    let result = exec::run_bytes(
-        &argv,
-        RunOptions {
-            cwd: Some(clone.to_path_buf()),
-            timeout,
-            env,
-            stdin,
-            without_env: Vec::new(),
-        },
-    )
-    .await?;
-    if result.exit_code != 0 {
-        return Err(GitError::Failed {
-            args: args.join(" "),
-            code: result.exit_code,
-            stderr: result.stderr.trim().to_string(),
-        });
-    }
-    Ok(result.stdout)
+    Ok((argv, env))
 }
 
 /// [`git_pinned_bytes`], with stdout read as text.

@@ -12,7 +12,10 @@ use serde_json::Value;
 
 use crate::AppState;
 use crate::features::factory::app_identity::workspace_factory_builder;
+use crate::features::factory::containers::runner::{ContainerRunner, container_program};
+use crate::features::factory::containers::{builder, session as container_session};
 use crate::features::workspaces::agent_sessions::ResumeGrant;
+use crate::features::workspaces::service::AGENT_KICKOFF_INSTRUCTION;
 use crate::harness::HarnessKind;
 use crate::pty::{FactoryBuilder, PtyManager, review_session_id};
 use crate::secret_blob::SecretBlob;
@@ -38,6 +41,8 @@ pub struct Core {
     /// Read for whether a workspace builds as the factory's GitHub App, which
     /// the core decides itself rather than taking from a caller.
     db: yarvis_db::Db,
+    /// Runs the kill that ends a container session inside its container.
+    containers: std::sync::Arc<dyn ContainerRunner>,
 }
 
 impl Core {
@@ -48,6 +53,7 @@ impl Core {
         Self {
             pty: state.pty.clone(),
             secrets: state.pty.secrets().clone(),
+            containers: state.factory_containers.runner_arc(),
             db: state.db.clone(),
         }
     }
@@ -56,6 +62,7 @@ impl Core {
     /// gate: the harness id may come from a model that read it in an issue.
     pub async fn spawn_agent_session(&self, req: SpawnAgentSession) -> Result<(), CoreError> {
         validate_workspace_id(&req.workspace_id).map_err(CoreError::Refused)?;
+        self.refuse_container_workspace(&req.workspace_id).await?;
         let builder = self.factory_builder(&req.workspace_id).await?;
         self.blocking(move |pty, _| {
             pty.check_feature_harness(req.harness.as_deref(), false)?;
@@ -83,6 +90,8 @@ impl Core {
     /// read-only `gh`.
     pub async fn resume_agent_session(&self, grant: ResumeGrant) -> Result<(), CoreError> {
         validate_workspace_id(grant.workspace_id()).map_err(CoreError::Refused)?;
+        self.refuse_container_workspace(grant.workspace_id())
+            .await?;
         let builder = self.factory_builder(grant.workspace_id()).await?;
         self.blocking(move |pty, _| {
             pty.check_feature_harness(Some(grant.harness()), true)?;
@@ -112,6 +121,89 @@ impl Core {
             .map_err(CoreError::Refused)
     }
 
+    /// Starts a container build's Claude Code in its container, as the
+    /// PTY's own child: `container exec` by absolute path, as argv with no
+    /// shell, with only the bridge's placeholder environment. The caller
+    /// names only the run; the core checks the workspace is that run's
+    /// container build and builds the command itself.
+    ///
+    /// The foreground check is weaker for these sessions. The host sees only
+    /// `container exec`, so a send passes while that process holds the PTY,
+    /// even when something Claude started holds the foreground inside the
+    /// container. SessionStart pids are the VM's and aren't used.
+    pub async fn spawn_container_agent_session(
+        &self,
+        req: SpawnContainerSession,
+    ) -> Result<(), CoreError> {
+        let pool = self
+            .db
+            .pool()
+            .map_err(|e| CoreError::Refused(e.to_string()))?;
+        let is_its_build: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM factory_runs f JOIN workspaces w ON w.id = f.workspace_id
+                            WHERE f.id = $1 AND f.workspace_id = $2
+                              AND f.builder_isolation = 'container' AND w.code_in_container)",
+        )
+        .bind(req.run_id)
+        .bind(req.workspace_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| CoreError::Refused(e.to_string()))?;
+        if !is_its_build {
+            return Err(CoreError::Refused(
+                "the workspace isn't that run's container build".into(),
+            ));
+        }
+        let program = container_program()
+            .ok_or_else(|| CoreError::Refused("`container` isn't installed".into()))?;
+        let argv = container_session::claude_argv(
+            &program,
+            req.run_id,
+            req.workspace_id,
+            req.resume,
+            AGENT_KICKOFF_INSTRUCTION,
+        );
+        let workspace_id = req.workspace_id.to_string();
+        self.blocking(move |pty, _| pty.spawn_container_claude_session(&workspace_id, argv))
+            .await
+    }
+
+    /// Refuses a host session in a container build's workspace: its code is
+    /// in the container, and a host session would run with the user's tools.
+    async fn refuse_container_workspace(&self, workspace_id: &str) -> Result<(), CoreError> {
+        if self.container_run(workspace_id).await?.is_some() {
+            return Err(CoreError::Refused(
+                "this build's code lives in its container, so it has no session on this Mac".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// For a container build's workspace, `Some` with its run, if one is
+    /// recorded; `None` for any other workspace.
+    async fn container_run(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Option<Option<uuid::Uuid>>, CoreError> {
+        let refused = |e: String| CoreError::Refused(e);
+        let id = uuid::Uuid::parse_str(workspace_id)
+            .map_err(|_| refused("the workspace id isn't a UUID".into()))?;
+        let pool = self.db.pool().map_err(|e| refused(e.to_string()))?;
+        let found: Option<(Option<uuid::Uuid>,)> = sqlx::query_as(
+            "SELECT (SELECT f.id FROM factory_runs f WHERE f.workspace_id = w.id
+                     AND f.builder_isolation = 'container' LIMIT 1)
+             FROM workspaces w WHERE w.id = $1 AND w.code_in_container",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| refused(e.to_string()))?;
+        Ok(found.map(|(run,)| run))
+    }
+
+    /// Ends a workspace's agent session. For a container build, what the
+    /// session left inside the container is killed too, since killing
+    /// `container exec` on the host doesn't reach it.
     pub async fn kill_agent_session(&self, workspace_id: &str) -> Result<(), CoreError> {
         validate_workspace_id(workspace_id).map_err(CoreError::Refused)?;
         let id = format!("ws-claude:{workspace_id}");
@@ -119,7 +211,29 @@ impl Core {
             pty.kill(&id);
             Ok(())
         })
-        .await
+        .await?;
+        // Best-effort past the PTY: a lookup that fails leaves the kill done.
+        let run = match self.container_run(workspace_id).await {
+            Ok(run) => run,
+            Err(e) => {
+                tracing::warn!(
+                    "[factory] couldn't tell if {workspace_id} builds in a container: {e}"
+                );
+                None
+            }
+        };
+        if let Some(Some(run_id)) = run
+            && let Err(e) = builder::kill_user(
+                self.containers.as_ref(),
+                run_id,
+                yarvis_bridge::image::BUILDER_ID,
+            )
+            .await
+        {
+            // The container may already be gone, which ended it anyway.
+            tracing::info!("[factory] ending the builder's processes in its container: {e}");
+        }
+        Ok(())
     }
 
     /// Gives up after [`REVIEW_SESSION_TIMEOUT`]. A start that timed out may
@@ -251,6 +365,14 @@ pub struct SpawnAgentSession {
     pub instruction: Option<String>,
     /// A saved harness id; `None` is the user's default. Never a command.
     pub harness: Option<String>,
+}
+
+pub struct SpawnContainerSession {
+    pub workspace_id: uuid::Uuid,
+    pub run_id: uuid::Uuid,
+    /// Continue the conversation the container already holds, for a session
+    /// started again after it stopped.
+    pub resume: bool,
 }
 
 pub struct SpawnReviewSession {

@@ -18,13 +18,18 @@ use sha2::Sha256;
 use tower::ServiceExt;
 use uuid::Uuid;
 use yarvis_forge::github::app::AppJwtSigner;
-use yarvis_git::FakeGitRunner;
 use yarvis_git::runner::{exit, stdout};
+use yarvis_git::{FakeGitRunner, HardenedGitRunner};
 use yarvis_server::features::factory::app_identity::publish::{
     PublishError, Published, publish_build,
 };
 use yarvis_server::features::factory::app_identity::{
     BUILDER_DENIED_READS, builder_uses_app, workspace_factory_builder,
+};
+use yarvis_server::features::factory::containers::State as Containers;
+use yarvis_server::features::factory::containers::builder::BUILDER_PATH;
+use yarvis_server::features::factory::containers::runner::{
+    ContainerRunner, Invocation, Output, OutputFile, Pipes, RunFuture,
 };
 use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::protocol::{APP_BRIEF_REPORTING, not_on_published_message};
@@ -2782,13 +2787,13 @@ async fn two_publishes_at_once_make_one_commit() {
 /// `git daemon` serving a folder's repos read-only on loopback. The server's
 /// git runs with `protocol.file.allow=never`, so it can't fetch the fake
 /// GitHub's repo by path.
-struct GitDaemon {
+pub(crate) struct GitDaemon {
     child: std::process::Child,
     port: u16,
 }
 
 impl GitDaemon {
-    async fn serve(base: &Path) -> Self {
+    pub(crate) async fn serve(base: &Path) -> Self {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -2819,7 +2824,7 @@ impl GitDaemon {
         daemon
     }
 
-    fn url(&self, repo: &str) -> String {
+    pub(crate) fn url(&self, repo: &str) -> String {
         format!("git://127.0.0.1:{}/{repo}", self.port)
     }
 }
@@ -3338,4 +3343,340 @@ async fn a_failed_app_runs_pr_with_someone_elses_commits_is_left_open() {
             "left open: the PR has commits the app didn't make".to_string()
         )]
     );
+}
+
+/// `container` for a run built in a container. The builder's checkout,
+/// `/work/widget` inside, is `checkout` on the host, and every exec runs
+/// its program on the host with the container's paths swapped for those.
+struct InContainer {
+    checkout: PathBuf,
+    scratch: tempfile::TempDir,
+    /// Adds `refs/heads/side` to the bundle the builder hands back, as a
+    /// builder that doesn't follow the rules could.
+    extra_ref: bool,
+    /// Fails the move onto the published commit, as a busy container could.
+    fail_follow: bool,
+}
+
+impl ContainerRunner for InContainer {
+    fn run(&self, call: Invocation) -> RunFuture<'_> {
+        panic!("unexpected program: {:?}", call.args)
+    }
+
+    fn run_piped(&self, call: Invocation, pipes: Pipes) -> RunFuture<'_> {
+        Box::pin(async move {
+            let mut args: Vec<String> = call.args.clone();
+            assert_eq!(args.remove(0), "exec");
+            if args[0] == "--interactive" {
+                args.remove(0);
+            }
+            assert_eq!(args[..2], ["--user", "1000:1000"], "{:?}", call.args);
+            // The builder's own PATH, never the image's.
+            let path: Vec<String> = args.drain(2..4).collect();
+            assert_eq!(
+                path,
+                ["--env", &format!("PATH={BUILDER_PATH}")],
+                "{:?}",
+                call.args
+            );
+            // The in-container deadline; the host has no such `timeout`.
+            assert_eq!(
+                args[3..6],
+                ["/usr/bin/timeout", "-s", "KILL"],
+                "{:?}",
+                call.args
+            );
+            let mut argv: Vec<String> = args[7..]
+                .iter()
+                .map(|arg| match arg.as_str() {
+                    "/work/widget" => self.checkout.display().to_string(),
+                    "/tmp/yarvis-incoming.bundle" => {
+                        self.scratch.path().join("in.bundle").display().to_string()
+                    }
+                    other => other.to_string(),
+                })
+                .collect();
+            if self.fail_follow && argv.iter().any(|a| a.contains("git update-ref")) {
+                return Ok(Output {
+                    success: false,
+                    stdout: String::new(),
+                    stderr: "the container is busy".into(),
+                });
+            }
+            if self.extra_ref && argv.iter().any(|a| a == "bundle") {
+                argv.push("refs/heads/side".into());
+            }
+            let mut command = std::process::Command::new(&argv[0]);
+            command.args(&argv[1..]);
+            command.stdin(match &pipes.stdin {
+                Some(path) => std::process::Stdio::from(std::fs::File::open(path).unwrap()),
+                None => std::process::Stdio::null(),
+            });
+            if let Some(OutputFile { path, .. }) = &pipes.stdout {
+                command.stdout(std::fs::File::create_new(path).unwrap());
+            }
+            let out = command.output().unwrap();
+            Ok(Output {
+                success: out.status.success(),
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            })
+        })
+    }
+}
+
+impl AppBuild {
+    /// Makes the run one built in a container whose checkout is `checkout`.
+    /// The repo's clone points nowhere, so a publish that read it would fail.
+    async fn build_in_container(&mut self, checkout: &Path, extra_ref: bool) {
+        self.build_in_container_with(checkout, extra_ref, false)
+            .await;
+    }
+
+    async fn build_in_container_with(
+        &mut self,
+        checkout: &Path,
+        extra_ref: bool,
+        fail_follow: bool,
+    ) {
+        let url = self.gh().daemon.as_ref().unwrap().url("origin.git");
+        sqlx::query(
+            "UPDATE repos SET clone_url = $2, primary_clone_path = '/nonexistent/clone'
+             WHERE id = $1",
+        )
+        .bind(self.repo_id)
+        .bind(url)
+        .execute(self.db())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE factory_runs SET builder_isolation = 'container' WHERE id = $1")
+            .bind(self.run_id)
+            .execute(self.db())
+            .await
+            .unwrap();
+        // The snapshot repo is fetched with the server's own git.
+        let root = self._root.path().to_path_buf();
+        self.api.state.workspaces = State::with_root(&root)
+            .with_git(Arc::new(HardenedGitRunner::with_env(Default::default())))
+            .with_starter(|_| Box::pin(async { Err("no sessions in tests".to_string()) }));
+        self.api.state.factory_containers = Containers::with_runner(Arc::new(InContainer {
+            checkout: checkout.to_path_buf(),
+            scratch: tempfile::tempdir().unwrap(),
+            extra_ref,
+            fail_follow,
+        }));
+    }
+}
+
+#[tokio::test]
+async fn a_container_build_publishes_from_its_bundle_and_moves_the_builders_branch() {
+    let mut build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (checkout, fork) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new file\n", "Add a.txt");
+    });
+    build.point_at(&checkout).await;
+    // Where the seed left the builder.
+    git(&checkout, &["update-ref", "refs/yarvis/base", &fork]);
+    build.build_in_container(&checkout, false).await;
+
+    let reply = build.report_done().await;
+    assert_eq!(reply["status"], "done", "{reply}");
+    let commit = build
+        .fake
+        .seen()
+        .into_iter()
+        .find(|s| {
+            s.body["query"]
+                .as_str()
+                .is_some_and(|q| q.contains("createCommitOnBranch"))
+        })
+        .expect("the commit is made through GraphQL");
+    let input = &commit.body["variables"]["input"];
+    assert_eq!(input["expectedHeadOid"], fork);
+    assert_eq!(input["fileChanges"]["additions"][0]["path"], "a.txt");
+    let published = run(&build.api, build.run_id)
+        .await
+        .published_head_sha
+        .expect("a published head");
+    assert_eq!(local_branch(&checkout), published);
+    assert_eq!(
+        git(&checkout, &["rev-parse", "refs/yarvis/published"]),
+        published
+    );
+    assert!(build.events("local_sync_failed").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_container_bundle_with_more_than_the_branch_publishes_nothing() {
+    let mut build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (checkout, fork) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new file\n", "Add a.txt");
+    });
+    build.point_at(&checkout).await;
+    git(&checkout, &["branch", "side", "factory-7"]);
+    git(&checkout, &["update-ref", "refs/yarvis/base", &fork]);
+    build.build_in_container(&checkout, true).await;
+
+    let result = build.publish_now().await;
+    assert!(
+        is_refused(&result, "must hold refs/heads/factory-7 and nothing else"),
+        "{result:?}"
+    );
+    assert!(!build.wrote_to_github());
+}
+
+#[tokio::test]
+async fn a_container_bundle_that_builds_on_an_unknown_commit_publishes_nothing() {
+    let mut build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (checkout, _fork) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "one\n", "One");
+        commit_file(clone, "b.txt", "two\n", "Two");
+    });
+    build.point_at(&checkout).await;
+    // The bundle then needs the first commit, which only the builder has.
+    let first = git(&checkout, &["rev-parse", "factory-7~1"]);
+    git(&checkout, &["update-ref", "refs/yarvis/base", &first]);
+    build.build_in_container(&checkout, false).await;
+
+    let result = build.publish_now().await;
+    assert!(
+        is_refused(&result, "isn't on the base or the published branch"),
+        "{result:?}"
+    );
+    assert!(!build.wrote_to_github());
+}
+
+/// The commit `createCommitOnBranch` was called with last.
+fn last_commit_input(build: &AppBuild) -> Value {
+    build
+        .fake
+        .seen()
+        .into_iter()
+        .rfind(|s| {
+            s.body["query"]
+                .as_str()
+                .is_some_and(|q| q.contains("createCommitOnBranch"))
+        })
+        .expect("a commit through GraphQL")
+        .body["variables"]["input"]
+        .clone()
+}
+
+#[tokio::test]
+async fn a_container_builds_second_publish_builds_on_the_published_commit() {
+    let mut build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (checkout, fork) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "one\n", "Add a.txt");
+    });
+    build.point_at(&checkout).await;
+    git(&checkout, &["update-ref", "refs/yarvis/base", &fork]);
+    build.build_in_container(&checkout, false).await;
+    let first = build.publish_now().await.unwrap().head;
+    assert_eq!(local_branch(&checkout), first);
+
+    // A fix round: the builder commits on top of the published commit.
+    builder_commits(&checkout, "b.txt", "two\n", "Add b.txt");
+    let second = build.publish_now().await.unwrap().head;
+
+    let input = last_commit_input(&build);
+    assert_eq!(input["expectedHeadOid"], first);
+    assert_eq!(input["fileChanges"]["additions"][0]["path"], "b.txt");
+    assert_ne!(second, first);
+    assert_eq!(local_branch(&checkout), second);
+    assert_eq!(
+        git(&checkout, &["rev-parse", "refs/yarvis/published"]),
+        second
+    );
+}
+
+#[tokio::test]
+async fn a_container_branch_with_nothing_past_the_base_publishes_nothing() {
+    let mut build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (checkout, fork) = builder_clone(dir.path(), |_| {});
+    build.point_at(&checkout).await;
+    git(&checkout, &["update-ref", "refs/yarvis/base", &fork]);
+    build.build_in_container(&checkout, false).await;
+
+    assert_eq!(build.publish_now().await, Err(PublishError::NothingNew));
+    assert!(!build.wrote_to_github());
+}
+
+#[tokio::test]
+async fn a_failed_move_onto_the_published_commit_is_recorded_and_the_next_publish_asks() {
+    let mut build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (checkout, fork) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "one\n", "Add a.txt");
+    });
+    build.point_at(&checkout).await;
+    git(&checkout, &["update-ref", "refs/yarvis/base", &fork]);
+    let built = local_branch(&checkout);
+    build.build_in_container_with(&checkout, false, true).await;
+
+    let published = build.publish_now().await.unwrap();
+    assert_eq!(published.pr_number, 5);
+    assert_eq!(
+        run(&build.api, build.run_id).await.published_head_sha,
+        Some(published.head.clone())
+    );
+    assert_eq!(local_branch(&checkout), built, "the branch stayed put");
+    assert_eq!(build.events("local_sync_failed").await.len(), 1);
+
+    // The builder carries on from where it was: the next publish says it
+    // doesn't build on the published commit, rather than failing to read.
+    builder_commits(&checkout, "b.txt", "two\n", "Add b.txt");
+    assert_eq!(
+        build.publish_now().await,
+        Err(PublishError::NotOnPublished(published.head))
+    );
+}
+
+#[tokio::test]
+async fn a_remote_url_that_reads_as_an_option_is_never_given_to_git() {
+    let mut build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (checkout, fork) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "one\n", "Add a.txt");
+    });
+    build.point_at(&checkout).await;
+    git(&checkout, &["update-ref", "refs/yarvis/base", &fork]);
+    build.build_in_container(&checkout, false).await;
+    sqlx::query("UPDATE repos SET clone_url = '--upload-pack=touch /tmp/x' WHERE id = $1")
+        .bind(build.repo_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+
+    let result = build.publish_now().await;
+    assert!(
+        matches!(&result, Err(PublishError::Failed(why)) if why.contains("no remote URL git can be given")),
+        "{result:?}"
+    );
+    assert!(!build.wrote_to_github());
+}
+
+#[tokio::test]
+async fn a_commit_subject_past_the_listing_cap_publishes_nothing() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let message = dir.path().join("message");
+    std::fs::write(&message, "x".repeat(5 * 1024 * 1024)).unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        std::fs::write(clone.join("a.txt"), "new\n").unwrap();
+        git(clone, &["add", "-A"]);
+        git(clone, &["commit", "-q", "-F", message.to_str().unwrap()]);
+    });
+    build.point_at(&clone).await;
+
+    let result = build.publish_now().await;
+    assert!(
+        matches!(&result, Err(PublishError::Failed(why)) if why.contains("more than")),
+        "{result:?}"
+    );
+    assert!(!build.wrote_to_github());
 }

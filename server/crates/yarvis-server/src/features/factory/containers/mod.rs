@@ -1,13 +1,19 @@
 //! The container runtime container builders run in: detecting Apple's
-//! `container` CLI, building the base image and each repo's layer, and the
-//! bridge a builder's container reaches Yarvis through. Nothing here starts
-//! a builder yet.
+//! `container` CLI, building the base image and each repo's layer, the
+//! bridge a builder's container reaches Yarvis through, and each run's build
+//! container, from its first bundle in to its removal, with the builder's
+//! session and bridge running in it ([`launch`]).
 
 pub mod bridge;
 pub mod build;
+pub mod builder;
+pub mod bundle;
 pub mod detect;
 pub mod images;
+pub mod launch;
+pub mod reconcile;
 pub mod runner;
+pub mod session;
 pub mod store;
 
 use std::path::PathBuf;
@@ -44,6 +50,8 @@ pub struct State {
     runner: Arc<dyn ContainerRunner>,
     runtime: Arc<Mutex<Option<(Instant, RuntimeStatus)>>>,
     rosetta_dir: PathBuf,
+    /// The bridges this server runs for container builds.
+    pub(crate) live: launch::Live,
 }
 
 impl Default for State {
@@ -59,6 +67,7 @@ impl State {
             runner,
             runtime: Arc::default(),
             rosetta_dir: PathBuf::from(ROSETTA_DIR),
+            live: launch::Live::default(),
         }
     }
 

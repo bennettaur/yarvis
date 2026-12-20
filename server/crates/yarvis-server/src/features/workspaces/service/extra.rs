@@ -243,6 +243,13 @@ fn assert_open_for_worktrees(
     state: &AppState,
     detail: &WorkspaceDetail,
 ) -> Result<(), WorktreeRefusal> {
+    // A container build's code is in its container: a worktree on the host
+    // would check its branch out on this Mac, unseen and never removed.
+    if detail.workspace.code_in_container {
+        return Err(WorktreeRefusal::new(
+            "this build's code lives in its container, not on this Mac",
+        ));
+    }
     if detail.status != WorkspaceStatus::Active {
         return Err(WorktreeRefusal::new(format!(
             "the workspace is {}, not active",

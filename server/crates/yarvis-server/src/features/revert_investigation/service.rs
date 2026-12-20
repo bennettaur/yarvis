@@ -601,6 +601,7 @@ async fn open_investigation_workspace(
             denied_tools: Vec::new(),
             factory_app_builder: false,
             factory_builder_isolation: None,
+            code_in_container: false,
         },
     )
     .await

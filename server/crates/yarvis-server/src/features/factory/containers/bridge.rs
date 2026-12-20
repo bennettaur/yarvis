@@ -15,7 +15,8 @@ use yarvis_bridge::host::{
     self, EgressPolicy, HostConfig, ModelCredential, ModelUpstream, SessionUpstream,
 };
 
-use super::runner::{PASSED_ENV, kill_group};
+use super::builder::SYSTEM_PATH;
+use super::runner::{PASSED_ENV, container_program, kill_group};
 use crate::AppState;
 use crate::factory_lines::ContainerCredential;
 use crate::features::attention::ingest::{
@@ -110,12 +111,15 @@ pub async fn start(
         return Err(format!("\"{container}\" isn't a container name"));
     }
     let config = host_config(state, run, step).await?;
-    let mut child = Command::new("container")
+    let program = container_program().ok_or("`container` isn't installed")?;
+    let mut child = Command::new(program)
         .args([
             "exec",
             "-i",
             "--user",
             BRIDGE_ID,
+            "--env",
+            &format!("PATH={SYSTEM_PATH}"),
             container,
             BRIDGE_PATH,
             "serve",

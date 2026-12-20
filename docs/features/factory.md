@@ -32,8 +32,8 @@ Every ticket is queued on a line. A line is a named profile that says:
   for you;
 - how its PRs merge. Only **You merge every PR** exists for now.
 - how its builders are isolated from your credentials (**Builder isolation**;
-  see [Builder isolation](#builder-isolation)). **Host** and **Locked** build
-  today.
+  see [Builder isolation](#builder-isolation)). **Host**, **Locked** and
+  **Container** all build.
 - whether it feeds itself from a repo's open issues (see
   [Feeding a line from GitHub issues](#feeding-a-line-from-github-issues)).
 
@@ -133,9 +133,8 @@ Those rules can't catch everything that runs with your GitHub login. An issue
 a builder session opens or edits with its own `gh issue create` or `gh issue
 edit` on a host-mode workspace is filed as you, and isn't one of Yarvis's
 tools, so it passes. A session using your GitHub login could have written any
-fed ticket. Locked builders, those in the planned container mode, and those
-on repos that use the factory's own GitHub App, can't open issues as you,
-which narrows this.
+fed ticket. Locked and container builders, and builders on repos that use the
+factory's own GitHub App, can't open issues as you, which narrows this.
 
 That is why **Ask me before building each fed ticket** is on unless you turn
 it off, and is the real control. Each fed ticket then waits on the Factory page
@@ -594,9 +593,9 @@ sets out to act as you can still get there:
   SSH agent, still reaches your keys. Turning on 1Password's **approve each
   use** setting for SSH keys makes each use of a key ask you.
 
-A builder that can't be trusted needs to run as another OS user, in a
-container or in a VM, which Yarvis doesn't do yet (see
-[Builder isolation](#builder-isolation)).
+A builder that can't be trusted needs to run somewhere your credentials
+aren't. [Container builders](#container-builders) do that. Yarvis
+doesn't run builders as another OS user.
 
 This needs, in **Settings → Credentials**, the app's client ID (**Factory
 GitHub App client ID**) and its private key (the secret **Factory GitHub App
@@ -612,15 +611,15 @@ A line's **Builder isolation** says how far its builders are kept from your
 credentials. **Host**, the default, is the builder described above: your own
 Claude Code on your Mac. **Locked** runs Claude Code with its sandbox locked
 down and without your user settings (see [Locked builders](#locked-builders)).
-**Container** is planned: it will run the builder in a Linux VM with nothing
-of yours inside it. Settings lists it, but refuses it until it can build.
+**Container** runs the builder in a Linux VM with nothing of yours inside it
+([Container builders](#container-builders)).
 
 A repo can set a floor, **Least builder isolation**, so it never builds less
 isolated than that, whatever line its ticket is on. A run uses the stricter of
 its line's mode and its repo's floor. **Builds on Linux** says the repo builds
-and tests in a Linux container; the factory will refuse container builds on a
-repo without it. Locked and container builds need the repo to build as the
-GitHub App, since those builders can't push.
+and tests in a Linux container; the factory refuses container builds on a
+repo without it. Locked and container builds need the
+repo to build as the GitHub App, since those builders can't push.
 
 The mode is fixed when the build starts, and the run's page shows it. A run
 whose mode can't build fails before its workspace is made, saying why. So
@@ -791,8 +790,9 @@ counts show as **not recorded** rather than zero.
 ## Container builders
 
 A builder can run in a Linux VM through Apple's open-source `container` CLI,
-with none of your credentials inside it. Builders don't run there yet: this
-part sets up the runtime and the images they will run from.
+with none of your credentials inside it. This part covers the runtime and
+the images builders run from, the [bridge](#the-bridge) they reach Yarvis
+through, and [how a build runs there](#running-a-build-in-a-container).
 
 **Settings → Repositories → Container builders** shows whether this Mac can
 run them:
@@ -942,6 +942,72 @@ What the bridge doesn't stop:
 - **Bad code.** The bridge keeps your credentials out of the container; it
   doesn't make the builder's code right. The PR review and your own review
   still decide what merges.
+
+Each container run gets a container of its own. Once the run ends or its
+workspace is archived, Yarvis copies the builder's Claude Code transcripts
+out to `factory/transcripts/<run id>.tar` beside `settings.json` and then
+removes the container. The archives are kept: nothing deletes them yet, so
+remove old ones by hand if they take up room (each is at most 64 MB).
+
+### Running a build in a container
+
+A run on a **Container** line starts like any build, but nothing of it is on
+your Mac but its workspace:
+
+- **The workspace.** It records the repo, the branch and the PRs, and shows
+  an **In container** badge, on the web and in the Mac app. It has no
+  checkout: the files and changes column, the worktree list, the branch's
+  sync and stack, and **Start workspace** for its PR don't offer its code,
+  and no session of yours can start in it. The routes behind those refuse
+  it too, and the builder's own Yarvis tools leave out `add_worktree`, so
+  nothing it asks for is checked out on your Mac. Its folder holds only
+  the brief.
+  Archiving it removes the rows and the folder; there is no worktree or
+  local branch to remove.
+- **The container.** The repo's layer image is built first if it isn't ready.
+  Each run gets a container with 4 CPUs and 8 GB of memory, which a Rust
+  build needs (the runtime's own default of 1 GB runs out). It has no
+  network. The builder's checkout is at `/work/<repo>`, fetched from the
+  remote into Yarvis's own copy and handed in as a bundle, and the brief is
+  at `/work/.yarvis/brief.md`.
+- **Its home folder.** Yarvis writes the builder's
+  `~/.claude/settings.json`, with Yarvis's session hooks and Claude Code's
+  sandbox off (the container is the sandbox), and `~/.claude.json`, with
+  `/work` trusted and Yarvis's MCP server reached through the bridge. Your
+  own skills, agents and settings aren't copied in, since they can carry
+  credentials and hooks.
+- **The session.** The agent tab runs `container exec` straight into Claude
+  Code in the container, with no shell on your Mac, in permission mode
+  `auto`. Only placeholders for Yarvis's tokens and the model credential are
+  in its environment; the bridge adds the real ones.
+
+Sending the session a note or an answer is checked more loosely than on the
+host. Yarvis can see only the `container exec` on your Mac, so it types when
+that holds the terminal, even if Claude Code has handed the terminal to
+something else inside the container. The channel is never used for these
+sessions, so every send is typed.
+
+The factory keeps the build going while its build step is at work. If the
+container stopped, it is started again; if the bridge or the session ended,
+what the old one left in the container is ended and a new one started, and
+the session carries on its conversation. A container that's gone is made
+again from the last commit the factory published (or the base branch), and
+the session starts over on the brief, so work it hadn't published is lost.
+So is a container left half-made, without its checkout, by a server that
+stopped while making it.
+After three restarts in an hour the run fails instead. Only the app instance
+that started a build restarts it.
+
+Stopping the session from its agent tab sticks: the factory leaves the build
+alone, and the builder's processes in the container end too. Press **Start**
+in the agent tab to carry on; the session picks up its conversation in the
+container, never on your Mac. Only the app instance that started the build
+can start it again, and not once the build has ended.
+
+Killing `container exec` on your Mac leaves what it ran going in the VM, so
+whenever a session or a bridge ends or is replaced, Yarvis ends that user's
+processes in the container too. Each command Yarvis runs there has its own
+deadline inside the container.
 
 ## Steps and reports
 

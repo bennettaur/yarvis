@@ -32,6 +32,7 @@
 //! the user's own login.
 
 pub mod approve;
+mod container_build;
 pub mod publish;
 
 use std::sync::Arc;
@@ -266,9 +267,18 @@ pub async fn workspace_factory_builder(
             Some(BuilderIsolation::Locked) => {
                 builder = FactoryBuilder::Locked(locked_workspace(db, workspace_id).await?);
             }
-            _ => {
+            // A container build's session runs in its container, which the
+            // core starts itself; it never gets one on this Mac.
+            Some(BuilderIsolation::Container) => {
+                return Err(
+                    "this workspace's builder isolation is \"container\": its session runs in \
+                     its container, never on this Mac"
+                        .into(),
+                );
+            }
+            None => {
                 return Err(format!(
-                    "this workspace's builder isolation \"{mode}\" isn't one this build can launch"
+                    "this workspace's builder isolation \"{mode}\" isn't one this build knows"
                 ));
             }
         }

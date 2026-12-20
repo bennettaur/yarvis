@@ -150,10 +150,14 @@ mod tests {
             resolve(Locked, repo(Some(Host), GithubIdentity::App)),
             Ok(Locked)
         );
-        // Container isn't available yet, so it's refused, naming the
-        // stricter mode.
-        let err = resolve(Locked, repo(Some(Container), GithubIdentity::App)).unwrap_err();
-        assert!(err.contains("\"container\""), "{err}");
+        assert_eq!(
+            resolve(Container, repo(Some(Locked), GithubIdentity::App)),
+            Ok(Container)
+        );
+        assert_eq!(
+            resolve(Host, repo(Some(Container), GithubIdentity::App)),
+            Ok(Container)
+        );
     }
 
     #[test]

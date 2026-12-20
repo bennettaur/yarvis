@@ -26,7 +26,7 @@ use super::store::{BASE_KEY, claim, finish, get_image, is_building, repo_key, to
 use crate::AppState;
 use crate::features::agent_runs::service::configured_claude_program;
 use crate::features::factory::pr_review::snapshot::{
-    FETCH_TIMEOUT, checked_branch, ensure_repo, export, run_git, snapshot_repo,
+    FETCH_TIMEOUT, checked_branch, ensure_repo, export, run_git, snapshot_lock, snapshot_repo,
 };
 
 /// Past this a build is stopped. Part of the sum behind
@@ -351,7 +351,7 @@ async fn fetch_default_branch(
         let _lock = state
             .workspaces
             .repo_locks()
-            .lock(&format!("factory-snapshot:{}", repo.id))
+            .lock(&snapshot_lock(repo.id))
             .await;
         ensure_repo(runner, &snapshot).await?;
         let spec = format!("+refs/heads/{branch}:{local}");

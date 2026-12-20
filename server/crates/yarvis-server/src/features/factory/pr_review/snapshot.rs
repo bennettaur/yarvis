@@ -37,6 +37,17 @@ const EXPORT_TIMEOUT: Duration = Duration::from_secs(120);
 /// review fails rather than read part of it.
 const MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
 
+/// The lock every fetch into `repo_id`'s snapshot repo holds.
+pub fn snapshot_lock(repo_id: uuid::Uuid) -> String {
+    format!("factory-snapshot:{repo_id}")
+}
+
+/// Where the snapshot repo keeps container run `run_id`'s PR branch, for
+/// its publishes.
+pub fn published_ref(run_id: uuid::Uuid) -> String {
+    format!("refs/factory/published/{run_id}")
+}
+
 /// The server-owned bare repo the factory reviews `repo_id`'s PRs from,
 /// beside `settings.json` like the server's other state. Its git data is the
 /// folder's `.git`, so the runner's symlink scan covers it.
@@ -60,6 +71,9 @@ pub struct Checkout<'a> {
     pub target_branch: &'a str,
     pub clone: &'a Path,
     pub worktree: &'a Path,
+    /// The build workspace's `code_in_container`, read from the database:
+    /// there is no host checkout to check for tampering.
+    pub code_in_container: bool,
     /// The lock fetches into `repo` take.
     pub repo_lock: String,
 }
@@ -172,7 +186,11 @@ pub async fn take(
     let runner = state.workspaces.git();
     let repo = checkout.repo;
 
-    let findings = check_before_write(runner, checkout.clone, checkout.worktree).await;
+    let findings = if checkout.code_in_container {
+        Vec::new()
+    } else {
+        check_before_write(runner, checkout.clone, checkout.worktree).await
+    };
     if !findings.is_empty() {
         return Err(format!(
             "the build's checkout shows signs of tampering: {}",
