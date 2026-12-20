@@ -114,6 +114,10 @@ struct Forge {
     closed: Arc<Mutex<bool>>,
     /// Whether GitHub fails every read of the PR.
     down: Arc<Mutex<bool>>,
+    /// The PR's diff body, as `git diff` gives it.
+    diff: Arc<Mutex<String>>,
+    /// The PR's description on GitHub.
+    body: Arc<Mutex<String>>,
     /// The reviewer's git calls and the folder each ran in.
     calls: Arc<Mutex<Vec<GitCall>>>,
 }
@@ -128,6 +132,10 @@ impl Forge {
             closed: Arc::new(Mutex::new(false)),
             tree: Arc::new(Mutex::new("100644 blob aa       16\tsrc/a.rs\0".into())),
             base_ref: Arc::new(Mutex::new("main".into())),
+            diff: Arc::new(Mutex::new(
+                "diff --git a/src/a.rs b/src/a.rs\n+devices\n".into(),
+            )),
+            body: Arc::new(Mutex::new(String::new())),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -194,7 +202,7 @@ impl Forge {
                     stdout(&raw_from_names(&forge.names.lock().unwrap()))
                 }
                 Some("diff") if rest.iter().any(|a| a == "--numstat") => stdout(""),
-                Some("diff") => stdout("diff --git a/src/a.rs b/src/a.rs\n+devices\n"),
+                Some("diff") => stdout(&forge.diff.lock().unwrap()),
                 Some("archive") => {
                     let out = rest
                         .iter()
@@ -238,6 +246,7 @@ impl Forge {
                         "head": { "sha": forge.head(), "ref": "factory/7" },
                         "base": { "ref": *forge.base_ref.lock().unwrap(), "sha": BASE },
                         "node_id": "PR_kwDOfactory41",
+                        "body": *forge.body.lock().unwrap(),
                     }),
                 )
             }
@@ -1255,6 +1264,62 @@ async fn a_pr_touching_ci_config_needs_a_person_even_on_a_pass() {
         "{reviews:?}"
     );
     assert_eq!(review.run().await.status, "building");
+}
+
+/// A token shape no real credential has: the scan matches on its prefix.
+const FAKE_GITHUB_TOKEN: &str = "ghp_FAKEFAKEFAKEFAKEFAKE0000";
+
+#[tokio::test]
+async fn a_credential_the_builder_pushed_sends_the_pr_to_a_person_even_on_a_pass() {
+    let review = Review::start(2, vec![pass()]).await;
+    *review.forge.diff.lock().unwrap() = format!(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+         @@ -1,1 +1,2 @@\n one\n+let key = \"{FAKE_GITHUB_TOKEN}\";\n"
+    );
+    let request = review.request_until("pr_review_unresolved").await;
+    let body = request["body"].as_str().unwrap();
+    assert!(
+        body.contains("a GitHub token on line 2 of src/a.rs"),
+        "{request}"
+    );
+    assert!(body.contains("on GitHub already"), "{request}");
+    assert!(!body.contains(FAKE_GITHUB_TOKEN), "{request}");
+    assert_eq!(review.reviews().await[0]["verdict"], "pass");
+}
+
+#[tokio::test]
+async fn a_credential_in_the_pr_description_is_caught_too() {
+    let review = Review::start(2, vec![pass()]).await;
+    *review.forge.body.lock().unwrap() = format!("Testing with\n{FAKE_GITHUB_TOKEN}");
+    let request = review.request_until("pr_review_unresolved").await;
+    let body = request["body"].as_str().unwrap();
+    assert!(
+        body.contains("a GitHub token on line 2 of the PR body"),
+        "{request}"
+    );
+    assert!(!body.contains(FAKE_GITHUB_TOKEN), "{request}");
+}
+
+#[tokio::test]
+async fn a_diff_too_big_to_scan_whole_says_the_credential_scan_is_incomplete() {
+    let review = Review::start(2, vec![pass()]).await;
+    *review.forge.diff.lock().unwrap() = format!(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,2 @@\n{}",
+        "+filler line of ordinary code\n".repeat(5000)
+    );
+    let request = review.request_until("pr_review_unresolved").await;
+    let body = request["body"].as_str().unwrap();
+    assert!(body.contains("Credential scan incomplete"), "{request}");
+}
+
+#[tokio::test]
+async fn a_credential_the_pr_removes_doesnt_count() {
+    let review = Review::start(2, vec![pass()]).await;
+    *review.forge.diff.lock().unwrap() = format!(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+         @@ -1,2 +1,1 @@\n one\n-let key = \"{FAKE_GITHUB_TOKEN}\";\n"
+    );
+    review.review_until_shipping().await;
 }
 
 #[tokio::test]

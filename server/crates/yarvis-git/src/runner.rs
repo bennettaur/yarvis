@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use crate::exec::{self, ExecError, RunOptions};
+use crate::exec::{self, CappedRunResult, ExecError, RunOptions, Stopped};
 use crate::symlink_scan::symlink_refusal;
 
 /// Network git operations (clone, fetch, push) can take a while.
@@ -62,6 +62,44 @@ pub type GitFuture<'a> = Pin<Box<dyn Future<Output = Result<GitRunResult, GitErr
 /// an error means the command couldn't run or timed out.
 pub trait GitRunner: Send + Sync {
     fn run(&self, args: Vec<String>, opts: GitRunOptions) -> GitFuture<'_>;
+
+    /// Like [`Self::run`], for output that can be far bigger than anyone
+    /// wants: stdout and stderr each keep at most `max_bytes`, and a timeout
+    /// answers with what came in. This default cuts after the command ends;
+    /// a real runner stops the process at the cap instead.
+    fn run_capped(
+        &self,
+        args: Vec<String>,
+        opts: GitRunOptions,
+        max_bytes: usize,
+    ) -> CappedGitFuture<'_> {
+        let run = self.run(args, opts);
+        Box::pin(async move {
+            let result = run.await?;
+            let over = result.stdout.len() > max_bytes;
+            Ok(CappedRunResult {
+                stdout: cut_at(result.stdout, max_bytes),
+                stderr: cut_at(result.stderr, max_bytes),
+                exit_code: result.exit_code,
+                stopped: over.then_some(Stopped::Bytes),
+            })
+        })
+    }
+}
+
+pub type CappedGitFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<CappedRunResult, GitError>> + Send + 'a>>;
+
+/// `text` cut to at most `max` bytes, on a char boundary.
+fn cut_at(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut cut = max;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    text
 }
 
 /// Config every git the server starts runs with. A workspace session's
@@ -177,6 +215,45 @@ impl GitRunner for GhRunner {
     fn run(&self, args: Vec<String>, opts: GitRunOptions) -> GitFuture<'_> {
         Box::pin(run_checked("gh", args, opts, &self.env))
     }
+
+    fn run_capped(
+        &self,
+        args: Vec<String>,
+        opts: GitRunOptions,
+        max_bytes: usize,
+    ) -> CappedGitFuture<'_> {
+        Box::pin(async move {
+            if let Some(reason) = cwd_refusal(opts.cwd.clone()).await? {
+                let refused = refused_result(reason);
+                return Ok(CappedRunResult {
+                    stdout: refused.stdout,
+                    stderr: refused.stderr,
+                    exit_code: refused.exit_code,
+                    stopped: None,
+                });
+            }
+            let mut argv = vec!["gh".to_string()];
+            argv.extend(args);
+            let options = RunOptions {
+                cwd: opts.cwd,
+                timeout: opts.timeout,
+                env: (*self.env).clone(),
+                stdin: opts.stdin.map(String::into_bytes),
+                without_env: Vec::new(),
+            };
+            Ok(exec::run_capped(&argv, options, max_bytes).await?)
+        })
+    }
+}
+
+/// Why git mustn't run in `cwd`: a symlink in its git data.
+async fn cwd_refusal(cwd: Option<PathBuf>) -> Result<Option<String>, GitError> {
+    let Some(cwd) = cwd else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || symlink_refusal(Some(&cwd)))
+        .await
+        .map_err(|e| GitError::Refused(format!("checking the clone's git data failed: {e}")))
 }
 
 async fn run_checked(
@@ -185,13 +262,8 @@ async fn run_checked(
     opts: GitRunOptions,
     env: &BTreeMap<String, String>,
 ) -> Result<GitRunResult, GitError> {
-    if let Some(cwd) = opts.cwd.clone() {
-        let refusal = tokio::task::spawn_blocking(move || symlink_refusal(Some(&cwd)))
-            .await
-            .map_err(|e| GitError::Refused(format!("checking the clone's git data failed: {e}")))?;
-        if let Some(reason) = refusal {
-            return Ok(refused_result(reason));
-        }
+    if let Some(reason) = cwd_refusal(opts.cwd.clone()).await? {
+        return Ok(refused_result(reason));
     }
     let mut argv = Vec::with_capacity(args.len() + 1);
     argv.push(program.to_string());
