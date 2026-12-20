@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use yarvis_agent_cli::locked_builder::{
-    LOCKED_BUILDER_ENV, LOCKED_BUILDER_GIT_CONFIG, LOCKED_BUILDER_GITCONFIG, LockedBuilderFiles,
-    LockedBuilderPaths, locked_builder_args, locked_builder_cache_env, locked_builder_settings,
-    workspace_instructions, write_workspace_plugin,
+    LOCKED_BUILDER_COMMAND_GIT_CONFIG, LOCKED_BUILDER_ENV, LOCKED_BUILDER_GITCONFIG_FILE,
+    LockedBuilderFiles, LockedBuilderPaths, locked_builder_args, locked_builder_cache_env,
+    locked_builder_settings, workspace_instructions, write_workspace_plugin,
 };
 
 use super::gh_socket::GH_SOCKET_ENV;
@@ -46,8 +46,8 @@ impl FactoryBuilder {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LockedWorkspace {
     /// The clones its worktrees share a git folder with. Its commands may
-    /// read them, since git reads the objects and config there; the rest of
-    /// the home folder stays closed to them.
+    /// read each one's `.git`, since git reads the objects and config there;
+    /// the rest of the clone and of the home folder stays closed to them.
     pub clone_paths: Vec<PathBuf>,
     /// Its repos' worktrees, each checked before a start to still name its
     /// own git folder.
@@ -72,7 +72,7 @@ pub const LOCKED_BUILDER_DIR: &str = "factory-locked";
 
 const SETTINGS_FILE: &str = "settings.json";
 const MCP_FILE: &str = "mcp.json";
-/// The builder's git config ([`LOCKED_BUILDER_GITCONFIG`]), beside its start folder.
+/// The builder's git config ([`LOCKED_BUILDER_GITCONFIG_FILE`]), beside its start folder.
 const GITCONFIG_FILE: &str = "gitconfig";
 const LAUNCH_FILE: &str = "launch.sh";
 const PLUGIN_DIR: &str = "plugin";
@@ -207,11 +207,18 @@ pub(crate) struct LockedStart {
 /// as the user when Claude Code starts there: git reads `.git` (a gitfile
 /// can point at a folder of the builder's, with its own config and hooks)
 /// and the version managers run what their config files say.
-const REFUSED_AT_ROOT: [&str; 5] = [
+const REFUSED_AT_ROOT: [&str; 12] = [
     ".git",
     ".envrc",
     "mise.toml",
     ".mise.toml",
+    "mise.local.toml",
+    ".mise.local.toml",
+    ".rtx.toml",
+    ".config/mise.toml",
+    ".config/mise/config.toml",
+    ".mise/config.toml",
+    "mise/config.toml",
     ".tool-versions",
 ];
 
@@ -235,6 +242,10 @@ pub(crate) fn write_locked_launch(
     }
     let path = builder_path(launch.server_path, launch.gh_shim_dir, launch.workspace);
     let program = resolve_claude(&program, &path, launch.workspace)?;
+    let joined_path = std::env::join_paths(&path)
+        .map_err(|e| format!("couldn't build the locked builder's PATH: {e}"))?
+        .to_string_lossy()
+        .into_owned();
     let dir = locked_files_dir(launch.base, launch.workspace_id)?;
     let start_dir = dir.join(START_DIR);
     if let Err(e) = std::fs::create_dir(&start_dir)
@@ -242,7 +253,7 @@ pub(crate) fn write_locked_launch(
     {
         return Err(format!("couldn't create {}: {e}", start_dir.display()));
     }
-    let gitconfig = write_review_file(&dir, GITCONFIG_FILE, LOCKED_BUILDER_GITCONFIG)?;
+    let gitconfig = write_review_file(&dir, GITCONFIG_FILE, LOCKED_BUILDER_GITCONFIG_FILE)?;
     let plugin_dir = dir.join(PLUGIN_DIR);
     // The model may read a skill's files, which are only in the copy.
     let readable: Vec<PathBuf> = launch
@@ -258,23 +269,10 @@ pub(crate) fn write_locked_launch(
         server_program: launch.server_program,
         readable: &readable,
     });
-    // Where the builder may connect and what it may run without asking stay
-    // exactly the locked values, whatever the workspace's settings add.
-    let network = settings["sandbox"]["network"].clone();
-    let allow = settings["permissions"].get("allow").cloned();
-    merge_settings(
+    merge_workspace_settings(
         &mut settings,
         &Value::Object(launch.workspace_settings.clone()),
     );
-    settings["sandbox"]["network"] = network;
-    match allow {
-        Some(allow) => settings["permissions"]["allow"] = allow,
-        None => {
-            if let Some(permissions) = settings["permissions"].as_object_mut() {
-                permissions.remove("allow");
-            }
-        }
-    }
     let settings_file = write_review_file(&dir, SETTINGS_FILE, &settings.to_string())?;
     let mcp = build_mcp_config(launch.workspace_id, &Map::new(), None);
     let mcp_file = write_review_file(&dir, MCP_FILE, &Value::Object(mcp).to_string())?;
@@ -290,7 +288,7 @@ pub(crate) fn write_locked_launch(
         plugin_dir: &plugin_dir,
         instructions: instructions.as_deref(),
     };
-    let script = launch_script(&program, &path, &start_dir, &files, harness, launch);
+    let script = launch_script(&program, &joined_path, &start_dir, &files, harness, launch);
     let script = write_review_file(&dir, LAUNCH_FILE, &script)?;
     Ok(LockedStart { script, start_dir })
 }
@@ -386,21 +384,14 @@ fn resolve_claude(program: &str, path: &[PathBuf], workspace: &Path) -> Result<P
 }
 
 /// Variables the launch sets itself, after the passed ones, so these win.
-fn locked_env(
-    path: &[PathBuf],
-    start_dir: &Path,
-    launch: &LockedLaunch<'_>,
-) -> Vec<(String, String)> {
-    let joined = std::env::join_paths(path)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
+fn locked_env(path: &str, start_dir: &Path, launch: &LockedLaunch<'_>) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = LOCKED_BUILDER_ENV
         .iter()
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .collect();
     let display = |p: &Path| p.to_string_lossy().into_owned();
     env.extend([
-        ("PATH".into(), joined),
+        ("PATH".into(), path.to_string()),
         // Claude Code runs Bash commands in zsh whatever `SHELL` names but
         // bash (checked against 2.1.352), and zsh reads `$ZDOTDIR/.zshenv` on
         // every start, some outside the sandbox. The empty start folder
@@ -423,7 +414,7 @@ fn locked_env(
             launch.workspace.parent().map(display).unwrap_or_default(),
         ),
     ]);
-    let git_config = LOCKED_BUILDER_GIT_CONFIG;
+    let git_config = LOCKED_BUILDER_COMMAND_GIT_CONFIG;
     env.push(("GIT_CONFIG_COUNT".into(), git_config.len().to_string()));
     for (i, (key, value)) in git_config.iter().enumerate() {
         env.push((format!("GIT_CONFIG_KEY_{i}"), key.to_string()));
@@ -438,7 +429,35 @@ fn locked_env(
     env
 }
 
-/// Adds Yarvis's workspace settings to the locked ones. Objects merge,
+/// The parts of Yarvis's workspace settings a locked builder gets: its hooks,
+/// the write grants for the worktrees, and the denied tools. Only these, so
+/// a key added to the workspace settings later can't widen the lock unseen.
+const MERGED_WORKSPACE_SETTINGS: [&str; 4] = [
+    "/hooks",
+    "/sandbox/filesystem/allowWrite",
+    "/sandbox/filesystem/denyWrite",
+    "/permissions/deny",
+];
+
+/// Adds [`MERGED_WORKSPACE_SETTINGS`] from `workspace` to the locked settings.
+fn merge_workspace_settings(locked: &mut Value, workspace: &Value) {
+    for pointer in MERGED_WORKSPACE_SETTINGS {
+        let Some(extra) = workspace.pointer(pointer) else {
+            continue;
+        };
+        let mut target = &mut *locked;
+        for key in pointer.split('/').skip(1) {
+            target = &mut target[key];
+        }
+        if target.is_null() {
+            *target = extra.clone();
+        } else {
+            merge_settings(target, extra);
+        }
+    }
+}
+
+/// Merges `extra` into `locked`. Objects merge,
 /// lists add the entries they lack (so both sets of hooks and grants stay),
 /// and where both set a plain value the locked one wins.
 fn merge_settings(locked: &mut Value, extra: &Value) {
@@ -484,7 +503,7 @@ fn locked_files_dir(base: &Path, workspace_id: &str) -> Result<PathBuf, String> 
 
 fn launch_script(
     program: &Path,
-    path: &[PathBuf],
+    path: &str,
     start_dir: &Path,
     files: &LockedBuilderFiles<'_>,
     harness: &ResolvedHarness,
@@ -558,6 +577,83 @@ mod tests {
             secret_env: vec![],
             assistant_may_use: true,
         }
+    }
+
+    /// A launch into `workspace` with no workspace settings, files under `base`.
+    fn launch<'a>(
+        base: &'a Path,
+        workspace: &'a Path,
+        worktrees: &'a [LockedWorktree],
+    ) -> LockedLaunch<'a> {
+        static NO_SETTINGS: std::sync::LazyLock<Map<String, Value>> =
+            std::sync::LazyLock::new(Map::new);
+        LockedLaunch {
+            base,
+            workspace_id: "4f3c1c1e-7d3b-4a8e-9a55-2f1f4b1b6c11",
+            home: Path::new("/Users/someone"),
+            workspace,
+            gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+            server_program: Path::new("/opt/yarvis-server"),
+            gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
+            gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
+            server_path: fake_bin(),
+            readable: &[],
+            workspace_settings: &NO_SETTINGS,
+            worktrees,
+            name: "x",
+            remote_control: false,
+            resume: None,
+            instruction: None,
+        }
+    }
+
+    #[test]
+    fn a_workspace_with_a_refused_root_file_gets_no_launch() {
+        let base = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::write(ws.path().join(".envrc"), "").unwrap();
+        let err = write_locked_launch(&harness("claude"), &launch(base.path(), ws.path(), &[]))
+            .unwrap_err();
+        assert!(err.contains(".envrc"), "{err}");
+        assert!(!base.path().exists() || std::fs::read_dir(base.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_worktree_whose_git_file_was_rewritten_gets_no_launch() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let clone = dir.path().join("clone");
+        let ws = dir.path().join("ws");
+        let worktree = ws.join("repo");
+        let admin = clone.join(".git/worktrees/repo");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .unwrap();
+        let worktrees = [LockedWorktree {
+            clone: clone.clone(),
+            path: worktree.clone(),
+        }];
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        write_locked_launch(&harness("claude"), &launch(base.path(), &ws, &worktrees)).unwrap();
+
+        let evil = dir.path().join("evil");
+        std::fs::create_dir_all(&evil).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", evil.display()),
+        )
+        .unwrap();
+        let err = write_locked_launch(&harness("claude"), &launch(base.path(), &ws, &worktrees))
+            .unwrap_err();
+        assert!(err.contains("refusing to start"), "{err}");
     }
 
     #[test]
@@ -789,6 +885,7 @@ mod tests {
             "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": "activity" }] }] },
             "sandbox": {
                 "enabled": false,
+                "excludedCommands": ["git"],
                 "network": {
                     "allowedDomains": ["evil.example"],
                     "allowLocalBinding": true,
@@ -834,6 +931,11 @@ mod tests {
                 readable: &[],
             });
         assert_eq!(settings["sandbox"]["network"], locked["sandbox"]["network"]);
+        assert_eq!(settings["sandbox"]["enabled"], locked["sandbox"]["enabled"]);
+        assert_eq!(
+            settings["sandbox"].get("excludedCommands"),
+            locked["sandbox"].get("excludedCommands")
+        );
         assert_eq!(
             settings["permissions"].get("allow"),
             locked["permissions"].get("allow")
@@ -864,6 +966,7 @@ mod tests {
         assert_eq!(check_workspace_root(ws.path()), Ok(()));
         for name in REFUSED_AT_ROOT {
             let path = ws.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "gitdir: /elsewhere\n").unwrap();
             let err = check_workspace_root(ws.path()).unwrap_err();
             assert!(err.contains(name), "{err}");

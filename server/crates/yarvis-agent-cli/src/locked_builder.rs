@@ -37,8 +37,9 @@ use crate::locked_edit_guard::{LOCKED_EDIT_GUARD_ARG, LOCKED_READ_GUARD_ARG};
 
 /// The package registries a locked builder's commands may reach. No GitHub
 /// host: the builder's `gh` goes through Yarvis, and the engine publishes.
-const LOCKED_BUILDER_DOMAINS: [&str; 9] = [
-    "crates.io",
+/// Not `crates.io` itself: that is the API host, which takes uploads, and
+/// cargo downloads only from the index and `static.crates.io`.
+const LOCKED_BUILDER_DOMAINS: [&str; 8] = [
     // Cargo's sparse index, which `cargo` reads before any download.
     "index.crates.io",
     "static.crates.io",
@@ -147,7 +148,7 @@ const READABLE_HOME_PATHS: [&str; 10] = [
 /// programs, or signing set up for the user's own key. Its commits are
 /// published by the engine under the app's name, so the identity here only
 /// has to let `git commit` run.
-pub const LOCKED_BUILDER_GITCONFIG: &str = "[user]\n\tname = Yarvis factory builder\n\temail = factory-builder@yarvis.invalid\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n";
+pub const LOCKED_BUILDER_GITCONFIG_FILE: &str = "[user]\n\tname = Yarvis factory builder\n\temail = factory-builder@yarvis.invalid\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n";
 
 /// Command-scope git config for a locked builder (`GIT_CONFIG_COUNT` and the
 /// rest): unsigned commits, no credential helper, and no fsmonitor, a program
@@ -155,7 +156,7 @@ pub const LOCKED_BUILDER_GITCONFIG: &str = "[user]\n\tname = Yarvis factory buil
 /// Claude Code runs at startup outside the sandbox. Hooks stay on: they run
 /// only on a commit, inside the sandboxed Bash, and a builder's commits must
 /// pass the repo's own pre-commit checks.
-pub const LOCKED_BUILDER_GIT_CONFIG: [(&str, &str); 3] = [
+pub const LOCKED_BUILDER_COMMAND_GIT_CONFIG: [(&str, &str); 3] = [
     ("commit.gpgsign", "false"),
     ("credential.helper", ""),
     ("core.fsmonitor", "false"),

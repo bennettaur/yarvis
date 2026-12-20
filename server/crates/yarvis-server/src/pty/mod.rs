@@ -951,10 +951,12 @@ impl PtyManager {
             let (shim_dir, gh_config_dir) = gh_shim
                 .clone()
                 .ok_or("a locked builder is always an app builder")?;
+            // Only each clone's git folder: its working tree can hold untracked
+            // files such as a `.env` that the worktrees don't share.
             let readable: Vec<PathBuf> = workspace
                 .clone_paths
                 .iter()
-                .cloned()
+                .map(|clone| clone.join(".git"))
                 .chain([
                     shim_dir.clone(),
                     gh_config_dir.clone(),

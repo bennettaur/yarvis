@@ -1269,7 +1269,8 @@ async fn no_agent_starts_in_a_workspace_whose_isolation_this_build_cant_launch()
     let server = serve(PtyOptions::default()).await;
     let workspace = insert_build_workspace(&server, "container").await;
     let (status, body) = gh_of_started_agent(&server, &workspace).await;
-    assert_ne!(status, 204, "{body}");
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("container"), "{body}");
     assert!(!server.state.pty.exists(&format!("ws-claude:{workspace}")));
 }
 

@@ -93,20 +93,22 @@ pub fn run_read(args: impl Iterator<Item = String>) -> i32 {
 pub fn check_read_call(call: &Value, roots: &[PathBuf]) -> Result<(), String> {
     let tool = call["tool_name"].as_str().unwrap_or_default();
     let input = &call["tool_input"];
-    let named = ["file_path", "filePath", "notebook_path", "path"]
+    // Every key is checked, not the first found: a tool reads the key it
+    // knows, which may not be the one this guard would pick.
+    let named: Vec<&str> = ["file_path", "filePath", "notebook_path", "path"]
         .iter()
-        .find_map(|key| input[key].as_str());
-    match (tool, named) {
+        .filter_map(|key| input[key].as_str())
+        .collect();
+    if named.is_empty() && !matches!(tool, "Grep" | "Glob") {
+        return Err(format!("{tool} names no file this guard can check"));
+    }
+    for path in named {
         // A relative path is taken from the session's folder, as the tool takes it.
-        (_, Some(path)) => {
-            let path = match call["cwd"].as_str() {
-                Some(cwd) if Path::new(path).is_relative() => Path::new(cwd).join(path),
-                _ => PathBuf::from(path),
-            };
-            check_read_path(&path, roots)?
-        }
-        ("Grep" | "Glob", None) => {}
-        (_, None) => return Err(format!("{tool} names no file this guard can check")),
+        let path = match call["cwd"].as_str() {
+            Some(cwd) if Path::new(path).is_relative() => Path::new(cwd).join(path),
+            _ => PathBuf::from(path),
+        };
+        check_read_path(&path, roots)?;
     }
     // A Glob pattern can name a folder of its own: `/Users/x/**` or `../**`.
     if tool == "Glob" {
@@ -116,6 +118,10 @@ pub fn check_read_call(call: &Value, roots: &[PathBuf]) -> Result<(), String> {
             .any(|c| c == std::path::Component::ParentDir)
         {
             return Err(format!("the pattern {pattern} climbs out of its folder"));
+        }
+        // Refused rather than expanded here, since the home folder is outside every root.
+        if pattern.starts_with('~') {
+            return Err(format!("the pattern {pattern} names the home folder"));
         }
         if pattern.starts_with('/') {
             let fixed: PathBuf = Path::new(pattern)
@@ -156,12 +162,15 @@ pub fn check_read_path(path: &Path, roots: &[PathBuf]) -> Result<(), String> {
 /// folder down, where Yarvis puts each worktree): files that make git, an
 /// MCP client or a version manager run something when it next starts there,
 /// some of them outside the sandbox.
-const NEVER_EDITED_AT_A_ROOT: [&str; 6] = [
+const NEVER_EDITED_AT_A_ROOT: [&str; 9] = [
     ".gitmodules",
     ".mcp.json",
     ".envrc",
     "mise.toml",
     ".mise.toml",
+    "mise.local.toml",
+    ".mise.local.toml",
+    ".rtx.toml",
     ".tool-versions",
 ];
 
@@ -411,6 +420,12 @@ mod tests {
             ("Glob", json!({ "pattern": "/**/*.txt" })),
             ("LSP", json!({ "filePath": outside.join("decoy.txt") })),
             ("LSP", json!({ "operation": "hover" })),
+            // A second path key is checked too, whichever one the tool reads.
+            (
+                "Grep",
+                json!({ "pattern": "x", "file_path": ws.join("repo/src/a.rs"), "path": outside }),
+            ),
+            ("Glob", json!({ "pattern": "~/**" })),
         ] {
             assert!(read(tool, input.clone()).is_err(), "{tool} {input}");
         }

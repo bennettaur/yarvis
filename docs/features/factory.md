@@ -673,13 +673,15 @@ What its sandbox allows:
 - Every command runs in the sandbox. None can ask to leave it, and none is
   approved without the sandbox. It runs in Claude Code's **auto** permission
   mode.
-- The network reaches only the package registries: crates.io (and
-  `index.crates.io` and `static.crates.io`), `registry.npmjs.org`, PyPI
+- The network reaches only the package registries: crates.io's index and
+  downloads (`index.crates.io`, `static.crates.io`, not the `crates.io` API,
+  which takes uploads), `registry.npmjs.org`, PyPI
   (`pypi.org`, `files.pythonhosted.org`), `bun.sh`, `static.rust-lang.org`
   and `sh.rustup.rs`. Not GitHub, so `git push` and `git fetch` fail. The
   WebFetch and WebSearch tools are off.
 - Its commands can't read your home folder, except the workspace, its
-  repos' clones, the toolchains and their download caches (cargo, rustup,
+  repos' clones' `.git` folders (not the rest of a clone, which can hold
+  untracked files such as a `.env`), the toolchains and their download caches (cargo, rustup,
   mise, npm, bun and uv) and its `gh` wrapper. Not your `~/.gitconfig`:
   its git reads a generated one instead (`GIT_CONFIG_GLOBAL`), with a
   placeholder name and signing off, since the engine publishes its commits
@@ -692,7 +694,8 @@ What its sandbox allows:
 - Its Edit and Write tools work only inside the workspace: a hook checks
   each file, links resolved, before the tool runs. They never touch a `.git`
   or `.claude` folder at any depth, or a `.gitmodules`, `.mcp.json`,
-  `.envrc`, `mise.toml`, `.mise.toml` or `.tool-versions` at the workspace
+  `.envrc`, `.tool-versions` or mise config file (`mise.toml`, `.mise.toml`,
+  `mise.local.toml`, `.mise.local.toml`, `.rtx.toml`) at the workspace
   root or a repo's, whatever the letter case. Deny rules also keep them off `~/.claude`, your shell and git
   startup files, `~/Library/LaunchAgents` and `~/.yarvis`.
 - It writes only to its worktree, what its commits need in the repo's clone,
@@ -719,8 +722,9 @@ What its sandbox allows:
   and starts Claude Code. Your shell's startup files, its prompt and hooks
   such as mise's or direnv's never run there, since they act on the folder
   they open in, outside any sandbox. Closing Claude Code ends the session.
-- Yarvis refuses to start it while a `.git`, `.envrc`, `mise.toml`,
-  `.mise.toml` or `.tool-versions` is at the workspace root, or while a
+- Yarvis refuses to start it while a `.git`, `.envrc`, `.tool-versions` or
+  mise config file (those above, or one in `.config/`, `.mise/` or `mise/`)
+  is at the workspace root, or while a
   worktree's `.git` file names a git folder other than the one git lists
   for it. Claude Code runs git there before its sandbox applies.
 - Claude Code is run from its real file, found on Yarvis's own `PATH` with

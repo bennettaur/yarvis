@@ -15,6 +15,8 @@
 //! since it runs outside the sandbox and would write through one.
 
 use std::collections::HashSet;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -84,16 +86,26 @@ pub fn resolve_admin_name(clone_path: &Path, worktree_path: &Path) -> Option<Str
 pub fn check_worktree_git_file(clone_path: &Path, worktree_path: &Path) -> Result<(), String> {
     let git_file = worktree_path.join(".git");
     let refused = |why: &str| Err(format!("{}: {why}", git_file.display()));
-    match std::fs::symlink_metadata(&git_file) {
-        Ok(meta) if meta.is_file() => {}
+    // One descriptor, opened without following a link or blocking on a fifo,
+    // so what is checked is what is read.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&git_file);
+    let file = match file {
+        Ok(file) if file.metadata().is_ok_and(|meta| meta.is_file()) => file,
         Ok(_) => return refused("isn't a regular file"),
         Err(e) => return refused(&e.to_string()),
-    }
+    };
     let Some(admin) = resolve_admin_name(clone_path, worktree_path) else {
         return refused("git lists no worktree here");
     };
     let expected = canonical_path(&clone_path.join(".git").join("worktrees").join(admin));
-    let text = std::fs::read_to_string(&git_file).map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    // A gitfile is one short line; more than this isn't one git wrote.
+    if let Err(e) = file.take(4096).read_to_string(&mut text) {
+        return refused(&e.to_string());
+    }
     let named = text
         .lines()
         .find_map(|line| line.strip_prefix("gitdir:"))

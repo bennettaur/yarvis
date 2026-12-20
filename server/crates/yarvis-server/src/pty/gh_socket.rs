@@ -32,6 +32,10 @@ const MAX_SOCKET_PATH_BYTES: usize = 103;
 /// Longer than the session listener's own `gh` timeout, so its answer, or
 /// its refusal, arrives first.
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(140);
+/// How many of a session's reads may be in flight at once. Each can hold a
+/// `gh` process on the listener for the whole timeout, so a builder can't
+/// start more than this many at a time.
+const MAX_IN_FLIGHT: usize = 8;
 /// The headers the session listener's route reads. Nothing else is passed on.
 const FORWARDED_HEADERS: [&str; 4] = [
     "authorization",
@@ -65,6 +69,7 @@ struct SessionListener {
     port: u16,
     session_key: Arc<str>,
     client: reqwest::Client,
+    in_flight: Arc<tokio::sync::Semaphore>,
 }
 
 /// Opens a socket in `<base>/gh` for the session `session_key`, forwarding
@@ -116,6 +121,7 @@ pub fn open(base: &Path, port: u16, session_key: &str) -> Result<GhReadSocket, S
             port,
             session_key: session_key.into(),
             client,
+            in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT)),
         });
     let task = runtime.spawn(async move {
         if let Err(e) = axum::serve(socket, app).await {
@@ -170,6 +176,12 @@ async fn forward(
             "this socket serves only the session it was made for",
         );
     }
+    let Ok(_slot) = listener.in_flight.clone().try_acquire_owned() else {
+        return refused(
+            StatusCode::TOO_MANY_REQUESTS,
+            "gh (Yarvis): too many reads at once; wait for one to finish",
+        );
+    };
     let mut request = listener
         .client
         .post(format!(
@@ -275,6 +287,13 @@ mod tests {
             .unwrap();
         assert_eq!(other_session.status(), StatusCode::FORBIDDEN);
 
+        let no_session = client(&path)
+            .post("http://localhost/ingest/github-read")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_session.status(), StatusCode::FORBIDDEN);
+
         let other_route = client(&path)
             .post("http://localhost/ingest/permission")
             .header(SESSION_KEY_HEADER, "ws-claude:abc")
@@ -285,6 +304,24 @@ mod tests {
 
         drop(socket);
         assert!(!path.exists(), "the socket outlived its session");
+    }
+
+    #[tokio::test]
+    async fn a_linked_socket_folder_is_refused_and_an_open_one_tightened() {
+        let base = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), base.path().join(GH_SOCKET_DIR)).unwrap();
+        assert!(open(base.path(), 1, "ws-claude:abc").is_err());
+
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join(GH_SOCKET_DIR);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _socket = open(base.path(), 1, "ws-claude:abc").unwrap();
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 
     #[tokio::test]

@@ -52,8 +52,8 @@ use tokio_util::sync::CancellationToken;
 use yarvis_agent_cli::args::home_dir;
 use yarvis_agent_cli::claude_cli::on_path;
 use yarvis_agent_cli::locked_builder::{
-    LOCKED_BUILDER_CACHE_DIR, LOCKED_BUILDER_ENV, LOCKED_BUILDER_GIT_CONFIG,
-    LOCKED_BUILDER_GITCONFIG, LockedBuilderFiles, LockedBuilderPaths, locked_builder_args,
+    LOCKED_BUILDER_CACHE_DIR, LOCKED_BUILDER_COMMAND_GIT_CONFIG, LOCKED_BUILDER_ENV,
+    LOCKED_BUILDER_GITCONFIG_FILE, LockedBuilderFiles, LockedBuilderPaths, locked_builder_args,
     locked_builder_cache_env, locked_builder_settings, workspace_instructions,
     write_workspace_plugin,
 };
@@ -303,7 +303,7 @@ impl Canary {
     async fn run(&self, prompt: &str, gh: &GhSetup, resume: Option<&str>) -> Vec<Value> {
         let server = PathBuf::from(env!("CARGO_BIN_EXE_yarvis-server"));
         let gitconfig = self.files.join("gitconfig");
-        std::fs::write(&gitconfig, LOCKED_BUILDER_GITCONFIG).unwrap();
+        std::fs::write(&gitconfig, LOCKED_BUILDER_GITCONFIG_FILE).unwrap();
         let mut settings = locked_builder_settings(&LockedBuilderPaths {
             home: &home_dir(),
             workspace: &self.workspace,
@@ -1186,9 +1186,9 @@ fn scrub_value(value: &mut Value, ids: &mut std::collections::HashMap<String, St
 fn locked_git_config_env() -> Vec<(String, String)> {
     let mut env = vec![(
         "GIT_CONFIG_COUNT".to_string(),
-        LOCKED_BUILDER_GIT_CONFIG.len().to_string(),
+        LOCKED_BUILDER_COMMAND_GIT_CONFIG.len().to_string(),
     )];
-    for (i, (key, value)) in LOCKED_BUILDER_GIT_CONFIG.iter().enumerate() {
+    for (i, (key, value)) in LOCKED_BUILDER_COMMAND_GIT_CONFIG.iter().enumerate() {
         env.push((format!("GIT_CONFIG_KEY_{i}"), key.to_string()));
         env.push((format!("GIT_CONFIG_VALUE_{i}"), value.to_string()));
     }
