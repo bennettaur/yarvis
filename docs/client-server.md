@@ -575,10 +575,15 @@ Devices and the account (token needed):
   backup-eligible, after a touch and the key's PIN
   (`security_keys/webauthn.rs`). Both need the request's `Origin` to be
   `localhost` on any port or an HTTPS origin in `auth.origins` (`400`
-  otherwise), and the key works only on that host. A challenge lasts two
+  otherwise), and the key signs only from that origin, port included. A challenge lasts two
   minutes and is good once, for the device and page it was issued to.
 - `GET    /api/security-keys` (admin) → `[{ id, name, vendor, rpId,
   createdBy, createdAt, lastUsedAt, revokedAt }]`, revoked ones included.
+- `GET    /api/security-keys/export` (admin) → `{ version: 1, keys: [{ name,
+  vendor, credentialId, publicKey, rpId, origin }] }`: the active keys for a
+  verifier outside the server, with each public key as a JWK and the one page
+  address it was registered from, which is also the only one it can sign from
+  here.
 - `DELETE /api/security-keys/{id}` (admin, fresh) → `{ revokedAt }`, or
   `404` if there's no such active key.
 
@@ -587,6 +592,32 @@ Devices and the account (token needed):
   from what is being approved, and `finish_signing` checks the browser's
   answer (a touch and the PIN, the page's host and origin, and a counter
   that only moves forward, unless the key keeps none and always reports 0).
+
+  Approving a pull request is the first such feature
+  (`features/signed_approvals/`). Both steps need the `approve` scope and the
+  `Origin` a key needs:
+  - `POST /api/sidecar/api/signed-approvals/challenge` `{ owner, repo,
+    number }` → `{ challengeId, publicKey, statement, pullRequest }`. The
+    `statement` is JSON text naming the repo, PR, head commit, base branch,
+    action, a nonce and an expiry two minutes out; its SHA-256 is the
+    challenge the key signs.
+  - `POST /api/sidecar/api/signed-approvals` `{ challengeId, statement,
+    assertion }` → `{ head, merge }`. If the PR's head and base are still the
+    signed ones, the server posts the statement and signature on the PR as a
+    comment, the yarvis GitHub App's bot takes it out of draft and approves
+    it, and squash auto-merge is turned on. `merge.state` is `armed`,
+    `merged` (nothing was left to wait for) or `refused` with a `reason`; the
+    approval stands either way. Auto-merge is refused unless a ruleset on the
+    base branch requires a review and dismisses stale ones (or requires
+    approval of the last push), since GitHub would otherwise merge a later
+    push on this approval. A PR the bot opened is a `400`.
+  - A PR the factory opened is approved by its request instead: send the same
+    three fields as `signature` in the factory request's answer.
+  - `PUT /api/sidecar/api/repos/{id}/signed-approval` `{ required }` (admin,
+    fresh) → the repo. While it is on, factory PRs on the repo are approved
+    only with a signature, and the repo can't be deleted, pointed at another
+    one or taken off the app identity, which it needs. A run approved before
+    it was turned on still merges.
 
 "Fresh" means a sign-in or a TOTP code in the last 10 minutes. Without one
 these routes answer `403 { "error": "reauth_required" }`.

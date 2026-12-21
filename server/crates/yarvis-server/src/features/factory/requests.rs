@@ -27,6 +27,7 @@ use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::signed_approvals::UncheckedApproval;
 
 /// Longest question a session may write.
 pub const MAX_REQUEST_BODY_CHARS: usize = 4000;
@@ -739,6 +740,8 @@ pub struct Answer {
     pub choice: Option<String>,
     pub text: Option<String>,
     pub via: AnswerVia,
+    /// A security key's signature, which only approving a PR takes.
+    pub signature: Option<UncheckedApproval>,
 }
 
 /// The database pool for an answer handler, as an answer error.
@@ -813,7 +816,12 @@ pub async fn answer_request(
             if request.kind == RequestKind::Gate && request.body_source() == BodySource::App =>
         {
             return super::app_identity::approve::answer_approval(
-                state, &request, choice, text, answer.via,
+                state,
+                &request,
+                choice,
+                text,
+                answer.via,
+                answer.signature,
             )
             .await;
         }
