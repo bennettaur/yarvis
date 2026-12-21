@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_git::FakeGitRunner;
 use yarvis_git::runner::{exit, stdout};
-use yarvis_server::features::factory::criteria_review::PLANNING_GONE;
+use yarvis_server::features::factory::criteria_review::{PLANNING_GONE, advance};
 use yarvis_server::features::factory::steps::StepStatus;
 use yarvis_server::features::workspaces::State;
 
@@ -150,9 +150,13 @@ cat "{d}/answer-$n.jsonl""#
         self.refine.run().await.stage
     }
 
-    /// Ticks, which starts the checker, then waits for the run to leave review.
+    /// Starts the checker, then waits for the run to reach `stage`. Not with
+    /// a tick: a tick also claims queued builds, so a checker that passed
+    /// before it got there would have its run taken on past `build_queued`.
     async fn review_until_stage(&self, stage: &str) {
-        self.refine.tick().await;
+        advance(&self.api().state, self.refine.run_id)
+            .await
+            .unwrap();
         until(&format!("the run to reach {stage}"), || async {
             (self.stage().await.as_deref() == Some(stage)).then_some(())
         })
