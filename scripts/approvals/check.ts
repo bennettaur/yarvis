@@ -25,8 +25,15 @@ export interface CommentEvent {
   repository: { full_name: string; default_branch: string };
 }
 
+type Decision =
+  | {
+      sha: string;
+      status: { state: "success"; context: string; description: string; target_url: string };
+    }
+  | { refused: string };
+
 /** The status to set for a comment, or why to set none. */
-export function decide(event: CommentEvent, keys: ApprovalKey[]) {
+export function decide(event: CommentEvent, keys: ApprovalKey[]): Decision {
   try {
     const { statement, key } = checkApproval(event.comment.body, keys, {
       repo: event.repository.full_name,
@@ -50,14 +57,20 @@ export function decide(event: CommentEvent, keys: ApprovalKey[]) {
   }
 }
 
-if (import.meta.main) {
-  const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? "", "utf8"));
-  const decision = decide(event, parseKeys(readFileSync(KEY_FILE, "utf8")));
+/** Checks one comment and sets the status it earned, if any. */
+export function handle(event: CommentEvent, keys: ApprovalKey[], api: typeof ghApi) {
+  const decision = decide(event, keys);
   if ("refused" in decision) {
-    // JSON, so a branch name from the comment can't start a workflow command.
-    console.info(`[approval] not counted: ${JSON.stringify(decision.refused)}`);
-  } else {
-    ghApi(`repos/{owner}/{repo}/statuses/${decision.sha}`, ["-X", "POST"], decision.status);
-    console.info(`[approval] set "${STATUS_CONTEXT}" on ${decision.sha}`);
+    console.info(`[approval] not counted: ${decision.refused}`);
+    return;
   }
+  api(`repos/{owner}/{repo}/statuses/${decision.sha}`, ["-X", "POST"], decision.status);
+  console.info(`[approval] set "${STATUS_CONTEXT}" on ${decision.sha}`);
+}
+
+if (import.meta.main) {
+  const path = process.env.GITHUB_EVENT_PATH;
+  if (!path) throw new Error("GITHUB_EVENT_PATH isn't set");
+  const keys = parseKeys(readFileSync(KEY_FILE, "utf8"));
+  handle(JSON.parse(readFileSync(path, "utf8")), keys, ghApi);
 }

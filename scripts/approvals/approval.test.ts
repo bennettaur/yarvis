@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 // Written by a server test, so it is exactly what Yarvis posts.
 import fixture from "../../server/crates/yarvis-server/tests/fixtures/signed_approval.json";
 import { APPROVAL_MARKER, type ApprovalKey, checkApproval, parseKeys } from "./approval.ts";
-import { type CommentEvent, decide } from "./check.ts";
+import { type CommentEvent, decide, handle } from "./check.ts";
 
 const HEAD = "a".repeat(40);
 const EXPIRES = "2027-01-15T08:00:00Z";
@@ -122,8 +122,12 @@ describe("checkApproval", () => {
     ],
     ["another repo", comment({ statement: { repo: "acme/other" } }), "another repo"],
     ["another pull request", comment({ statement: { pr: 6 } }), "another pull request"],
-    ["another base branch", comment({ statement: { base: "feature" } }), 'into "feature"'],
+    ["another base branch", comment({ statement: { base: "feature" } }), "into main"],
     ["a short commit", comment({ statement: { head: "aaaaaaa" } }), "no full commit"],
+    ["a path after the commit", comment({ statement: { head: `${HEAD}/../x` } }), "no full commit"],
+    ["text before the commit", comment({ statement: { head: `x${HEAD}` } }), "no full commit"],
+    ["a commit that isn't hex", comment({ statement: { head: "z".repeat(40) } }), "no full commit"],
+    ["another type", comment({ statement: { type: "yarvis.other" } }), "doesn't know"],
     ["another action", comment({ statement: { action: "comment" } }), "doesn't know"],
     ["another version", comment({ statement: { v: 2 } }), "doesn't know"],
     ["an unknown field", comment({ statement: { extra: true } }), "the way Yarvis writes"],
@@ -134,6 +138,11 @@ describe("checkApproval", () => {
     ],
     ["an expiry that isn't a time", comment({ statement: { expires: "soon" } }), "around the time"],
     ["another port", comment({ client: { origin: "http://localhost:3000" } }), "another page"],
+    [
+      "an origin that starts like the key's",
+      comment({ client: { origin: `${ORIGIN}0` } }),
+      "another page",
+    ],
     ["an embedded page", comment({ client: { crossOrigin: true } }), "embedded"],
     ["a page naming an outer one", comment({ client: { topOrigin: "https://x.dev" } }), "embedded"],
     ["a registration", comment({ client: { type: "webauthn.create" } }), "another kind"],
@@ -153,6 +162,16 @@ describe("checkApproval", () => {
     expect(() => check(body)).toThrow(why);
   });
 
+  it("goes by the repo's own default branch", () => {
+    expect(() => check(comment(), { defaultBranch: "trunk" })).toThrow("into trunk");
+    const trunk = comment({ statement: { base: "trunk" } });
+    expect(check(trunk, { defaultBranch: "trunk" }).statement.base).toBe("trunk");
+  });
+
+  it("allows for a server that was slow to post", () => {
+    expect(check(comment(), { createdAt: "2027-01-15T08:09:00Z" }).statement.head).toBe(HEAD);
+  });
+
   it("refuses an approval posted again long after it was signed", () => {
     const why = "around the time it was signed";
     expect(() => check(comment(), { createdAt: "2027-01-15T08:11:00Z" })).toThrow(why);
@@ -168,13 +187,19 @@ describe("parseKeys", () => {
     expect(() => parseKeys(readFileSync(path, "utf8"))).not.toThrow();
   });
 
-  it("reads what the server exports", () => {
+  it("reads a key in the shape the server exports", () => {
     expect(parseKeys(file(fixture.key))[0].origin).toBe(ORIGIN);
   });
 
   it("fails on a file it can't read in full, rather than dropping a key", () => {
     expect(() => parseKeys('{"version":2,"keys":[]}')).toThrow("version 1");
-    expect(() => parseKeys(file(mine.key, { ...mine.key, origin: "" }))).toThrow("no origin");
+    expect(() => parseKeys('{"version":1}')).toThrow("version 1");
+    for (const field of ["name", "credentialId", "rpId", "origin"]) {
+      for (const bad of ["", undefined]) {
+        const key = { ...mine.key, [field]: bad };
+        expect(() => parseKeys(file(mine.key, key))).toThrow(`no ${field}`);
+      }
+    }
     const curve = { ...mine.key, publicKey: { ...mine.key.publicKey, crv: "P-384" } };
     expect(() => parseKeys(file(curve))).toThrow("isn't a P-256 key");
     const point = { ...mine.key, publicKey: { ...mine.key.publicKey, x: mine.key.publicKey.y } };
@@ -202,10 +227,61 @@ describe("decide", () => {
     });
   });
 
-  it("sets no status for an approval that doesn't count", () => {
-    expect(decide(event(comment()), [fixture.key])).toEqual({
-      refused: "no key in the key file made this signature",
-    });
+  it("holds the approval to where GitHub says it was posted", () => {
+    const good = event(fixture.comment);
+    const elsewhere: [CommentEvent, string][] = [
+      [{ ...good, issue: { number: 6 } }, "pull request"],
+      [{ ...good, repository: { ...good.repository, full_name: "acme/other" } }, "repo"],
+      [{ ...good, repository: { ...good.repository, default_branch: "trunk" } }, "into trunk"],
+      [{ ...good, comment: { ...good.comment, created_at: "2028-01-01T00:00:00Z" } }, "time"],
+    ];
+    for (const [moved, why] of elsewhere) {
+      expect(decide(moved, [fixture.key])).toEqual({ refused: expect.stringContaining(why) });
+    }
+  });
+
+  // Anyone can post one, so it must not fail the run.
+  it("refuses a malformed comment without throwing", () => {
+    const assertion = { credentialId: "x", authenticatorData: "", clientDataJson: "" };
+    for (const payload of [
+      "{",
+      "null",
+      "[]",
+      '{"statement":"{}","assertion":null}',
+      JSON.stringify({ statement: "{}", assertion }),
+      JSON.stringify({
+        statement: "{}",
+        assertion: { ...assertion, credentialId: fixture.key.credentialId, signature: "AA" },
+      }),
+    ]) {
+      const body = `${APPROVAL_MARKER}\n\`\`\`json\n${payload}\n\`\`\``;
+      expect(decide(event(body), [fixture.key])).toEqual({ refused: expect.any(String) });
+    }
+  });
+
+  it("fails the run on an error that isn't the comment's fault", () => {
+    const broken = { ...fixture.key, publicKey: { kty: "EC", crv: "P-256" } };
+    expect(() => decide(event(fixture.comment), [broken])).toThrow();
+  });
+
+  it("keeps the description to what GitHub accepts", () => {
+    const decision = decide(event(fixture.comment), [{ ...fixture.key, name: "k".repeat(200) }]);
+    expect("status" in decision && decision.status.description.length).toBe(140);
+  });
+
+  it("calls GitHub only for an approval that counts", () => {
+    const calls: unknown[][] = [];
+    const api = ((...args: unknown[]) => calls.push(args)) as never;
+    handle(event(comment()), [fixture.key], api);
+    expect(calls).toEqual([]);
+    handle(event(fixture.comment), [fixture.key], api);
+    expect(calls).toEqual([
+      [
+        `repos/{owner}/{repo}/statuses/${HEAD}`,
+        ["-X", "POST"],
+        expect.objectContaining({ state: "success", context: "Signed approval" }),
+      ],
+    ]);
   });
 });
 
@@ -217,5 +293,13 @@ describe("the workflow", () => {
 
   it("starts on the marker the checker reads", () => {
     expect(workflow).toContain(`startsWith(github.event.comment.body, '${APPROVAL_MARKER}')`);
+  });
+
+  it("runs only the default branch's code, in the environment that holds the key", () => {
+    expect(workflow).toContain("environment: signed-approval\n");
+    expect(workflow.match(/^ +ref: .*$/gm)).toEqual([
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a workflow expression
+      "          ref: ${{ github.event.repository.default_branch }}",
+    ]);
   });
 });

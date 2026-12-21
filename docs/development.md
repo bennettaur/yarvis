@@ -374,36 +374,57 @@ is for the yarvis repo only.
 The check (`scripts/approvals/approval.ts`) passes only when:
 
 - a key in `.github/approval-keys.json` on `main` made the signature, touched
-  and with its PIN, on the page that key is listed with;
+  and with its PIN, from the page address listed for that key;
+- the key can't be copied off its device, so no synced passkeys;
 - the statement it signed names this repo, this PR and a merge into `main`;
 - it was posted within ten minutes of the expiry it was signed with.
 
 The status goes on the signed commit, so a push leaves the new head without
 one. A bad approval sets no status and only logs why, since anyone can post
 one. The signature counter isn't checked here, because the workflow keeps
-nothing between runs. Taking a key out of the file doesn't take back a status
-it already earned.
+nothing between runs.
+
+A status can't be taken back. If you approve a commit and then find a problem,
+that commit can still be merged later: someone who can push could move a branch
+back to it. Removing a key from the file doesn't undo what it approved either.
+
+### Setting it up
 
 Nothing requires the status yet, and the workflow skips itself until it is set
-up:
+up. Do these in order:
 
-1. Create a GitHub App with one permission, read and write on commit statuses,
+1. Take repo administration away from every GitHub login that yarvis-server and
+   your agent sessions can use, your own `gh` login included. An owner's
+   classic `repo` token can edit rulesets and environments, so it can switch
+   this check off or read the app's key. A fine-grained token without the
+   Administration, Environments, Secrets, Variables and Workflows permissions
+   can't. Without this step the check still stops mistakes, but not an attacker
+   who has that token.
+2. Create a GitHub App with one permission, read and write on commit statuses,
    and install it on this repo only. Don't reuse the yarvis app: yarvis-server
    holds that key, and the point is that the server can't set this status.
-2. Create the `signed-approval` environment, allow only `main` to deploy to it,
+3. Create the `signed-approval` environment, allow only `main` to deploy to it,
    and add the app's private key there as the secret
    `APPROVAL_APP_PRIVATE_KEY`. As a repo secret, any branch's workflow could
-   read it.
-3. Set the repo variable `APPROVAL_APP_CLIENT_ID` to the app's client ID.
-4. Register at least two security keys in Yarvis, and merge a PR that puts what
-   `GET /api/security-keys/export` returns in `.github/approval-keys.json`.
-   Compare it with the keys you registered: from here on this file decides who
-   can approve.
-5. Approve a PR with each key and check the status appears.
-6. In the `Protect Main` ruleset, require `Signed approval` **from that app**.
-   With any source allowed, a workflow on any branch could set it.
+   read it. Then delete the downloaded `.pem` file, which anything running as
+   you could read.
+4. Set the repo variable `APPROVAL_APP_CLIENT_ID` to the app's client ID.
+5. Register at least two security keys in Yarvis, so losing one doesn't lock you
+   out, and merge a PR that puts what `GET /api/security-keys/export` returns in
+   `.github/approval-keys.json`. This is the one step that trusts the server:
+   nothing here can tell whether an exported key is really on your device, so do
+   it when you have no reason to doubt that machine.
+6. Approve a PR with each key and check the status appears.
+7. In the `Protect Main` ruleset, require `Signed approval` **from that app**,
+   and leave the bypass list empty. With any source allowed, a workflow on any
+   branch could set it.
+8. Until step 7, a PR could still merge without a signature and change what is
+   trusted here. So read the key file, `scripts/approvals/`,
+   `scripts/verify/exec.ts` and every workflow that names the environment as
+   they now are on `main`. Then generate a new private key for the app, replace
+   the secret, and delete the old key on GitHub and the new `.pem` file.
 
-After step 6 every PR needs a signature, including one that changes the key
+From then on every PR needs a signature, including one that changes the key
 file.
 
 ## Running more than one instance

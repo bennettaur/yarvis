@@ -2,7 +2,8 @@
  * Checks a signed approval: the comment Yarvis posts on a pull request, holding
  * a statement of what was approved and a WebAuthn signature over it by a
  * hardware security key. The server that posts it isn't trusted here, so this
- * repeats every check the server made that doesn't need the server's own state.
+ * repeats the server's checks on the signature, except the key's counter, which
+ * needs something to remember it between runs.
  *
  * The server's side is `server/crates/yarvis-server/src/features/signed_approvals/`
  * and `security_keys/webauthn.rs`.
@@ -95,7 +96,7 @@ export function checkApproval(
   refuseUnless(statement.pr === posted.pr, "it is for another pull request");
   refuseUnless(
     statement.base === posted.defaultBranch,
-    `it is for a merge into ${JSON.stringify(statement.base)}, not ${posted.defaultBranch}`,
+    `it isn't for a merge into ${posted.defaultBranch}`,
   );
   checkTime(statement.expires, posted.createdAt);
   return { statement, key };
@@ -105,8 +106,8 @@ export function checkApproval(
 const WINDOW_MS = 10 * 60 * 1000;
 
 /**
- * Refuses an approval posted long after it was signed, such as an old comment
- * pasted again, and one signed to last longer than Yarvis allows.
+ * Refuses a comment posted long before or after the expiry it was signed with,
+ * such as an old one pasted again.
  */
 function checkTime(expires: string, createdAt: string) {
   const gap = Date.parse(expires) - Date.parse(createdAt);
@@ -122,7 +123,7 @@ interface Assertion {
 
 function readComment(body: string): { text: string; assertion: Assertion } {
   refuseUnless(body.startsWith(APPROVAL_MARKER), "it doesn't start with the marker");
-  // The payload is one line, so a fence inside a branch name can't end it.
+  // The payload is one line, so a fence inside the base branch's name can't end it.
   const line = body.match(/\n```json\r?\n([^\r\n]*)\r?\n```/)?.[1];
   const payload = parseObject(line ?? "", "it has no readable signature block");
   const { statement, assertion } = payload as { statement?: unknown; assertion?: unknown };
@@ -207,7 +208,7 @@ function checkSignature(assertion: Assertion, key: ApprovalKey, challenge: Buffe
   );
   refuseUnless(client.origin === key.origin, "the key signed on another page");
   refuseUnless(
-    !client.crossOrigin && client.topOrigin === undefined,
+    !client.crossOrigin && client.topOrigin == null,
     "the key signed on a page embedded in another site",
   );
 

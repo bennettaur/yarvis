@@ -839,6 +839,9 @@ either with the same code plus a WebAuthn wrapper.
    an approval that passes. The status comes from a second GitHub App that can
    do nothing else, whose key only that workflow can read. GitHub Actions' own
    token wouldn't do, since a workflow on any branch could set the same status.
+   This holds only while neither the server nor your sessions have a GitHub
+   token that can edit the repo's rulesets or environments, which an owner's
+   classic `repo` token can.
 
 The server side of steps 2 to 4 and the Action are built. No client can sign
 yet, and the status isn't required until the setup in

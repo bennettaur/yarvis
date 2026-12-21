@@ -157,8 +157,8 @@ checks out no PR code, and acts through the yarvis GitHub App to set the
 verification status, approve and turn on auto-merge. Keep it that way, since
 it holds write access on a public repo; see `docs/development.md` ("Verifying a
 PR for merge"). `signed-approval.yml` checks approvals signed with a hardware
-key under the same rules, and may only set a commit status; see "Signed
-approvals" there. A pre-commit
+key. It also runs the default branch's copy and no PR code, and it may only set
+a commit status; see "Signed approvals" there. A pre-commit
 hook (lefthook, installed via the `prepare` script) mirrors the biome and Rust
 checks on staged files — `cargo clippy` blocks the commit if it fails since it
 has no safe autofix.
