@@ -521,8 +521,9 @@ pointing by hand.
 The command puts the token in your shell history, and Claude Code saves it in
 `~/.claude.json`. That exposure is limited: the token only grants the memory,
 review comment, question, `add_worktree`, `link_pull_request`,
-`get_failed_ci_log` and factory step tools, and it changes every time the
-server restarts.
+`get_failed_ci_log`, offload and factory step tools, and it changes every time
+the server restarts. Through an [offloaded task](#offloading-tasks) it can
+still read your workspaces, tickets and memories.
 
 The port and token are made once each time the server starts. Saving a secret
 keeps them. Restarting the server picks new ones, so copy the command again
