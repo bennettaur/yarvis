@@ -4,6 +4,8 @@ import type {
   GhFilter,
   GhPrConfig,
   MergeMethod,
+  MergeQueue,
+  MergeQueueEntry,
   NewComment,
   PostedCommentResult,
   PrDetail,
@@ -12,6 +14,7 @@ import type {
   PrRef,
   PrStatus,
   PrSummary,
+  QueueMergeResult,
   ReviewingList,
   StarredPr,
 } from "./types";
@@ -103,6 +106,57 @@ export async function ghReviewing(): Promise<ReviewingList> {
   return {
     inProgress: raw.inProgress.map(toInvolvement),
     complete: raw.complete.map(toInvolvement),
+  };
+}
+
+interface GhRawQueueEntry extends GhRawSummary, Omit<MergeQueueEntry, "summary"> {}
+
+interface GhRawKey {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+const toRef = (k: GhRawKey): PrRef => ({
+  provider: "github",
+  owner: k.owner,
+  repo: k.repo,
+  number: k.number,
+});
+
+/** The user's open PRs, ready ones first, with what holds up each of the rest. */
+export async function ghMergeQueue(): Promise<MergeQueue> {
+  const raw = await get<{ entries: GhRawQueueEntry[]; truncated: boolean }>(
+    "/api/github/merge-queue",
+  );
+  return {
+    truncated: raw.truncated,
+    entries: raw.entries.map((e) => ({
+      summary: toSummary(e),
+      headSha: e.headSha,
+      mergeMethod: e.mergeMethod,
+      ready: e.ready,
+      blockers: e.blockers,
+      stackedOn: e.stackedOn,
+    })),
+  };
+}
+
+/**
+ * Merges the given queue entries one at a time, in order, each pinned to the
+ * head the page showed. The server judges each afresh and stops at the first
+ * that can't merge.
+ */
+export async function ghMergeQueued(entries: MergeQueueEntry[]): Promise<QueueMergeResult> {
+  const prs = entries.map((e) => ({ ...gh(e.summary.ref), headSha: e.headSha }));
+  const raw = await send<{ merged: GhRawKey[]; stopped: (GhRawKey & { reason: string }) | null }>(
+    "/api/github/merge-queue/merge",
+    "POST",
+    { prs: prs.map(({ owner, repo, number, headSha }) => ({ owner, repo, number, headSha })) },
+  );
+  return {
+    merged: raw.merged.map(toRef),
+    stopped: raw.stopped ? { ref: toRef(raw.stopped), reason: raw.stopped.reason } : null,
   };
 }
 
