@@ -584,12 +584,48 @@ async fn lists_changed_files_without_patches() {
     ]);
     let files = client(fake).pr_files(&pr_ref(7)).await.unwrap();
     assert_eq!(
-        serde_json::to_value(files).unwrap(),
+        serde_json::to_value(files.files).unwrap(),
         json!([
             { "filename": "a.ts", "status": "modified", "additions": 0, "deletions": 0, "patch": null },
             { "filename": "b.ts", "status": "added", "additions": 0, "deletions": 0, "patch": null },
         ])
     );
+}
+
+fn changes_page(path: &str, next_skip: u64) -> Value {
+    json!({
+        "changeEntries": [{ "item": { "path": path }, "changeType": "edit" }],
+        "nextSkip": next_skip,
+    })
+}
+
+#[tokio::test]
+async fn follows_the_changed_file_pages_to_the_end() {
+    let fake = routes(vec![
+        containing("$skip=0&", changes_page("/a.ts", 1)),
+        containing("$skip=1&", changes_page("/b.ts", 0)),
+        containing("/iterations", json!({ "value": [{ "id": 1 }] })),
+    ]);
+    let listed = client(fake).pr_files(&pr_ref(7)).await.unwrap();
+    let names: Vec<_> = listed.files.iter().map(|f| f.filename.as_str()).collect();
+    assert_eq!(names, ["a.ts", "b.ts"]);
+    assert!(!listed.incomplete);
+}
+
+#[tokio::test]
+async fn flags_a_changed_file_list_it_stopped_reading() {
+    let endless = fake(|request| {
+        let url = &request.url;
+        if !url.contains("/changes") {
+            return (200, json!({ "value": [{ "id": 1 }] }));
+        }
+        let skip = url.split("$skip=").nth(1).unwrap();
+        let skip: u64 = skip.split('&').next().unwrap().parse().unwrap();
+        (200, changes_page("/a.ts", skip + 1))
+    });
+    let listed = client(endless).pr_files(&pr_ref(7)).await.unwrap();
+    assert_eq!(listed.files.len(), MAX_CHANGE_PAGES);
+    assert!(listed.incomplete);
 }
 
 #[tokio::test]
@@ -606,6 +642,7 @@ async fn maps_delete_and_rename_change_types() {
     ]);
     let files = client(fake).pr_files(&pr_ref(8)).await.unwrap();
     let got: Vec<_> = files
+        .files
         .iter()
         .map(|f| (f.filename.as_str(), f.status.as_str()))
         .collect();

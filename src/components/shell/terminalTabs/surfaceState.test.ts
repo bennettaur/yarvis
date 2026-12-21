@@ -66,11 +66,28 @@ describe("loadState", () => {
   });
 });
 
+describe("loadState order", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("keeps a saved strip order and discards a malformed one", () => {
+    const key = storageKeyFor("ws:ord");
+    localStorage.setItem(key, JSON.stringify({ ...withTabs(1), order: ["pinned:a", "t0"] }));
+    expect(loadState("ws:ord", "none").order).toEqual(["pinned:a", "t0"]);
+    localStorage.setItem(key, JSON.stringify({ ...withTabs(1), order: "oops" }));
+    expect(loadState("ws:ord", "none").order).toBeUndefined();
+  });
+});
+
 describe("stateAfterCloseTab", () => {
   it("drops the tab and its focus entry", () => {
     const next = stateAfterCloseTab(withTabs(2), "t1", "none", null);
     expect(next.tabs.map((t) => t.id)).toEqual(["t0"]);
     expect(next.focused.t1).toBeUndefined();
+  });
+
+  it("keeps the saved strip order", () => {
+    const prev = { ...withTabs(2), order: ["t1", "pinned:a", "t0"] };
+    expect(stateAfterCloseTab(prev, "t0", "none", null).order).toEqual(prev.order);
   });
 
   it("moves the selection off a closed active tab", () => {

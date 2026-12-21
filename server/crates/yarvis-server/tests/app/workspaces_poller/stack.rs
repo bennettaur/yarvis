@@ -1,6 +1,7 @@
 //! Stack cases ("workspace stack" and "stack in another worktree"), as service
 //! calls with fake runners.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -134,7 +135,13 @@ fn view() -> String {
     .to_string()
 }
 
-/// A `gh` that answers `stack view` with [`view`] and `stack merge` with
+/// The head commit `gh pr view` reports for PR `number`.
+fn seen_head(number: i64) -> String {
+    format!("{number:040}")
+}
+
+/// A `gh` that answers `stack view` with [`view`], `pr view` with
+/// [`seen_head`] and `stack merge` with
 /// "merged", recording each call and where it ran.
 struct RecordingGh {
     runner: FakeGitRunner,
@@ -149,7 +156,11 @@ fn recording_gh() -> RecordingGh {
         if let Some(cwd) = &opts.cwd {
             seen.lock().unwrap().push(cwd.clone());
         }
-        if args.get(1).map(String::as_str) == Some("merge") {
+        if args.first().map(String::as_str) == Some("pr")
+            && args.get(1).map(String::as_str) == Some("view")
+        {
+            stdout(&format!("{}\n", seen_head(args[2].parse().unwrap())))
+        } else if args.get(1).map(String::as_str) == Some("merge") {
             stdout("merged")
         } else {
             stdout(&body)
@@ -175,6 +186,19 @@ async fn merge(
     gh: &FakeGitRunner,
     git: &FakeGitRunner,
 ) -> Result<serde_json::Value, String> {
+    let heads: HashMap<i64, String> = expected.iter().map(|n| (*n, seen_head(*n))).collect();
+    merge_with_heads(p, up_to, expected, &heads, (method, worktree), gh, git).await
+}
+
+async fn merge_with_heads(
+    p: &Provisioned,
+    up_to: i64,
+    expected: &[i64],
+    expected_heads: &HashMap<i64, String>,
+    (method, worktree): (Option<MergeMethod>, Option<&Path>),
+    gh: &FakeGitRunner,
+    git: &FakeGitRunner,
+) -> Result<serde_json::Value, String> {
     merge_workspace_repo_stack_with(
         &p.api.state,
         p.workspace_id,
@@ -182,8 +206,10 @@ async fn merge(
         StackMerge {
             up_to,
             expected,
+            expected_heads,
             method,
             worktree,
+            may_approve: true,
         },
         gh,
         git,
@@ -272,6 +298,44 @@ async fn merges_once_the_plan_matches_what_was_confirmed() {
         gh.calls().last().unwrap(),
         &["stack", "merge", "2", "--yes", "--squash"]
     );
+}
+
+// The plan pins which PRs merge; the heads pin what is in them. A push to a
+// layer between the click and the call must not merge unseen commits.
+#[tokio::test]
+async fn refuses_when_a_layer_has_commits_the_user_didnt_see() {
+    let p = provisioned(GITHUB).await;
+    let gh = recording_gh().runner;
+    let mut heads: HashMap<i64, String> = [1, 2].map(|n| (n, seen_head(n))).into();
+    heads.insert(1, "f".repeat(40));
+    let err = merge_with_heads(
+        &p,
+        2,
+        &[1, 2],
+        &heads,
+        (None, None),
+        &gh,
+        &FakeGitRunner::ok(),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("#1 has new commits since you looked"), "{err}");
+    assert!(!subcommands(&gh).contains(&"merge".to_string()));
+
+    heads.remove(&1);
+    let err = merge_with_heads(
+        &p,
+        2,
+        &[1, 2],
+        &heads,
+        (None, None),
+        &gh,
+        &FakeGitRunner::ok(),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("#1's head commit wasn't sent"), "{err}");
+    assert!(!subcommands(&gh).contains(&"merge".to_string()));
 }
 
 #[tokio::test]
@@ -411,4 +475,82 @@ async fn refuses_to_merge_through_a_worktree_git_doesnt_list() {
         "{err}"
     );
     assert!(gh.calls().is_empty());
+}
+
+/// Marks PR 1 of acme/widget as one a factory run on the app identity has
+/// open, published and approved at the head the user saw.
+async fn factory_layer(p: &Provisioned) {
+    sqlx::query(
+        "INSERT INTO factory_runs
+            (repo_id, source_kind, source_number, source_title, source_body, source_url,
+             position, status, pr_number, github_identity, published_head_sha, approval_sha)
+         SELECT repo_id, 'github_issue', 7, 'Ticket', 'Do it.',
+             'https://github.com/acme/widget/issues/7', 1, 'pr_open', 1, 'app', $2, $2
+         FROM workspace_repos WHERE id = $1",
+    )
+    .bind(p.wr_id)
+    .bind(seen_head(1))
+    .execute(p.api.db())
+    .await
+    .unwrap();
+}
+
+async fn merge_as(
+    p: &Provisioned,
+    expected_heads: &HashMap<i64, String>,
+    may_approve: bool,
+    gh: &FakeGitRunner,
+) -> Result<serde_json::Value, WorkspaceError> {
+    merge_workspace_repo_stack_with(
+        &p.api.state,
+        p.workspace_id,
+        p.wr_id,
+        StackMerge {
+            up_to: 2,
+            expected: &[1, 2],
+            expected_heads,
+            method: None,
+            worktree: None,
+            may_approve,
+        },
+        gh,
+        &FakeGitRunner::ok(),
+    )
+    .await
+    .map(|r| serde_json::to_value(r).unwrap())
+}
+
+// A stack merge lands every layer below the one clicked, so a factory PR in
+// it is held to what merging that PR alone needs.
+#[tokio::test]
+async fn a_stack_with_a_factory_layer_needs_the_approve_scope() {
+    let p = provisioned(GITHUB).await;
+    factory_layer(&p).await;
+    let heads: HashMap<i64, String> = [1, 2].map(|n| (n, seen_head(n))).into();
+    let gh = recording_gh().runner;
+
+    let err = merge_as(&p, &heads, false, &gh).await.unwrap_err();
+    assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
+    assert!(err.to_string().contains("#1 is a factory PR"), "{err}");
+    assert!(!subcommands(&gh).contains(&"merge".to_string()));
+
+    let result = merge_as(&p, &heads, true, &gh).await.unwrap();
+    assert_eq!(result["merged"], true);
+}
+
+#[tokio::test]
+async fn a_stack_with_a_factory_layer_the_user_didnt_approve_is_refused() {
+    let p = provisioned(GITHUB).await;
+    factory_layer(&p).await;
+    sqlx::query("UPDATE factory_runs SET approval_sha = NULL")
+        .execute(p.api.db())
+        .await
+        .unwrap();
+    let heads: HashMap<i64, String> = [1, 2].map(|n| (n, seen_head(n))).into();
+    let gh = recording_gh().runner;
+
+    let err = merge_as(&p, &heads, true, &gh).await.unwrap_err();
+    assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
+    assert!(err.to_string().starts_with("#1: "), "{err}");
+    assert!(!subcommands(&gh).contains(&"merge".to_string()));
 }

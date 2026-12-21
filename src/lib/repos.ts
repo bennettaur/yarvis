@@ -1,12 +1,29 @@
 import { sidecarFetch } from "./api";
 import type { PrRef } from "./pr/types";
 import type { ReportSection } from "./reviewWorkspaces/verification";
+import type { BuilderIsolation } from "./settings";
 
 // Mirrors the server's MAX_PLAYBOOK_CHARS, PLAYBOOK_KEYS and RepoPlaybooks.
 export const PLAYBOOK_MAX_CHARS = 4000;
 
-/** The prompts a repo can carry for shipping a PR, in the order Settings shows them. */
+/** The prompts a repo can carry for working in it and shipping a PR, in the order Settings shows them. */
 export const PLAYBOOK_FIELDS = [
+  {
+    key: "buildAndTest",
+    label: "Build and test",
+    hint: "How to build, lint and run tests locally beyond the setup script, and which commands are slow or flaky.",
+  },
+  {
+    key: "tooling",
+    label: "Tooling",
+    hint: "Tools to use here and what each is for: CLIs, internal dashboards, MCP servers by name.",
+  },
+  {
+    key: "containerSetup",
+    label: "Container setup",
+    hint: "A shell script run as root, with the network on, when this repo's container image is built: system packages, toolchain versions, services its tests need. Package install scripts run only if this script runs them. Don't put secrets here: what it installs stays in an image every builder for this repo runs.",
+    containerOnly: true,
+  },
   {
     key: "ci",
     label: "CI",
@@ -83,9 +100,17 @@ export interface Repo {
   playbooks: RepoPlaybooks;
   /** The verification sections its PRs run when none are picked; null for Yarvis's defaults. */
   verificationChecks: ReportSection[] | null;
+  /** How factory builds reach GitHub: the user's own login, or the GitHub App. */
+  githubIdentity: GithubIdentity;
+  /** The least isolation a factory build on this repo gets; null for none. */
+  minBuilderIsolation: BuilderIsolation | null;
+  /** Whether the repo builds and tests on Linux, which container builds need. */
+  containerBuilds: boolean;
   createdAt: string;
   updatedAt: string;
 }
+
+export type GithubIdentity = "user" | "app";
 
 export type RepoTracker =
   | { provider: "github" }
@@ -112,6 +137,9 @@ export interface UpdateRepoInput {
   tracker?: RepoTracker | null;
   playbooks?: RepoPlaybooks;
   verificationChecks?: ReportSection[] | null;
+  githubIdentity?: GithubIdentity;
+  minBuilderIsolation?: BuilderIsolation | null;
+  containerBuilds?: boolean;
 }
 
 /**

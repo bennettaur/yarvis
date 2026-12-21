@@ -538,6 +538,87 @@ public struct SideSelection: Sendable, Equatable, Hashable {
     }
 }
 
+// MARK: - PR checks, Stack and Run
+
+/// Conclusions the server hands to an agent as failures: the "failed" case
+/// of `check_outcome` in the server's `review_workspaces/verification.rs`,
+/// kept in step by hand like the web's `lib/pr/fixChecks.ts`.
+private let failedConclusions: Set<String> = ["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"]
+
+/// True for a check that finished and failed; running, skipped and cancelled ones are not.
+public func isFailingCheck(_ check: PrCheck) -> Bool {
+    failedConclusions.contains((check.conclusion ?? "").uppercased())
+}
+
+/// Why Fix with Claude is off for this PR, as its tooltip, or nil when it
+/// can run. The server refuses both cases, so the button says so first.
+public func fixChecksBlocker(_ detail: PrDetail) -> String? {
+    if detail.fromFork {
+        return "This pull request comes from a fork, so its branch can't be checked out in a workspace"
+    }
+    if !["open", "active"].contains(detail.state.lowercased()) { return "This pull request is no longer open" }
+    return nil
+}
+
+/// What the failing-checks section says once the agent has them.
+public func fixChecksDoneMessage(_ handOff: AgentHandOff) -> String {
+    switch handOff.outcome {
+    case "sent": return "Sent to the agent in “\(handOff.name)”."
+    case "started": return "Started an agent in “\(handOff.name)” to fix the failing checks."
+    case "created": return "Created “\(handOff.name)”; its agent starts on the checks once it is set up."
+    default: return handOff.reason ?? ""
+    }
+}
+
+/// How many layers still need restacking.
+public func stackNeedsUpdateCount(_ stack: PrStack?) -> Int {
+    (stack?.entries ?? []).filter { $0.needsUpdate == true }.count
+}
+
+/// The layer "Merge stack up to" stops at: the one the worktree is on. Nil
+/// when that layer already merged or has no PR.
+public func currentStackLayer(_ stack: PrStack?) -> StackEntry? {
+    (stack?.entries ?? []).first { $0.isCurrent == true && !$0.merged && $0.hasPullRequest }
+}
+
+/// The PRs `gh stack merge <upTo>` would land, bottom first: that one and
+/// every unmerged layer below it. The confirm button counts these, and the
+/// server recomputes them and refuses if the stack moved in between.
+public func stackMergePlan(_ stack: PrStack, upTo: Int) -> [Int] {
+    guard upTo != 0, let top = stack.entries.firstIndex(where: { $0.number == upTo }) else { return [] }
+    return stack.entries[...top].filter { $0.hasPullRequest && !$0.merged }.map(\.number)
+}
+
+/// The layer the Stack tab offers to merge up to, or nil when it offers none.
+/// Merging is `gh stack merge` only, so a stack derived from branch names
+/// because `gh stack` failed can't be merged from Yarvis.
+public func stackMergeTarget(_ read: WorkspaceStack) -> StackEntry? {
+    read.ghStackError == nil ? currentStackLayer(read.stack) : nil
+}
+
+/// What a finished merge says: `gh`'s own output, or a stand-in when it printed nothing.
+public func stackMergeMessage(_ result: StackMergeResult) -> String {
+    if !result.output.isEmpty { return result.output }
+    return result.merged ? "Merged." : "Nothing was merged."
+}
+
+/// The run script a ready repo's Run button starts, or nil when it has none.
+public func runScript(_ repo: WorkspaceRepoDetail) -> String? {
+    guard repo.isReady, let script = repo.repo.runScript, !script.isEmpty else { return nil }
+    return script
+}
+
+/// What a run terminal types once its shell is up: the script, only when
+/// `pty_exists` said no session was running. A running one, or no answer,
+/// types nothing, since running the script twice is worse than the user typing it.
+public func runInitialCommand(script: String, sessionExists: Bool?) -> String? {
+    sessionExists == false ? script : nil
+}
+
+/// The PTY id of a repo's run terminal, shared with the web app so either
+/// client reattaches to the same running script.
+public func runSessionId(_ workspaceRepoId: String) -> String { "ws-run:\(workspaceRepoId)" }
+
 // MARK: - The file editor
 
 /// An editor tab's text against what is on disk. A save carries the hash
@@ -640,4 +721,12 @@ public struct WorkspaceAgentState: Sendable, Equatable {
     public func showsStartButton(workspaceStatus: String) -> Bool {
         workspaceStatus == "active" && (!active || dismissed)
     }
+}
+
+/// The remote branches to suggest for what the branch field holds. A full branch
+/// name (a picked one) lists them all, so switching doesn't need the field cleared.
+public func branchSuggestions(_ branches: [String], typed: String) -> [String] {
+    let query = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty, !branches.contains(query) else { return branches }
+    return branches.filter { $0.localizedCaseInsensitiveContains(query) }
 }

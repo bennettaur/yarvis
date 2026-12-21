@@ -83,6 +83,12 @@ export interface SurfaceState {
   activeTabId: string;
   /** Last focused pane per tab — lets a tab switch restore the pane the user was in. */
   focused: Record<string, PaneId>;
+  /**
+   * Left-to-right order of every tab in the strip, pinned ids (`pinned:key`)
+   * included, once the user has dragged one. Absent until then, which means
+   * pinned tabs first and regular tabs in `tabs` order.
+   */
+  order?: string[];
 }
 
 /**
@@ -134,6 +140,9 @@ export function loadState(key: string, initialTab: InitialTab): SurfaceState {
     parsed.tabs = parsed.tabs.map((t) =>
       (t as Tab).kind ? t : ({ ...t, kind: "terminal" } as TerminalTab),
     );
+    if (!Array.isArray(parsed.order) || !parsed.order.every((id) => typeof id === "string")) {
+      delete parsed.order;
+    }
     return parsed;
   } catch {
     return defaultState(initialTab);
@@ -202,5 +211,5 @@ export function stateAfterCloseTab(
     };
   }
   const activeTabId = prev.activeTabId === tabId ? (remaining[0]?.id ?? "") : prev.activeTabId;
-  return { tabs: remaining, activeTabId, focused };
+  return { ...prev, tabs: remaining, activeTabId, focused };
 }

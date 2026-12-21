@@ -51,10 +51,19 @@ Set the `YARVIS_WORKSPACES_ROOT` environment variable to use another folder.
 
 ### Repo playbooks
 
-Each repo can carry a prompt for each step of shipping a PR, from CI to
-production, one text area each under **Settings → Repositories →
-Playbooks**:
+Each repo can carry prompts for working in it and for each step of shipping
+a PR, from CI to production, one text area each under **Settings →
+Repositories → Playbooks**:
 
+- **Build and test**: how to build, lint and run tests locally beyond the
+  setup script, and which commands are slow or flaky. The
+  [factory](factory.md) puts it in every builder's brief for the repo.
+- **Tooling**: the tools to use in the repo and what each is for, such as
+  CLIs, internal dashboards and MCP servers by name. The factory's briefs
+  carry it too.
+- **Container setup**: a shell script run as root when the repo's
+  [container image](factory.md#container-builders) is built. It shows only
+  for a repo that builds in a container.
 - **CI**: how to handle failing or flaky checks.
 - **Pick a reviewer**: who should review a PR, and how to choose.
 - **Review feedback**: how to handle review comments and change requests.
@@ -222,8 +231,13 @@ There are four ways to start one.
 
 1. Open **Workspaces** (Cmd+4) and press **New**.
 2. Enter a name.
-3. Tick the repos the work needs, and pick a branch for each. Leave all repos
-   unticked for a scratch workspace: a plain folder to run an agent in.
+3. Tick the repos the work needs. Leave all repos unticked for a scratch
+   workspace: a plain folder to run an agent in.
+
+   Each repo gets a new branch unless you fill in its branch field. Pick a
+   suggestion, or type or paste any branch on the remote. You don't have to
+   wait for the suggestions to load. A branch that can't be fetched shows up
+   as a setup error on that repo.
 4. Optionally link a task.
 5. With more than one harness configured, pick the **agent** the workspace's
    session runs. It starts on your default until you choose another.
@@ -453,8 +467,16 @@ handed a flag it doesn't know.
 Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
 
+To jump to a workspace from anywhere in the app, press **Cmd+K** and type a
+few words of its name, a repo name or a PR number. Press Cmd+K then Enter
+straight away to go back to the workspace or review you had open before. See
+[the quick switcher](keyboard-shortcuts.md#quick-switcher).
+
 Each row shows the workspace's status and a badge for each pull request linked
-to it. A repo can have several: one per layer of a stack, an earlier PR on the
+to it. A factory build that runs in a container shows **In container**: its
+code is in the container, not on this Mac, so the workspace has no files,
+changes or worktrees column, and you can't start a session in it (see
+[Running a build in a container](factory.md#running-a-build-in-a-container)). A repo can have several: one per layer of a stack, an earlier PR on the
 same branch, or one linked by number. The badge shows whatever needs acting on first, so a red build on
 an approved PR still reads as failing. Hover a badge to see the repo, PR number
 and state.
@@ -627,6 +649,12 @@ that is closed or merged, can't be handed over. A check's link is passed on
 only when it points inside the PR's own repository (its project, on Azure
 DevOps), since whoever posts a check chooses its link.
 
+A failed GitHub Actions check also has **View log**, which shows the failing
+step's last lines in place, as on the PR page (see
+[PR review](pr-review.md#read-why-a-check-failed)). The agent reads the same
+log with the `get_failed_ci_log` tool, which is how it gets at a failure
+without network access to GitHub's log storage.
+
 ### Other worktrees in the workspace
 
 An agent building a stack of PRs often gives each branch its own worktree. The
@@ -735,7 +763,8 @@ The merge is all or nothing on GitHub's side. If any PR in range can't merge,
 none do, and you see the reason `gh` gave. If the stack changes between your
 confirmation and the merge (an agent restacking in the same worktree, say), the
 merge is refused rather than landing a different set than the one you agreed
-to.
+to. So is a merge where any of those PRs gained commits since the page last
+loaded the stack: reload it, look at what changed, and merge again.
 
 It runs `gh stack merge`. Without the CLI, the button is replaced by a line
 saying so. `gh pr merge` doesn't work on a stack.
@@ -1078,6 +1107,11 @@ points at, if anything.
   to where it came from.
 - **Marked where it happened.** A workspace with something pending is marked in
   the workspace list, and its tab is marked in the tab strip.
+- **Notifications you can click (Mac app).** In the native Mac app, clicking an
+  item's notification opens it as its row would, and a server approval's
+  notification has **Approve** and **Deny** buttons. Notifications from one
+  workspace stack together, and one is taken back once its item is answered or
+  cleared anywhere.
 - **Questions are answered in place.** When a session asks you something
   through Yarvis's `ask_user` tool, its row opens a dialog with the workspace,
   what the agent is working on, and its questions. Pick an option or type an
