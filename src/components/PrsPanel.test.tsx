@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { PrsPlace } from "../lib/pr/panelState";
 import { clearResourceCache } from "../lib/resourceCache";
-import { firstPaintOf, mountForInteraction, renderToHtml, waitFor } from "../test/render";
+import { firstPaintOf, mountForInteraction, renderToHtml, typeInto, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import PrsPanel from "./PrsPanel";
 
@@ -62,6 +62,18 @@ let githubViewerReply: { status: number; body: Record<string, string> } | null =
 /** The body Azure's viewer probe answers with, at the status the server gives it. */
 let azureViewerBody: Record<string, string> = { error: "no pat" };
 
+const FILTER_QUERY = "label:bug is:open";
+const FILTER_PR = { ...MY_PR, number: 21, title: "Squash the flaky bug" };
+let savedFilters: { id: string; name: string; query: string; createdAt: string }[] = [];
+let filterSearchReply: () => unknown[] | Response | Promise<unknown[] | Response> = () => [
+  FILTER_PR,
+];
+const OTHER_QUERY = "label:docs is:open";
+const OTHER_PR = { ...MY_PR, number: 22, title: "Document the tabs" };
+let otherSearchReply: () => unknown[] | Response | Promise<unknown[] | Response> = () => [OTHER_PR];
+/** When set, creating a saved filter answers with this instead of saving it. */
+let createFilterReply: Response | null = null;
+
 // GitHub is the configured provider throughout; Azure is not, which is what
 // lets the last test exercise a remembered Azure place going stale.
 stubSidecarApi({
@@ -102,7 +114,28 @@ stubSidecarApi({
           url: MY_PR.url,
         },
       ]);
-    if (path.startsWith("/api/github/search")) return json([MY_PR]);
+    if (path === "/api/github/filters") {
+      if (init?.method === "POST") {
+        if (createFilterReply) return createFilterReply;
+        const created = { id: "f2", createdAt: MY_PR.createdAt, ...JSON.parse(String(init.body)) };
+        savedFilters.push(created);
+        return json(created);
+      }
+      return json(savedFilters);
+    }
+    if (path.startsWith("/api/github/filters/") && init?.method === "DELETE") {
+      const id = path.slice("/api/github/filters/".length);
+      savedFilters = savedFilters.filter((f) => f.id !== id);
+      return json({ deleted: true });
+    }
+    if (path.startsWith("/api/github/search")) {
+      const q = new URL(path, "http://x").searchParams.get("q") ?? "";
+      if (q === FILTER_QUERY || q === OTHER_QUERY) {
+        const reply = await (q === FILTER_QUERY ? filterSearchReply : otherSearchReply)();
+        return reply instanceof Response ? reply : json(reply);
+      }
+      return json([MY_PR]);
+    }
     if (path === "/api/github/config")
       return json({ reviewQuery: "is:open", reviewingLookbackDays: 7 });
     if (path === "/api/github/reviewing")
@@ -444,6 +477,197 @@ describe("PrsPanel place", () => {
     const html = await renderToHtml(<PrsPanel />);
 
     expect(html).toContain("no organization URL is set");
+  });
+});
+
+describe("PrsPanel saved filters", () => {
+  const bugs = { id: "f1", name: "Bugs", query: FILTER_QUERY, createdAt: MY_PR.createdAt };
+  const docs = { id: "f3", name: "Docs", query: OTHER_QUERY, createdAt: MY_PR.createdAt };
+  let mounted: { host: HTMLElement; unmount: () => void } | null = null;
+
+  beforeEach(() => {
+    localStorage.clear();
+    holdResponses = null;
+    githubViewerReply = null;
+    savedFilters = [bugs, docs];
+    filterSearchReply = () => [FILTER_PR];
+    otherSearchReply = () => [OTHER_PR];
+    createFilterReply = null;
+    storePlace({ provider: "github", tab: "filters", selected: null });
+  });
+  afterEach(() => mounted?.unmount());
+
+  const chip = (name: string) =>
+    [...(mounted?.host.querySelectorAll("button") ?? [])].find((b) => b.textContent === name);
+
+  it("lists the PRs a saved filter finds when its chip is clicked", async () => {
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+    expect(mounted.host.textContent).toContain("Pick a filter");
+    expect(mounted.host.textContent).not.toContain(FILTER_PR.title);
+
+    chip("Bugs")?.click();
+    await waitFor(() => mounted?.host.textContent?.includes(FILTER_PR.title) === true, "results");
+
+    expect(chip("Bugs")?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("says so when a filter matches nothing", async () => {
+    filterSearchReply = () => [];
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+
+    chip("Bugs")?.click();
+    await waitFor(() => mounted?.host.textContent?.includes("No PRs match") === true, "empty");
+  });
+
+  it("shows the failure when a filter's search errors", async () => {
+    filterSearchReply = () => json({ error: "bad query" }, 422);
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+
+    chip("Bugs")?.click();
+    await waitFor(() => mounted?.host.textContent?.includes("bad query") === true, "error");
+    expect(mounted.host.textContent).not.toContain("Pick a filter");
+  });
+
+  it("runs a newly added filter straight away", async () => {
+    savedFilters = [];
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+    const name = mounted.host.querySelector<HTMLInputElement>(
+      'input[aria-label="Name for the new saved filter"]',
+    );
+    const query = mounted.host.querySelector<HTMLInputElement>(
+      'input[aria-label="GitHub search query for the new saved filter"]',
+    );
+    if (!name || !query) throw new Error("filter form missing");
+    typeInto(name, "Bugs");
+    typeInto(query, FILTER_QUERY);
+    await waitFor(() => name.value === "Bugs" && query.value === FILTER_QUERY, "typed values");
+
+    chip("Add")?.click();
+
+    await waitFor(() => mounted?.host.textContent?.includes(FILTER_PR.title) === true, "results");
+  });
+
+  const text = () => mounted?.host.textContent ?? "";
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  /** A reply that waits for `release()`, then answers with `answer`; `settled()` says it has. */
+  function held(answer: () => unknown[] | Response) {
+    let release = () => {};
+    let done = false;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return {
+      reply: async () => {
+        await gate;
+        done = true;
+        return answer();
+      },
+      release,
+      settled: () => done,
+    };
+  }
+
+  const deleteButtons = () =>
+    [
+      ...(mounted?.host.querySelectorAll('button[aria-label="Delete this saved filter"]') ?? []),
+    ] as HTMLElement[];
+
+  it("keeps the newer filter's results when an older search lands late", async () => {
+    const slow = held(() => [FILTER_PR]);
+    filterSearchReply = slow.reply;
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+
+    chip("Bugs")?.click();
+    await waitFor(() => text().includes("Searching…"), "searching");
+    chip("Docs")?.click();
+    await waitFor(() => text().includes(OTHER_PR.title), "Docs results");
+    slow.release();
+    await waitFor(slow.settled, "the old search to answer");
+    await pause();
+
+    expect(text()).toContain(OTHER_PR.title);
+    expect(text()).not.toContain(FILTER_PR.title);
+    expect(chip("Docs")?.getAttribute("aria-pressed")).toBe("true");
+    expect(chip("Bugs")?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("keeps the newer filter's results when an older search fails late", async () => {
+    const slow = held(() => json({ error: "late failure" }, 422));
+    filterSearchReply = slow.reply;
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+
+    chip("Bugs")?.click();
+    await waitFor(() => text().includes("Searching…"), "searching");
+    chip("Docs")?.click();
+    await waitFor(() => text().includes(OTHER_PR.title), "Docs results");
+    slow.release();
+    await waitFor(slow.settled, "the old search to answer");
+    await pause();
+
+    expect(text()).toContain(OTHER_PR.title);
+    expect(text()).not.toContain("late failure");
+    expect(chip("Docs")?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("shows that a search is running until it answers", async () => {
+    const slow = held(() => [FILTER_PR]);
+    filterSearchReply = slow.reply;
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+
+    chip("Bugs")?.click();
+    await waitFor(() => text().includes("Searching…"), "searching");
+    expect(text()).not.toContain("Pick a filter");
+
+    slow.release();
+    await waitFor(() => text().includes(FILTER_PR.title), "results");
+    expect(text()).not.toContain("Searching…");
+  });
+
+  it("goes back to the prompt when the active filter is deleted", async () => {
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+    chip("Bugs")?.click();
+    await waitFor(() => text().includes(FILTER_PR.title), "results");
+
+    deleteButtons()[0]?.click();
+
+    await waitFor(() => chip("Bugs") === undefined, "Bugs to go");
+    expect(text()).toContain("Pick a filter");
+    expect(text()).not.toContain(FILTER_PR.title);
+  });
+
+  it("lets a search finish when a different filter is deleted meanwhile", async () => {
+    const slow = held(() => [FILTER_PR]);
+    filterSearchReply = slow.reply;
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+    chip("Bugs")?.click();
+    await waitFor(() => text().includes("Searching…"), "searching");
+
+    deleteButtons()[1]?.click();
+    await waitFor(() => chip("Docs") === undefined, "Docs to go");
+    slow.release();
+
+    await waitFor(() => text().includes(FILTER_PR.title), "results");
+    expect(chip("Bugs")?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("says so when adding a filter fails", async () => {
+    createFilterReply = json({ error: "name already taken" }, 409);
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+    const name = mounted.host.querySelector<HTMLInputElement>(
+      'input[aria-label="Name for the new saved filter"]',
+    );
+    const query = mounted.host.querySelector<HTMLInputElement>(
+      'input[aria-label="GitHub search query for the new saved filter"]',
+    );
+    if (!name || !query) throw new Error("filter form missing");
+    typeInto(name, "Bugs");
+    typeInto(query, FILTER_QUERY);
+    await waitFor(() => name.value === "Bugs" && query.value === FILTER_QUERY, "typed values");
+
+    chip("Add")?.click();
+
+    await waitFor(() => text().includes("name already taken"), "the failure");
   });
 });
 
