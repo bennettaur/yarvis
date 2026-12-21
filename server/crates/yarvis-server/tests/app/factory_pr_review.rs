@@ -31,7 +31,9 @@ use yarvis_server::features::workspaces::State;
 use crate::agent_runs::{fake_claude, lines, result_line};
 use crate::common::features::Api;
 use crate::common::until;
-use crate::factory::{add_repo, issue_json, no_background_ticks, queue, run, tick_to_build};
+use crate::factory::{
+    add_repo, issue_json, no_background_ticks, queue, run, tick_to_build, until_run,
+};
 use crate::github::{Fake, json_reply, setup};
 use crate::mcp_server::Mcp;
 
@@ -478,10 +480,18 @@ cat "{dd}/answer-$n.jsonl""#
         tick(&self.api.state).await.unwrap();
     }
 
+    async fn until<T, F, Fut>(&self, what: &str, check: F) -> T
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Option<T>>,
+    {
+        until_run(&self.api, self.run_id, what, check).await
+    }
+
     /// Ticks, which starts the reviewer, then waits until `done` holds.
     async fn tick_until(&self, what: &str, done: impl Fn(&FactoryRun) -> bool) {
         self.tick().await;
-        until(what, || async {
+        self.until(what, || async {
             let run = self.run().await;
             done(&run).then_some(())
         })
@@ -515,7 +525,7 @@ cat "{dd}/answer-$n.jsonl""#
 
     async fn request_until(&self, purpose: &str) -> Value {
         self.tick().await;
-        until(&format!("a {purpose} request"), || async {
+        self.until(&format!("a {purpose} request"), || async {
             self.open_request()
                 .await
                 .filter(|r| r["purpose"] == purpose)
@@ -581,7 +591,7 @@ cat "{dd}/answer-$n.jsonl""#
     /// Waits for the bell titled `title`, which rings after the change that
     /// files it commits.
     async fn bell_until(&self, title: &str) {
-        until(&format!("the {title} bell"), || async {
+        self.until(&format!("the {title} bell"), || async {
             self.has_bell(title).await.then_some(())
         })
         .await;
@@ -627,7 +637,7 @@ cat "{dd}/answer-$n.jsonl""#
 
     /// The id of attempt `i`'s agent run, once it registered.
     async fn agent_run_until(&self, i: usize) -> String {
-        until("the reviewer to start", || async {
+        self.until("the reviewer to start", || async {
             self.reviews().await.get(i)?["agentRunId"]
                 .as_str()
                 .map(String::from)

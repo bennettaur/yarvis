@@ -21,10 +21,10 @@ use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_r
 use yarvis_server::features::factory::tools::tools as factory_tools;
 use yarvis_server::features::issues::tools;
 
-use crate::common::features::Api;
+use crate::common::features::{Api, clone_path};
 use crate::factory::{add_repo, line_json, no_background_ticks, set_lines};
 use crate::github::{Fake, Seen, json_reply, setup};
-use crate::issues::run_tool;
+use crate::issues::{offline_workspaces, run_tool};
 
 const ME: u64 = 7;
 const STRANGER: u64 = 99;
@@ -218,6 +218,7 @@ fn numbers(runs: &[FactoryRun]) -> Vec<i32> {
 #[tokio::test]
 async fn feeds_the_oldest_trusted_issues_up_to_keep_queued_and_waits_for_start() {
     let (mut api, fake) = setup(Some("ghp_test")).await;
+    let _root = offline_workspaces(&mut api);
     no_background_ticks(&mut api);
     let repo = add_repo(&api).await;
     set_lines(&api, vec![fed_line(repo, 2, true)]).await;
@@ -677,6 +678,7 @@ async fn a_missing_start_request_is_filed_again_once() {
 #[tokio::test]
 async fn a_waiting_run_keeps_its_gate_after_the_feeder_is_removed() {
     let (mut api, fake) = setup(Some("ghp_test")).await;
+    let _root = offline_workspaces(&mut api);
     no_background_ticks(&mut api);
     let repo = add_repo(&api).await;
     set_lines(&api, vec![fed_line(repo, 1, true)]).await;
@@ -844,9 +846,10 @@ async fn a_chat_call_on_a_feeder_repo_asks_and_counts_as_the_user_s() {
     set_lines(&api, vec![fed_line(fed, 1, true)]).await;
     let other: Uuid = sqlx::query_scalar(
         "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
-         VALUES ('gadget', 'acme', 'gadget', 'git@github.com:acme/gadget.git', '/tmp/gadget')
+         VALUES ('gadget', 'acme', 'gadget', 'git@github.com:acme/gadget.git', $1)
          RETURNING id",
     )
+    .bind(clone_path(api.db(), "gadget"))
     .fetch_one(api.db())
     .await
     .unwrap();
@@ -952,9 +955,10 @@ async fn file_yarvis_issue_records_a_confirmed_issue() {
     let yarvis: Uuid = sqlx::query_scalar(
         "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
          VALUES ('yarvis', 'bennettaur', 'yarvis', 'git@github.com:bennettaur/yarvis.git',
-                 '/tmp/yarvis')
+                 $1)
          RETURNING id",
     )
+    .bind(clone_path(api.db(), "yarvis"))
     .fetch_one(api.db())
     .await
     .unwrap();
@@ -1132,12 +1136,13 @@ async fn a_repo_registered_twice_shares_one_record_and_one_confirm() {
         async move {
             sqlx::query_scalar::<_, Uuid>(
                 "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
-                 VALUES ($1, $2, $3, 'git@github.com:x/y.git', '/tmp/' || $1)
+                 VALUES ($1, $2, $3, 'git@github.com:x/y.git', $4)
                  RETURNING id",
             )
             .bind(name)
             .bind(owner)
             .bind(gh)
+            .bind(clone_path(&db, name))
             .fetch_one(&db)
             .await
             .unwrap()

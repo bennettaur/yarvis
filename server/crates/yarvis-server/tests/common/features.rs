@@ -13,6 +13,20 @@ use yarvis_server::auth::{Scope, create_device};
 use yarvis_server::config::Config;
 use yarvis_server::{AppState, app};
 
+/// Where a test's repo `name` would be cloned: in a temp folder named after
+/// the test's own database, so no two tests share a clone. The server reads
+/// and writes this path, and a folder left at a fixed one makes every later
+/// test's clone look tampered with. Nothing is created here.
+pub fn clone_path(db: &PgPool, name: &str) -> String {
+    let options = db.connect_options();
+    let database = options.get_database().expect("a database of its own");
+    std::env::temp_dir()
+        .join(format!("yarvis-test-clones-{database}"))
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
 pub struct Api {
     pub state: AppState,
     /// A device with every scope.

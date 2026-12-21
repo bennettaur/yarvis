@@ -22,7 +22,7 @@ use yarvis_server::features::factory::containers::runner::{
 };
 use yarvis_server::features::factory::containers::store::{claim, finish, get_image, touch};
 
-use crate::common::features::Api;
+use crate::common::features::{Api, clone_path};
 use crate::common::until;
 
 const CLAUDE: &str = "2.1.3";
@@ -280,12 +280,13 @@ async fn add_repo(api: &Api, origin: &Path, setup: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path, default_branch,
                             playbooks)
-         VALUES ('widget', 'acme', 'widget', $1, '/tmp/widget', 'main',
+         VALUES ('widget', 'acme', 'widget', $1, $3, 'main',
                  jsonb_build_object('containerSetup', $2::text))
          RETURNING id",
     )
     .bind(origin.to_str().unwrap())
     .bind(setup)
+    .bind(clone_path(api.db(), "widget"))
     .fetch_one(api.db())
     .await
     .unwrap()

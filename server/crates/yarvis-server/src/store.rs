@@ -126,13 +126,21 @@ impl Store {
     /// so a server can start listening before Postgres is up; run
     /// [`Store::migrate`] (or [`Store::migrate_with_retry`]) before using it.
     pub fn connect_lazy(url: &str, schema: &str) -> Result<Self, StoreError> {
+        Self::connect_lazy_up_to(url, schema, MAX_CONNECTIONS)
+    }
+
+    fn connect_lazy_up_to(
+        url: &str,
+        schema: &str,
+        max_connections: u32,
+    ) -> Result<Self, StoreError> {
         check_schema_name(schema)?;
         let options: PgConnectOptions = url.parse().map_err(|_| {
             StoreError::Config("the database URL isn't a valid postgres:// URL".into())
         })?;
         let set_path = format!("SET search_path TO \"{schema}\"");
         let pool = PgPoolOptions::new()
-            .max_connections(MAX_CONNECTIONS)
+            .max_connections(max_connections)
             .acquire_timeout(ACQUIRE_TIMEOUT)
             .after_connect(move |conn, _| {
                 let set_path = set_path.clone();
@@ -314,6 +322,14 @@ pub mod testing {
     fn store_on_clone(url: &str) -> Store {
         let store = Store::connect_lazy(url, CLONE_SCHEMA).unwrap();
         store.ready.store(true, Ordering::Release);
+        store
+    }
+
+    /// A migrated store on `schema` whose pool never opens a second
+    /// connection, for tests that rely on what an earlier query left on it.
+    pub async fn one_connection_store(schema: &str) -> Store {
+        let store = Store::connect_lazy_up_to(&test_database_url(), schema, 1).unwrap();
+        store.migrate().await.unwrap();
         store
     }
 

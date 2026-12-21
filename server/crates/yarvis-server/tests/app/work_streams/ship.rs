@@ -50,9 +50,10 @@ fn open_at(head_sha: &str) -> PrStateCheck {
 async fn register_repo(api: &Api, playbooks: serde_json::Value) {
     sqlx::query(
         "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path, playbooks)
-         VALUES ('api', 'acme', 'api', 'git@github.com:acme/api.git', '/tmp/acme-api', $1)",
+         VALUES ('api', 'acme', 'api', 'git@github.com:acme/api.git', $2, $1)",
     )
     .bind(playbooks)
+    .bind(crate::common::features::clone_path(api.db(), "api"))
     .execute(api.db())
     .await
     .unwrap();
