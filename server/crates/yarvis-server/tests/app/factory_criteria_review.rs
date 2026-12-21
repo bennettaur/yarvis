@@ -17,7 +17,7 @@ use yarvis_server::features::workspaces::State;
 
 use crate::agent_runs::{fake_claude, lines, result_line};
 use crate::common::features::Api;
-use crate::common::until;
+use crate::factory::until_run;
 use crate::factory_refine::{Refine, complete};
 
 /// What a checker run answers.
@@ -157,10 +157,18 @@ cat "{d}/answer-$n.jsonl""#
         advance(&self.api().state, self.refine.run_id)
             .await
             .unwrap();
-        until(&format!("the run to reach {stage}"), || async {
+        self.until(&format!("the run to reach {stage}"), || async {
             (self.stage().await.as_deref() == Some(stage)).then_some(())
         })
         .await;
+    }
+
+    async fn until<T, F, Fut>(&self, what: &str, check: F) -> T
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Option<T>>,
+    {
+        until_run(self.api(), self.refine.run_id, what, check).await
     }
 
     async fn run_json(&self) -> Value {
@@ -634,10 +642,11 @@ async fn a_crash_is_retried_once_then_the_user_is_asked() {
     let checker = Checker::start(json!({}), vec![Reply::Crash, Reply::Crash, pass(1)]).await;
     checker.refine.report_ok(complete(&["It works"])).await;
     checker.refine.tick().await;
-    let request = until("the escalation", || async {
-        checker.refine.open_requests().await.into_iter().next()
-    })
-    .await;
+    let request = checker
+        .until("the escalation", || async {
+            checker.refine.open_requests().await.into_iter().next()
+        })
+        .await;
     assert_eq!(request["kind"], "escalation");
     assert_eq!(request["purpose"], "review_failed");
     assert_eq!(
@@ -709,10 +718,11 @@ async fn two_answers_in_the_wrong_shape_ask_the_user() {
         .report_ok(complete(&["It works", "It is fast"]))
         .await;
     checker.refine.tick().await;
-    let request = until("the escalation", || async {
-        checker.refine.open_requests().await.into_iter().next()
-    })
-    .await;
+    let request = checker
+        .until("the escalation", || async {
+            checker.refine.open_requests().await.into_iter().next()
+        })
+        .await;
     assert!(
         request["body"]
             .as_str()
@@ -727,10 +737,11 @@ async fn failing_the_run_from_the_escalation_ends_it() {
     let checker = Checker::start(json!({}), vec![Reply::Crash, Reply::Crash]).await;
     checker.refine.report_ok(complete(&["It works"])).await;
     checker.refine.tick().await;
-    let request = until("the escalation", || async {
-        checker.refine.open_requests().await.into_iter().next()
-    })
-    .await;
+    let request = checker
+        .until("the escalation", || async {
+            checker.refine.open_requests().await.into_iter().next()
+        })
+        .await;
     let (status, body) = checker
         .refine
         .answer(&request, json!({ "choice": "Fail the run" }))
@@ -744,10 +755,11 @@ async fn cancelling_while_the_checker_failed_closes_its_escalation() {
     let checker = Checker::start(json!({}), vec![Reply::Crash, Reply::Crash]).await;
     checker.refine.report_ok(complete(&["It works"])).await;
     checker.refine.tick().await;
-    until("the escalation", || async {
-        checker.refine.open_requests().await.into_iter().next()
-    })
-    .await;
+    checker
+        .until("the escalation", || async {
+            checker.refine.open_requests().await.into_iter().next()
+        })
+        .await;
     checker.refine.cancel().await;
     assert_eq!(checker.refine.run().await.status, "cancelled");
     assert!(checker.refine.open_requests().await.is_empty());
@@ -795,17 +807,19 @@ async fn cancelling_a_run_in_review_cancels_its_checker() {
     let checker = Checker::start(json!({}), vec![Reply::Hang]).await;
     checker.refine.report_ok(complete(&["It works"])).await;
     checker.refine.tick().await;
-    let agent_run = until("the checker to start", || async {
-        checker.reviews().await.first()?["agentRunId"]
-            .as_str()
-            .map(String::from)
-    })
-    .await;
+    let agent_run = checker
+        .until("the checker to start", || async {
+            checker.reviews().await.first()?["agentRunId"]
+                .as_str()
+                .map(String::from)
+        })
+        .await;
     checker.refine.cancel().await;
-    until("the checker run to be cancelled", || async {
-        (checker.agent_run_status(&agent_run).await == "cancelled").then_some(())
-    })
-    .await;
+    checker
+        .until("the checker run to be cancelled", || async {
+            (checker.agent_run_status(&agent_run).await == "cancelled").then_some(())
+        })
+        .await;
     let reviews = checker.reviews().await;
     assert_eq!(reviews[0]["error"], "the run ended");
 }
