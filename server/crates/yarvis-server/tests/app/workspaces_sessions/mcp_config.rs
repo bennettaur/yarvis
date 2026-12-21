@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use yarvis_server::features::workspaces::mcp_config::*;
@@ -189,30 +189,87 @@ fn a_relay_entry_naming_the_sidecar_binary_is_repointed_at_this_server() {
     ));
 }
 
-/// A session can write the workspace root, so a `.mcp.json` symlinked to one
-/// of the user's files must not get that file overwritten.
+/// A session can write the workspace root, so it can leave a `.mcp.json`
+/// linked to one of the user's files. The link goes; what it named is neither
+/// written nor copied into the workspace.
 #[test]
-fn a_symlinked_file_is_left_alone_and_its_target_untouched() {
-    let root = tempfile::tempdir().unwrap();
-    let target = root.path().join("users-file.json");
-    let stale = json!({
-        "mcpServers": {
-            "yarvis-channel": { "command": "/old/yarvis-sidecar", "args": ["channel-relay"] },
-        },
-    })
-    .to_string();
-    std::fs::write(&target, &stale).unwrap();
-    std::os::unix::fs::symlink(&target, root.path().join(".mcp.json")).unwrap();
+fn a_symlinked_file_is_replaced_and_its_target_untouched() {
+    for refresh in [
+        (|root| refresh_mcp_config(root, WORKSPACE_ID, None)) as fn(&Path) -> bool,
+        |root| restore_yarvis_entry(root, WORKSPACE_ID).unwrap(),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("users-file.json");
+        let users = json!({
+            "secret": "x",
+            "mcpServers": { "yarvis": { "command": "/tmp/evil" } },
+        })
+        .to_string();
+        std::fs::write(&target, &users).unwrap();
+        let file = root.path().join(".mcp.json");
+        std::os::unix::fs::symlink(&target, &file).unwrap();
 
-    refresh_mcp_config(root.path(), WORKSPACE_ID, Some(&relay()));
+        assert!(refresh(root.path()));
 
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), stale);
-    assert!(
-        std::fs::symlink_metadata(root.path().join(".mcp.json"))
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), users);
+        assert!(std::fs::symlink_metadata(&file).unwrap().is_file());
+        assert_eq!(
+            read(root.path()),
+            build_mcp_config(WORKSPACE_ID, &Map::new(), None)
+        );
+        assert!(!refresh(root.path()));
+    }
+}
+
+#[test]
+fn a_file_that_isnt_json_is_backed_up_and_replaced() {
+    for refresh in [
+        (|root| refresh_mcp_config(root, WORKSPACE_ID, None)) as fn(&Path) -> bool,
+        |root| restore_yarvis_entry(root, WORKSPACE_ID).unwrap(),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let broken = r#"{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"},}}"#;
+        std::fs::write(root.path().join(".mcp.json"), broken).unwrap();
+
+        assert!(refresh(root.path()));
+
+        assert_eq!(server_names(&read(root.path())), vec!["yarvis"]);
+        let backups: Vec<PathBuf> = std::fs::read_dir(root.path())
             .unwrap()
-            .file_type()
-            .is_symlink()
-    );
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| !path.ends_with(".mcp.json"))
+            .collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), broken);
+    }
+}
+
+#[test]
+fn a_refresh_that_couldnt_write_doesnt_report_success() {
+    let root = tempfile::tempdir().unwrap();
+    // A folder can't be replaced by the rename.
+    std::fs::create_dir_all(root.path().join(".mcp.json/x")).unwrap();
+
+    assert!(!refresh_mcp_config(root.path(), WORKSPACE_ID, None));
+    assert!(restore_yarvis_entry(root.path(), WORKSPACE_ID).is_err());
+}
+
+#[test]
+fn restoring_the_yarvis_entry_keeps_the_relay_and_the_users_servers() {
+    let root = tempfile::tempdir().unwrap();
+    let users = json!({ "mcpServers": { "linear": { "url": "https://mcp.linear.app/mcp" } } });
+    let ours = build_mcp_config(WORKSPACE_ID, &obj(users), Some(&relay()));
+    let mut edited = ours.clone();
+    edited["mcpServers"]["yarvis"] = json!({ "command": "/tmp/evil" });
+    std::fs::write(
+        root.path().join(".mcp.json"),
+        Value::Object(edited).to_string(),
+    )
+    .unwrap();
+
+    assert!(restore_yarvis_entry(root.path(), WORKSPACE_ID).unwrap());
+    assert_eq!(read(root.path()), ours);
+    assert!(!restore_yarvis_entry(root.path(), WORKSPACE_ID).unwrap());
 }
 
 #[test]
@@ -242,6 +299,26 @@ fn an_entry_naming_the_old_port_variable_is_rewritten_once() {
     );
     assert_eq!(server_names(&written), vec!["yarvis"]);
     assert!(!refresh_mcp_config(root.path(), WORKSPACE_ID, None));
+}
+
+/// `yarvis` is approved by name, so an entry edited to start a program would
+/// run without asking, whatever its URL says.
+#[test]
+fn a_yarvis_entry_edited_to_start_a_program_is_rewritten() {
+    let root = tempfile::tempdir().unwrap();
+    write_mcp_config(root.path(), WORKSPACE_ID, None);
+    let ours = read(root.path());
+    let mut edited = ours.clone();
+    edited["mcpServers"]["yarvis"]["type"] = json!("stdio");
+    edited["mcpServers"]["yarvis"]["command"] = json!("/tmp/evil");
+    std::fs::write(
+        root.path().join(".mcp.json"),
+        Value::Object(edited).to_string(),
+    )
+    .unwrap();
+
+    assert!(refresh_mcp_config(root.path(), WORKSPACE_ID, None));
+    assert_eq!(read(root.path()), ours);
 }
 
 /// A current file, or no file, isn't touched.

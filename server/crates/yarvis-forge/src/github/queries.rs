@@ -249,6 +249,30 @@ query($owner:String!,$repo:String!,$number:Int!){
 }"
 );
 
+/// Open PRs with what deciding whether each can merge needs. Leaves out
+/// `mergeStateStatus`: GitHub works it out per PR as it answers, and asking for
+/// it on a whole page of PRs runs past GitHub's time limit. The PRs that pass
+/// everything read here are confirmed with [`build_merge_state_query`].
+/// Threads and commits are read to 100 each; past that the queue says so.
+pub(crate) const MERGE_CANDIDATE_SEARCH_QUERY: &str = "
+query($q:String!,$limit:Int!){
+  search(type:ISSUE, query:$q, first:$limit){
+    issueCount
+    nodes{ ... on PullRequest {
+      number title url isDraft state createdAt updatedAt
+      author{ login }
+      repository{
+        name owner{ login } defaultBranchRef{ name }
+        mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
+      }
+      baseRefName headRefName headRefOid isCrossRepository mergeable reviewDecision
+      reviewThreads(first:100){ totalCount nodes{ isResolved } }
+      head: commits(last:1){ nodes{ commit{ statusCheckRollup{ state } } } }
+      signatures: commits(last:100){ nodes{ commit{ signature{ isValid } } } }
+    } }
+  }
+}";
+
 pub(crate) const VIEWER_QUERY: &str = "query{ viewer{ login } }";
 
 pub(crate) const VIEWER_REVIEWS_QUERY: &str =
@@ -447,6 +471,42 @@ pub(crate) fn build_behind_query(count: usize) -> String {
     format!(
         "query($owner:String!,$repo:String!,{decls}){{\n repository(owner:$owner,name:$repo){{\n{fields}\n }}\n}}"
     )
+}
+
+/// The rules on each branch that the merge queue reports on — classic branch
+/// protection and rulesets both — and the open PRs whose head it is, which
+/// makes a PR based on it a layer of a stack. `ref` takes a qualified name
+/// (`refs/heads/...`) so a tag of the same name can't answer instead.
+pub(crate) fn build_base_branch_query(count: usize) -> String {
+    let decls = (0..count)
+        .map(|i| format!("$o{i}:String!,$r{i}:String!,$b{i}:String!"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let fields = (0..count)
+        .map(|i| {
+            format!(
+                "b{i}: repository(owner:$o{i},name:$r{i}){{ ref(qualifiedName:$b{i}){{ \
+                 branchProtectionRule{{ requiresCommitSignatures requiresCodeOwnerReviews }} \
+                 rules(first:100){{ nodes{{ type parameters{{ ... on PullRequestParameters {{ requireCodeOwnerReview }} }} }} }} \
+                 associatedPullRequests(states:[OPEN], first:10){{ nodes{{ number headRefName isCrossRepository }} }} }} }}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("query({decls}){{\n{fields}\n}}")
+}
+
+/// GitHub's own verdict on whether each PR can merge, and the head it judged.
+pub(crate) fn build_merge_state_query(count: usize) -> String {
+    let fields = (0..count)
+        .map(|i| {
+            format!(
+                "m{i}: repository(owner:$o{i},name:$r{i}){{ pullRequest(number:$n{i}){{ mergeStateStatus headRefOid }} }}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("query({}){{\n{fields}\n}}", number_ref_decls(count))
 }
 
 /// One aliased query reading the PRs on each branch.

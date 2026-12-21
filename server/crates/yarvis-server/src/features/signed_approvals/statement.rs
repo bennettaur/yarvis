@@ -94,6 +94,11 @@ pub fn comment(statement: &Statement, text: &str, assertion: &AssertionBody) -> 
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use p256::ecdsa::signature::Signer;
+    use p256::ecdsa::{DerSignature, SigningKey};
+
     use super::*;
 
     fn statement() -> Statement {
@@ -124,6 +129,66 @@ mod tests {
             )
         );
         assert_eq!(Statement::parse(&s.to_text()), Some(s));
+    }
+
+    /// The GitHub Action's tests (`scripts/approvals/`) read this fixture, so a
+    /// change to the comment that the Action couldn't check fails here first.
+    /// Run with `UPDATE_FIXTURES=1` to write it again.
+    #[test]
+    fn the_comment_is_the_one_the_action_is_tested_with() {
+        let mut s = statement();
+        s.nonce = "n".into();
+        let text = s.to_text();
+        let encode = |bytes: &[u8]| URL_SAFE_NO_PAD.encode(bytes);
+
+        let client_data = json!({
+            "type": "webauthn.get",
+            "challenge": encode(&challenge(&text)),
+            "origin": "http://localhost:7878",
+            "crossOrigin": false,
+        })
+        .to_string();
+        let mut auth_data = Sha256::digest(b"localhost").to_vec();
+        // Touched and PIN checked, then the signature counter.
+        auth_data.extend_from_slice(&[0x05, 0, 0, 0, 7]);
+        let key = SigningKey::from_bytes(&[7; 32].into()).unwrap();
+        let signed = [&auth_data[..], &Sha256::digest(&client_data)[..]].concat();
+        let signature: DerSignature = key.sign(&signed);
+        let point = key.verifying_key().to_encoded_point(false);
+        let assertion = AssertionBody {
+            credential_id: encode(&[7; 48]),
+            authenticator_data: encode(&auth_data),
+            client_data_json: encode(client_data.as_bytes()),
+            signature: encode(signature.as_bytes()),
+        };
+        let made = json!({
+            "comment": comment(&s, &text, &assertion),
+            "key": {
+                "name": "Test key",
+                "vendor": "YubiKey",
+                "credentialId": assertion.credential_id,
+                "publicKey": {
+                    "kty": "EC",
+                    "crv": "P-256",
+                    "x": encode(point.x().unwrap()),
+                    "y": encode(point.y().unwrap()),
+                },
+                "rpId": "localhost",
+                "origin": "http://localhost:7878",
+            },
+        });
+
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/signed_approval.json"
+        );
+        if std::env::var_os("UPDATE_FIXTURES").is_some() {
+            let text = serde_json::to_string_pretty(&made).unwrap() + "\n";
+            std::fs::write(path, text).unwrap();
+        }
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(saved, made);
     }
 
     #[test]
