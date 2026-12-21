@@ -3,9 +3,12 @@
 //!
 //! - ES256 (P-256) credentials only.
 //! - Registration carries `packed` attestation whose certificate chains to a
-//!   pinned vendor root ([`AttestationRoots`]), so the credential's private
+//!   pinned vendor CA ([`AttestationRoots`]), so the credential's private
 //!   key was made on, and can't leave, a YubiKey or a Google Titan key. A
 //!   passkey synced by a password manager or a platform can't pass.
+//!   The AAGUID and the certificate's FIDO extensions aren't checked: the
+//!   pinned CAs issue only FIDO attestation certificates, so the chain says
+//!   enough.
 //! - Every ceremony needs user presence and user verification (a touch and
 //!   the key's PIN), and a credential flagged backup-eligible is refused.
 //! - The browser's client data must name the expected origin and challenge,
@@ -26,16 +29,26 @@ use sha2::{Digest, Sha256};
 use webpki::{EndEntityCert, ExtendedKeyUsageValidator, KeyPurposeIdIter};
 
 /// COSE's number for ES256: ECDSA over P-256 with SHA-256.
-const ES256: i64 = -7;
+pub const ES256: i64 = -7;
 
+// The authenticator data's flag bits.
+/// User present: the key was touched.
 const FLAG_UP: u8 = 0x01;
+/// User verified: the key checked its PIN (or a fingerprint).
 const FLAG_UV: u8 = 0x04;
+/// Backup eligible: the credential can be synced off the device.
 const FLAG_BE: u8 = 0x08;
+/// Backed up: it has been.
 const FLAG_BS: u8 = 0x10;
+/// Attested credential data follows: set on registration.
 const FLAG_AT: u8 = 0x40;
+/// Extension data follows.
 const FLAG_ED: u8 = 0x80;
 
-/// rpIdHash, flags and the signature counter.
+/// The fixed start of the authenticator data: the SHA-256 of the RP ID (32
+/// bytes), the flags (1) and the big-endian signature counter (4). On
+/// registration the AAGUID (16), the credential id's length (2), the id and
+/// its COSE public key follow.
 const AUTH_DATA_HEADER: usize = 37;
 
 /// The longest credential id WebAuthn allows.
@@ -73,7 +86,7 @@ pub struct NewCredential {
     pub public_key: Vec<u8>,
     pub aaguid: [u8; 16],
     pub sign_count: u32,
-    /// Which pinned root the attestation chained to, such as `YubiKey`.
+    /// Which pinned vendor the attestation chained to, such as `YubiKey`.
     pub vendor: &'static str,
 }
 
@@ -85,8 +98,14 @@ pub struct Assertion<'a> {
     pub signature: &'a [u8],
 }
 
-/// The vendor roots a registration's attestation must chain to, plus their
-/// published intermediates for keys that leave them out of `x5c`.
+/// The vendor CAs a registration's attestation must chain to (the trust
+/// anchors), plus their published intermediates for keys that leave them out
+/// of `x5c`.
+///
+/// An anchor must issue nothing but FIDO attestation certificates, directly
+/// or through the intermediates. A CA that also serves another applet, such
+/// as a YubiKey's PIV, would let that applet's key, which signs whatever it's
+/// asked to, attest a credential made in software.
 pub struct AttestationRoots {
     anchors: Vec<(&'static str, TrustAnchor<'static>)>,
     intermediates: Vec<CertificateDer<'static>>,
@@ -94,36 +113,37 @@ pub struct AttestationRoots {
 
 struct Vendor {
     name: &'static str,
-    roots: &'static str,
-    intermediates: &'static str,
+    anchors: &'static str,
+    intermediates: Option<&'static str>,
 }
 
 /// Fetched from developers.yubico.com/PKI and the FIDO Metadata Service
 /// (Titan Security Key v2), and checked against each other where both list a
-/// certificate. Each file notes every certificate's SHA-256 fingerprint.
+/// certificate. Each file notes every certificate's SHA-256 fingerprint, and
+/// `yubico-roots.pem` why its newer anchors aren't Yubico's root.
 const PINNED: &[Vendor] = &[
     Vendor {
         name: "YubiKey",
-        roots: include_str!("roots/yubico-roots.pem"),
-        intermediates: include_str!("roots/yubico-intermediates.pem"),
+        anchors: include_str!("roots/yubico-roots.pem"),
+        intermediates: None,
     },
     Vendor {
         name: "Titan Security Key",
-        roots: include_str!("roots/titan-roots.pem"),
-        intermediates: include_str!("roots/titan-intermediates.pem"),
+        anchors: include_str!("roots/titan-roots.pem"),
+        intermediates: Some(include_str!("roots/titan-intermediates.pem")),
     },
 ];
 
 impl AttestationRoots {
-    /// The YubiKey and Titan roots built into the server.
+    /// The YubiKey and Titan CAs built into the server.
     pub fn pinned() -> Self {
         let mut anchors = Vec::new();
         let mut intermediates = Vec::new();
         for vendor in PINNED {
-            for cert in certs(vendor.roots) {
+            for cert in certs(vendor.anchors) {
                 anchors.push((vendor.name, anchor(&cert)));
             }
-            intermediates.extend(certs(vendor.intermediates));
+            intermediates.extend(vendor.intermediates.into_iter().flat_map(certs));
         }
         Self {
             anchors,
@@ -131,14 +151,17 @@ impl AttestationRoots {
         }
     }
 
-    /// Roots made for a test, as `(vendor, DER)` pairs.
-    pub fn from_der(roots: &[(&'static str, Vec<u8>)]) -> Self {
+    /// CAs made for a test: `(vendor, DER)` anchors and DER intermediates.
+    pub fn from_der(anchors: &[(&'static str, Vec<u8>)], intermediates: &[Vec<u8>]) -> Self {
         Self {
-            anchors: roots
+            anchors: anchors
                 .iter()
                 .map(|(name, der)| (*name, anchor(&CertificateDer::from(der.clone()))))
                 .collect(),
-            intermediates: Vec::new(),
+            intermediates: intermediates
+                .iter()
+                .map(|der| CertificateDer::from(der.clone()))
+                .collect(),
         }
     }
 }
@@ -146,12 +169,12 @@ impl AttestationRoots {
 fn certs(pem: &'static str) -> Vec<CertificateDer<'static>> {
     CertificateDer::pem_slice_iter(pem.as_bytes())
         .collect::<Result<_, _>>()
-        .expect("a pinned root file is valid PEM")
+        .expect("a pinned CA file is valid PEM")
 }
 
 fn anchor(cert: &CertificateDer<'_>) -> TrustAnchor<'static> {
     webpki::anchor_from_trusted_cert(cert)
-        .expect("a pinned root parses")
+        .expect("a pinned CA parses")
         .to_owned()
 }
 
@@ -175,13 +198,13 @@ pub fn verify_registration(
         ));
     }
     let statement = PackedStatement::parse(object.att_stmt)?;
-    let vendor = check_chain(&statement.x5c, roots)?;
+    let leaf = EndEntityCert::try_from(&statement.x5c[0])
+        .map_err(|_| Refused("the key's attestation certificate doesn't parse"))?;
+    let vendor = check_chain(&leaf, &statement.x5c, roots)?;
 
     let mut signed = object.auth_data.clone();
     signed.extend_from_slice(&Sha256::digest(client_data_json));
-    EndEntityCert::try_from(&statement.x5c[0])
-        .map_err(|_| Refused("the key's attestation certificate doesn't parse"))?
-        .verify_signature(webpki::ring::ECDSA_P256_SHA256, &signed, &statement.sig)
+    leaf.verify_signature(webpki::ring::ECDSA_P256_SHA256, &signed, &statement.sig)
         .map_err(|_| Refused("the key's attestation signature doesn't verify"))?;
 
     Ok(NewCredential {
@@ -211,7 +234,8 @@ pub fn verify_assertion(
     if auth.attested.is_some() {
         return Err(Refused("an approval can't carry a new credential"));
     }
-    if (auth.sign_count != 0 || stored_count != 0) && auth.sign_count <= stored_count {
+    let key_counts = auth.sign_count != 0 || stored_count != 0;
+    if key_counts && auth.sign_count <= stored_count {
         return Err(Refused(
             "the key's signature counter went backwards, so the key may have been copied",
         ));
@@ -371,7 +395,8 @@ fn es256_public_key(cose: &Value) -> Checked<Vec<u8>> {
             .and_then(Value::as_bytes)
             .filter(|b| b.len() == 32)
     };
-    // kty 2 is EC2, alg 3 the algorithm, crv -1 the curve (1 is P-256).
+    // Label 1 is the key type (2 is EC2), 3 the algorithm, -1 the curve (1 is
+    // P-256), and -2 and -3 the point's x and y.
     if int(1) != Some(2) || int(3) != Some(ES256) || int(-1) != Some(1) {
         return Err(wrong);
     }
@@ -474,7 +499,7 @@ impl PackedStatement {
 }
 
 /// FIDO attestation certificates carry no extended key usage Yarvis could
-/// require, so any (or none) is accepted; the pinned roots are the check.
+/// require, so any (or none) is accepted; the pinned CAs are the check.
 struct AnyUsage;
 
 impl ExtendedKeyUsageValidator for AnyUsage {
@@ -483,13 +508,19 @@ impl ExtendedKeyUsageValidator for AnyUsage {
     }
 }
 
-/// Returns the vendor whose pinned root `x5c` chains to.
-fn check_chain(x5c: &[CertificateDer<'static>], roots: &AttestationRoots) -> Checked<&'static str> {
-    let unknown = Refused("the key's attestation doesn't chain to a YubiKey or Titan root");
-    let leaf = EndEntityCert::try_from(&x5c[0]).map_err(|_| unknown.clone())?;
+/// Returns the vendor whose pinned CA `leaf` chains to, through `x5c`'s
+/// other certificates or the pinned intermediates.
+fn check_chain(
+    leaf: &EndEntityCert<'_>,
+    x5c: &[CertificateDer<'static>],
+    roots: &AttestationRoots,
+) -> Checked<&'static str> {
+    let unknown = Refused("the key's attestation doesn't chain to a YubiKey or Titan CA");
     let mut intermediates = x5c[1..].to_vec();
     intermediates.extend(roots.intermediates.iter().cloned());
     let anchors: Vec<TrustAnchor<'static>> = roots.anchors.iter().map(|(_, a)| a.clone()).collect();
+    // No revocation check: the vendors publish no CRLs for attestation
+    // certificates.
     let path = leaf
         .verify_for_usage(
             webpki::ALL_VERIFICATION_ALGS,
@@ -501,6 +532,8 @@ fn check_chain(x5c: &[CertificateDer<'static>], roots: &AttestationRoots) -> Che
             None,
         )
         .map_err(|_| unknown.clone())?;
+    // webpki returns the anchor it reached, not its index, so find which
+    // vendor pinned it.
     let anchor = path.anchor();
     roots
         .anchors
@@ -521,10 +554,55 @@ mod tests {
     fn the_pinned_roots_load() {
         let roots = AttestationRoots::pinned();
         let vendors: Vec<_> = roots.anchors.iter().map(|(name, _)| *name).collect();
+        // Yubico's two older roots and its three FIDO Attestation CAs, then
+        // Titan's root.
         assert_eq!(
             vendors,
-            ["YubiKey", "YubiKey", "YubiKey", "Titan Security Key"]
+            [
+                "YubiKey",
+                "YubiKey",
+                "YubiKey",
+                "YubiKey",
+                "YubiKey",
+                "Titan Security Key"
+            ]
         );
-        assert_eq!(roots.intermediates.len(), 6);
+        assert_eq!(roots.intermediates.len(), 1);
+    }
+
+    #[test]
+    fn yubicos_shared_root_and_intermediates_are_not_trusted() {
+        let roots = AttestationRoots::pinned();
+        let names = |certs: Vec<&[u8]>| -> Vec<String> {
+            certs
+                .into_iter()
+                .map(|der| String::from_utf8_lossy(der).into_owned())
+                .collect()
+        };
+        let anchors = names(
+            roots
+                .anchors
+                .iter()
+                .map(|(_, a)| a.subject.as_ref())
+                .collect(),
+        );
+        let pool = names(roots.intermediates.iter().map(|c| c.as_ref()).collect());
+        for shared in [
+            "Yubico Attestation Root 1",
+            "Yubico Attestation Intermediate A 1",
+            "Yubico Attestation Intermediate B 1",
+        ] {
+            assert!(
+                !anchors.iter().chain(&pool).any(|n| n.contains(shared)),
+                "{shared}"
+            );
+        }
+        for fido in [
+            "Yubico FIDO Attestation A 1",
+            "Yubico FIDO Attestation B 1",
+            "Yubico FIDO Attestation B2 1",
+        ] {
+            assert!(anchors.iter().any(|n| n.contains(fido)), "{fido}");
+        }
     }
 }

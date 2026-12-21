@@ -850,9 +850,12 @@ The web is weaker in two ways:
   it. The server asks for attestation at registration and accepts only
   authenticators known to be device-bound, so every client works the same
   way as the phone: one key, held by one device. Synced passkeys are
-  refused. I haven't checked whether Chrome can be made to create a
-  non-synced platform passkey on a Mac or Windows machine; if it can't, the
-  web path means a security key.
+  refused. For now the web path means a security key: the server pins the
+  YubiKey and Google Titan FIDO attestation CAs and accepts only `packed`
+  attestation that chains to one (`security_keys/webauthn.rs`). A key works
+  only on the host it was registered from (`localhost`, or an HTTPS origin
+  in `auth.origins`), so approving from a tailnet name needs a key
+  registered there.
 
 Why this shape:
 
@@ -873,7 +876,10 @@ Why this shape:
 
 Registering a key is the root of trust, so a new client is approved by one
 already registered, or registered in person on the Mac with a TOTP code.
-Adding a public key to the repo is itself a PR that needs a signed approval.
+The server itself only asks for a fresh admin sign-in or TOTP code before it
+stores a key, since its table isn't what the Action trusts: the key file on
+the base branch is, and adding a public key to the repo is itself a PR that
+needs a signed approval.
 Register at least two, such as the phone and the Mac, so losing one doesn't
 leave you unable to merge.
 

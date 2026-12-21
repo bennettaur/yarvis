@@ -3,13 +3,16 @@
 //!
 //! A key is registered from a browser page served by this server, behind
 //! [`Fresh<Admin>`], and only with attestation that chains to a pinned vendor
-//! root ([`webauthn`]). Signing is a library call ([`begin_signing`] and
-//! [`finish_signing`]) for the feature that needs a signature, which picks
-//! what the key signs by choosing the challenge.
+//! CA ([`webauthn`]). Signing is a library call for the feature that needs a
+//! signature: [`begin_signing`] takes the challenge the key should sign, and
+//! [`finish_signing`] checks what came back.
+//!
+//! WebAuthn calls each register or sign round trip a ceremony: the server
+//! issues a challenge, the browser asks the key, and the server checks the
+//! answer. Each challenge is stored for one ceremony and taken once.
 //!
 //! A credential works only on the host it was registered on (its RP ID), so a
 //! key registered on `localhost` signs nothing for a page on a Tailscale name.
-//! Each challenge is stored for one ceremony and taken once.
 
 pub mod webauthn;
 
@@ -27,10 +30,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use self::webauthn::{Assertion, AttestationRoots, Expected};
+use self::webauthn::{AttestationRoots, ES256, Expected};
 use crate::AppState;
 use crate::auth::fresh::Fresh;
-use crate::auth::{Admin, Authed};
+use crate::auth::{Admin, Authed, new_id};
+use crate::config::https_origin;
 use crate::devices::device_name;
 use crate::error::{ApiError, ApiResult};
 use crate::store::{StoreError, now_ms};
@@ -49,8 +53,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/security-keys/{id}", delete(revoke))
 }
 
-/// The roots registrations are checked against: the pinned vendor roots,
-/// or a test's own.
+/// The CAs registrations are checked against: the pinned vendor CAs, or a
+/// test's own.
 pub type Roots = Arc<AttestationRoots>;
 
 /// The page a ceremony runs on, from the request's `Origin`. A key signs for
@@ -65,15 +69,18 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn from_origin(origin: &str, configured: &[String]) -> Option<Self> {
+    pub fn from_origin(origin: &str, allowed_origins: &[String]) -> Option<Self> {
         let uri: axum::http::Uri = origin.parse().ok()?;
         let authority = uri.authority()?;
         let host = authority.host();
-        let plain = matches!(uri.path(), "" | "/")
+        // A browser sends a bare, lowercase origin. Anything else didn't come
+        // from one, and would make the stored origin differ from the one in
+        // the key's client data.
+        let is_bare_origin = matches!(uri.path(), "" | "/")
             && uri.query().is_none()
             && !authority.as_str().contains('@')
             && host == host.to_ascii_lowercase();
-        if !plain {
+        if !is_bare_origin {
             return None;
         }
         let page = Self {
@@ -83,10 +90,19 @@ impl Page {
         if host == "localhost" && matches!(uri.scheme_str(), Some("http" | "https")) {
             return Some(page);
         }
-        let listed = configured
+        let listed = allowed_origins
             .iter()
-            .any(|o| o.trim_end_matches('/') == page.origin);
-        (uri.scheme_str() == Some("https") && listed).then_some(page)
+            .filter_map(|allowed| https_origin(allowed))
+            .any(|(allowed, _)| allowed == page.origin);
+        listed.then_some(page)
+    }
+
+    fn expected<'a>(&'a self, challenge: &'a [u8]) -> Expected<'a> {
+        Expected {
+            rp_id: &self.rp_id,
+            origin: &self.origin,
+            challenge,
+        }
     }
 }
 
@@ -108,14 +124,34 @@ impl FromRequestParts<AppState> for Page {
     }
 }
 
-#[derive(Serialize)]
+/// What a challenge was issued for, so one issued to register can't be
+/// answered as a signature or the other way round.
+#[derive(Debug, Clone, Copy)]
+enum Purpose {
+    Register,
+    Sign,
+}
+
+impl Purpose {
+    fn as_str(self) -> &'static str {
+        match self {
+            Purpose::Register => "register",
+            Purpose::Sign => "sign",
+        }
+    }
+}
+
+/// One ceremony for the browser to run, with
+/// `navigator.credentials.create()` or `.get()`.
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Ceremony {
-    challenge_id: String,
+pub struct Ceremony {
+    /// Sent back with the browser's answer.
+    pub challenge_id: String,
     /// The options for `navigator.credentials`, in WebAuthn's JSON form
     /// (binary fields base64url), so `parseCreationOptionsFromJSON` or
     /// `parseRequestOptionsFromJSON` takes them as they are.
-    public_key: Value,
+    pub public_key: Value,
 }
 
 async fn start_registration(
@@ -124,14 +160,8 @@ async fn start_registration(
     page: Page,
 ) -> ApiResult<Json<Ceremony>> {
     let (challenge_id, challenge) =
-        issue_challenge(&state, "register", &device.device_id, &page).await?;
-    let exclude: Vec<Value> = active_keys(&state, &page.rp_id)
-        .await?
-        .iter()
-        .map(
-            |key| json!({ "type": "public-key", "id": URL_SAFE_NO_PAD.encode(&key.credential_id) }),
-        )
-        .collect();
+        issue_challenge(&state, Purpose::Register, &device.device_id, &page).await?;
+    let exclude = credential_descriptors(&active_keys(&state, &page.rp_id).await?);
     Ok(Json(Ceremony {
         challenge_id,
         public_key: json!({
@@ -142,7 +172,7 @@ async fn start_registration(
                 "displayName": "Yarvis",
             },
             "challenge": URL_SAFE_NO_PAD.encode(challenge),
-            "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }],
+            "pubKeyCredParams": [{ "type": "public-key", "alg": ES256 }],
             "timeout": CEREMONY_TIMEOUT_MS,
             "attestation": "direct",
             "authenticatorSelection": {
@@ -177,27 +207,24 @@ async fn register(
     let challenge = take_challenge(
         &state,
         &body.challenge_id,
-        "register",
+        Purpose::Register,
         &device.device_id,
         &page,
     )
     .await?;
-    let client_data = decode(&body.client_data_json, "clientDataJSON")?;
-    let attestation = decode(&body.attestation_object, "attestationObject")?;
+    let client_data = decode_base64url(&body.client_data_json, "clientDataJSON")?;
+    let attestation = decode_base64url(&body.attestation_object, "attestationObject")?;
     let credential = webauthn::verify_registration(
         &client_data,
         &attestation,
-        Expected {
-            rp_id: &page.rp_id,
-            origin: &page.origin,
-            challenge: &challenge,
-        },
+        page.expected(&challenge),
         &state.security_key_roots,
     )
     .map_err(|refused| ApiError::bad_request(refused.0))?;
 
-    let id = Uuid::new_v4().to_string();
+    let id = new_id();
     let created_at = now_ms();
+    let db = state.store.db()?;
     let inserted = sqlx::query(
         "INSERT INTO security_keys
              (id, name, credential_id, public_key, rp_id, vendor, aaguid, sign_count,
@@ -215,12 +242,25 @@ async fn register(
     .bind(i64::from(credential.sign_count))
     .bind(&device.device_id)
     .bind(created_at)
-    .execute(state.store.db()?)
+    .execute(db)
     .await
     .map_err(StoreError::from)?
     .rows_affected();
     if inserted == 0 {
-        return Err(ApiError::conflict("that key is already registered"));
+        let revoked: Option<bool> = sqlx::query_scalar(
+            "SELECT revoked_at IS NOT NULL FROM security_keys WHERE credential_id = $1",
+        )
+        .bind(&credential.credential_id)
+        .fetch_optional(db)
+        .await
+        .map_err(StoreError::from)?;
+        // A revoked credential stays revoked: if it was revoked because it
+        // leaked, adding it back would undo that.
+        return Err(ApiError::conflict(if revoked == Some(true) {
+            "that key's credential was revoked, and a revoked credential can't be added again"
+        } else {
+            "that key is already registered"
+        }));
     }
     state
         .events
@@ -244,15 +284,15 @@ async fn register(
 
 #[derive(Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
-pub struct KeyRow {
-    pub id: String,
-    pub name: String,
-    pub vendor: String,
-    pub rp_id: String,
-    pub created_by: Option<String>,
-    pub created_at: i64,
-    pub last_used_at: Option<i64>,
-    pub revoked_at: Option<i64>,
+struct KeyRow {
+    id: String,
+    name: String,
+    vendor: String,
+    rp_id: String,
+    created_by: Option<String>,
+    created_at: i64,
+    last_used_at: Option<i64>,
+    revoked_at: Option<i64>,
 }
 
 /// Every key, revoked ones included for the audit trail.
@@ -302,22 +342,20 @@ async fn revoke(
     Ok(Json(Revoked { revoked_at }))
 }
 
-/// A signing ceremony the browser runs with `navigator.credentials.get()`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SignRequest {
-    pub challenge_id: String,
-    pub public_key: Value,
-}
-
-/// Starts a signature over `challenge`, which the caller derives from what
-/// is being approved, by any of the active keys registered on `page`'s host.
+/// Starts a signature over `challenge` by any of the active keys registered
+/// on `page`'s host.
+///
+/// The caller picks the challenge so the key signs what is being approved,
+/// usually a hash of it. That hash must cover a fresh nonce too. A key that
+/// keeps no counter would otherwise produce the same signature for the same
+/// approval every time, and that signature would answer any ceremony issued
+/// for it.
 pub async fn begin_signing(
     state: &AppState,
     device_id: &str,
     page: &Page,
     challenge: [u8; 32],
-) -> ApiResult<SignRequest> {
+) -> ApiResult<Ceremony> {
     let keys = active_keys(state, &page.rp_id).await?;
     if keys.is_empty() {
         return Err(ApiError::bad_request(format!(
@@ -326,19 +364,13 @@ pub async fn begin_signing(
         ))
         .with_detail("register one from this address first"));
     }
-    let challenge_id = store_challenge(state, "sign", &challenge, device_id, page).await?;
-    let allow: Vec<Value> = keys
-        .iter()
-        .map(
-            |key| json!({ "type": "public-key", "id": URL_SAFE_NO_PAD.encode(&key.credential_id) }),
-        )
-        .collect();
-    Ok(SignRequest {
+    let challenge_id = store_challenge(state, Purpose::Sign, &challenge, device_id, page).await?;
+    Ok(Ceremony {
         challenge_id,
         public_key: json!({
             "rpId": page.rp_id,
             "challenge": URL_SAFE_NO_PAD.encode(challenge),
-            "allowCredentials": allow,
+            "allowCredentials": credential_descriptors(&keys),
             "userVerification": "required",
             "timeout": CEREMONY_TIMEOUT_MS,
             "hints": ["security-key"],
@@ -374,36 +406,35 @@ pub async fn finish_signing(
     challenge_id: &str,
     body: &AssertionBody,
 ) -> ApiResult<Signed> {
-    let challenge = take_challenge(state, challenge_id, "sign", device_id, page).await?;
-    let credential_id = decode(&body.credential_id, "credentialId")?;
-    let authenticator_data = decode(&body.authenticator_data, "authenticatorData")?;
-    let client_data_json = decode(&body.client_data_json, "clientDataJSON")?;
-    let signature = decode(&body.signature, "signature")?;
+    let challenge = take_challenge(state, challenge_id, Purpose::Sign, device_id, page).await?;
+    let credential_id = decode_base64url(&body.credential_id, "credentialId")?;
+    let authenticator_data = decode_base64url(&body.authenticator_data, "authenticatorData")?;
+    let client_data_json = decode_base64url(&body.client_data_json, "clientDataJSON")?;
+    let signature = decode_base64url(&body.signature, "signature")?;
 
     let key = active_keys(state, &page.rp_id)
         .await?
         .into_iter()
         .find(|key| key.credential_id == credential_id)
         .ok_or_else(|| ApiError::bad_request("that key isn't registered here, or was revoked"))?;
+    // The column only ever holds a u32. If it somehow held more, treat the
+    // key as having counted as far as it can, so every signature is refused.
     let stored_count = u32::try_from(key.sign_count).unwrap_or(u32::MAX);
     let sign_count = webauthn::verify_assertion(
-        Assertion {
+        webauthn::Assertion {
             authenticator_data: &authenticator_data,
             client_data_json: &client_data_json,
             signature: &signature,
         },
-        Expected {
-            rp_id: &page.rp_id,
-            origin: &page.origin,
-            challenge: &challenge,
-        },
+        page.expected(&challenge),
         &key.public_key,
         stored_count,
     )
     .map_err(|refused| ApiError::bad_request(refused.0))?;
 
-    // Conditional on the count read, so two signatures racing with the same
-    // counter can't both pass.
+    // Conditional on the count read, so of two signatures checked at once
+    // against the same stored count, only one moves it. A key that keeps no
+    // counter stays at 0 and both pass, but each answered its own challenge.
     let updated = sqlx::query(
         "UPDATE security_keys SET sign_count = $1, last_used_at = $2
          WHERE id = $3 AND sign_count = $4 AND revoked_at IS NULL",
@@ -447,9 +478,19 @@ async fn active_keys(state: &AppState, rp_id: &str) -> ApiResult<Vec<ActiveKey>>
     Ok(keys)
 }
 
+/// The keys as WebAuthn's `excludeCredentials` or `allowCredentials` lists
+/// them.
+fn credential_descriptors(keys: &[ActiveKey]) -> Vec<Value> {
+    keys.iter()
+        .map(
+            |key| json!({ "type": "public-key", "id": URL_SAFE_NO_PAD.encode(&key.credential_id) }),
+        )
+        .collect()
+}
+
 async fn issue_challenge(
     state: &AppState,
-    purpose: &str,
+    purpose: Purpose,
     device_id: &str,
     page: &Page,
 ) -> ApiResult<(String, [u8; 32])> {
@@ -459,9 +500,11 @@ async fn issue_challenge(
     Ok((id, challenge))
 }
 
+/// Stores a challenge for one ceremony and returns its id. Clears out expired
+/// challenges first, so the table holds only ones still answerable.
 async fn store_challenge(
     state: &AppState,
-    purpose: &str,
+    purpose: Purpose,
     challenge: &[u8],
     device_id: &str,
     page: &Page,
@@ -473,14 +516,14 @@ async fn store_challenge(
         .execute(db)
         .await
         .map_err(StoreError::from)?;
-    let id = Uuid::new_v4().to_string();
+    let id = new_id();
     sqlx::query(
         "INSERT INTO security_key_challenges
              (id, purpose, challenge, rp_id, origin, device_id, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(&id)
-    .bind(purpose)
+    .bind(purpose.as_str())
     .bind(challenge)
     .bind(&page.rp_id)
     .bind(&page.origin)
@@ -497,7 +540,7 @@ async fn store_challenge(
 async fn take_challenge(
     state: &AppState,
     id: &str,
-    purpose: &str,
+    purpose: Purpose,
     device_id: &str,
     page: &Page,
 ) -> ApiResult<Vec<u8>> {
@@ -508,7 +551,7 @@ async fn take_challenge(
          RETURNING challenge",
     )
     .bind(id)
-    .bind(purpose)
+    .bind(purpose.as_str())
     .bind(device_id)
     .bind(&page.rp_id)
     .bind(&page.origin)
@@ -521,7 +564,7 @@ async fn take_challenge(
     })
 }
 
-fn decode(value: &str, field: &str) -> ApiResult<Vec<u8>> {
+fn decode_base64url(value: &str, field: &str) -> ApiResult<Vec<u8>> {
     URL_SAFE_NO_PAD
         .decode(value.trim_end_matches('='))
         .map_err(|_| ApiError::bad_request(format!("{field} isn't base64url")))
@@ -532,7 +575,14 @@ mod tests {
     use super::Page;
 
     fn page(origin: &str) -> Option<Page> {
-        Page::from_origin(origin, &["https://mini.example.ts.net".to_string()])
+        Page::from_origin(
+            origin,
+            &[
+                "https://mini.example.ts.net".to_string(),
+                "https://Studio.Example.ts.net:443/".to_string(),
+                "http://plain.example.ts.net".to_string(),
+            ],
+        )
     }
 
     #[test]
@@ -548,11 +598,21 @@ mod tests {
             page("https://mini.example.ts.net").map(|p| p.rp_id),
             Some("mini.example.ts.net".into())
         );
-        // Not listed, not HTTPS, an IP address, or not an origin at all.
+        // A listed origin matches as a browser writes it.
+        assert_eq!(
+            page("https://studio.example.ts.net").map(|p| p.rp_id),
+            Some("studio.example.ts.net".into())
+        );
+        // Not listed, not HTTPS (even when listed), an IP address, or not an
+        // origin at all.
         assert_eq!(page("https://evil.example.com"), None);
         assert_eq!(page("http://mini.example.ts.net"), None);
+        assert_eq!(page("http://plain.example.ts.net"), None);
+        assert_eq!(page("https://mini.example.ts.net:8443"), None);
+        assert_eq!(page("https://MINI.example.ts.net"), None);
         assert_eq!(page("http://127.0.0.1:7878"), None);
         assert_eq!(page("http://localhost:7878/settings"), None);
+        assert_eq!(page("http://user@localhost:7878"), None);
         assert_eq!(page("null"), None);
         assert_eq!(page(""), None);
     }
