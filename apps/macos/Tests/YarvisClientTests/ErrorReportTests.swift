@@ -1,0 +1,86 @@
+import Foundation
+import Testing
+@testable import YarvisClient
+
+// Built at runtime so the repo holds no string a secret scanner would flag.
+private let githubToken = "ghp_" + String(repeating: "a1", count: 18)
+private let apiKey = "sk-ant-" + String(repeating: "x", count: 24)
+private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "p", count: 12)).\(String(repeating: "s", count: 12))"
+
+@Suite struct ErrorReportTests {
+    @Test(arguments: [
+        ("token is \(githubToken) here", githubToken),
+        ("key \(apiKey)", apiKey),
+        ("Authorization: Bearer abcdefgh12345678", "abcdefgh12345678"),
+        ("session \(jwt)", jwt),
+        ("password=\"hunter2hunter2\"", "hunter2hunter2"),
+        ("{\"api_key\": \"abc123def456\"}", "abc123def456"),
+        ("https://me:s3cretpw@example.com/x", "s3cretpw"),
+        ("signed in as someone@example.com", "someone@example.com"),
+        ("/Users/someone/dev/yarvis", "someone"),
+        ("OPENAI_API_KEY=abcdef123456", "abcdef123456"),
+        ("GITHUB_TOKEN: abcdef123456", "abcdef123456"),
+        ("https://x.blob.core.windows.net/c?sv=1&sig=abcDEF123%2B", "abcDEF123"),
+        ("Cookie: session=abc123def456", "abc123def456"),
+        ("-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----", "MIIEpAIBAAKCAQEA"),
+    ])
+    func removesSecrets(input: String, secret: String) {
+        #expect(!ErrorReport.redactSecrets(input).contains(secret))
+    }
+
+    @Test func keepsTheTextAroundWhatItRemoves() {
+        #expect(ErrorReport.redactSecrets("/Users/someone/dev/yarvis/src") == "/Users/[user]/dev/yarvis/src")
+        #expect(ErrorReport.redactSecrets("password=hunter2hunter2 next") == "password=[redacted] next")
+    }
+
+    @Test func leavesOrdinaryTextAlone() {
+        let line = "2026-12-18T10:00:00Z INFO [chat] turn finished max_tokens=4096 in 812ms"
+        #expect(ErrorReport.redactSecrets(line) == line)
+        #expect(ErrorReport.redactSecrets("git@github.com:bennettaur/yarvis.git") == "git@github.com:bennettaur/yarvis.git")
+    }
+
+    @Test func namesTheViewVersionOsErrorAndLog() {
+        let report = ErrorReport.build(view: "Chat", message: "Provider returned 500", detail: "at runTurn",
+                                       appVersion: "0.1.0", os: "macOS 15.1",
+                                       logLines: ["2026-12-18T10:00:00Z ERROR [chat] provider failed"])
+        #expect(report.title == "Error report: Provider returned 500")
+        for part in ["**View:** Chat", "**App version:** 0.1.0", "**OS:** macOS 15.1", "at runTurn",
+                     "ERROR [chat] provider failed"] {
+            #expect(report.body.contains(part))
+        }
+    }
+
+    @Test func redactsTheTitleAndEverySection() {
+        let report = ErrorReport.build(view: "Chat", message: "bad token \(githubToken)", detail: "Bearer \(apiKey)",
+                                       appVersion: "0.1.0", os: "macOS", logLines: ["request with \(jwt)"])
+        for secret in [githubToken, apiKey, jwt] {
+            #expect(!report.title.contains(secret))
+            #expect(!report.body.contains(secret))
+        }
+    }
+
+    @Test func fencesBackticksSoTheyCantCloseTheBlock() {
+        let report = ErrorReport.build(view: "Chat", message: "has ``` inside", detail: nil,
+                                       appVersion: "0.1.0", os: "macOS", logLines: [])
+        #expect(report.body.contains("````\nhas ``` inside\n````"))
+    }
+
+    @Test func leavesNoStartOfATokenTheTitleCutThrough() {
+        let report = ErrorReport.build(view: "Chat", message: String(repeating: "x", count: 80) + " " + githubToken,
+                                       detail: nil, appVersion: "0.1.0", os: "macOS", logLines: [])
+        #expect(!report.title.contains("ghp_"))
+    }
+
+    @Test func saysWhyTheLogIsMissing() {
+        let report = ErrorReport.build(view: "Chat", message: "x", detail: nil, appVersion: "0.1.0", os: "macOS",
+                                       logLines: [], logError: "server unreachable")
+        #expect(report.body.contains("Couldn't read the server log: server unreachable"))
+    }
+
+    @Test func staysUnderGithubsBodyLimit() {
+        let report = ErrorReport.build(view: "Chat", message: "x", detail: String(repeating: "d", count: 100_000),
+                                       appVersion: "0.1.0", os: "macOS",
+                                       logLines: Array(repeating: String(repeating: "l", count: 5_000), count: 40))
+        #expect(report.body.count < 65_536)
+    }
+}

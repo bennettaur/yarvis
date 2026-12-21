@@ -100,6 +100,16 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "the instance that asked for an approval",
         include_str!("../migrations/0003_approval_instance.sql"),
     ),
+    (
+        4,
+        "hardware security keys",
+        include_str!("../migrations/0004_security_keys.sql"),
+    ),
+    (
+        5,
+        "the page a security key was registered from",
+        include_str!("../migrations/0005_security_key_origin.sql"),
+    ),
 ];
 
 #[derive(Clone)]

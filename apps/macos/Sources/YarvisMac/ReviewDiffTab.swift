@@ -67,7 +67,7 @@ private struct ReviewChangedFileDiff: View {
             toolbar
             Divider()
             if mustRead != nil || !notes.isEmpty {
-                ReviewReportNotes(reason: mustRead?.reason, notes: notes) { reveal.jump($0) }
+                ReviewReportNotes(purpose: mustRead?.purpose, reason: mustRead?.reason, notes: notes) { reveal.jump($0) }
                 Divider()
             }
             if find.shown { ReviewFindBar(state: $find) }
@@ -210,15 +210,17 @@ private struct ReviewChangedFileDiff: View {
     }
 }
 
-/// Why the verification report wants this file read, and what its checks
-/// found in it, each a click from its line. Model-written, so plain text.
+/// What this file's change does, why the verification report wants it read,
+/// and what its checks found in it, each a click from its line. Model-written, so plain text.
 private struct ReviewReportNotes: View {
+    let purpose: String?
     let reason: String?
     let notes: [FileNote]
     let jump: (Int) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            if let purpose, !purpose.isEmpty { Text("What it does: \(purpose)") }
             if let reason { Text(reason) }
             ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

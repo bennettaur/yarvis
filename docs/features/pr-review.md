@@ -57,9 +57,16 @@ accepts:
 - a link, such as `https://github.com/owner/repo/pull/123` or
   `https://dev.azure.com/org/project/_git/repo/pullrequest/123`. An Azure DevOps
   link has to be in the organization set up in Settings,
-- `owner/repo#123` (GitHub only),
-- `repo#123` (GitHub only), which is matched against your registered repos. If
-  the name matches several owners, you are asked which one.
+- `owner/repo#123`. On Azure DevOps that is `project/repo#123`, and it works
+  only for a repo registered under **Settings → Repositories**, since the
+  organization comes from its clone URL,
+- `repo#123`, which is matched against your registered repos, GitHub or Azure
+  DevOps. If the name matches several repos, you are asked which one.
+
+**Recently viewed**, above the lists, holds the last 10 PRs you opened, newest
+first. It comes from the activity log, so PRs opened on your other devices show
+too. PRs from a provider that isn't set up are left out. Click the heading to
+fold it.
 
 Leaving the PRs tab and coming back puts you where you were: the same
 provider, the same list, and the same PR if you had one open. That also
@@ -102,6 +109,9 @@ refuses the merge; reload the PR and look again. While the diff is still
 loading, or a push landed as it loaded, merging is refused until it reloads.
 GitHub lists at most 3,000 changed files. A bigger PR shows those and says
 the rest aren't shown, and you merge it on GitHub instead.
+
+Yarvis's own assistant and agent runs see the whole file list too, and are
+told when a provider cut it short.
 
 ### Comment on a PR
 
@@ -418,6 +428,25 @@ review**, or that it was force-pushed — with **See what changed in a review
 workspace**. That opens the PR in a [review workspace](review-workspaces.md) on
 its **Since last review** tab, which shows what the author changed since,
 leaving out what came in from the base branch.
+
+### Read why a check failed
+
+A failed GitHub Actions check in **Checks** has a **View log** button. It
+shows the output of the step that failed, read through Yarvis with your GitHub
+token, so you don't have to open GitHub to see why it broke:
+
+- Only the failing step's last 200 lines are shown, without GitHub's
+  timestamps. **last lines only** says when earlier ones were left out. When
+  no step is marked failed, it is the end of the whole job's log.
+- Credentials the log printed are redacted the same way the server's own log
+  is. GitHub already masks the repo's secrets.
+- A check another app posted (Codecov, say), or a commit status, has no log
+  here; open it on GitHub. A log GitHub no longer keeps says so.
+- Azure DevOps pipelines aren't covered yet.
+
+The same log is in the workspace's **PR checks** tab, and a workspace's coding
+agent can read it with the `get_failed_ci_log` [MCP](mcp.md#reading-a-failed-ci-log)
+tool, since its sandbox can't reach the host GitHub keeps logs on.
 
 ### See where a PR sits in its stack
 

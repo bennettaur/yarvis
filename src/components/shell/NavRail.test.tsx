@@ -1,9 +1,43 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { KeepAwakeStatus } from "../../lib/keepAwake";
 import { actAsDesktopApp } from "../../test/desktopApp";
-import { mountForInteraction, renderToHtml, textOf } from "../../test/render";
+import { mountForInteraction, renderToHtml, textOf, waitFor } from "../../test/render";
+import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import NavRail from "./NavRail";
 
 const noop = () => {};
+
+const UNSUPPORTED: KeepAwakeStatus = {
+  supported: false,
+  on: false,
+  forHeadsDown: false,
+  active: false,
+};
+
+/** Answers the Keep awake button's requests with `status`, after applying any PUT's switch. */
+function serveKeepAwake(start: KeepAwakeStatus) {
+  let status = start;
+  const puts: unknown[] = [];
+  const answered = { count: 0 };
+  stubSidecarApi({
+    sidecarFetch: async (_path: string, init?: RequestInit) => {
+      answered.count += 1;
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body)) as { on: boolean };
+        puts.push(body);
+        status = { ...status, on: body.on, active: body.on || status.forHeadsDown };
+      }
+      return new Response(JSON.stringify(status));
+    },
+  });
+  return { puts, answered };
+}
+
+// The rail's Keep awake button asks the server on mount, so every test answers it.
+beforeEach(() => {
+  serveKeepAwake(UNSUPPORTED);
+});
+afterAll(resetSidecarApi);
 
 const rail = (showHints: boolean) => (
   <NavRail
@@ -123,5 +157,56 @@ describe("NavRail Help", () => {
     document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     await flush();
     expect(help.getAttribute("aria-expanded")).toBe("false");
+  });
+});
+
+describe("NavRail Keep awake", () => {
+  let cleanup: (() => void) | null = null;
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+  });
+
+  async function mountRail() {
+    const { host, unmount } = await mountForInteraction(rail(false), 0);
+    cleanup = unmount;
+    const button = () => host.querySelector<HTMLButtonElement>('[data-tour="keep-awake"]');
+    return { button };
+  }
+
+  it("is hidden on a server that can't keep its machine awake", async () => {
+    const { answered } = serveKeepAwake(UNSUPPORTED);
+    const { button } = await mountRail();
+    await waitFor(() => answered.count > 0, "the status request");
+    // One more turn, for the answer to render.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(button()).toBeNull();
+  });
+
+  it("switches the server's keep-awake on and off, and shows where it stands", async () => {
+    const { puts } = serveKeepAwake({ ...UNSUPPORTED, supported: true });
+    const { button } = await mountRail();
+    await waitFor(() => button() !== null, "the Keep awake button");
+    expect(button()?.getAttribute("aria-pressed")).toBe("false");
+    expect(button()?.title).toBe("Keep awake: off");
+
+    button()?.click();
+    await waitFor(() => button()?.getAttribute("aria-pressed") === "true", "the switch to turn on");
+    expect(button()?.title).toBe("Keep awake: on: this Mac won't sleep while idle");
+
+    button()?.click();
+    await waitFor(
+      () => button()?.getAttribute("aria-pressed") === "false",
+      "the switch to turn off",
+    );
+    expect(puts).toEqual([{ on: true }, { on: false }]);
+  });
+
+  it("lights up while heads-down mode keeps the Mac awake with the switch off", async () => {
+    serveKeepAwake({ supported: true, on: false, forHeadsDown: true, active: true });
+    const { button } = await mountRail();
+    await waitFor(() => button() !== null, "the Keep awake button");
+    expect(button()?.getAttribute("aria-pressed")).toBe("true");
+    expect(button()?.title).toBe("Keep awake: on while heads-down mode runs");
   });
 });

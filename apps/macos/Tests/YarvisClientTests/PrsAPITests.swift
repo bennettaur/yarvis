@@ -163,12 +163,12 @@ private let ghSummaryJSON = #"""
         #expect(path(try last(id).0) == "/api/sidecar/api/azure/pr/Proj%20X/web/7/file?path=src%2Fa%20b%2Ets")
     }
 
-    @Test func aFilesTextIsReadAtACommitForItsPreview() async throws {
-        let (c, id) = client(200, #"{"content":"# Title"}"#)
-        #expect(try await c.prFileContent(gh, path: "docs/a b.md", sha: "abc") == "# Title")
-        #expect(path(try last(id).0) == "/api/sidecar/api/github/pr/o/api/12/content?path=docs%2Fa%20b%2Emd&ref=abc")
-        _ = try await c.prFileContent(az, path: "README.md", sha: "def")
-        #expect(path(try last(id).0) == "/api/sidecar/api/azure/pr/Proj%20X/web/7/content?path=README%2Emd&ref=def")
+    @Test func aFileIsReadWholeAtACommit() async throws {
+        let (c, id) = client(200, #"{"content":"a\nb\n"}"#)
+        #expect(try await c.prFileContent(gh, path: "src/a b.ts", sha: "abc") == "a\nb\n")
+        #expect(path(try last(id).0) == "/api/sidecar/api/github/pr/o/api/12/content?path=src%2Fa%20b%2Ets&ref=abc")
+        _ = try await c.prFileContent(az, path: "x.ts", sha: "def")
+        #expect(path(try last(id).0) == "/api/sidecar/api/azure/pr/Proj%20X/web/7/content?path=x%2Ets&ref=def")
     }
 
     @Test func theReviewMarkNamesTheHeadOnScreen() async throws {
@@ -180,6 +180,19 @@ private let ghSummaryJSON = #"""
         #expect(path(try last(id).0)
             == "/api/sidecar/api/pr/review-mark?provider=github&owner=o&repo=api&number=12&head=n")
         #expect(answer.since?.commits == 2)
+    }
+
+    @Test func aCheckLogNamesTheRunAndReadsTheFirstEntry() async throws {
+        let (c, id) = client(200, #"""
+        {"logs":[{"checkRunId":7,"name":"test","url":null,"step":"Run tests","log":"FAILED",
+                  "truncated":true,"unavailable":null}],"omitted":0}
+        """#)
+        let log = try await c.checkLog(gh, checkRunId: 7)
+        #expect(path(try last(id).0)
+            == "/api/sidecar/api/pr/check-log?provider=github&owner=o&repo=api&number=12&checkRunId=7")
+        #expect(log.step == "Run tests")
+        #expect(log.log == "FAILED")
+        #expect(log.truncated)
     }
 
     @Test func aViewIsLoggedWithItsRef() async throws {
