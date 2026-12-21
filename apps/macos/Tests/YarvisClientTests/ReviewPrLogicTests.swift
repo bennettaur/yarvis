@@ -208,6 +208,21 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
 }
 
 @Suite struct PrChecksAndReviewersTests {
+    @Test func onlyAFailedGithubCheckRunHasALogToView() {
+        let gh = PrRef.github(owner: "o", repo: "r", number: 1)
+        let az = PrRef.azure(org: "a", project: "p", repo: "r", prId: 1)
+        var failed = check("COMPLETED", "FAILURE", name: "test")
+        failed.checkRunId = 7
+        #expect(checkLogRunId(gh, failed) == 7)
+        #expect(checkLogRunId(az, failed) == nil)
+        #expect(checkLogRunId(nil, failed) == nil)
+        var cancelled = failed
+        cancelled.conclusion = "CANCELLED"
+        #expect(checkLogRunId(gh, cancelled) == nil)
+        // A commit status has no run.
+        #expect(checkLogRunId(gh, check("COMPLETED", "FAILURE", name: "ci/legacy")) == nil)
+    }
+
     @Test func checkLinesStripControlCharactersAndUnsafeLinks() {
         let checks = [
             check("COMPLETED", "SUCCESS", url: "https://ci/1", name: "build"),

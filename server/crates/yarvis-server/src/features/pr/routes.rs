@@ -22,6 +22,7 @@ use yarvis_forge::github::CommentPlacement;
 use yarvis_llm::error::redact_secrets;
 
 use super::ask::{AskAboutCodeParams, ask_about_code};
+use super::ci_logs::{FailedCiLogs, failed_ci_logs};
 use super::fix_checks::fix_failing_checks_for_pr;
 use super::guide_run::{
     WriteGuideInput, resolve_guide_attention, resolve_pr_run_model, write_guide,
@@ -66,6 +67,7 @@ pub fn router() -> Router<AppState> {
         .route("/workspace", post(workspace_route))
         .route("/resolve-conflicts", post(resolve_conflicts_route))
         .route("/fix-checks", post(fix_checks_route))
+        .route("/check-log", get(check_log_route))
 }
 
 // --- request validation ---
@@ -820,6 +822,47 @@ async fn fix_checks_route(State(state): State<AppState>, body: Bytes) -> ApiResu
         .await
         .map_err(|e| hand_off_error(e, "hand the failing checks to an agent"))?;
     Ok(hand_off_response(result))
+}
+
+/// The failing steps' output of the PR's failed GitHub Actions jobs, or of
+/// the one `checkRunId` names, which must be a failing check of this PR. It
+/// is read with the user's token, so it shows what that token may read.
+async fn check_log_route(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> ApiResult<Json<FailedCiLogs>> {
+    let pr = ref_from_query(&query)?;
+    let PrRef::Github {
+        owner,
+        repo,
+        number,
+    } = &pr
+    else {
+        return Err(ApiError::bad_request(
+            "CI logs can only be read from GitHub pull requests",
+        ));
+    };
+    let only = query
+        .get("checkRunId")
+        .map(|raw| {
+            raw.parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| ApiError::bad_request("checkRunId must be a positive integer"))
+        })
+        .transpose()?;
+    let client = github_client(&state)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::bad_request("github token not configured"))?;
+    let detail = client
+        .pr_detail(owner, repo, *number)
+        .await
+        .map_err(|e| bad_gateway(redact_secrets(&e.to_string())))?;
+    let logs = failed_ci_logs(&client, &pr, &detail.checks, only)
+        .await
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(logs))
 }
 
 #[cfg(test)]

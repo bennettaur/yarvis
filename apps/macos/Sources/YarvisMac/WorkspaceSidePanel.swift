@@ -431,7 +431,7 @@ private struct WorkspaceFailingChecks: View {
                             .controlSize(.small)
                             .disabled(refreshing)
                     }
-                    PrChecksList(detail: detail).font(.caption)
+                    PrChecksList(detail: detail, ref: ref, client: model.client).font(.caption)
                 }
             } else if let loadError {
                 Text(loadError).font(.caption).foregroundStyle(.red)

@@ -487,6 +487,30 @@ change which workspace **Start workspace** on that PR opens when no workspace
 has it on its own branch. It can't reach a PR in a repo the workspace doesn't
 have, and it can't remove one.
 
+### Reading a failed CI log
+
+A workspace session also gets `get_failed_ci_log`, for finding out why a pull
+request's CI failed. `gh run view --log-failed` fails from the session's
+sandbox, because GitHub serves logs from a storage host the sandbox can't
+reach. Yarvis fetches them instead, with your GitHub token.
+
+| Argument | What it is |
+| --- | --- |
+| `repo` | The repo's folder in the workspace, or its name |
+| `number` | The pull request's number |
+| `checkRunId` | Optional. One failing check run (its GitHub Actions job id). Leave it out for every failing one |
+
+It answers with one entry per failed GitHub Actions job, at most 5 per call
+(`omitted` counts the rest): the check's `name`, `checkRunId` and `url`, the
+failing `step`, and that step's last 200 lines in `log`, with `truncated` when
+earlier lines were left out. A check GitHub Actions didn't run, or whose log
+GitHub no longer keeps, has `unavailable` instead. Credentials the log printed
+are redacted, and the log and the names are fenced as untrusted text, since the
+code under test and the workflow's author decide what they say.
+
+It only reads PRs of the workspace's own GitHub repos, and only their failing
+checks. It refuses a repo that isn't in the workspace and one on Azure DevOps.
+
 ### Sessions Yarvis launches need no setup
 
 When Yarvis provisions a workspace, it writes a `.mcp.json` at the workspace
@@ -534,10 +558,9 @@ pointing by hand.
 
 The command puts the token in your shell history, and Claude Code saves it in
 `~/.claude.json`. That exposure is limited: the token only grants the memory,
-review comment, question, `add_worktree`, `link_pull_request` and factory
-step tools, and it
-changes every time
-the server restarts.
+review comment, question, `add_worktree`, `link_pull_request`,
+`get_failed_ci_log` and factory step tools, and it changes every time the
+server restarts.
 
 The port and token are made once each time the server starts. Saving a secret
 keeps them. Restarting the server picks new ones, so copy the command again
@@ -548,9 +571,9 @@ after a restart.
 - The endpoint is `POST http://127.0.0.1:<port>/mcp`, on the server's
   loopback listener for sessions, not its main port.
 - It uses a **scoped token** that grants the memory, review comment, question,
-  `add_worktree`, `link_pull_request`, offload and factory step tools and
-  nothing else. The rest of
-  the server's API needs a device token.
+  `add_worktree`, `link_pull_request`, `get_failed_ci_log`, offload and factory
+  step tools and nothing else. The rest of the server's API needs a device
+  token.
 - The session and workspace headers are the caller's claim, the same trust
   attention hooks get. They decide where a question is shown, and
   `wait_for_answer` only returns a question to the session that asked it. A

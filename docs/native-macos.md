@@ -97,7 +97,10 @@ Native:
   turns a patch into rows, and with the file's text at the head
   (`{PR}/content?path=&ref=`) rebuilds the old file so the code between
   hunks can be unfolded; without it only the patch's lines show. The
-  place (provider, list, open PR) is kept per server. The open PR
+  place (provider, list, open PR) is kept per server. A failed GitHub
+  check's **View log**, there and on the Review page's Checks tab, reads
+  `GET /api/pr/check-log` with the check's `checkRunId` (`checkLog`,
+  `checkLogRunId`). The open PR
   re-reads `{PR}` and `/api/pr/stack` every minute while the app is
   active (the server sends no event for a provider's checks or
   reviews), and `{PR}/files` plus the viewed set when the head moves.
