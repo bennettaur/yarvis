@@ -93,22 +93,31 @@ impl AuthConfig {
     /// with userinfo, a path or a query isn't one, and is skipped.
     pub fn public_origin(&self) -> Option<String> {
         self.origins.iter().find_map(|origin| {
-            let uri: axum::http::Uri = origin.parse().ok()?;
-            let authority = uri.authority()?;
-            let plain = uri.scheme_str() == Some("https")
-                && !authority.as_str().contains('@')
-                && matches!(uri.path(), "" | "/")
-                && uri.query().is_none();
-            let host = authority.host().to_ascii_lowercase();
-            if !plain || is_loopback_host(&host) {
-                return None;
-            }
-            Some(match authority.port_u16().filter(|port| *port != 443) {
-                Some(port) => format!("https://{host}:{port}"),
-                None => format!("https://{host}"),
-            })
+            let (origin, host) = https_origin(origin)?;
+            (!is_loopback_host(&host)).then_some(origin)
         })
     }
+}
+
+/// An `https` origin from `auth.origins` as a browser would serialize it
+/// (lowercase host, no `:443`), with its host. `None` for anything that isn't
+/// a bare `https` origin: another scheme, userinfo, a path or a query.
+pub fn https_origin(origin: &str) -> Option<(String, String)> {
+    let uri: axum::http::Uri = origin.parse().ok()?;
+    let authority = uri.authority()?;
+    let bare = uri.scheme_str() == Some("https")
+        && !authority.as_str().contains('@')
+        && matches!(uri.path(), "" | "/")
+        && uri.query().is_none();
+    if !bare {
+        return None;
+    }
+    let host = authority.host().to_ascii_lowercase();
+    let origin = match authority.port_u16().filter(|port| *port != 443) {
+        Some(port) => format!("https://{host}:{port}"),
+        None => format!("https://{host}"),
+    };
+    Some((origin, host))
 }
 
 fn is_loopback_host(host: &str) -> bool {

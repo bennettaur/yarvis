@@ -31,6 +31,15 @@ pub const PORTS: Ports = Ports {
     proxy: 7482,
 };
 
+/// Node reads extra trusted CAs from the file this names, and so do npm,
+/// Bun, pnpm and yarn, which run on it or honour it. It is how a builder
+/// trusts the proxy's read-only npm registry.
+pub const REGISTRY_CA_ENV: &str = "NODE_EXTRA_CA_CERTS";
+
+/// Where the host writes the registry CA in a builder's container, before
+/// each session.
+pub const REGISTRY_CA_PATH: &str = "/home/builder/.yarvis/registry-ca.pem";
+
 /// Put in place of each token the container's hooks and `.mcp.json` send.
 /// The host side drops what the container sends and adds the real ones.
 pub const PLACEHOLDER_TOKEN: &str = "held-by-yarvis";
@@ -54,6 +63,7 @@ pub fn session_env(session_key: &str, workspace_id: &str) -> Vec<(String, String
             format!("http://127.0.0.1:{}", PORTS.model),
         ),
         ("ANTHROPIC_API_KEY", PLACEHOLDER_TOKEN.to_string()),
+        (REGISTRY_CA_ENV, REGISTRY_CA_PATH.to_string()),
         ("HTTPS_PROXY", proxy.clone()),
         ("https_proxy", proxy),
         ("NO_PROXY", "127.0.0.1,localhost".to_string()),

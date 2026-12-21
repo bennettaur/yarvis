@@ -259,6 +259,9 @@ private struct PermissionDetails: View {
         Text(request.toolInput.prettyPrinted).font(.caption.monospaced()).textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+        if let purpose = request.purpose {
+            Text("Claude says it's for: \(purpose)").font(.caption).foregroundStyle(.secondary)
+        }
         if let cwd = request.cwd { Text("in \(cwd)").font(.caption).foregroundStyle(.secondary) }
     }
 }

@@ -35,6 +35,7 @@ use crate::types::issues::{
     FeedCandidate, FeedPage, IssueDetail, IssueRepoMeta, IssueRepoMetaTruncated, IssueSummary,
     RecentIssue,
 };
+pub use crate::types::pr::AllPrFiles;
 use crate::types::pr::{
     AnnotationLevel, CheckAnnotation, CheckRunOutput, CommitsSince, DiffSide, MergeMethod,
     NewComment, PrDetail, PrFile, PrHead, PrInvolvement, PrRef, PrStack, PrStatus, PrSummary,
@@ -206,13 +207,6 @@ pub struct PrFilesAtHead {
     pub head_sha: Option<String>,
     pub files: Vec<PrFile>,
     /// The list is shorter than the PR's own file count.
-    pub incomplete: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AllPrFiles {
-    pub files: Vec<PrFile>,
-    /// GitHub stopped listing before the end, which it does at 3,000 files.
     pub incomplete: bool,
 }
 
@@ -1921,22 +1915,6 @@ impl GithubClient {
             .collect())
     }
 
-    /// The first page of a PR's changed files.
-    pub async fn pr_files(
-        &self,
-        owner: &str,
-        repo: &str,
-        number: i64,
-    ) -> Result<Vec<PrFile>, ClientError> {
-        let files = self
-            .api(&format!(
-                "{}/pulls/{number}/files?per_page=100",
-                repo_path(owner, repo)?
-            ))
-            .await?;
-        Ok(arr(&files).iter().map(|f| to_pr_file(f, false)).collect())
-    }
-
     /// The changed files together with the commit they were read at, so a merge
     /// can be pinned to the diff the reviewer saw. The file list doesn't name its
     /// commit, so the head is read before it and again after, one request at a
@@ -2799,7 +2777,7 @@ impl GithubClient {
         .await
     }
 
-    /// Every file a PR changes, not just `pr_files`'s first page.
+    /// Every file a PR changes, up to GitHub's limit of 3,000.
     pub async fn all_pr_files(
         &self,
         owner: &str,

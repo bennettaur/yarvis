@@ -722,3 +722,11 @@ public struct WorkspaceAgentState: Sendable, Equatable {
         workspaceStatus == "active" && (!active || dismissed)
     }
 }
+
+/// The remote branches to suggest for what the branch field holds. A full branch
+/// name (a picked one) lists them all, so switching doesn't need the field cleared.
+public func branchSuggestions(_ branches: [String], typed: String) -> [String] {
+    let query = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty, !branches.contains(query) else { return branches }
+    return branches.filter { $0.localizedCaseInsensitiveContains(query) }
+}

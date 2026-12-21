@@ -350,7 +350,7 @@ Native:
   A search box filters a project's sessions by title, prompt, branch or
   directory (not on the web).
 - **Heads down.** Start a run with a focus and an optional stop time,
-  then pause, resume, stop, change the stop time or clear old work. The
+  then wake it for a pass now, pause, resume, stop, change the stop time or clear old work. The
   header says when it looks next (or that today's pass limit is reached),
   counts today's passes against the limit, and names the model passes
   run on. Needs you lists the pass's
