@@ -1,5 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { currentChordStyle } from "../../lib/chords";
+import {
+  getKeepAwake,
+  type KeepAwakeStatus,
+  keepAwakeHint,
+  setKeepAwake,
+} from "../../lib/keepAwake";
 import { Icon, type IconName } from "./icons";
 import { NAV_ITEMS, type Tab } from "./nav";
 import { formatChord } from "./shortcuts";
@@ -18,6 +24,7 @@ function RailButton({
   tourId,
   panelOpen,
   panelId,
+  pressed,
 }: {
   label: string;
   icon: IconName;
@@ -41,8 +48,10 @@ function RailButton({
   /** Set when the button shows and hides a panel (`panelId`), to report whether it is open. */
   panelOpen?: boolean;
   panelId?: string;
+  /** Set when the button is a switch, to report whether it is on. */
+  pressed?: boolean;
 }) {
-  const lit = active || panelOpen === true;
+  const lit = active || panelOpen === true || pressed === true;
   const chord = shortcutKey
     ? formatChord([shortcutModifier, shortcutKey], currentChordStyle())
     : null;
@@ -57,6 +66,7 @@ function RailButton({
       aria-current={active ? "page" : undefined}
       aria-expanded={panelOpen}
       aria-controls={panelOpen ? panelId : undefined}
+      aria-pressed={pressed}
       data-tour={tourId}
       onClick={onClick}
       className={`relative flex h-10 w-10 items-center justify-center transition-colors ${
@@ -158,6 +168,58 @@ function HelpMenu({
   );
 }
 
+/** How often the Keep awake button re-reads the server, which heads-down mode can change. */
+const KEEP_AWAKE_POLL_MS = 30_000;
+
+/**
+ * The Keep awake switch: the server keeps its Mac from sleeping while idle. Hidden on a server
+ * that can't (anything but macOS) and until it has answered. Lit whenever the Mac is being kept
+ * awake, including by heads-down mode with the switch off.
+ */
+function KeepAwakeButton() {
+  const [status, setStatus] = useState<KeepAwakeStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      getKeepAwake()
+        .then((next) => live && setStatus(next))
+        .catch(() => {});
+    void load();
+    const timer = setInterval(load, KEEP_AWAKE_POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  if (!status?.supported) return null;
+
+  const toggle = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      setStatus(await setKeepAwake(!status.on));
+    } catch {
+      // Left as it was; the next poll shows where it stands.
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <RailButton
+      label={`Keep awake: ${keepAwakeHint(status)}`}
+      icon="coffee"
+      active={false}
+      pressed={status.active}
+      onClick={() => void toggle()}
+      tourId="keep-awake"
+    />
+  );
+}
+
 /** Slim left icon rail. Primary views at the top, settings pinned to the bottom. */
 export default function NavRail({
   tab,
@@ -200,6 +262,7 @@ export default function NavRail({
         />
       ))}
       <div className="mt-auto flex flex-col gap-1">
+        <KeepAwakeButton />
         <RailButton
           label="Clipboard"
           icon="clipboard"

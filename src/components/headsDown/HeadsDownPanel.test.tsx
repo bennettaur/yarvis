@@ -793,6 +793,35 @@ describe("HeadsDownPanel", () => {
   });
 });
 
+describe("HeadsDownPanel waking", () => {
+  it("asks for a pass now", async () => {
+    const host = await mount();
+    await waitForText(host, "Wake up now");
+    buttonNamed(host, "Wake up now").click();
+    await waitForWrite("POST", "/api/heads-down/wake");
+  });
+
+  it("can't wake while a pass runs", async () => {
+    streamFrames = [{ type: "pass-started", passId: "p2" }];
+    const host = await mount();
+    await waitForText(host, "Working now");
+    expect(buttonNamed(host, "Wake up now").disabled).toBe(true);
+  });
+
+  it("can't wake past the daily pass limit", async () => {
+    passCounts = { passesToday: 4, maxPassesPerDay: 4 };
+    const host = await mount();
+    await waitForText(host, "Wake up now");
+    expect(buttonNamed(host, "Wake up now").disabled).toBe(true);
+  });
+
+  it("offers no wake-up while paused", async () => {
+    currentRun = { ...RUN, pausedAt: "2026-10-19T12:00:00.000Z" };
+    const html = await renderToHtml(createElement(HeadsDownPanel));
+    expect(textOf(html)).not.toContain("Wake up now");
+  });
+});
+
 describe("HeadsDownPanel pausing", () => {
   it("pauses the run, and shows a paused one with the way to resume it", async () => {
     const host = await mount();

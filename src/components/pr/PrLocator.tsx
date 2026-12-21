@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchPrSummary } from "../../lib/pr/api";
-import { type KnownRepo, resolvePrLocator } from "../../lib/pr/locate";
+import { type KnownRepo, knownRepo, resolvePrLocator } from "../../lib/pr/locate";
 import { refDisplayRepo, refNumber } from "../../lib/pr/ref";
 import type { PrRef, PrSummary } from "../../lib/pr/types";
 import { listRepos } from "../../lib/repos";
@@ -40,7 +40,7 @@ export default function PrLocator({
     let live = true;
     listRepos()
       .then((repos) => {
-        if (live) setKnownRepos(repos.map((r) => ({ owner: r.owner, repo: r.repo })));
+        if (live) setKnownRepos(repos.map(knownRepo));
       })
       .catch(() => {});
     return () => {

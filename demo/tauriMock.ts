@@ -77,6 +77,7 @@ let settings: Settings = {
   jiraBaseUrl: null,
   jiraEmail: null,
   googleClientId: config.googleClientId,
+  factoryGithubAppClientId: null,
   telegramOtpWindowMinutes: null,
   defaultTelegramOtpWindowMinutes: 120,
   secretBackend: null,
@@ -89,6 +90,8 @@ let settings: Settings = {
   allowedSlashCommands: null,
   defaultAllowedSlashCommands: ["compact"],
   channelMessaging: null,
+  factoryLines: null,
+  factoryInFlightWarning: null,
 };
 
 const presentSecrets = new Set(config.presentSecrets);

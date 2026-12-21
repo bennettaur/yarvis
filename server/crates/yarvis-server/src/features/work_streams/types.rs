@@ -82,14 +82,16 @@ pub enum WorkStreamLinkKind {
     ReviewRequest,
 }
 
-/// Who made a link: a chat turn the user typed or spoke in, or a heads-down
-/// pass. A link a pass made itself doesn't count as the user's go-ahead.
+/// Who made a link: a chat turn the user typed or spoke in, a heads-down
+/// pass, or the factory handing its PR to a ship stream. Only a chat turn's
+/// link counts as the user's go-ahead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "kebab-case")]
 #[sqlx(type_name = "work_stream_link_source", rename_all = "kebab-case")]
 pub enum WorkStreamLinkSource {
     Chat,
     HeadsDown,
+    Factory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]

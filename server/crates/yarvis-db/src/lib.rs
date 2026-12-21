@@ -163,6 +163,11 @@ impl Db {
 
     /// Brings the schema up to date. Safe to run from two processes at once.
     pub async fn migrate(&self) -> Result<(), DbError> {
+        self.migrate_through(None).await
+    }
+
+    /// Runs the migrations up to and including `last`, or all of them.
+    async fn migrate_through(&self, last: Option<i64>) -> Result<(), DbError> {
         // Every schema's tables use pgvector, and the extension lives in
         // `public` whichever schema the tables go in. Under the lock because
         // two concurrent `IF NOT EXISTS` creates can still collide.
@@ -175,6 +180,15 @@ impl Db {
             .await?;
         tx.commit().await?;
         let mut migrator = migrator();
+        if let Some(last) = last {
+            let kept: Vec<_> = migrator
+                .migrations
+                .iter()
+                .filter(|m| m.version <= last)
+                .cloned()
+                .collect();
+            migrator.migrations = kept.into();
+        }
         // Schema-qualified, so it can never resolve to the server's own
         // `yarvis_server._sqlx_migrations`.
         migrator.dangerous_set_table_name(format!("\"{}\"._sqlx_migrations", self.schema()));
@@ -236,11 +250,17 @@ fn check_schema_name(schema: &str) -> Result<(), DbError> {
     }
 }
 
-/// Databases on a schema of their own in `TEST_DATABASE_URL`, for tests.
+/// Databases for tests: most get a migrated clone of a template (see
+/// [`testing::cloned_database`]), and a migration test a schema of its own in
+/// `TEST_DATABASE_URL`.
 /// Behind the `testing` feature so none of it ships in the server.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
+    mod clones;
+
     use super::*;
+
+    pub use clones::cloned_database;
 
     pub fn now_ms() -> i64 {
         std::time::SystemTime::now()
@@ -251,6 +271,10 @@ pub mod testing {
 
     const PREFIX: &str = "yarvis_dbtest_";
 
+    /// The app's schema in a clone. Not `public`, so code that wrongly names
+    /// `public` still fails a test.
+    const CLONE_SCHEMA: &str = "yarvis_dbtest";
+
     /// Schemas older than this are dropped when a test starts, so the ones a
     /// finished run left behind don't pile up.
     const STALE_AFTER_MS: i64 = 60 * 60 * 1000;
@@ -259,18 +283,55 @@ pub mod testing {
         std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| {
             panic!(
                 "set TEST_DATABASE_URL to a Postgres database the tests may create schemas in, \
-                 such as postgres://localhost:5432/yarvis_test"
+                 with a role that may create databases, such as postgres://localhost:5432/yarvis_test"
             )
         })
     }
 
-    /// A migrated database on a new, empty schema.
-    pub async fn db() -> Db {
+    /// A database on a new, empty schema, migrated only up to and including
+    /// `version`, for testing what a later migration does to existing rows.
+    /// Call [`Db::migrate`] to run the rest.
+    pub async fn db_migrated_through(version: i64) -> Db {
         let schema = new_schema().await;
         let db = Db::connect_lazy_in(&test_database_url(), Some(&schema)).unwrap();
-        db.migrate()
+        db.migrate_through(Some(version))
             .await
             .expect("couldn't migrate the test schema");
+        db
+    }
+
+    /// A migrated, empty database of the calling test's own.
+    pub async fn db() -> Db {
+        let url = cloned_database(&template_contents(), async |url| {
+            migrate_template(&url).await;
+        })
+        .await;
+        db_on_clone(&url)
+    }
+
+    /// What decides what [`migrate_template`] makes, for [`cloned_database`].
+    pub fn template_contents() -> Vec<Vec<u8>> {
+        let mut contents = vec![CLONE_SCHEMA.as_bytes().to_vec()];
+        for migration in migrator().iter() {
+            contents.push(migration.version.to_le_bytes().to_vec());
+            contents.push(migration.checksum.to_vec());
+        }
+        contents
+    }
+
+    /// Runs the app's migrations in the database at `url`.
+    pub async fn migrate_template(url: &str) {
+        let db = Db::connect_lazy_in(url, Some(CLONE_SCHEMA)).unwrap();
+        db.migrate()
+            .await
+            .expect("couldn't migrate the template database");
+        db.pool.close().await;
+    }
+
+    /// The app's data in a clone of a database [`migrate_template`] migrated.
+    pub fn db_on_clone(url: &str) -> Db {
+        let db = Db::connect_lazy_in(url, Some(CLONE_SCHEMA)).unwrap();
+        db.ready.store(true, Ordering::Release);
         db
     }
 

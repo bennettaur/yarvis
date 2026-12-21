@@ -113,7 +113,7 @@ fn keeps_only_must_reads_that_are_changed_files_once_each_up_to_the_prs_cap() {
     let (parsed, audit) = parse_with(
         &limits(),
         report_with(json!({ "mustRead": [
-            { "path": "src/a.ts", "reason": "core", "lines": { "start": 40, "end": 10 } },
+            { "path": "src/a.ts", "purpose": "Retries uploads.", "reason": "core", "lines": { "start": 40, "end": 10 } },
             { "path": "../../etc/passwd", "reason": "not changed" },
             { "path": "src/a.ts", "reason": "again" },
             { "path": "src/b.ts", "reason": "second", "lines": null },
@@ -123,8 +123,8 @@ fn keeps_only_must_reads_that_are_changed_files_once_each_up_to_the_prs_cap() {
     assert_eq!(
         parsed["mustRead"],
         json!([
-            { "path": "src/a.ts", "reason": "core", "why": "", "lines": { "start": 10, "end": 40 }, "flags": [] },
-            { "path": "src/b.ts", "reason": "second", "why": "", "flags": [] },
+            { "path": "src/a.ts", "purpose": "Retries uploads.", "reason": "core", "why": "", "lines": { "start": 10, "end": 40 }, "flags": [] },
+            { "path": "src/b.ts", "purpose": "", "reason": "second", "why": "", "flags": [] },
         ])
     );
     assert_eq!(audit.dropped_must_reads, vec!["../../etc/passwd"]);

@@ -9,7 +9,7 @@ use yarvis_server::features::work_streams::service::{
 };
 use yarvis_server::features::work_streams::ship::{PrState, PrStateCheck, ShipPr, initial_ship};
 use yarvis_server::features::work_streams::types::{
-    SafeToShip, ShipStage, WorkStreamShip, WorkStreamStatus,
+    PrProvider, SafeToShip, ShipStage, WorkStreamShip, WorkStreamStatus,
 };
 
 use super::*;
@@ -331,6 +331,34 @@ mod what_still_asks {
             decide(&api, MERGE_TOOL, pr_args(12), held).await,
             CallDecision::Ask
         );
+    }
+
+    #[tokio::test]
+    async fn asks_about_a_factory_pr_until_the_user_links_it_in_a_chat() {
+        let api = Api::new().await;
+        workspace_with_own_pr(api.db(), false).await;
+        let tool = "send_workspace_instruction";
+        let deploy = steer("deploy the billing service");
+        let pr = || WorkStreamLinkRef::Pr {
+            provider: PrProvider::Github,
+            url: PR_URL.into(),
+        };
+        stream_linking(api.db(), pr(), WorkStreamLinkSource::Factory).await;
+        assert_eq!(
+            decide(&api, MERGE_TOOL, pr_args(12), safe()).await,
+            CallDecision::Ask
+        );
+        assert_eq!(
+            decide(&api, tool, deploy.clone(), safe()).await,
+            CallDecision::Ask
+        );
+
+        stream_linking(api.db(), pr(), WorkStreamLinkSource::Chat).await;
+        assert_eq!(
+            decide(&api, MERGE_TOOL, pr_args(12), safe()).await,
+            CallDecision::Run
+        );
+        assert_eq!(decide(&api, tool, deploy, safe()).await, CallDecision::Run);
     }
 
     #[tokio::test]

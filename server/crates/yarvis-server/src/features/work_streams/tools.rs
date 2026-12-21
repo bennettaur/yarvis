@@ -428,6 +428,9 @@ fn present_link(link: &WorkStreamLink, nonce: &str) -> Value {
         "title": fence_or_null(link.title.as_deref(), nonce),
         "state": fence_or_null(link.state.as_deref(), nonce),
         "observedAt": link.observed_at,
+        // Who made the link: `chat` (the user), `heads-down` or `factory`.
+        // A pass reads it to leave a factory PR's go-ahead to the user.
+        "createdBy": link.created_by,
     })
 }
 

@@ -601,7 +601,7 @@ mod relay_process {
 
     fn terminal_env(api: &Api, port: u16) -> RelayEnv {
         let env: HashMap<String, String> = [
-            ("YARVIS_SIDECAR_PORT", port.to_string()),
+            ("YARVIS_SERVER_PORT", port.to_string()),
             (
                 "YARVIS_ATTENTION_TOKEN",
                 api.state.session_tokens.attention.clone(),
@@ -783,7 +783,7 @@ mod relay_subprocess {
         fn terminal_env(&self, key: &str, agent_command: &str) -> HashMap<String, String> {
             [
                 ("YARVIS_CLAUDE_COMMAND", agent_command.to_string()),
-                ("YARVIS_SIDECAR_PORT", self.port.to_string()),
+                ("YARVIS_SERVER_PORT", self.port.to_string()),
                 (
                     "YARVIS_ATTENTION_TOKEN",
                     self.api.state.session_tokens.attention.clone(),

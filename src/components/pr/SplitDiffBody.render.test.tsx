@@ -4,8 +4,9 @@ import { parsePatch } from "../../lib/pr/diff";
 import { expandAllGaps } from "../../lib/pr/expand";
 import type { PrFile, PrRef, ReviewThread } from "../../lib/pr/types";
 import { fakeExpansion } from "../../test/expansion";
-import { mountForInteraction, renderToHtml, textOf } from "../../test/render";
+import { mountForInteraction, renderToHtml, textOf, waitFor } from "../../test/render";
 import { reviewThread } from "../../test/reviewThread";
+import { SELECTED_GUTTER_CLASS } from "./LineComments";
 import SplitDiffBody, { pairAroundGaps } from "./SplitDiffBody";
 
 const prRef: PrRef = { provider: "github", owner: "octo", repo: "repo", number: 1 };
@@ -160,6 +161,35 @@ describe("SplitDiffBody", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(host.querySelector("textarea")).not.toBeNull();
     expect(host.textContent).toContain("Commenting on line 1 (old)");
+  });
+
+  // Each side's gutter is its own drag target, so a drag on the new file
+  // selects only new-file lines and shades their gutters.
+  it("selects a range by dragging down the new file's gutter", async () => {
+    const host = await mount(["@@ -1,1 +1,3 @@", " a", "+b", "+c"].join("\n"));
+    const pluses = Array.from(
+      host.querySelectorAll<HTMLButtonElement>('button[aria-label^="Comment on this line"]'),
+    );
+    // Index 0 is the context row's left "+"; the added rows have no old line,
+    // so the rest are the new file's, one per row.
+    const right = pluses.slice(1);
+    right[0]!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    for (const plus of right) {
+      plus
+        .closest(".group\\/line")!
+        .dispatchEvent(new MouseEvent("mouseover", { bubbles: true, buttons: 1 }));
+    }
+    window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    await waitFor(
+      () => host.textContent?.includes("Commenting on lines 1–3") ?? false,
+      "the composer on the range",
+    );
+
+    const shaded = `.${CSS.escape(SELECTED_GUTTER_CLASS.split(" ")[0]!)}`;
+    expect(host.querySelectorAll(shaded)).toHaveLength(3);
+    expect(
+      Array.from(host.querySelectorAll("button")).some((b) => b.textContent === "Suggest change"),
+    ).toBe(true);
   });
 
   it("anchors an old-side thread below the deleted line", async () => {

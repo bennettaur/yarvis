@@ -5,12 +5,14 @@
 //! draws. `file_yarvis_issue` is the one exception: it can only open an issue,
 //! and only on Yarvis's own repo.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use futures_util::FutureExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use uuid::Uuid;
 use yarvis_forge::github::{GithubClient, IssueUpdate};
 use yarvis_llm::generate::{Tool, ToolError};
 use yarvis_llm::schema::{UUID_PATTERN, typed_tool};
@@ -20,13 +22,19 @@ use super::routes::{MAX_BODY, assignee_logins, issue_title, label_names, len16, 
 use super::service::{TicketTextFence, find_repo_by_id, sanitize_issue_text};
 use super::types::IssueSummary;
 use crate::AppState;
-use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
+use crate::features::chat::tool_family::{
+    Confirm, ConfirmInput, ConfirmWhen, FamilyTool, ToolDeps, ToolFamily, ToolPolicy,
+};
 use crate::features::events::{EventType, NewEvent, emit_event};
+use crate::features::factory::created_issues::{
+    CallOrigin, IssueOrigin, is_feeder_repo, pending_created_at, record_created_issue,
+    record_pending_create, record_untrusted_edit, repo_ids_named,
+};
 use crate::features::parse_uuid;
 use crate::features::workspaces::service::{RepoRemote, parse_repo_remote};
 
 /// Where Yarvis's own bugs and feature requests are tracked.
-const YARVIS_REPO: (&str, &str) = ("bennettaur", "yarvis");
+pub(crate) const YARVIS_REPO: (&str, &str) = ("bennettaur", "yarvis");
 const NO_TOKEN: &str = "GitHub token not configured in Settings";
 /// Short enough that the user reads the whole body in the approval prompt
 /// before it goes public.
@@ -52,8 +60,14 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
                 scheduled_task_ok: true,
                 ..FamilyTool::plain(get_repo_issue(state.clone()))
             },
-            destructive(create_repo_issue(state.clone())),
-            destructive(update_repo_issue(state.clone())),
+            FamilyTool {
+                confirm: Confirm::DestructiveOr(asks_on_feeder_repo(deps.feeder_repos.clone())),
+                ..FamilyTool::plain(create_repo_issue(state.clone(), CallOrigin::of(deps)))
+            },
+            FamilyTool {
+                confirm: Confirm::DestructiveOr(asks_on_feeder_repo(deps.feeder_repos.clone())),
+                ..FamilyTool::plain(update_repo_issue(state.clone(), CallOrigin::of(deps)))
+            },
             destructive(comment_on_repo_issue(state.clone())),
             FamilyTool {
                 confirm: Confirm::Always,
@@ -82,6 +96,7 @@ async fn client(state: &AppState) -> Result<Option<GithubClient>, ToolError> {
 }
 
 struct Target {
+    id: Uuid,
     github: GithubClient,
     owner: String,
     repo: String,
@@ -123,6 +138,7 @@ async fn resolve_repo(state: &AppState, repo_id: &str) -> Result<Result<Target, 
         })));
     }
     Ok(Ok(Target {
+        id,
         github,
         owner: repo.owner,
         repo: repo.repo,
@@ -241,12 +257,13 @@ struct CreateInput {
     body: Option<String>,
 }
 
-fn create_repo_issue(state: AppState) -> Arc<dyn Tool> {
+fn create_repo_issue(state: AppState, call: CallOrigin) -> Arc<dyn Tool> {
     typed_tool::<CreateInput, _>(
         "create_repo_issue",
         "Open a new GitHub issue in a registered repo. Resolve the repo id with list_repos, and check its tracker is GitHub first. Returns the new issue's number and url. Set labels or assignees afterwards with update_repo_issue. Requires a configured GitHub token.",
         move |input, _| {
             let state = state.clone();
+            let call = call.clone();
             async move {
                 let title = issue_title(&input.title).map_err(invalid)?;
                 if input.body.as_deref().is_some_and(|b| len16(b) > MAX_BODY) {
@@ -256,13 +273,37 @@ fn create_repo_issue(state: AppState) -> Arc<dyn Tool> {
                     Ok(t) => t,
                     Err(error) => return Ok(error),
                 };
+                let origin = origin_for(&state, &call, &t).await;
+                let github_id = github_repo_id(&t, origin).await;
+                // An untrusted create is recorded before GitHub hears of it, so one
+                // whose answer is lost still holds the feeder back.
+                let pending = match pending_create(&state, t.id, github_id, origin, &title).await {
+                    Ok(pending) => pending,
+                    Err(e) => {
+                        return Ok(failed(format!(
+                            "couldn't record the issue's origin, so it wasn't opened: {e}"
+                        )));
+                    }
+                };
                 let created = match t
                     .github
                     .create_issue(&t.owner, &t.repo, &title, input.body.as_deref())
                     .await
                 {
                     Ok(created) => created,
-                    Err(e) => return Ok(failed(e)),
+                    Err(e) => {
+                        let Some(pending) = pending else {
+                            return Ok(failed(e));
+                        };
+                        return Ok(failed(
+                            match find_lost_create(&state, &t, github_id, &title, origin, pending)
+                                .await
+                            {
+                                Some(n) => format!("{e} (GitHub opened it anyway, as #{n})"),
+                                None => e.to_string(),
+                            },
+                        ));
+                    }
                 };
                 chat_event(
                     &state,
@@ -273,6 +314,7 @@ fn create_repo_issue(state: AppState) -> Arc<dyn Tool> {
                     }),
                 )
                 .await;
+                record_created(&state, t.id, github_id, &created, origin, pending).await;
                 Ok(changed_issue(&created))
             }
             .boxed()
@@ -311,12 +353,13 @@ struct UpdateInput {
     assignees: Option<Vec<String>>,
 }
 
-fn update_repo_issue(state: AppState) -> Arc<dyn Tool> {
+fn update_repo_issue(state: AppState, call: CallOrigin) -> Arc<dyn Tool> {
     typed_tool::<UpdateInput, _>(
         "update_repo_issue",
         "Edit a GitHub issue in a registered repo: change its title or body, close or reopen it (state), or set its labels or assignees. Only the fields you pass change. labels and assignees REPLACE the whole set, so read the issue first with get_repo_issue and pass the full list you want; an empty list clears it. Assignees are GitHub logins. Requires a configured GitHub token.",
         move |input, _| {
             let app = state.clone();
+            let call = call.clone();
             async move {
                 check_number(input.number)?;
                 let fields: Vec<&str> = [
@@ -358,6 +401,14 @@ fn update_repo_issue(state: AppState) -> Arc<dyn Tool> {
                     Ok(t) => t,
                     Err(error) => return Ok(error),
                 };
+                // Recorded first, so a factory feeder never trusts an issue an unwatched
+                // turn changed, even if the record would have failed after the edit.
+                let origin = origin_for(&app, &call, &t).await;
+                if let Err(e) = record_edit(&app, &t, input.number, origin).await {
+                    return Ok(failed(format!(
+                        "couldn't record the edit, so the issue was left as it is: {e}"
+                    )));
+                }
                 if let Err(e) = t
                     .github
                     .update_issue(&t.owner, &t.repo, input.number, &update)
@@ -481,9 +532,147 @@ fn file_yarvis_issue(state: AppState) -> Arc<dyn Tool> {
                     }),
                 )
                 .await;
+                if let Ok(db) = state.db.pool() {
+                    for repo_id in repo_ids_named(db, owner, repo).await.unwrap_or_default() {
+                        record_created(
+                            &state,
+                            repo_id,
+                            None,
+                            &created,
+                            IssueOrigin::Confirmed,
+                            None,
+                        )
+                        .await;
+                    }
+                }
                 Ok(changed_issue(&created))
             }
             .boxed()
         },
     )
+}
+
+/// Asks before a chat call on a repo some line's feeder reads, so the user
+/// sees every issue Yarvis opens or edits there. Reading an issue or PR
+/// doesn't mark a turn as having read untrusted text, so without this a
+/// planted instruction could reach a fed repo unasked. `feeder_repos` was
+/// read when the turn started, every registered row of each fed repo.
+fn asks_on_feeder_repo(feeder_repos: Arc<HashSet<Uuid>>) -> ConfirmWhen {
+    Arc::new(move |input: &ConfirmInput<'_>| {
+        input
+            .args
+            .get("repoId")
+            .and_then(Value::as_str)
+            .and_then(parse_uuid)
+            .is_some_and(|id| feeder_repos.contains(&id))
+    })
+}
+
+/// Where this call on `t` came from, read now rather than trusting the
+/// turn's snapshot: a repo that became fed since, and so wasn't asked about,
+/// counts as unconfirmed.
+async fn origin_for(state: &AppState, call: &CallOrigin, t: &Target) -> IssueOrigin {
+    call.resolve(call.asks_on(t.id), is_feeder_repo(state, t.id).await)
+}
+
+/// GitHub's id for the repo, kept on an untrusted record so a rename
+/// doesn't split it. Best-effort: a failed read leaves it unknown.
+async fn github_repo_id(t: &Target, origin: IssueOrigin) -> Option<i64> {
+    if origin.trusted() {
+        return None;
+    }
+    t.github
+        .repo_database_id(&t.owner, &t.repo)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Records an issue a tool just opened, replacing its pending row. Logged
+/// rather than returned: the issue exists either way. A pending row left
+/// behind still holds the feeder back.
+async fn record_created(
+    state: &AppState,
+    repo_id: Uuid,
+    github_id: Option<i64>,
+    created: &IssueSummary,
+    origin: IssueOrigin,
+    pending: Option<i64>,
+) {
+    let recorded = match (state.db.pool(), created.external_id.parse::<i64>()) {
+        (Ok(db), Ok(number)) => {
+            record_created_issue(db, repo_id, github_id, number, origin, pending)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        (Err(e), _) => Err(e.to_string()),
+        (_, Err(e)) => Err(e.to_string()),
+    };
+    if let Err(e) = recorded {
+        tracing::warn!(
+            "[issues] couldn't record who opened issue #{}: {e}",
+            created.external_id
+        );
+    }
+}
+
+async fn pending_create(
+    state: &AppState,
+    repo_id: Uuid,
+    github_id: Option<i64>,
+    origin: IssueOrigin,
+    title: &str,
+) -> Result<Option<i64>, String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    record_pending_create(db, repo_id, github_id, origin, title)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// After a create GitHub answered with an error, looks for the issue it may
+/// have made anyway: the user's newest issue with that title, opened since
+/// the pending row. Records it when found; otherwise the pending row stays
+/// and holds back issues with that title.
+async fn find_lost_create(
+    state: &AppState,
+    t: &Target,
+    github_id: Option<i64>,
+    title: &str,
+    origin: IssueOrigin,
+    pending: i64,
+) -> Option<i64> {
+    let db = state.db.pool().ok()?;
+    let since = pending_created_at(db, pending).await.ok()??;
+    let login = t.github.viewer().await.ok()?.login;
+    let recent = t
+        .github
+        .recent_issues_by(&t.owner, &t.repo, &login)
+        .await
+        .ok()?;
+    let made = recent.into_iter().find(|i| {
+        i.title.trim().eq_ignore_ascii_case(title.trim())
+            && chrono::DateTime::parse_from_rfc3339(&i.created_at)
+                .is_ok_and(|at| at >= since - chrono::Duration::minutes(1))
+    })?;
+    record_created_issue(db, t.id, github_id, made.number, origin, Some(pending))
+        .await
+        .ok()?;
+    Some(made.number)
+}
+
+/// Records an edit an untrusted call is about to make, for a factory feeder.
+async fn record_edit(
+    state: &AppState,
+    t: &Target,
+    number: i64,
+    origin: IssueOrigin,
+) -> Result<(), String> {
+    if origin.trusted() {
+        return Ok(());
+    }
+    let github_id = github_repo_id(t, origin).await;
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    record_untrusted_edit(db, t.id, github_id, number, origin)
+        .await
+        .map_err(|e| e.to_string())
 }

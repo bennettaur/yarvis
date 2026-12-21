@@ -8,7 +8,10 @@ mod agent_job_runs {
     use chrono::Utc;
     use yarvis_server::features::jobs::agent_jobs::*;
     use yarvis_server::features::jobs::runners::{AgentJobRunInput, AgentJobRunner, RunnerSet};
-    use yarvis_server::features::jobs::scheduler::{JobTrigger, RunOutcome, RunStatus, run_job};
+    use yarvis_server::features::jobs::scheduler::{
+        JobTrigger, RunOutcome, RunStatus, run_job, tick,
+    };
+    use yarvis_server::features::jobs::store::get_job_run;
 
     use crate::common::features::Api;
 
@@ -240,6 +243,91 @@ mod agent_job_runs {
             .await
             .unwrap();
         assert_eq!(leases, 0);
+    }
+
+    /// The schedule anchor as the database holds it, in seconds before now.
+    async fn anchor_age_secs(api: &Api, job: &AgentJob) -> Option<i64> {
+        sqlx::query_scalar(
+            "SELECT extract(epoch FROM now() - last_started_at)::bigint FROM job_runs WHERE name = $1",
+        )
+        .bind(job_scheduler_name(job.id))
+        .fetch_optional(api.db())
+        .await
+        .unwrap()
+    }
+
+    /// Within a minute, which leaves slow CI room.
+    async fn assert_anchored_just_now(api: &Api, job: &AgentJob) {
+        let age = anchor_age_secs(api, job).await;
+        assert!(age.is_some_and(|age| age < 60), "anchor age: {age:?}");
+    }
+
+    /// Moves the anchor back, as though the job had been saved that long ago.
+    async fn backdate_anchor(api: &Api, job: &AgentJob, interval: &str) {
+        sqlx::query("UPDATE job_runs SET last_started_at = now() - $2::interval WHERE name = $1")
+            .bind(job_scheduler_name(job.id))
+            .bind(interval)
+            .execute(api.db())
+            .await
+            .unwrap();
+    }
+
+    async fn tick_once(api: &Api, job: &AgentJob) {
+        let definition = to_job_definition(job.clone(), answering(Ok("done")), RUN_TIMEOUT);
+        tick(&[definition], &api.state, Utc::now()).await.unwrap();
+    }
+
+    // #626: a job saved in the panel never ran, because a cron job that had
+    // never started looked for a firing after each tick's own "now".
+    #[tokio::test]
+    async fn runs_a_saved_job_at_its_first_firing_and_then_waits_for_the_next() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        assert_anchored_just_now(&api, &job).await;
+
+        // Saving it at 17:00 is no reason to run the 09:00 job.
+        tick_once(&api, &job).await;
+        assert!(runs(&api, &job).await.is_empty());
+
+        // A day on, a 09:00 firing has passed since it was saved.
+        backdate_anchor(&api, &job, "1 day").await;
+        tick_once(&api, &job).await;
+        let after_first = runs(&api, &job).await;
+        assert_eq!(after_first.len(), 1);
+        assert_eq!(after_first[0].trigger, "schedule");
+        assert_eq!(after_first[0].status, "ok");
+        // The run moved the anchor up, so the next firing is tomorrow's.
+        assert_anchored_just_now(&api, &job).await;
+
+        tick_once(&api, &job).await;
+        assert_eq!(runs(&api, &job).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn anchors_a_job_an_older_build_saved_without_one_so_it_runs_from_then_on() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        sqlx::query("DELETE FROM job_runs WHERE name = $1")
+            .bind(job_scheduler_name(job.id))
+            .execute(api.db())
+            .await
+            .unwrap();
+
+        // The first tick anchors it rather than running it out of turn.
+        tick_once(&api, &job).await;
+        assert!(runs(&api, &job).await.is_empty());
+        assert_anchored_just_now(&api, &job).await;
+        let anchored = get_job_run(api.db(), &job_scheduler_name(job.id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(anchored.lease_until.is_none(), "anchoring takes no lease");
+
+        backdate_anchor(&api, &job, "1 day").await;
+        tick_once(&api, &job).await;
+        let after = runs(&api, &job).await;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].trigger, "schedule");
     }
 }
 

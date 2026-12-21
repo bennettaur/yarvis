@@ -1,7 +1,10 @@
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use yarvis_forge::github::app::{AppJwtSigner, InstallationToken};
 use yarvis_forge::github::{GithubConfig, GithubEndpoints};
 use yarvis_forge::rest::Transport;
+use yarvis_git::{GhRunner, GitRunner};
 
 use super::auth_routes::DeviceFlow;
 
@@ -23,6 +26,15 @@ struct Inner {
     /// Where JIRA requests go instead of the network. Tests only, for the
     /// same reason: the client refuses any host but `*.atlassian.net`.
     jira_transport: Option<Arc<dyn Transport>>,
+    /// What signs the factory's GitHub App JWTs in place of the stored
+    /// private key. Tests only, so they need no real key.
+    app_signer: Option<Arc<dyn AppJwtSigner>>,
+    /// The factory's GitHub App installation tokens, by what they are for,
+    /// reused until shortly before they expire.
+    app_tokens: Mutex<HashMap<String, InstallationToken>>,
+    /// What runs `gh` for a factory builder's reads in place of the real one.
+    /// Tests only, since the real `gh` would call GitHub.
+    read_gh: OnceLock<Arc<dyn GitRunner>>,
 }
 
 impl Inner {
@@ -32,6 +44,9 @@ impl Inner {
             device_flow: OnceLock::new(),
             azure_transport: None,
             jira_transport: None,
+            app_signer: None,
+            app_tokens: Mutex::new(HashMap::new()),
+            read_gh: OnceLock::new(),
         }
     }
 }
@@ -63,6 +78,58 @@ impl State {
     /// The transport JIRA clients use instead of the network, set only in tests.
     pub fn jira_transport(&self) -> Option<Arc<dyn Transport>> {
         self.0.jira_transport.clone()
+    }
+
+    /// The signer set in place of the stored GitHub App key, in tests.
+    pub fn app_signer(&self) -> Option<Arc<dyn AppJwtSigner>> {
+        self.0.app_signer.clone()
+    }
+
+    /// What runs `gh` for a factory builder's read, with `token`.
+    pub fn read_gh(&self, token: &str) -> Arc<dyn GitRunner> {
+        match self.0.read_gh.get() {
+            Some(fake) => fake.clone(),
+            None => Arc::new(GhRunner::new(Some(token))),
+        }
+    }
+
+    /// For tests: a factory builder's reads run through `runner`.
+    #[doc(hidden)]
+    pub fn set_read_gh(&self, runner: Arc<dyn GitRunner>) {
+        let _ = self.0.read_gh.set(runner);
+    }
+
+    /// The factory's GitHub App token saved under `key`, when it has at least
+    /// `margin` left before it expires.
+    pub fn cached_app_token(
+        &self,
+        key: &str,
+        margin: chrono::Duration,
+    ) -> Option<InstallationToken> {
+        let tokens = self.0.app_tokens.lock().unwrap_or_else(|e| e.into_inner());
+        let token = tokens.get(key)?;
+        let expires = chrono::DateTime::parse_from_rfc3339(&token.expires_at).ok()?;
+        (expires.with_timezone(&chrono::Utc) - chrono::Utc::now() > margin).then(|| token.clone())
+    }
+
+    /// Saves a factory GitHub App token under `key` for [`Self::cached_app_token`].
+    pub fn cache_app_token(&self, key: String, token: InstallationToken) {
+        let mut tokens = self.0.app_tokens.lock().unwrap_or_else(|e| e.into_inner());
+        let now = chrono::Utc::now();
+        tokens.retain(|_, t| {
+            chrono::DateTime::parse_from_rfc3339(&t.expires_at)
+                .is_ok_and(|expires| expires.with_timezone(&chrono::Utc) > now)
+        });
+        tokens.insert(key, token);
+    }
+
+    /// For tests: the factory's GitHub App JWTs are signed by `signer`.
+    #[doc(hidden)]
+    pub fn with_app_signer(endpoints: GithubEndpoints, signer: Arc<dyn AppJwtSigner>) -> Self {
+        Self(Arc::new(Inner {
+            app_signer: Some(signer),
+            ..Inner::new(endpoints)
+        }))
     }
 
     /// For tests: sign-in runs through `flow`, or is off with `None`.

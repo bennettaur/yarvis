@@ -1,4 +1,4 @@
-//! For tests of the routes: an app with the app data on a fresh schema and a
+//! For tests of the routes: an app on a fresh, migrated database and a
 //! device holding every scope, and requests by the route's own path
 //! (`/api/events`), sent where clients send them (`/api/sidecar/api/events`).
 
@@ -21,7 +21,7 @@ pub struct Api {
 
 impl Api {
     pub async fn new() -> Self {
-        let (store, db) = tokio::join!(super::test_store(), yarvis_db::testing::db());
+        let (store, db) = yarvis_server::store::testing::store_and_db().await;
         Self::on(store, db).await
     }
 
@@ -95,6 +95,65 @@ impl Api {
         self.send(token, method, path, body).await
     }
 
+    /// A request from a page at `origin`, as a browser sends it.
+    pub async fn call_from(
+        &self,
+        origin: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+        let uri = format!("/api/sidecar{path}");
+        self.send_with_origin(Some(&self.token), Some(origin), method, &uri, body)
+            .await
+    }
+
+    /// Stores `key` as registered on this server's page, skipping the
+    /// registration ceremony.
+    pub async fn add_security_key(&self, key: &super::security_key::FakeKey) {
+        sqlx::query(
+            "INSERT INTO security_keys
+                 (id, name, credential_id, public_key, rp_id, vendor, aaguid, sign_count,
+                  created_at, origin)
+             VALUES ('key-1', 'test key', $1, $2, 'localhost', 'Test Key', '', 0, 0, $3)",
+        )
+        .bind(&key.credential_id)
+        .bind(key.public_key())
+        .bind(super::ORIGIN)
+        .execute(self.state.store.db().unwrap())
+        .await
+        .unwrap();
+    }
+
+    /// Asks for the approval a security key signs for one pull request.
+    pub async fn start_approval(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+    ) -> (StatusCode, Value) {
+        self.call_from(
+            super::ORIGIN,
+            "POST",
+            "/api/signed-approvals/challenge",
+            Some(serde_json::json!({ "owner": owner, "repo": repo, "number": number })),
+        )
+        .await
+    }
+
+    /// A core command (`POST /api/core/{command}`), as `lib/core.ts` sends it.
+    pub async fn core(&self, command: &str, args: Value) -> (StatusCode, Value) {
+        self.core_as(&self.token, command, args).await
+    }
+
+    /// A core command sent with another device's token.
+    pub async fn core_as(&self, token: &str, command: &str, args: Value) -> (StatusCode, Value) {
+        let body = Body::from(args.to_string());
+        self.send_to(Some(token), "POST", &format!("/api/core/{command}"), body)
+            .await
+    }
+
     async fn send(
         &self,
         token: Option<&str>,
@@ -102,13 +161,38 @@ impl Api {
         path: &str,
         body: Body,
     ) -> (StatusCode, Value) {
+        self.send_to(token, method, &format!("/api/sidecar{path}"), body)
+            .await
+    }
+
+    async fn send_to(
+        &self,
+        token: Option<&str>,
+        method: &str,
+        uri: &str,
+        body: Body,
+    ) -> (StatusCode, Value) {
+        self.send_with_origin(token, None, method, uri, body).await
+    }
+
+    async fn send_with_origin(
+        &self,
+        token: Option<&str>,
+        origin: Option<&str>,
+        method: &str,
+        uri: &str,
+        body: Body,
+    ) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method(method)
-            .uri(format!("/api/sidecar{path}"))
+            .uri(uri)
             .header("content-type", "application/json")
             .header("host", "localhost");
         if let Some(token) = token {
             request = request.header("authorization", format!("Bearer {token}"));
+        }
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
         }
         let response = app(self.state.clone())
             .oneshot(request.body(body).unwrap())
