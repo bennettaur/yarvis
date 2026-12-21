@@ -189,10 +189,10 @@ pub struct OffloadTaskArgs {
     /// harness only: the repo folder to work in; may be left out when the workspace has one repo
     #[schemars(length(max = MAX_OFFLOAD_NAME_CHARS))]
     pub repo: Option<String>,
-    /// harness only: the branch to work on. One you added with add_worktree is reused, one only on the remote is checked out, and a new name is cut from base. Never your own branch. Default: a fresh offload/<id> branch
+    /// harness only: the branch to work on. One you added with add_worktree is reused (commit your changes there first, and stay out until the task ends), one only on the remote is checked out, and a new name is cut from base. Never your own branch. Default: a fresh offload/<id> branch
     #[schemars(length(max = MAX_OFFLOAD_NAME_CHARS))]
     pub branch: Option<String>,
-    /// harness only: the remote branch a new branch starts from (default the workspace's base branch)
+    /// harness only: the remote branch a new branch starts from (default the workspace's base branch). Ignored for a branch that already has a worktree
     #[schemars(length(max = MAX_OFFLOAD_NAME_CHARS))]
     pub base: Option<String>,
 }

@@ -187,6 +187,9 @@ private struct OffloadSection: View {
                 set: { self.config?.harness = $0 == OffloadHarness.builtinID ? nil : $0 }
             )) {
                 ForEach(harnesses, id: \.id) { Text($0.name).tag($0.id) }
+                if let saved = config.harness, !harnesses.contains(where: { $0.id == saved }) {
+                    Text("\(saved) (unavailable)").tag(saved)
+                }
             }
             .labelsHidden().frame(width: 220)
         }

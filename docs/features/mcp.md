@@ -373,8 +373,9 @@ checkout:
 - With no `branch`, Yarvis adds a worktree on a fresh `offload/<id>`
   branch, cut from `base` or the workspace's base branch.
 - A `branch` the session already added with `add_worktree` reuses that
-  worktree, such as an earlier layer of a stack. A branch only on the remote
-  is checked out into a new one. The session's own branch is refused.
+  worktree, such as an earlier layer of a stack. It has to be on that branch
+  with nothing uncommitted. A branch only on the remote is checked out into a
+  new worktree. The session's own branch is refused.
 - `repo` names the repo folder, and may be left out when the workspace has
   one.
 
@@ -383,11 +384,13 @@ config, your git credentials and commit signing, and every tool allowed
 without asking. It is told to commit on its branch and push with
 `git push --force-with-lease`, unless the task says otherwise. Its answer
 comes back with `work`: the worktree, the branch, the commits it made
-(sha and subject) and whether the remote has them.
+(sha and subject) and whether the remote has them. A task that failed, timed
+out or was cancelled has `work` too, since it may have pushed something.
+Archiving the workspace stops its tasks.
 
 Only one of the workspace's own terminals can queue a harness task, since it
-adds a worktree as `add_worktree` does. Two tasks can't wait or run on the
-same branch at once.
+adds a worktree as `add_worktree` does. A locked factory builder's can't. Two
+tasks can't wait or run on the same branch at once.
 
 A task belongs to the workspace whose session queued it, and only a session
 of that workspace can check on it or cancel it. A session that names no

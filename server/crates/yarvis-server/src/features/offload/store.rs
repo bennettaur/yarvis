@@ -59,7 +59,8 @@ pub struct OffloadTask {
     pub assistant: String,
     pub task: String,
     pub context: Option<String>,
-    /// A harness task's repo folder, branch and base, as the session asked.
+    /// The repo folder and branch a harness task works in, and the remote
+    /// branch a new branch starts from.
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub base: Option<String>,
@@ -90,20 +91,6 @@ pub struct NewTask<'a> {
     pub repo: Option<&'a str>,
     pub branch: Option<&'a str>,
     pub base: Option<&'a str>,
-}
-
-/// How a task's run ended well: the answer, and for a harness task where it
-/// worked.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Finished {
-    pub text: String,
-    pub work: Option<Value>,
-}
-
-impl From<String> for Finished {
-    fn from(text: String) -> Self {
-        Self { text, work: None }
-    }
 }
 
 #[derive(Debug)]
@@ -148,7 +135,7 @@ pub async fn enqueue(db: &PgPool, input: NewTask<'_>) -> Result<OffloadTask, Enq
         let busy: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM offload_tasks
              WHERE status IN ('queued', 'running') AND workspace_id IS NOT DISTINCT FROM $1
-               AND repo IS NOT DISTINCT FROM $2 AND branch = $3)",
+               AND repo IS NOT DISTINCT FROM $2 AND lower(branch) = lower($3))",
         )
         .bind(input.workspace_id)
         .bind(input.repo)
@@ -304,29 +291,122 @@ pub async fn heartbeat(db: &PgPool, id: Uuid) -> sqlx::Result<Option<TaskStatus>
 
 /// Records how a running task ended. A task cancelled meanwhile stays
 /// cancelled.
-pub async fn finish(db: &PgPool, id: Uuid, outcome: Result<Finished, String>) -> sqlx::Result<()> {
-    let (status, result, error, work) = match outcome {
-        Ok(done) => (
-            TaskStatus::Succeeded,
-            Some(truncate_result(&done.text)),
-            None,
-            done.work,
-        ),
-        Err(e) => (TaskStatus::Failed, None, Some(truncate_result(&e)), None),
+pub async fn finish(db: &PgPool, id: Uuid, outcome: Result<String, String>) -> sqlx::Result<()> {
+    let (status, result, error) = match outcome {
+        Ok(text) => (TaskStatus::Succeeded, Some(truncate_result(&text)), None),
+        Err(e) => (TaskStatus::Failed, None, Some(truncate_result(&e))),
     };
     sqlx::query(
         "UPDATE offload_tasks
-         SET status = $2, result = $3, error = $4, work = $5, finished_at = now()
+         SET status = $2, result = $3, error = $4, finished_at = now()
          WHERE id = $1 AND status = 'running'",
     )
     .bind(id)
     .bind(status)
     .bind(result)
     .bind(error)
-    .bind(work)
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// Records where a harness task works and what it has committed, whatever its
+/// status: a task that failed or was cancelled may have pushed commits.
+pub async fn set_work(db: &PgPool, id: Uuid, work: &Value) -> sqlx::Result<()> {
+    sqlx::query("UPDATE offload_tasks SET work = $2 WHERE id = $1")
+        .bind(id)
+        .bind(work)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Records the harness's process group, or that it has ended.
+pub async fn set_harness_process(
+    db: &PgPool,
+    id: Uuid,
+    process: Option<(i32, Option<&str>)>,
+) -> sqlx::Result<()> {
+    let (pid, started_at) = process.unzip();
+    sqlx::query(
+        "UPDATE offload_tasks SET harness_pid = $2, harness_pid_started_at = $3 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(pid)
+    .bind(started_at.flatten())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// A harness process recorded on a task that hasn't been seen to end.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct HarnessProcess {
+    pub task_id: Uuid,
+    pub pid: i32,
+    pub started_at: Option<String>,
+}
+
+/// The harness processes of a workspace's other tasks on a branch.
+pub async fn harness_processes_on_branch(
+    db: &PgPool,
+    task: &OffloadTask,
+) -> sqlx::Result<Vec<HarnessProcess>> {
+    sqlx::query_as(
+        "SELECT id AS task_id, harness_pid AS pid, harness_pid_started_at AS started_at
+         FROM offload_tasks
+         WHERE harness_pid IS NOT NULL AND id <> $1 AND workspace_id = $2
+           AND repo = $3 AND lower(branch) = lower($4)",
+    )
+    .bind(task.id)
+    .bind(task.workspace_id)
+    .bind(&task.repo)
+    .bind(&task.branch)
+    .fetch_all(db)
+    .await
+}
+
+/// The harness processes of all of a workspace's tasks.
+pub async fn harness_processes_in_workspace(
+    db: &PgPool,
+    workspace_id: Uuid,
+) -> sqlx::Result<Vec<HarnessProcess>> {
+    sqlx::query_as(
+        "SELECT id AS task_id, harness_pid AS pid, harness_pid_started_at AS started_at
+         FROM offload_tasks WHERE harness_pid IS NOT NULL AND workspace_id = $1",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await
+}
+
+/// The harness processes `runner` left when it crashed: their tasks stopped
+/// showing they were alive.
+pub async fn abandoned_harness_processes(
+    db: &PgPool,
+    runner: &str,
+) -> sqlx::Result<Vec<HarnessProcess>> {
+    sqlx::query_as(
+        "SELECT id AS task_id, harness_pid AS pid, harness_pid_started_at AS started_at
+         FROM offload_tasks
+         WHERE harness_pid IS NOT NULL AND runner = $1
+           AND heartbeat_at < now() - make_interval(secs => $2)",
+    )
+    .bind(runner)
+    .bind(STALE_AFTER_SECS as f64)
+    .fetch_all(db)
+    .await
+}
+
+/// Cancels every queued and running task of a workspace. Answers their ids.
+pub async fn cancel_workspace_tasks(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "UPDATE offload_tasks SET status = 'cancelled', finished_at = now()
+         WHERE workspace_id = $1 AND status IN ('queued', 'running') RETURNING id",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await
 }
 
 /// Cancels a queued or running task of `workspace_id`. Answers the task as

@@ -26,6 +26,7 @@ use super::tools::{
 };
 use super::{MCP_SERVER_NAME, MCP_SERVER_VERSION};
 use crate::AppState;
+use crate::features::factory::app_identity::{BuilderKind, workspace_builder_kind};
 use crate::features::factory::protocol::MCP_INSTRUCTIONS as FACTORY_INSTRUCTIONS;
 use crate::features::factory::report::{self, CompleteInput, ReportError};
 use crate::features::factory::requests::RequestOption;
@@ -40,6 +41,7 @@ use crate::features::memory::validity::{
     ValidityWindowRequest, parse_instant, resolve_validity_window,
 };
 use crate::features::offload::config::get_offload_config;
+use crate::features::offload::harness::resolve_target;
 use crate::features::offload::runner::{HARNESS_ASSISTANT, YARVIS_ASSISTANT, pump_soon};
 use crate::features::offload::store::{
     self as offload_store, EnqueueError, MAX_QUEUED_PER_WORKSPACE, MAX_QUEUED_TOTAL, NewTask,
@@ -87,6 +89,7 @@ const MCP_SOURCE: &str = "mcp";
 
 const RECALLED_TAG: &str = "recalled-content";
 const OFFLOAD_RESULT_TAG: &str = "offload-result";
+const OFFLOAD_COMMITS_TAG: &str = "offload-commits";
 
 /// How often `offload_status` re-reads a task it is waiting on.
 const OFFLOAD_POLL: Duration = Duration::from_secs(1);
@@ -330,6 +333,34 @@ fn with_validity(mut out: Map<String, Value>, record: &MemoryRecord) -> Map<Stri
 
 /// The schema already checked the shape, so this only fails on a uuid that
 /// is shaped right but not valid.
+/// An argument's trimmed text, or `None` when it is blank.
+fn filled(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// Where a harness task worked, with its commits fenced: a model wrote their
+/// subjects.
+fn work_view(work: &Value) -> Value {
+    let mut view = work.clone();
+    let commits = work["commits"].as_array().filter(|c| !c.is_empty());
+    if let Some(commits) = commits {
+        let lines: Vec<String> = commits
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} {}",
+                    c["sha"].as_str().unwrap_or_default(),
+                    c["subject"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        let nonce = new_nonce();
+        view["commits"] = json!(fence(&lines.join("\n"), &nonce, OFFLOAD_COMMITS_TAG));
+        view["warning"] = json!(untrusted_warning(&nonce, OFFLOAD_COMMITS_TAG));
+    }
+    view
+}
+
 fn offload_task_id(raw: &str) -> Result<Uuid, Failure> {
     Uuid::parse_str(raw).map_err(|_| Failure::Caller(NO_SUCH_OFFLOAD_TASK.into()))
 }
@@ -393,16 +424,14 @@ impl Call {
                 HARNESS_ASSISTANT
             }
         };
-        let harness_only = |value: Option<String>| {
-            value
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty() && assistant == HARNESS_ASSISTANT)
+        let (repo, branch, base) = if assistant == HARNESS_ASSISTANT {
+            let (repo, branch) = self
+                .harness_target(args.repo.as_deref(), args.branch.as_deref())
+                .await?;
+            (Some(repo), Some(branch), filled(args.base.as_deref()))
+        } else {
+            (None, None, None)
         };
-        let (repo, branch, base) = (
-            harness_only(args.repo),
-            harness_only(args.branch),
-            harness_only(args.base),
-        );
         let task = offload_store::enqueue(
             self.db()?,
             NewTask {
@@ -412,7 +441,7 @@ impl Call {
                 context: args.context.as_deref(),
                 repo: repo.as_deref(),
                 branch: branch.as_deref(),
-                base: base.as_deref(),
+                base,
             },
         )
         .await
@@ -433,6 +462,28 @@ impl Call {
         })?;
         pump_soon(self.state());
         self.offload_view(&task).await
+    }
+
+    /// The repo folder and branch a harness task works in.
+    async fn harness_target(
+        &self,
+        repo: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<(String, String), Failure> {
+        let workspace_id = self.workspace_id();
+        // A locked factory builder is confined to its sandbox, and the
+        // harness would run outside it.
+        let builder = workspace_builder_kind(&self.state().db, workspace_id)
+            .await
+            .map_err(internal)?;
+        if builder == BuilderKind::Locked {
+            return Err(Failure::Caller(
+                "This workspace's builder is locked, so it can't send harness tasks.".into(),
+            ));
+        }
+        resolve_target(self.state(), workspace_id, filled(repo), filled(branch))
+            .await
+            .map_err(Failure::Caller)
     }
 
     async fn offload_status(&self, args: OffloadStatusArgs) -> Outcome {
@@ -505,9 +556,6 @@ impl Call {
                     "warning".into(),
                     json!(untrusted_warning(&nonce, OFFLOAD_RESULT_TAG)),
                 );
-                if let Some(work) = &task.work {
-                    out.insert("work".into(), work.clone());
-                }
                 out.insert("finishedAt".into(), json!(task.finished_at));
             }
             TaskStatus::Failed => {
@@ -527,6 +575,9 @@ impl Call {
             TaskStatus::Cancelled => {
                 out.insert("finishedAt".into(), json!(task.finished_at));
             }
+        }
+        if let Some(work) = &task.work {
+            out.insert("work".into(), work_view(work));
         }
         Ok(Value::Object(out))
     }

@@ -45,9 +45,9 @@ the design):
   belong there, as another narrow method — not as a route that writes to
   a PTY. `harness_run_env` is the one method that hands a secret back to the
   feature code: one Claude Code, OpenCode or Pi harness's kind, program and
-  environment, its secret variables included, for a verification run. The
-  harness is the one the user set in Settings or picked for a run on the
-  Verification tab; the assistant's tools take none, though the runs it
+  environment, its secret variables included, for a verification run or an
+  offloaded coding task. The harness is the one the user set in Settings or
+  picked for a run on the Verification tab; the assistant's tools take none, though the runs it
   starts use the Settings one. The values go only into the run's
   environment, never a log or a row, and a harness setting a variable that
   would move what the run may not read (`HOME`, `CLAUDE_CONFIG_DIR`, the
@@ -490,8 +490,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   Settings harness headless (`offload/harness.rs`), with the user's own
   config and every tool allowed, like the session that sent it. That is
   deliberate: what keeps it from the session's work is the worktree, added
-  through `add_extra_worktree` (so only a proven terminal can queue one)
-  on a branch no other live task holds. The queue is one table for the whole
+  through `add_extra_worktree` (so only a proven terminal can queue one, and
+  never a locked builder's) on a branch no other live task holds. The
+  harness's process is recorded on the task's row, and a later task on the
+  branch, an archive and the sweep after a crash all see it ended before they
+  touch the worktree. The queue is one table for the whole
   database, claimed under an advisory lock so instances share
   `offload.maxConcurrent`, and a heartbeat both keeps a claim alive and
   carries a cancel sent through another instance.

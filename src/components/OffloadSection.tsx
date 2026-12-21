@@ -143,6 +143,9 @@ export default function OffloadSection() {
                   {h.name}
                 </option>
               ))}
+              {config.harness && !harnesses.some((h) => h.id === config.harness) && (
+                <option value={config.harness}>{config.harness} (unavailable)</option>
+              )}
             </select>
           </label>
 

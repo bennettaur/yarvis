@@ -11,8 +11,8 @@ use tokio_util::sync::CancellationToken;
 use yarvis_llm::complexity::resolve_complexity_model;
 
 use super::config::get_offload_config;
-use super::harness::HarnessExecutor;
-use super::store::{self, Finished, OffloadTask, TaskStatus};
+use super::harness::{HarnessExecutor, kill_abandoned};
+use super::store::{self, OffloadTask, TaskStatus};
 use crate::AppState;
 use crate::features::agents::find_specialist;
 use crate::features::agents::run::{RunSpecialist, run_specialist_definition};
@@ -39,7 +39,7 @@ pub trait Executor: Send + Sync {
         state: &AppState,
         task: &OffloadTask,
         cancel: CancellationToken,
-    ) -> Result<Finished, String>;
+    ) -> Result<String, String>;
 }
 
 /// Hands each task to the executor its `assistant` names.
@@ -56,7 +56,7 @@ impl Executor for Assistants {
         state: &AppState,
         task: &OffloadTask,
         cancel: CancellationToken,
-    ) -> Result<Finished, String> {
+    ) -> Result<String, String> {
         match task.assistant.as_str() {
             YARVIS_ASSISTANT => self.yarvis.run(state, task, cancel).await,
             HARNESS_ASSISTANT => self.harness.run(state, task, cancel).await,
@@ -76,7 +76,7 @@ impl Executor for YarvisExecutor {
         state: &AppState,
         task: &OffloadTask,
         cancel: CancellationToken,
-    ) -> Result<Finished, String> {
+    ) -> Result<String, String> {
         let specialist = find_specialist(state, OFFLOAD_SPECIALIST)
             .await
             .ok_or_else(|| format!("no specialist named \"{OFFLOAD_SPECIALIST}\""))?;
@@ -111,7 +111,7 @@ impl Executor for YarvisExecutor {
             },
         )
         .await?;
-        Ok(run.text.into())
+        Ok(run.text)
     }
 }
 
@@ -142,6 +142,9 @@ pub fn pump_soon(state: &AppState) {
 pub async fn pump(state: &AppState) -> Result<usize, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let config = get_offload_config(state).await?;
+    // Before the claim fails a crashed server's tasks, which frees their
+    // branches for new ones.
+    kill_abandoned(state, db).await;
     let mut started = 0;
     while let Some(task) = store::claim_next(db, config.max_concurrent, &state.instance.name)
         .await

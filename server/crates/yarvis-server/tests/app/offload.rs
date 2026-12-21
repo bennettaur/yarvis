@@ -15,7 +15,7 @@ use yarvis_server::AppState;
 use yarvis_server::features::offload::State;
 use yarvis_server::features::offload::config::{OffloadConfig, save_offload_config};
 use yarvis_server::features::offload::runner::Executor;
-use yarvis_server::features::offload::store::{Finished, OffloadTask, claim_next, prune_finished};
+use yarvis_server::features::offload::store::{OffloadTask, claim_next, prune_finished};
 
 use crate::common::features::Api;
 use crate::common::until;
@@ -33,16 +33,6 @@ impl Executor for Gate {
     async fn run(
         &self,
         _state: &AppState,
-        task: &OffloadTask,
-        cancel: CancellationToken,
-    ) -> Result<Finished, String> {
-        self.answer(task, cancel).await.map(Finished::from)
-    }
-}
-
-impl Gate {
-    async fn answer(
-        &self,
         task: &OffloadTask,
         cancel: CancellationToken,
     ) -> Result<String, String> {
@@ -868,6 +858,84 @@ mod a_replaced_offload_agent {
 mod harness_tasks {
     use super::*;
 
+    async fn add_repo(offload: &Offload, workspace: Uuid) {
+        sqlx::query(
+            "WITH repo AS (
+                 INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+                 VALUES ('widget', 'acme', 'widget', 'https://example.invalid/widget.git', '/clones/widget')
+                 RETURNING id
+             )
+             INSERT INTO workspace_repos (workspace_id, repo_id, branch, base_branch, worktree_path, status)
+             SELECT $1, id, 'yarvis/harnessed', 'main', '/ws/harnessed/widget', 'ready' FROM repo",
+        )
+        .bind(workspace)
+        .execute(offload.mcp.api.db())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE workspaces SET status = 'active' WHERE id = $1")
+            .bind(workspace)
+            .execute(offload.mcp.api.db())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn show_their_work_with_the_commits_fenced_even_when_cancelled() {
+        let offload = Offload::new(1).await;
+        let task = offload.enqueue("edit", &[]).await;
+        sqlx::query("UPDATE offload_tasks SET status = 'cancelled', work = $2 WHERE id = $1::uuid")
+            .bind(task["taskId"].as_str().unwrap())
+            .bind(json!({
+                "worktree": "/ws/offload-1",
+                "branch": "offload/1",
+                "pushed": true,
+                "commits": [{ "sha": "abc123", "subject": "Fix the typo" }],
+            }))
+            .execute(offload.mcp.api.db())
+            .await
+            .unwrap();
+
+        let work = offload.status(&task["taskId"], &[]).await["work"].clone();
+
+        assert_eq!(work["branch"], "offload/1");
+        assert_eq!(work["pushed"], true);
+        let commits = work["commits"].as_str().unwrap();
+        assert!(commits.starts_with("<offload-commits"), "{commits}");
+        assert!(commits.contains("abc123 Fix the typo"), "{commits}");
+        assert!(
+            work["warning"]
+                .as_str()
+                .unwrap()
+                .contains("offload-commits")
+        );
+    }
+
+    #[tokio::test]
+    async fn are_refused_from_a_locked_builder() {
+        let offload = Offload::new(1).await;
+        let ws = offload.workspace("harnessed").await;
+        add_repo(&offload, ws).await;
+        sqlx::query(
+            "UPDATE workspaces SET factory_app_builder = true, factory_builder_isolation = 'locked' WHERE id = $1",
+        )
+        .bind(ws)
+        .execute(offload.mcp.api.db())
+        .await
+        .unwrap();
+        let mut headers = in_workspace(ws);
+        headers.extend(offload.mcp.terminal_of(&ws.to_string()));
+        let refused = offload
+            .mcp
+            .call(
+                "offload_task",
+                json!({ "task": "edit", "assistant": "harness" }),
+                &headers,
+            )
+            .await;
+        assert!(refused.is_error());
+        assert!(refused.text().contains("locked"), "{}", refused.text());
+    }
+
     #[tokio::test]
     async fn are_refused_from_anything_but_one_of_the_workspaces_own_terminals() {
         let offload = Offload::new(1).await;
@@ -893,21 +961,29 @@ mod harness_tasks {
     async fn queue_from_a_terminal_and_refuse_a_second_task_on_the_same_branch() {
         let offload = Offload::new(1).await;
         let ws = offload.workspace("harnessed").await;
+        add_repo(&offload, ws).await;
         let mut headers = in_workspace(ws);
         headers.extend(offload.mcp.terminal_of(&ws.to_string()));
         let args = json!({ "task": "rebase", "assistant": "harness", "branch": "stack/base" });
 
         let first = offload.mcp.ok("offload_task", args.clone(), &headers).await;
         assert_eq!(first["assistant"], "harness");
-        let second = offload.mcp.call("offload_task", args, &headers).await;
-        assert!(second.is_error());
-        assert!(
-            second
-                .text()
-                .contains("already waiting or running on that branch"),
-            "{}",
-            second.text()
-        );
+        // The same worktree, however the session names its repo and branch.
+        for again in [
+            args,
+            json!({ "task": "rebase", "assistant": "harness", "repo": "widget", "branch": "stack/base" }),
+            json!({ "task": "rebase", "assistant": "harness", "repo": "Widget", "branch": "Stack/Base" }),
+        ] {
+            let second = offload.mcp.call("offload_task", again, &headers).await;
+            assert!(second.is_error());
+            assert!(
+                second
+                    .text()
+                    .contains("already waiting or running on that branch"),
+                "{}",
+                second.text()
+            );
+        }
 
         offload.gate.release(1);
         until("the first task to finish", || async {

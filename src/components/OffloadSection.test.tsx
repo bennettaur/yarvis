@@ -94,6 +94,17 @@ describe("OffloadSection", () => {
     expect(puts[1]).toEqual(DEFAULTS);
   });
 
+  it("shows a saved harness that no longer exists rather than another one", async () => {
+    config = { ...DEFAULTS, harness: "gone" };
+    const mounted = await mountForInteraction(createElement(OffloadSection));
+    unmount = mounted.unmount;
+    await waitFor(() => mounted.host.textContent?.includes("Qwen through Splash") ?? false);
+
+    const harness = mounted.host.querySelectorAll("select")[1] as HTMLSelectElement;
+    expect(harness.value).toBe("gone");
+    expect(harness.selectedOptions[0].textContent).toBe("gone (unavailable)");
+  });
+
   it("shows why a save was refused", async () => {
     refusePut = true;
     const mounted = await mountForInteraction(createElement(OffloadSection));

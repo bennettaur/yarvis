@@ -1,6 +1,6 @@
 //! How many offloaded tasks run at once, how long one may take, which model
-//! the Yarvis agent uses for them, and which harness runs coding tasks. Kept in the `offload` section of
-//! `settings.json`.
+//! the Yarvis agent uses for them, and which harness runs coding tasks. Kept
+//! in the `offload` section of `settings.json`.
 
 use serde::{Deserialize, Serialize};
 use yarvis_llm::complexity::ComplexityTier;
