@@ -367,6 +367,14 @@ pub(crate) const DISABLE_AUTO_MERGE_MUTATION: &str = "mutation($id:ID!){
         disablePullRequestAutoMerge(input:{pullRequestId:$id}){ clientMutationId }
       }";
 
+pub(crate) const ADD_COMMENT_MUTATION: &str = "mutation($id:ID!,$body:String!){
+        addComment(input:{subjectId:$id, body:$body}){ clientMutationId }
+      }";
+
+pub(crate) const CLOSE_PR_MUTATION: &str = "mutation($id:ID!){
+        closePullRequest(input:{pullRequestId:$id}){ clientMutationId }
+      }";
+
 pub(crate) const MARK_FILE_VIEWED_MUTATION: &str = "mutation($id:ID!,$path:String!){
           markFileAsViewed(input:{pullRequestId:$id, path:$path}){ clientMutationId }
         }";

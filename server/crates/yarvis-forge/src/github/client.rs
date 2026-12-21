@@ -2389,6 +2389,27 @@ impl GithubClient {
             .map(|_| ())
     }
 
+    /// Closes the pull request without merging. A non-blank `comment` is
+    /// posted first, so a comment GitHub refuses leaves the PR open. A close
+    /// that fails after the comment posted leaves the comment in place.
+    /// (`close_pull_request` is the factory's variant, which always comments.)
+    pub async fn close_pull_request_with_optional_comment(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+        comment: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let id = self.resolve_pr_node_id(owner, repo, number).await?;
+        if let Some(body) = comment.filter(|body| !body.trim().is_empty()) {
+            self.graphql_strict(ADD_COMMENT_MUTATION, json!({ "id": id, "body": body }))
+                .await?;
+        }
+        self.graphql_strict(CLOSE_PR_MUTATION, json!({ "id": id }))
+            .await
+            .map(|_| ())
+    }
+
     /// GitHub keys PR mutations by node id, not number.
     async fn resolve_pr_node_id(
         &self,

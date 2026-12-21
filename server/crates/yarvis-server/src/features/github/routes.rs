@@ -61,6 +61,7 @@ pub fn router() -> Router<AppState> {
         .route("/pr/{owner}/{repo}/{number}/ready", post(mark_ready))
         .route("/pr/{owner}/{repo}/{number}/reviews", post(submit_review))
         .route("/pr/{owner}/{repo}/{number}/merge", post(merge))
+        .route("/pr/{owner}/{repo}/{number}/close", post(close))
         .route(
             "/pr/{owner}/{repo}/{number}/auto-merge",
             post(enable_auto_merge).delete(disable_auto_merge),
@@ -605,6 +606,47 @@ async fn merge(
         let db = db(&state)?;
         let strategy = merge.method.unwrap_or(MergeMethod::Merge);
         merge_and_record(&gh, &db, &pr, strategy, &merge.head_sha).await?;
+        Ok(ok())
+    }
+    .await;
+    logged(&method, &uri, result)
+}
+
+#[derive(Deserialize, Default)]
+struct CloseBody {
+    comment: Option<String>,
+}
+
+/// Closes the PR without merging, posting the optional comment first.
+async fn close(
+    State(state): State<AppState>,
+    path: PrPath,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let result = async {
+        let gh = client(&state).await?;
+        let pr = pr_from(path)?;
+        // An empty or `null` body is a close with no comment, as for merge.
+        let value: Value = if body.is_empty() {
+            Value::Null
+        } else {
+            json_body(&body)?
+        };
+        let close_body: CloseBody = if value.is_null() {
+            CloseBody::default()
+        } else {
+            serde_json::from_value(value).map_err(|e| ApiError::bad_request(e.to_string()))?
+        };
+        let comment = close_body.comment.as_deref();
+        if comment.is_some_and(|c| c.chars().count() > MAX_BODY_CHARS) {
+            return Err(ApiError::bad_request("comment is too long").into());
+        }
+        let db = db(&state)?;
+        gh.close_pull_request_with_optional_comment(&pr.owner, &pr.repo, pr.number, comment)
+            .await?;
+        retire_guide(&db, &pr.pr_ref()).await;
         Ok(ok())
     }
     .await;

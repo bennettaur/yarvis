@@ -132,6 +132,11 @@ struct ReviewPrActionsRow: View {
                 if controls.disableAuto {
                     Button("Cancel auto-merge") { bar.disableAutoMerge() }.disabled(bar.busy).help(blocked)
                 }
+                if canClosePr(pr.ref, status: status) {
+                    Button("Close") { bar.prompt = bar.prompt == .close ? nil : .close }
+                        .disabled(bar.busy)
+                        .help(bar.busy ? blocked : "Close this PR without merging, with an optional comment")
+                }
                 Spacer()
                 Button { pr.refreshProvider() } label: { Text("↻") }
                     .help("Read the pull request again")
@@ -183,12 +188,16 @@ struct ReviewPrActionsRow: View {
 
     private func promptRow(_ prompt: ReviewPrBarModel.Prompt) -> some View {
         let required = prompt == .requestChanges
+        let (placeholder, confirm) = switch prompt {
+        case .approve: ("Optional comment for the approval…", "Approve")
+        case .requestChanges: ("What needs to change?", "Submit")
+        case .close: ("Optional comment explaining why…", "Close pull request")
+        }
         return HStack(alignment: .top) {
-            TextField(required ? "What needs to change?" : "Optional comment for the approval…",
-                      text: $bar.promptBody, axis: .vertical)
+            TextField(placeholder, text: $bar.promptBody, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...6)
-            Button(required ? "Submit" : "Approve") { bar.submitPrompt() }
+            Button(confirm) { bar.submitPrompt() }
                 .disabled(bar.busy || (required && bar.promptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             Button("Cancel") {
                 bar.prompt = nil

@@ -143,6 +143,13 @@ loading, or a push landed as it loaded, merging is refused until it reloads.
 GitHub lists at most 3,000 changed files. A bigger PR shows those and says
 the rest aren't shown, and you merge it on GitHub instead.
 
+**Close** in the header closes an open GitHub PR without merging it. It
+opens a box for an optional comment, and nothing happens until you press
+**Close pull request**. The comment is posted first, so if GitHub refuses
+it the PR stays open. If the comment posts but the close fails, the comment
+stays on the PR, and pressing Close again posts it a second time. Azure
+DevOps PRs don't offer it yet.
+
 Yarvis's own assistant and agent runs see the whole file list too, and are
 told when a provider cut it short.
 

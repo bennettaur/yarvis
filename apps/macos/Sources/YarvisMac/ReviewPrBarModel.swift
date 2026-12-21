@@ -17,7 +17,7 @@ final class ReviewPrBarModel {
     let prId: String
     private var stopped = false
 
-    enum Prompt: Equatable { case approve, requestChanges }
+    enum Prompt: Equatable { case approve, requestChanges, close }
 
     /// The open comment prompt, if any.
     var prompt: Prompt?
@@ -130,6 +130,10 @@ final class ReviewPrBarModel {
             run({ client, ref, seen in
                 try await client.applyReviewAction(ref, .requestChanges, body: body, seen: seen)
             }, afterReview: true)
+        case .close:
+            run({ client, ref, _ in
+                try await client.closePr(ref, comment: body.isEmpty ? nil : body)
+            }, afterReview: false)
         }
     }
 
