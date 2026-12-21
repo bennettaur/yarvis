@@ -28,6 +28,11 @@ extension YarvisClient {
         try await send("POST", Self.headsDownPath("/resume"), body: .object([:]))
     }
 
+    /// Runs a pass now. Refused when no pass could start.
+    public func wakeHeadsDown() async throws {
+        try await send("POST", Self.headsDownPath("/wake"), body: .object([:]))
+    }
+
     /// Drops every open work stream, deletes the user's messages and dismisses
     /// open questions. Refused while a run is going and not paused.
     public func clearHeadsDown() async throws {
@@ -45,8 +50,9 @@ extension YarvisClient {
         try await get(HeadsDownConfig.self, Self.headsDownPath("/config"))
     }
 
-    public func saveHeadsDownConfig(_ config: HeadsDownConfig) async throws {
-        try await send("PUT", Self.headsDownPath("/config"), body: config.body)
+    /// `saved` is the config the form started from; see `HeadsDownConfig.body(saved:)`.
+    public func saveHeadsDownConfig(_ config: HeadsDownConfig, saved: HeadsDownConfig) async throws {
+        try await send("PUT", Self.headsDownPath("/config"), body: config.body(saved: saved))
     }
 
     public func headsDownAllowedTools() async throws -> [HeadsDownAllowedTool] {
@@ -146,6 +152,11 @@ extension YarvisClient {
         try await send("PATCH", Self.sidecar("/api/work-streams/\(encodePathSegment(id))"), body: .object(body))
     }
 
+    /// Review prep's PRs, shown on the Overview.
+    public func reviewStream() async throws -> ReviewStream {
+        try await get(ReviewStream.self, Self.sidecar("/api/review-prep/stream"))
+    }
+
     // MARK: Live
 
     /// Live updates for the page. Forward only: after it drops, read the lists again.
@@ -164,6 +175,7 @@ public struct HeadsDownLoad: Sendable {
     public var messages: [HeadsDownMessage]?
     public var autoApprovals: [HeadsDownQuestion]?
     public var routines: HeadsDownRoutines?
+    public var reviewStream: ReviewStream?
     /// Why the first of the main lists (state, questions, streams, passes,
     /// messages) failed. Auto-approvals only add to the page, so a failed read
     /// of them leaves the last list up without an error; routines show their
@@ -180,6 +192,7 @@ public struct HeadsDownLoad: Sendable {
         async let messages = outcome { try await client.headsDownMessages() }
         async let approvals = outcome { try await client.headsDownAutoApprovals() }
         async let routines = outcome { try await client.headsDownRoutines() }
+        async let reviewStream = outcome { try await client.reviewStream() }
 
         var load = HeadsDownLoad()
         var failures: [String] = []
@@ -193,7 +206,9 @@ public struct HeadsDownLoad: Sendable {
         load.passes = main(await passes)
         load.messages = main(await messages)
         load.failure = failures.first
+        // Like auto-approvals, the review stream only adds to the page.
         load.autoApprovals = try? (await approvals).get()
+        load.reviewStream = try? (await reviewStream).get()
         switch await routines {
         case .success(let r): load.routines = r
         case .failure(let e): load.routinesFailure = e.localizedDescription

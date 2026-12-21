@@ -171,6 +171,37 @@ extension YarvisClient {
         try await send("POST", Self.repoPath(id, workspaceRepoId, "/track-branch"))
     }
 
+    /// Hands the PR's failing checks to the workspace's coding agent. A
+    /// `needs_confirm` answer asks again with `confirm` true.
+    public func fixPrChecks(_ ref: PrRef, confirm: Bool) async throws -> AgentHandOff {
+        try await post(AgentHandOff.self, Self.sidecar("/api/pr/fix-checks"),
+                       body: .object(["ref": ref.json, "confirm": .bool(confirm)]))
+    }
+
+    // MARK: Stack
+
+    /// The stacked PRs the worktree's branch belongs to: GitHub for each
+    /// layer's status, `gh stack` in the worktree for the grouping.
+    public func workspaceRepoStack(id: String, repo workspaceRepoId: String,
+                                   worktree: String? = nil) async throws -> WorkspaceStack {
+        try await get(WorkspaceStack.self, Self.repoPath(id, workspaceRepoId, "/stack\(Self.worktreeQuery(worktree))"))
+    }
+
+    /// Merges the stack up to `upTo`. `expect` is the plan the user confirmed;
+    /// the server refuses when the stack no longer matches it. A nil method
+    /// leaves `gh` on the repo's last-used one.
+    public func mergeWorkspaceRepoStack(id: String, repo workspaceRepoId: String, upTo: Int, expect: [Int],
+                                        method: MergeMethod?, worktree: String? = nil) async throws -> StackMergeResult {
+        var body: [String: JSONValue] = [
+            "upTo": .number(Double(upTo)),
+            "expect": .array(expect.map { .number(Double($0)) }),
+        ]
+        if let method { body["method"] = .string(method.rawValue) }
+        if let worktree { body["worktree"] = .string(worktree) }
+        return try await post(StackMergeResult.self, Self.repoPath(id, workspaceRepoId, "/stack/merge"),
+                              body: .object(body))
+    }
+
     // MARK: Review comments
 
     public func reviewComments(workspaceId: String) async throws -> [ReviewComment] {

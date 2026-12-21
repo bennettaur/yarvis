@@ -50,7 +50,9 @@ export type AttentionNavTarget =
       workspaceId: string;
       prId: string;
       tab?: "verification" | "since-review";
-    };
+    }
+  /** A factory run, on the Factory page. */
+  | { type: "factory"; runId: string };
 
 export interface AttentionItem {
   id: string;
@@ -186,6 +188,8 @@ export interface PermissionRequest {
   permissionMode: string | null;
   lastReply: string | null;
   lastPrompt: string | null;
+  /** Why the agent says it is calling one of Yarvis's own MCP tools: its claim, not the user's. */
+  purpose: string | null;
   createdAt: string;
 }
 

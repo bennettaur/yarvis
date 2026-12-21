@@ -8,18 +8,13 @@ type BranchList = string[] | "loading" | "error";
 export type BranchOption = { label: string; value: string };
 
 /**
- * Builds the option list for a query: the "New branch" reset followed by the
- * branches matching the typed text (case-insensitive substring). A query equal
- * to the committed value counts as "not searching", so the full list shows once
- * a branch is picked.
+ * Builds the option list for a search: the "New branch" reset followed by the
+ * branches matching it (case-insensitive substring). An empty search lists all.
  */
-export function filterBranches(branches: BranchList, query: string, value: string): BranchOption[] {
+export function filterBranches(branches: BranchList, search: string): BranchOption[] {
   const list = Array.isArray(branches) ? branches : [];
-  const normalizedQuery = query.trim().toLowerCase();
-  const searching = normalizedQuery !== "" && normalizedQuery !== value.toLowerCase();
-  const matches = searching
-    ? list.filter((branch) => branch.toLowerCase().includes(normalizedQuery))
-    : list;
+  const normalized = search.trim().toLowerCase();
+  const matches = normalized ? list.filter((b) => b.toLowerCase().includes(normalized)) : list;
   return [
     { label: NEW_BRANCH_LABEL, value: "" },
     ...matches.map((branch) => ({ label: branch, value: branch })),
@@ -27,10 +22,10 @@ export function filterBranches(branches: BranchList, query: string, value: strin
 }
 
 /**
- * A text-filterable branch picker: the user can type to search the repo's
- * remote branches instead of scrolling a plain dropdown. The committed value is
- * always either an existing branch name or "" (the "New branch" default) — the
- * typed text is a search query, not a free-form branch name.
+ * A branch field that takes any name, suggesting the repo's remote branches as
+ * the user types. It stays usable while the list loads or after it fails: the
+ * typed name is the value, and the server finds out whether it exists. "" means
+ * "New branch".
  */
 export default function BranchCombobox({
   branches,
@@ -41,26 +36,21 @@ export default function BranchCombobox({
   value: string;
   onChange: (value: string) => void;
 }) {
-  const loading = branches === "loading";
-  const errored = branches === "error";
-
-  // `query` holds the text in the input; it diverges from the committed `value`
-  // only while the user is actively typing a search.
-  const [query, setQuery] = useState("");
+  // False until the user types, so reopening on a picked branch lists them all.
+  const [hasTyped, setHasTyped] = useState(false);
   const [open, setOpen] = useState(false);
-  const [highlight, setHighlight] = useState(0);
+  // -1 highlights nothing, so Enter keeps what was typed.
+  const [highlight, setHighlight] = useState(-1);
   // Unique per instance so multiple repos rendering the form don't collide on
   // the same DOM id for the aria-controls / active-descendant wiring.
   const listId = useId();
   const optionId = (index: number) => `${listId}-opt-${index}`;
+  const listShown = open && Array.isArray(branches);
 
-  // Keep the input showing the committed branch whenever the field isn't being
-  // edited, so an external change (or a revert on blur) stays reflected.
-  useEffect(() => {
-    if (!open) setQuery(value);
-  }, [value, open]);
-
-  const options = useMemo(() => filterBranches(branches, query, value), [branches, query, value]);
+  const options = useMemo(
+    () => filterBranches(branches, hasTyped ? value : ""),
+    [branches, hasTyped, value],
+  );
 
   // Scroll the highlighted option into view when keyboard navigation moves it
   // past the listbox's fixed-height scroll window.
@@ -69,20 +59,16 @@ export default function BranchCombobox({
       document.getElementById(`${listId}-opt-${highlight}`)?.scrollIntoView({ block: "nearest" });
   }, [open, highlight, listId]);
 
-  const close = () => {
-    setOpen(false);
-    setQuery(value);
+  const openList = () => {
+    setOpen(true);
+    setHasTyped(false);
+    setHighlight(-1);
   };
 
   const commit = (next: string) => {
     onChange(next);
-    setQuery(next);
+    setHasTyped(false);
     setOpen(false);
-  };
-
-  const openList = () => {
-    setOpen(true);
-    setHighlight(0);
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -90,23 +76,25 @@ export default function BranchCombobox({
       openList();
       return;
     }
-    if (e.key === "ArrowDown") {
+    // A hidden list takes no highlight, or Enter would pick a row once it arrives.
+    if (e.key === "ArrowDown" && listShown) {
       e.preventDefault();
       setHighlight((index) => Math.min(index + 1, options.length - 1));
-    } else if (e.key === "ArrowUp") {
+    } else if (e.key === "ArrowUp" && listShown) {
       e.preventDefault();
       setHighlight((index) => Math.max(index - 1, 0));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      const picked = options[highlight];
+      const picked = listShown ? options[highlight] : undefined;
       if (picked) commit(picked.value);
+      else setOpen(false);
     } else if (e.key === "Escape") {
-      close();
+      setOpen(false);
     }
   };
 
   // filterBranches always prepends the "New branch" reset, so a lone option
-  // means the query matched none of the available branches.
+  // means the search matched none of the available branches.
   const noMatches = options.length === 1;
 
   return (
@@ -114,28 +102,27 @@ export default function BranchCombobox({
       <input
         type="text"
         role="combobox"
-        aria-expanded={open}
+        aria-expanded={listShown}
         aria-controls={listId}
         aria-autocomplete="list"
-        aria-activedescendant={open ? optionId(highlight) : undefined}
-        value={query}
-        disabled={loading || errored}
+        aria-activedescendant={listShown && highlight >= 0 ? optionId(highlight) : undefined}
+        value={value}
         placeholder={NEW_BRANCH_LABEL}
         aria-label="Branch to start the new worktree from"
         onFocus={openList}
-        // Close and revert when focus leaves the field (click-away or Tab-out).
         // Options commit on mousedown with preventDefault, so a pick keeps focus
         // and never triggers this blur.
-        onBlur={close}
+        onBlur={() => setOpen(false)}
         onChange={(e) => {
-          setQuery(e.target.value);
+          onChange(e.target.value);
+          setHasTyped(true);
           setOpen(true);
-          setHighlight(0);
+          setHighlight(-1);
         }}
         onKeyDown={onKeyDown}
-        className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-sm outline-none focus:border-zinc-500 disabled:opacity-60"
+        className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-sm outline-none focus:border-zinc-500"
       />
-      {open && !loading && !errored && (
+      {listShown && (
         <div
           id={listId}
           role="listbox"

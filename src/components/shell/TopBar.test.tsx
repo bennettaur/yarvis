@@ -1,6 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import type { AttentionItem } from "../../lib/attention";
-import { loadAttentionAnimation } from "../../lib/attentionAnimation";
 import { mountForInteraction, renderToHtml } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 
@@ -48,6 +47,9 @@ afterAll(() => {
 });
 
 const TopBar = (await import("./TopBar")).default;
+// Imported after the stub, like TopBar: Bun can load a fresh copy of a module
+// that depends on a mocked one, and this has to be the copy TopBar reads.
+const { loadAttentionAnimation } = await import("../../lib/attentionAnimation");
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 

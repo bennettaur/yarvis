@@ -283,6 +283,8 @@ pub async fn find_resumable_with(
          FROM workspace_agent_sessions s
          JOIN workspaces w ON w.id = s.workspace_id
          WHERE w.status = 'active'
+           -- A container build's session comes back through the factory's tick.
+           AND NOT w.code_in_container
            AND s.session_key = 'ws-claude:' || s.workspace_id::text
          ORDER BY s.started_at DESC"
     ))

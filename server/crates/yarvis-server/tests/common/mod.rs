@@ -8,6 +8,7 @@
 pub mod features;
 pub mod git;
 pub mod pty;
+pub mod security_key;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -126,11 +127,27 @@ impl Harness {
         token: Option<&str>,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        self.call_from(None, method, path, token, body).await
+    }
+
+    /// Like [`Harness::call`], from a page whose origin a browser would
+    /// send in `Origin`.
+    pub async fn call_from(
+        &self,
+        origin: Option<&str>,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
             .header("content-type", "application/json")
             .header("host", "localhost");
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
         if let Some(token) = token {
             request = request.header("authorization", format!("Bearer {token}"));
         }

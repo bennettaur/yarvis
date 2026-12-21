@@ -57,7 +57,7 @@ private struct ReviewListRow: View {
         HStack(spacing: 8) {
             Button(action: open) {
                 HStack(spacing: 8) {
-                    Text(workspace.name).fontWeight(.medium).lineLimit(1)
+                    Text(workspace.name).fontWeight(.medium).lineLimit(1).help(workspace.name)
                     if workspace.prs.isEmpty {
                         Text("No PRs").font(.caption).foregroundStyle(.secondary)
                     }
@@ -202,6 +202,6 @@ struct ReviewConfirmSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 440)
+        .frame(minWidth: 400, idealWidth: 440)
     }
 }

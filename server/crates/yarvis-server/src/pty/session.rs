@@ -501,6 +501,22 @@ impl Session {
         }
     }
 
+    /// Whether the session's own child, rather than anything it started,
+    /// leads the PTY's foreground process group while still running.
+    pub fn child_leads_foreground(&self) -> bool {
+        #[cfg(unix)]
+        {
+            let fg = lock(&self.master).process_group_leader();
+            let leads =
+                matches!((fg, self.shell_pid), (Some(fg), Some(pid)) if fg > 0 && fg as u32 == pid);
+            leads && self.is_running()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
     pub fn kill(&self) {
         let _ = lock(&self.killer).kill();
     }
