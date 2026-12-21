@@ -153,6 +153,37 @@ public func prGlance(_ pr: WorkspaceSummaryPr) -> PrGlance {
     return .open
 }
 
+public func prGlance(_ pr: WorkspaceRepoPr) -> PrGlance {
+    prGlance(WorkspaceSummaryPr(repoName: "", prNumber: pr.prNumber ?? 0, prState: pr.prState, isDraft: pr.isDraft,
+                                mergeable: pr.mergeable, checkRollup: pr.checkRollup,
+                                reviewDecision: pr.reviewDecision))
+}
+
+public struct PrGlanceCount: Sendable, Equatable {
+    public var glance: PrGlance
+    public var count: Int
+}
+
+/// How many PRs are in each state, most pressing first, leaving out empty states.
+public func prGlanceCounts(_ prs: [WorkspaceRepoPr]) -> [PrGlanceCount] {
+    let mostPressingFirst: [PrGlance] = [.conflicts, .checksFailing, .changesRequested, .readyToMerge,
+                                         .checksRunning, .approved, .open, .draft, .merged, .closed]
+    let glances = prs.map { prGlance($0) }
+    return mostPressingFirst.compactMap { glance in
+        let count = glances.filter { $0 == glance }.count
+        return count > 0 ? PrGlanceCount(glance: glance, count: count) : nil
+    }
+}
+
+/// A repo with more PRs than this shows only its main one until asked for the rest.
+let maxPrsShown = 3
+
+/// A repo's PRs split into those always shown and those folded behind a
+/// button. Past `maxPrsShown`, only the main PR, which the server lists first, stays.
+public func foldPrs(_ prs: [WorkspaceRepoPr]) -> (shown: [WorkspaceRepoPr], folded: [WorkspaceRepoPr]) {
+    prs.count <= maxPrsShown ? (prs, []) : (Array(prs.prefix(1)), Array(prs.dropFirst()))
+}
+
 /// The badge's tooltip, such as `api #12 checks failing`.
 public func prGlanceTooltip(_ pr: WorkspaceSummaryPr) -> String {
     "\(pr.repoName) #\(pr.prNumber) \(prGlance(pr).label)"

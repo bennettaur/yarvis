@@ -125,6 +125,31 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         let pr = WorkspaceSummaryPr(repoName: "api", prNumber: 7, checkRollup: "failure")
         #expect(prGlanceTooltip(pr) == "api #7 checks failing")
     }
+
+    @Test func prGlanceCountsCoverEveryStateMostPressingFirst() {
+        let counts = prGlanceCounts([
+            WorkspaceRepoPr(prNumber: 1, prState: "closed"), WorkspaceRepoPr(prNumber: 2, prState: "merged"),
+            WorkspaceRepoPr(prNumber: 3, isDraft: true), WorkspaceRepoPr(prNumber: 4),
+            WorkspaceRepoPr(prNumber: 5, mergeable: "blocked", reviewDecision: "approved"),
+            WorkspaceRepoPr(prNumber: 6, checkRollup: "pending"),
+            WorkspaceRepoPr(prNumber: 7, mergeable: "clean", reviewDecision: "approved"),
+            WorkspaceRepoPr(prNumber: 8, reviewDecision: "changes_requested"),
+            WorkspaceRepoPr(prNumber: 9, checkRollup: "failure"), WorkspaceRepoPr(prNumber: 10, mergeable: "dirty"),
+        ])
+        #expect(counts.map(\.glance) == [.conflicts, .checksFailing, .changesRequested, .readyToMerge, .checksRunning,
+                                         .approved, .open, .draft, .merged, .closed])
+        #expect(counts.allSatisfy { $0.count == 1 })
+    }
+
+    @Test func moreThanThreePrsFoldBehindTheMainOne() {
+        let prs = [WorkspaceRepoPr(prNumber: 9), WorkspaceRepoPr(prNumber: 8, prState: "merged"),
+                   WorkspaceRepoPr(prNumber: 7, prState: "merged"), WorkspaceRepoPr(prNumber: 6, checkRollup: "failure")]
+        #expect(foldPrs(Array(prs.prefix(3))).folded.isEmpty)
+        #expect(foldPrs(prs).shown.map(\.prNumber) == [9])
+        #expect(foldPrs(prs).folded.map(\.prNumber) == [8, 7, 6])
+        #expect(prGlanceCounts(foldPrs(prs).folded) == [PrGlanceCount(glance: .checksFailing, count: 1),
+                                                       PrGlanceCount(glance: .merged, count: 2)])
+    }
 }
 
 @Suite struct WorkspaceRulesTests {

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import type { StackEntry } from "./pr/types";
-import { prGlance, prGlanceBadge, stackEntryBadge, stackEntryGlance } from "./prGlance";
+import {
+  prGlance,
+  prGlanceBadge,
+  prGlanceCounts,
+  stackEntryBadge,
+  stackEntryGlance,
+} from "./prGlance";
 import type { WorkspaceSummaryPr } from "./workspaces";
 
 const PR: WorkspaceSummaryPr = {
@@ -12,6 +18,37 @@ const PR: WorkspaceSummaryPr = {
   checkRollup: "success",
   reviewDecision: "review_required",
 };
+
+describe("prGlanceCounts", () => {
+  it("counts every state a PR can be in, most pressing first", () => {
+    const counts = prGlanceCounts([
+      { ...PR, prState: "closed" },
+      { ...PR, prState: "merged" },
+      { ...PR, prState: "merged" },
+      { ...PR, isDraft: true },
+      PR,
+      { ...PR, reviewDecision: "approved", mergeable: "blocked" },
+      { ...PR, checkRollup: "pending" },
+      { ...PR, reviewDecision: "approved" },
+      { ...PR, reviewDecision: "changes_requested" },
+      { ...PR, checkRollup: "failure" },
+      { ...PR, mergeable: "dirty" },
+    ]);
+
+    expect(counts.map(({ glance, count }) => [glance, count])).toEqual([
+      ["conflicts", 1],
+      ["checks_failing", 1],
+      ["changes_requested", 1],
+      ["ready_to_merge", 1],
+      ["checks_running", 1],
+      ["approved", 1],
+      ["open", 1],
+      ["draft", 1],
+      ["merged", 2],
+      ["closed", 1],
+    ]);
+  });
+});
 
 describe("prGlance", () => {
   it("reports an open PR nobody has reviewed as awaiting review", () => {
