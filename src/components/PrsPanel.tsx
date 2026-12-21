@@ -149,14 +149,14 @@ async function loadProviderLists(provider: Provider): Promise<ProviderLists> {
   };
 }
 
+const filterChipClass = (active: boolean) =>
+  active ? "font-medium text-sky-400" : "hover:text-zinc-100";
+
 /**
  * The "Reviewing" tab is GitHub-only: it needs both the user's GitHub
  * comment/review history and a per-PR view of their own reviews, neither of
  * which the Azure DevOps integration exposes.
  */
-const filterChipClass = (active: boolean) =>
-  active ? "font-medium text-sky-400" : "hover:text-zinc-100";
-
 function tabsFor(provider: Provider): { key: PrsTabKey; label: string }[] {
   return [
     { key: "mine", label: "My PRs" },
@@ -199,6 +199,8 @@ export default function PrsPanel({
   const [filterLoading, setFilterLoading] = useState(false);
   const [filterError, setFilterError] = useState<string | null>(null);
   const filterRun = useRef(0);
+  // The same id as `activeFilterId`, readable from callbacks that outlive a render.
+  const activeFilterIdRef = useRef<string | null>(null);
   const [newGhFilter, setNewGhFilter] = useState({ name: "", query: "" });
   const [newAzFilter, setNewAzFilter] = useState<{
     name: string;
@@ -313,6 +315,7 @@ export default function PrsPanel({
 
   const clearFilter = useCallback(() => {
     filterRun.current++;
+    activeFilterIdRef.current = null;
     setActiveFilterId(null);
     setFilterResults(null);
     setFilterLoading(false);
@@ -393,6 +396,7 @@ export default function PrsPanel({
 
   const runFilter = useCallback(async (id: string, search: () => Promise<PrSummary[]>) => {
     const run = ++filterRun.current;
+    activeFilterIdRef.current = id;
     setActiveFilterId(id);
     setFilterLoading(true);
     setFilterError(null);
@@ -420,23 +424,34 @@ export default function PrsPanel({
 
   const addGhFilter = useCallback(async () => {
     if (!newGhFilter.name.trim() || !newGhFilter.query.trim()) return;
-    const created = await ghCreateFilter(newGhFilter.name.trim(), newGhFilter.query.trim());
-    setNewGhFilter({ name: "", query: "" });
-    await listsRes.refresh();
-    // Show what the new filter finds, so adding one does something visible.
-    void runGhFilter(created);
+    const run = filterRun.current;
+    try {
+      const created = await ghCreateFilter(newGhFilter.name.trim(), newGhFilter.query.trim());
+      setNewGhFilter({ name: "", query: "" });
+      // Show what the new filter finds, so adding one does something visible —
+      // unless the user moved to another filter or provider while it saved.
+      if (run === filterRun.current) void runGhFilter(created);
+      await listsRes.refresh();
+    } catch (e) {
+      setFilterError(e instanceof Error ? e.message : "Couldn't add the filter.");
+    }
   }, [newGhFilter, listsRes.refresh, runGhFilter]);
 
   const addAzFilter = useCallback(async () => {
     if (!newAzFilter.name.trim()) return;
-    const created = await azCreateFilter(
-      newAzFilter.name.trim(),
-      newAzFilter.scope,
-      newAzFilter.project.trim() || null,
-    );
-    setNewAzFilter({ name: "", scope: "mine", project: "" });
-    await listsRes.refresh();
-    void runAzFilter(created);
+    const run = filterRun.current;
+    try {
+      const created = await azCreateFilter(
+        newAzFilter.name.trim(),
+        newAzFilter.scope,
+        newAzFilter.project.trim() || null,
+      );
+      setNewAzFilter({ name: "", scope: "mine", project: "" });
+      if (run === filterRun.current) void runAzFilter(created);
+      await listsRes.refresh();
+    } catch (e) {
+      setFilterError(e instanceof Error ? e.message : "Couldn't add the filter.");
+    }
   }, [newAzFilter, listsRes.refresh, runAzFilter]);
 
   const visibleProviders = useMemo(
@@ -573,7 +588,7 @@ export default function PrsPanel({
                     <DeleteFilterButton
                       onDelete={async () => {
                         await ghDeleteFilter(f.id);
-                        if (activeFilterId === f.id) clearFilter();
+                        if (activeFilterIdRef.current === f.id) clearFilter();
                         await listsRes.refresh();
                       }}
                     />
@@ -626,7 +641,7 @@ export default function PrsPanel({
                     <DeleteFilterButton
                       onDelete={async () => {
                         await azDeleteFilter(f.id);
-                        if (activeFilterId === f.id) clearFilter();
+                        if (activeFilterIdRef.current === f.id) clearFilter();
                         await listsRes.refresh();
                       }}
                     />
