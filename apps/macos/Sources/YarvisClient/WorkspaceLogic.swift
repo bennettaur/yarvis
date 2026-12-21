@@ -175,10 +175,13 @@ public func prGlanceCounts(_ prs: [WorkspaceRepoPr]) -> [PrGlanceCount] {
     }
 }
 
+/// A repo with more PRs than this shows only its main one until asked for the rest.
+let maxPrsShown = 3
+
 /// A repo's PRs split into those always shown and those folded behind a
-/// button. Past three, only the main PR, which the server lists first, stays.
+/// button. Past `maxPrsShown`, only the main PR, which the server lists first, stays.
 public func foldPrs(_ prs: [WorkspaceRepoPr]) -> (shown: [WorkspaceRepoPr], folded: [WorkspaceRepoPr]) {
-    prs.count <= 3 ? (prs, []) : (Array(prs.prefix(1)), Array(prs.dropFirst()))
+    prs.count <= maxPrsShown ? (prs, []) : (Array(prs.prefix(1)), Array(prs.dropFirst()))
 }
 
 /// The badge's tooltip, such as `api #12 checks failing`.

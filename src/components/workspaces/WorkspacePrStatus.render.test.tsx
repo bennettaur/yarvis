@@ -388,7 +388,9 @@ describe("WorkspacePrStatus with many PRs", () => {
     button(host, "▸ Show 3 more PRs")?.click();
     await waitFor(() => rows(host).length === 4, "the folded PRs");
     expect(rows(host)).toEqual(["#9", "#8", "#7", "#6"]);
-    expect(host.querySelectorAll("[data-testid=workspace-more-prs] > div")).toHaveLength(3);
+    expect(
+      host.querySelectorAll("[data-testid=workspace-more-prs] [data-testid=workspace-pr]"),
+    ).toHaveLength(3);
 
     button(host, "▾ Hide 3 PRs")?.click();
     await waitFor(() => rows(host).length === 1, "the PRs to fold again");

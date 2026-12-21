@@ -114,7 +114,10 @@ const GLANCE_BADGES: Record<PrGlance, { icon: string; label: string; className: 
   unknown: { icon: "?", label: "status unavailable", className: "text-zinc-500" },
 };
 
-/** What the user would act on first, down to what needs nothing. */
+/**
+ * What the user would act on first, down to what needs nothing. Holds every
+ * state {@link prGlance} returns; the others belong to stack layers only.
+ */
 const MOST_PRESSING_FIRST: PrGlance[] = [
   "conflicts",
   "checks_failing",

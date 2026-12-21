@@ -56,7 +56,7 @@ fun workspaceStatusHelp(status: String): String = when (status) {
     else -> status
 }
 
-/** A PR's state at a glance, most pressing first. */
+/** A PR's state at a glance. */
 enum class PrGlance(val icon: String, val label: String) {
     Merged("◆", "merged"),
     Closed("⊘", "closed"),
@@ -116,15 +116,18 @@ fun prGlanceCounts(prs: List<WorkspaceRepoPr>): List<Pair<PrGlance, Int>> {
     return mostPressingFirst.mapNotNull { glance -> counts[glance]?.let { glance to it } }
 }
 
+/** A repo with more PRs than this shows only its main one until asked for the rest. */
+private const val MAX_PRS_SHOWN = 3
+
 data class FoldedPrs(val shown: List<WorkspaceRepoPr>, val folded: List<WorkspaceRepoPr>)
 
 /**
  * A repo's PRs split into those always shown and those folded behind a
- * button. Past three, only the main PR, which the server lists first, stays.
+ * button. Past [MAX_PRS_SHOWN], only the main PR, which the server lists first, stays.
  */
 fun foldPrs(prs: List<WorkspaceRepoPr>): FoldedPrs {
     val numbered = prs.filter { it.prNumber != null }
-    return if (numbered.size <= 3) FoldedPrs(numbered, emptyList()) else FoldedPrs(numbered.take(1), numbered.drop(1))
+    return if (numbered.size <= MAX_PRS_SHOWN) FoldedPrs(numbered, emptyList()) else FoldedPrs(numbered.take(1), numbered.drop(1))
 }
 
 /** Read aloud for a list row's badge, such as `api #12 checks failing`. */
