@@ -491,7 +491,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   config and every tool allowed, like the session that sent it. That is
   deliberate: what keeps it from the session's work is the worktree, added
   through `add_extra_worktree` (so only a proven terminal can queue one, and
-  never a locked builder's) on a branch no other live task holds. The
+  never an app or locked builder's) on a branch no other live task holds. The
   harness's process is recorded on the task's row, and a later task on the
   branch, an archive and the sweep after a crash all see it ended before they
   touch the worktree. The queue is one table for the whole

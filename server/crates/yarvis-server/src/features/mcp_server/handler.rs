@@ -343,8 +343,6 @@ fn with_validity(mut out: Map<String, Value>, record: &MemoryRecord) -> Map<Stri
     out
 }
 
-/// The schema already checked the shape, so this only fails on a uuid that
-/// is shaped right but not valid.
 /// An argument's trimmed text, or `None` when it is blank.
 fn filled(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
@@ -370,9 +368,16 @@ fn work_view(work: &Value) -> Value {
         view["commits"] = json!(fence(&lines.join("\n"), &nonce, OFFLOAD_COMMITS_TAG));
         view["warning"] = json!(untrusted_warning(&nonce, OFFLOAD_COMMITS_TAG));
     }
+    if work.get("commits").is_none() {
+        view["note"] = json!(
+            "Its commits aren't known. If it was just stopped, ask again in a few seconds; otherwise look at the branch."
+        );
+    }
     view
 }
 
+/// The schema already checked the shape, so this only fails on a uuid that
+/// is shaped right but not valid.
 fn offload_task_id(raw: &str) -> Result<Uuid, Failure> {
     Uuid::parse_str(raw).map_err(|_| Failure::Caller(NO_SUCH_OFFLOAD_TASK.into()))
 }
@@ -483,14 +488,14 @@ impl Call {
         branch: Option<&str>,
     ) -> Result<(String, String), Failure> {
         let workspace_id = self.workspace_id();
-        // A locked factory builder is confined to its sandbox, and the
-        // harness would run outside it.
+        // A factory builder on a GitHub App repo is kept from the user's git
+        // and GitHub logins, and the harness would run with them.
         let builder = workspace_builder_kind(&self.state().db, workspace_id)
             .await
             .map_err(internal)?;
-        if builder == BuilderKind::Locked {
+        if builder != BuilderKind::No {
             return Err(Failure::Caller(
-                "This workspace's builder is locked, so it can't send harness tasks.".into(),
+                "This workspace's builder works without the user's own logins, so it can't send harness tasks.".into(),
             ));
         }
         resolve_target(self.state(), workspace_id, filled(repo), filled(branch))

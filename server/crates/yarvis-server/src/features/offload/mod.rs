@@ -79,6 +79,11 @@ impl State {
         self.running().remove(&id);
     }
 
+    /// The tasks this instance is running.
+    fn running_ids(&self) -> Vec<Uuid> {
+        self.running().keys().copied().collect()
+    }
+
     /// Stops a task this instance runs. One another instance runs stops at
     /// that instance's next heartbeat, when it sees the row was cancelled.
     pub fn cancel_local(&self, id: Uuid) {

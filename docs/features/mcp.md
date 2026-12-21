@@ -393,12 +393,16 @@ without asking. It is told to commit on its branch and push with
 `git push --force-with-lease`, unless the task says otherwise. Its answer
 comes back with `work`: the worktree, the branch, the commits it made
 (sha and subject) and whether the remote has them. A task that failed, timed
-out or was cancelled has `work` too, since it may have pushed something.
+out or was cancelled has `work` too, since it may have pushed something. A
+cancelled one lists its commits once its harness has stopped, a few seconds
+later.
 Archiving the workspace stops its tasks.
 
 Only one of the workspace's own terminals can queue a harness task, since it
-adds a worktree as `add_worktree` does. A locked factory builder's can't. Two
-tasks can't wait or run on the same branch at once.
+adds a worktree as `add_worktree` does. A factory builder's can't on
+a repo that builds as the GitHub App, since the harness would have the git and
+GitHub logins that builder is kept from. Two tasks can't wait or run on the
+same branch at once.
 
 A task belongs to the workspace whose session queued it, and only a session
 of that workspace can check on it or cancel it. A session that names no

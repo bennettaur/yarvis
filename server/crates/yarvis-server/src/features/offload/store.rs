@@ -289,6 +289,18 @@ pub async fn heartbeat(db: &PgPool, id: Uuid) -> sqlx::Result<Option<TaskStatus>
     .await
 }
 
+/// Shows that this server's own tasks are alive, for a sweep that would
+/// otherwise take a server that slept for one that died.
+pub async fn touch_running(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE offload_tasks SET heartbeat_at = now() WHERE id = ANY($1) AND status = 'running'",
+    )
+    .bind(ids)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Records how a running task ended. A task cancelled meanwhile stays
 /// cancelled.
 pub async fn finish(db: &PgPool, id: Uuid, outcome: Result<String, String>) -> sqlx::Result<()> {
@@ -380,19 +392,16 @@ pub async fn harness_processes_in_workspace(
     .await
 }
 
-/// The harness processes `runner` left when it crashed: their tasks stopped
-/// showing they were alive.
-pub async fn abandoned_harness_processes(
-    db: &PgPool,
-    runner: &str,
-) -> sqlx::Result<Vec<HarnessProcess>> {
+/// The harness processes a crashed server left: their tasks stopped showing
+/// they were alive. Any instance's, since one that crashed may never be
+/// started again.
+pub async fn abandoned_harness_processes(db: &PgPool) -> sqlx::Result<Vec<HarnessProcess>> {
     sqlx::query_as(
         "SELECT id AS task_id, harness_pid AS pid, harness_pid_started_at AS started_at
          FROM offload_tasks
-         WHERE harness_pid IS NOT NULL AND runner = $1
-           AND heartbeat_at < now() - make_interval(secs => $2)",
+         WHERE harness_pid IS NOT NULL
+           AND heartbeat_at < now() - make_interval(secs => $1)",
     )
-    .bind(runner)
     .bind(STALE_AFTER_SECS as f64)
     .fetch_all(db)
     .await

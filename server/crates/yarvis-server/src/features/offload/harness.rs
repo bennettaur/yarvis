@@ -18,14 +18,14 @@ use uuid::Uuid;
 use yarvis_agent_cli::AgentRunEvent;
 use yarvis_agent_cli::opencode::OpenCodeEventParser;
 use yarvis_agent_cli::process::{
-    StreamingLaunch, kill_leftover_group, launch_streaming, process_start_time,
+    StreamingLaunch, launch_streaming, process_start_time, try_kill_leftover_group,
 };
 use yarvis_agent_cli::stream_json::{ProcessParser, StreamJsonParser};
 use yarvis_git::GitRunOptions;
 use yarvis_llm::error::redact_secrets;
 
 use super::config::{MAX_TIMEOUT_MINUTES, get_offload_config};
-use super::runner::{Executor, HEARTBEAT};
+use super::runner::{Executor, STOP_GRACE};
 use super::store::{self, HarnessProcess, OffloadTask, TaskStatus};
 use crate::AppState;
 use crate::features::agent_runs::service::configured_claude_program;
@@ -44,11 +44,6 @@ const MAX_COMMITS: usize = 50;
 
 /// Longest commit subject kept in a result.
 const MAX_SUBJECT_CHARS: usize = 200;
-
-/// How long a stopped harness gets to end by itself before it is killed.
-/// Covers another instance noticing the cancel at its next heartbeat, then
-/// `launch_streaming`'s own wait between SIGTERM and SIGKILL.
-const STOP_WAIT: Duration = Duration::from_secs(HEARTBEAT.as_secs() + 8);
 
 /// The tag the task's context is fenced in.
 const CONTEXT_TAG: &str = "offload-context";
@@ -122,10 +117,12 @@ async fn run_task(
     {
         launch.env.push(("SSH_AUTH_SOCK".into(), socket));
     }
-    end_earlier_harness(db, &task).await?;
+    end_earlier_harness(&state, db, &task).await?;
     let worktree = prepare_worktree(&state, &task).await?;
     let start = git(&state, &worktree.path, &["rev-parse", "HEAD"]).await?;
-    save_work(&state, db, &task, &worktree, &start).await;
+    // No commits or push state yet: a session reading a task that was just
+    // cancelled mustn't take "none so far" for the final list.
+    set_work(db, &task, &worktree_json(&worktree)).await;
     // The row is read too: a cancel sent through another instance reaches the
     // token only at the next heartbeat.
     let status = store::task_status(db, task.id, task.workspace_id)
@@ -137,15 +134,26 @@ async fn run_task(
 
     let prompt = harness_prompt(&task, &worktree);
     let secrets = secret_values(&launch.env);
-    let outcome = run_harness(db, task.id, launch, &worktree.path, prompt, cancel).await;
+    let outcome = run_harness(db, &task, launch, &worktree.path, prompt, cancel).await;
     save_work(&state, db, &task, &worktree, &start).await;
     outcome
         .map(|text| hide(&text, &secrets))
         .map_err(|e| hide(&e, &secrets))
 }
 
-/// Stores where the task works and what it has committed so far. Best effort:
-/// the task's own outcome matters more than its report.
+fn worktree_json(worktree: &Worktree) -> Value {
+    json!({ "worktree": worktree.path, "branch": worktree.branch })
+}
+
+/// Best effort: the task's own outcome matters more than its report.
+async fn set_work(db: &PgPool, task: &OffloadTask, work: &Value) {
+    if let Err(e) = store::set_work(db, task.id, work).await {
+        tracing::warn!("[offload] couldn't record task {}'s work: {e}", task.id);
+    }
+}
+
+/// Stores where the task worked and what it committed, once its harness is
+/// gone.
 async fn save_work(
     state: &AppState,
     db: &PgPool,
@@ -157,25 +165,24 @@ async fn save_work(
         commits_since(state, worktree, start),
         remote_has_head(state, worktree)
     );
-    let mut work = json!({
-        "worktree": worktree.path,
-        "branch": worktree.branch,
-        "pushed": pushed,
-    });
+    let mut work = worktree_json(worktree);
+    work["pushed"] = json!(pushed);
     match commits {
         Ok(commits) => work["commits"] = json!(commits),
         Err(e) => tracing::warn!("[offload] couldn't list task {}'s commits: {e}", task.id),
     }
-    if let Err(e) = store::set_work(db, task.id, &work).await {
-        tracing::warn!("[offload] couldn't record task {}'s work: {e}", task.id);
-    }
+    set_work(db, task, &work).await;
 }
 
 /// Waits for an earlier task's harness on the same branch to stop, then kills
 /// it if it hasn't. A cancelled or timed-out task is over in the queue before
 /// its process is gone, and two harnesses must never share a worktree.
-async fn end_earlier_harness(db: &PgPool, task: &OffloadTask) -> Result<(), String> {
-    end_harnesses(db, || store::harness_processes_on_branch(db, task))
+async fn end_earlier_harness(
+    state: &AppState,
+    db: &PgPool,
+    task: &OffloadTask,
+) -> Result<(), String> {
+    end_harnesses(state, db, || store::harness_processes_on_branch(db, task))
         .await
         .map_err(|e| format!("couldn't check for an earlier run on this branch: {e}"))
 }
@@ -190,23 +197,23 @@ pub async fn stop_workspace_tasks(state: &AppState, workspace_id: Uuid) -> Resul
     {
         state.offload.cancel_local(id);
     }
-    end_harnesses(db, || {
+    end_harnesses(state, db, || {
         store::harness_processes_in_workspace(db, workspace_id)
     })
     .await
-    .map_err(|e| e.to_string())
 }
 
-/// Gives the processes `list` answers [`STOP_WAIT`] to end by themselves,
-/// then kills what is left.
-async fn end_harnesses<F, Fut>(db: &PgPool, list: F) -> sqlx::Result<()>
+/// Gives the processes `list` answers time to end by themselves, then kills
+/// what is left. The time covers another instance noticing the cancel at its
+/// next heartbeat, then stopping the harness.
+async fn end_harnesses<F, Fut>(state: &AppState, db: &PgPool, list: F) -> Result<(), String>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = sqlx::Result<Vec<HarnessProcess>>>,
 {
-    let deadline = tokio::time::Instant::now() + STOP_WAIT;
+    let deadline = tokio::time::Instant::now() + state.offload.heartbeat + STOP_GRACE;
     loop {
-        let left = list().await?;
+        let left = list().await.map_err(|e| e.to_string())?;
         if left.is_empty() {
             return Ok(());
         }
@@ -220,27 +227,37 @@ where
     }
 }
 
-/// Kills what this instance's harnesses left running when it last crashed.
-pub async fn kill_abandoned(state: &AppState, db: &PgPool) {
-    let killed = async {
-        for process in store::abandoned_harness_processes(db, &state.instance.name).await? {
-            kill_process(db, &process).await?;
+/// Kills the harnesses a crashed server left running.
+pub async fn kill_abandoned(db: &PgPool) {
+    let abandoned = match store::abandoned_harness_processes(db).await {
+        Ok(abandoned) => abandoned,
+        Err(e) => {
+            tracing::warn!("[offload] couldn't look for harnesses left running: {e}");
+            return;
         }
-        Ok::<_, sqlx::Error>(())
     };
-    if let Err(e) = killed.await {
-        tracing::warn!("[offload] couldn't clean up after an earlier run: {e}");
+    for process in &abandoned {
+        if let Err(e) = kill_process(db, process).await {
+            tracing::warn!("[offload] couldn't clean up after an earlier run: {e}");
+        }
     }
 }
 
-async fn kill_process(db: &PgPool, process: &HarnessProcess) -> sqlx::Result<()> {
-    if kill_leftover_group(process.pid, process.started_at.as_deref()).await {
+/// Kills a recorded harness and forgets it. One that couldn't be checked
+/// stays recorded, so nothing starts in its worktree while it may be alive.
+async fn kill_process(db: &PgPool, process: &HarnessProcess) -> Result<(), String> {
+    let killed = try_kill_leftover_group(process.pid, process.started_at.as_deref())
+        .await
+        .map_err(|e| format!("couldn't check process {}: {e}", process.pid))?;
+    if killed {
         tracing::warn!(
             "[offload] killed what task {} left running",
             process.task_id
         );
     }
-    store::set_harness_process(db, process.task_id, None).await
+    store::set_harness_process(db, process.task_id, None)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The harnesses a coding task can run on: the built-in agent, and saved
@@ -483,7 +500,7 @@ fn harness_args(kind: HarnessKind, prompt: &str) -> (Vec<String>, String) {
 /// Runs the harness to its end and answers with its final message.
 async fn run_harness(
     db: &PgPool,
-    task_id: Uuid,
+    task: &OffloadTask,
     launch: Launch,
     worktree: &Path,
     prompt: String,
@@ -494,20 +511,28 @@ async fn run_harness(
         HarnessKind::Opencode => Box::new(OpenCodeEventParser::any_tool(worktree)),
         _ => Box::new(StreamJsonParser::new(worktree)),
     };
+    // Its own token, so stopping a harness that couldn't be recorded isn't
+    // reported as a cancel.
+    let stop = cancel.child_token();
     let streaming = StreamingLaunch {
         program: launch.program,
         args,
         stdin,
         cwd: worktree.to_path_buf(),
         env: launch.env,
-        cancel,
+        cancel: stop.clone(),
         // The queue's own time limit stops it first; this is a backstop.
         timeout: Duration::from_secs(u64::from(MAX_TIMEOUT_MINUTES + 5) * 60),
     };
     let (mut answer, mut last_text, mut process) = (None, None, None);
     let exit = launch_streaming(
         streaming,
-        |pid| process = Some((pid, tokio::spawn(record_process(db.clone(), task_id, pid)))),
+        |pid| {
+            process = Some((
+                pid,
+                tokio::spawn(record_process(db.clone(), task.clone(), pid, stop)),
+            ))
+        },
         |line| {
             let parsed = parser.parse_line(&line);
             for event in parsed.events {
@@ -525,17 +550,27 @@ async fn run_harness(
         },
     )
     .await;
+    let mut unrecorded = None;
     if let Some((pid, recorded)) = process {
-        let _ = recorded.await;
+        unrecorded = recorded.await.map_err(|e| e.to_string()).flatten().err();
         // The harness has exited; anything it started and left behind could
         // still write to the worktree.
-        kill_leftover_group(pid, None).await;
-        if let Err(e) = store::set_harness_process(db, task_id, None).await {
-            tracing::warn!("[offload] couldn't clear task {task_id}'s process: {e}");
+        let left = HarnessProcess {
+            task_id: task.id,
+            pid,
+            started_at: None,
+        };
+        if let Err(e) = kill_process(db, &left).await {
+            tracing::warn!("[offload] couldn't clean up after task {}: {e}", task.id);
         }
     }
     let exit = exit.map_err(|e| format!("couldn't start the harness: {e}"))?;
     if exit.aborted {
+        if let Some(e) = unrecorded {
+            return Err(format!(
+                "stopped the harness, since its process couldn't be recorded: {e}"
+            ));
+        }
         return Err("cancelled".into());
     }
     match answer {
@@ -558,17 +593,28 @@ async fn run_harness(
 }
 
 /// Records the harness's process, so a later task on its branch, an archive or
-/// the sweep after a crash can find it.
-async fn record_process(db: PgPool, task_id: Uuid, pid: i32) {
+/// the sweep after a crash can find it. Stops one that couldn't be recorded,
+/// and one whose task was cancelled before the record was there to be seen.
+async fn record_process(
+    db: PgPool,
+    task: OffloadTask,
+    pid: i32,
+    stop: CancellationToken,
+) -> Result<(), String> {
     let recorded = async {
         let started = process_start_time(pid).await.map_err(|e| e.to_string())?;
-        store::set_harness_process(&db, task_id, Some((pid, started.as_deref())))
+        store::set_harness_process(&db, task.id, Some((pid, started.as_deref())))
+            .await
+            .map_err(|e| e.to_string())?;
+        store::task_status(&db, task.id, task.workspace_id)
             .await
             .map_err(|e| e.to_string())
-    };
-    if let Err(e) = recorded.await {
-        tracing::error!("[offload] couldn't record task {task_id}'s process: {e}");
     }
+    .await;
+    if !matches!(recorded, Ok(Some(TaskStatus::Running))) {
+        stop.cancel();
+    }
+    recorded.map(|_| ())
 }
 
 /// The values of the harness's variables that look like credentials by name.

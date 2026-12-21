@@ -911,29 +911,52 @@ mod harness_tasks {
     }
 
     #[tokio::test]
-    async fn are_refused_from_a_locked_builder() {
+    async fn are_refused_from_a_builder_kept_from_the_users_logins() {
         let offload = Offload::new(1).await;
         let ws = offload.workspace("harnessed").await;
         add_repo(&offload, ws).await;
-        sqlx::query(
-            "UPDATE workspaces SET factory_app_builder = true, factory_builder_isolation = 'locked' WHERE id = $1",
-        )
-        .bind(ws)
-        .execute(offload.mcp.api.db())
-        .await
-        .unwrap();
         let mut headers = in_workspace(ws);
         headers.extend(offload.mcp.terminal_of(&ws.to_string()));
-        let refused = offload
-            .mcp
-            .call(
-                "offload_task",
-                json!({ "task": "edit", "assistant": "harness" }),
-                &headers,
+        for isolation in ["host", "locked"] {
+            sqlx::query(
+                "UPDATE workspaces SET factory_app_builder = true, factory_builder_isolation = $2 WHERE id = $1",
             )
-            .await;
-        assert!(refused.is_error());
-        assert!(refused.text().contains("locked"), "{}", refused.text());
+            .bind(ws)
+            .bind(isolation)
+            .execute(offload.mcp.api.db())
+            .await
+            .unwrap();
+            let refused = offload
+                .mcp
+                .call(
+                    "offload_task",
+                    json!({ "task": "edit", "assistant": "harness" }),
+                    &headers,
+                )
+                .await;
+            assert!(refused.is_error(), "{isolation}");
+            assert!(
+                refused.text().contains("without the user's own logins"),
+                "{isolation}: {}",
+                refused.text()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn say_so_when_the_commits_arent_known_yet() {
+        let offload = Offload::new(1).await;
+        let task = offload.enqueue("edit", &[]).await;
+        sqlx::query("UPDATE offload_tasks SET status = 'cancelled', work = $2 WHERE id = $1::uuid")
+            .bind(task["taskId"].as_str().unwrap())
+            .bind(json!({ "worktree": "/ws/offload-1", "branch": "offload/1" }))
+            .execute(offload.mcp.api.db())
+            .await
+            .unwrap();
+
+        let work = offload.status(&task["taskId"], &[]).await["work"].clone();
+
+        assert!(work["note"].as_str().unwrap().contains("aren't known"));
     }
 
     #[tokio::test]
@@ -964,10 +987,15 @@ mod harness_tasks {
         add_repo(&offload, ws).await;
         let mut headers = in_workspace(ws);
         headers.extend(offload.mcp.terminal_of(&ws.to_string()));
-        let args = json!({ "task": "rebase", "assistant": "harness", "branch": "stack/base" });
+        let args = json!({ "task": "rebase", "assistant": "harness", "branch": "stack/base", "base": "develop" });
 
         let first = offload.mcp.ok("offload_task", args.clone(), &headers).await;
         assert_eq!(first["assistant"], "harness");
+        let base: Option<String> = sqlx::query_scalar("SELECT base FROM offload_tasks")
+            .fetch_one(offload.mcp.api.db())
+            .await
+            .unwrap();
+        assert_eq!(base.as_deref(), Some("develop"));
         // The same worktree, however the session names its repo and branch.
         for again in [
             args,

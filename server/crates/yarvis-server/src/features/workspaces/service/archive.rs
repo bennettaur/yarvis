@@ -689,9 +689,9 @@ async fn remove_worktrees_and_finish(
     end_workspace_agent_sessions(db, id, ARCHIVED_END_REASON, None).await?;
     // So the agent isn't holding the worktree while it is removed.
     stop_claude_session(state, id).await;
-    if let Err(e) = crate::features::offload::harness::stop_workspace_tasks(state, id).await {
-        tracing::warn!("[workspaces] couldn't stop the offloaded tasks of {id}: {e}");
-    }
+    let tasks_stopped = crate::features::offload::harness::stop_workspace_tasks(state, id)
+        .await
+        .map_err(|e| format!("couldn't stop its offloaded tasks, so its worktrees stay: {e}"));
 
     // While the worktrees still exist: removing them clears what was planted
     // in them, but not what was planted in the shared clone. A container
@@ -706,6 +706,8 @@ async fn remove_worktrees_and_finish(
         // container, so there is nothing to tear down but the row.
         let torn_down = if detail.code_in_container {
             Ok(())
+        } else if let Err(e) = &tasks_stopped {
+            Err(e.clone())
         } else {
             tear_down_repo(state, detail, wr, input.force).await
         };
