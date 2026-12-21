@@ -275,6 +275,10 @@ public struct AttentionItem: Codable, Sendable, Identifiable, Equatable {
     public var payload: JSONValue?
     public var createdAt: String
     public var updatedAt: String
+    /// `review`, `build`, `slack` or `general`. See `attentionCategory`.
+    public var category: String? = nil
+    /// A prepared PR's verification risk: `low`, `medium` or `high`. See `riskLevel`.
+    public var risk: String? = nil
 
     /// A heads-down pass's question. It has its own kind and its own answer
     /// routes on the Heads down page, so it isn't a `question` item.
