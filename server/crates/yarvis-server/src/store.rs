@@ -105,6 +105,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "hardware security keys",
         include_str!("../migrations/0004_security_keys.sql"),
     ),
+    (
+        5,
+        "the page a security key was registered from",
+        include_str!("../migrations/0005_security_key_origin.sql"),
+    ),
 ];
 
 #[derive(Clone)]

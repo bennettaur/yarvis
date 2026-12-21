@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { isMarkdownPath } from "../../lib/markdownFile";
 import { useReviewComments } from "../../lib/workspaceReview";
-import { workspaceRepoFileDiff } from "../../lib/workspaces";
+import { type WorkspaceFile, workspaceRepoFile, workspaceRepoFileDiff } from "../../lib/workspaces";
+import { DiffPreviewToggle, MarkdownPreview } from "../diff/MarkdownPreview";
 import LoadingIndicator from "../LoadingIndicator";
 import ReviewDiffBody from "./ReviewDiffBody";
 
@@ -31,6 +33,11 @@ export default function WorkspaceFileDiff({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const review = useReviewComments(workspaceId);
+  const canPreview = isMarkdownPath(path);
+  const [preview, setPreview] = useState(false);
+  // The worktree's current copy, read only while the preview is showing.
+  const [file, setFile] = useState<WorkspaceFile | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -44,6 +51,26 @@ export default function WorkspaceFileDiff({
       setLoading(false);
     }
   }, [workspaceId, repoId, path, worktree]);
+
+  const loadFile = useCallback(async () => {
+    try {
+      setFile(await workspaceRepoFile(workspaceId, repoId, path, worktree));
+      setFileError(null);
+    } catch (e) {
+      setFileError(e instanceof Error ? e.message : String(e));
+    }
+  }, [workspaceId, repoId, path, worktree]);
+
+  const showPreview = canPreview && preview;
+
+  useEffect(() => {
+    if (showPreview) void loadFile();
+  }, [showPreview, loadFile]);
+
+  const refresh = () => {
+    void load();
+    if (showPreview) void loadFile();
+  };
 
   useEffect(() => {
     void load();
@@ -68,9 +95,10 @@ export default function WorkspaceFileDiff({
             {fileComments.length} {fileComments.length === 1 ? "comment" : "comments"}
           </span>
         )}
+        {canPreview && <DiffPreviewToggle preview={preview} onChange={setPreview} />}
         <button
           type="button"
-          onClick={() => void load()}
+          onClick={refresh}
           disabled={loading}
           className="shrink-0 rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
         >
@@ -79,7 +107,9 @@ export default function WorkspaceFileDiff({
       </div>
       {review.error && <p className="shrink-0 px-3 py-1 text-xs text-red-400">{review.error}</p>}
       <div className="min-h-0 flex-1">
-        {error ? (
+        {showPreview ? (
+          <PreviewBody file={file} error={fileError} />
+        ) : error ? (
           <p className="p-3 text-xs text-red-400">{error}</p>
         ) : patch === null ? (
           <LoadingIndicator className="p-3 text-xs text-zinc-500" label="Loading diff…" />
@@ -95,6 +125,20 @@ export default function WorkspaceFileDiff({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+function PreviewBody({ file, error }: { file: WorkspaceFile | null; error: string | null }) {
+  if (error) return <p className="p-3 text-xs text-red-400">{error}</p>;
+  if (!file)
+    return <LoadingIndicator className="p-3 text-xs text-zinc-500" label="Loading file…" />;
+  if (file.content == null) {
+    return <p className="p-3 text-xs text-zinc-500">This file can't be shown as text.</p>;
+  }
+  return (
+    <div className="h-full overflow-auto">
+      <MarkdownPreview content={file.content} />
     </div>
   );
 }

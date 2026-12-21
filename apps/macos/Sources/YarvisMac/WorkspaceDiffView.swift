@@ -23,7 +23,8 @@ struct WorkspaceDiffView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if model.document != nil {
+                if model.canPreview { DiffPreviewPicker(preview: $model.preview) }
+                if model.document != nil && !model.preview {
                     Toggle("Whole file", isOn: $wholeFile).toggleStyle(.checkbox)
                     Toggle("Split", isOn: $model.split).toggleStyle(.checkbox)
                 }
@@ -32,7 +33,7 @@ struct WorkspaceDiffView: View {
             .controlSize(.small)
             .padding(8)
             Divider()
-            if find.shown && model.document != nil { ReviewFindBar(state: $find) }
+            if find.shown && model.document != nil && !model.preview { ReviewFindBar(state: $find) }
             if let notice = model.notice {
                 HStack(spacing: 6) {
                     Text(notice).foregroundStyle(.secondary)
@@ -46,7 +47,9 @@ struct WorkspaceDiffView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Divider()
             }
-            if let error = model.error {
+            if model.preview {
+                previewBody
+            } else if let error = model.error {
                 Text(error).foregroundStyle(.red).padding()
                 Spacer()
             } else if !model.loaded {
@@ -143,6 +146,24 @@ private struct WorkspaceLineAnnotations: View {
 }
 
 extension WorkspaceDiffView {
+    @ViewBuilder
+    private var previewBody: some View {
+        if let error = model.previewError {
+            Text(error).foregroundStyle(.red).padding()
+            Spacer()
+        } else if let file = model.previewFile {
+            if let content = file.content {
+                MarkdownPreview(content: content)
+            } else {
+                Text("This file can't be shown as text.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
     /// The area left for content. Always-visible scrollbars take their width
     /// out of the viewport, and content sized to the full viewport would then
     /// scroll by that much.

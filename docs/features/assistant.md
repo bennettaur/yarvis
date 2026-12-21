@@ -879,6 +879,21 @@ after [review prep](review-workspaces.md#review-prep). Their status and a **Run 
 **Settings → Assistant**. See [Scheduled jobs](scheduled-jobs.md#background-jobs-that-ship-with-the-app)
 for the details, and for scheduling your own prompts.
 
+## Reporting an error
+
+When a chat turn fails, the error under the conversation has a **Report this
+error** button next to Retry. If the whole app crashes, the "Something went
+wrong" screen that replaces it has one too, beside **Reload**.
+
+It opens the new GitHub issue dialog on Yarvis's own repo
+(`bennettaur/yarvis`), already filled in: the page you were on, the error and
+its details, the app version, your OS, and the server's last 40 log lines.
+Tokens, API keys, passwords, email addresses and your user name in file paths
+are removed first. That works by pattern, so read the text and edit it before
+you press **Create**. Nothing is filed until you do, and the issue is public,
+filed with the GitHub account you signed in with (Settings → Credentials). You
+don't need to set the Yarvis repo to pull issues.
+
 ## Tips
 
 - **Say priorities out loud.** "PROJ-412 is urgent" is stored and used later.

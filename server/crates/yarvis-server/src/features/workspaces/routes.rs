@@ -10,7 +10,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use futures_util::Stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +25,8 @@ use super::service::{
 };
 use super::tracker::RepoTracker;
 use crate::AppState;
+use crate::auth::Admin;
+use crate::auth::fresh::Fresh;
 use crate::error::{ApiError, ApiResult};
 use crate::factory_lines::BuilderIsolation;
 use crate::features::factory::app_identity::GithubIdentity;
@@ -137,6 +139,7 @@ pub fn repos_router() -> Router<AppState> {
             get(get_repo).patch(update_repo).delete(delete_repo),
         )
         .route("/{id}/branches", get(list_repo_branches))
+        .route("/{id}/signed-approval", put(set_signed_approval))
 }
 
 async fn list_repos(State(state): State<AppState>) -> ApiResult<Json<Value>> {
@@ -297,10 +300,44 @@ async fn update_repo(
     }
 }
 
+#[derive(Deserialize)]
+struct SignedApprovalBody {
+    required: bool,
+}
+
+/// Turns the signed-approval requirement on or off. A route of its own
+/// because it needs a fresh sign-in: a stolen admin token that could turn the
+/// requirement off would get around it.
+async fn set_signed_approval(
+    State(state): State<AppState>,
+    Fresh { device, .. }: Fresh<Admin>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<service::Repo>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    let SignedApprovalBody { required } = json_body(&body)?;
+    let repo = service::set_require_signed_approval(db(&state)?, id, required)
+        .await
+        .map_err(bad_request)?
+        .ok_or_else(ApiError::not_found)?;
+    state
+        .events
+        .append(
+            Some(&device.device_id),
+            "repo.signed_approval_changed",
+            json!({ "repo": format!("{}/{}", repo.owner, repo.repo), "required": required }),
+        )
+        .await?;
+    Ok(Json(repo))
+}
+
 async fn delete_repo(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());
     };
+    if service::repo_requires_signed_approval(db(&state)?, id).await? {
+        return Err(ApiError::conflict(service::REQUIRES_SIGNED_APPROVAL));
+    }
     match service::delete_repo(db(&state)?, id).await {
         Ok(true) => Ok(Json(json!({"ok": true})).into_response()),
         Ok(false) => Err(ApiError::not_found()),
@@ -323,6 +360,7 @@ pub fn router() -> Router<AppState> {
         .merge(views::router())
         .route("/", get(list_workspaces).post(create_workspace))
         .route("/for-pr", get(workspace_for_pr))
+        .route("/agent-activity", get(agent_activity))
         .route("/{id}", get(get_workspace).patch(rename_workspace))
         .route("/{id}/provision", post(provision))
         .route("/{id}/ignore-error", post(ignore_error))
@@ -347,6 +385,14 @@ async fn list_workspaces(
         .await
         .map_err(ApiError::from)?;
     Ok(Json(json!(rows)))
+}
+
+/// Which workspaces' agents are working or blocked on a permission prompt,
+/// keyed by workspace id. Polled every few seconds, so it stays free of PR and
+/// repo reads.
+async fn agent_activity(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let activity = super::agent_busy::workspaces_agent_activity(&state, db(&state)?).await?;
+    Ok(Json(json!(activity)))
 }
 
 /// The active workspace (if any) a PR was raised from, so the PR view can link

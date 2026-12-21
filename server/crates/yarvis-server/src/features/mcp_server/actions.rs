@@ -9,7 +9,9 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::tools::{AddWorktreeArgs, GetFailedCiLogArgs, LinkPullRequestArgs};
+use super::tools::{
+    AddWorktreeArgs, GetFailedCiLogArgs, LinkPullRequestArgs, TrackCurrentBranchArgs,
+};
 use crate::AppState;
 use crate::features::github::github_client;
 use crate::features::pr::ci_logs::{FailedCiLogs, failed_ci_logs};
@@ -19,7 +21,8 @@ use crate::features::workspaces::poller::{
     PrLinkError, github_repo_of, is_azure_repo, link_workspace_pr,
 };
 use crate::features::workspaces::service::{
-    ExtraWorktreeError, add_extra_worktree, find_ready_repo, get_workspace, ready_repo_folders,
+    ExtraWorktreeError, TrackBranchError, TrackBranchResult, TrackRepo, add_extra_worktree,
+    find_ready_repo, get_workspace, ready_repo_folders, track_current_branch,
 };
 use yarvis_forge::github::FailureReason;
 
@@ -56,6 +59,12 @@ pub trait WorkspaceActions: Send + Sync {
         args: AddWorktreeArgs,
     ) -> Result<AddExtraWorktreeResult, ActionError>;
 
+    async fn track_current_branch(
+        &self,
+        state: &AppState,
+        workspace_id: Uuid,
+        args: TrackCurrentBranchArgs,
+    ) -> Result<TrackBranchResult, ActionError>;
     async fn failed_ci_log(
         &self,
         state: &AppState,
@@ -146,6 +155,20 @@ impl WorkspaceActions for LiveActions {
             .map_err(|e| match e {
                 ExtraWorktreeError::Refused(refusal) => ActionError::Refused(refusal.0),
                 ExtraWorktreeError::Failed(e) => ActionError::Failed(e.to_string()),
+            })
+    }
+
+    async fn track_current_branch(
+        &self,
+        state: &AppState,
+        workspace_id: Uuid,
+        args: TrackCurrentBranchArgs,
+    ) -> Result<TrackBranchResult, ActionError> {
+        track_current_branch(state, workspace_id, TrackRepo::Named(&args.repo))
+            .await
+            .map_err(|e| match e {
+                TrackBranchError::Refused(message) => ActionError::Refused(message),
+                TrackBranchError::Failed(e) => ActionError::Failed(e.to_string()),
             })
     }
 

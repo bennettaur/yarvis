@@ -331,7 +331,7 @@ async fn undo_worktree(
 /// branches other active workspaces added with `add_worktree`, and the repo's
 /// default branch. They can be on the remote alone, or gone from the clone
 /// while their row stays, so the clone's own branch list misses them.
-async fn branches_in_use(
+pub(super) async fn branches_in_use(
     db: &PgPool,
     workspace_repo: &WorkspaceRepoDetail,
 ) -> sqlx::Result<Vec<String>> {

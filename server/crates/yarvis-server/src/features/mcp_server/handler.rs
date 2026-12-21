@@ -23,7 +23,7 @@ use super::tools::{
     GetFailedCiLogArgs, LinkPullRequestArgs, ListMemoriesArgs, ListQuestionsArgs,
     ListReviewCommentsArgs, MAX_PURPOSE_CHARS, OffloadAssistant, OffloadCancelArgs,
     OffloadStatusArgs, OffloadTaskArgs, PURPOSE_FIELD, RecallArgs, RememberArgs,
-    ResolveReviewCommentArgs, TakeNoteArgs, offered,
+    ResolveReviewCommentArgs, TakeNoteArgs, TrackCurrentBranchArgs, offered,
 };
 use super::{MCP_SERVER_NAME, MCP_SERVER_VERSION};
 use crate::AppState;
@@ -66,8 +66,7 @@ const WORKSPACE_INSTRUCTIONS: &str = "This session belongs to a Yarvis workspace
 
 const OFFLOAD_INSTRUCTIONS: &str = "To save your own context, hand self-contained lookups and summaries (CI status, a PR or ticket summary) to Yarvis with `offload_task`, keep working, and collect the result with `offload_status`.";
 
-const WORKTREE_INSTRUCTIONS: &str =
-    "To work on another branch in its own worktree, create it with `add_worktree`.";
+const WORKTREE_INSTRUCTIONS: &str = "To work on another branch in its own worktree, create it with `add_worktree`. If you move a repo's own worktree onto a new branch, call `track_current_branch` so Yarvis follows it.";
 
 /// How long one `ask_user` call waits when the client sent a progress token:
 /// a day, the same as a held permission prompt. Claude Code's own limit on a
@@ -252,6 +251,7 @@ impl ServerHandler for YarvisMcp {
             "offload_task" => call.offload_task(parse(args)?).await,
             "offload_status" => call.offload_status(parse(args)?).await,
             "offload_cancel" => call.offload_cancel(parse(args)?).await,
+            "track_current_branch" => call.track_current_branch(parse(args)?).await,
             "get_failed_ci_log" => call.get_failed_ci_log(parse(args)?).await,
             "factory_get_context" => call.factory_get_context().await,
             "factory_complete_step" => call.factory_complete_step(parse(args)?).await,
@@ -1030,6 +1030,16 @@ impl Call {
             .await
             .map_err(action_failure)?;
         serde_json::to_value(added).map_err(internal)
+    }
+
+    async fn track_current_branch(&self, args: TrackCurrentBranchArgs) -> Outcome {
+        let tracked = self
+            .backends
+            .actions
+            .track_current_branch(self.state(), self.workspace_id(), args)
+            .await
+            .map_err(action_failure)?;
+        serde_json::to_value(tracked).map_err(internal)
     }
 }
 

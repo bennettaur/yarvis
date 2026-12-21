@@ -10,6 +10,7 @@ mod remote;
 mod repos;
 pub(crate) mod session_side;
 mod sync;
+mod track_branch;
 mod types;
 mod workspaces;
 
@@ -33,13 +34,15 @@ pub use remote::{
     primary_clone_path, slugify, workspace_repo_folder,
 };
 pub use repos::{
-    CreateRepoInput, UpdateRepoInput, create_repo, delete_repo, find_registered_repo, get_repo,
-    list_repo_branches, list_repos, update_repo,
+    CreateRepoInput, REQUIRES_SIGNED_APPROVAL, UpdateRepoInput, create_repo, delete_repo,
+    find_registered_repo, get_repo, list_repo_branches, list_repos, repo_requires_signed_approval,
+    set_require_signed_approval, update_repo,
 };
 pub use sync::{
     RepoSyncOutcome, SyncMerge, SyncWorkspaceOptions, WorkspaceRepoSync, WorkspaceSyncResult,
     sync_workspace_with_base, workspace_repo_sync,
 };
+pub use track_branch::{TrackBranchError, TrackBranchResult, TrackRepo, track_current_branch};
 pub use types::*;
 pub use workspaces::{
     CreateWorkspaceInput, LinkIssueInput, PrLocator, add_repo_to_workspace, code_in_container,

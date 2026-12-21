@@ -71,6 +71,19 @@ describe("useFileAnnotations.onLineAction", () => {
 });
 
 describe("useFileAnnotations comment zones", () => {
+  it("fills a suggested change from the head's lines a selection covers", async () => {
+    await mount(true);
+    await act(async () =>
+      latest?.onLineAction({ kind: "comment", side: "RIGHT", startLine: 2, endLine: 3 }),
+    );
+    await waitFor(() => host?.querySelector("textarea") != null, "the composer");
+    const suggest = Array.from(host?.querySelectorAll("button") ?? []).find(
+      (b) => b.textContent === "Suggest change",
+    );
+    await act(async () => suggest?.click());
+    expect(host?.querySelector("textarea")?.value).toBe("```suggestion\ntwo\nthree\n```\n");
+  });
+
   it("keeps a zone under the line for the note when GitHub moved the comment onto the file", async () => {
     stubPrApi({ postPrComment: async () => ({ ok: true, placement: "file" }) });
     await mount(true);

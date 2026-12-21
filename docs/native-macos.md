@@ -36,8 +36,11 @@ Native:
 - Sign-in and sign-out, the code prompt for `reauth_required`, the
   events socket and the vault unlock screen.
 - Chat: tabs with concurrent turns, queued messages, reasoning, effort, tool
-  cards, edit and resend, the approval bar, artifacts and the MCP
-  connection bar.
+  cards, edit and resend, the approval bar, artifacts, the MCP
+  connection bar and **Report this error** on a failed turn
+  (`ErrorReport.swift` builds the same redacted report as the web's
+  `errorReport.ts`, from `GET /api/logs`, and files it with the create-issue
+  route).
 - Omni Chat: a floating `NSPanel` (`QuickChatPanel.swift`) on a thread
   from `ChatModel.detachedThread()`, summoned by Control-Shift-Space
   through Carbon's `RegisterEventHotKey` (`GlobalHotKey.swift`;
@@ -73,7 +76,8 @@ Native:
   `/api/workspaces/{id}/repos/{repoId}/stack` (`WorkspaceStack`,
   `stackMergePlan`). A repo's Run button attaches `ws-run:<repoId>` and
   types its run script only when `pty_exists` says the attach will spawn
-  the shell, as the web's `initialCommand` does.
+  the shell, as the web's `initialCommand` does. The agent activity indicator reads `/api/workspaces/agent-activity`
+  every 5 seconds while the page is visible, as the web does.
 - Tasks: the open tasks (`/api/tasks?status=open`) grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
   chips (`describeTaskDate`), adding, completing, deleting, and opening
@@ -96,7 +100,8 @@ Native:
   (`fitsContent`) so the page scrolls through every file. `patchDiff`
   turns a patch into rows, and with the file's text at the head
   (`{PR}/content?path=&ref=`) rebuilds the old file so the code between
-  hunks can be unfolded; without it only the patch's lines show. The
+  hunks can be unfolded; without it only the patch's lines show. A
+  markdown file's Preview renders that same head text. The
   place (provider, list, open PR) is kept per server. A failed GitHub
   check's **View log**, there and on the Review page's Checks tab, reads
   `GET /api/pr/check-log` with the check's `checkRunId` (`checkLog`,
@@ -241,8 +246,21 @@ Native:
   answering `ask_user` questions and permission prompts (the web's
   "every question answered" rule is `QuestionDraft.allAnswered`), dismissing an
   item or a group, and opening. Viewing a workspace marks its items read,
-  except questions and permission prompts. New attention items
-  post a macOS notification when the app runs as `Yarvis.app`.
+  except questions and permission prompts. The category filter, grouping
+  and risk order are `arrangeAttention`, and the bell counts
+  `AttentionInbox.rowCount`. The In progress list is `GET /api/wip`
+  (`WipAPI.swift`); its PR and issue rows open natively through
+  `prRef(navTarget:)` and `issueSeed(navTarget:title:)`. New attention items
+  and approvals post a macOS notification when the app runs as `Yarvis.app`,
+  threaded by `attentionNotificationThread`; `NotificationClicks` (a
+  `UNUserNotificationCenterDelegate`) hands a click to
+  `routeNotificationTap`, which opens the item, answers a still-pending
+  approval, or holds the click until the first load, and a notification is removed once its id leaves
+  `AttentionInbox.pendingIds`. Telegram security alerts poll
+  `GET /api/telegram/security-events` every 15 seconds with
+  `TelegramAlertCursor`, as the web's `useTelegramSecurityAlerts`, except
+  that after a failed poll it rereads from 0 and alerts only on events newer
+  than the last seen, since the sequence restarts with the server.
 
 In a `WKWebView` of the web UI: first-run setup, and what a native page
 doesn't build yet, such as Omni's one-PR and Terminal widgets

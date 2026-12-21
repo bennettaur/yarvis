@@ -28,6 +28,8 @@ pub(crate) struct Seen {
     pub(crate) path: String,
     pub(crate) query: String,
     pub(crate) body: Value,
+    /// The `Authorization` header, empty when there was none.
+    pub(crate) auth: String,
 }
 
 type Answer = Arc<dyn Fn(&Seen) -> Response + Send + Sync>;
@@ -70,6 +72,12 @@ async fn fake_github(State(fake): State<Fake>, request: Request) -> Response {
         path: parts.uri.path().to_string(),
         query: parts.uri.query().unwrap_or_default().to_string(),
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+        auth: parts
+            .headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string(),
     };
     fake.seen.lock().unwrap().push(seen.clone());
     let answer = fake.answer.lock().unwrap().clone();
