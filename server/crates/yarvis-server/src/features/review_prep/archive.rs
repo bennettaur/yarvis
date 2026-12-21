@@ -1,10 +1,12 @@
 //! The upkeep review prep needs between passes:
 //!
 //! - Archives a review workspace that review prep opened once every PR in it is
-//!   approved by the user, merged or closed. Built-in archiving always asks;
-//!   this is the one exception, and only for workspaces that review prep
-//!   opened. A workspace with uncommitted changes, or one where an Ask Claude
-//!   session was started, is left alone and the user is asked instead.
+//!   approved by the user, merged or closed. Any other review workspace is
+//!   archived once every PR in it is merged or closed. This is the only
+//!   archiving the user doesn't confirm.
+//! - Leaves a workspace alone when a checkout has uncommitted changes or
+//!   commits of its own, or an Ask Claude session was started in it, and asks
+//!   the user once instead.
 //! - Resolves a prepared PR's attention item once its workspace is archived,
 //!   by this job or by the user.
 //! - Requeues a prep a restart left mid-way.
@@ -13,6 +15,7 @@
 //! - Drops backlogged PRs that no longer need the user's review, and starts
 //!   backlogged PRs while slots are free.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,7 +34,7 @@ use super::service::{
 use crate::AppState;
 use crate::features::attention::nav_target::AttentionNavTarget;
 use crate::features::attention::raise::{
-    RaisableKind, RaiseAttention, raise_attention, raised_session_key_prefix,
+    RaisableKind, RaiseAttention, raise_attention, raised_session_key, raised_session_key_prefix,
     resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
@@ -42,9 +45,9 @@ use crate::features::review_workspaces::agent_context::VERIFICATION_RUN_TIMEOUT;
 use crate::features::review_workspaces::git::ReviewGitOptions;
 use crate::features::review_workspaces::kickoff::CHECKOUT_WAIT;
 use crate::features::review_workspaces::service::{
-    ReviewDeps, ReviewResult, ReviewWorkspacePr, WORKSPACE_ACTIVE, archive_review_workspace,
-    assert_worktree_in_workspace, get_review_workspace, list_review_workspaces,
-    review_session_folder,
+    ReviewDeps, ReviewResult, ReviewWorkspacePr, ReviewWorkspaceSummary, WORKSPACE_ACTIVE,
+    archive_review_workspace, assert_worktree_in_workspace, get_review_workspace,
+    list_review_workspaces, review_session_folder,
 };
 
 /// Longer than a prep can run: its checkout wait and one run's timeout.
@@ -192,9 +195,8 @@ async fn archive_done(
                 .last_opened_at
                 .is_some_and(|at| (now - at.0).to_std().unwrap_or_default() < RECENTLY_OPENED);
             w.status == WORKSPACE_ACTIVE
-                && w.opened_by == "review-prep"
                 && !ws.prs.is_empty()
-                // Only GitHub says whether the user approved; an Azure PR is left to the user.
+                // Only GitHub is asked about a PR's state; an Azure PR is left to the user.
                 && ws.prs.iter().all(|pr| matches!(pr.0.pr_ref, PrRef::Github { .. }))
                 && !recently_opened
         })
@@ -203,26 +205,44 @@ async fn archive_done(
         return Ok((archived, asked));
     }
 
-    let refs: Vec<PrRef> = candidates
-        .iter()
-        .flat_map(|ws| ws.prs.iter().map(|pr| pr.0.pr_ref.clone()))
-        .collect();
-    let done = match deps.hooks.done_prs(&refs).await {
-        Ok(Some(done)) => done,
-        Ok(None) => return Ok((archived, asked)),
-        Err(e) => {
-            tracing::error!("[review-prep] could not read the PRs' state: {e}");
-            return Ok((archived, asked));
-        }
+    // A workspace review prep opened is done once the user approved each PR.
+    // One the user or the assistant opened may be for a PR the user still
+    // wants to read after approving it, so it waits for every PR to merge or
+    // close.
+    let (by_prep, by_others): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
+        .partition(|ws| ws.workspace.opened_by == "review-prep");
+    let refs_of = |list: &[ReviewWorkspaceSummary]| -> Vec<PrRef> {
+        list.iter()
+            .flat_map(|ws| ws.prs.iter().map(|pr| pr.0.pr_ref.clone()))
+            .collect()
     };
+    let done = if by_prep.is_empty() {
+        HashSet::new()
+    } else {
+        read_pr_states(deps.hooks.done_prs(&refs_of(&by_prep)).await)
+    };
+    let merged_or_closed = if by_others.is_empty() {
+        HashSet::new()
+    } else {
+        read_pr_states(deps.hooks.merged_or_closed_prs(&refs_of(&by_others)).await)
+    };
+    let ready = by_prep
+        .into_iter()
+        .map(|ws| (ws, &done, "approved, merged or closed"))
+        .chain(
+            by_others
+                .into_iter()
+                .map(|ws| (ws, &merged_or_closed, "merged or closed")),
+        );
 
-    for ws in candidates {
+    for (ws, finished, how) in ready {
         let id = ws.workspace.id;
-        if !ws.prs.iter().all(|pr| done.contains(&pr.0.ref_key)) {
+        if !ws.prs.iter().all(|pr| finished.contains(&pr.0.ref_key)) {
             continue;
         }
         let prs: Vec<ReviewWorkspacePr> = ws.prs.into_iter().map(|pr| pr.0).collect();
-        match archive_one(state, deps, id, &ws.workspace.name, &prs).await {
+        match archive_one(state, deps, id, &ws.workspace.name, how, &prs).await {
             Ok(Some(true)) => archived.push(id),
             Ok(Some(false)) => asked.push(id),
             Ok(None) => {}
@@ -234,13 +254,28 @@ async fn archive_done(
     Ok((archived, asked))
 }
 
-/// Archives one done workspace, or asks the user to. `Some(true)` when it
-/// archived, `Some(false)` when it asked, `None` when it left it for the next run.
+/// The PRs a provider answer names. If the state can't be read, no PR
+/// counts as done, so nothing is archived.
+fn read_pr_states(answer: Result<Option<HashSet<String>>, String>) -> HashSet<String> {
+    match answer {
+        Ok(Some(keys)) => keys,
+        Ok(None) => HashSet::new(),
+        Err(e) => {
+            tracing::error!("[review-prep] could not read the PRs' state: {e}");
+            HashSet::new()
+        }
+    }
+}
+
+/// Archives one done workspace, or asks the user to. `how` says what made
+/// its PRs done, for the ask. `Some(true)` when it archived, `Some(false)`
+/// when it asked, `None` when it left it for the next run.
 async fn archive_one(
     state: &AppState,
     deps: &ReviewPrepDeps,
     id: Uuid,
     name: &str,
+    how: &str,
     prs: &[ReviewWorkspacePr],
 ) -> ReviewResult<Option<bool>> {
     let db = state.db.pool()?;
@@ -250,12 +285,15 @@ async fn archive_one(
     }
     let reasons = reasons_to_ask(state, id, prs, deps.kickoff.review.as_ref()).await;
     if !reasons.is_empty() {
+        if already_asked(db, id).await? {
+            return Ok(None);
+        }
         let first = &prs[0];
         raise_attention(
             db,
             RaiseAttention {
                 body: Some(format!(
-                    "{name}: every PR in it is approved, merged or closed, but {}. Archive it from the Review tab when you're done with it.",
+                    "{name}: every PR in it is {how}, but {}. Archive it from the Review tab when you're done with it.",
                     reasons.join(" and ")
                 )),
                 dedupe_key: Some(archive_attention_key(id)),
@@ -299,6 +337,24 @@ async fn archive_one(
     Ok(Some(true))
 }
 
+/// Whether the user already saw an ask to archive this workspace: read,
+/// dismissed or resolved it. A workspace they keep on purpose isn't asked
+/// about again on every run. A pending ask is still raised again, which
+/// updates its text.
+async fn already_asked(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool> {
+    let (seen,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM attention_items \
+                        WHERE session_key = $1 AND status <> 'pending')",
+    )
+    .bind(raised_session_key(
+        AttentionSource::System,
+        &archive_attention_key(workspace_id),
+    ))
+    .fetch_one(db)
+    .await?;
+    Ok(seen)
+}
+
 /// Prep, agent or mutation-testing work still going on one of the PRs; the next run tries again.
 async fn has_running_work(db: &PgPool, keys: &[String]) -> sqlx::Result<bool> {
     let (busy,): (bool,) = sqlx::query_as(
@@ -329,11 +385,20 @@ async fn reasons_to_ask(
     if review_session_folder(root, workspace_id).exists() {
         reasons.push("an Ask Claude session was started in it");
     }
+    let mut uncommitted = false;
+    let mut local_commits = false;
     for pr in prs {
-        if has_uncommitted_changes(root, pr, review).await {
-            reasons.push("a checkout has uncommitted changes");
-            break;
+        if !Path::new(&pr.worktree_path).exists() {
+            continue;
         }
+        uncommitted = uncommitted || has_uncommitted_changes(root, pr, review).await;
+        local_commits = local_commits || has_local_commits(root, pr, review).await;
+    }
+    if uncommitted {
+        reasons.push("a checkout has uncommitted changes");
+    }
+    if local_commits {
+        reasons.push("a checkout has commits that aren't on the PR");
     }
     reasons
 }
@@ -344,26 +409,56 @@ async fn has_uncommitted_changes(
     pr: &ReviewWorkspacePr,
     review: &dyn ReviewDeps,
 ) -> bool {
-    if !Path::new(&pr.worktree_path).exists() {
-        return false;
+    let args = [
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignore-submodules=all",
+    ];
+    match checkout_git(root, pr, review, &args).await {
+        Some(stdout) => !stdout.trim().is_empty(),
+        None => true,
     }
+}
+
+/// A commit made in the checkout is on no branch, since checkouts are
+/// detached, so removing the checkout would lose it.
+async fn has_local_commits(root: &Path, pr: &ReviewWorkspacePr, review: &dyn ReviewDeps) -> bool {
+    match checkout_git(root, pr, review, &["rev-parse", "HEAD"]).await {
+        Some(stdout) => Some(stdout.trim()) != pr.head_sha.as_deref(),
+        None => true,
+    }
+}
+
+/// What git prints in the checkout, or `None` when it can't be run there.
+async fn checkout_git(
+    root: &Path,
+    pr: &ReviewWorkspacePr,
+    review: &dyn ReviewDeps,
+    args: &[&str],
+) -> Option<String> {
     if let Err(e) = assert_worktree_in_workspace(root, pr) {
         tracing::error!("[review-prep] could not check a checkout for changes: {e}");
-        return true;
+        return None;
     }
-    let args = ["status", "--porcelain", "--ignore-submodules=all"]
-        .map(String::from)
-        .to_vec();
+    let args = args.iter().map(|a| a.to_string()).collect();
     match review
         .git(&ReviewGitOptions::default())
         .local
         .run(args, GitRunOptions::in_dir(&pr.worktree_path))
         .await
     {
-        Ok(result) => result.exit_code != 0 || !result.stdout.trim().is_empty(),
+        Ok(result) if result.exit_code == 0 => Some(result.stdout),
+        Ok(result) => {
+            tracing::error!(
+                "[review-prep] could not check a checkout for changes: git exited {}",
+                result.exit_code
+            );
+            None
+        }
         Err(e) => {
             tracing::error!("[review-prep] could not check a checkout for changes: {e}");
-            true
+            None
         }
     }
 }
@@ -416,7 +511,7 @@ const SETTLED_OUT: &[&str] = &["queued", "verifying", "backlog", "done"];
 pub fn review_prep_job() -> JobDefinition {
     JobDefinition {
         name: "review-prep".into(),
-        description: "Every 15 minutes, archive the review workspaces that review prep opened once you're done with their PRs, pick up a prep a restart interrupted, and start backlogged PRs as slots free up.".into(),
+        description: "Every 15 minutes, archive review workspaces once their PRs merge or close (or, for ones review prep opened, once you've approved them), pick up a prep a restart interrupted, and start backlogged PRs as slots free up.".into(),
         schedule: JobSchedule::Interval(Duration::from_secs(15 * 60)),
         lease: None,
         run: Arc::new(|ctx| {

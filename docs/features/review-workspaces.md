@@ -51,7 +51,8 @@ they work before the clone finishes. Changed files and the file tree fill in
 when it does.
 
 The Review tab remembers the workspace you had open. **←** goes back to the
-list, ordered by when each workspace was last opened.
+list, newest workspace first. Opening a workspace doesn't move it in the
+list; each row still shows when you last opened it.
 
 ### Find your way around
 
@@ -1084,8 +1085,10 @@ mutation testing stays off.
 checkouts and moves it to **Show archived**. The clone each repo was fetched
 into is kept, so the next review of that repo starts faster.
 
-A workspace that [review prep](#review-prep) opened is the one exception: it
-archives itself, without asking, once you're done with it.
+A workspace of GitHub PRs archives itself, without asking, once every PR in
+it is merged or closed. One that [review prep](#review-prep) opened goes
+sooner, once you've approved its PRs. See **Archiving** under review prep
+for when it asks you instead.
 
 ### Review prep
 
@@ -1175,17 +1178,23 @@ PRs come first in the bell's Review category (see
 [the attention bell](workspaces.md#categories)). A re-run of the prep updates
 the badge.
 
-**Archiving.** A workspace that review prep opened archives itself once
-every PR in it is approved by you (your latest review on GitHub is an
-approval), merged or closed. Only workspaces holding GitHub PRs alone are
-archived this way, since GitHub is what says whether you approved. A background job checks every 15 minutes, and leaves alone
-a workspace you opened in the last 15 minutes or that still has checks
-running. If an Ask Claude session was ever started in it, or a checkout has
-uncommitted changes, it doesn't archive it: it adds a **Review workspace
-ready to archive** item instead, and you archive it yourself. Workspaces you
-opened, and ones review prep only reused, are never archived this way. Once
-the workspace is archived, by the job or by you, the PR's items are resolved
-on the job's next run.
+**Archiving.** A review workspace archives itself once every PR in it is
+merged or closed. One that review prep opened goes sooner: once every PR in
+it is approved by you (your latest review on GitHub is an approval), merged
+or closed. A workspace you or the assistant opened, or one review prep only
+reused, waits for merge or close, since you may still want to read a PR
+after approving it. Only workspaces holding GitHub PRs alone are archived
+this way, since GitHub is what's asked about each PR.
+
+A background job checks every 15 minutes, and leaves alone a workspace you
+opened in the last 15 minutes or that still has checks running. It doesn't
+archive a workspace where an Ask Claude session was ever started, or where
+a checkout has uncommitted changes or commits of its own (a commit you made
+in a checkout is on no branch, so archiving would lose it). It adds a
+**Review workspace ready to archive** item instead, once, and you archive it
+yourself. Files your `.gitignore` hides aren't checked and go with the
+checkout. Once the workspace is archived, by the job or by you, the PR's
+items are resolved on the job's next run.
 
 ## Reference
 

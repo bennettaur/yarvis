@@ -476,9 +476,10 @@ public func shortAgo(_ iso: String?, now: Date = Date()) -> String {
     return "\(Int((Double(hours) / 24).rounded()))d ago"
 }
 
-/// The list's order: most recently opened (or made) first.
+/// The list's order: newest workspace first. Opening one doesn't move it,
+/// so a workspace stays where the user last saw it.
 public func sortedReviewWorkspaces(_ list: [ReviewWorkspace]) -> [ReviewWorkspace] {
-    list.sorted { ($0.lastOpenedAt ?? $0.createdAt) > ($1.lastOpenedAt ?? $1.createdAt) }
+    list.sorted { $0.createdAt > $1.createdAt }
 }
 
 /// Paths matching every space-separated word of `query`, in any case, so
