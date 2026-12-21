@@ -75,9 +75,9 @@ fun ServerApprovalCard(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(label, style = MaterialTheme.typography.labelMedium)
             Text(approval.summary, style = MaterialTheme.typography.bodyLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = enabled, onClick = { onAnswer(true, null) }) { Text("Approve") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 OutlinedButton(enabled = enabled, onClick = { onAnswer(false, null) }) { Text("Deny") }
+                Button(enabled = enabled, onClick = { onAnswer(true, null) }) { Text("Approve") }
             }
             if (maxMinutes >= 1) {
                 Text("Approve and stop asking for", style = MaterialTheme.typography.labelMedium)

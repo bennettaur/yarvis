@@ -213,19 +213,11 @@ export default function ApprovalsList({ armingMs = 0 }: { armingMs?: number }) {
           const customValid = /^\d+$/.test(typedMinutes) && minutes >= 1 && minutes <= maxMinutes;
           return (
             <li key={approval.id} className="rounded-md border border-zinc-800 px-3 py-2">
-              <div className="flex items-center gap-3">
-                <span className="min-w-0 flex-1 text-sm">
-                  <span className="block break-all text-zinc-200">{approval.summary}</span>
-                  <span className="block text-xs text-zinc-500">{approval.kind}</span>
-                </span>
-                <button
-                  type="button"
-                  className={`${BUTTON} border-emerald-700 text-emerald-300 hover:bg-emerald-950`}
-                  disabled={held}
-                  onClick={() => void answer(approval, true)}
-                >
-                  Approve
-                </button>
+              <p className="text-sm">
+                <span className="block break-all text-zinc-200">{approval.summary}</span>
+                <span className="block text-xs text-zinc-500">{approval.kind}</span>
+              </p>
+              <div className="mt-2 flex items-center justify-between gap-2">
                 <button
                   type="button"
                   className={`${BUTTON} border-zinc-700 text-zinc-300 hover:bg-zinc-800`}
@@ -233,6 +225,14 @@ export default function ApprovalsList({ armingMs = 0 }: { armingMs?: number }) {
                   onClick={() => void answer(approval, false)}
                 >
                   Deny
+                </button>
+                <button
+                  type="button"
+                  className={`${BUTTON} border-emerald-700 text-emerald-300 hover:bg-emerald-950`}
+                  disabled={held}
+                  onClick={() => void answer(approval, true)}
+                >
+                  Approve
                 </button>
               </div>
               {maxMinutes >= 1 && (

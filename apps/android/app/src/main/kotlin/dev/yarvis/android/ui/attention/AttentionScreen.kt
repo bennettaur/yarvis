@@ -278,14 +278,14 @@ private fun PermissionCard(request: PermissionRequest, busy: Boolean, viewModel:
                     label = { Text("Reason, if you deny (optional)") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !busy, onClick = { viewModel.decidePermission(request, PermissionDecision.Allow) }) {
-                        Text("Allow")
-                    }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     OutlinedButton(
                         enabled = !busy,
                         onClick = { viewModel.decidePermission(request, PermissionDecision.Deny(message.trim().ifEmpty { null })) },
                     ) { Text("Deny") }
+                    Button(enabled = !busy, onClick = { viewModel.decidePermission(request, PermissionDecision.Allow) }) {
+                        Text("Allow")
+                    }
                 }
             }
         }
