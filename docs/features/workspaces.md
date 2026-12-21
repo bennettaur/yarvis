@@ -649,6 +649,12 @@ that is closed or merged, can't be handed over. A check's link is passed on
 only when it points inside the PR's own repository (its project, on Azure
 DevOps), since whoever posts a check chooses its link.
 
+A failed GitHub Actions check also has **View log**, which shows the failing
+step's last lines in place, as on the PR page (see
+[PR review](pr-review.md#read-why-a-check-failed)). The agent reads the same
+log with the `get_failed_ci_log` tool, which is how it gets at a failure
+without network access to GitHub's log storage.
+
 ### Other worktrees in the workspace
 
 An agent building a stack of PRs often gives each branch its own worktree. The

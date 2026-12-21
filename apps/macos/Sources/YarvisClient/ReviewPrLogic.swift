@@ -321,6 +321,13 @@ public func checkTone(_ check: PrCheck) -> CheckTone {
     return passingConclusions.contains((check.conclusion ?? "").uppercased()) ? .passed : .failed
 }
 
+/// The check run whose log "View log" reads: a failed GitHub check run. The
+/// server reads logs from GitHub Actions only, and a commit status has no run.
+public func checkLogRunId(_ ref: PrRef?, _ check: PrCheck) -> Int? {
+    guard case .github = ref, isFailingCheck(check) else { return nil }
+    return check.checkRunId
+}
+
 public func checkGlyph(_ check: PrCheck) -> String {
     switch checkTone(check) {
     case .running: return "○"
