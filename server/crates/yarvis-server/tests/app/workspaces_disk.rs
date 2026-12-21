@@ -59,8 +59,8 @@ async fn status_reports_the_watched_volumes_and_the_default_thresholds() {
     assert!(!volumes.is_empty(), "{body}");
     assert!(volumes[0]["availableBytes"].as_u64().is_some(), "{body}");
     assert!(volumes[0]["totalBytes"].as_u64().unwrap() > 0, "{body}");
-    assert_eq!(body["thresholds"]["warningBytes"], 50_000_000_000u64);
-    assert_eq!(body["thresholds"]["criticalBytes"], 10_000_000_000u64);
+    assert_eq!(body["thresholds"]["warningBytes"], 100_000_000_000u64);
+    assert_eq!(body["thresholds"]["criticalBytes"], 25_000_000_000u64);
     assert!(body["level"].is_string(), "{body}");
 }
 

@@ -827,11 +827,11 @@ and a Swift package a `.build/` in every workspace. Many agents at once can
 fill the disk overnight. Yarvis watches the free space on the disks holding
 the workspaces folder and the temp folder:
 
-- **Below the warning line** (50 GB free by default), the attention bell gets a
+- **Below the warning line** (100 GB free by default), the attention bell gets a
   "Disk space is running low" item. It rings once per drop in level, not on
   every check, and resolves itself once space is back. The
   `disk-watchdog` job checks every five minutes.
-- **Below the pause line** (10 GB by default), new agent sessions don't start,
+- **Below the pause line** (25 GB by default), new agent sessions don't start,
   whether you start them or the assistant, an issue's **Start work** or the
   factory does. The refusal says how much is free and where. Sessions already running
   keep running, a session a restart cut off is still resumed, and terminals

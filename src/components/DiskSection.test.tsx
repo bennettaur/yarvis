@@ -13,8 +13,8 @@ function settings(overrides: Partial<Settings> = {}): Settings {
   return {
     diskWarningFreeGb: null,
     diskCriticalFreeGb: null,
-    defaultDiskWarningFreeGb: 50,
-    defaultDiskCriticalFreeGb: 10,
+    defaultDiskWarningFreeGb: 100,
+    defaultDiskCriticalFreeGb: 25,
     sharedCargoTargetDir: null,
     ...overrides,
   } as Settings;
@@ -24,7 +24,7 @@ const STATUS: DiskStatus = {
   volumes: [
     { path: "/Users/me/dev/yarvis-workspaces", availableBytes: 42 * GB, totalBytes: 926 * GB },
   ],
-  thresholds: { warningBytes: 50 * GB, criticalBytes: 10 * GB },
+  thresholds: { warningBytes: 100 * GB, criticalBytes: 25 * GB },
   level: "warning",
 };
 
@@ -141,8 +141,8 @@ describe("DiskSection", () => {
   it("shows free space and the default thresholds as placeholders", async () => {
     const host = await mount();
     expect(host.textContent).toContain("42.0 GB free of 926.0 GB");
-    expect(field(host, "Warn below (GB)").placeholder).toBe("50");
-    expect(field(host, "Pause agents below (GB)").placeholder).toBe("10");
+    expect(field(host, "Warn below (GB)").placeholder).toBe("100");
+    expect(field(host, "Pause agents below (GB)").placeholder).toBe("25");
   });
 
   it("saves typed thresholds, and blank as the default", async () => {

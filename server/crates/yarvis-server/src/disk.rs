@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::settings::Settings;
 
 /// Free space below which the attention bell warns, in GB (10^9 bytes).
-pub const DEFAULT_WARNING_FREE_GB: u64 = 50;
+pub const DEFAULT_WARNING_FREE_GB: u64 = 100;
 /// Free space below which no new agent session starts, in GB.
-pub const DEFAULT_CRITICAL_FREE_GB: u64 = 10;
+pub const DEFAULT_CRITICAL_FREE_GB: u64 = 25;
 /// The highest threshold a save accepts. Far above any disk, so it only
 /// catches a typo of extra zeros.
 pub const MAX_THRESHOLD_GB: u64 = 100_000;
@@ -222,8 +222,8 @@ mod tests {
         assert!(validate_thresholds(None, None).is_ok());
         assert!(validate_thresholds(Some(20), Some(20)).is_ok());
         assert!(validate_thresholds(Some(20), Some(21)).is_err());
-        // Against the default warning of 50.
-        assert!(validate_thresholds(None, Some(60)).is_err());
+        // Against the default warning of 100.
+        assert!(validate_thresholds(None, Some(120)).is_err());
         // A warning of zero is off, so any critical goes.
         assert!(validate_thresholds(Some(0), Some(30)).is_ok());
         assert!(validate_thresholds(Some(MAX_THRESHOLD_GB + 1), Some(0)).is_err());
