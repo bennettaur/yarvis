@@ -199,7 +199,8 @@ Native:
   Run button that opens its run terminal as a tab; files open as a diff in
   the review's code view (syntax colours, wrapping, folding with Whole file,
   a Split layout and Cmd-F find; click a line's +, then shift-click another,
-  to comment on a range) or in an editor (Cmd-S saves) that won't overwrite
+  to comment on a range; a markdown file has Diff and Preview) or in an
+  editor (Cmd-S saves) that won't overwrite
   a change made since it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
@@ -230,7 +231,8 @@ Native:
   lines, unchanged code folded behind Show 20 more or Show all, and
   Whole file per file. A click on a line number, or the + beside it,
   comments there (shift-click for a range); Cmd-F or a file's
-  magnifying glass finds in that file. A file with no text diff links
+  magnifying glass finds in that file. A markdown file has Diff and
+  Preview, which renders it at the PR's head. A file with no text diff links
   to the provider. Keys: J and K for the next or previous file, N for
   the next unviewed one, V to mark the picked file viewed, Esc or ⌘[
   to go back. While the app is in front the open PR is read again every
@@ -263,7 +265,8 @@ Native:
     stretches fold (Show 20 more, Show all, or Whole file). Hover a line
     number for + (comment) or ? (ask about the lines); drag or
     shift-click line numbers to cover a range. Cmd-F finds in the file.
-    Copying is by whole line.
+    Copying is by whole line. A markdown file's diff has Diff and Preview,
+    which renders the head version.
   - Cmd-click or F12 goes to a definition and Shift-F12 finds
     references, using the checkout's text search. There are no
     TypeScript-aware answers, hover info or peek previews.

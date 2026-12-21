@@ -1574,8 +1574,12 @@ function WorkspaceDetailView({
                   initialTab="none"
                   openFileDiff={diffRequest}
                   onFileDiffOpened={() => setDiffRequest(null)}
+                  // Keyed by the file for the same reason as the editor below: a
+                  // reused instance would keep the previous file's diff and its
+                  // Preview choice on screen under the new file's name.
                   renderFileDiff={({ repoId, path, worktree }) => (
                     <WorkspaceFileDiff
+                      key={fileKey(repoId, path, worktree)}
                       workspaceId={detail.id}
                       repoId={repoId}
                       path={path}

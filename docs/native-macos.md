@@ -99,7 +99,8 @@ Native:
   (`fitsContent`) so the page scrolls through every file. `patchDiff`
   turns a patch into rows, and with the file's text at the head
   (`{PR}/content?path=&ref=`) rebuilds the old file so the code between
-  hunks can be unfolded; without it only the patch's lines show. The
+  hunks can be unfolded; without it only the patch's lines show. A
+  markdown file's Preview renders that same head text. The
   place (provider, list, open PR) is kept per server. A failed GitHub
   check's **View log**, there and on the Review page's Checks tab, reads
   `GET /api/pr/check-log` with the check's `checkRunId` (`checkLog`,

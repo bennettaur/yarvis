@@ -601,6 +601,10 @@ overwrite with your version.
 **Changed** lists the files the branch changed. Clicking a row opens its diff.
 Hovering a row shows a ✎ that opens the file in the editor instead.
 
+A markdown file's diff has **Diff** and **Preview** in its header. **Preview**
+renders the worktree's current copy, re-read by **Refresh**. Raw HTML isn't
+rendered, and images aren't loaded.
+
 A diff from **Changed** takes review comments, the way a PR review does:
 
 1. Drag down the line-number gutter to pick a range, or hover a line and press
