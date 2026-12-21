@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { OpenReviewRequest } from "../lib/nav";
+import { forgetPlace, visitPlace } from "../lib/recentPlaces";
 import ReviewWorkspaceList from "./review/ReviewWorkspaceList";
 import ReviewWorkspaceView from "./review/ReviewWorkspaceView";
 import {
@@ -37,6 +38,13 @@ export default function ReviewPanel({
     onRequestConsumed();
   }, [requested, select, onRequestConsumed]);
 
+  // Feeds the quick switcher's recent list and its "back to the previous one".
+  useEffect(() => {
+    if (!selected) return;
+    visitPlace({ kind: "review", id: selected });
+    return () => visitPlace(null);
+  }, [selected]);
+
   const clearFocus = useCallback(() => {
     setFocusPrId(undefined);
     setFocusTab(undefined);
@@ -53,6 +61,7 @@ export default function ReviewPanel({
       onBack={() => select(null)}
       onArchived={() => {
         forgetReviewWorkspace(selected);
+        forgetPlace({ kind: "review", id: selected });
         select(null);
       }}
     />

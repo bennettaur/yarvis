@@ -270,6 +270,7 @@ private fun PermissionCard(request: PermissionRequest, busy: Boolean, viewModel:
                 )
             } else {
                 Text(formatToolInput(request), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                request.purpose?.let { Text("Claude says it's for: $it", style = MaterialTheme.typography.bodySmall) }
                 var message by remember(request.id) { mutableStateOf("") }
                 OutlinedTextField(
                     value = message,

@@ -1,5 +1,6 @@
-//! Per-repo prompts for shipping a PR, one per step from CI to production, and
-//! for the Playbook verification check (verify).
+//! Per-repo prompts: how to build, test and use tools in the repo, one per step
+//! of shipping a PR from CI to production, and the Playbook verification check
+//! (verify).
 //!
 //! They are stored in the repo's settings and nowhere else. An agent reads them
 //! as the user's own instructions with nobody watching, so text from the repo
@@ -10,8 +11,12 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-/// In ship-stage order, the order Settings shows them (`PLAYBOOK_FIELDS` in src/lib/repos.ts).
-pub const PLAYBOOK_KEYS: [&str; 12] = [
+/// How to work in the repo first, then in ship-stage order: the order Settings
+/// shows them (`PLAYBOOK_FIELDS` in src/lib/repos.ts).
+pub const PLAYBOOK_KEYS: [&str; 15] = [
+    "buildAndTest",
+    "tooling",
+    "containerSetup",
     "ci",
     "pickReviewer",
     "feedback",

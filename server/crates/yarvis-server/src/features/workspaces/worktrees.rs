@@ -180,6 +180,8 @@ pub async fn list_workspace_worktrees(
          JOIN repos r ON r.id = wr.repo_id
          JOIN workspaces w ON w.id = wr.workspace_id
          WHERE wr.workspace_id = $1 AND wr.status = 'ready'
+           -- A container build has no worktree on the host.
+           AND NOT w.code_in_container
          ORDER BY wr.created_at"
     ))
     .bind(workspace_id)
@@ -227,6 +229,8 @@ pub enum ResolveWorktreeError {
     RepoNotFound,
     #[error("workspace is being archived")]
     BeingArchived,
+    #[error("this build's code lives in its container, not on this Mac")]
+    InContainer,
     #[error("worktree not found in this workspace")]
     WorktreeNotFound,
     #[error(transparent)]
@@ -244,7 +248,9 @@ impl From<ResolveWorktreeError> for ApiError {
             ResolveWorktreeError::RepoNotFound | ResolveWorktreeError::WorktreeNotFound => {
                 ApiError::new(StatusCode::NOT_FOUND, e.to_string())
             }
-            ResolveWorktreeError::BeingArchived => ApiError::conflict(e.to_string()),
+            ResolveWorktreeError::BeingArchived | ResolveWorktreeError::InContainer => {
+                ApiError::conflict(e.to_string())
+            }
             ResolveWorktreeError::Git(e) => {
                 let message = redact_secrets(&e.to_string());
                 let status = if message.contains("not found") {
@@ -263,6 +269,7 @@ struct ResolveRow {
     #[sqlx(flatten)]
     source: WorktreeSource,
     archiving_without_error: bool,
+    code_in_container: bool,
 }
 
 /// Resolves which worktree of a workspace repo a request means.
@@ -295,7 +302,8 @@ pub async fn resolve_worktree(
         "SELECT ",
         source_columns!(),
         ",
-                (w.status = 'archiving' AND w.error IS NULL) AS archiving_without_error
+                (w.status = 'archiving' AND w.error IS NULL) AS archiving_without_error,
+                w.code_in_container
          FROM workspace_repos wr
          JOIN repos r ON r.id = wr.repo_id
          JOIN workspaces w ON w.id = wr.workspace_id
@@ -307,6 +315,9 @@ pub async fn resolve_worktree(
     let row = row.ok_or(ResolveWorktreeError::RepoNotFound)?;
     if row.archiving_without_error {
         return Err(ResolveWorktreeError::BeingArchived);
+    }
+    if row.code_in_container {
+        return Err(ResolveWorktreeError::InContainer);
     }
     let source = row.source;
 

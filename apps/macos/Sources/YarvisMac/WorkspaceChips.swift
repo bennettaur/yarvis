@@ -60,6 +60,14 @@ struct AgentActivityIndicator: View {
     }
 }
 
+/// Marks a build whose code lives in its container, with no checkout here.
+struct InContainerChip: View {
+    var body: some View {
+        Chip(text: "In container", color: .blue,
+             help: "This build's code lives in its container. There is no checkout on this Mac.")
+    }
+}
+
 struct RepoStatusChip: View {
     let status: String
 

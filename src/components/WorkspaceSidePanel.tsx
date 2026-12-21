@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clipboardSafePath, clipboardSafeText, clipboardSafeUrl } from "../lib/clipboard";
 import { buildFileTree } from "../lib/fileTree";
 import { requestOpenPr } from "../lib/nav";
+import { pollWhileVisible } from "../lib/pollWhileVisible";
 import { refKey } from "../lib/pr/ref";
 import type { PrSummary } from "../lib/pr/types";
 import { repoPrRef } from "../lib/repos";
@@ -280,9 +281,9 @@ function usePolled<T>(
 
   useEffect(() => {
     let live = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const tick = async () => {
+    setData(null);
+    setError(null);
+    const stop = pollWhileVisible(async () => {
       try {
         const next = await load();
         if (!live) return;
@@ -291,28 +292,11 @@ function usePolled<T>(
       } catch (e) {
         if (!live) return;
         setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        if (live && !document.hidden) {
-          timer = setTimeout(tick, intervalMs);
-        }
       }
-    };
-
-    const onVisibility = () => {
-      if (!document.hidden && live && timer === null) {
-        void tick();
-      }
-    };
-
-    setData(null);
-    setError(null);
-    void tick();
-    document.addEventListener("visibilitychange", onVisibility);
-
+    }, intervalMs);
     return () => {
       live = false;
-      if (timer !== null) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
     };
   }, [load, same, intervalMs]);
 

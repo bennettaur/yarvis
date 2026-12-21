@@ -9,7 +9,7 @@ macro_rules! stack_link_fields {
     () => {
         "
   number title url state isDraft isInMergeQueue isCrossRepository
-  baseRefName headRefName mergeStateStatus reviewDecision
+  baseRefName headRefName headRefOid mergeStateStatus reviewDecision
 "
     };
 }
@@ -472,6 +472,40 @@ pub(crate) fn build_number_poll_query(count: usize) -> String {
         .join("\n");
     format!("query({}){{\n{fields}\n}}", number_ref_decls(count))
 }
+
+/// Open issues oldest first, with what a factory feeder checks before it
+/// trusts one: who opened it, who edited its body, and the timeline events
+/// that change its text, labels or origin (renames, labels, transfers and
+/// conversions from a draft or project note). Each list carries its total, so
+/// a caller can tell a complete history from the first page of a long one.
+pub(crate) const FEED_CANDIDATES_QUERY: &str = "
+query($owner:String!,$repo:String!,$labels:[String!],$cursor:String){
+  repository(owner:$owner,name:$repo){
+    databaseId
+    issues(first:50, after:$cursor, states:[OPEN], filterBy:{labels:$labels},
+           orderBy:{field:CREATED_AT,direction:ASC}){
+      pageInfo{ hasNextPage endCursor }
+      nodes{
+        number title body url createdAt lastEditedAt
+        labels(first:100){ totalCount nodes{ name } }
+        author{ __typename login ... on User{ databaseId } ... on Bot{ databaseId } }
+        userContentEdits(first:50){
+          totalCount
+          nodes{ editor{ __typename ... on User{ databaseId } ... on Bot{ databaseId } } }
+        }
+        timelineItems(first:100, itemTypes:[RENAMED_TITLE_EVENT, LABELED_EVENT,
+            TRANSFERRED_EVENT, CONVERTED_FROM_DRAFT_EVENT, CONVERTED_NOTE_TO_ISSUE_EVENT]){
+          totalCount
+          nodes{
+            __typename
+            ... on RenamedTitleEvent{ actor{ __typename ... on User{ databaseId } ... on Bot{ databaseId } } }
+            ... on LabeledEvent{ label{ name } actor{ __typename ... on User{ databaseId } ... on Bot{ databaseId } } }
+          }
+        }
+      }
+    }
+  }
+}";
 
 #[cfg(test)]
 mod tests {

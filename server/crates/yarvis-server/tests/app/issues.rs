@@ -337,6 +337,43 @@ mod creating_an_issue {
         let (status, _) = create_in(&api, "someone", "else").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
+
+    // "Report this error" files on Yarvis's own repo, which most users never
+    // set to pull issues.
+    #[tokio::test]
+    async fn files_an_error_report_on_yarvis_without_it_being_registered() {
+        let (api, github) = crate::github::setup(Some("ghp_test")).await;
+        github.answer(|_| {
+            crate::github::json_reply(
+                201,
+                &json!({
+                    "number": 900,
+                    "title": "Fix the thing",
+                    "html_url": "https://github.com/bennettaur/yarvis/issues/900",
+                }),
+            )
+        });
+        let (status, body) = create_in(&api, "bennettaur", "yarvis").await;
+        assert!(status.is_success(), "{status} {body}");
+        assert_eq!(body["externalId"], "900", "{body}");
+        let posts: Vec<_> = github
+            .seen()
+            .into_iter()
+            .filter(|s| s.method == "POST")
+            .collect();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].path, "/repos/bennettaur/yarvis/issues");
+        assert_eq!(posts[0].body["title"], "Fix the thing");
+    }
+
+    #[tokio::test]
+    async fn the_exception_is_only_the_yarvis_repo() {
+        let api = configured().await;
+        for (owner, repo) in [("bennettaur", "other"), ("someone", "yarvis")] {
+            let (status, _) = create_in(&api, owner, repo).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{owner}/{repo}");
+        }
+    }
 }
 
 mod start_work_stores_the_kick_off_prompt {

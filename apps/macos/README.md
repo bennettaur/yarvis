@@ -90,19 +90,26 @@ A server that isn't set up yet needs the web UI first: setup (the setup
 code, the passphrase, the authenticator, the backup codes) isn't built here.
 
 When a route needs a recent code check (`403 reauth_required`), the app asks
-for a code, sends it to `/api/auth/reverify`, and retries once. A `401`, or a
-socket closed with `4401`, signs the app out.
+for a code, sends it to `/api/auth/reverify`, and retries once. The prompt
+ignores clicks and Return for its first second, so a key meant for what was
+in front can't answer it. A `401`, or a socket closed with `4401`, signs
+the app out.
 
 ## What's native and what's web
 
-The sidebar lists the pages in the web UI's order, with Dashboard and
-Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Omni, Terminal,
-Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review takes no
+There is one main window, holding the one connection; closing it leaves
+the app signed in, and Window › Yarvis or any Go menu item brings it
+back. The sidebar lists the pages in the web UI's order, with Dashboard
+and Settings in their own group at the bottom; arrow keys move through
+all of them. Under the pages, a Keep awake switch keeps the server's Mac
+from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review takes no
 digit, as on the web, and only the first nine pages that do get one, so
 Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none; the
 Go menu lists them without a shortcut. These are the web UI's digits
 too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
-every page.
+every page. Help › Keyboard Shortcuts (Cmd-/) lists every shortcut,
+worded as the web's cheat sheet. The Dock icon's badge counts what the
+bell does: attention items plus ringing alarms.
 
 Open chat tabs, the model pick, terminal layouts and the selected
 workspace are saved on this Mac per server, since they hold that
@@ -113,20 +120,41 @@ archived) are shared.
 Native:
 
 - **Chat.** Threads open in tabs, and each tab runs its own turn, so a reply
-  keeps streaming while you work in another. The Chats sidebar collapses.
+  keeps streaming while you work in another. On the Chat page Cmd-T opens a
+  tab, Cmd-W closes one, Ctrl-Tab / Ctrl-Shift-Tab switch, and Cmd-L focuses
+  the composer. Tabs drag to reorder and have Close and Close Others in
+  their menu. The Chats sidebar collapses, resizes, searches titles, and has
+  Open, Close Tab and Copy Title in each row's menu. A thread shows a
+  loading state while it opens and the web's hint when it's empty.
   Return sends and Shift-Return adds a line; a message sent during a reply
   is queued, and the queue waits after a turn fails or is stopped. Stop
-  (Cmd-.) ends the turn, and a model picker sits by the composer. Thinking
+  (Cmd-.) ends the turn, and a model picker sits by the composer, with an
+  effort picker for a model tagged `reasoning`. Thinking
   sends `reasoning` and shows the model's reasoning for the live turn. Tool
-  calls are cards folded under a summary line. A sent message can be edited
-  and resent, and a failed turn retried. The approval bar answers with A
+  calls are cards folded under a summary line. Every message has Copy, and
+  a sent message can be edited and resent (buttons, or the message's
+  menu); a failed turn can be retried. The thread follows a reply until you
+  scroll away by any means, and follows again once you're back at the end.
+  The approval bar answers with A
   and D, and offers Always allow for MCP tools. Replies render as markdown
   with lists, tables and quotes; http(s) links open in the browser, and
   `yarvis://` links and workspace ids open the place they name. Artifacts
   open in a side pane (Excalidraw ones in the web UI). In an untrusted
   artifact, `yarvis://` links stay inert; web links still open in the
   browser. An MCP bar offers sign-in or reconnect for
-  servers that aren't usable.
+  servers that aren't usable, and says so with Retry when it couldn't check.
+- **Omni Chat.** Control-Shift-Space opens a floating panel over any app,
+  with no Accessibility permission (Carbon's `RegisterEventHotKey`); so do
+  Go → Omni Chat and the menu bar item. Esc or clicking elsewhere hides it,
+  and a reply keeps streaming while it's hidden. New chat starts a fresh
+  session. Each turn sends the page the main window is on as screen
+  context ("Viewing the PRs tab"); the web's detailed PR, issue and
+  calendar descriptions aren't built here. A link to a place in Yarvis
+  hides the panel and opens the page; an artifact opens on the Chat page.
+  The menu bar item shows the attention count and offers Open Yarvis, Omni
+  Chat, Attention, and a switch for the shortcut, kept on this Mac. Not
+  built: Send to heads down, voice, and floating an approval from the
+  hidden panel; the panel's conversation lasts until the app quits.
 - **Omni.** Describe a layout in the Builder and press Build; the canvas
   fills in as the model streams, and follow-ups edit it. The Builder
   shares the Chat tab's model pick, collapses to a rail, and has Clear.
@@ -164,42 +192,67 @@ Native:
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.
   It shows the provisioning log, with retry and ignore. The side panel has
-  changed files, all files, review comments with Copy for Claude, and PR
-  checks; files open as a diff (click a line number, then shift-click
-  another, to comment on a range) or in an editor (Cmd-S saves) that won't
-  overwrite a change made since it loaded. New workspaces are created with repos and
+  changed files, all files, review comments with Copy for Claude, PR
+  checks (every check, the failing ones on top with Fix with Claude), and
+  the Stack (layers, View for a layer in another worktree, and Merge
+  stack up to the current layer). A ready repo with a run script has a
+  Run button that opens its run terminal as a tab; files open as a diff in
+  the review's code view (syntax colours, wrapping, folding with Whole file,
+  a Split layout and Cmd-F find; click a line's +, then shift-click another,
+  to comment on a range) or in an editor (Cmd-S saves) that won't overwrite
+  a change made since it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
   week. Open tasks show under Overdue, Today, Upcoming or This week
-  with a date chip. The circle completes a task. Hovering a task shows
-  Create workspace and Start work, which open the New workspace form
-  for it (Start work also starts the agent on the task once the
-  workspace is ready), and Delete, which deletes at once with no
-  confirmation. "Today" is the UTC day, as on the web.
+  with a date chip. The circle completes a task. Hovering a task, or
+  tabbing to its actions, shows Create workspace and Start work, which
+  open the New workspace form for it (Start work also starts the agent
+  on the task once the workspace is ready), and Delete, which deletes
+  at once with no confirmation. Right-click a task for the same
+  actions. "Today" is the UTC day, as on the web.
 - **PRs.** My PRs, Needs review, Reviewing (GitHub only) and saved
   Filters for GitHub or Azure DevOps, with a toggle when both are set up
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
   folded repo stays folded), nest stacked PRs under their bottom PR, and
-  show stars and, on GitHub, a CI badge. A PR opens in place: status,
+  show stars and, on GitHub, a CI badge ("CI unknown" when it couldn't
+  be read, asked again on the next reload). A filter box narrows every
+  list by title, repo, author or number; ↑ and ↓ pick a row and Return
+  opens it, and a row's context menu opens it, opens it externally,
+  copies its link, stars it or opens it in a review workspace. A list
+  that fails to load says why with a Retry. A PR opens in place: status,
   review and merge actions, the PR's workspace, Open in review
   workspace, the conflict banner and a note when it moved since your
   last review, then the description and comments, reviewers, stack,
   checks and the changed files. Files have viewed boxes and comment
-  counts; their diffs fold once viewed, and a click on a line number
-  comments there (shift-click for a range). The provider, list and open
-  PR come back after a relaunch.
-  - Not as on the web: diffs are unified only, with no Whole file or
-    more context, no "?" questions about lines, and no guided review or
-    flow diagram. Those are in a review workspace (Open in review
-    workspace).
+  counts; their diffs fold once viewed. Diffs use the review code view:
+  Unified or Split (kept across launches), syntax colours, wrapped
+  lines, unchanged code folded behind Show 20 more or Show all, and
+  Whole file per file. A click on a line number, or the + beside it,
+  comments there (shift-click for a range); Cmd-F or a file's
+  magnifying glass finds in that file. A file with no text diff links
+  to the provider. Keys: J and K for the next or previous file, N for
+  the next unviewed one, V to mark the picked file viewed, Esc or ⌘[
+  to go back. While the app is in front the open PR is read again every
+  minute, so checks and reviews update, and a new push reloads the
+  diff. A failed read has a Retry, and a view that couldn't be recorded
+  in Activity says so. The provider, list and open PR come back after a
+  relaunch.
+  - Not as on the web: no "?" questions about lines, and no guided
+    review or flow diagram. Those are in a review workspace (Open in
+    review workspace).
+  - Mac only for now: the list filter, the arrow keys and row context
+    menu, the J/K/N/V keys, the "CI unknown" badge and the minute poll
+    of the open PR.
 - **Review.** Review workspaces, as on the web's Review page. The list
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all
   files, commits, stack layers to add), a PR bar (approve, request
   changes, merge and auto-merge, start or open the PR's workspace,
   update the checkout, remove a PR, conflict and new-commits banners)
-  and one or two tab groups you can drag tabs between.
+  and one or two tab groups you can drag tabs between. A changed file's
+  context menu has Copy path, Mark viewed and Open on GitHub (or Azure
+  DevOps).
   - Tabs: Description, Reviewers, Checks, Comments, Since last review
     with the agent's re-review summary, Guided review with its flow
     graph, Story, Verification with the decision panel and Copy as
@@ -225,12 +278,16 @@ Native:
     source.
   - Not as on the web: images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph has
-    no image export.
+    no image export. Merge and Enable auto-merge ask first, naming the
+    commit they're pinned to, and while the provider is still working
+    out mergeability the PR is read again for a few minutes, less often
+    each time, rather than once.
 - **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,
   behind the same provider toggle as the web UI, with the same tabs:
   Assigned to me, All open and Filters on GitHub; Assigned to me,
   Created by me, Search (JQL or a key, or WIQL, title text or an id) and
-  Starred on the other two. Rows star, open, and Start work (▶). A
+  Starred on the other two. Rows star, open, and Start work (▶), and
+  right-clicking one also offers opening it externally and Copy link. A
   detail view edits the title, description, labels and assignees, and
   closes or reopens a GitHub issue; changes a JIRA ticket's status,
   assignee and labels; and changes a work item's state and tags,
@@ -243,17 +300,20 @@ Native:
 - **Memory.** The web's five tabs. Memories has the Today and This week
   recaps (summarized with the chat's last model pick), quick notes,
   ingesting a URL or pasted text, and the list with a kind filter,
-  search, paging and delete. Activity pages through the event log with
+  search, paging and delete (which asks first). Activity pages through the event log with
   a domain filter and search, and marks events not yet summarized.
-  Agent todos can be marked done or deleted, Artifacts can be read,
-  deleted one at a time or several at once (with a confirm), and opened
+  Agent todos can be marked done or deleted (with a confirm), Artifacts
+  can be read, deleted one at a time or several at once (each with a
+  confirm), and opened
   beside the chat, and Projects shows each project's tickets and open
   tasks, with its status and Done on a ticket. An event's payload line
   lists its keys in sorted order, not the server's.
 - **Calendar.** Agenda, week, month and day views of the connected
   Google calendar, with overlapping meetings side by side. Each meeting
   has an alarm button, which knows the alarms the agent already set.
-  Connecting Google has to happen in a browser on the server's machine,
+  Clicking a meeting shows its time, place, Join link and a link to it
+  in Google Calendar. A month day's "+N more" opens that day. Disconnect
+  asks first. Connecting Google has to happen in a browser on the server's machine,
   since Google sends you back to a loopback address there.
 - **Alarms.** Set, test, snooze, dismiss and cancel alarms. A ringing
   alarm covers every screen, over other apps and full-screen spaces,
@@ -270,40 +330,59 @@ Native:
   a second and none answers Return, so a stray click or key can't answer
   it. Answering here, or on another device, stops the sound and releases
   the screens, even if the server couldn't be reached to record it; the
-  alarm then stays under Ringing.
+  alarm then stays under Ringing. Right-click a ringing alarm to snooze
+  or dismiss it, or an upcoming one to cancel it. When the list can't
+  be read and none is on screen, Upcoming says so instead of "No alarms
+  set."
 - **Jobs.** Scheduled agent jobs: a cron schedule, a prompt, and the
   agent that runs it (Yarvis with an optional specialist, or a headless
   Claude Code session with a directory, model and permission mode). Create,
   edit and delete a job (Delete asks a second time), pick a schedule
-  preset, and Run now, which waits for the run to end. Each job's run
-  history opens a run in place to show its output. The editor warns
-  beside the permission modes that ask for nothing.
+  preset, and Run now, which waits for the run to end and is off while
+  the job is running. Each job's run history opens a run in place to
+  show its output. The editor warns beside the permission modes that
+  ask for nothing. A search box filters the list by name or
+  description, and right-clicking a job offers Run now, Edit and Delete
+  (with a confirm). Opening another job or New job with unsaved edits
+  asks before dropping them. Not on the web: the search, the menu and
+  the unsaved-edits check.
 - **Sessions.** Claude Code's sessions on the server's machine, by
   project, with each one's transcript, and its saved plans. Read-only.
+  A search box filters a project's sessions by title, prompt, branch or
+  directory (not on the web).
 - **Heads down.** Start a run with a focus and an optional stop time,
-  then pause, resume, stop, change the stop time or clear old work. The
-  header names the model passes run on. Needs you lists the pass's
+  then wake it for a pass now, pause, resume, stop, change the stop time or clear old work. The
+  header says when it looks next (or that today's pass limit is reached),
+  counts today's passes against the limit, and names the model passes
+  run on. Needs you lists the pass's
   questions (answer from the options or in your own words) and approvals
   (approve, deny, or always allow an MCP tool in heads-down mode), above
   four tabs, as on the web:
   - Overview: what was approved on its own, the work streams (pause,
     done, drop), the live pass and the latest three passes (Show N
-    earlier passes opens History), and messages to the agent.
+    earlier passes opens History), messages to the agent, and the review
+    stream: the PRs review prep holds a slot for, with their state and
+    risk, and the backlog behind them.
   - Routines: what the next pass runs and why the rest wait, each
     routine's cadence, status, tools, settings and instructions, Turn
     on / Turn off, Add routine, Delete file for your own, and Reload
     files.
   - History: every pass, with its transcript.
-  - Settings: the heads-down settings.
+  - Settings: the heads-down settings, always on, night shift, the
+    daily pass limit and ship watching included. Always on is sent only
+    when you change it, so saving after Stop doesn't turn it back on.
 
-  A held merge, a merge it made, and a heads-down question from the
-  bell pop up as a sheet over whatever page is open. Not yet here: the
-  web's review stream on Overview, the passes-today line, and the
-  newer settings (always on, night shift, pass limit, ship watching),
-  which the web UI keeps.
+  The live pass reconnects on its own, backing off up to 30 seconds,
+  and keeps what it showed across a drop unless the pass finished
+  meanwhile. A held merge, a merge it made, and a heads-down question
+  from the bell pop up as a sheet over whatever page is open.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Use for voice, the models with Download, and the server output,
-  read again every 2 seconds while it starts or a model downloads. Voices:
+  read again every 2 seconds while it starts or a model downloads. When
+  a status check fails, the server's state shows as Unknown with the
+  error, not the last state read. The voices and studio show a spinner
+  while the voice settings load, and the error with Retry if they
+  can't. Voices:
   add, activate, test and delete saved voices, and give one a clip to
   clone. Record clip records up to 15 seconds from the microphone with
   `AVAudioEngine` (the wrapped app asks for the microphone; a recording
@@ -323,7 +402,8 @@ Native:
   field and the music. macOS's Reduce motion drops the flashes, glitches
   and inverted frames.
 - **Dashboard.** The server's health, whether the database is reachable,
-  and which provider keys are set, read every 5 seconds while it shows.
+  and which provider keys are set, read every 5 seconds while it shows,
+  with a spinner until the first read answers.
 - **Settings.** Connection (this device, Sign Out), then the web's tabs
   in its order and with its labels, with approvals and the account
   before Devices:
@@ -373,15 +453,32 @@ Native:
 - **Attention.** The toolbar bell (Shift-Cmd-A) opens a panel of pending
   attention items and server approvals (such as git signatures), live from
   the attention stream, reloaded every 30 seconds in case it missed
-  something. A git signature can also be approved for 1, 4 or 8 hours, or
+  something. The bell counts rows, as on the web. Needs you now
+  filters to All, Review, Build, Slack or General with a count each,
+  groups by category unless Group is off (review sorted high risk first),
+  and shows each row's age, a PR's risk badge, and Mark read on a lone note.
+  A failed read shows Retry. Below it, In progress is the server's
+  work-in-progress roll-up, read each time the panel opens; a row opens its
+  PR, issue, task or workspace natively. A git signature can also be approved for 1, 4 or 8 hours, or
   a custom number of minutes up to 480, as on the web. Items from the same workspace, or the same
   terminal session, are grouped under their most urgent one. Opening a
   workspace marks its items read, except questions and permission prompts,
-  which stay until answered. Answer an `ask_user` question, allow or deny a
+  which stay until answered. Answer an `ask_user` question, approve or deny a
   Claude Code permission prompt (AskUserQuestion prompts get a question
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
-  workspace or terminal pane it names, or to the web UI. New items post a
-  macOS notification from the wrapped app.
+  workspace or terminal pane it names, a PR, an issue, or the web UI. New
+  items and approvals post a macOS notification from the wrapped app, one
+  thread per workspace. Clicking one opens its item, waiting for the list
+  when the click launched the app; an approval's has Approve (which needs
+  the Mac unlocked) and Deny, which answer only while it's still pending.
+  Sign-out takes them all back; a notification is taken back once its item is answered
+  anywhere, and a reconnect doesn't repeat one. Telegram unlocks, failed
+  codes and lockouts post one too, as on the web.
+- **Answer sheet.** As on the web, it scrolls when a question is long, walks
+  a session's waiting question sets one at a time ("N waiting"), enables
+  Send answers only once every question is answered, warns against typing
+  secrets, has Go to session, and ignores clicks and keys for a second after
+  it shows a prompt.
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
 Stack tab, Link work, the Run pane and the inline repo creator; voice in

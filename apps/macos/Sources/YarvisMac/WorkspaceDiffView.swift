@@ -2,15 +2,19 @@ import AppKit
 import SwiftUI
 import YarvisClient
 
-/// One file's diff. Clicking a new-file line number starts a comment there;
-/// shift-clicking another stretches it to a range.
+/// One file's diff in the review's code view, rebuilt from the file on disk
+/// and its patch. When the code view can't show the file, the patch is drawn
+/// as plain rows instead. A click on a new-file line (its + in the code view,
+/// its number in the rows) starts a comment; shift-click stretches it to a
+/// range.
 struct WorkspaceDiffView: View {
     @Bindable var model: WorkspaceDiffModel
     let detail: WorkspaceDetailModel
+    @State private var wholeFile = false
+    @State private var find = ReviewFindState()
 
     var body: some View {
         let comments = model.comments
-        let byEndLine = Dictionary(grouping: comments, by: \.endLine)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(model.path).font(.callout.monospaced()).lineLimit(1).truncationMode(.head)
@@ -19,48 +23,120 @@ struct WorkspaceDiffView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Refresh", action: model.refresh).controlSize(.small)
+                if model.document != nil {
+                    Toggle("Whole file", isOn: $wholeFile).toggleStyle(.checkbox)
+                    Toggle("Split", isOn: $model.split).toggleStyle(.checkbox)
+                }
+                Button("Refresh", action: model.refresh)
             }
+            .controlSize(.small)
             .padding(8)
             Divider()
+            if find.shown && model.document != nil { ReviewFindBar(state: $find) }
+            if let notice = model.notice {
+                HStack(spacing: 6) {
+                    Text(notice).foregroundStyle(.secondary)
+                    Button(action: model.dismissNotice) { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless)
+                        .help("Dismiss")
+                }
+                .font(.caption)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Divider()
+            }
             if let error = model.error {
                 Text(error).foregroundStyle(.red).padding()
                 Spacer()
             } else if !model.loaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let document = model.document {
+                if document.new.lines.isEmpty && (document.old?.lines.isEmpty ?? true) {
+                    ReviewCodeNote(text: "This file is empty.")
+                } else {
+                    codeView(document, comments: comments)
+                }
             } else if model.lines.isEmpty {
                 Text("No textual diff (binary or unchanged).")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                // A two-way ScrollView centres content smaller than itself, so
-                // the rows are held at least as wide, and the stack as tall, as
-                // the viewport: the diff then starts top-left and fills the tab.
-                GeometryReader { viewport in
-                    let visible = Self.visibleSize(viewport.size)
-                    ScrollView([.vertical, .horizontal]) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(model.lines) { line in
-                                DiffRow(line: line, selected: line.newLine.map { model.selection?.contains($0) ?? false } ?? false,
-                                        commentable: model.commentable, minWidth: visible.width) {
-                                    guard let n = line.newLine else { return }
-                                    model.select(line: n, extend: NSEvent.modifierFlags.contains(.shift))
-                                }
-                                if let n = line.newLine {
-                                    if model.selection?.upperBound == n { CommentComposer(model: model) }
-                                    ForEach(byEndLine[n] ?? []) { comment in
-                                        ReviewCommentCard(model: detail, comment: comment, showsLocation: false)
-                                            .padding(.leading, 90)
-                                            .padding(.vertical, 2)
-                                            .frame(maxWidth: 700, alignment: .leading)
-                                    }
-                                }
+                patchRows(comments: comments)
+            }
+        }
+        .reviewFindShortcut($find, enabled: model.document != nil)
+    }
+
+    private func codeView(_ document: ReviewCodeDocument, comments: [ReviewComment]) -> some View {
+        var annotatedLines = Set(comments.map(\.endLine))
+        if let selection = model.selection { annotatedLines.insert(selection.upperBound) }
+        let slots = annotatedLines.sorted().map { CodeAnnotationSlot(kind: .comment, side: .right, line: $0) }
+        let (model, detail) = (model, detail)
+        let annotation: @MainActor (CodeAnnotationSlot) -> AnyView = { slot in
+            AnyView(WorkspaceLineAnnotations(model: model, detail: detail, line: slot.line))
+        }
+        var onLineAction: (@MainActor (CodeLineAction) -> Void)?
+        if model.commentable { onLineAction = { model.perform($0) } }
+        let findCount = $find.count
+        return ReviewCodeView(
+            document: document,
+            folded: !wholeFile,
+            slots: slots,
+            annotation: annotation,
+            onLineAction: onLineAction,
+            canAsk: false,
+            find: find.codeFind,
+            onFindCount: { findCount.wrappedValue = $0 })
+    }
+
+    /// The patch as SwiftUI rows, for a file the code view can't show.
+    private func patchRows(comments: [ReviewComment]) -> some View {
+        let byEndLine = Dictionary(grouping: comments, by: \.endLine)
+        // A two-way ScrollView centres content smaller than itself, so the
+        // rows are held at least as wide, and the stack as tall, as the
+        // viewport: the diff then starts top-left and fills the tab.
+        return GeometryReader { viewport in
+            let visible = Self.visibleSize(viewport.size)
+            ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.lines) { line in
+                        DiffRow(line: line, selected: line.newLine.map { model.selection?.contains($0) ?? false } ?? false,
+                                commentable: model.commentable, minWidth: visible.width) {
+                            guard let n = line.newLine else { return }
+                            model.select(line: n, extend: NSEvent.modifierFlags.contains(.shift))
+                        }
+                        if let n = line.newLine {
+                            if model.selection?.upperBound == n { CommentComposer(model: model).padding(.leading, 90) }
+                            ForEach(byEndLine[n] ?? []) { comment in
+                                ReviewCommentCard(model: detail, comment: comment, showsLocation: false)
+                                    .padding(.leading, 90)
+                                    .padding(.vertical, 2)
+                                    .frame(maxWidth: 700, alignment: .leading)
                             }
                         }
-                        .padding(.vertical, 4)
-                        .frame(minHeight: visible.height, alignment: .top)
                     }
                 }
+                .padding(.vertical, 4)
+                .frame(minHeight: visible.height, alignment: .top)
+            }
+        }
+    }
+}
+
+/// What hangs below one new-file line in the code view: the composer when
+/// the selection ends there, then the comments that end there.
+private struct WorkspaceLineAnnotations: View {
+    let model: WorkspaceDiffModel
+    let detail: WorkspaceDetailModel
+    let line: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if model.selection?.upperBound == line { CommentComposer(model: model) }
+            ForEach(model.comments.filter { $0.endLine == line }) { comment in
+                ReviewCommentCard(model: detail, comment: comment, showsLocation: false)
+                    .frame(maxWidth: 700, alignment: .leading)
             }
         }
     }
@@ -166,7 +242,6 @@ private struct CommentComposer: View {
             .padding(8)
             .frame(maxWidth: 600, alignment: .leading)
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
-            .padding(.leading, 90)
             .padding(.vertical, 4)
         }
     }

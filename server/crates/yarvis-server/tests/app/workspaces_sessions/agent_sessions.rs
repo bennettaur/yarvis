@@ -414,7 +414,7 @@ async fn registers_the_session_it_runs_in_with_the_shells_parent_as_the_pid() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let env = HashMap::from([
-        ("YARVIS_SIDECAR_PORT", port.to_string()),
+        ("YARVIS_SERVER_PORT", port.to_string()),
         (
             "YARVIS_ATTENTION_TOKEN",
             c.api.state.session_tokens.attention.clone(),
