@@ -493,19 +493,20 @@ async fn removes_finished_tasks_after_a_week() {
     let api = Api::new().await;
     let db = api.db();
     sqlx::query(
-        "INSERT INTO offload_tasks (assistant, task, status, finished_at) VALUES
-           ('yarvis', 'old', 'succeeded', now() - interval '8 days'),
-           ('yarvis', 'recent', 'succeeded', now() - interval '1 day')",
+        "INSERT INTO offload_tasks (assistant, task, status, finished_at, harness_pid) VALUES
+           ('yarvis', 'old', 'succeeded', now() - interval '8 days', NULL),
+           ('harness', 'still recorded', 'failed', now() - interval '8 days', 4242),
+           ('yarvis', 'recent', 'succeeded', now() - interval '1 day', NULL)",
     )
     .execute(db)
     .await
     .unwrap();
     assert_eq!(prune_finished(db).await.unwrap(), 1);
-    let left: Vec<String> = sqlx::query_scalar("SELECT task FROM offload_tasks")
+    let left: Vec<String> = sqlx::query_scalar("SELECT task FROM offload_tasks ORDER BY task")
         .fetch_all(db)
         .await
         .unwrap();
-    assert_eq!(left, vec!["recent"]);
+    assert_eq!(left, vec!["recent", "still recorded"]);
 }
 
 #[tokio::test]
@@ -977,6 +978,16 @@ mod harness_tasks {
         let work = offload.status(&task["taskId"], &[]).await["work"].clone();
 
         assert!(work["note"].as_str().unwrap().contains("aren't known"));
+
+        // A task still running has nothing to explain yet.
+        sqlx::query("UPDATE offload_tasks SET status = 'running' WHERE id = $1::uuid")
+            .bind(task["taskId"].as_str().unwrap())
+            .execute(offload.mcp.api.db())
+            .await
+            .unwrap();
+        let work = offload.status(&task["taskId"], &[]).await["work"].clone();
+        assert_eq!(work["branch"], "offload/1");
+        assert!(work["note"].is_null(), "{work}");
     }
 
     #[tokio::test]
