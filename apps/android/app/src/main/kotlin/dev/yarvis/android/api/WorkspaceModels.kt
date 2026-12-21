@@ -52,6 +52,8 @@ data class WorkspaceSummary(
     val archivedAt: String? = null,
     /** One per linked PR, the main one first. Absent on a create's answer. */
     val prs: List<WorkspaceSummaryPr> = emptyList(),
+    /** The PR number the title shows; kept once archived. */
+    val mainPrNumber: Int? = null,
     /** When the workspace was last opened or its agent last did something; null once archived. */
     val lastActiveAt: String? = null,
 )
@@ -133,6 +135,8 @@ data class WorkspaceDetail(
     val error: String? = null,
     val archivedAt: String? = null,
     val repos: List<WorkspaceRepoDetail> = emptyList(),
+    /** The PR number the title shows. */
+    val mainPrNumber: Int? = null,
     val tasks: List<WorkspaceTask> = emptyList(),
     val issues: List<IssueLink> = emptyList(),
 )

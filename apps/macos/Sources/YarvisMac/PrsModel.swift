@@ -43,6 +43,14 @@ final class PrsModel {
     private(set) var reviewing: ReviewingList?
     private(set) var reviewingLoading = false
     private(set) var filterResults: [PrSummary]?
+    /// PRs opened lately on any device, newest first.
+    private(set) var recent: [RecentPr] = []
+    private(set) var recentError: String?
+    private(set) var openingRecent = false
+    /// Kept across launches. A view preference, so one value for every server.
+    var recentCollapsed = UserDefaults.standard.bool(forKey: "prs.recentCollapsed") {
+        didSet { UserDefaults.standard.set(recentCollapsed, forKey: "prs.recentCollapsed") }
+    }
     /// A load running behind lists already on screen, or the first one.
     private(set) var refreshing = 0
     /// Why the lists didn't load.
@@ -53,7 +61,23 @@ final class PrsModel {
 
     /// The cheap per-row status, GitHub only, keyed by `PrRef.key`.
     private(set) var rowStatus: [String: PrStatus] = [:]
+    struct RowStatusFailure {
+        var ref: PrRef
+        var message: String
+    }
+    /// Rows whose status couldn't be read, by the same key. Asked again on the next reload.
+    private(set) var rowStatusFailures: [String: RowStatusFailure] = [:]
     private var rowStatusAsked: Set<String> = []
+
+    /// Narrows every list on the page; see `filterPrs`.
+    var listFilter = ""
+    /// The row the arrow keys move and Return opens, by `PrRef.key`. Set to
+    /// the PR last opened, so Back lands on it.
+    private(set) var selectedKey: String?
+    /// Reviewing's halves, here rather than in the view so the arrow keys
+    /// skip a folded one.
+    var reviewingInProgressOpen = true
+    var reviewingCompleteOpen = false
 
     /// Repo groups the user folded, shared by every list and kept across launches.
     private(set) var collapsedRepos: Set<String>
@@ -92,9 +116,11 @@ final class PrsModel {
     func resync() {
         guard started else { return }
         rowStatusAsked = []
+        rowStatusFailures = [:]
         if !githubProbing { probeGithub() }
         if !azureProbing { probeAzure() }
         reloadLists()
+        loadRecent()
         if tab == .reviewing { loadReviewing() }
     }
 
@@ -188,6 +214,8 @@ final class PrsModel {
 
     func reloadLists() {
         guard available.contains(provider) else { return }
+        // A row whose status failed asks again with the lists.
+        for failure in rowStatusFailures.values { fetchRowStatus(failure.ref) }
         let (provider, generation) = (provider, generation)
         refreshing += 1
         Task { [client] in
@@ -252,9 +280,89 @@ final class PrsModel {
     /// detail read per row, so its rows go without.
     func loadRowStatus(_ pr: PrSummary) {
         guard case .github = pr.ref, rowStatusAsked.insert(pr.ref.key).inserted else { return }
-        let ref = pr.ref
+        fetchRowStatus(pr.ref)
+    }
+
+    private func fetchRowStatus(_ ref: PrRef) {
         Task { [client] in
-            if let status = try? await client.prStatus(ref) { rowStatus[ref.key] = status }
+            do {
+                rowStatus[ref.key] = try await client.prStatus(ref)
+                rowStatusFailures[ref.key] = nil
+            } catch {
+                rowStatusFailures[ref.key] = RowStatusFailure(ref: ref, message: error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: Keyboard and filter
+
+    /// A list as the page shows it, after the filter.
+    func filtered(_ prs: [PrSummary]) -> [PrSummary] { filterPrs(prs, query: listFilter) }
+
+    /// The rows on the showing tab, top to bottom, as the arrow keys walk them.
+    var visibleRows: [PrSummary] {
+        let lists: [[PrSummary]]
+        switch tab {
+        case .mine: lists = [currentLists.mine]
+        case .review: lists = [currentLists.review]
+        case .reviewing: lists = openReviewingLists
+        case .filters: lists = [filterResults ?? []]
+        }
+        return lists.flatMap { visiblePrOrder(filtered($0), collapsed: collapsedRepos) }
+    }
+
+    /// Reviewing's halves that aren't folded.
+    private var openReviewingLists: [[PrSummary]] {
+        guard let reviewing else { return [] }
+        var out: [[PrSummary]] = []
+        if reviewingInProgressOpen { out.append(reviewing.inProgress.map(\.summary)) }
+        if reviewingCompleteOpen { out.append(reviewing.complete.map(\.summary)) }
+        return out
+    }
+
+    /// Picks the first row when the pick isn't showing, such as after the filter hid it.
+    func ensureSelection() {
+        if !visibleRows.contains(where: { $0.ref.key == selectedKey }) { moveSelection(by: 1) }
+    }
+
+    func moveSelection(by delta: Int) {
+        selectedKey = stepSelection(visibleRows.map(\.ref.key), from: selectedKey, by: delta)
+    }
+
+    /// Opens the selected row; false when none is showing.
+    @discardableResult
+    func openSelected() -> Bool {
+        guard let key = selectedKey, let pr = visibleRows.first(where: { $0.ref.key == key }) else { return false }
+        open(pr)
+        return true
+    }
+
+    func loadRecent() {
+        Task { [client] in
+            do {
+                let page = try await client.events(types: ["pr.viewed"], search: nil, limit: recentPrEventsRead, offset: 0)
+                let prs = recentPrs(from: page.items)
+                if recent != prs { recent = prs }
+                recentError = nil
+            } catch {
+                recentError = "Couldn't load recently viewed PRs: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// The log holds no state or draft flag, and the detail would show a
+    /// merged PR as awaiting review without them, so the summary is read first.
+    func openRecent(_ pr: RecentPr) {
+        guard !openingRecent else { return }
+        openingRecent = true
+        recentError = nil
+        Task { [client] in
+            defer { openingRecent = false }
+            do {
+                open(try await client.prSummary(pr.ref))
+            } catch {
+                recentError = "Couldn't open \(prLabel(pr.ref)): \(error.localizedDescription)"
+            }
         }
     }
 
@@ -368,9 +476,9 @@ final class PrsModel {
 
     // MARK: The detail
 
-    /// Opens a PR from a list, the locator, or a stack layer.
+    /// Opens a PR from a list, the locator, the recently viewed list, or a stack layer.
     func open(_ pr: PrSummary, heldStack: PrStack? = nil) {
-        // A PR from the locator can be either provider's; the toggle follows
+        // A PR from the locator or the recently viewed list can be either provider's; the toggle follows
         // it only to a provider that works.
         if pr.ref.prProvider != provider, available.contains(pr.ref.prProvider) {
             provider = pr.ref.prProvider
@@ -380,6 +488,7 @@ final class PrsModel {
             reloadLists()
         }
         restoredSelection = nil
+        selectedKey = pr.ref.key
         detail?.stop()
         detail = PrsDetailModel(client: client, server: client.baseURL, app: app, summary: pr, heldStack: heldStack)
         savePlace()
@@ -403,6 +512,18 @@ final class PrsModel {
     func openInReviewWorkspace(_ pr: PrSummary, title: String, tab: ReviewTabSpec.Kind? = nil) async throws {
         guard let review = app.review else { return }
         try await review.openPr(pr.ref, title: title, tab: tab)
+    }
+
+    /// Open in review workspace from a row's menu, whose failure shows under the lists.
+    func openInReviewWorkspaceFromList(_ pr: PrSummary) {
+        Task {
+            do {
+                try await openInReviewWorkspace(pr, title: pr.title)
+                actionError = nil
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
     }
 
     private func savePlace() {

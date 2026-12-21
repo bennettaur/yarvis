@@ -47,6 +47,11 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ["App", "1"], description: "Jump to the first view in the rail (2…9 for the rest)" },
       { keys: ["App", "Shift", "]"], description: "Next view" },
       { keys: ["App", "Shift", "["], description: "Previous view" },
+      {
+        keys: ["Mod", "K"],
+        description:
+          "Quick switcher: find a workspace, review or view (Enter right away goes back)",
+      },
       { keys: ["Mod", "/"], description: "Show this cheat sheet" },
       { keys: ["Mod"], description: "Hold to label the rail with its shortcuts" },
     ],
@@ -131,4 +136,13 @@ export function formatChord(keys: KeyToken[], style: ChordStyle): string {
 /** Opens the cheat sheet: Cmd+/ (the key the "?" lives on). */
 export function isCheatSheetShortcut(e: KeyboardEvent): boolean {
   return (e.metaKey || e.ctrlKey) && !e.altKey && e.key === "/";
+}
+
+/**
+ * Opens the quick switcher: Cmd+K, in the desktop app and a browser alike.
+ * Cmd only, never Ctrl, since Ctrl+K is the shell's kill-to-end-of-line in a
+ * terminal.
+ */
+export function isQuickSwitchShortcut(e: KeyboardEvent): boolean {
+  return e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k";
 }

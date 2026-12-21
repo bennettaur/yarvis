@@ -100,7 +100,12 @@ fun WorkspaceListScreen(
 @Composable
 private fun WorkspaceRow(ws: WorkspaceSummary, onClick: () -> Unit) {
     ListItem(
-        headlineContent = { Text(ws.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(ws.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                ws.mainPrNumber?.let { Text("#$it", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        },
         supportingContent = if (ws.repoNames.size > 1 || ws.error != null) {
             {
                 Column {

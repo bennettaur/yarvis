@@ -37,7 +37,7 @@ private struct ReviewStackPicker: View {
                 ForEach(layers, id: \.ref.key) { entry in
                     Toggle(isOn: Binding(get: { model.isPicked(entry) }, set: { model.stackPicks[entry.ref.key] = $0 })) {
                         HStack(spacing: 4) {
-                            Text("#\(entry.number) \(entry.title)").lineLimit(1)
+                            Text("#\(entry.number) \(entry.title)").lineLimit(1).help(entry.title)
                             if entry.reviewDecision == "approved" { Chip(text: "Approved", color: .green) }
                             if entry.draft { Chip(text: "Draft") }
                         }
@@ -82,6 +82,9 @@ private struct ReviewNavPrGroup: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(pr.pr.title)
+            .accessibilityLabel("\(prLabel(pr.ref)) \(pr.pr.title)")
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             if let status = cloneStatusText(pr.pr, lastLog: pr.cloneLog) {
                 let failed = pr.pr.status == "error" || pr.pr.worktreeStatus == "error"
                 Text(status)
@@ -195,6 +198,7 @@ private struct ReviewChangedFilesTree: View {
                             let prId = pr.prId
                             ReviewChangedFileRow(
                                 file: file, depth: row.depth, viewed: viewed?.contains(file.path),
+                                webURL: fileWebURL(file.path), providerName: pr.ref.providerName,
                                 mustReadReason: pr.mustReadByPath[file.path]?.reason,
                                 comments: pr.commentCounts[file.path] ?? 0,
                                 hasOpenThreads: pr.openThreadPaths.contains(file.path),
@@ -213,13 +217,22 @@ private struct ReviewChangedFilesTree: View {
         }
     }
 
+    private func fileWebURL(_ path: String) -> URL? {
+        guard let prUrl = pr.ref.webURL?.absoluteString, let head = pr.pr.headSha,
+              let link = prFileURL(prUrl: prUrl, provider: pr.ref.prProvider, headSha: head, path: path)
+        else { return nil }
+        return URL(string: link)
+    }
+
     @ViewBuilder
     private func summary(_ files: [ReviewChangedFile]) -> some View {
         let viewed = pr.viewed.map { v in files.filter { v.contains($0.path) }.count }
         let mustRead = pr.mustReadByPath.count
         HStack(spacing: 8) {
             if let viewed { Text("\(viewed)/\(files.count) viewed") }
-            if mustRead > 0 { Text("★ \(mustRead) must read").foregroundStyle(.orange) }
+            if mustRead > 0 {
+                Text("★ \(mustRead) must read").foregroundStyle(.orange).accessibilityLabel("\(mustRead) must read")
+            }
         }
         .font(.caption2)
         .foregroundStyle(.secondary)
@@ -252,6 +265,9 @@ private struct ReviewChangedFileRow: View, Equatable {
     let file: ReviewChangedFile
     let depth: Int
     let viewed: Bool?
+    /// The file on the provider at the checkout's head, for the context menu.
+    let webURL: URL?
+    let providerName: String
     let mustReadReason: String?
     let comments: Int
     let hasOpenThreads: Bool
@@ -260,18 +276,20 @@ private struct ReviewChangedFileRow: View, Equatable {
     let open: () -> Void
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.file == b.file && a.depth == b.depth && a.viewed == b.viewed && a.mustReadReason == b.mustReadReason
+        a.file == b.file && a.depth == b.depth && a.viewed == b.viewed && a.webURL == b.webURL
+            && a.providerName == b.providerName && a.mustReadReason == b.mustReadReason
             && a.comments == b.comments && a.hasOpenThreads == b.hasOpenThreads && a.active == b.active
     }
 
     var body: some View {
         let (letter, color) = changeLetter(file.status)
         HStack(spacing: 4) {
-            Toggle("", isOn: Binding(get: { viewed ?? false }, set: { setViewed($0) }))
+            Toggle("Viewed", isOn: Binding(get: { viewed ?? false }, set: { setViewed($0) }))
                 .toggleStyle(.checkbox)
                 .labelsHidden()
                 .disabled(viewed == nil)
                 .help("Viewed")
+                .accessibilityLabel("Viewed: \(file.path)")
             Text(letter)
                 .font(.caption2.monospaced().weight(.bold))
                 .foregroundStyle(color)
@@ -286,6 +304,7 @@ private struct ReviewChangedFileRow: View, Equatable {
             .help(file.oldPath.map { "\($0) → \(file.path)" } ?? file.path)
             if let mustReadReason {
                 Text("★").font(.caption).foregroundStyle(.orange).help("Must read: \(mustReadReason)")
+                    .accessibilityLabel("Must read: \(mustReadReason)")
             }
             if comments > 0 {
                 Label("\(comments)", systemImage: "text.bubble")
@@ -298,6 +317,15 @@ private struct ReviewChangedFileRow: View, Equatable {
         .padding(.horizontal, 2)
         .padding(.leading, CGFloat(depth) * 10)
         .background(active ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 3))
+        .contextMenu {
+            Button("Copy path") { copyToPasteboard(file.path) }
+            if let viewed {
+                Button(viewed ? "Mark unviewed" : "Mark viewed") { setViewed(!viewed) }
+            }
+            if let webURL {
+                Button("Open on \(providerName)") { openWebLink(webURL) }
+            }
+        }
     }
 }
 

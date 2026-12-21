@@ -391,6 +391,12 @@ function ToolInput({ request }: { request: PermissionRequest }) {
           {description}
         </p>
       )}
+      {request.purpose && (
+        <p className="mt-1 text-xs text-zinc-400">
+          <span className="text-zinc-500">Claude says it's for: </span>
+          {request.purpose}
+        </p>
+      )}
     </div>
   );
 }

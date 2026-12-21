@@ -118,6 +118,9 @@ struct ReviewCommentComposer: View {
     var label: String?
     var placeholder = "Leave a comment…"
     var submitLabel = "Comment"
+    /// The commented lines' current text. When set, Suggest change adds it as
+    /// a `suggestion` block for the reviewer to edit, which GitHub can apply.
+    var suggestion: String?
     let submit: (String) async throws -> Void
     let cancel: () -> Void
 
@@ -155,6 +158,15 @@ struct ReviewCommentComposer: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(busy || trimmed.isEmpty)
                 Button("Cancel", action: cancel).disabled(busy)
+                if let suggestion {
+                    Spacer()
+                    Button("Suggest change") {
+                        text = appendingSuggestion(text, lines: suggestion)
+                        focused = true
+                    }
+                    .disabled(busy)
+                    .help("Insert the selected lines as a suggestion the author can apply on GitHub")
+                }
             }
             .controlSize(.small)
         }

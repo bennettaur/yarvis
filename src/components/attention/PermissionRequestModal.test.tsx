@@ -16,6 +16,7 @@ const REQUEST: PermissionRequest = {
   permissionMode: "default",
   lastReply: "The build folder is stale, so I'll clear it first.",
   lastPrompt: "rebuild the client",
+  purpose: null,
   createdAt: new Date().toISOString(),
 };
 
@@ -89,6 +90,19 @@ describe("PermissionRequestModal", () => {
     const host = await mount();
     expect(button(host, "Deny").parentElement?.firstElementChild?.textContent).toBe("Deny");
     expect(button(host, "Approve").parentElement?.textContent).not.toContain("Deny");
+  });
+
+  it("shows the purpose a call to a Yarvis tool gives", async () => {
+    queue = [
+      {
+        ...REQUEST,
+        toolName: "mcp__yarvis__link_pull_request",
+        toolInput: { repo: "yarvis", number: 12, purpose: "Show the new PR in Yarvis" },
+        purpose: "Show the new PR in Yarvis",
+      },
+    ];
+    const host = await mount();
+    expect(host.textContent).toContain("Claude says it's for: Show the new PR in Yarvis");
   });
 
   it("approves the front request and closes once nothing else waits", async () => {

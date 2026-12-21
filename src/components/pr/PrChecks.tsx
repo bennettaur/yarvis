@@ -1,10 +1,14 @@
+import { useState } from "react";
 import { clipboardSafeText, clipboardSafeUrl } from "../../lib/clipboard";
 import { usePrDetail } from "../../lib/pr/cache";
+import { canReadCheckLog } from "../../lib/pr/checkLog";
+import { isFailingCheck } from "../../lib/pr/fixChecks";
 import type { CheckItem, PrRef } from "../../lib/pr/types";
 import { openExternal } from "../../lib/url";
 import CopyButton from "../CopyButton";
 import CopyLinkButton from "../CopyLinkButton";
 import LoadingIndicator from "../LoadingIndicator";
+import CheckLog from "./CheckLog";
 
 function checkColor(check: CheckItem): string {
   if (check.status !== "COMPLETED") return "text-amber-400";
@@ -47,21 +51,25 @@ export default function PrChecks({ prRef }: { prRef: PrRef }) {
 
   if (error) return <p className="text-sm text-red-400">{error}</p>;
   if (loading || !data) return <LoadingIndicator />;
-  return <ChecksList checks={data.checks} unavailable={data.checksUnavailable} />;
+  return <ChecksList checks={data.checks} unavailable={data.checksUnavailable} prRef={prRef} />;
 }
 
 /**
  * The checks themselves. `unavailable` means the token was refused some of
  * them, so an empty list is unknown rather than "no CI" — saying "No checks
  * reported" there would tell the user a PR is unchecked when it isn't.
+ * With `prRef`, a failed GitHub Actions check can show its log in place.
  */
 export function ChecksList({
   checks,
   unavailable,
+  prRef,
 }: {
   checks: CheckItem[];
   unavailable?: boolean;
+  prRef?: PrRef;
 }) {
+  const [openLog, setOpenLog] = useState<number | null>(null);
   const refused = unavailable ? (
     <p className="text-sm text-zinc-500">
       This GitHub token can't read this pull request's checks. A fine-grained token can't be given
@@ -85,31 +93,55 @@ export function ChecksList({
         />
       </div>
       <ul className="space-y-1">
-        {checks.map((check, i) => (
-          <li key={`${check.name}-${i}`} className="group/check flex items-center gap-2 text-sm">
-            <span className={checkColor(check)}>{checkGlyph(check)}</span>
-            {check.url ? (
-              <button
-                type="button"
-                onClick={() => openExternal(check.url)}
-                className="text-left text-zinc-300 hover:underline"
-              >
-                {check.name}
-              </button>
-            ) : (
-              <span className="text-zinc-300">{check.name}</span>
-            )}
-            <span className="text-xs text-zinc-600">{checkOutcome(check)}</span>
-            {check.url && (
-              <CopyLinkButton
-                url={check.url}
-                subject="check link"
-                title={`Copy the link to ${check.name}`}
-                className="opacity-0 transition-opacity focus:opacity-100 group-hover/check:opacity-100"
-              />
-            )}
-          </li>
-        ))}
+        {checks.map((check, i) => {
+          const logId =
+            prRef && isFailingCheck(check) && canReadCheckLog(prRef, check.checkRunId)
+              ? check.checkRunId
+              : undefined;
+          return (
+            <li key={`${check.name}-${i}`} className="text-sm">
+              <div className="group/check flex items-center gap-2">
+                <span className={checkColor(check)}>{checkGlyph(check)}</span>
+                {check.url ? (
+                  <button
+                    type="button"
+                    onClick={() => openExternal(check.url)}
+                    className="text-left text-zinc-300 hover:underline"
+                  >
+                    {check.name}
+                  </button>
+                ) : (
+                  <span className="text-zinc-300">{check.name}</span>
+                )}
+                <span className="text-xs text-zinc-600">{checkOutcome(check)}</span>
+                {check.url && (
+                  <CopyLinkButton
+                    url={check.url}
+                    subject="check link"
+                    title={`Copy the link to ${check.name}`}
+                    className="opacity-0 transition-opacity focus:opacity-100 group-hover/check:opacity-100"
+                  />
+                )}
+                {logId !== undefined && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenLog(openLog === logId ? null : logId)}
+                    aria-expanded={openLog === logId}
+                    title="Show the failing step's output"
+                    className="rounded border border-zinc-700 px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-zinc-800"
+                  >
+                    {openLog === logId ? "Hide log" : "View log"}
+                  </button>
+                )}
+              </div>
+              {logId !== undefined && openLog === logId && prRef && (
+                <div className="mt-1">
+                  <CheckLog prRef={prRef} checkRunId={logId} />
+                </div>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </>
   );

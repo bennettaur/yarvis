@@ -515,10 +515,33 @@ async fn patch_route(
     body: Bytes,
 ) -> ApiResult<Json<CustomProviderRow>> {
     let patch = update_input(json_body(&body)?)?;
-    update_custom_provider(&state.settings, &id, patch)
+    let before = get_custom_provider(&state.settings, &id)
         .await?
-        .map(Json)
-        .ok_or_else(ApiError::not_found)
+        .ok_or_else(ApiError::not_found)?;
+    let row = update_custom_provider(&state.settings, &id, patch)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    // Only models new to the provider: one the user removed from the
+    // catalogue but left on the provider stays removed.
+    let mut added: Vec<ModelInfo> = row
+        .models
+        .iter()
+        .filter(|m| before.models.iter().all(|b| b.id != m.id))
+        .cloned()
+        .collect();
+    // System One serves decision models only, whatever the form tagged them.
+    if row.api_kind == CustomProviderApiKind::Systemone.as_str() {
+        for model in &mut added {
+            model.capabilities = vec![ModelCapability::Decision];
+        }
+    }
+    super::llm::extend_saved_catalog(
+        &state.settings,
+        format!("{CUSTOM_PROVIDER_PREFIX}{id}"),
+        added,
+    )
+    .await?;
+    Ok(Json(row))
 }
 
 async fn delete_route(

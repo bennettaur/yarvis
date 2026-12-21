@@ -12,12 +12,13 @@ import type {
 } from "../../lib/pr/types";
 import { fakeExpansion } from "../../test/expansion";
 import { resetPrApi, stubPrApi } from "../../test/prApi";
-import { mountForInteraction } from "../../test/render";
+import { mountForInteraction, typeInto, waitFor } from "../../test/render";
 import { reviewThread } from "../../test/reviewThread";
 import {
   hasLineComments,
   LineCommentBlock,
   type LineComments,
+  SELECTED_GUTTER_CLASS,
   useLineComments,
 } from "./LineComments";
 import { DiffBody } from "./PrFileDiffs";
@@ -472,6 +473,235 @@ describe("thread actions", () => {
     } finally {
       mounted.unmount();
     }
+  });
+
+  describe("drag to select and suggested changes", () => {
+    const patch = [
+      "@@ -1,3 +1,4 @@",
+      " const a = 1;",
+      "-const b = 2;",
+      "+const b = 3;",
+      "+const c = 4;",
+      " end();",
+    ].join("\n");
+
+    async function mountDiff(ref: PrRef = prRef, diff = patch) {
+      return mountForInteraction(
+        createElement(DiffBody, {
+          prRef: ref,
+          file: { ...file, patch: diff },
+          threads: [],
+          expansion: fakeExpansion(diff),
+        }),
+      );
+    }
+
+    /** The "+" on each row, in row order. */
+    const pluses = (host: HTMLElement) =>
+      Array.from(
+        host.querySelectorAll<HTMLButtonElement>('button[aria-label^="Comment on this line"]'),
+      );
+
+    /** The row element a "+" sits in, which takes the drag's mouseover. */
+    const rowOf = (plus: HTMLElement) => plus.closest(".group\\/line") as HTMLElement;
+
+    const buttonText = (host: HTMLElement, text: string) =>
+      Array.from(host.querySelectorAll("button")).find((b) => b.textContent === text);
+
+    const press = (el: HTMLElement) =>
+      el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    /** Moves over a row with the primary button held, as during a drag. */
+    const hover = (el: HTMLElement, buttons = 1) =>
+      el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, buttons }));
+    const release = () => window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+    /** Presses the "+" on row `from`, moves over each row to `to`, and lets go. */
+    function drag(host: HTMLElement, from: number, to: number) {
+      const rows = pluses(host);
+      press(rows[from]!);
+      const step = from <= to ? 1 : -1;
+      for (let i = from; i !== to + step; i += step) hover(rowOf(rows[i]!));
+      release();
+    }
+
+    const shadedSelector = `.${CSS.escape(SELECTED_GUTTER_CLASS.split(" ")[0]!)}`;
+
+    const labelled = (host: HTMLElement, text: string) =>
+      waitFor(() => host.textContent?.includes(text) ?? false, `"${text}"`);
+
+    it("selects every new-file line a drag passes over and posts the range", async () => {
+      const mounted = await mountDiff();
+      try {
+        // Rows: context (new 1), deleted (old 2), added (new 2), added (new 3), context (new 4).
+        // The deleted row is on the old side, so the drag over it leaves the range alone.
+        drag(mounted.host, 0, 3);
+        await labelled(mounted.host, "Commenting on lines 1–3");
+
+        // Moving on after the button is up leaves the range where it was,
+        // which the suggestion below shows: it has no line 4.
+        hover(rowOf(pluses(mounted.host)[4]!));
+        buttonText(mounted.host, "Suggest change")?.click();
+        const expected = "```suggestion\nconst a = 1;\nconst b = 3;\nconst c = 4;\n```\n";
+        await waitFor(
+          () => mounted.host.querySelector("textarea")?.value === expected,
+          "the suggestion in the box",
+        );
+
+        buttonText(mounted.host, "Comment")?.click();
+        await waitFor(() => sent.length === 1, "the comment to post");
+        expect(sent).toEqual([{ path: "foo.ts", line: 3, startLine: 1, body: expected.trim() }]);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it("covers the range back to the start when the drag goes up", async () => {
+      const mounted = await mountDiff();
+      try {
+        drag(mounted.host, 4, 2);
+        await labelled(mounted.host, "Commenting on lines 2–4");
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it("opens no composer until the button comes up", async () => {
+      const mounted = await mountDiff();
+      try {
+        const rows = pluses(mounted.host);
+        press(rows[2]!);
+        hover(rowOf(rows[3]!));
+        await waitFor(
+          () => mounted.host.querySelectorAll(shadedSelector).length === 2,
+          "the dragged lines to be shaded",
+        );
+        expect(mounted.host.querySelector("textarea")).toBeNull();
+        release();
+        await labelled(mounted.host, "Commenting on lines 2–3");
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it("shrinks back to one line when the drag returns to where it started", async () => {
+      const mounted = await mountDiff();
+      try {
+        const rows = pluses(mounted.host);
+        press(rows[2]!);
+        hover(rowOf(rows[3]!));
+        hover(rowOf(rows[2]!));
+        release();
+        await waitFor(() => mounted.host.querySelector("textarea") != null, "the composer");
+        expect(mounted.host.textContent).not.toContain("Commenting on lines");
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    // Losing focus mid-press can swallow the mouseup; the drag must not keep
+    // following a pointer whose button is up.
+    it("ends a drag whose mouseup was missed on the next move", async () => {
+      const mounted = await mountDiff();
+      try {
+        const rows = pluses(mounted.host);
+        press(rows[2]!);
+        hover(rowOf(rows[3]!));
+        hover(rowOf(rows[4]!), 0);
+        await labelled(mounted.host, "Commenting on lines 2–3");
+        hover(rowOf(rows[4]!));
+        await waitFor(() => mounted.host.querySelector("textarea") != null, "the composer");
+        expect(mounted.host.textContent).toContain("Commenting on lines 2–3");
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    // A mouse press opens the composer on mousedown. The click that follows
+    // must not start over on that line, or a drag ending there would lose its range.
+    it("keeps the dragged range through the click that ends the press", async () => {
+      const mounted = await mountDiff();
+      try {
+        const rows = pluses(mounted.host);
+        press(rows[3]!);
+        hover(rowOf(rows[2]!));
+        hover(rowOf(rows[3]!));
+        hover(rowOf(rows[0]!));
+        release();
+        await labelled(mounted.host, "Commenting on lines 1–3");
+        rows[3]!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+        // Shift-clicking another line afterwards still extends the range, so the
+        // click above would have shown by now had it reset it.
+        rows[4]!.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, detail: 1, shiftKey: true }),
+        );
+        await labelled(mounted.host, "Commenting on lines 1–4");
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it("adds the block on its own line after text already typed", async () => {
+      const mounted = await mountDiff();
+      try {
+        pluses(mounted.host)[0]!.click();
+        await waitFor(() => mounted.host.querySelector("textarea") != null, "the composer");
+        const box = mounted.host.querySelector("textarea")!;
+        typeInto(box, "maybe:");
+        await waitFor(() => box.value === "maybe:", "the typed text");
+        box.setSelectionRange(box.value.length, box.value.length);
+        buttonText(mounted.host, "Suggest change")?.click();
+        await waitFor(
+          () => box.value === "maybe:\n```suggestion\nconst a = 1;\n```\n",
+          "the suggestion after the text",
+        );
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it("fences code that has its own fence with a longer one", async () => {
+      const md = ["@@ -1,1 +1,1 @@", "-old", "+```ts"].join("\n");
+      const mounted = await mountDiff(prRef, md);
+      try {
+        pluses(mounted.host)[1]!.click();
+        await waitFor(() => mounted.host.querySelector("textarea") != null, "the composer");
+        buttonText(mounted.host, "Suggest change")?.click();
+        await waitFor(
+          () => mounted.host.querySelector("textarea")?.value === "````suggestion\n```ts\n````\n",
+          "the longer fence",
+        );
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it("offers no suggestion on the old file", async () => {
+      const mounted = await mountDiff();
+      try {
+        pluses(mounted.host)[1]!.click();
+        await waitFor(() => mounted.host.querySelector("textarea") != null, "the composer");
+        expect(buttonText(mounted.host, "Suggest change")).toBeUndefined();
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it("offers no suggestion on Azure DevOps", async () => {
+      const mounted = await mountDiff({
+        provider: "azure",
+        org: "o",
+        project: "p",
+        repo: "r",
+        prId: 1,
+      });
+      try {
+        pluses(mounted.host)[0]!.click();
+        await waitFor(() => mounted.host.querySelector("textarea") != null, "the composer");
+        expect(buttonText(mounted.host, "Suggest change")).toBeUndefined();
+      } finally {
+        mounted.unmount();
+      }
+    });
   });
 
   it("links the thread on the provider's site", async () => {

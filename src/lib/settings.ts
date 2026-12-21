@@ -40,6 +40,9 @@ export interface Settings {
   jiraEmail: string | null;
   /** Google Cloud OAuth client id for the calendar integration. */
   googleClientId: string | null;
+  /** Client ID of the GitHub App factory builds use on repos set to it. Only
+   *  the admin core command writes it. */
+  factoryGithubAppClientId: string | null;
   /** Re-auth window, in minutes, for the Telegram bot's OTP gate; null means
    *  the default applies. The chat-id allowlist itself stays in the Keychain
    *  (`lib/keychain`'s `telegram_allowed_chat_ids`) — it's the bot's only
@@ -75,7 +78,118 @@ export interface Settings {
   /** Experimental: whether the assistant may message workspace sessions over a
    *  Claude Code channel and read their replies; null means off. */
   channelMessaging: boolean | null;
+  /** The factory's lines; null means none yet. Only `setFactoryLines` writes
+   *  them, never a feature route, so the assistant can't change what the
+   *  factory runs unattended. */
+  factoryLines: FactoryLine[] | null;
+  /** Runs building across every line past which the Factory page warns; null
+   *  means no warning. */
+  factoryInFlightWarning: number | null;
 }
+
+export type FactoryLinePriority = "low" | "normal" | "high" | "urgent";
+export type FactoryLineInFlightMode = "hold" | "warn";
+
+/** A line's feeder; mirrors `Feeder` in the server's `factory_lines.rs`. */
+export interface FactoryLineFeeder {
+  kind: "github-issues";
+  /** One of the line's repo ids. */
+  repo: string;
+  /** Numeric GitHub user ids whose issues it may feed. Ids, not logins: a freed
+   *  login can be taken by someone else. */
+  authorIds: number[];
+  /** How many fed tickets the line keeps queued. */
+  keepQueued: number;
+  /** Only issues carrying every one of these labels. Empty means any. */
+  labels: string[];
+}
+
+/** One factory line; mirrors `FactoryLine` in the server's `factory_lines.rs`. */
+export interface FactoryLine {
+  /** Lower-case letters, digits and dashes. Runs record it. */
+  id: string;
+  name: string;
+  priority: FactoryLinePriority;
+  /** Registered repo ids the line builds in. */
+  repos: string[];
+  /** The harness its builder sessions start with. */
+  harness: string;
+  /** Only `ask` for now: the user merges every PR. */
+  merge: "ask";
+  /** `hold` waits at `limit` builds; `warn` starts anyway and shows a warning. */
+  inFlight: { limit: number; mode: FactoryLineInFlightMode };
+  /** How many questions refine may ask the user, across the run. */
+  maxQuestionRounds: number;
+  /** A ticket refine finds too vague: `stop` fails the run, `ask` waits for
+   *  the user to fill it in. */
+  onVague: "stop" | "ask";
+  /** Run gate A: `ask` waits for the user to approve the criteria, `auto`
+   *  starts the build once they are written. */
+  gateA: "auto" | "ask";
+  /** Whether the criteria checker reviews refine's criteria. */
+  criteriaReview: "on" | "skip";
+  /** How many times the checker may send the criteria back before the
+   *  user decides at gate A. */
+  criteriaReviewRounds: number;
+  /** How many times the PR reviewer may send the PR back to the builder
+   *  before the user decides. 0 sends its first fix to the user. */
+  fixRounds: number;
+  /** Keeps the line's queue topped up from GitHub issues. Absent or null for none. */
+  feeder?: FactoryLineFeeder | null;
+  /** Whether a fed ticket waits for the user to start it. The server treats a
+   *  missing value as true. */
+  confirmFed?: boolean;
+  /** How the line's builders are kept from the user's credentials. The
+   *  server treats a missing value as `host`. */
+  builderIsolation?: BuilderIsolation;
+  /** What a container builder's model calls are sent with. The server
+   *  treats a missing value as `apiKey`. */
+  containerCredential?: ContainerCredential;
+  /** The model server a `local` credential sends to, on loopback. */
+  localModelUrl?: string | null;
+}
+
+/** Mirrors the server's `ContainerCredential`. */
+export type ContainerCredential = "apiKey" | "oauthToken" | "local";
+
+export const CONTAINER_CREDENTIALS: readonly ContainerCredential[] = [
+  "apiKey",
+  "oauthToken",
+  "local",
+];
+
+export const CONTAINER_CREDENTIAL_LABEL: Record<ContainerCredential, string> = {
+  apiKey: "API key (factory_anthropic_api_key)",
+  oauthToken: "Claude subscription (factory_claude_oauth_token, not yet verified)",
+  local: "A model server on this Mac",
+};
+
+/** Mirrors the server's `BuilderIsolation`, least isolated first. */
+export type BuilderIsolation = "host" | "locked" | "container";
+
+/** The modes the server accepts yet; the others are refused on save. */
+export const AVAILABLE_BUILDER_ISOLATION: readonly BuilderIsolation[] = ["host", "locked"];
+
+export const BUILDER_ISOLATION_LABEL: Record<BuilderIsolation, string> = {
+  host: "Host: runs as you",
+  locked: "Locked: Claude Code's sandbox, locked down",
+  container: "Container: a Linux VM (not yet)",
+};
+
+/** The server's `MAX_LINE_IN_FLIGHT`: the highest in-flight limit a line takes. */
+export const MAX_LINE_IN_FLIGHT = 8;
+
+/** The server's `MAX_QUESTION_ROUNDS`: the most questions a line lets refine ask. */
+export const MAX_QUESTION_ROUNDS = 10;
+
+/** The server's `MAX_CRITERIA_REVIEW_ROUNDS`. */
+export const MAX_CRITERIA_REVIEW_ROUNDS = 5;
+
+/** The server's `MAX_FIX_ROUNDS`. */
+export const MAX_FIX_ROUNDS = 5;
+
+/** The server's `MAX_KEEP_QUEUED`: the most fed tickets a line keeps queued. */
+export const MAX_KEEP_QUEUED = 10;
 
 /** The agent programs a harness can run; mirrors `HarnessKind` in `harness.rs`.
  *  `claude-code` is the only kind that takes `--resume` and Remote Control. */
@@ -174,6 +288,16 @@ export const setAllowedSlashCommands = (commands: string[]) =>
 export const setChannelMessaging = (enabled: boolean) =>
   core<Settings>("set_channel_messaging", { enabled });
 
+/** Replaces the factory's lines; an empty list clears them. Rejected as a
+ * whole when any line is invalid, including one naming a repo that isn't
+ * registered or a harness the assistant may not start. */
+export const setFactoryLines = (lines: FactoryLine[]) =>
+  core<Settings>("set_factory_lines", { lines });
+
+/** Stores the factory-wide in-flight warning, or clears it with `null`. */
+export const setFactoryInFlightWarning = (value: number | null) =>
+  core<Settings>("set_factory_in_flight_warning", { value });
+
 /** Stores the colour theme; `null` clears it back to the default. The webview
  * applies a theme as it is chosen, so this only makes it survive a restart. */
 export const saveColorTheme = (value: string | null) =>
@@ -201,6 +325,9 @@ export const setJiraEmail = (value: string | null) => core<Settings>("set_jira_e
 
 export const setGoogleClientId = (value: string | null) =>
   core<Settings>("set_google_client_id", { value });
+
+export const setFactoryGithubAppClientId = (value: string | null) =>
+  core<Settings>("set_factory_github_app_client_id", { value });
 
 /** Rejects zero; `null` clears back to `defaultTelegramOtpWindowMinutes`. */
 export const setTelegramOtpWindowMinutes = (value: number | null) =>

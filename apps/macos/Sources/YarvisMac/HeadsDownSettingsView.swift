@@ -1,9 +1,10 @@
 import SwiftUI
 import YarvisClient
 
-/// Which model passes run on, the user's standing guidance, how often it looks
-/// at the work, and when the user works. The working hours are also when it
-/// may tag people and merge, and they are kept per machine.
+/// Whether heads-down mode is always on, which model passes run on, the user's
+/// standing guidance, how often it looks at the work, and when the user works.
+/// The working hours are also when it may tag people and merge, and they are
+/// kept per machine.
 struct HeadsDownSettingsView: View {
     let model: HeadsDownModel
     let config: HeadsDownConfig
@@ -28,6 +29,7 @@ struct HeadsDownSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            alwaysOn
             modelPicker
             guidance
             Group {
@@ -38,7 +40,13 @@ struct HeadsDownSettingsView: View {
                 number("Longest a pass may run (min, up to 240)", \.passTimeoutMinutes, range: 1...240)
                 // 0 is how routines are turned off; past 10 the server refuses the save.
                 number("Routines per pass (0 for none)", \.maxRoutinesPerPass, range: 0...10)
+                number("Watch production after a ship's deploy (min, 0 for no minimum)",
+                       \.shipMonitorWindowMinutes, range: 0...1440)
+                number("Check production every (min, 5 to 240)", \.shipCheckEveryMinutes, range: 5...240)
             }
+            dailyLimit
+            Divider()
+            nightShift
             Divider()
             workingHours
             Divider()
@@ -52,6 +60,48 @@ struct HeadsDownSettingsView: View {
         .onChange(of: config) { _, fresh in
             draft = fresh
             if let hours = fresh.workingHours { lastHours = hours }
+        }
+    }
+
+    private var alwaysOn: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Always on", isOn: $draft.alwaysOn).toggleStyle(.checkbox)
+            Text("Keeps heads-down mode running with no focus, and starts it again after Yarvis restarts. "
+                 + "Pause still pauses it. Stop turns this off.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var dailyLimit: some View {
+        Toggle("Limit passes per day", isOn: Binding(
+            get: { draft.maxPassesPerDay != nil },
+            set: { draft.maxPassesPerDay = $0 ? HeadsDownConfig.defaultDailyPasses : nil }))
+            .toggleStyle(.checkbox)
+        if let limit = draft.maxPassesPerDay {
+            numberField("Most passes in a day", value: Binding(
+                get: { limit },
+                set: { draft.maxPassesPerDay = $0 }), range: 1...1440)
+        }
+        Text("Once it is reached, no pass runs until midnight, even for a message or an answer.")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var nightShift: some View {
+        Toggle("Night shift", isOn: Binding(
+            get: { draft.nightShift != nil },
+            set: { draft.nightShift = $0 ? .standard : nil }))
+            .toggleStyle(.checkbox)
+        if let night = draft.nightShift {
+            HStack {
+                Text("From")
+                timePicker("Night shift start", night.start) { draft.nightShift = NightShift(start: $0, end: night.end) }
+                Text("to")
+                timePicker("Night shift end", night.end) { draft.nightShift = NightShift(start: night.start, end: $0) }
+            }
+            number("Shortest sleep at night (min)", \.nightShiftMinSleepMinutes, range: 1...1440)
+            Text("Every day. Passes are further apart, and a routine can slow down or skip these hours "
+                 + "with nightShift in its file.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -112,11 +162,16 @@ struct HeadsDownSettingsView: View {
 
     private func number(_ label: String, _ key: WritableKeyPath<HeadsDownConfig, Int>,
                         range: ClosedRange<Int> = 1...(7 * 24 * 60)) -> some View {
+        numberField(label, value: Binding(get: { draft[keyPath: key] }, set: { draft[keyPath: key] = $0 }),
+                    range: range)
+    }
+
+    private func numberField(_ label: String, value: Binding<Int>, range: ClosedRange<Int>) -> some View {
         LabeledContent(label) {
             TextField(label, value: Binding(
-                get: { draft[keyPath: key] },
+                get: { value.wrappedValue },
                 // A value out of range isn't a setting; keep the last one.
-                set: { if range.contains($0) { draft[keyPath: key] = $0 } }),
+                set: { if range.contains($0) { value.wrappedValue = $0 } }),
                 format: .number)
                 .labelsHidden()
                 .multilineTextAlignment(.trailing)
@@ -205,10 +260,11 @@ struct HeadsDownSettingsView: View {
         saving = true
         error = nil
         let draft = draft
+        let saved = config
         Task {
             defer { saving = false }
             do {
-                try await model.performSetting { try await $0.saveHeadsDownConfig(draft) }
+                try await model.performSetting { try await $0.saveHeadsDownConfig(draft, saved: saved) }
             } catch {
                 self.error = error.localizedDescription
             }
