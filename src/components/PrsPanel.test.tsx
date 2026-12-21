@@ -297,9 +297,9 @@ describe("PrsPanel place", () => {
 
     rowFor(RECENT_PR.title)?.click();
     await waitFor(() => !mounted?.host.textContent?.includes(LIST_NAV), "the detail view");
-
-    expect(readPlace().selected?.title).toBe(summaryReply.title);
-    expect(recordedEvents).toContain("pr.viewed");
+    // The place and the event are written after the detail view renders.
+    await waitFor(() => readPlace().selected?.title === summaryReply.title, "the saved place");
+    await waitFor(() => recordedEvents.includes("pr.viewed"), "the viewed event");
   });
 
   it("keeps the list up and says why when a recent PR can't be read", async () => {

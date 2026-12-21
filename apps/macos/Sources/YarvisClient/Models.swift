@@ -449,6 +449,8 @@ public struct WorkspaceSummary: Codable, Sendable, Identifiable, Equatable, Hash
     public var codeInContainer: Bool?
     /// One per linked PR, the main one first. Absent on a create's answer.
     public var prs: [WorkspaceSummaryPr]?
+    /// The PR number the title shows; kept once archived.
+    public var mainPrNumber: Int?
     /// When the workspace was last opened or its agent last did something;
     /// null once archived.
     public var lastActiveAt: String?
