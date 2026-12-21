@@ -152,11 +152,13 @@ say so in its own `permissions:` block, where review can see it — and its
 actions are pinned to commit SHAs, with the ref they were resolved from in a
 trailing comment. `nightly.yml`
 and `codeql.yml` follow neither convention yet. `verify.yml` is the one
-workflow that writes: it runs on PR comments, as the default branch's copy,
+workflow that merges: it runs on PR comments, as the default branch's copy,
 checks out no PR code, and acts through the yarvis GitHub App to set the
 verification status, approve and turn on auto-merge. Keep it that way, since
 it holds write access on a public repo; see `docs/development.md` ("Verifying a
-PR for merge"). A pre-commit
+PR for merge"). `signed-approval.yml` checks approvals signed with a hardware
+key. It also runs the default branch's copy and no PR code, and it may only set
+a commit status; see "Signed approvals" there. A pre-commit
 hook (lefthook, installed via the `prepare` script) mirrors the biome and Rust
 checks on staged files — `cargo clippy` blocks the commit if it fails since it
 has no safe autofix.

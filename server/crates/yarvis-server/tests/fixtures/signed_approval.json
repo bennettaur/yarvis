@@ -1,0 +1,16 @@
+{
+  "comment": "<!-- yarvis-signed-approval -->\nApproved in Yarvis with a hardware security key, at aaaaaaa.\n\n<details><summary>Signature</summary>\n\n```json\n{\"assertion\":{\"authenticatorData\":\"SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAABw\",\"clientDataJson\":\"eyJjaGFsbGVuZ2UiOiJsWDVPN25yQkR6RktERmdGSkxyQjFMNmEwN2ZvWkMwY3VXTHFORkQ5UWYwIiwiY3Jvc3NPcmlnaW4iOmZhbHNlLCJvcmlnaW4iOiJodHRwOi8vbG9jYWxob3N0Ojc4NzgiLCJ0eXBlIjoid2ViYXV0aG4uZ2V0In0\",\"credentialId\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"signature\":\"MEYCIQDrd0argGeDelmTh9GKbiNZkj3XjZ05SCHaC-vbcS6wGAIhAM_K4BPydKClDb6wPWonwXHRKPNFzJ4QIbnFbwGUWwV7\"},\"statement\":\"{\\\"v\\\":1,\\\"type\\\":\\\"yarvis.pr-approval\\\",\\\"repo\\\":\\\"acme/widget\\\",\\\"pr\\\":5,\\\"head\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"base\\\":\\\"main\\\",\\\"action\\\":\\\"approve_and_merge\\\",\\\"nonce\\\":\\\"n\\\",\\\"expires\\\":\\\"2027-01-15T08:00:00Z\\\"}\"}\n```\n\n</details>",
+  "key": {
+    "credentialId": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "name": "Test key",
+    "origin": "http://localhost:7878",
+    "publicKey": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "HhhTL9R1TALzBB2cdc6zO4P_2BrHzk_ogsyxyYvFiW4",
+      "y": "pGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM"
+    },
+    "rpId": "localhost",
+    "vendor": "YubiKey"
+  }
+}
