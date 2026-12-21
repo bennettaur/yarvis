@@ -575,6 +575,27 @@ The agent in the workspace can link a PR too, with the MCP tool
 `link_pull_request` ([MCP](mcp.md#linking-a-pull-request)). Its `AGENTS.md`
 tells it to link each PR it opens.
 
+### Tracking a new branch
+
+A workspace follows the branch it was created on. If the work moves to a new
+branch in the repo's own worktree, such as one stacked on someone else's branch
+you started from, the status line shows **On `<branch>`, tracking
+`<branch>`** with a **Track current branch** button. Pressing it:
+
+- makes the workspace track the checked-out branch, so PR tracking, push/pull
+  counts and archive follow it;
+- unlinks the PRs from the previous branch, which were linked for being on
+  it. Linking one by number brings it back. A PR you unlinked yourself stays
+  unlinked;
+- lets the agent's sandbox commit and push to the new branch;
+- searches for PRs again.
+
+It refuses a detached HEAD, the repo's base or default branch, a branch that
+isn't in the local clone, and a branch another active workspace uses. The
+agent can do the same with the MCP tool `track_current_branch`
+([MCP](mcp.md#tracking-the-checked-out-branch)), but only onto a branch
+stacked on the one the workspace tracks.
+
 ## The right column
 
 The column beside the terminals shows the workspace's files and PR state.

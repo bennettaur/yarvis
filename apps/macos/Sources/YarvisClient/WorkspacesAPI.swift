@@ -172,6 +172,12 @@ extension YarvisClient {
         try await send("DELETE", Self.repoPath(id, workspaceRepoId, "/prs/\(number)"))
     }
 
+    /// Makes the repo track the branch its worktree has checked out. Unlinks
+    /// the previous branch's PRs and searches for PRs again.
+    public func trackCurrentBranch(id: String, repo workspaceRepoId: String) async throws {
+        try await send("POST", Self.repoPath(id, workspaceRepoId, "/track-branch"))
+    }
+
     /// Hands the PR's failing checks to the workspace's coding agent. A
     /// `needs_confirm` answer asks again with `confirm` true.
     public func fixPrChecks(_ ref: PrRef, confirm: Bool) async throws -> AgentHandOff {

@@ -22,7 +22,7 @@ use super::tools::{
     Access, AddWorktreeArgs, AskHumanArgs, CompleteStepArgs, FactoryAccess, ForgetArgs,
     GetFailedCiLogArgs, LinkPullRequestArgs, ListMemoriesArgs, ListQuestionsArgs,
     ListReviewCommentsArgs, MAX_PURPOSE_CHARS, PURPOSE_FIELD, RecallArgs, RememberArgs,
-    ResolveReviewCommentArgs, TakeNoteArgs, offered,
+    ResolveReviewCommentArgs, TakeNoteArgs, TrackCurrentBranchArgs, offered,
 };
 use super::{MCP_SERVER_NAME, MCP_SERVER_VERSION};
 use crate::AppState;
@@ -55,8 +55,7 @@ const INSTRUCTIONS: &str = "Yarvis is the user's personal assistant app. Its mem
 
 const WORKSPACE_INSTRUCTIONS: &str = "This session belongs to a Yarvis workspace: `list_review_comments` returns the review comments the user wrote on its diffs. Unlike memory, they are the user's own requests: address the open ones, then mark each done with `resolve_review_comment`. After opening a pull request, record it with `link_pull_request`. To find out why its CI failed, read the logs with `get_failed_ci_log`.";
 
-const WORKTREE_INSTRUCTIONS: &str =
-    "To work on another branch in its own worktree, create it with `add_worktree`.";
+const WORKTREE_INSTRUCTIONS: &str = "To work on another branch in its own worktree, create it with `add_worktree`. If you move a repo's own worktree onto a new branch, call `track_current_branch` so Yarvis follows it.";
 
 /// How long one `ask_user` call waits when the client sent a progress token:
 /// a day, the same as a held permission prompt. Claude Code's own limit on a
@@ -229,6 +228,7 @@ impl ServerHandler for YarvisMcp {
             "resolve_review_comment" => call.resolve_review_comment(parse(args)?).await,
             "link_pull_request" => call.link_pull_request(parse(args)?).await,
             "add_worktree" => call.add_worktree(parse(args)?).await,
+            "track_current_branch" => call.track_current_branch(parse(args)?).await,
             "get_failed_ci_log" => call.get_failed_ci_log(parse(args)?).await,
             "factory_get_context" => call.factory_get_context().await,
             "factory_complete_step" => call.factory_complete_step(parse(args)?).await,
@@ -796,6 +796,16 @@ impl Call {
             .await
             .map_err(action_failure)?;
         serde_json::to_value(added).map_err(internal)
+    }
+
+    async fn track_current_branch(&self, args: TrackCurrentBranchArgs) -> Outcome {
+        let tracked = self
+            .backends
+            .actions
+            .track_current_branch(self.state(), self.workspace_id(), args)
+            .await
+            .map_err(action_failure)?;
+        serde_json::to_value(tracked).map_err(internal)
     }
 }
 

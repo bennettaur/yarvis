@@ -190,6 +190,13 @@ public struct SyncChip: Sendable, Equatable {
     public var isPull: Bool
 }
 
+/// The branch the worktree moved onto, when it isn't the one the workspace
+/// tracks; nil otherwise. The detail page offers to track it.
+public func branchDrift(_ s: SyncStatus?, tracked: String) -> String? {
+    guard let checkedOut = s?.checkedOutBranch, !checkedOut.isEmpty, checkedOut != tracked else { return nil }
+    return checkedOut
+}
+
 /// The chips that say how a branch stands; none when it is in sync.
 public func syncChips(_ s: SyncStatus) -> [SyncChip] {
     var chips: [SyncChip] = []

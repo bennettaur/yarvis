@@ -575,6 +575,18 @@ final class WorkspaceDetailModel {
         }
     }
 
+    func trackCurrentBranch(repo workspaceRepoId: String) {
+        spawn {
+            if await self.perform({ self.prErrors[workspaceRepoId] = $0 }, { [client = self.client, id = self.id] in
+                try await client.trackCurrentBranch(id: id, repo: workspaceRepoId)
+            }) {
+                self.prErrors[workspaceRepoId] = nil
+                await self.reloadAfterChange(list: false)
+                await self.refreshSync()
+            }
+        }
+    }
+
     func unlinkTask(_ task: WorkspaceTask) {
         spawn {
             if await self.perform({ self.actionError = $0 }, { [client = self.client, id = self.id] in

@@ -475,7 +475,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   that PR when no workspace has it on its own branch. It can't remove a PR,
   bring back one the user unlinked (`relink` is the user route's alone), or
   make a PR count as on the workspace's branch, which archive's branch
-  deletion and routing trust. `get_failed_ci_log` asks for no token either:
+  deletion and routing trust. `track_current_branch` can change that branch,
+  so it needs a terminal's token like `add_worktree`: it moves the row to the
+  branch git reports checked out in the repo's own worktree, never a name the
+  caller gives, refuses the base, default and other workspaces' branches
+  (`track_branch.rs`), and unlinks the previous branch's PRs, which is the one
+  way an agent removes a linked PR (one the user unlinked stays). From an
+  agent it also takes only a branch stacked on the tracked one that no
+  workspace row, archived or not, has named (`assert_agent_may_track`), since
+  `add_worktree` never hands an agent an existing local branch.
+  `get_failed_ci_log` asks for no token either:
   it only reads, and only the failing checks' logs of a PR in one of that
   workspace's own GitHub repos, redacted and fenced. Bodies
   with `source = 'user'` go out unfenced, the one exception to the rule below,

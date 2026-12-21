@@ -237,6 +237,12 @@ private struct RepoPrStatus: View {
                         Chip(text: chip.text, color: chip.isPull ? .orange : .secondary)
                     }
                 }
+                if let checkedOut = branchDrift(model.sync[repo.id], tracked: repo.branch) {
+                    Chip(text: "On \(checkedOut), tracking \(repo.branch)", color: .orange)
+                    Button("Track current branch") { model.trackCurrentBranch(repo: repo.id) }
+                        .controlSize(.small)
+                        .help("Track \(checkedOut) instead of \(repo.branch). PRs from \(repo.branch) are unlinked and PRs are searched for again.")
+                }
                 LinkPrControl(model: model, workspaceRepoId: repo.id)
                 if let error = model.prErrors[repo.id] {
                     Text(error).font(.caption).foregroundStyle(.red)

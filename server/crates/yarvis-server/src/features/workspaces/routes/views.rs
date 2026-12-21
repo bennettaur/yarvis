@@ -22,7 +22,9 @@ use crate::features::workspaces::poller::{
     MAX_PR_NUMBER, PrLinkError, detect_workspace_prs, link_workspace_pr, lookup_branch_pr,
     unlink_workspace_pr,
 };
-use crate::features::workspaces::service::get_repo;
+use crate::features::workspaces::service::{
+    TrackBranchError, TrackRepo, get_repo, track_current_branch,
+};
 use crate::features::workspaces::stack::{
     StackMerge, merge_workspace_repo_stack, workspace_repo_stack,
 };
@@ -35,6 +37,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/{id}/prs/detect", post(detect_prs))
         .route("/{id}/repos/{wr_id}/prs", post(link_pr))
         .route("/{id}/repos/{wr_id}/prs/{number}", delete(unlink_pr))
+        .route("/{id}/repos/{wr_id}/track-branch", post(track_branch))
         .route("/{id}/repos/{wr_id}/stack", get(stack))
         .route("/{id}/repos/{wr_id}/stack/merge", post(merge_stack))
 }
@@ -159,6 +162,22 @@ async fn unlink_pr(
         .await
         .map_err(|e| pr_link_error("PR unlink", e))?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Makes the repo track the branch its worktree has checked out, for work
+/// that moved onto a new branch stacked on the one the workspace started on.
+async fn track_branch(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = repo_ids(&id, &wr_id)?;
+    let result = track_current_branch(&state, id, TrackRepo::Id(wr_id))
+        .await
+        .map_err(|e| match e {
+            TrackBranchError::Refused(message) => ApiError::bad_request(message),
+            TrackBranchError::Failed(e) => error_status(e),
+        })?;
+    Ok(Json(json!(result)))
 }
 
 /// The stacked pull requests this repo's branch belongs to. Both ids are

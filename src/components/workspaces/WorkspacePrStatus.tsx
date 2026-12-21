@@ -10,6 +10,7 @@ import {
   type DetectedPrs,
   detectWorkspacePrs,
   linkWorkspacePr,
+  trackCurrentBranch,
   unlinkWorkspacePr,
   type WorkspaceRepoDetail,
   type WorkspaceRepoPr,
@@ -111,6 +112,64 @@ function SyncChips({ sync }: { sync: WorkspaceRepoSync }) {
   }
   if (chips.length === 0) return null;
   return <span className="flex items-center gap-1.5">{chips}</span>;
+}
+
+/**
+ * Shown when the worktree has moved onto a branch the workspace doesn't
+ * track, such as a new branch stacked on the one it started on. Tracking it
+ * makes PR tracking, sync and archive follow the work.
+ */
+function BranchDrift({
+  workspaceId,
+  repo,
+  checkedOut,
+  onTracked,
+}: {
+  workspaceId: string;
+  repo: WorkspaceRepoDetail;
+  checkedOut: string;
+  onTracked: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const track = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const tracked = await trackCurrentBranch(workspaceId, repo.id);
+      // The branch has moved either way; only the follow-up PR search failed.
+      if (tracked.detectError) setError(`Couldn't search for PRs yet: ${tracked.detectError}`);
+      onTracked();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <span className="flex flex-wrap items-center gap-1.5" data-testid="branch-drift">
+      <span className="rounded bg-amber-900/40 px-1.5 py-0.5 text-amber-200">
+        On <span className="font-mono">{checkedOut}</span>, tracking{" "}
+        <span className="font-mono">{repo.branch}</span>
+      </span>
+      <button
+        type="button"
+        onClick={() => void track()}
+        disabled={busy}
+        title={`Track ${checkedOut} instead of ${repo.branch}. PRs from ${repo.branch} are unlinked and PRs are searched for again.`}
+        className="rounded border border-zinc-700 px-1.5 py-0.5 text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+      >
+        {busy ? "Tracking…" : "Track current branch"}
+      </button>
+      {error && (
+        <span role="alert" className="text-red-400">
+          {error}
+        </span>
+      )}
+    </span>
+  );
 }
 
 /** One line on what detection found, for the note beside its button. */
@@ -379,7 +438,10 @@ export default function WorkspacePrStatus({
   repo: WorkspaceRepoDetail;
   /** Prefix the block with the repo name (for multi-repo workspaces). */
   showRepoName: boolean;
-  /** Called after a PR is linked or unlinked, to re-read the workspace. */
+  /**
+   * Called after a PR is linked or unlinked, or the tracked branch changes, to
+   * re-read the workspace.
+   */
   onPrsChanged: () => void;
 }) {
   const sync = useRepoSync(workspaceId, repo.id);
@@ -403,6 +465,14 @@ export default function WorkspacePrStatus({
           </span>
         )}
         {sync && <SyncChips sync={sync} />}
+        {sync?.checkedOutBranch && sync.checkedOutBranch !== repo.branch && (
+          <BranchDrift
+            workspaceId={workspaceId}
+            repo={repo}
+            checkedOut={sync.checkedOutBranch}
+            onTracked={onPrsChanged}
+          />
+        )}
         <LinkPrControl workspaceId={workspaceId} repo={repo} onLinked={onPrsChanged} />
       </div>
       {stack && (
