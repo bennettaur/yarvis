@@ -467,6 +467,22 @@ Claude Code doesn't ask you to approve the `yarvis` server: Yarvis lists it unde
 honors that once you accept its trust prompt for the folder. Other servers in
 `.mcp.json` still need your approval.
 
+The approval goes by name, so a changed `yarvis` entry would run without asking.
+Yarvis therefore denies a session's edits to the workspace root's `.mcp.json`,
+both by Claude Code's file tools (an `Edit` rule in `permissions.deny`) and by
+commands in its sandbox (`sandbox.filesystem.denyWrite`). To add a server of
+your own, edit the file yourself. A command that runs outside the sandbox can
+still change the file: one you approve, one auto mode lets out, or any command
+when sandboxing is off. OpenCode and Pi sessions don't apply these denies at all.
+
+So changes to the `yarvis` entry, yours included, are overwritten: Yarvis puts
+its own back when the server starts, when it writes the workspace's settings and
+before it starts an agent. A `claude` you type into a terminal yourself gets no
+such check. If Yarvis can't fix the file, it takes the approval back and Claude
+Code asks. A `.mcp.json` that is a symlink is replaced with a file holding only
+Yarvis's entry, and what it pointed at isn't touched. One that isn't valid JSON
+is kept as `.mcp.json.invalid-<time>`, so you can copy your own servers back.
+
 Two caveats:
 
 - A workspace created by an older version of Yarvis gets `.mcp.json` the next

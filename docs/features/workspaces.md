@@ -311,6 +311,9 @@ Some details:
   left alone.
 - **`.claude/settings.json` and `.mcp.json` are merged, not overwritten.**
   Other keys and other MCP servers you have there stay.
+- **A session can't edit the root's `.mcp.json`.** The `yarvis` server in it is
+  approved by name, so Yarvis denies those edits in `.claude/settings.json`.
+  See [MCP](mcp.md#sessions-yarvis-launches-need-no-setup) for the limits.
 - **The sandbox can commit.** A worktree's git data lives in the repo's clone
   under `.repos/`, outside the workspace folder, which Claude Code's sandbox
   doesn't let a session write to by default. Yarvis adds what this workspace's

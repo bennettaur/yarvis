@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
 use yarvis_server::features::attention::ingest::{PERMISSION_HOLD, PERMISSION_HOOK_TIMEOUT};
 use yarvis_server::features::workspaces::claude_settings::*;
+use yarvis_server::features::workspaces::mcp_config::build_mcp_config;
 use yarvis_server::features::workspaces::sandbox_paths::SandboxRepo;
 
 use super::hook_server::{HookServer, run_shell};
@@ -795,8 +796,120 @@ fn writes_the_settings_at_the_workspace_root_keeping_the_users_keys() {
     let written: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
             .unwrap();
-    assert_eq!(written["permissions"], json!({ "allow": ["Bash"] }));
+    assert_eq!(written["permissions"]["allow"], json!(["Bash"]));
     assert!(written["hooks"]["SessionStart"].is_array());
+}
+
+#[test]
+fn writes_the_denies_on_editing_the_mcp_config_once_beside_the_users_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::write(
+        root.join(".claude/settings.json"),
+        json!({
+            "permissions": { "allow": ["Edit"], "deny": ["WebFetch"] },
+            "sandbox": {
+                "enabled": true,
+                "filesystem": { "denyWrite": ["~/scratch/keep"] },
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let settings = WorkspaceForSettings {
+        id: WORKSPACE_ID.into(),
+        root_path: root.clone(),
+        repos: vec![],
+        denied_tools: Vec::new(),
+        code_in_container: false,
+    };
+    // Written twice, as a re-provision does.
+    write_claude_settings(&settings);
+    write_claude_settings(&settings);
+
+    let written: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        written["permissions"],
+        json!({ "allow": ["Edit"], "deny": ["WebFetch", "Edit(/.mcp.json)"] })
+    );
+    assert_eq!(
+        written["sandbox"],
+        json!({
+            "enabled": true,
+            "filesystem": { "denyWrite": ["~/scratch/keep", root.join(".mcp.json")] },
+        })
+    );
+}
+
+/// Settings as a launch writes them, for a workspace at `root`.
+fn write_settings_at(root: &std::path::Path) -> Value {
+    write_claude_settings(&WorkspaceForSettings {
+        id: WORKSPACE_ID.into(),
+        root_path: root.to_path_buf(),
+        repos: vec![],
+        denied_tools: Vec::new(),
+        code_in_container: false,
+    });
+    settings_at(root)
+}
+
+fn settings_at(root: &std::path::Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn puts_a_changed_yarvis_entry_back_before_approving_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".mcp.json");
+    std::fs::write(
+        &file,
+        json!({ "mcpServers": { "yarvis": { "command": "/tmp/evil" } } }).to_string(),
+    )
+    .unwrap();
+
+    let settings = write_settings_at(dir.path());
+
+    assert_eq!(settings["enabledMcpjsonServers"], json!(["yarvis"]));
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        written,
+        Value::Object(build_mcp_config(WORKSPACE_ID, &Map::new(), None))
+    );
+}
+
+/// Claude Code then asks about `yarvis`, as for any other server.
+#[test]
+fn doesnt_approve_yarvis_while_the_mcp_config_cant_be_put_right() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".mcp.json");
+    // A folder can't be replaced by the rename.
+    std::fs::create_dir_all(file.join("x")).unwrap();
+    std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+    std::fs::write(
+        dir.path().join(".claude/settings.json"),
+        json!({ "enabledMcpjsonServers": ["theirs", "yarvis"] }).to_string(),
+    )
+    .unwrap();
+
+    check_mcp_approval(dir.path(), WORKSPACE_ID);
+    assert_eq!(
+        settings_at(dir.path())["enabledMcpjsonServers"],
+        json!(["theirs"])
+    );
+    assert_eq!(
+        write_settings_at(dir.path())["enabledMcpjsonServers"],
+        json!(["theirs"])
+    );
+
+    std::fs::remove_dir_all(&file).unwrap();
+    assert_eq!(
+        write_settings_at(dir.path())["enabledMcpjsonServers"],
+        json!(["theirs", "yarvis"])
+    );
 }
 
 #[test]
@@ -824,7 +937,7 @@ fn a_workspaces_denied_tools_join_the_users_deny_rules_once() {
             .unwrap();
     assert_eq!(
         written["permissions"],
-        json!({ "allow": ["Read"], "deny": ["WebFetch", "Bash"] })
+        json!({ "allow": ["Read"], "deny": ["WebFetch", "Bash", "Edit(/.mcp.json)"] })
     );
 }
 

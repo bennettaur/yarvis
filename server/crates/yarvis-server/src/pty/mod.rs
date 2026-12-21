@@ -1064,6 +1064,11 @@ impl PtyManager {
             });
             None
         } else {
+            // A locked builder reads no `.mcp.json` from its workspace.
+            crate::features::workspaces::claude_settings::check_mcp_approval(
+                Path::new(&cwd),
+                workspace_id,
+            );
             let command = agent_launch_command(
                 &harness.command,
                 name,

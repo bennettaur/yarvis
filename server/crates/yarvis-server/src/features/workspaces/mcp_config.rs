@@ -2,13 +2,17 @@
 //! at the server's own MCP endpoint, so the session can read and write Yarvis
 //! memory and work through the workspace's review comments.
 
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use super::claude_settings::{read_json_object, write_json_file};
 use crate::features::channel::protocol::{CHANNEL_RELAY_ARG, CHANNEL_SERVER_NAME};
 pub use crate::features::mcp_server::{MCP_SERVER_NAME, WORKSPACE_HEADER};
+
+/// The project-scoped MCP config Claude Code reads from the workspace root.
+pub(crate) const MCP_CONFIG_FILE: &str = ".mcp.json";
 
 /// The port and the scoped MCP token are read from the session's environment
 /// (set when the PTY is spawned), never written to disk: the token grants
@@ -96,30 +100,131 @@ pub fn build_mcp_config(
     config
 }
 
+/// What is at the workspace root under `.mcp.json`.
+enum ConfigFile {
+    Missing,
+    Object(Map<String, Value>),
+    /// A regular file that isn't a JSON object to us. Claude Code's parser may
+    /// be more lenient, so it counts as changed.
+    Invalid,
+    /// A symlink, most likely: a session can write the workspace root.
+    NotAFile,
+}
+
+/// Reads `file` without following a link, so nothing a link points at is
+/// copied into the workspace.
+fn read_config(file: &Path) -> std::io::Result<ConfigFile> {
+    match std::fs::symlink_metadata(file) {
+        Ok(meta) if !meta.is_file() => return Ok(ConfigFile::NotAFile),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ConfigFile::Missing),
+        Err(e) => return Err(e),
+    }
+    let mut bytes = Vec::new();
+    // O_NONBLOCK so a FIFO swapped in here can't hang the open.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(file)?
+        .read_to_end(&mut bytes)?;
+    Ok(match serde_json::from_slice(&bytes) {
+        Ok(Value::Object(config)) => ConfigFile::Object(config),
+        _ => ConfigFile::Invalid,
+    })
+}
+
+/// The config to merge our entries into when rewriting `file`. One we can't
+/// read is moved aside first, since it may hold the user's own servers.
+fn config_to_rewrite(file: &Path, found: ConfigFile) -> std::io::Result<Map<String, Value>> {
+    match found {
+        ConfigFile::Object(config) => Ok(config),
+        ConfigFile::Missing | ConfigFile::NotAFile => Ok(Map::new()),
+        ConfigFile::Invalid => {
+            let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%3f");
+            let backup = file.with_file_name(format!("{MCP_CONFIG_FILE}.invalid-{stamp}"));
+            std::fs::rename(file, &backup)?;
+            tracing::warn!(
+                "[workspaces] {} isn't a JSON object; moved it to {}",
+                file.display(),
+                backup.display()
+            );
+            Ok(Map::new())
+        }
+    }
+}
+
+/// Puts `config` at `file` with a rename, which replaces a symlink there
+/// rather than writing through it.
+fn replace_config(file: &Path, config: &Map<String, Value>) -> std::io::Result<()> {
+    let mut text = serde_json::to_string_pretty(config).map_err(std::io::Error::other)?;
+    text.push('\n');
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    staged.write_all(text.as_bytes())?;
+    staged.persist(file).map_err(|e| e.error)?;
+    Ok(())
+}
+
 /// (Re)writes `.mcp.json` at the workspace root. Both launch flows start
 /// Claude with cwd = the workspace root, so a project-scoped file here covers
-/// them. Best-effort: a corrupt existing file is overwritten and any failure
-/// is logged, never fatal to provisioning.
+/// them. Best-effort: any failure is logged, never fatal to provisioning.
 pub fn write_mcp_config(root_path: &Path, workspace_id: &str, relay: ChannelRelay<'_>) {
-    let file = root_path.join(".mcp.json");
-    let existing = read_json_object(&file, ".mcp.json");
-    if let Err(e) = write_json_file(&file, &build_mcp_config(workspace_id, &existing, relay)) {
+    let file = root_path.join(MCP_CONFIG_FILE);
+    let written = read_config(&file)
+        .and_then(|found| config_to_rewrite(&file, found))
+        .and_then(|config| replace_config(&file, &build_mcp_config(workspace_id, &config, relay)));
+    if let Err(e) = written {
         tracing::error!("[workspaces] failed to write .mcp.json: {e}");
     }
 }
 
-/// Whether `config` holds one of our entries as an earlier release wrote it:
-/// a `yarvis` URL, or a channel relay that doesn't start `relay`.
+/// Puts our `yarvis` entry back if the one in `.mcp.json` was changed,
+/// leaving a file without one alone. Returns whether it wrote. An error means
+/// the file may still hold a changed entry, so `yarvis` mustn't stay approved.
+///
+/// A replaced link or unreadable file comes back without the channel relay,
+/// so messages are typed until the workspace is provisioned again.
+pub fn restore_yarvis_entry(root_path: &Path, workspace_id: &str) -> std::io::Result<bool> {
+    let file = root_path.join(MCP_CONFIG_FILE);
+    let found = read_config(&file)?;
+    match &found {
+        ConfigFile::Missing => return Ok(false),
+        ConfigFile::Object(config) if !has_changed_yarvis_entry(config, workspace_id) => {
+            return Ok(false);
+        }
+        _ => {}
+    }
+    let mut config = config_to_rewrite(&file, found)?;
+    match config.get_mut("mcpServers").and_then(Value::as_object_mut) {
+        Some(servers) => {
+            servers.insert(MCP_SERVER_NAME.into(), yarvis_server_entry(workspace_id));
+        }
+        None => config = build_mcp_config(workspace_id, &config, None),
+    }
+    replace_config(&file, &config)?;
+    Ok(true)
+}
+
+/// Whether `config` holds a `yarvis` entry other than the one we write. The
+/// whole entry counts: it runs without asking, so one edited to add a
+/// `command` has to go too.
+fn has_changed_yarvis_entry(config: &Map<String, Value>, workspace_id: &str) -> bool {
+    config
+        .get("mcpServers")
+        .and_then(|servers| servers.get(MCP_SERVER_NAME))
+        .is_some_and(|entry| *entry != yarvis_server_entry(workspace_id))
+}
+
+/// Whether `config` holds a changed `yarvis` entry, or a channel relay that
+/// doesn't start `relay`.
 fn has_stale_entry(
     config: &Map<String, Value>,
     workspace_id: &str,
     relay: ChannelRelay<'_>,
 ) -> bool {
-    let servers = config.get("mcpServers");
-    let stale_url = servers
-        .and_then(|servers| servers.get(MCP_SERVER_NAME))
-        .is_some_and(|entry| entry.get("url") != yarvis_server_entry(workspace_id).get("url"));
-    let relay_entry = servers.and_then(|servers| servers.get(CHANNEL_SERVER_NAME));
+    let relay_entry = config
+        .get("mcpServers")
+        .and_then(|servers| servers.get(CHANNEL_SERVER_NAME));
     let stale_relay = match (relay_entry, relay) {
         (Some(entry), Some(relay)) => {
             let current = channel_relay_entry(relay);
@@ -130,21 +235,31 @@ fn has_stale_entry(
         (Some(_), None) => true,
         (None, _) => false,
     };
-    stale_url || stale_relay
+    has_changed_yarvis_entry(config, workspace_id) || stale_relay
 }
 
-/// Rewrites the workspace's `.mcp.json` when one of our entries is stale, so
-/// the next session reads a current one. Returns whether the file was
-/// rewritten.
+/// Rewrites the workspace's `.mcp.json` when one of our entries is stale, or
+/// the file is a link or not JSON, so the next session reads a current one.
+/// Returns whether the file was rewritten.
 pub fn refresh_mcp_config(root_path: &Path, workspace_id: &str, relay: ChannelRelay<'_>) -> bool {
-    let file = root_path.join(".mcp.json");
-    if !file.is_file() {
-        return false;
-    }
-    let existing = read_json_object(&file, ".mcp.json");
-    let stale = has_stale_entry(&existing, workspace_id, relay);
-    if stale {
-        write_mcp_config(root_path, workspace_id, relay);
-    }
-    stale
+    let file = root_path.join(MCP_CONFIG_FILE);
+    let refreshed = read_config(&file).and_then(|found| {
+        match &found {
+            ConfigFile::Missing => return Ok(false),
+            ConfigFile::Object(config) if !has_stale_entry(config, workspace_id, relay) => {
+                return Ok(false);
+            }
+            _ => {}
+        }
+        let config = config_to_rewrite(&file, found)?;
+        replace_config(&file, &build_mcp_config(workspace_id, &config, relay))?;
+        Ok(true)
+    });
+    refreshed.unwrap_or_else(|e| {
+        tracing::error!(
+            "[workspaces] couldn't bring {} up to date: {e}",
+            file.display()
+        );
+        false
+    })
 }
