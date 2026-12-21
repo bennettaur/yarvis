@@ -565,6 +565,8 @@ ready, and its `config`.
   revert still asks, and so does anything once a ship stream has merged its
   PR (see [Shipping a PR](#shipping-a-pr)), or telling it to merge outside
   your working hours.
+- Shipping a PR you [marked safe to ship](#mark-a-pr-safe-to-ship): merging
+  it and telling its workspace's session what to do, deploys included.
 - In a pass given the review-prep routine only: asking the `review-scout`
   specialist for PRs to review (unless your own definition of it grants tools
   that act unattended), and [preparing](review-workspaces.md#review-prep) up
@@ -676,6 +678,9 @@ elsewhere in heads-down mode. On top of that:
 - Once a ship stream has merged its PR, every instruction to that PR's
   workspace session asks you, whatever it says.
 
+Marking a PR [safe to ship](#mark-a-pr-safe-to-ship) lifts the last two for
+that PR, never the first.
+
 It spots reverts and deploys by the tool's name and the instruction's wording
 ("revert PR #12", "git revert 3f2a9c1", "deploy the api", "roll back the
 release"). It can miss one phrased some other way, and it asks about some
@@ -692,6 +697,36 @@ without proposing a revert, and the action clears once the stage passes.
 
 What it ran and saw at each stage is logged on the stream, up to the latest
 50 entries.
+
+### Mark a PR safe to ship
+
+When you already know a PR is fine to go out, press **Mark safe to ship** on
+its ship stream on the Heads down page. Yarvis reads the PR's head commit from
+GitHub and pins the mark to it, and from then on heads-down mode ships that
+commit without asking you:
+
+- It doesn't ask about the merge's risk, and the stream moves into the merge
+  stage without the **Review before merge** check.
+- At the merge stage, merging that PR, through an MCP merge tool or by
+  telling its workspace's session, runs without asking.
+- From the merge stage on, telling the PR's workspace's session what to do
+  runs without asking: merging at the merge stage, then deploying and the
+  rest after it. That is the workspace the PR was opened from, while it has
+  no other PR of its own, and only for instructions that name no other PR
+  and don't ask the session to commit or push, since that would ship a
+  commit you didn't mark. Before the merge stage, the usual rules apply.
+
+A push to the PR ends the mark, since you marked the commit you saw: the next
+check that reads the PR clears it, and you can mark the new commit again.
+**Unmark** takes it back at any time. Only you can mark a PR: the assistant
+and heads-down passes have no tool for it.
+
+The rest still holds: a revert always asks you, and a merge still waits for
+your working hours and for open review feedback to be addressed. Deploying
+through an MCP tool still needs the tool allowed for heads-down mode, since
+the mark is for the PR's own workspace. A paused stream isn't shipped at all.
+A [factory](factory.md) PR still asks you even when marked, until you link it
+to an open work stream in a chat yourself.
 
 ## Merging PRs
 

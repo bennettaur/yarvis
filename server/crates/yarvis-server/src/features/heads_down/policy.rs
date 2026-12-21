@@ -19,6 +19,7 @@ use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
 use serde_json::Value;
 use sqlx::PgPool;
+use sqlx::types::Json;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
@@ -44,9 +45,11 @@ use crate::features::chat::tool_family::ToolFamily;
 use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequest, ApprovalRequested};
 use crate::features::pr::resolve_conflicts::SendInstruction;
 use crate::features::web::extract::{StrippedText, strip_invisible};
-use crate::features::work_streams::service::{OPEN_STREAM_STATUSES, ref_key_of};
-use crate::features::work_streams::ship::AFTER_MERGE_STAGES;
-use crate::features::work_streams::types::{PrProvider, TicketProvider, WorkStreamLinkRef};
+use crate::features::work_streams::service::{OPEN_STREAM_STATUSES, canonical_pr_url, ref_key_of};
+use crate::features::work_streams::ship::{AFTER_MERGE_STAGES, PrStateCheck, drop_safe_to_ship};
+use crate::features::work_streams::types::{
+    PrProvider, ShipStage, TicketProvider, WorkStreamLinkRef, WorkStreamShip,
+};
 use crate::features::workspaces::service::get_repo;
 use crate::pty::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 
@@ -302,6 +305,9 @@ pub struct DecideOptions {
     /// When the pass started, set only when it was given the review-prep
     /// routine: the preps it made since then count toward [`MAX_PREPS_PER_PASS`].
     pub review_prep_since: Option<DateTime<Utc>>,
+    /// The call ships a PR the user marked safe to ship, still at the commit
+    /// they marked; see [`is_safe_to_ship_call`].
+    pub safe_to_ship: bool,
 }
 
 impl Default for DecideOptions {
@@ -310,6 +316,7 @@ impl Default for DecideOptions {
             within_working_hours: true,
             merge_held: false,
             review_prep_since: None,
+            safe_to_ship: false,
         }
     }
 }
@@ -341,15 +348,27 @@ pub async fn decide_call(
     if starts_planned_work(db, tool, args).await? {
         return Ok(CallDecision::Run);
     }
+    let merge_off_hours = !opts.within_working_hours && is_merge_call(tool, args);
     // Review prep and planned work above only read a PR or start on a ticket.
     // Anything past here that acts on a factory PR waits for the user, even
     // through a tool allowed unattended or a session the loop may steer: the
     // user merges every factory PR, and the factory's links aren't their
     // go-ahead. Their own approval of the exact call below still is.
-    let needs_user = opts.merge_held
-        || (!opts.within_working_hours && is_merge_call(tool, args))
-        || reverts_or_deploys(tool, args)
-        || touches_factory_pr(db, tool, args).await?;
+    let factory_pr = touches_factory_pr(db, tool, args).await?;
+    // Marking the PR safe to ship was the user's go-ahead for what shipping
+    // it takes, deploys included. A revert still asks, and so does a merge
+    // outside working hours or one held for open review feedback, and
+    // anything that acts on a factory PR.
+    if opts.safe_to_ship
+        && !opts.merge_held
+        && !merge_off_hours
+        && !factory_pr
+        && !is_revert_call(tool, args)
+    {
+        return Ok(CallDecision::Run);
+    }
+    let needs_user =
+        opts.merge_held || merge_off_hours || reverts_or_deploys(tool, args) || factory_pr;
     if WORKSPACE_TOOLS.contains(&tool)
         && !needs_user
         && let Some(workspace_id) =
@@ -660,7 +679,22 @@ pub fn is_revert_or_deploy_instruction(instruction: Option<&str>) -> bool {
         return false;
     };
     let text = readable(instruction);
-    (REVERT_VERB.is_match(&text) && SHIPPED_WORK.is_match(&text)) || DEPLOY_VERB.is_match(&text)
+    is_revert_text(&text) || DEPLOY_VERB.is_match(&text)
+}
+
+fn is_revert_text(readable_text: &str) -> bool {
+    REVERT_VERB.is_match(readable_text) && SHIPPED_WORK.is_match(readable_text)
+}
+
+/// A call that reverts shipped work: an MCP revert or rollback tool, or
+/// telling a workspace's session to revert or roll back. The part of
+/// [`reverts_or_deploys`] that waits for the user even on a PR they marked
+/// safe to ship.
+fn is_revert_call(tool: &str, args: &Value) -> bool {
+    match session_text(tool, args) {
+        Some(told) => told.is_some_and(|told| is_revert_text(&readable(&told))),
+        None => is_revert_tool(tool),
+    }
 }
 
 /// A call that reverts shipped work or deploys: an MCP revert or rollback
@@ -700,6 +734,134 @@ async fn ships_merged_work(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool
     .bind(stages)
     .fetch_one(db)
     .await
+}
+
+/// The PRs a workspace opened from its own branch, the ones whose head branch
+/// is the workspace's. A PR linked to it from elsewhere doesn't count, since
+/// an agent can link one.
+async fn own_pr_urls(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<String>> {
+    let urls: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT workspace_repo_pr.pr_url FROM workspace_repo_pr
+         JOIN workspace_repos ON workspace_repos.id = workspace_repo_pr.workspace_repo_id
+         WHERE workspace_repos.workspace_id = $1 AND NOT workspace_repo_pr.dismissed
+           AND workspace_repo_pr.head_branch = workspace_repos.branch",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await?;
+    Ok(urls
+        .into_iter()
+        .flatten()
+        .map(|u| canonical_pr_url(&u))
+        .collect())
+}
+
+/// Asks a session to change the PR's code, which would ship a commit the user
+/// never marked.
+static CHANGES_CODE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"(?i)\b(commit|push|amend|rebase|cherry[- ]?pick|force[- ]?push|reset)\b")
+});
+
+/// Whether a call ships a PR the user marked safe to ship. All of these hold:
+///
+/// - The PR's ship stream is open, not paused and not done.
+/// - The call is an MCP merge of that PR while the stream is at its merge
+///   stage, or an instruction to the session of the workspace that opened
+///   the PR from its own branch, and has no other PR of its own. An
+///   instruction counts only from the merge stage on, may merge only at the
+///   merge stage and deploy only after the merge, names no other PR, and
+///   doesn't ask for a commit or push.
+/// - The PR's head, read live, is still the commit the user marked. A push
+///   since clears the mark; a head that can't be read leaves the call out.
+///
+/// What still asks the user is up to [`decide_call`].
+pub async fn is_safe_to_ship_call(
+    db: &PgPool,
+    check_pr: &PrStateCheck,
+    tool: &str,
+    args: &Value,
+) -> sqlx::Result<bool> {
+    let workspace_id = if WORKSPACE_TOOLS.contains(&tool) {
+        string_arg(args, "workspaceId").and_then(|id| Uuid::parse_str(id).ok())
+    } else {
+        None
+    };
+    let merge_target = merge_call_target(tool, args).filter(|t| !t.repo.is_empty());
+    if workspace_id.is_none() && merge_target.is_none() {
+        return Ok(false);
+    }
+    let streams: Vec<(Uuid, Json<WorkStreamShip>)> = sqlx::query_as(
+        "SELECT id, ship FROM work_streams
+         WHERE ship->'safeToShip' IS NOT NULL AND ship->>'stage' <> 'done'
+           AND status::text = ANY($1) AND paused_at IS NULL",
+    )
+    .bind(open_statuses())
+    .fetch_all(db)
+    .await?;
+    if streams.is_empty() {
+        return Ok(false);
+    }
+    let merges = is_merge_call(tool, args);
+    let deploys = reverts_or_deploys(tool, args);
+    let told = session_text(tool, args).flatten().unwrap_or_default();
+    let changes_code = CHANGES_CODE.is_match(&readable(&told));
+    let refs = pr_refs_in(&told);
+    let own_prs = match workspace_id {
+        Some(id) => own_pr_urls(db, id).await?,
+        None => Vec::new(),
+    };
+    for (stream_id, Json(ship)) in streams {
+        let Some(marked) = &ship.safe_to_ship else {
+            continue;
+        };
+        let after_merge = AFTER_MERGE_STAGES.contains(&ship.stage);
+        let is_this_pr = |repo: &str, number: i64| {
+            repo.eq_ignore_ascii_case(&ship.repo) && number == ship.number
+        };
+        let for_this_pr = match merge_target {
+            Some(ref target) => {
+                ship.stage == ShipStage::Merge && is_this_pr(&target.repo, target.number)
+            }
+            None => {
+                let url = canonical_pr_url(&ship.url);
+                let stage_allows = if merges {
+                    ship.stage == ShipStage::Merge
+                } else if deploys {
+                    after_merge
+                } else {
+                    ship.stage == ShipStage::Merge || after_merge
+                };
+                // A session with another PR of its own could merge or deploy
+                // that one too, so this one has to be its only one.
+                stage_allows
+                    && !changes_code
+                    && own_prs.contains(&url)
+                    && own_prs.iter().all(|own| *own == url)
+                    && refs.named.iter().all(|pr| is_this_pr(&pr.repo, pr.number))
+                    && refs.bare_numbers.iter().all(|n| *n == ship.number)
+            }
+        };
+        if !for_this_pr {
+            continue;
+        }
+        match check_pr(ship.repo.clone(), ship.number).await {
+            Ok(pr) if pr.head_sha == marked.head_sha => return Ok(true),
+            Ok(_) => {
+                // Not fatal: the head check already left the call out.
+                if let Err(e) = drop_safe_to_ship(db, stream_id, &ship).await {
+                    tracing::warn!("[heads-down] clearing a stale safe-to-ship mark failed: {e}");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "[heads-down] couldn't read {}#{}'s head: {e}",
+                    ship.repo,
+                    ship.number
+                );
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The URLs of the PRs a workspace has.
@@ -1383,6 +1545,9 @@ pub struct PassHookOptions {
     pub send_instruction: Option<SendInstruction>,
     /// See [`DecideOptions::review_prep_since`].
     pub review_prep_since: Option<DateTime<Utc>>,
+    /// Reads a PR's head commit, for PRs the user marked safe to ship.
+    /// Absent, no call counts as one.
+    pub check_pr: Option<PrStateCheck>,
 }
 
 impl Default for PassHookOptions {
@@ -1394,6 +1559,7 @@ impl Default for PassHookOptions {
             merge_feedback: None,
             send_instruction: None,
             review_prep_since: None,
+            check_pr: None,
         }
     }
 }
@@ -1463,6 +1629,10 @@ impl PassHooks {
             _ => None,
         };
         let held = holds_merge(feedback.as_ref());
+        let safe_to_ship = match &self.opts.check_pr {
+            Some(check) if !is_refused(tool) => is_safe_to_ship_call(db, check, tool, args).await?,
+            _ => false,
+        };
         let decision = decide_call(
             &self.state,
             db,
@@ -1473,6 +1643,7 @@ impl PassHooks {
                 within_working_hours: self.opts.within_working_hours,
                 merge_held: held,
                 review_prep_since: self.opts.review_prep_since,
+                safe_to_ship,
             },
         )
         .await?;
