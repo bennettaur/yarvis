@@ -32,6 +32,7 @@ const DOCS: &[(&str, &str)] = &[
     doc!("features/calendar-and-alarms"),
     doc!("features/clipboard"),
     doc!("features/devices"),
+    doc!("features/factory"),
     doc!("features/heads-down"),
     doc!("features/issues-and-tasks"),
     doc!("features/keyboard-shortcuts"),

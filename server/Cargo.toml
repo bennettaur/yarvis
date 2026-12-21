@@ -7,6 +7,7 @@ members = [
     "crates/yarvis-git",
     "crates/yarvis-forge",
     "crates/yarvis-agent-cli",
+    "crates/yarvis-bridge",
 ]
 
 [workspace.package]

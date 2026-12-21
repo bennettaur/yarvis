@@ -1,6 +1,6 @@
 {
   "mount_tools": {
-    "description": "Make one or more searched tools callable for the rest of this conversation, by their ids (from search_tools). Mounted tools stay available until you unmount them or 30 minutes pass. Mount only what you need to keep your context focused.",
+    "description": "Make one or more searched tools callable for the rest of this conversation, by their ids (from search_tools). Mounted tools stay available until you unmount them or 30 minutes pass. The result lists other tools in the same categories that aren't mounted yet. Mount only what you need to keep your context focused.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -19,7 +19,7 @@
     }
   },
   "search_tools": {
-    "description": "Search for tools you don't currently have mounted, by what you want to do. Returns candidate tools ranked by relevance — it does NOT make them callable. Review the results, then call mount_tools with the ids you actually need.",
+    "description": "Search for tools you don't currently have mounted, by what you want to do, by category, or both. Every tool has a category: a built-in's area (browser, jira, workspaces, prReview, ...) or mcp:<server name> for a tool from an MCP server, and results list every category there is. A category without a query lists that category's tools. Returns candidate tools ranked by relevance — it does NOT make them callable. Review the results, then call mount_tools with the ids you actually need.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -28,13 +28,17 @@
           "type": "string",
           "description": "What you want to accomplish, in natural language"
         },
+        "category": {
+          "type": "string",
+          "description": "Only tools in this category, as results show it (e.g. \"browser\", \"jira\" or \"mcp:<server name>\"). Without a query, lists the category's tools"
+        },
         "limit": {
           "type": "integer",
           "minimum": 1,
           "maximum": 25
         }
       },
-      "required": ["query"],
+      "description": "Give a query, a category, or both",
       "additionalProperties": false
     }
   },

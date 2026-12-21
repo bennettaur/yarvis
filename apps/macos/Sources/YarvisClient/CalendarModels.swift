@@ -24,22 +24,28 @@ public struct CalendarEvent: Decodable, Sendable, Identifiable, Hashable {
     public var end: String
     public var allDay: Bool
     public var meetLink: String?
+    public var location: String?
+    /// The event's page on Google Calendar.
+    public var htmlLink: String?
 
     /// `start` and `end` read once here, since the grids ask for them often.
     public private(set) var startDate: Date?
     public private(set) var endDate: Date?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, start, end, allDay, meetLink
+        case id, title, start, end, allDay, meetLink, location, htmlLink
     }
 
-    public init(id: String, title: String, start: String, end: String, allDay: Bool = false, meetLink: String? = nil) {
+    public init(id: String, title: String, start: String, end: String, allDay: Bool = false, meetLink: String? = nil,
+                location: String? = nil, htmlLink: String? = nil) {
         self.id = id
         self.title = title
         self.start = start
         self.end = end
         self.allDay = allDay
         self.meetLink = meetLink
+        self.location = location
+        self.htmlLink = htmlLink
         startDate = parseEventTime(start)
         endDate = parseEventTime(end)
     }
@@ -52,7 +58,9 @@ public struct CalendarEvent: Decodable, Sendable, Identifiable, Hashable {
             start: try c.decodeIfPresent(String.self, forKey: .start) ?? "",
             end: try c.decodeIfPresent(String.self, forKey: .end) ?? "",
             allDay: try c.decodeIfPresent(Bool.self, forKey: .allDay) ?? false,
-            meetLink: try c.decodeIfPresent(String.self, forKey: .meetLink)
+            meetLink: try c.decodeIfPresent(String.self, forKey: .meetLink),
+            location: try c.decodeIfPresent(String.self, forKey: .location),
+            htmlLink: try c.decodeIfPresent(String.self, forKey: .htmlLink)
         )
     }
 }

@@ -521,7 +521,7 @@ async fn azure_polled_pr(az: &AzureDevOpsClient, project: &str, pr: AzureBranchP
 
 /// A GitHub repo's owner and name, from its clone URL or, when that doesn't
 /// parse, the ones stored on the row at registration.
-fn github_repo_of(repo: &Repo) -> (String, String) {
+pub(crate) fn github_repo_of(repo: &Repo) -> (String, String) {
     match parse_repo_remote(&repo.clone_url) {
         Some(RepoRemote::Github { owner, repo }) => (owner, repo),
         _ => (repo.owner.clone(), repo.repo.clone()),
@@ -542,7 +542,7 @@ fn azure_for<'c>(
     (az.org().to_lowercase() == org.to_lowercase()).then_some((az, project, repo))
 }
 
-fn is_azure_repo(repo: &Repo) -> bool {
+pub(crate) fn is_azure_repo(repo: &Repo) -> bool {
     matches!(
         parse_repo_remote(&repo.clone_url),
         Some(RepoRemote::Azure { .. })

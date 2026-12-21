@@ -24,8 +24,9 @@ use self::diff::build_patch;
 pub use crate::rest::{ClientError, Request, Response, Transport};
 use crate::rest::{default_transport, encode_component, is_allowed_base_url, json_bytes, request};
 use crate::types::pr::{
-    CheckItem, ChecksSummary, CommitsSince, DiffSide, NewComment, PrDetail, PrFile, PrStatus,
-    ReviewComment, ReviewDecision, ReviewThread, Reviewer, ReviewerState, Viewer, ViewerReview,
+    AllPrFiles, CheckItem, ChecksSummary, CommitsSince, DiffSide, NewComment, PrDetail, PrFile,
+    PrStatus, ReviewComment, ReviewDecision, ReviewThread, Reviewer, ReviewerState, Viewer,
+    ViewerReview,
 };
 
 const API_VERSION: &str = "7.1";
@@ -39,6 +40,9 @@ const BUILD_POLICY_TYPE_ID: &str = "0609b952-1397-4640-95ec-e00a01b2c241";
 const COMMENT_TYPE_TEXT: i64 = 1;
 const THREAD_STATUS_ACTIVE: i64 = 1;
 const THREAD_STATUS_FIXED: i64 = 2;
+
+/// Pages of 2,000 changed files `pr_files` reads before giving up.
+const MAX_CHANGE_PAGES: usize = 5;
 
 /// How many of a PR's commits `commits_since` reads, newest first.
 const COMMITS_PAGE: usize = 500;
@@ -990,22 +994,32 @@ impl AzureDevOpsClient {
     }
 
     /// The changed files, without patches: those load one file at a time.
-    pub async fn pr_files(&self, r: &AzureRef) -> Result<Vec<PrFile>, ClientError> {
+    pub async fn pr_files(&self, r: &AzureRef) -> Result<AllPrFiles, ClientError> {
         let iterations: AzureList<AzureIteration> =
             self.get(&format!("{}/iterations", self.pr_base(r))).await?;
         let Some(last) = iterations.into_vec().pop() else {
-            return Ok(Vec::new());
+            return Ok(AllPrFiles {
+                files: Vec::new(),
+                incomplete: false,
+            });
         };
-        let changes: AzureChanges = self
-            .get(&format!(
-                "{}/iterations/{}/changes",
-                self.pr_base(r),
-                last.id
-            ))
-            .await?;
-        Ok(changes
-            .change_entries
-            .unwrap_or_default()
+        let url = format!("{}/iterations/{}/changes", self.pr_base(r), last.id);
+        let mut entries = Vec::new();
+        let mut skip = 0;
+        let mut incomplete = true;
+        for _ in 0..MAX_CHANGE_PAGES {
+            let page: AzureChanges = self.get(&format!("{url}?$top=2000&$skip={skip}")).await?;
+            entries.extend(page.change_entries.unwrap_or_default());
+            // Azure leaves `nextSkip` out, or sends 0, on the last page.
+            match page.next_skip {
+                Some(next) if next > skip => skip = next,
+                _ => {
+                    incomplete = false;
+                    break;
+                }
+            }
+        }
+        let files = entries
             .into_iter()
             .filter_map(|entry| {
                 let item = entry.item?;
@@ -1022,7 +1036,8 @@ impl AzureDevOpsClient {
                     patch: None,
                 })
             })
-            .collect())
+            .collect();
+        Ok(AllPrFiles { files, incomplete })
     }
 
     /// A file's full text at a commit; a missing path is empty.

@@ -47,6 +47,7 @@ use super::types::{
 };
 use crate::AppState;
 use crate::features::activity::turn::TurnActivity;
+use crate::features::factory::created_issues::feeder_repo_aliases;
 use crate::features::fencing::new_nonce;
 use crate::features::llm::get_decision_model_config;
 use crate::features::mcp::chat_tools::{
@@ -674,6 +675,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
                 |t| t.origin,
             ),
         }),
+        feeder_repos: Arc::new(feeder_repo_aliases(&state).await),
     };
     let mut families = builtin_tool_families(&deps);
     if policy.scheduled_task {

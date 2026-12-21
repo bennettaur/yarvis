@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import YarvisClient
 
@@ -14,6 +15,14 @@ final class CodeLines: Sendable {
         self.key = key
         text = content
         lines = splitFileLines(content)
+        columns = lines.map(displayColumns)
+        self.language = language
+    }
+
+    init(key: String, lines: [String], language: String?) {
+        self.key = key
+        text = lines.joined(separator: "\n")
+        self.lines = lines
         columns = lines.map(displayColumns)
         self.language = language
     }
@@ -47,7 +56,7 @@ struct ReviewCodeDocument: Sendable {
     let oldIndex: [Int: Int]
     let newIndex: [Int: Int]
 
-    private init(id: String, mode: CodeViewMode, old: CodeLines?, new: CodeLines, pairs: [DiffPair]) {
+    init(id: String, mode: CodeViewMode, old: CodeLines?, new: CodeLines, pairs: [DiffPair]) {
         self.id = id
         self.mode = mode
         self.old = old
@@ -77,6 +86,19 @@ struct ReviewCodeDocument: Sendable {
         let edits = lineDiff(old: a.lines, new: b.lines)
         return ReviewCodeDocument(id: "diff:\(oldKey)|\(newKey)|\(split)", mode: split ? .split : .unified,
                                   old: a, new: b, pairs: diffPairs(edits, layout: split ? .split : .unified))
+    }
+
+    /// A worktree file's diff from its version on disk and the patch the
+    /// server sent, or nil when the patch doesn't rebuild an old version.
+    /// Keys hash the text, since a worktree file has no commit to name it by.
+    static func workspaceDiff(new: String, patch: String, path: String, split: Bool) -> ReviewCodeDocument? {
+        guard let old = reverseApplyPatch(patch, to: new) else { return nil }
+        return .diff(oldKey: "ws:\(contentHash(old))", old: old, newKey: "ws:\(contentHash(new))", new: new,
+                     path: path, split: split)
+    }
+
+    private static func contentHash(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The pair showing `line` on `side`.
@@ -196,6 +218,7 @@ final class ReviewCodeCache {
             return (diff.original?.content.utf8.count ?? 0) + (diff.modified?.content.utf8.count ?? 0)
                 + diff.patch.utf8.count + 256
         case let files as CommitFiles: return files.files.count * 200 + 256
+        case let text as String: return text.utf8.count + 64
         // Text twice per side (whole and split into lines), plus the rows.
         case let doc as ReviewCodeDocument:
             return 2 * ((doc.old?.text.utf8.count ?? 0) + doc.new.text.utf8.count) + doc.pairs.count * 40

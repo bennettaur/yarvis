@@ -12,7 +12,8 @@ public func splitFileLines(_ content: String) -> [String] {
     var lines = content.components(separatedBy: "\n").map { line in
         line.utf16.last == 13 ? String(line.utf16.dropLast()) ?? line : line
     }
-    if content.hasSuffix("\n") { lines.removeLast() }
+    // By UTF-16 too: `hasSuffix("\n")` is false for a file ending in "\r\n".
+    if content.utf16.last == 10 { lines.removeLast() }
     return lines
 }
 
@@ -477,4 +478,127 @@ public func findMatches(_ query: String, in lines: [String], limit: Int = maxFin
         }
     }
     return out
+}
+
+// MARK: Reverse patches
+
+/// The old version of a file, rebuilt from its new version and the unified
+/// patch between them. Nil when the patch has no hunks (a binary or
+/// unchanged file) or doesn't match `new`, such as when the file changed on
+/// disk after the patch was read. Line endings are kept as they are. A
+/// deleted file's new version is "" (see `patchDeletesFile`).
+public func reverseApplyPatch(_ patch: String, to new: String) -> String? {
+    // Split on "\n" alone, so a "\r" stays on its line on both sides.
+    var newLines = new.components(separatedBy: "\n")
+    // A byte check: `hasSuffix("\n")` is false for "\r\n", one Character.
+    let newEndsWithNewline = new.utf8.last == UInt8(ascii: "\n")
+    if new.isEmpty || newEndsWithNewline { newLines.removeLast() }
+    var raw = patch.components(separatedBy: "\n")
+    if raw.last == "" { raw.removeLast() }
+
+    var old: [String] = []
+    var cursor = 0
+    var sawHunk = false
+    var oldMissingNewline = false
+    var hunkReachesEnd = false
+    var i = 0
+    while i < raw.count {
+        guard raw[i].hasPrefix("@@"), let header = parseHunkHeader(raw[i]) else {
+            i += 1
+            continue
+        }
+        sawHunk = true
+        i += 1
+        // A zero count puts the hunk after its start line, not on it.
+        let newStart = header.newCount == 0 ? header.newStart : header.newStart - 1
+        let oldStart = header.oldCount == 0 ? header.oldStart : header.oldStart - 1
+        guard newStart >= cursor, newStart <= newLines.count else { return nil }
+        old += newLines[cursor..<newStart]
+        cursor = newStart
+        guard old.count == oldStart else { return nil }
+
+        var oldLeft = header.oldCount
+        var newLeft = header.newCount
+        var lastSide: Character = " "
+        while i < raw.count {
+            let line = raw[i]
+            if line.hasPrefix("\\") {
+                // The marker is about the line before it; a "+" line is
+                // only in the new file.
+                if lastSide == " " || lastSide == "-" { oldMissingNewline = true }
+                i += 1
+                continue
+            }
+            guard oldLeft > 0 || newLeft > 0 else { break }
+            // By scalar, so a combining mark on the line's first character
+            // doesn't join the marker into one Character.
+            let marker = line.unicodeScalars.first.map(Character.init) ?? " "
+            let text = line.isEmpty ? "" : String(line.unicodeScalars.dropFirst())
+            switch marker {
+            case "+":
+                guard newLeft > 0, cursor < newLines.count, newLines[cursor] == text else { return nil }
+                cursor += 1
+                newLeft -= 1
+            case "-":
+                guard oldLeft > 0 else { return nil }
+                old.append(text)
+                oldLeft -= 1
+            case " ":
+                guard oldLeft > 0, newLeft > 0, cursor < newLines.count, newLines[cursor] == text else { return nil }
+                old.append(text)
+                cursor += 1
+                oldLeft -= 1
+                newLeft -= 1
+            default:
+                return nil
+            }
+            lastSide = marker
+            i += 1
+        }
+        guard oldLeft == 0, newLeft == 0 else { return nil }
+        hunkReachesEnd = cursor == newLines.count
+    }
+    guard sawHunk else { return nil }
+    old += newLines[cursor...]
+    if old.isEmpty { return "" }
+    // An unchanged tail keeps the new file's final newline; a hunk at the end
+    // says whether the old file had one.
+    let endsWithNewline = hunkReachesEnd ? !oldMissingNewline : newEndsWithNewline
+    return old.joined(separator: "\n") + (endsWithNewline ? "\n" : "")
+}
+
+/// Whether the patch removes the file, so its new version is empty. Only the
+/// header is read, since a hunk's added line can read "+++ /dev/null" too.
+public func patchDeletesFile(_ patch: String) -> Bool {
+    patch.components(separatedBy: "\n").prefix { !$0.hasPrefix("@@") }
+        .contains { $0.hasPrefix("deleted file mode") || $0 == "+++ /dev/null" }
+}
+
+private struct HunkHeader {
+    var oldStart: Int
+    var oldCount: Int
+    var newStart: Int
+    var newCount: Int
+}
+
+/// `@@ -a,b +c,d @@`, where a missing count means 1.
+private func parseHunkHeader(_ line: String) -> HunkHeader? {
+    let parts = line.split(separator: " ")
+    guard parts.count >= 3, parts[1].hasPrefix("-"), parts[2].hasPrefix("+") else { return nil }
+    func range(_ part: Substring) -> (Int, Int)? {
+        let numbers = part.dropFirst().split(separator: ",", omittingEmptySubsequences: false)
+        guard let start = numbers.first.flatMap({ Int($0) }) else { return nil }
+        guard numbers.count > 1 else { return (start, 1) }
+        guard let count = Int(numbers[1]) else { return nil }
+        return (start, count)
+    }
+    guard let (oldStart, oldCount) = range(parts[1]), let (newStart, newCount) = range(parts[2]) else { return nil }
+    return HunkHeader(oldStart: oldStart, oldCount: oldCount, newStart: newStart, newCount: newCount)
+}
+
+/// A comment selection held inside a file of `lineCount` lines, or nil when
+/// none of it is left.
+public func clampLineSelection(_ range: ClosedRange<Int>?, lineCount: Int) -> ClosedRange<Int>? {
+    guard let range, lineCount > 0, range.lowerBound <= lineCount else { return nil }
+    return max(1, range.lowerBound)...min(range.upperBound, lineCount)
 }
