@@ -832,13 +832,17 @@ either with the same code plus a WebAuthn wrapper.
 4. **Checking.** The server checks the signature against the registered key,
    that the nonce is unused and unexpired, and that the PR's head is still the
    signed SHA. It posts the signed approval to the PR and has the bot approve.
-5. **CI verifies it too.** A required GitHub Action checks the posted
-   signature against the public keys committed in the repo, and fails unless
-   the signed SHA is the PR's head. So a compromised yarvis-server, which
-   holds the app's key, still can't produce an approval that passes.
+5. **CI verifies it too.** A GitHub Action checks the posted signature against
+   the public keys committed in the repo, and sets a required status on the
+   signed SHA. A PR whose head is any other commit doesn't have it. So a
+   compromised yarvis-server, which holds the app's key, still can't produce
+   an approval that passes. The status comes from a second GitHub App that can
+   do nothing else, whose key only that workflow can read. GitHub Actions' own
+   token wouldn't do, since a workflow on any branch could set the same status.
 
-The server side of steps 2 to 4 is built. No client can sign yet, and nothing
-checks the posted signature until the Action exists.
+The server side of steps 2 to 4 and the Action are built. No client can sign
+yet, and the status isn't required until the setup in
+[development.md](development.md#signed-approvals) is done.
 
 Factory PRs: one needs a signature only on a repo set to require one
 (`repos.require_signed_approval`, off by default), and changing that setting

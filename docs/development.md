@@ -362,6 +362,50 @@ regression. Reverts are found from GitHub's `Reverts owner/repo#N` line. For a
 fix that doesn't revert, add a line `Regression-from: #N` to the fix PR's
 description, so it counts too.
 
+## Signed approvals
+
+Yarvis can approve a pull request with a hardware security key (`POST
+/api/sidecar/api/signed-approvals` in [client-server.md](client-server.md)). It
+posts the signature on the PR as a comment. The `Signed approval` workflow
+(`.github/workflows/signed-approval.yml`) checks that comment without trusting
+Yarvis, and sets a `Signed approval` status on the commit that was signed. This
+is for the yarvis repo only.
+
+The check (`scripts/approvals/approval.ts`) passes only when:
+
+- a key in `.github/approval-keys.json` on `main` made the signature, touched
+  and with its PIN, on the page that key is listed with;
+- the statement it signed names this repo, this PR and a merge into `main`;
+- it was posted within ten minutes of the expiry it was signed with.
+
+The status goes on the signed commit, so a push leaves the new head without
+one. A bad approval sets no status and only logs why, since anyone can post
+one. The signature counter isn't checked here, because the workflow keeps
+nothing between runs. Taking a key out of the file doesn't take back a status
+it already earned.
+
+Nothing requires the status yet, and the workflow skips itself until it is set
+up:
+
+1. Create a GitHub App with one permission, read and write on commit statuses,
+   and install it on this repo only. Don't reuse the yarvis app: yarvis-server
+   holds that key, and the point is that the server can't set this status.
+2. Create the `signed-approval` environment, allow only `main` to deploy to it,
+   and add the app's private key there as the secret
+   `APPROVAL_APP_PRIVATE_KEY`. As a repo secret, any branch's workflow could
+   read it.
+3. Set the repo variable `APPROVAL_APP_CLIENT_ID` to the app's client ID.
+4. Register at least two security keys in Yarvis, and merge a PR that puts what
+   `GET /api/security-keys/export` returns in `.github/approval-keys.json`.
+   Compare it with the keys you registered: from here on this file decides who
+   can approve.
+5. Approve a PR with each key and check the status appears.
+6. In the `Protect Main` ruleset, require `Signed approval` **from that app**.
+   With any source allowed, a workflow on any branch could set it.
+
+After step 6 every PR needs a signature, including one that changes the key
+file.
+
 ## Running more than one instance
 
 A branch under development can run beside the copy you use every day. Give the
