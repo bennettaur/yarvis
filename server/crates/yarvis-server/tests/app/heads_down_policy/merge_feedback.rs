@@ -13,6 +13,7 @@ use yarvis_server::features::pr::resolve_conflicts::SendInstruction;
 use yarvis_server::features::pr::types::PrRef;
 
 use super::*;
+use crate::common::features::clone_path;
 
 const MERGE_TOOL: &str = "mcp:github:merge_pull_request";
 
@@ -153,11 +154,12 @@ async fn workspace_with_pr(
         .unwrap_or_else(|| format!("git@github.com:{owner}/{name}.git"));
     let repo: Uuid = sqlx::query_scalar(
         "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
-         VALUES ($1, $2, $1, $3, '/tmp/' || $1) RETURNING id",
+         VALUES ($1, $2, $1, $3, $4) RETURNING id",
     )
     .bind(name)
     .bind(owner)
     .bind(clone_url)
+    .bind(clone_path(db, name))
     .fetch_one(db)
     .await
     .unwrap();

@@ -19,7 +19,7 @@ use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_r
 use yarvis_server::features::factory::turn_end::on_turn_end;
 use yarvis_server::harness::{AgentHarness, HarnessKind};
 
-use crate::common::features::Api;
+use crate::common::features::{Api, clone_path};
 use crate::common::until;
 use crate::factory_steps::call_factory_tool;
 use crate::github::{json_reply, setup};
@@ -38,10 +38,11 @@ pub(crate) async fn add_repo(api: &Api) -> Uuid {
 pub(crate) async fn add_repo_named(api: &Api, name: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
-         VALUES ($1, 'acme', $1, 'git@github.com:acme/' || $1 || '.git', '/tmp/' || $1)
+         VALUES ($1, 'acme', $1, 'git@github.com:acme/' || $1 || '.git', $2)
          RETURNING id",
     )
     .bind(name)
+    .bind(clone_path(api.db(), name))
     .fetch_one(api.db())
     .await
     .unwrap()
