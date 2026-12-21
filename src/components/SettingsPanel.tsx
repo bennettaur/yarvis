@@ -15,6 +15,7 @@ import FactoryContainersSection from "./FactoryContainersSection";
 import FactoryLinesSection from "./FactoryLinesSection";
 import IntegrationSettingsSection from "./IntegrationSettingsSection";
 import JobsSection from "./JobsSection";
+import KeepAwakeSettings from "./KeepAwakeSettings";
 import KeychainSection from "./KeychainSection";
 import McpEndpointSection from "./McpEndpointSection";
 import McpServerSection from "./McpServerSection";
@@ -103,6 +104,7 @@ export default function SettingsPanel({
           <ComplexityModelSection />
           <SpecialistSection />
           <JobsSection />
+          <KeepAwakeSettings />
         </div>
       )}
       {active === "prs" && (

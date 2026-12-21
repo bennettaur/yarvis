@@ -17,8 +17,8 @@ use yarvis_llm::error::redact_secrets;
 use crate::AppState;
 use crate::features::llm::secret_or_env;
 use crate::features::{
-    agent_runs, agent_tools, alarms, heads_down, jobs, pr, review_prep, review_workspaces,
-    telegram, workspaces,
+    agent_runs, agent_tools, alarms, heads_down, jobs, keep_awake, pr, review_prep,
+    review_workspaces, telegram, workspaces,
 };
 
 /// How far startup has got. AppState holds one as `readiness`, and
@@ -259,6 +259,7 @@ pub async fn run(state: AppState, booted_at: DateTime<Utc>) {
     );
     workspaces::poller::start(&state);
     heads_down::r#loop::start(&state);
+    keep_awake::start(&state);
     // Work on a schedule against the shared database runs on one instance
     // only; a second one would race it for each alarm.
     alarms::start_scheduler(&state);

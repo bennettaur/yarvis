@@ -129,6 +129,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
         Scope::Admin,
     ),
     ("/api/heads-down/routines", Methods::Writes, Scope::Admin),
+    ("/api/keep-awake/config", Methods::Writes, Scope::Admin),
     ("/api/specialists", Methods::Writes, Scope::Admin),
     // Repo playbooks reach unattended factory builders unfenced, so writes stay admin.
     ("/api/repos", Methods::Writes, Scope::Admin),
