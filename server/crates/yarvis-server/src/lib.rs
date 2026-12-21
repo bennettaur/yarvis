@@ -9,6 +9,7 @@ pub mod custom_providers;
 pub mod database_url;
 pub mod db_notify;
 pub mod devices;
+pub mod disk;
 pub mod embeddings_secrets;
 pub mod endpoints;
 pub mod error;

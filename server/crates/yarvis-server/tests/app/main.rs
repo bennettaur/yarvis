@@ -84,6 +84,7 @@ mod web;
 mod wip;
 mod work_streams;
 mod workspaces;
+mod workspaces_disk;
 mod workspaces_poller;
 mod workspaces_sessions;
 mod workspaces_tools;

@@ -24,7 +24,7 @@ pub mod ws;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -36,6 +36,7 @@ use crate::agent_policy::{
     resolve_max_sessions,
 };
 use crate::config::SshAgentConfig;
+use crate::disk;
 use crate::events::EventLog;
 use crate::harness::{self, HarnessSummary, ResolvedHarness};
 use crate::secret_blob::SecretBlob;
@@ -43,7 +44,7 @@ use crate::settings::SettingsStore;
 
 pub use env::SessionAccess;
 pub(crate) use env::session_token;
-use env::{harness_token, session_env, ssh_auth_sock};
+use env::{harness_token, session_env, shared_cargo_target_dir, ssh_auth_sock};
 pub(crate) use guards::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 use guards::{
     agent_launch_command, check_remote_control, check_resume, prepare_instruction,
@@ -253,6 +254,8 @@ struct Inner {
     session: SessionAccess,
     options: PtyOptions,
     next_client: AtomicU64,
+    /// See [`PtyManager::set_free_space_check`].
+    free_space_check: AtomicBool,
     /// Held across a locked builder's spawn, from the check that no session
     /// holds its id to the insert. Its files are shared per workspace, so a
     /// spawn that loses the race would otherwise leave them naming its own
@@ -362,6 +365,7 @@ impl PtyManager {
                 session,
                 options,
                 next_client: AtomicU64::new(0),
+                free_space_check: AtomicBool::new(true),
                 locked_spawn: Mutex::new(()),
             }),
         }
@@ -369,6 +373,13 @@ impl PtyManager {
 
     pub fn secrets(&self) -> &SecretBlob {
         &self.inner.secrets
+    }
+
+    /// Whether a new agent session waits for free disk space (see
+    /// [`crate::disk`]). On unless turned off; tests turn it off, since a
+    /// runner's disk says nothing about the code under test.
+    pub fn set_free_space_check(&self, on: bool) {
+        self.inner.free_space_check.store(on, Ordering::Relaxed);
     }
 
     pub fn options(&self) -> &PtyOptions {
@@ -397,6 +408,24 @@ impl PtyManager {
 
     fn get(&self, id: &str) -> Option<Arc<Session>> {
         lock(&self.inner.sessions).get(id).cloned()
+    }
+
+    /// Refuses a new agent session while the disk holding its folder, or the
+    /// temp folder, is under the critical free-space threshold. Read on each
+    /// launch, so space freed (or a threshold changed) applies to the next one.
+    /// `cwd` is `None` for a session with no folder on this Mac.
+    fn check_free_space(&self, cwd: Option<&str>) -> Result<(), String> {
+        let thresholds = disk::Thresholds::from_settings(&self.inner.settings.snapshot());
+        if !self.inner.free_space_check.load(Ordering::Relaxed) || thresholds.critical_bytes == 0 {
+            return Ok(());
+        }
+        let paths: Vec<PathBuf> = cwd
+            .map(PathBuf::from)
+            .into_iter()
+            .chain([std::env::temp_dir()])
+            .collect();
+        let volumes = disk::volumes_of(&paths);
+        disk::critical_refusal(&volumes, thresholds).map_or(Ok(()), Err)
     }
 
     fn max_sessions(&self) -> usize {
@@ -557,6 +586,13 @@ impl PtyManager {
         // tables. A shell's rc files can still set one; this only stops the
         // server handing over its own.
         cmd.env_remove(crate::database_url::ENV_VAR);
+        // Before the harness's variables, so a harness that names its own
+        // build folder keeps it.
+        if let Some(dir) =
+            shared_cargo_target_dir(id, self.inner.settings.snapshot().shared_cargo_target_dir)
+        {
+            cmd.env("CARGO_TARGET_DIR", dir);
+        }
         // After the strip, so a harness that sets its own provider key keeps it.
         if let Some(agent) = &spec.agent {
             for (key, value) in &agent.env {
@@ -959,6 +995,11 @@ impl PtyManager {
         harness: Option<&str>,
         builder: FactoryBuilder,
     ) -> Result<(), String> {
+        // A resume brings back a session a restart cut off rather than adding
+        // one, so only a new session waits for space.
+        if resume.is_none() {
+            self.check_free_space(Some(&cwd))?;
+        }
         // A locked builder refuses a harness with secrets before the store
         // is read, so the refusal is the error it sees.
         let locked = match &builder {
@@ -1126,7 +1167,8 @@ impl PtyManager {
     /// core built, run as the PTY's own child with no host shell, so nothing
     /// in a login shell's rc files runs and nothing is typed. A session
     /// already running there is left alone; an exited one is replaced, and
-    /// the new one's output carries on from the old one's offsets.
+    /// the new one's output carries on from the old one's offsets. Unless
+    /// `resume` is set, it waits for free disk space like any new session.
     ///
     /// The foreground check is weaker for these sessions: the host sees only
     /// the `container exec`, so [`foreground_is_agent`] passes while that
@@ -1136,12 +1178,16 @@ impl PtyManager {
         &self,
         workspace_id: &str,
         argv: Vec<String>,
+        resume: bool,
     ) -> Result<(), String> {
         let id = format!("ws-claude:{workspace_id}");
         let start_offset = match self.reap(&id) {
             Ok(offset) => offset,
             Err(_live) => return Ok(()),
         };
+        if !resume {
+            self.check_free_space(None)?;
+        }
         self.spawn_into_state(
             &id,
             SpawnSpec {
@@ -1204,6 +1250,7 @@ impl PtyManager {
             Ok(offset) => offset,
             Err(_live) => return Ok(()),
         };
+        self.check_free_space(Some(&cwd))?;
         let real_cwd = std::fs::canonicalize(&cwd).map_err(|e| e.to_string())?;
         let dir = review_files_dir(&real_cwd, workspace_id)?;
         let settings_file = write_review_file(

@@ -354,6 +354,9 @@ has written your providers and MCP servers into it.
 | `defaultAgentHarness` | unset (`claude`, the built-in agent) | Id of the harness a session gets when none is picked. |
 | `allowedSlashCommands` | unset | Slash commands or skills, beyond `/compact`, that the assistant may run in a workspace's agent session. Names without the `/`, e.g. `["do-code-review"]`. Set from Settings → Repositories → Agent. |
 | `maxPtySessions` | `60` | Maximum number of open terminal sessions (1–1000) |
+| `diskWarningFreeGb` | `100` | Free space, in GB, on the disk holding the workspaces folder or the temp folder below which the attention bell warns. `0` turns the warning off. See [Disk space](features/workspaces.md#disk-space). |
+| `diskCriticalFreeGb` | `25` | Free space, in GB, below which no new agent session starts. `0` turns the check off. Can't be above `diskWarningFreeGb`. |
+| `sharedCargoTargetDir` | unset (off) | An absolute path workspace terminals and agent sessions get as `CARGO_TARGET_DIR`, so Rust worktrees share one build folder. See [A shared Cargo build folder](features/workspaces.md#a-shared-cargo-build-folder). |
 | `secretBackend` | `"keychain"` | `"keychain"` or `"onepassword"` |
 | `onePasswordVault`, `onePasswordItem` | unset | Where the secrets item lives when using 1Password |
 | `azureDevopsOrgUrl` | unset | `https://dev.azure.com/your-org` |
