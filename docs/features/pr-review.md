@@ -425,6 +425,25 @@ workspace**. That opens the PR in a [review workspace](review-workspaces.md) on
 its **Since last review** tab, which shows what the author changed since,
 leaving out what came in from the base branch.
 
+### Read why a check failed
+
+A failed GitHub Actions check in **Checks** has a **View log** button. It
+shows the output of the step that failed, read through Yarvis with your GitHub
+token, so you don't have to open GitHub to see why it broke:
+
+- Only the failing step's last 200 lines are shown, without GitHub's
+  timestamps. **last lines only** says when earlier ones were left out. When
+  no step is marked failed, it is the end of the whole job's log.
+- Credentials the log printed are redacted the same way the server's own log
+  is. GitHub already masks the repo's secrets.
+- A check another app posted (Codecov, say), or a commit status, has no log
+  here; open it on GitHub. A log GitHub no longer keeps says so.
+- Azure DevOps pipelines aren't covered yet.
+
+The same log is in the workspace's **PR checks** tab, and a workspace's coding
+agent can read it with the `get_failed_ci_log` [MCP](mcp.md#reading-a-failed-ci-log)
+tool, since its sandbox can't reach the host GitHub keeps logs on.
+
 ### See where a PR sits in its stack
 
 A PR that is part of a stack gets a **Stack** section above **Checks**. It

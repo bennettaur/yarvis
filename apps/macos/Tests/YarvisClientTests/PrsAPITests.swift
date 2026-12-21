@@ -182,6 +182,19 @@ private let ghSummaryJSON = #"""
         #expect(answer.since?.commits == 2)
     }
 
+    @Test func aCheckLogNamesTheRunAndReadsTheFirstEntry() async throws {
+        let (c, id) = client(200, #"""
+        {"logs":[{"checkRunId":7,"name":"test","url":null,"step":"Run tests","log":"FAILED",
+                  "truncated":true,"unavailable":null}],"omitted":0}
+        """#)
+        let log = try await c.checkLog(gh, checkRunId: 7)
+        #expect(path(try last(id).0)
+            == "/api/sidecar/api/pr/check-log?provider=github&owner=o&repo=api&number=12&checkRunId=7")
+        #expect(log.step == "Run tests")
+        #expect(log.log == "FAILED")
+        #expect(log.truncated)
+    }
+
     @Test func aViewIsLoggedWithItsRef() async throws {
         let (c, id) = client()
         let pr = PrSummary(ref: gh, title: "T", url: "https://github.com/o/api/pull/12", author: "sam", draft: false,

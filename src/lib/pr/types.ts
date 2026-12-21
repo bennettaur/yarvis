@@ -106,6 +106,8 @@ export interface CheckItem {
   status: string;
   conclusion: string | null;
   url: string | null;
+  /** GitHub's id for a check run; for an Actions check, also its job's id. */
+  checkRunId?: number;
 }
 
 /**
