@@ -8,7 +8,7 @@ use yarvis_server::features::pr::source::{AzurePrSource, GithubPrSource, pr_sour
 use yarvis_server::features::pr::types::PrRef;
 
 use crate::azure::{configured, setup as azure_setup};
-use crate::github::{Seen, env_has_github_token, json_reply, setup};
+use crate::github::{Fake, Seen, env_has_github_token, json_reply, setup};
 
 fn gh_ref() -> PrRef {
     PrRef::Github {
@@ -130,6 +130,48 @@ async fn says_so_when_asked_for_a_file_the_pull_request_does_not_change() {
     assert!(err.to_string().contains("is not changed"));
 }
 
+/// Answers the files listing as GitHub does for a PR of `listed` files,
+/// while the PR itself reports `changed`.
+fn answer_big_pr(fake: &Fake, listed: usize, changed: usize) {
+    fake.answer(move |seen| {
+        if seen.path != "/repos/o/r/pulls/7/files" {
+            return json_reply(200, &json!({ "changed_files": changed }));
+        }
+        let page: usize = seen
+            .query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("page="))
+            .map_or(1, |n| n.parse().unwrap());
+        let files: Vec<_> = ((page - 1) * 100..listed.min(page * 100))
+            .map(|i| json!({ "filename": format!("f{i}.ts"), "status": "modified", "patch": "@@" }))
+            .collect();
+        json_reply(200, &json!(files))
+    });
+}
+
+#[tokio::test]
+async fn lists_and_diffs_files_past_githubs_first_page() {
+    let (api, fake) = setup(Some("t")).await;
+    answer_big_pr(&fake, 150, 150);
+    let source = pr_source_for(&api.state, &gh_ref()).await.unwrap();
+    let listed = source.files().await.unwrap();
+    assert_eq!(listed.files.len(), 150);
+    assert!(!listed.incomplete);
+    let file = source.file_diff("f149.ts").await.unwrap();
+    assert_eq!(file.patch.as_deref(), Some("@@"));
+    assert_eq!(file_listing_calls(&fake.seen()), 2);
+}
+
+#[tokio::test]
+async fn does_not_call_a_missing_file_unchanged_when_the_listing_was_cut_short() {
+    let (api, fake) = setup(Some("t")).await;
+    answer_big_pr(&fake, 3000, 3001);
+    let source = pr_source_for(&api.state, &gh_ref()).await.unwrap();
+    assert!(source.files().await.unwrap().incomplete);
+    let err = source.file_diff("f3000.ts").await.unwrap_err();
+    assert!(err.to_string().contains("cut short"), "{err}");
+}
+
 // The scope is stated on the tool so a caller can qualify its findings:
 // GitHub only indexes the default branch, so a symbol the PR introduces
 // will not turn up.
@@ -215,6 +257,7 @@ mod code_tools {
 
     use serde_json::{Value, json};
     use tokio_util::sync::CancellationToken;
+    use yarvis_forge::types::pr::AllPrFiles;
     use yarvis_llm::generate::{Tool, ToolContext, ToolError};
     use yarvis_server::features::pr::code_tools::build_pr_code_tools;
     use yarvis_server::features::pr::source::{
@@ -229,6 +272,7 @@ mod code_tools {
         pr_ref: PrRef,
         content: String,
         files: Vec<PrFile>,
+        incomplete: bool,
         diff: Result<PrFile, String>,
         hits: Option<Vec<CodeHit>>,
         scope: &'static str,
@@ -245,6 +289,7 @@ mod code_tools {
                 },
                 content: String::new(),
                 files: Vec::new(),
+                incomplete: false,
                 diff: Err("not stubbed".into()),
                 hits: Some(Vec::new()),
                 scope: "the default branch",
@@ -264,9 +309,12 @@ mod code_tools {
         fn detail(&self) -> SourceResult<'_, PrDetail> {
             unused()
         }
-        fn files(&self) -> SourceResult<'_, Vec<PrFile>> {
-            let files = self.files.clone();
-            Box::pin(async move { Ok(files) })
+        fn files(&self) -> SourceResult<'_, AllPrFiles> {
+            let listed = AllPrFiles {
+                files: self.files.clone(),
+                incomplete: self.incomplete,
+            };
+            Box::pin(async move { Ok(listed) })
         }
         fn file_diff<'a>(&'a self, _path: &'a str) -> SourceResult<'a, PrFile> {
             let diff = self.diff.clone().map_err(PrSourceError::Failed);
@@ -629,6 +677,22 @@ mod code_tools {
         assert_eq!(
             t.ok("list_changed_files", json!({})).await,
             json!({ "files": [{ "path": "a.ts", "status": "modified", "additions": 3, "deletions": 1 }] })
+        );
+    }
+
+    #[tokio::test]
+    async fn says_when_the_file_list_was_cut_short() {
+        let t = build(FakeSource {
+            incomplete: true,
+            ..FakeSource::default()
+        });
+        let result = t.ok("list_changed_files", json!({})).await;
+        assert_eq!(result["incomplete"], true);
+        assert!(
+            result["note"]
+                .as_str()
+                .unwrap()
+                .contains("changes more files")
         );
     }
 

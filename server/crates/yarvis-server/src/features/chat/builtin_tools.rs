@@ -19,6 +19,7 @@ pub fn builtin_tool_families(deps: &ToolDeps) -> Vec<ToolFamily> {
         artifacts::tools::tools(deps),
         work_streams::tools::tools(deps),
         heads_down::tools::tools(deps),
+        factory::tools::tools(deps),
         events::tools::tools(deps),
         digest::tools::tools(deps),
         agents::tools::tools(deps),

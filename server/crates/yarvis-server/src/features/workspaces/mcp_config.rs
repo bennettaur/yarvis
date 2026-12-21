@@ -15,16 +15,19 @@ pub use crate::features::mcp_server::{MCP_SERVER_NAME, WORKSPACE_HEADER};
 /// read and write access to the user's memory. The workspace id is no secret,
 /// so a session started from any shell in the workspace still reaches its
 /// review comments.
+///
+/// The port stays a variable too, since it changes on every server restart. The
+/// defaults let a Claude Code started outside a Yarvis terminal parse the file:
+/// it gets a refused connection on port 0.
 fn yarvis_server_entry(workspace_id: &str) -> Value {
     json!({
         "type": "http",
-        "url": "http://127.0.0.1:${YARVIS_SIDECAR_PORT}/mcp",
+        "url": "http://127.0.0.1:${YARVIS_SERVER_PORT:-0}/mcp",
         "headers": {
-            "Authorization": "Bearer ${YARVIS_MCP_TOKEN}",
+            "Authorization": "Bearer ${YARVIS_MCP_TOKEN:-}",
             WORKSPACE_HEADER: workspace_id,
             // Tells `ask_user` which terminal a question comes from, and the
-            // token proves it. The empty defaults keep a shell that isn't one
-            // of Yarvis's PTYs from failing to expand.
+            // token proves it.
             "X-Yarvis-Session-Key": "${YARVIS_SESSION_KEY:-}",
             "X-Yarvis-Session-Token": "${YARVIS_SESSION_TOKEN:-}",
         },
@@ -55,7 +58,7 @@ fn channel_relay_entry(relay: &RelayCommand) -> Value {
         "command": relay.command,
         "args": relay.args,
         "env": {
-            "YARVIS_SIDECAR_PORT": "${YARVIS_SIDECAR_PORT:-}",
+            "YARVIS_SERVER_PORT": "${YARVIS_SERVER_PORT:-}",
             "YARVIS_ATTENTION_TOKEN": "${YARVIS_ATTENTION_TOKEN:-}",
             "YARVIS_SESSION_KEY": "${YARVIS_SESSION_KEY:-}",
             "YARVIS_SESSION_TOKEN": "${YARVIS_SESSION_TOKEN:-}",
@@ -105,39 +108,41 @@ pub fn write_mcp_config(root_path: &Path, workspace_id: &str, relay: ChannelRela
     }
 }
 
-/// Whether `config` holds a channel relay entry that doesn't start `relay`:
-/// one an earlier release wrote, or this server from another path.
-fn has_stale_relay(config: &Map<String, Value>, relay: &RelayCommand) -> bool {
-    let Some(entry) = config
-        .get("mcpServers")
-        .and_then(|servers| servers.get(CHANNEL_SERVER_NAME))
-    else {
-        return false;
-    };
-    let current = channel_relay_entry(relay);
-    entry.get("command") != current.get("command") || entry.get("args") != current.get("args")
-}
-
-/// Rewrites the workspace's `.mcp.json` when its relay entry is stale, so the
-/// next session starts this server's relay. The relay goes away instead when
-/// channel messaging is off. Returns whether the file was rewritten.
-pub fn refresh_channel_relay(
-    root_path: &Path,
+/// Whether `config` holds one of our entries as an earlier release wrote it:
+/// a `yarvis` URL, or a channel relay that doesn't start `relay`.
+fn has_stale_entry(
+    config: &Map<String, Value>,
     workspace_id: &str,
     relay: ChannelRelay<'_>,
 ) -> bool {
+    let servers = config.get("mcpServers");
+    let stale_url = servers
+        .and_then(|servers| servers.get(MCP_SERVER_NAME))
+        .is_some_and(|entry| entry.get("url") != yarvis_server_entry(workspace_id).get("url"));
+    let relay_entry = servers.and_then(|servers| servers.get(CHANNEL_SERVER_NAME));
+    let stale_relay = match (relay_entry, relay) {
+        (Some(entry), Some(relay)) => {
+            let current = channel_relay_entry(relay);
+            entry.get("command") != current.get("command")
+                || entry.get("args") != current.get("args")
+        }
+        // Channel messaging is off, so the relay goes.
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    stale_url || stale_relay
+}
+
+/// Rewrites the workspace's `.mcp.json` when one of our entries is stale, so
+/// the next session reads a current one. Returns whether the file was
+/// rewritten.
+pub fn refresh_mcp_config(root_path: &Path, workspace_id: &str, relay: ChannelRelay<'_>) -> bool {
     let file = root_path.join(".mcp.json");
     if !file.is_file() {
         return false;
     }
     let existing = read_json_object(&file, ".mcp.json");
-    let stale = match relay {
-        Some(relay) => has_stale_relay(&existing, relay),
-        None => existing
-            .get("mcpServers")
-            .and_then(|servers| servers.get(CHANNEL_SERVER_NAME))
-            .is_some(),
-    };
+    let stale = has_stale_entry(&existing, workspace_id, relay);
     if stale {
         write_mcp_config(root_path, workspace_id, relay);
     }

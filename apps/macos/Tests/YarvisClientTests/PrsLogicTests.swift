@@ -220,3 +220,100 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         #expect(PrsPlace.restored(from: try JSONEncoder().encode(unsafe)).selected == nil)
     }
 }
+
+@Suite struct PrsKeyboardLogicTests {
+    @Test func filterMatchesTitleRepoAuthorAndNumberIgnoringCase() {
+        var a = pr(12, repo: "api")
+        a.title = "Fix Login redirect"
+        var b = pr(7, repo: "web")
+        b.author = "robin"
+        let prs = [a, b]
+        #expect(filterPrs(prs, query: "login").map(\.ref.number) == [12])
+        #expect(filterPrs(prs, query: "o/WEB").map(\.ref.number) == [7])
+        #expect(filterPrs(prs, query: "robin").map(\.ref.number) == [7])
+        #expect(filterPrs(prs, query: "#12").map(\.ref.number) == [12])
+    }
+
+    @Test func everyWordHasToMatchAndABlankQueryKeepsAll() {
+        var a = pr(1)
+        a.title = "Add retry"
+        var b = pr(2)
+        b.title = "Add cache"
+        #expect(filterPrs([a, b], query: "add retry").map(\.ref.number) == [1])
+        #expect(filterPrs([a, b], query: "  ").map(\.ref.number) == [1, 2])
+    }
+
+    @Test func visibleOrderSkipsFoldedReposAndPutsLayersAfterTheirBottom() {
+        let prs = [
+            pr(1, repo: "a", created: "2026-11-01T00:00:00Z", base: "main", head: "one"),
+            pr(2, repo: "a", created: "2026-11-02T00:00:00Z", base: "one", head: "two"),
+            pr(3, repo: "b", created: "2026-11-03T00:00:00Z"),
+        ]
+        #expect(visiblePrOrder(prs, collapsed: []).map(\.ref.number) == [3, 1, 2])
+        #expect(visiblePrOrder(prs, collapsed: ["o/b"]).map(\.ref.number) == [1, 2])
+    }
+
+    @Test func stepSelectionHoldsAtTheEnds() {
+        let items = ["a", "b", "c"]
+        #expect(stepSelection(items, from: "b", by: 1) == "c")
+        #expect(stepSelection(items, from: "c", by: 1) == "c")
+        #expect(stepSelection(items, from: "a", by: -1) == "a")
+    }
+
+    @Test func stepSelectionStartsAtAnEndWithNothingPicked() {
+        let items = ["a", "b", "c"]
+        #expect(stepSelection(items, from: nil, by: 1) == "a")
+        #expect(stepSelection(items, from: nil, by: -1) == "c")
+        #expect(stepSelection(items, from: "gone", by: 1) == "a")
+        #expect(stepSelection([], from: "a", by: 1) == nil)
+    }
+
+    @Test func nextUnviewedLooksAfterThePickThenWraps() {
+        let order = ["a", "b", "c", "d"]
+        #expect(nextUnviewedFile(order, viewed: ["c"], after: "b") == "d")
+        #expect(nextUnviewedFile(order, viewed: ["d"], after: "c") == "a")
+        #expect(nextUnviewedFile(order, viewed: [], after: nil) == "a")
+        #expect(nextUnviewedFile(order, viewed: ["a"], after: "gone") == "b")
+    }
+
+    @Test func nextUnviewedComesBackToThePickAndIsNilWhenAllViewed() {
+        let order = ["a", "b"]
+        #expect(nextUnviewedFile(order, viewed: ["b"], after: "a") == "a")
+        #expect(nextUnviewedFile(order, viewed: ["a", "b"], after: "a") == nil)
+        #expect(nextUnviewedFile([], viewed: [], after: nil) == nil)
+    }
+}
+
+@Suite struct RecentPrsTests {
+    private func viewed(_ number: Int, title: String) -> String {
+        #"{"id":"e","type":"pr.viewed","occurredAt":"2026-12-01T00:00:00Z","payload":{"ref":{"provider":"github","owner":"o","repo":"api","number":\#(number)},"title":"\#(title)","url":"https://github.com/o/api/pull/\#(number)"}}"#
+    }
+
+    private func events(_ rows: [String]) throws -> [EventRecord] {
+        try JSONDecoder().decode([EventRecord].self, from: Data("[\(rows.joined(separator: ","))]".utf8))
+    }
+
+    @Test func listsEachPrOnceAtItsNewestView() throws {
+        let rows = [viewed(2, title: "Renamed"), viewed(1, title: "One"), viewed(2, title: "Old")]
+        #expect(try recentPrs(from: events(rows)).map(\.title) == ["Renamed", "One"])
+    }
+
+    @Test func takesTheTitleFromAnOlderViewWhenTheNewestHasNone() throws {
+        let rows = [viewed(1, title: ""), viewed(2, title: ""), viewed(1, title: "Loaded")]
+        #expect(try recentPrs(from: events(rows)).map(\.title) == ["Loaded", "PR #2"])
+    }
+
+    @Test func readsAnAzureRef() throws {
+        let row = #"{"id":"a","type":"pr.viewed","occurredAt":"2026-12-01T00:00:00Z","payload":{"ref":{"provider":"azure","org":"acme","project":"Shop","repo":"web","prId":42},"title":"Cart"}}"#
+        let ref = PrRef.azure(org: "acme", project: "Shop", repo: "web", prId: 42)
+        #expect(try recentPrs(from: events([row])) == [RecentPr(ref: ref, title: "Cart")])
+    }
+
+    @Test func keepsTheNewestFewAndSkipsUnreadableEvents() throws {
+        let bad = #"{"id":"b","type":"pr.viewed","occurredAt":"2026-12-01T00:00:00Z","payload":{"title":"no ref"}}"#
+        let rows = [bad] + (1...15).map { viewed($0, title: "PR \($0)") }
+        let prs = try recentPrs(from: events(rows))
+        #expect(prs.count == recentPrsLimit)
+        #expect(prs.first?.title == "PR 1")
+    }
+}

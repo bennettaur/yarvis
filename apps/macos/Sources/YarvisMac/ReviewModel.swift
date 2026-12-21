@@ -105,7 +105,7 @@ final class ReviewModel {
         reposLoaded = true
         Task {
             if let repos = try? await client.repos() {
-                knownRepos = repos.map { KnownRepo(owner: $0.owner, repo: $0.repo) }
+                knownRepos = repos.map(KnownRepo.init)
             }
         }
     }

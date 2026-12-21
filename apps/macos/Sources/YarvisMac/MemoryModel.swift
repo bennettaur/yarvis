@@ -104,6 +104,9 @@ final class MemoryLibraryModel {
     var ingestText = ""
     private(set) var recap: RecapResult?
     private(set) var recapBusy = false
+    private(set) var searchBusy = false
+    private(set) var addingNote = false
+    private(set) var ingesting = false
     private(set) var status: String?
     var error: String?
     var generation = 0
@@ -148,8 +151,11 @@ final class MemoryLibraryModel {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else {
             searchResults = nil
+            searchBusy = false
             return
         }
+        searchBusy = true
+        defer { if generation == searchGeneration { searchBusy = false } }
         do {
             let results = try await client.searchMemories(q)
             guard generation == searchGeneration else { return }
@@ -162,6 +168,7 @@ final class MemoryLibraryModel {
 
     func clearSearch() {
         searchGeneration += 1
+        searchBusy = false
         query = ""
         searchResults = nil
     }
@@ -186,6 +193,8 @@ final class MemoryLibraryModel {
     func addNote() async {
         let content = note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !content.isEmpty else { return }
+        addingNote = true
+        defer { addingNote = false }
         do {
             try await client.addMemoryNote(content)
         } catch {
@@ -201,7 +210,9 @@ final class MemoryLibraryModel {
         let url = ingestURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = ingestText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !url.isEmpty || !text.isEmpty else { return }
-        status = "Ingesting…"
+        status = nil
+        ingesting = true
+        defer { ingesting = false }
         error = nil
         do {
             let result = url.isEmpty ? try await client.ingestMemory(text: text)
