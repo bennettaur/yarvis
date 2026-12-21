@@ -192,7 +192,7 @@ Native:
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.
   It shows the provisioning log, with retry and ignore. The side panel has
-  changed files, all files, review comments with Copy for Claude, PR
+  changed files, all files, review comments with Copy for Claude followed by each PR's review threads, PR
   checks (every check, the failing ones on top with Fix with Claude), and
   the Stack (layers, View for a layer in another worktree, and Merge
   stack up to the current layer). A ready repo with a run script has a
