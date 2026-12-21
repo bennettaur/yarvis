@@ -476,6 +476,10 @@ export interface WorkspaceStack {
   prStackError: string | null;
 }
 
+/** The cache key for a workspace repo's stack as read in its primary worktree. */
+export const workspaceStackKey = (workspaceId: string, workspaceRepoId: string): string =>
+  `workspaces:stack:${workspaceId}:${workspaceRepoId}`;
+
 /**
  * The stacked pull requests this repo's branch belongs to. The server reads
  * GitHub for each layer's status and `gh stack` in the worktree for the real

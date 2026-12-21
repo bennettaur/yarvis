@@ -17,6 +17,7 @@ import {
   workspaceRepoSync,
 } from "../../lib/workspaces";
 import CopyLinkButton from "../CopyLinkButton";
+import WorkspaceStackLayer, { multiLayerStack, useRepoStack } from "./WorkspaceStackLayer";
 
 const ROLLUP_LABEL: Record<CheckRollup, string> = {
   success: "✓ checks passing",
@@ -382,12 +383,16 @@ export default function WorkspacePrStatus({
   onPrsChanged: () => void;
 }) {
   const sync = useRepoSync(workspaceId, repo.id);
+  const stackResource = useRepoStack(workspaceId, repo);
+  const stack = multiLayerStack(stackResource);
 
   return (
     <div className="space-y-1 text-xs">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {showRepoName && <span className="font-medium text-zinc-300">{repo.repo.name}</span>}
-        {repo.prs.length === 0 && (
+        {/* A stack's layers are PRs the poller may not have linked, so the
+            stack line below speaks for the repo instead. */}
+        {repo.prs.length === 0 && !stack && (
           <span className="text-zinc-500">
             {repo.prsPolledAt ? "No PR yet" : "PR not polled yet"}
           </span>
@@ -400,6 +405,14 @@ export default function WorkspacePrStatus({
         {sync && <SyncChips sync={sync} />}
         <LinkPrControl workspaceId={workspaceId} repo={repo} onLinked={onPrsChanged} />
       </div>
+      {stack && (
+        <WorkspaceStackLayer
+          repo={repo}
+          stack={stack}
+          refreshing={stackResource.refreshing}
+          onRefresh={() => void stackResource.refresh()}
+        />
+      )}
       {repo.prs.map((pr) => (
         <PrRow
           key={pr.prNumber}
