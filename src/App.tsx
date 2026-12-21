@@ -45,7 +45,11 @@ import { useRingingAlarms } from "./lib/alarmStore";
 import type { AppPlace } from "./lib/appPlace";
 import type { AttentionItem } from "./lib/attention";
 import { getViewedScope, shouldAutoOpen } from "./lib/attentionScope";
-import { markAttention, onAttentionArrived } from "./lib/attentionStore";
+import {
+  markAttention,
+  onAttentionArrived,
+  onAttentionNotificationClicked,
+} from "./lib/attentionStore";
 import { onClipboardSummon } from "./lib/clipboard";
 import { core, localFeaturesAvailable } from "./lib/core";
 import type { IssueSummary } from "./lib/issues/types";
@@ -421,6 +425,19 @@ export default function App() {
     [openAttentionItem],
   );
 
+  // Clicking an item's OS notification opens it as clicking its row in the
+  // bell would. One already answered or dismissed only takes the user there.
+  // A dialog opens as "auto": the window comes up under a pointer that was
+  // aimed at the banner, so it needs the longer guard against a stray click.
+  useEffect(
+    () =>
+      onAttentionNotificationClicked((item, stillPending) => {
+        if (stillPending) openAttentionItem(item, "auto");
+        else navigateTo(item.navTarget, item.title);
+      }),
+    [openAttentionItem, navigateTo],
+  );
+
   const closeQuestion = dialogs.closeQuestion;
   const openQuestionSession = useCallback(
     (item: AttentionItem) => {
@@ -437,11 +454,14 @@ export default function App() {
 
   // The agent flagged it needs the user. If they aren't already looking at the
   // overlay, raise a badge + an OS notification.
-  const handleAttention = useCallback((reason: string) => {
-    if (openRef.current) return;
-    setAttention(reason);
-    void notify("Yarvis", reason);
-  }, []);
+  const handleAttention = useCallback(
+    (reason: string) => {
+      if (openRef.current) return;
+      setAttention(reason);
+      void notify("Yarvis", reason, openOmniChat);
+    },
+    [openOmniChat],
+  );
 
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;

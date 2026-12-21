@@ -7,6 +7,7 @@ import { beforeEach, mock } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { clearResourceCache } from "../lib/resourceCache";
 import { nativeInvoke } from "./nativeInvoke";
+import { notificationPlugin } from "./notificationPlugin";
 
 /**
  * Frontend test setup, preloaded for every `bun test` run under src/ (see
@@ -50,8 +51,4 @@ await import("./coreApi");
 // clients, past any stub a later suite set.
 await import("./reviewWorkspacesApi");
 
-mock.module("@tauri-apps/plugin-notification", () => ({
-  isPermissionGranted: async () => true,
-  requestPermission: async () => "granted",
-  sendNotification: () => {},
-}));
+mock.module("@tauri-apps/plugin-notification", () => notificationPlugin);
