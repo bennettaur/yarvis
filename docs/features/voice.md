@@ -83,13 +83,16 @@ Both models run on your Mac in a small Python process the app starts the first
 time you use continuous mode. It needs [uv](https://docs.astral.sh/uv/)
 (`brew install uv`). The first start installs its Python packages (a few
 hundred MB, once) and downloads both models (about 10 MB) into the Hugging Face
-cache, so it can take a few minutes. The status beside the microphone says **Starting turn detection…**
-until it's ready, followed by the install's latest output line. On a network
-that blocks PyPI or Hugging Face, set `UV_INDEX_URL` (or `UV_DEFAULT_INDEX`),
-`HF_ENDPOINT`, a proxy (`HTTPS_PROXY`) or a CA bundle (`SSL_CERT_FILE`) in the
-environment the server runs in; the process inherits those. The process listens only on `127.0.0.1`, needs a token the
-app gives it, and stops when Yarvis quits. Only the finished turn's audio
+cache, so it can take a few minutes. The status beside the microphone says
+**Starting turn detection…** until it's ready, followed by the latest line of
+the detector's output. The process listens only on `127.0.0.1`, needs a token
+the app gives it, and stops when Yarvis quits. Only the finished turn's audio
 goes on to your speech-to-text provider.
+
+On a network that blocks PyPI or Hugging Face, set `UV_INDEX_URL` (or
+`UV_DEFAULT_INDEX`), `HF_ENDPOINT`, a proxy (`HTTPS_PROXY`) or a CA bundle
+(`SSL_CERT_FILE`) in the environment the Yarvis server runs in. The turn
+detector and the local speech server inherit them.
 
 If a spoken reply keeps cutting itself off, the microphone is hearing the
 speakers. Use headphones.

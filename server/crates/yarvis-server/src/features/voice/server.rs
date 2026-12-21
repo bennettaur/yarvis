@@ -28,6 +28,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use yarvis_llm::catalog::ProviderModelInput;
+use yarvis_llm::error::redact_secrets;
 use yarvis_llm::registry::{CUSTOM_PROVIDER_PREFIX, CustomProviderApiKind};
 
 use super::processes::{
@@ -751,9 +752,11 @@ impl LocalSpeechServer {
                 ChildEvent::Stdout(chunk) | ChildEvent::Stderr(chunk) => {
                     let mut inner = lock(&inner);
                     let text = String::from_utf8_lossy(&chunk);
-                    inner
-                        .log
-                        .extend(text.split('\n').filter(|l| !l.is_empty()).map(String::from));
+                    inner.log.extend(
+                        text.split('\n')
+                            .filter(|l| !l.is_empty())
+                            .map(redact_secrets),
+                    );
                     let extra = inner.log.len().saturating_sub(LOG_TAIL_LINES);
                     inner.log.drain(..extra);
                 }

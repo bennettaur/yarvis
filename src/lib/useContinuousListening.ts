@@ -5,6 +5,8 @@ import { TURN_DETECTOR_SOCKET, type TurnDetectorStatus } from "./voice";
 /** How often to ask whether a starting detector is ready yet. */
 const POLL_MS = 1000;
 
+const latestLine = (status: TurnDetectorStatus) => status.log[status.log.length - 1];
+
 export interface ContinuousIO {
   startDetector: () => Promise<TurnDetectorStatus>;
   detectorStatus: () => Promise<TurnDetectorStatus>;
@@ -102,12 +104,12 @@ export function useContinuousListening({
           );
           if (cancelled) return;
           status = await ioRef.current.detectorStatus();
-          if (!cancelled) setStartingDetail(status.log[status.log.length - 1] ?? null);
+          if (cancelled) return;
+          setStartingDetail(latestLine(status) ?? null);
         }
         if (cancelled) return;
         if (status.state !== "running") {
-          const detail =
-            status.error ?? status.log[status.log.length - 1] ?? `detector is ${status.state}`;
+          const detail = status.error ?? latestLine(status) ?? `detector is ${status.state}`;
           fail(`turn detector didn't start: ${detail}`);
           return;
         }

@@ -180,7 +180,7 @@ pub fn kill_group(pid: u32) {
 /// Hugging Face cache lives, and how to reach package indexes and Hugging Face
 /// on a network that blocks them directly. A machine that has to use a PyPI
 /// mirror or a proxy can't install the speech servers' packages without these.
-pub(super) const SPEECH_CHILD_INHERITED: [&str; 17] = [
+pub(super) const SPEECH_CHILD_INHERITED_VARS: &[&str] = &[
     "HF_HOME",
     "HF_HUB_CACHE",
     "XDG_CACHE_HOME",
@@ -201,12 +201,18 @@ pub(super) const SPEECH_CHILD_INHERITED: [&str; 17] = [
 ];
 
 /// The environment a speech child gets: the headless-run allowlist plus
-/// [`SPEECH_CHILD_INHERITED`]. Never the server's whole environment, which
+/// [`SPEECH_CHILD_INHERITED_VARS`]. Never the server's whole environment, which
 /// holds provider keys and tokens for its API.
 pub fn speech_child_env() -> Vec<(String, String)> {
+    speech_child_env_from(|key| std::env::var(key).ok())
+}
+
+/// [`speech_child_env`] with the inherited values read through `lookup`, so a
+/// test needn't set process-wide variables.
+fn speech_child_env_from(lookup: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     let mut env = yarvis_agent_cli::claude_cli::claude_child_env();
-    for key in SPEECH_CHILD_INHERITED {
-        if let Ok(value) = std::env::var(key) {
+    for &key in SPEECH_CHILD_INHERITED_VARS {
+        if let Some(value) = lookup(key) {
             env.push((key.to_string(), value));
         }
     }
@@ -283,4 +289,34 @@ fn install_exit_hook() {
             libc::atexit(kill_children_at_exit);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passes_on_mirror_proxy_and_ca_settings_but_nothing_secret() {
+        let env = speech_child_env_from(|key| Some(format!("value of {key}")));
+        let passed = |key: &str| {
+            env.iter()
+                .any(|(k, v)| k == key && *v == format!("value of {key}"))
+        };
+        for key in [
+            "UV_INDEX_URL",
+            "UV_DEFAULT_INDEX",
+            "HF_ENDPOINT",
+            "HTTPS_PROXY",
+            "SSL_CERT_FILE",
+            "HF_HOME",
+        ] {
+            assert!(passed(key), "{key} was not passed on");
+        }
+        for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "YARVIS_DATABASE_URL"] {
+            assert!(
+                !env.iter().any(|(k, _)| k == key),
+                "{key} reached the child"
+            );
+        }
+    }
 }

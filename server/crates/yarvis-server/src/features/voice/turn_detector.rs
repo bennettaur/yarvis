@@ -27,6 +27,7 @@ use super::processes::{
     speech_child_env,
 };
 use crate::settings::SettingsStore;
+use yarvis_llm::error::redact_secrets;
 
 /// The server script, shipped inside the binary.
 pub const TURN_SERVER_SCRIPT: &str = include_str!("../../../assets/voice/turn_server.py");
@@ -158,7 +159,8 @@ impl Inner {
         if line.trim().is_empty() {
             return;
         }
-        self.log.push(line.to_string());
+        // Served to clients: a uv error can echo an index URL with its credentials.
+        self.log.push(redact_secrets(line));
         if self.log.len() > LOG_TAIL_LINES {
             let extra = self.log.len() - LOG_TAIL_LINES;
             self.log.drain(..extra);
@@ -248,6 +250,7 @@ impl TurnDetector {
         env.push(("HF_HUB_DISABLE_TELEMETRY".into(), "1".into()));
         let request = SpawnRequest {
             program: "uv".into(),
+            // No `--quiet`: uv's install output is what the status shows while starting.
             args: vec![
                 "run".into(),
                 "--script".into(),
@@ -567,15 +570,28 @@ mod tests {
             "TERM",
             "TZ",
             "TMPDIR",
+            "HF_HOME",
+            "HF_HUB_CACHE",
+            "XDG_CACHE_HOME",
+            "HF_ENDPOINT",
+            "UV_INDEX_URL",
+            "UV_DEFAULT_INDEX",
+            "UV_INDEX",
+            "UV_EXTRA_INDEX_URL",
+            "UV_NATIVE_TLS",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "NO_PROXY",
+            "no_proxy",
             "YARVIS_TURN_TOKEN",
             "HF_HUB_DISABLE_TELEMETRY",
         ];
         for (key, _) in &child.env {
-            assert!(
-                allowed.contains(&key.as_str())
-                    || super::super::processes::SPEECH_CHILD_INHERITED.contains(&key.as_str()),
-                "{key} reached the child"
-            );
+            assert!(allowed.contains(&key.as_str()), "{key} reached the child");
         }
     }
 
@@ -891,6 +907,32 @@ mod tests {
     }
 
     // the embedded server script
+
+    /// uv reads the `# /// script` block as TOML; a stray line there stops the
+    /// detector before it starts.
+    #[test]
+    fn has_script_metadata_uv_can_parse_with_no_upload_date_cutoff() {
+        let block: String = TURN_SERVER_SCRIPT
+            .lines()
+            .skip_while(|line| *line != "# /// script")
+            .skip(1)
+            .take_while(|line| *line != "# ///")
+            .map(|line| {
+                line.strip_prefix("# ")
+                    .unwrap_or(line.trim_start_matches('#'))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let metadata: toml::Table = toml::from_str(&block).expect("script metadata is TOML");
+        assert!(
+            metadata["dependencies"]
+                .as_array()
+                .is_some_and(|d| !d.is_empty())
+        );
+        // A mirror that serves no upload dates would have every file dropped.
+        let uv = metadata.get("tool").and_then(|tool| tool.get("uv"));
+        assert!(uv.and_then(|uv| uv.get("exclude-newer")).is_none());
+    }
 
     #[test]
     fn is_the_turn_server_pinned_to_fixed_model_revisions() {
