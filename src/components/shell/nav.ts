@@ -16,6 +16,7 @@ export type Tab =
   | "jobs"
   | "sessions"
   | "heads-down"
+  | "factory"
   | "voice"
   | "field"
   | "dashboard"
@@ -47,6 +48,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: "jobs", label: "Jobs", icon: "jobs" },
   { id: "sessions", label: "Sessions", icon: "sessions" },
   { id: "heads-down", label: "Heads down", icon: "headsdown" },
+  { id: "factory", label: "Factory", icon: "factory", noDigit: true },
   { id: "voice", label: "Voice", icon: "voice" },
   { id: "field", label: "Agent Field", icon: "field" },
   { id: "dashboard", label: "Dashboard", icon: "dashboard", pinBottom: true },

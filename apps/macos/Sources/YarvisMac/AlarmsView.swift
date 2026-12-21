@@ -33,8 +33,14 @@ struct AlarmsView: View {
                             AlarmRowText(alarm: alarm)
                             Spacer()
                             Button("Snooze \(alarmSnoozeMinutes) min") { Task { await model.snooze(alarm) } }
+                                .accessibilityLabel("Snooze \(alarm.label) \(alarmSnoozeMinutes) minutes")
                             Button("Dismiss") { Task { await model.acknowledge(alarm) } }
                                 .buttonStyle(.borderedProminent)
+                                .accessibilityLabel("Dismiss \(alarm.label)")
+                        }
+                        .contextMenu {
+                            Button("Snooze \(alarmSnoozeMinutes) min") { Task { await model.snooze(alarm) } }
+                            Button("Dismiss") { Task { await model.acknowledge(alarm) } }
                         }
                     }
                 } header: {
@@ -42,15 +48,25 @@ struct AlarmsView: View {
                 }
             }
             SwiftUI.Section("Upcoming (\(model.scheduled.count))") {
-                if model.scheduled.isEmpty {
+                switch alarmListState(loaded: model.loaded, loadError: model.loadError, count: model.scheduled.count) {
+                case .loading:
+                    Text("Loading alarms…").foregroundStyle(.secondary)
+                case .failed(let reason):
+                    Text("Couldn't load alarms: \(reason)").foregroundStyle(.red)
+                case .empty:
                     Text("No alarms set.").foregroundStyle(.secondary)
-                }
-                ForEach(model.scheduled) { alarm in
-                    HStack {
-                        AlarmRowText(alarm: alarm)
-                        Spacer()
-                        Button("Cancel", role: .destructive) { Task { await model.cancel(alarm) } }
-                            .buttonStyle(.link)
+                case .list:
+                    ForEach(model.scheduled) { alarm in
+                        HStack {
+                            AlarmRowText(alarm: alarm)
+                            Spacer()
+                            Button("Cancel", role: .destructive) { Task { await model.cancel(alarm) } }
+                                .buttonStyle(.link)
+                                .accessibilityLabel("Cancel \(alarm.label)")
+                        }
+                        .contextMenu {
+                            Button("Cancel alarm", role: .destructive) { Task { await model.cancel(alarm) } }
+                        }
                     }
                 }
             }
@@ -74,7 +90,7 @@ private struct AlarmRowText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(alarm.label).lineLimit(1)
+            Text(alarm.label).lineLimit(1).help(alarm.label)
             Text(alarm.fireAt, format: .dateTime).font(.caption).foregroundStyle(.secondary)
         }
     }

@@ -376,6 +376,13 @@ pub async fn deliver_to_workspace(
     };
     let id = workspace.id;
     let name = workspace.name.clone();
+    // Its session runs in the container, and nothing here may start a host
+    // one or write host settings for it.
+    if workspace.code_in_container {
+        return Err(PrWorkspaceError::Refused(format!(
+            "the \"{name}\" workspace is a factory build in a container, which takes no hand-offs"
+        )));
+    }
     if workspace.status != WorkspaceStatus::Active {
         return Err(PrWorkspaceError::Refused(
             if workspace.status == WorkspaceStatus::Creating {

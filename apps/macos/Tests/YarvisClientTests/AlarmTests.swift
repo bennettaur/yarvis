@@ -306,3 +306,19 @@ private func serverEvent(_ kind: String, _ data: String) throws -> ServerEvent {
         #expect(book.meetingAlarms.existing(for: event) == nil)
     }
 }
+
+@Suite struct AlarmListStateTests {
+    @Test func aFailedFirstReadIsNotAnEmptyList() {
+        #expect(alarmListState(loaded: false, loadError: nil, count: 0) == .loading)
+        #expect(alarmListState(loaded: false, loadError: "offline", count: 0) == .failed("offline"))
+        #expect(alarmListState(loaded: true, loadError: nil, count: 0) == .empty)
+    }
+
+    @Test func aLaterFailureWithNothingListedSaysSo() {
+        #expect(alarmListState(loaded: true, loadError: "offline", count: 0) == .failed("offline"))
+    }
+
+    @Test func alarmsOnScreenStayUpThroughAFailedRead() {
+        #expect(alarmListState(loaded: true, loadError: "offline", count: 2) == .list)
+    }
+}

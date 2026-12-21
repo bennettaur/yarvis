@@ -27,6 +27,13 @@ final class ChatModel {
     var reasoningOn: Bool {
         didSet { UserDefaults.standard.set(reasoningOn, forKey: Self.reasoningKey) }
     }
+    /// The effort picker, shared by every tab as on the web. Nil is the
+    /// provider's default.
+    var effort: ReasoningEffort? {
+        didSet { UserDefaults.standard.set(effort?.rawValue, forKey: Self.effortKey) }
+    }
+    /// Bumped to ask the front tab's composer to take the keyboard focus.
+    private(set) var composerFocusRequest = 0
     /// The artifact open in the side pane.
     private(set) var artifact: ChatArtifactModel?
     let mcp: McpConnectionModel
@@ -35,6 +42,7 @@ final class ChatModel {
     private static let tabsKey = "yarvis.chat.tabs"
     private static let historyKey = "yarvis.chat.historyOpen"
     private static let reasoningKey = "yarvis.chat.reasoning"
+    private static let effortKey = "yarvis.chat.effort"
     /// Omni's builder shares the Chat tab's model pick, as on the web.
     static let providerKey = "chat.provider"
     static let modelKey = "chat.model"
@@ -47,6 +55,7 @@ final class ChatModel {
         tabs = ChatTabsState.restore(serverDefaults.data(Self.tabsKey)) ?? .single(UUID().uuidString)
         historyOpen = defaults.object(forKey: Self.historyKey) as? Bool ?? true
         reasoningOn = defaults.bool(forKey: Self.reasoningKey)
+        effort = defaults.string(forKey: Self.effortKey).flatMap(ReasoningEffort.init(rawValue:))
         mcp = McpConnectionModel(client: client)
         for tab in tabs.tabs {
             threads[tab.id] = ChatThread(id: tab.id, sessionId: tab.sessionId, chat: self, client: client)
@@ -63,8 +72,9 @@ final class ChatModel {
         chatTabLabel(sessionId: threads[tab.id]?.sessionId ?? tab.sessionId, sessions: sessions)
     }
 
-    func isOpen(sessionId: String) -> Bool {
-        tabs.tabs.contains { threads[$0.id]?.sessionId == sessionId }
+    /// The tab showing this chat, if one is.
+    func tabId(showing sessionId: String) -> String? {
+        tabs.tabs.first { threads[$0.id]?.sessionId == sessionId }?.id
     }
 
     // MARK: Interface for AppModel
@@ -101,6 +111,11 @@ final class ChatModel {
         let id = UUID().uuidString
         tabs.add(id)
         threads[id] = makeThread(id, sessionId: nil)
+        focusComposer()
+    }
+
+    func focusComposer() {
+        composerFocusRequest += 1
     }
 
     /// A new, empty thread outside the tabs, for an Omni Chat widget. It is
@@ -136,6 +151,23 @@ final class ChatModel {
         if threads[replacement] == nil, tabs.tabs.contains(where: { $0.id == replacement }) {
             threads[replacement] = makeThread(replacement, sessionId: nil)
         }
+    }
+
+    /// Closes every tab but this one, stopping their turns.
+    func closeOthers(_ tabId: String) {
+        for closed in tabs.closeOthers(tabId) {
+            threads[closed]?.stop()
+            threads[closed] = nil
+        }
+    }
+
+    func move(_ tabId: String, onto target: String, after: Bool) {
+        tabs.move(tabId, onto: target, after: after)
+    }
+
+    /// Ctrl-Tab and Ctrl-Shift-Tab.
+    func cycleTab(by offset: Int) {
+        tabs.cycle(by: offset)
     }
 
     // MARK: Sessions

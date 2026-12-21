@@ -1,5 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { formatChord, isCheatSheetShortcut, SHORTCUT_GROUPS, shortcutGroupsFor } from "./shortcuts";
+import {
+  formatChord,
+  isCheatSheetShortcut,
+  isQuickSwitchShortcut,
+  SHORTCUT_GROUPS,
+  shortcutGroupsFor,
+} from "./shortcuts";
 
 const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
 
@@ -50,6 +56,20 @@ describe("isCheatSheetShortcut", () => {
     expect(isCheatSheetShortcut(key({ key: "/" }))).toBe(false);
     expect(isCheatSheetShortcut(key({ key: "/", metaKey: true, altKey: true }))).toBe(false);
     expect(isCheatSheetShortcut(key({ key: "f", metaKey: true }))).toBe(false);
+  });
+});
+
+describe("isQuickSwitchShortcut", () => {
+  it("matches Cmd+K", () => {
+    expect(isQuickSwitchShortcut(key({ key: "k", metaKey: true }))).toBe(true);
+    expect(isQuickSwitchShortcut(key({ key: "K", metaKey: true }))).toBe(true);
+  });
+
+  it("leaves Ctrl+K to the shell, and ignores other modifiers", () => {
+    expect(isQuickSwitchShortcut(key({ key: "k", ctrlKey: true }))).toBe(false);
+    expect(isQuickSwitchShortcut(key({ key: "k", metaKey: true, shiftKey: true }))).toBe(false);
+    expect(isQuickSwitchShortcut(key({ key: "k", metaKey: true, altKey: true }))).toBe(false);
+    expect(isQuickSwitchShortcut(key({ key: "k" }))).toBe(false);
   });
 });
 
