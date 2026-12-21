@@ -83,6 +83,11 @@
           "type": "string",
           "pattern": "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
           "description": "Id of the memory to delete"
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Why you are making this call, in one short sentence, tied to what you are working on. Yarvis shows it to the user when they are asked to approve the call."
         }
       },
       "required": ["id"],
@@ -110,6 +115,11 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "description": "Only this failing check run (a GitHub Actions job id, the number after /job/ in its link). Leave out for every failing one"
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Why you are making this call, in one short sentence, tied to what you are working on. Yarvis shows it to the user when they are asked to approve the call."
         }
       },
       "required": ["repo", "number"],
@@ -132,6 +142,11 @@
           "exclusiveMinimum": 0,
           "maximum": 2147483647,
           "description": "The pull request's number (or Azure id)"
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Why you are making this call, in one short sentence, tied to what you are working on. Yarvis shows it to the user when they are asked to approve the call."
         }
       },
       "required": ["repo", "number"],
@@ -164,6 +179,11 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 100
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Why you are making this call, in one short sentence, tied to what you are working on. Yarvis shows it to the user when they are asked to approve the call."
         }
       },
       "$schema": "http://json-schema.org/draft-07/schema#"
@@ -184,6 +204,11 @@
         "includeResolved": {
           "description": "Also return comments already marked resolved (default false)",
           "type": "boolean"
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Why you are making this call, in one short sentence, tied to what you are working on. Yarvis shows it to the user when they are asked to approve the call."
         }
       },
       "$schema": "http://json-schema.org/draft-07/schema#"
@@ -210,6 +235,11 @@
           "description": "Return what held at this instant instead of now, including memories corrected since (a full ISO 8601 datetime)",
           "type": "string",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Why you are making this call, in one short sentence, tied to what you are working on. Yarvis shows it to the user when they are asked to approve the call."
         }
       },
       "required": ["query"],
@@ -242,6 +272,11 @@
           "description": "When the claim ends, if it ends at a known date rather than after a length of time — someone out this week is out until the end of Friday, e.g. 2026-10-16T23:59:59. Without an offset it is the user's local time. Give validFor or validUntil, not both",
           "type": "string",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Why you are making this call, in one short sentence, tied to what you are working on. Yarvis shows it to the user when they are asked to approve the call."
         }
       },
       "required": ["content"],
@@ -261,6 +296,11 @@
         "resolved": {
           "description": "False reopens a resolved comment (default true)",
           "type": "boolean"
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Why you are making this call, in one short sentence, tied to what you are working on. Yarvis shows it to the user when they are asked to approve the call."
         }
       },
       "required": ["id"],
@@ -277,6 +317,11 @@
           "minLength": 1,
           "maxLength": 4000,
           "description": "The note text, verbatim or lightly cleaned up"
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Why you are making this call, in one short sentence, tied to what you are working on. Yarvis shows it to the user when they are asked to approve the call."
         }
       },
       "required": ["content"],

@@ -701,6 +701,20 @@ private func file(_ content: String?, hash: String? = "h1", unreadable: String? 
     }
 }
 
+@Suite struct BranchSuggestionTests {
+    private let branches = ["main", "feature/login", "feature/logout"]
+
+    @Test func narrowsByTheTypedTextIgnoringCase() {
+        #expect(branchSuggestions(branches, typed: " LOGIN ") == ["feature/login"])
+        #expect(branchSuggestions(branches, typed: "not-listed").isEmpty)
+    }
+
+    @Test func listsEverythingForAnEmptyFieldOrAFullName() {
+        #expect(branchSuggestions(branches, typed: "") == branches)
+        #expect(branchSuggestions(branches, typed: "main") == branches)
+    }
+}
+
 private func layer(_ number: Int, merged: Bool = false, current: Bool = false, needsUpdate: Bool = false,
                    head: String? = nil) -> StackEntry {
     StackEntry(ref: .github(owner: "o", repo: "api", number: number), number: number, title: "PR \(number)",

@@ -188,6 +188,8 @@ export interface PermissionRequest {
   permissionMode: string | null;
   lastReply: string | null;
   lastPrompt: string | null;
+  /** Why the agent says it is calling one of Yarvis's own MCP tools: its claim, not the user's. */
+  purpose: string | null;
   createdAt: string;
 }
 
