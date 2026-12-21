@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun
 import { clearResourceCache } from "../lib/resourceCache";
 import type { WorkspaceSummary } from "../lib/workspaces";
 import { nativeInvoke } from "../test/nativeInvoke";
-import { mountForInteraction, renderToHtml, waitFor } from "../test/render";
+import { mountForInteraction, renderToHtml, typeInto, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 
 const EXISTING = {
@@ -103,6 +103,9 @@ const ARCHIVE_STOPPED = {
   error: "one or more worktrees could not be removed",
 };
 
+/** The repos the server has registered; empty for most tests. */
+let registeredRepos: unknown[] = [];
+
 // A factory build whose code lives in its container: repo rows, no checkout here.
 const IN_CONTAINER = {
   ...ARCHIVING,
@@ -152,6 +155,9 @@ stubSidecarApi({
       return stopFails ? json({ error: "database unavailable" }, 500) : json({ ok: true });
     }
     requested.push(url);
+    if (path === "/api/repos") return json(registeredRepos);
+    // Never answers, as with a slow fetch from the remote.
+    if (path.endsWith("/branches")) return new Promise<Response>(() => {});
     // The panel flags its reads for the PR poller (`?badges=1`, `?viewing=1`),
     // which doesn't change what they return.
     if (path === "/api/workspaces")
@@ -411,6 +417,33 @@ describe("WorkspacesPanel agent tab", () => {
     setter?.call(select, value);
     select.dispatchEvent(new Event("change", { bubbles: true }));
   };
+
+  it("sends a typed branch while the branch list is still loading", async () => {
+    registeredRepos = [WEB_REPO.repo];
+    clearResourceCache();
+    lastCreationBody = null;
+    try {
+      const host = await openNewWorkspaceForm();
+      typeInto(
+        host.querySelector<HTMLInputElement>('input[placeholder="rename the API"]')!,
+        "Fix the focus bug",
+      );
+      await waitFor(() => host.querySelector('input[type="checkbox"]') !== null);
+      host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+      await waitFor(() => host.querySelector('[role="combobox"]') !== null);
+      typeInto(host.querySelector<HTMLInputElement>('[role="combobox"]')!, "  feature/pasted  ");
+      Array.from(host.querySelectorAll("button"))
+        .find((b) => b.textContent === "Create")
+        ?.click();
+      await waitFor(() => lastCreationBody !== null);
+      expect(lastCreationBody).toMatchObject({
+        existingBranches: { "repo-web": "feature/pasted" },
+      });
+    } finally {
+      registeredRepos = [];
+      clearResourceCache();
+    }
+  });
 
   it("offers the agent picker in the new-workspace form only when there is a choice", async () => {
     const builtinOnly = await openNewWorkspaceForm();

@@ -134,6 +134,13 @@ public enum HeadsDownAgentState: Sendable, Equatable {
     }
 }
 
+/// Whether asking for a pass now could start one: not during a pass, while
+/// paused, or past the daily limit.
+public func canWakeHeadsDown(state: HeadsDownState, working: Bool) -> Bool {
+    guard let run = state.run, run.pausedAt == nil, !working else { return false }
+    return !state.dailyLimitReached
+}
+
 /// The header's line about what happens next.
 public enum NextPass: Sendable, Equatable {
     case paused

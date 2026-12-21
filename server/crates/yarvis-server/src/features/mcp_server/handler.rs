@@ -21,8 +21,8 @@ use super::origin::QuestionOrigin;
 use super::tools::{
     Access, AddWorktreeArgs, AskHumanArgs, CompleteStepArgs, FactoryAccess, ForgetArgs,
     LinkPullRequestArgs, ListMemoriesArgs, ListQuestionsArgs, ListReviewCommentsArgs,
-    OffloadAssistant, OffloadCancelArgs, OffloadStatusArgs, OffloadTaskArgs, RecallArgs,
-    RememberArgs, ResolveReviewCommentArgs, TakeNoteArgs, offered,
+    MAX_PURPOSE_CHARS, OffloadAssistant, OffloadCancelArgs, OffloadStatusArgs, OffloadTaskArgs,
+    PURPOSE_FIELD, RecallArgs, RememberArgs, ResolveReviewCommentArgs, TakeNoteArgs, offered,
 };
 use super::{MCP_SERVER_NAME, MCP_SERVER_VERSION};
 use crate::AppState;
@@ -206,10 +206,22 @@ impl ServerHandler for YarvisMcp {
                 None,
             ));
         };
-        let args = Value::Object(request.arguments.clone().unwrap_or_default());
-        if let Err(problem) = def.validator.validate(&args) {
+        let mut arguments = request.arguments.clone().unwrap_or_default();
+        if let Err(problem) = def.validator.validate(&Value::Object(arguments.clone())) {
             return Ok(caller_error(format!("Input validation error: {problem}")).into());
         }
+        // Taken off for every tool, so one that doesn't list it (`ask_user`
+        // refuses unknown fields) still runs when a client sends it anyway.
+        if let Some(Value::String(purpose)) = arguments.remove(PURPOSE_FIELD)
+            && !purpose.trim().is_empty()
+        {
+            // A tool that doesn't list it never checked its length. Debug, not
+            // info: it describes the user's work, and the log file is what a
+            // user attaches to a bug report.
+            let purpose: String = purpose.trim().chars().take(MAX_PURPOSE_CHARS).collect();
+            tracing::debug!("[mcp] {} called for: {purpose:?}", def.name());
+        }
+        let args = Value::Object(arguments);
         let call = Call {
             caller,
             backends: self.backends.clone(),

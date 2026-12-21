@@ -113,7 +113,8 @@ shows what it wants, for example `Bash: bun test`. Click the item to answer it
 in a window over whatever page you're on. If you already have that workspace
 open, the window opens by itself. It shows:
 
-- the tool and its full input, with Claude's own description of a command,
+- the tool and its full input, with Claude's own description of a command, or
+  the purpose it gives for calling one of Yarvis's own tools,
 - the workspace and the directory the session runs in,
 - what Claude said just before asking, and the last prompt you typed.
 

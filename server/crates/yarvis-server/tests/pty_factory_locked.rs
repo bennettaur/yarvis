@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
 use yarvis_server::pty::session::{Session, Size};
 use yarvis_server::pty::{
     FACTORY_GH_SHIM_DIR, FactoryBuilder, GH_SOCKET_DIR, LOCKED_BUILDER_DIR,
@@ -148,6 +150,7 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
         "GIT_CONFIG_KEY_2",
         "GIT_CONFIG_VALUE_2",
         "YARVIS_GH_SOCKET",
+        "NODE_EXTRA_CA_CERTS",
         "CARGO_HOME",
         "BUN_INSTALL_CACHE_DIR",
         "npm_config_cache",
@@ -224,10 +227,35 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
         serde_json::json!([socket.display().to_string()])
     );
     assert!(socket.exists());
+
+    // Its commands reach the network only through its own Yarvis proxy,
+    // which holds them to the registries and also goes away with it.
+    let proxy = settings["sandbox"]["network"]["httpProxyPort"]
+        .as_u64()
+        .unwrap() as u16;
+    let mut tunnel = tokio::net::TcpStream::connect(("127.0.0.1", proxy))
+        .await
+        .unwrap();
+    tunnel
+        .write_all(b"CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    tunnel.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    assert!(answer.contains("registry.npmjs.org"), "{answer}");
+
     session.kill();
     until("the gh socket to be removed", || {
         let gone = !socket.exists();
         async move { gone.then_some(()) }
+    })
+    .await;
+    until("the proxy to close", || async move {
+        tokio::net::TcpStream::connect(("127.0.0.1", proxy))
+            .await
+            .is_err()
+            .then_some(())
     })
     .await;
 }

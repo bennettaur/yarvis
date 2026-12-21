@@ -28,6 +28,11 @@ extension YarvisClient {
         try await send("POST", Self.headsDownPath("/resume"), body: .object([:]))
     }
 
+    /// Runs a pass now. Refused when no pass could start.
+    public func wakeHeadsDown() async throws {
+        try await send("POST", Self.headsDownPath("/wake"), body: .object([:]))
+    }
+
     /// Drops every open work stream, deletes the user's messages and dismisses
     /// open questions. Refused while a run is going and not paused.
     public func clearHeadsDown() async throws {

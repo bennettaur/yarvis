@@ -398,6 +398,9 @@ export const pauseHeadsDown = () => request<HeadsDownRun>("/api/heads-down/pause
 
 export const resumeHeadsDown = () => request<HeadsDownRun>("/api/heads-down/resume", "POST");
 
+/** Runs a pass now. The server refuses it when no pass could start. */
+export const wakeHeadsDown = () => request<HeadsDownRun>("/api/heads-down/wake", "POST");
+
 /** Sets when the run stops on its own, as an ISO timestamp, or clears it with null. */
 export const setHeadsDownStopAt = (stopAt: string | null) =>
   request<HeadsDownRun>("/api/heads-down/stop-at", "PUT", { stopAt });
