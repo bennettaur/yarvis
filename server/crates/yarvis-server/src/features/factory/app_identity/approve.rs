@@ -36,6 +36,7 @@ use yarvis_forge::types::pr::MergeMethod;
 use super::publish::merge_message;
 use super::{GithubIdentity, claim_run, engine_client, release_run};
 use crate::AppState;
+use crate::error::ApiError;
 use crate::features::factory::engine::tick_soon;
 use crate::features::factory::notes::send_step_message;
 use crate::features::factory::protocol::app_merge_fix_message;
@@ -56,6 +57,8 @@ use crate::features::factory::store::{
     record_event,
 };
 use crate::features::github::github_client;
+use crate::features::signed_approvals::UncheckedApproval;
+use crate::features::workspaces::service::repo_requires_signed_approval;
 
 /// Said on the approval request once the engine sees an approval it didn't
 /// submit, so the user knows to confirm it here.
@@ -77,6 +80,10 @@ const READY_SETTLE_MINUTES: i64 = 2;
 /// How long one tick may hold a run while it moves its PR on. GitHub calls
 /// time out well within it.
 const FOLLOW_CLAIM_SECONDS: i32 = 120;
+
+/// Refuses an approval with no signature on a repo that requires one. The
+/// chat assistant can't send one.
+const SIGNATURE_NEEDED: &str = "this repo requires approvals signed with a hardware security key: send one with the answer to this request";
 
 /// What GitHub shows on an approval the engine dismissed.
 const DISMISSED_NOTE: &str = "Dismissed by Yarvis: this approval no longer applies to the PR.";
@@ -326,6 +333,18 @@ pub enum ApproveError {
     Failed(String),
 }
 
+fn from_api(e: ApiError) -> ApproveError {
+    let message = match e.detail {
+        Some(detail) => format!("{}: {detail}", e.error),
+        None => e.error,
+    };
+    if e.status.is_server_error() {
+        ApproveError::Failed(message)
+    } else {
+        ApproveError::Refused(message)
+    }
+}
+
 impl ApproveError {
     fn message(self) -> String {
         match self {
@@ -340,9 +359,14 @@ impl ApproveError {
 ///
 /// This is the one way a factory PR on an app-identity repo gets approved
 /// from Yarvis. It runs only from the user answering the run's approval
-/// request in the UI. A step that proves the approval came from the user
-/// (a device-bound signature) belongs in front of this call.
-pub async fn approve_pr(state: &AppState, run_id: Uuid) -> Result<(), ApproveError> {
+/// request in the UI. On a repo that requires signed approvals it also needs
+/// a hardware security key's `signature` over this PR and commit. One given
+/// on any other repo is checked and posted the same way.
+pub async fn approve_pr(
+    state: &AppState,
+    run_id: Uuid,
+    signature: Option<UncheckedApproval>,
+) -> Result<(), ApproveError> {
     let refused = |why: &str| ApproveError::Refused(why.to_string());
     let failed = |e: String| ApproveError::Failed(e);
     let db = state.db.pool().map_err(|e| failed(e.to_string()))?;
@@ -363,6 +387,14 @@ pub async fn approve_pr(state: &AppState, run_id: Uuid) -> Result<(), ApproveErr
             "the PR review didn't pass on the commit the factory published, so it can't be approved",
         ));
     }
+    // Read from the repo rather than the run, so turning the setting on covers
+    // runs already waiting.
+    let must_sign = repo_requires_signed_approval(db, run.repo_id)
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    if must_sign && signature.is_none() {
+        return Err(refused(SIGNATURE_NEEDED));
+    }
     let number = i64::from(number);
     let (owner, repo) = (&run.repo_owner, &run.repo_name);
     let engine = engine_client(state, owner, repo).await.map_err(failed)?;
@@ -378,15 +410,27 @@ pub async fn approve_pr(state: &AppState, run_id: Uuid) -> Result<(), ApproveErr
             "the PR's head isn't the commit the factory published, so it can't be approved from Yarvis",
         ));
     }
-    if pr.base_ref.is_none() || pr.base_ref != run.shipped_base_ref {
+    let Some(base) = pr
+        .base_ref
+        .filter(|b| Some(b) == run.shipped_base_ref.as_ref())
+    else {
         return Err(refused(
             "the PR targets a different branch than the one its review read",
         ));
-    }
+    };
     let user = github_client(state)
         .await
         .map_err(failed)?
         .ok_or_else(|| refused("sign in to GitHub in Settings first: the approval is yours"))?;
+    if let Some(signature) = signature {
+        let signed = signature.check(state).await.map_err(from_api)?;
+        if !signed.covers(owner, repo, number, &published, &base) {
+            return Err(refused(
+                "the signature is for another commit or PR than the one waiting for approval",
+            ));
+        }
+        signed.post(state, &engine).await.map_err(from_api)?;
+    }
     let review = user
         .approve_pull_request(owner, repo, number, &published)
         .await
@@ -424,6 +468,7 @@ pub(in crate::features::factory) async fn answer_approval(
     choice: Option<&str>,
     text: Option<&str>,
     via: AnswerVia,
+    signature: Option<UncheckedApproval>,
 ) -> Result<Answered, AnswerError> {
     match choice {
         Some(APPROVE_OPTION) => {}
@@ -438,7 +483,7 @@ pub(in crate::features::factory) async fn answer_approval(
     if paused {
         return Err(AnswerError::Paused);
     }
-    approve_pr(state, request.run_id)
+    approve_pr(state, request.run_id, signature)
         .await
         .map_err(|e| AnswerError::Invalid(e.message()))?;
     let db = answer_pool(state)?;

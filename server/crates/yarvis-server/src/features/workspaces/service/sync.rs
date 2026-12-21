@@ -21,6 +21,7 @@ use crate::features::issues::service::sanitize_issue_text;
 use crate::features::workspaces::integrity::{
     IntegrityFinding, check_before_write, describe_findings,
 };
+use crate::features::workspaces::worktrees::checked_out_branch;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +36,10 @@ pub struct WorkspaceRepoSync {
     /// Set when the fetch before counting failed (offline, auth); the counts
     /// are then last-known rather than current.
     pub fetch_error: Option<String>,
+    /// The branch the worktree has checked out, when git could say and it
+    /// isn't a detached HEAD. It differs from the tracked branch when work
+    /// moved onto a new branch, which the UI offers to track instead.
+    pub checked_out_branch: Option<String>,
 }
 
 /// Push/pull divergence for a workspace repo's branch. Fetches first, under
@@ -74,12 +79,23 @@ pub async fn workspace_repo_sync(
         &wr.base_branch,
     )
     .await?;
+    let checked_out_branch = checked_out_branch(
+        ws.git(),
+        Path::new(&repo.primary_clone_path),
+        Path::new(&wr.worktree_path),
+    )
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("[workspaces] couldn't read the checked-out branch: {e}");
+        None
+    });
     Ok(WorkspaceRepoSync {
         ahead: sync.ahead,
         behind: sync.behind,
         base_behind: sync.base_behind,
         has_remote: sync.has_remote,
         fetch_error,
+        checked_out_branch,
     })
 }
 

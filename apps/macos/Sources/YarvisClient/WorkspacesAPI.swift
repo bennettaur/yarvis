@@ -22,6 +22,13 @@ extension YarvisClient {
         try await get([WorkspaceSummary].self, Self.sidecar("/api/workspaces\(badges ? "?badges=1" : "")"))
     }
 
+    /// The workspaces whose running agent is working or blocked, keyed by id.
+    /// A value this build doesn't know is dropped rather than failing the read.
+    public func workspaceAgentActivity() async throws -> [String: WorkspaceAgentActivity] {
+        let raw = try await get([String: String].self, Self.sidecar("/api/workspaces/agent-activity"))
+        return raw.compactMapValues(WorkspaceAgentActivity.init(rawValue:))
+    }
+
     /// One workspace. `viewing` keeps its PRs fresh on the server; send it
     /// only while the window is in front.
     public func workspace(id: String, viewing: Bool) async throws -> WorkspaceDetail {
@@ -163,6 +170,12 @@ extension YarvisClient {
 
     public func unlinkWorkspacePr(id: String, repo workspaceRepoId: String, number: Int) async throws {
         try await send("DELETE", Self.repoPath(id, workspaceRepoId, "/prs/\(number)"))
+    }
+
+    /// Makes the repo track the branch its worktree has checked out. Unlinks
+    /// the previous branch's PRs and searches for PRs again.
+    public func trackCurrentBranch(id: String, repo workspaceRepoId: String) async throws {
+        try await send("POST", Self.repoPath(id, workspaceRepoId, "/track-branch"))
     }
 
     /// Hands the PR's failing checks to the workspace's coding agent. A

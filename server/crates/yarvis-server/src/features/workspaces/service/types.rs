@@ -94,6 +94,9 @@ pub struct Repo {
     /// How factory builds reach GitHub: `user` (the user's own login) or
     /// `app` (the yarvis GitHub App).
     pub github_identity: String,
+    /// Whether approving a factory PR on this repo needs a hardware security
+    /// key's signature.
+    pub require_signed_approval: bool,
     /// The least isolation a factory build on this repo gets, whatever its
     /// line says: `host`, `locked` or `container`. `None` for no floor.
     pub min_builder_isolation: Option<String>,
@@ -240,6 +243,8 @@ pub struct WorkspaceDetail {
     #[serde(flatten)]
     pub workspace: Workspace,
     pub repos: Vec<WorkspaceRepoDetail>,
+    /// The PR number the title shows (see `prs::title_pr_number`).
+    pub main_pr_number: Option<i32>,
     pub tasks: Vec<Task>,
     /// GitHub, JIRA and Azure Boards issues linked to this workspace.
     pub issues: Vec<IssueLink>,
@@ -287,6 +292,9 @@ pub struct WorkspaceSummary {
     pub repo_names: Vec<String>,
     /// Cached PR state per repo that has one. Repos with no PR are left out.
     pub prs: Vec<WorkspaceSummaryPr>,
+    /// The PR number the title shows (see `prs::title_pr_number`). Unlike
+    /// `prs`, it is kept after the worktrees are removed.
+    pub main_pr_number: Option<i32>,
     /// The last time the user opened the workspace or its agent session wrote
     /// to its transcript, falling back to when it was created. `None` for an
     /// archived workspace, and unless the list was asked `with_activity`.

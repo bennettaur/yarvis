@@ -2,9 +2,10 @@
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
@@ -21,9 +22,12 @@ use super::requests::{
 };
 use super::store::{Direction, get_run_detail, list_events, list_runs, move_run};
 use crate::AppState;
+use crate::auth::DeviceContext;
 use crate::error::{ApiError, ApiResult};
 use crate::features::github::github_client;
+use crate::features::signed_approvals::{SignatureBody, UncheckedApproval};
 use crate::features::{json_body, parse_uuid};
+use crate::security_keys::Page;
 
 /// Finished runs the list shows below the live ones.
 const FINISHED_SHOWN: i64 = 20;
@@ -249,17 +253,29 @@ struct AnswerBody {
     choice: Option<String>,
     /// The user's own words.
     answer: Option<String>,
+    /// A security key's signature approving the run's PR.
+    signature: Option<SignatureBody>,
 }
 
 /// Answers a request and unblocks what it held up. Answering takes the same
 /// scope as answering an agent's question.
 async fn answer_route(
     State(state): State<AppState>,
+    Extension(device): Extension<DeviceContext>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Response> {
     let id = run_id(&id)?;
     let input: AnswerBody = json_body(&body)?;
+    let signature = match input.signature {
+        Some(body) => Some(UncheckedApproval {
+            device_id: device.device_id,
+            page: Page::from_headers(&headers, &state)?,
+            body,
+        }),
+        None => None,
+    };
     let answered = answer_request(
         &state,
         id,
@@ -267,6 +283,7 @@ async fn answer_route(
             choice: input.choice,
             text: input.answer,
             via: AnswerVia::FactoryPage,
+            signature,
         },
     )
     .await

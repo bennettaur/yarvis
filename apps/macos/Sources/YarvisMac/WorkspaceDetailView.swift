@@ -37,8 +37,9 @@ private struct WorkspaceHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                WorkspaceNameHeading(name: detail.name, rename: model.rename)
+                WorkspaceNameHeading(name: detail.name, prNumber: detail.mainPrNumber, rename: model.rename)
                 WorkspaceStatusChip(status: detail.status)
+                AgentActivityIndicator(activity: model.page?.agentActivity[detail.id])
                 if detail.codeInContainer { InContainerChip() }
                 Spacer(minLength: 8)
                 Text(detail.rootPath)
@@ -97,6 +98,7 @@ private struct WorkspaceHeader: View {
 /// Escape cancels, and a failure keeps the field open.
 private struct WorkspaceNameHeading: View {
     let name: String
+    let prNumber: Int?
     let rename: (String) async -> String?
     @State private var editing = false
     @State private var draft = ""
@@ -126,6 +128,9 @@ private struct WorkspaceNameHeading: View {
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             } else {
                 Text(name).font(.title3.weight(.semibold)).lineLimit(1)
+                if let prNumber {
+                    Text(verbatim: "#\(prNumber)").font(.title3).foregroundStyle(.secondary).fixedSize()
+                }
                 Button("Rename") {
                     draft = name
                     error = nil
@@ -231,6 +236,12 @@ private struct RepoPrStatus: View {
                     ForEach(syncChips(sync), id: \.text) { chip in
                         Chip(text: chip.text, color: chip.isPull ? .orange : .secondary)
                     }
+                }
+                if let checkedOut = branchDrift(model.sync[repo.id], tracked: repo.branch) {
+                    Chip(text: "On \(checkedOut), tracking \(repo.branch)", color: .orange)
+                    Button("Track current branch") { model.trackCurrentBranch(repo: repo.id) }
+                        .controlSize(.small)
+                        .help("Track \(checkedOut) instead of \(repo.branch). PRs from \(repo.branch) are unlinked and PRs are searched for again.")
                 }
                 LinkPrControl(model: model, workspaceRepoId: repo.id)
                 if let error = model.prErrors[repo.id] {

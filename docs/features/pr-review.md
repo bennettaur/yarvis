@@ -46,7 +46,8 @@ The PRs tab has four lists:
 - **My PRs**: pull requests you opened.
 - **Needs review**: pull requests where your review is requested.
 - **Reviewing**: pull requests you have actually engaged with (see below).
-- **Filters**: your saved searches.
+- **Filters**: your saved searches. Click one to list the PRs it finds; the
+  open one is highlighted, and a new filter runs as soon as you add it.
 
 Each list is grouped under a header per repo. A repo you collapse stays
 collapsed across tabs and restarts.
@@ -89,6 +90,10 @@ as two. If the branch lookup fails or is slow, the list loads without nesting.
 - **Whole file** shows the complete file with its changes still highlighted,
   plus a strip down the edge marking where the changes fall. The full text is
   fetched only when you ask for it.
+- A markdown file (`.md` or `.markdown`) has **Diff** and **Preview** in its
+  header. **Preview** renders the file as it is at the PR's head, fetched when
+  you pick it. Raw HTML in the file isn't rendered, and images aren't loaded.
+  A removed file has no preview.
 - Two copy buttons sit beside each filename: the repo-relative path, and the
   provider's link to the file at the commit the PR points at. They are always
   in the diff header, and appear in the file list when you hover a row. See
@@ -118,10 +123,15 @@ alike. There is no pending review to submit.
    **+** comments on the old file and the right one on the new file. In
    **Unified**, a deleted line takes its comment on the old file and every
    other line on the new file.
-2. To comment on a range, shift-click the **+** on a second line on the same
-   side. The composer then says which lines it covers. A range stays on one
-   side: shift-clicking a **+** on the other side starts a new comment there.
-3. Type the comment and press **Comment**.
+2. To comment on a range, press the **+** and drag over the lines you want,
+   or shift-click the **+** on a second line on the same side. The selected
+   lines are shaded and the composer says which lines it covers. A range stays
+   on one side: shift-clicking a **+** on the other side starts a new comment
+   there. The Mac app takes ranges by shift-click only.
+3. On GitHub, **Suggest change** in the composer inserts the selected lines of
+   the new file as a `suggestion` block. Edit them, and the author can apply
+   the change from GitHub. It isn't offered on the old file or on Azure DevOps. The Mac app adds the block at the end of the comment.
+4. Type the comment and press **Comment**.
 
 GitHub only takes a line comment on a line inside the diff. A comment on a
 line you expanded into view goes on the whole file instead, opening with the

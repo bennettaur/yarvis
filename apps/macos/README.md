@@ -192,14 +192,15 @@ Native:
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.
   It shows the provisioning log, with retry and ignore. The side panel has
-  changed files, all files, review comments with Copy for Claude, PR
+  changed files, all files, review comments with Copy for Claude followed by each PR's review threads, PR
   checks (every check, the failing ones on top with Fix with Claude), and
   the Stack (layers, View for a layer in another worktree, and Merge
   stack up to the current layer). A ready repo with a run script has a
   Run button that opens its run terminal as a tab; files open as a diff in
   the review's code view (syntax colours, wrapping, folding with Whole file,
   a Split layout and Cmd-F find; click a line's +, then shift-click another,
-  to comment on a range) or in an editor (Cmd-S saves) that won't overwrite
+  to comment on a range; a markdown file has Diff and Preview) or in an
+  editor (Cmd-S saves) that won't overwrite
   a change made since it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
@@ -230,7 +231,8 @@ Native:
   lines, unchanged code folded behind Show 20 more or Show all, and
   Whole file per file. A click on a line number, or the + beside it,
   comments there (shift-click for a range); Cmd-F or a file's
-  magnifying glass finds in that file. A file with no text diff links
+  magnifying glass finds in that file. A markdown file has Diff and
+  Preview, which renders it at the PR's head. A file with no text diff links
   to the provider. Keys: J and K for the next or previous file, N for
   the next unviewed one, V to mark the picked file viewed, Esc or ⌘[
   to go back. While the app is in front the open PR is read again every
@@ -263,7 +265,8 @@ Native:
     stretches fold (Show 20 more, Show all, or Whole file). Hover a line
     number for + (comment) or ? (ask about the lines); drag or
     shift-click line numbers to cover a range. Cmd-F finds in the file.
-    Copying is by whole line.
+    Copying is by whole line. A markdown file's diff has Diff and Preview,
+    which renders the head version.
   - Cmd-click or F12 goes to a definition and Shift-F12 finds
     references, using the checkout's text search. There are no
     TypeScript-aware answers, hover info or peek previews.
@@ -453,15 +456,27 @@ Native:
 - **Attention.** The toolbar bell (Shift-Cmd-A) opens a panel of pending
   attention items and server approvals (such as git signatures), live from
   the attention stream, reloaded every 30 seconds in case it missed
-  something. A git signature can also be approved for 1, 4 or 8 hours, or
+  something. The bell counts rows, as on the web. Needs you now
+  filters to All, Review, Build, Slack or General with a count each,
+  groups by category unless Group is off (review sorted high risk first),
+  and shows each row's age, a PR's risk badge, and Mark read on a lone note.
+  A failed read shows Retry. Below it, In progress is the server's
+  work-in-progress roll-up, read each time the panel opens; a row opens its
+  PR, issue, task or workspace natively. A git signature can also be approved for 1, 4 or 8 hours, or
   a custom number of minutes up to 480, as on the web. Items from the same workspace, or the same
   terminal session, are grouped under their most urgent one. Opening a
   workspace marks its items read, except questions and permission prompts,
   which stay until answered. Answer an `ask_user` question, approve or deny a
   Claude Code permission prompt (AskUserQuestion prompts get a question
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
-  workspace or terminal pane it names, or to the web UI. New items post a
-  macOS notification from the wrapped app.
+  workspace or terminal pane it names, a PR, an issue, or the web UI. New
+  items and approvals post a macOS notification from the wrapped app, one
+  thread per workspace. Clicking one opens its item, waiting for the list
+  when the click launched the app; an approval's has Approve (which needs
+  the Mac unlocked) and Deny, which answer only while it's still pending.
+  Sign-out takes them all back; a notification is taken back once its item is answered
+  anywhere, and a reconnect doesn't repeat one. Telegram unlocks, failed
+  codes and lockouts post one too, as on the web.
 - **Answer sheet.** As on the web, it scrolls when a question is long, walks
   a session's waiting question sets one at a time ("N waiting"), enables
   Send answers only once every question is answered, warns against typing

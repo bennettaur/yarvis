@@ -823,8 +823,10 @@ either with the same code plus a WebAuthn wrapper.
    key, with an attestation where the platform gives one. The private key
    never leaves the chip.
 2. **Asking.** You tap Approve. The server makes a challenge: a single-use
-   nonce, the repo, the PR number, the head SHA, the action (approve or merge)
-   and an expiry about 2 minutes out. It stores the challenge.
+   nonce, the repo, the PR number, the head SHA, the base branch, the action
+   and an expiry about 2 minutes out. It stores the challenge. The base branch
+   is signed because an approval of a PR into a feature branch would otherwise
+   still count after the PR was pointed at main.
 3. **Signing.** The client shows what it is about to sign, and a successful
    biometric or security-key touch unlocks one signature over it.
 4. **Checking.** The server checks the signature against the registered key,
@@ -834,6 +836,15 @@ either with the same code plus a WebAuthn wrapper.
    signature against the public keys committed in the repo, and fails unless
    the signed SHA is the PR's head. So a compromised yarvis-server, which
    holds the app's key, still can't produce an approval that passes.
+
+The server side of steps 2 to 4 is built. No client can sign yet, and nothing
+checks the posted signature until the Action exists.
+
+Factory PRs: one needs a signature only on a repo set to require one
+(`repos.require_signed_approval`, off by default), and changing that setting
+needs a fresh sign-in. The posted comment shows the address of the page you
+signed from, since WebAuthn signs it. On a public repo, signing from a tailnet
+address makes that hostname public; signing on `localhost` doesn't.
 
 The web is weaker in two ways:
 
@@ -852,8 +863,8 @@ The web is weaker in two ways:
   way as the phone: one key, held by one device. Synced passkeys are
   refused. For now the web path means a security key: the server pins the
   YubiKey and Google Titan FIDO attestation CAs and accepts only `packed`
-  attestation that chains to one (`security_keys/webauthn.rs`). A key works
-  only on the host it was registered from (`localhost`, or an HTTPS origin
+  attestation that chains to one (`security_keys/webauthn.rs`). A key signs
+  only from the origin it was registered from (`localhost`, or an HTTPS origin
   in `auth.origins`), so approving from a tailnet name needs a key
   registered there.
 

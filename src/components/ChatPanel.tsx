@@ -23,6 +23,7 @@ import EffortSelect from "./EffortSelect";
 import ErrorNotice from "./ErrorNotice";
 import McpConnectionBar from "./McpConnectionBar";
 import QueuedMessages from "./QueuedMessages";
+import ReportErrorButton from "./ReportErrorButton";
 import SplitPane, { usePersistedRatio } from "./SplitPane";
 import ToolApprovalBar from "./ToolApprovalBar";
 import { Button } from "./ui/button";
@@ -283,9 +284,13 @@ export default function ChatPanel({
         <ErrorNotice
           error={error}
           actions={
-            <Button variant="outline" size="xs" onClick={retry} disabled={busy}>
-              Retry
-            </Button>
+            <>
+              <Button variant="outline" size="xs" onClick={retry} disabled={busy}>
+                Retry
+              </Button>
+              {/* A stopped turn is the user's own doing, not a failure to report. */}
+              {error.tone !== "notice" && <ReportErrorButton error={error} view="Chat" />}
+            </>
           }
         />
       )}

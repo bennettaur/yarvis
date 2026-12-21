@@ -46,8 +46,8 @@ use crate::types::pr::{
 mod factory_calls;
 
 pub use factory_calls::{
-    ApprovalReview, CheckOutcome, CommitOnBranch, CreatedPr, FactoryPrState, GitCommit,
-    NewPullRequest, PrReviewState,
+    ApprovalReview, ApprovalTarget, CheckOutcome, CommitOnBranch, CreatedPr, FactoryPrState,
+    GitCommit, NewPullRequest, PrReviewState,
 };
 
 const API_VERSION: &str = "2022-11-28";
