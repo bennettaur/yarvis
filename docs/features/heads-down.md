@@ -56,6 +56,13 @@ Two settings go with it, on this page's **Settings** tab and under
   while a run is going, without the button, and lets it sleep again once
   the run stops or pauses. Off by default.
 
+## Wake it up now
+
+**Wake up now** runs a pass straight away instead of waiting out the sleep. The
+button is greyed out while a pass is running and once the daily pass limit is
+reached, and isn't shown while paused. A page opened partway through a pass
+shows the button enabled, and pressing it says a pass is already running.
+
 ## Pause it, or set when it stops
 
 **Pause** stops the pass that is running and runs no more until you press

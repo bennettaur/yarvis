@@ -262,6 +262,11 @@ struct HeadsDownRunHeader: View {
             }
             Spacer()
             HStack(alignment: .top) {
+                if !paused {
+                    Button("Wake up now") { act { try await $0.wakeHeadsDown() } }
+                        .disabled(!canWakeHeadsDown(state: state, working: working))
+                        .help("Run a pass now instead of sleeping on")
+                }
                 if paused {
                     HeadsDownClearButton(disabled: busy) { act { try await $0.clearHeadsDown() } }
                 }

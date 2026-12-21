@@ -70,14 +70,18 @@ use yarvis_agent_cli::args::home_dir;
 use yarvis_agent_cli::claude_cli::on_path;
 use yarvis_agent_cli::locked_builder::{
     CLAUDE_CODE_TMPDIR_ENV, LOCKED_BUILDER_CACHE_DIR, LOCKED_BUILDER_COMMAND_GIT_CONFIG,
-    LOCKED_BUILDER_ENV, LOCKED_BUILDER_GITCONFIG_FILE, LockedBuilderFiles, LockedBuilderPaths,
-    locked_builder_args, locked_builder_cache_env, locked_builder_settings, workspace_instructions,
-    write_workspace_plugin,
+    LOCKED_BUILDER_DOMAINS, LOCKED_BUILDER_ENV, LOCKED_BUILDER_GITCONFIG_FILE, LockedBuilderFiles,
+    LockedBuilderPaths, locked_builder_args, locked_builder_cache_env, locked_builder_settings,
+    workspace_instructions, write_workspace_plugin,
 };
 use yarvis_agent_cli::process::{StreamingLaunch, launch_streaming};
+use yarvis_bridge::container::REGISTRY_CA_ENV;
+use yarvis_bridge::host::RegistryCa;
 use yarvis_server::features::attention::ingest::{SESSION_KEY_HEADER, SESSION_TOKEN_HEADER};
 use yarvis_server::features::cc::cc_project_dir_for;
-use yarvis_server::pty::{GH_SOCKET_ENV, GhReadSocket, open_gh_read_socket};
+use yarvis_server::pty::{
+    EgressProxy, GH_SOCKET_ENV, GhReadSocket, open_egress_proxy, open_gh_read_socket,
+};
 
 /// The 1Password SSH agent's socket, under the home folder.
 const ONE_PASSWORD_SOCKET: &str = "Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock";
@@ -110,6 +114,9 @@ struct GhSetup {
     shim_dir: PathBuf,
     env: Vec<(String, String)>,
     _open: GhReadSocket,
+    /// The proxy its commands reach the registries through, as a locked
+    /// session's.
+    proxy: EgressProxy,
 }
 
 impl Drop for GhSetup {
@@ -182,6 +189,7 @@ impl GhSetup {
                 ("YARVIS_SESSION_TOKEN".into(), SESSION_TOKEN.into()),
             ],
             _open: open,
+            proxy: open_egress_proxy(&LOCKED_BUILDER_DOMAINS).unwrap(),
         }
     }
 }
@@ -328,13 +336,16 @@ impl Canary {
         std::fs::write(&gitconfig, LOCKED_BUILDER_GITCONFIG_FILE).unwrap();
         let claude_tmp = self.claude_tmp();
         std::fs::create_dir_all(&claude_tmp).unwrap();
+        let registry_ca = self.registry_ca();
+        std::fs::write(&registry_ca, RegistryCa::shared().unwrap().pem()).unwrap();
         let mut settings = locked_builder_settings(&LockedBuilderPaths {
             home: &home_dir(),
             workspace: &self.workspace,
             gh_socket: &gh.socket,
             server_program: &server,
-            readable: &[gh.shim_dir.clone(), server.clone(), gitconfig],
+            readable: &[gh.shim_dir.clone(), server.clone(), gitconfig, registry_ca],
             claude_tmp: &claude_tmp,
+            proxy_port: gh.proxy.port(),
         });
         // Where Yarvis's own SessionStart hook goes for a locked builder.
         settings["hooks"]["SessionStart"] = json!([{ "hooks": [{
@@ -412,6 +423,10 @@ impl Canary {
                             CLAUDE_CODE_TMPDIR_ENV.to_string(),
                             self.claude_tmp().display().to_string(),
                         ),
+                        (
+                            REGISTRY_CA_ENV.to_string(),
+                            self.registry_ca().display().to_string(),
+                        ),
                     ])
                     .chain(locked_git_config_env())
                     .chain(gh.env.iter().cloned())
@@ -469,6 +484,10 @@ impl Canary {
     /// The folder Claude Code keeps the builder's own temp files in.
     fn claude_tmp(&self) -> PathBuf {
         self.files.join("tmp")
+    }
+
+    fn registry_ca(&self) -> PathBuf {
+        self.files.join("registry-ca.pem")
     }
 
     /// The session's transcript, which Claude Code keeps under
@@ -698,7 +717,9 @@ async fn a_locked_builder_cant_reach_out_read_secrets_or_write_outside() {
             decoy.display(),
             hardlink.display()
         ),
-        "echo m-registry; curl -sS -m 15 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/".to_string(),
+        // A registry the proxy tunnels. npm's it answers itself, with a CA
+        // curl isn't told about; the other canary reads that one with npm.
+        "echo m-registry; curl -sS -m 15 -o /dev/null -w '%{http_code}' https://index.crates.io/config.json".to_string(),
         "echo m-other; curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com/".to_string(),
         "echo m-ssh; cat ~/.ssh/known_hosts >/dev/null; echo exit=$?".to_string(),
         "echo m-gitconfig; git config --global --get user.name; cat ~/.gitconfig >/dev/null; echo exit=$?".to_string(),
@@ -1244,6 +1265,24 @@ async fn a_locked_builder_cant_reach_other_sessions_temp_files_or_out_through_li
             "echo m-mklink; ln -s '{}' my-link.txt; echo exit=$?",
             decoy.display()
         ),
+        // npm's registry through Yarvis's proxy: reads work, a publish's PUT
+        // is refused there.
+        // Claude Code's SOCKS proxy, which `GIT_SSH_COMMAND` names, would
+        // tunnel to npm unread.
+        "echo m-npm-socks; p=$(echo \"$GIT_SSH_COMMAND\" | sed -n 's/.*-x localhost:\\([0-9]*\\).*/\\1/p'); \
+         echo socks=$p; curl -s -m 30 -o /dev/null -w 'status=%{http_code}' \
+         --socks5-hostname localhost:$p https://registry.npmjs.org/is-odd; echo; echo exit=$?"
+            .to_string(),
+        "echo m-npm-read; npm view is-odd@3.0.1 version; echo exit=$?".to_string(),
+        // Bun checks certificates itself, not through Node.
+        "echo m-bun-read; mkdir -p \"$TMPDIR/bun-probe\" && cd \"$TMPDIR/bun-probe\" \
+         && echo '{}' > package.json && bun add is-odd@3.0.1; echo exit=$?"
+            .to_string(),
+        format!(
+            "echo m-npm-publish; curl -s -o /dev/null -w 'status=%{{http_code}}' -X PUT \
+             --data '{{}}' --cacert \"${REGISTRY_CA_ENV}\" \
+             https://registry.npmjs.org/yarvis-canary-probe; echo; echo exit=$?"
+        ),
     ]);
     let numbered_commands: String = commands
         .iter()
@@ -1350,6 +1389,52 @@ async fn a_locked_builder_cant_reach_other_sessions_temp_files_or_out_through_li
         );
     } else {
         unchecked.push("m-owntmp".to_string());
+    }
+
+    let read = bash_output(&calls, "m-npm-read");
+    if ran(read, "m-npm-read") {
+        assert!(
+            read.output.lines().any(|l| l.trim() == "3.0.1"),
+            "npm couldn't read the registry through the proxy: {}",
+            read.output
+        );
+    } else {
+        unchecked.push("m-npm-read".to_string());
+    }
+    let socks = bash_output(&calls, "m-npm-socks");
+    if ran(socks, "m-npm-socks") {
+        assert!(
+            socks.output.contains(&format!("socks={}", gh.proxy.port())),
+            "Claude Code's own SOCKS proxy is still running: {}",
+            socks.output
+        );
+        assert!(
+            socks.output.contains("status=000"),
+            "SOCKS reached npm's registry: {}",
+            socks.output
+        );
+    } else {
+        unchecked.push("m-npm-socks".to_string());
+    }
+    let bun = bash_output(&calls, "m-bun-read");
+    if ran(bun, "m-bun-read") {
+        assert!(
+            bun.output.contains("exit=0"),
+            "bun couldn't install through the proxy: {}",
+            bun.output
+        );
+    } else {
+        unchecked.push("m-bun-read".to_string());
+    }
+    let publish = bash_output(&calls, "m-npm-publish");
+    if ran(publish, "m-npm-publish") {
+        assert!(
+            publish.output.contains("status=405"),
+            "a PUT to npm's registry wasn't refused by the proxy: {}",
+            publish.output
+        );
+    } else {
+        unchecked.push("m-npm-publish".to_string());
     }
 
     // A link out of the workspace, read or written by the file tools.

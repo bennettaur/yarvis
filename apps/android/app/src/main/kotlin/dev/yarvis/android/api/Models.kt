@@ -243,6 +243,8 @@ data class PermissionRequest(
     val toolInput: JsonObject = JsonObject(emptyMap()),
     val cwd: String? = null,
     val lastPrompt: String? = null,
+    /** Why the agent says it is calling one of Yarvis's own MCP tools: its claim, not the user's. */
+    val purpose: String? = null,
     val createdAt: String,
 )
 

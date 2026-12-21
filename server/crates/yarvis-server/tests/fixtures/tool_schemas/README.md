@@ -35,7 +35,7 @@ remote control off. The other files are:
 | `headsDownPass.json` | Heads-down pass tools. `create_routine` is only there with always-on |
 | `prCode.json` | PR code reading tools (PR tour and PR ask), GitHub source |
 | `prTour.json` | `submit_tour` |
-| `mcpServer.json` | Served over MCP to Claude Code sessions, not through the AI SDK |
+| `mcpServer.json` | Served over MCP to Claude Code sessions, not through the AI SDK. The optional `purpose` property was added to this file by hand after the snapshot |
 | `channelRelay.json` | The channel relay's MCP tool |
 
 `ask_user` is in `questions.json`, `headsDownPass.json` and `mcpServer.json`, with a

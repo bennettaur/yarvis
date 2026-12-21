@@ -32,6 +32,7 @@ import {
   startHeadsDown,
   stopHeadsDown,
   type WorkStream,
+  wakeHeadsDown,
 } from "../../lib/headsDown";
 import { combineResources, primeCache, useCachedResource } from "../../lib/resourceCache";
 import {
@@ -273,6 +274,17 @@ function RunHeader({
             </div>
           </div>
           <div className="flex shrink-0 items-start gap-2">
+            {run.pausedAt === null && (
+              <button
+                type="button"
+                disabled={busy || working || dailyLimitReached(state)}
+                onClick={() => void runAction(wakeHeadsDown)}
+                title="Run a pass now instead of sleeping on"
+                className="rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                Wake up now
+              </button>
+            )}
             {run.pausedAt !== null && (
               <ClearButton disabled={busy} onClear={() => void runAction(clearHeadsDown)} />
             )}

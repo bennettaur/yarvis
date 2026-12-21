@@ -12,6 +12,7 @@ import {
   ptyExists,
   startClaudeSession,
 } from "../lib/pty";
+import { visitPlace } from "../lib/recentPlaces";
 import { createRepo, listRepoBranches, listRepos, type Repo } from "../lib/repos";
 import { primeCache, useCachedResource } from "../lib/resourceCache";
 import { BUILTIN_HARNESS_ID } from "../lib/settings";
@@ -275,6 +276,13 @@ export default function WorkspacesPanel({
     setViewedWorkspace(selectedId);
     return () => setViewedWorkspace(null);
   }, [selectedId]);
+
+  // Feeds the quick switcher's recent list and its "back to the previous one".
+  useEffect(() => {
+    if (!selectedId || creating) return;
+    visitPlace({ kind: "workspace", id: selectedId });
+    return () => visitPlace(null);
+  }, [selectedId, creating]);
 
   // Honor a cross-tab open request (Issues "Start work"): select the workspace.
   // Nothing about the kick-off rides along — the server holds the prompt on the
@@ -572,7 +580,7 @@ function NewWorkspaceForm({
 }) {
   const [name, setName] = useState(prefill?.name ?? "");
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  // repo id -> chosen existing branch ("" means cut a fresh branch).
+  // repo id -> existing branch, picked or typed ("" means cut a fresh branch).
   const [selectedBranchByRepo, setSelectedBranchByRepo] = useState<Record<string, string>>({});
   // repo id -> its fetched remote branches, or a loading/error sentinel.
   const [remoteBranchesByRepo, setRemoteBranchesByRepo] = useState<
@@ -609,7 +617,7 @@ function NewWorkspaceForm({
   }, [log]);
 
   // Fetch a repo's remote branches once, when it's first selected, so the
-  // existing-branch dropdown can be populated without an upfront fetch per repo.
+  // branch field can suggest them without an upfront fetch per repo.
   const loadBranches = (id: string) => {
     setRemoteBranchesByRepo((prev) => (prev[id] ? prev : { ...prev, [id]: "loading" }));
     listRepoBranches(id)
@@ -638,7 +646,8 @@ function NewWorkspaceForm({
     // branch" default so the map carries just the existing-branch picks.
     const existingBranches: Record<string, string> = {};
     for (const id of selected) {
-      if (selectedBranchByRepo[id]) existingBranches[id] = selectedBranchByRepo[id]!;
+      const branch = selectedBranchByRepo[id]?.trim();
+      if (branch) existingBranches[id] = branch;
     }
     try {
       const ws = await createWorkspace({
@@ -751,13 +760,16 @@ function NewWorkspaceForm({
                         />
                         {branches === "loading" && <span className="text-zinc-500">loading…</span>}
                         {branches === "error" && (
-                          <button
-                            type="button"
-                            onClick={() => loadBranches(repo.id)}
-                            className="text-indigo-400 hover:text-indigo-300"
-                          >
-                            retry
-                          </button>
+                          <>
+                            <span className="text-zinc-500">couldn't list branches</span>
+                            <button
+                              type="button"
+                              onClick={() => loadBranches(repo.id)}
+                              className="text-indigo-400 hover:text-indigo-300"
+                            >
+                              retry
+                            </button>
+                          </>
                         )}
                       </div>
                     )}
