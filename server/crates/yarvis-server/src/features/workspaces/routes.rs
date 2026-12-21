@@ -360,6 +360,7 @@ pub fn router() -> Router<AppState> {
         .merge(views::router())
         .route("/", get(list_workspaces).post(create_workspace))
         .route("/for-pr", get(workspace_for_pr))
+        .route("/agent-activity", get(agent_activity))
         .route("/{id}", get(get_workspace).patch(rename_workspace))
         .route("/{id}/provision", post(provision))
         .route("/{id}/ignore-error", post(ignore_error))
@@ -384,6 +385,14 @@ async fn list_workspaces(
         .await
         .map_err(ApiError::from)?;
     Ok(Json(json!(rows)))
+}
+
+/// Which workspaces' agents are working or blocked on a permission prompt,
+/// keyed by workspace id. Polled every few seconds, so it stays free of PR and
+/// repo reads.
+async fn agent_activity(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let activity = super::agent_busy::workspaces_agent_activity(&state, db(&state)?).await?;
+    Ok(Json(json!(activity)))
 }
 
 /// The active workspace (if any) a PR was raised from, so the PR view can link

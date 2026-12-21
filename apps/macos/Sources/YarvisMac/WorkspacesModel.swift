@@ -10,6 +10,9 @@ final class WorkspacesModel {
     private let client: YarvisClient
 
     var workspaces: [WorkspaceSummary] = []
+    /// Which workspaces' agents are working or blocked. A failed read keeps
+    /// the last answer: the indicator is a glance, not worth an error.
+    var agentActivity: [String: WorkspaceAgentActivity] = [:]
     var selectedId: String? {
         didSet {
             serverDefaults.set(selectedId, Self.selectedKey)
@@ -40,6 +43,7 @@ final class WorkspacesModel {
     /// so switching workspaces keeps each one's scrollback.
     private var surfaces: [String: TerminalSurfaceModel] = [:]
     private var pollTask: Task<Void, Never>?
+    private var activityTask: Task<Void, Never>?
     private var activationTask: Task<Void, Never>?
     /// Selected ids already checked against the server, so a missing one is
     /// looked up once rather than on every poll.
@@ -60,6 +64,8 @@ final class WorkspacesModel {
     func stop() {
         pollTask?.cancel()
         pollTask = nil
+        activityTask?.cancel()
+        activityTask = nil
         activationTask?.cancel()
         activationTask = nil
         detail?.stop()
@@ -116,6 +122,7 @@ final class WorkspacesModel {
     /// The page came on screen: read the list now rather than at the next tick.
     func appeared() {
         Task { await refresh(background: true) }
+        Task { await refreshAgentActivity() }
         detail?.appeared()
     }
 
@@ -177,6 +184,20 @@ final class WorkspacesModel {
                 if self.pageVisible { await self.refresh(background: true) }
             }
         }
+        // Its own, faster loop, matching the web's 5s: a turn starting or
+        // ending is what the indicator is for, and this read is cheap.
+        activityTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled else { return }
+                if self.pageVisible { await self.refreshAgentActivity() }
+            }
+        }
+    }
+
+    private func refreshAgentActivity() async {
+        guard let fresh = try? await client.workspaceAgentActivity() else { return }
+        if fresh != agentActivity { agentActivity = fresh }
     }
 
     /// A selected id missing from the list may be brand new (a workspace an

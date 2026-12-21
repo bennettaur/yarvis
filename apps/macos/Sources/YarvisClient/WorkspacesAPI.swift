@@ -22,6 +22,13 @@ extension YarvisClient {
         try await get([WorkspaceSummary].self, Self.sidecar("/api/workspaces\(badges ? "?badges=1" : "")"))
     }
 
+    /// The workspaces whose running agent is working or blocked, keyed by id.
+    /// A value this build doesn't know is dropped rather than failing the read.
+    public func workspaceAgentActivity() async throws -> [String: WorkspaceAgentActivity] {
+        let raw = try await get([String: String].self, Self.sidecar("/api/workspaces/agent-activity"))
+        return raw.compactMapValues(WorkspaceAgentActivity.init(rawValue:))
+    }
+
     /// One workspace. `viewing` keeps its PRs fresh on the server; send it
     /// only while the window is in front.
     public func workspace(id: String, viewing: Bool) async throws -> WorkspaceDetail {
