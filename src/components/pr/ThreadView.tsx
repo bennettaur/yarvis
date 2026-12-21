@@ -4,6 +4,17 @@ import { openExternal } from "../../lib/url";
 import Markdown from "../Markdown";
 
 /**
+ * A `suggestion` block for `lines`. The fence is one backtick longer than any
+ * run inside the lines, so code that has its own fence (a Markdown file) can't
+ * close the block early.
+ */
+export function suggestionBlock(lines: string): string {
+  const longest = Math.max(0, ...(lines.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}suggestion\n${lines}\n${fence}\n`;
+}
+
+/**
  * A text box with submit and cancel, used for a new line comment and for a
  * reply. `onSubmit` rejecting keeps the text and shows the error, so a failed
  * post never loses what the reviewer wrote.
@@ -14,6 +25,7 @@ export function CommentComposer({
   label,
   placeholder = "Leave a comment…",
   submitLabel = "Comment",
+  suggestion,
 }: {
   onSubmit: (body: string) => Promise<void>;
   onCancel: () => void;
@@ -21,6 +33,11 @@ export function CommentComposer({
   label?: string;
   placeholder?: string;
   submitLabel?: string;
+  /**
+   * The commented lines' current text. When set, "Suggest change" inserts it
+   * as a `suggestion` block for the reviewer to edit, which GitHub can apply.
+   */
+  suggestion?: string;
 }) {
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
@@ -44,6 +61,22 @@ export function CommentComposer({
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
+  };
+
+  const insertSuggestion = (text: string) => {
+    const box = textareaRef.current;
+    const at = box?.selectionStart ?? body.length;
+    const before = body.slice(0, at);
+    const lead = before === "" || before.endsWith("\n") ? "" : "\n";
+    const block = lead + suggestionBlock(text);
+    setBody(before + block + body.slice(at));
+    // The cursor lands at the end of the suggested lines, just before the
+    // newline that opens the closing fence.
+    const cursor = before.length + block.lastIndexOf("\n", block.length - 2);
+    requestAnimationFrame(() => {
+      box?.focus();
+      box?.setSelectionRange(cursor, cursor);
+    });
   };
 
   return (
@@ -74,6 +107,17 @@ export function CommentComposer({
         >
           Cancel
         </button>
+        {suggestion !== undefined && (
+          <button
+            type="button"
+            onClick={() => insertSuggestion(suggestion)}
+            disabled={busy}
+            title="Insert the selected lines as a suggestion the author can apply on GitHub"
+            className="ml-auto rounded-md border border-zinc-700 px-3 py-1 text-xs hover:bg-zinc-800"
+          >
+            Suggest change
+          </button>
+        )}
       </div>
     </div>
   );

@@ -33,6 +33,14 @@ final class WorkspaceDiffModel {
     var draft = ""
     var composeError: String?
     private(set) var saving = false
+    /// Showing a markdown file rendered rather than as its diff.
+    var preview = false {
+        didSet { if preview && !oldValue { loadPreview() } }
+    }
+    /// The worktree's current copy, read only while the preview shows.
+    private(set) var previewFile: WorkspaceFile?
+    private(set) var previewError: String?
+    private var previewTask: Task<Void, Never>?
     private var tasks: [Task<Void, Never>] = []
     /// What the document was last built from, so a layout change rebuilds it
     /// without reading again.
@@ -58,9 +66,12 @@ final class WorkspaceDiffModel {
     func stop() {
         tasks.forEach { $0.cancel() }
         tasks = []
+        previewTask?.cancel()
     }
 
     var commentable: Bool { worktree == nil }
+
+    var canPreview: Bool { isMarkdownPath(path) }
 
     var comments: [ReviewComment] { commentable ? detail.comments(repo: workspaceRepoId, path: path) : [] }
 
@@ -87,6 +98,23 @@ final class WorkspaceDiffModel {
         }
         refreshTask = task
         tasks.append(task)
+        if preview { loadPreview() }
+    }
+
+    /// Replaces any read still running, so a slow older one can't land last.
+    private func loadPreview() {
+        previewTask?.cancel()
+        previewTask = Task {
+            do {
+                let file = try await client.readWorkspaceFile(id: workspaceId, repo: workspaceRepoId, path: path,
+                                                              worktree: worktree)
+                guard !Task.isCancelled else { return }
+                previewFile = file
+                previewError = nil
+            } catch {
+                if !Task.isCancelled { previewError = error.localizedDescription }
+            }
+        }
     }
 
     /// The file's text on disk, "" for a deleted file, or nil when the code

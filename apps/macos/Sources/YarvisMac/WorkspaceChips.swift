@@ -36,6 +36,30 @@ struct WorkspaceStatusChip: View {
     }
 }
 
+/// A small spinner while a workspace's agent works, or an orange ring while it
+/// waits on a permission prompt. Nothing when it is idle.
+struct AgentActivityIndicator: View {
+    let activity: WorkspaceAgentActivity?
+
+    var body: some View {
+        switch activity {
+        case .working:
+            ProgressView()
+                .controlSize(.mini)
+                .help(WorkspaceAgentActivity.working.label)
+                .accessibilityLabel(WorkspaceAgentActivity.working.label)
+        case .blocked:
+            Circle()
+                .strokeBorder(.orange, lineWidth: 1.5)
+                .frame(width: 9, height: 9)
+                .help(WorkspaceAgentActivity.blocked.label)
+                .accessibilityLabel(WorkspaceAgentActivity.blocked.label)
+        case nil:
+            EmptyView()
+        }
+    }
+}
+
 /// Marks a build whose code lives in its container, with no checkout here.
 struct InContainerChip: View {
     var body: some View {
@@ -118,5 +142,77 @@ struct CopyButton: View {
         .buttonStyle(.borderless)
         .controlSize(.small)
         .help(help)
+    }
+}
+
+/// Lays its children out left to right, starting a new row when the next
+/// one doesn't fit, so a narrow window wraps a header rather than cutting it.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = arrange(width: bounds.width, subviews).frames
+        for (subview, frame) in zip(subviews, frames) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                          proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    /// Each child gets its ideal width, capped at the row's, and rows are as
+    /// tall as their tallest child, with children centred in them.
+    private func arrange(width: CGFloat, _ subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+        var frames: [CGRect] = []
+        var rowStart = 0
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var widest: CGFloat = 0
+
+        func finishRow() {
+            for i in rowStart..<frames.count {
+                frames[i].origin.y = y + (rowHeight - frames[i].height) / 2
+            }
+            y += rowHeight
+        }
+
+        for subview in subviews {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let size = ideal.width > width
+                ? subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+                : ideal
+            if x > 0, x + size.width > width {
+                finishRow()
+                y += lineSpacing
+                rowStart = frames.count
+                x = 0
+                rowHeight = 0
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: 0), size: size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            widest = max(widest, x - spacing)
+        }
+        if !frames.isEmpty { finishRow() }
+        return (frames, CGSize(width: width.isFinite ? min(widest, width) : widest, height: y))
+    }
+}
+
+/// A small icon button for removing something, labelled for VoiceOver.
+struct RemoveButton: View {
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark").font(.caption2)
+        }
+        .buttonStyle(.borderless)
+        .help(label)
+        .accessibilityLabel(label)
     }
 }

@@ -165,7 +165,7 @@ private struct ChangesView: View {
                 }
                 .listStyle(.plain)
             } else if let error = model.sideError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                SideLoadError(model: model, error: error)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -223,7 +223,7 @@ private struct FilesView: View {
                 }
                 .listStyle(.plain)
             } else if let error = model.sideError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                SideLoadError(model: model, error: error)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -255,24 +255,36 @@ private struct FileRow: View {
 private struct CommentsView: View {
     let model: WorkspaceDetailModel
     @State private var feedback: String?
+    @State private var includePrThreads = true
+
+    /// Changes when a repo's PR does, so the readers are matched again.
+    private var prKey: String {
+        (model.detail?.repos ?? []).map { "\($0.id):\($0.pr?.prNumber ?? 0):\($0.pr?.prUrl ?? "")" }
+            .joined(separator: ",")
+    }
 
     var body: some View {
         let comments = model.comments
         let open = comments.filter { !$0.isResolved }.count
         let resolved = comments.count - open
+        let prOpenCount = model.prThreadGroups.reduce(0) { $0 + openPrThreads($1.threads).count }
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("\(open) open\(resolved > 0 ? " · \(resolved) resolved" : "")").font(.caption)
                 Spacer()
+                if prOpenCount > 0 {
+                    Toggle("Include PR threads", isOn: $includePrThreads)
+                        .toggleStyle(.checkbox).controlSize(.small)
+                }
                 Button(feedback ?? "Copy for Claude") {
-                    feedback = model.copyCommentsForClaude() ? "Copied" : "Copying failed"
+                    feedback = model.copyCommentsForClaude(includePrThreads: includePrThreads) ? "Copied" : "Copying failed"
                     Task {
                         try? await Task.sleep(for: .seconds(1.5))
                         feedback = nil
                     }
                 }
                 .controlSize(.small)
-                .disabled(open == 0)
+                .disabled(open == 0 && (!includePrThreads || prOpenCount == 0))
             }
             if let error = model.commentsError {
                 Text(error).font(.caption).foregroundStyle(.red)
@@ -286,7 +298,81 @@ private struct CommentsView: View {
                     ForEach(comments) { comment in
                         ReviewCommentCard(model: model, comment: comment, showsLocation: true)
                     }
+                    ForEach(model.prThreadSources, id: \.ref) { source in
+                        Divider()
+                        WorkspacePrThreadsSection(source: source)
+                    }
                 }
+            }
+        }
+        .task(id: prKey) { model.syncPrThreadSources() }
+    }
+}
+
+/// One pull request's review threads and conversation, read from its
+/// provider, under the workspace's own comments.
+private struct WorkspacePrThreadsSection: View {
+    let source: WorkspacePrThreadsSource
+    @State private var showResolved = false
+
+    var body: some View {
+        let detail = source.detail.value
+        let threads = detail?.reviewThreads ?? []
+        let open = openPrThreads(threads)
+        let resolved = threads.filter(\.isResolved)
+        let conversation = detail?.conversation ?? []
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Pull request ·").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text(source.label).font(.caption.monospaced())
+                if detail != nil {
+                    Text("\(open.count) open\(resolved.isEmpty ? "" : " · \(resolved.count) resolved")")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Refresh") { source.loadDetail(force: true) }
+                    .controlSize(.small)
+                    .disabled(source.detail.loading)
+            }
+            if let error = source.detail.error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if let detail {
+                if threads.isEmpty && conversation.isEmpty {
+                    Text("No comments on the pull request yet.").font(.caption).foregroundStyle(.secondary)
+                }
+                if detail.reviewThreadsTruncated == true {
+                    Text("Only the first \(threads.count) review threads are shown.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(open) { thread in
+                    PrThreadView(pr: source, thread: thread, showsLocation: true)
+                }
+                if !resolved.isEmpty {
+                    Button("\(showResolved ? "Hide" : "Show") \(resolved.count) resolved") { showResolved.toggle() }
+                        .buttonStyle(.link).font(.caption)
+                }
+                if showResolved {
+                    ForEach(resolved) { thread in
+                        PrThreadView(pr: source, thread: thread, showsLocation: true)
+                    }
+                }
+                if !conversation.isEmpty {
+                    Text("Conversation").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    ForEach(Array(conversation.enumerated()), id: \.offset) { _, comment in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(comment.author).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            MarkdownText(comment.body).textSelection(.enabled)
+                        }
+                        .padding(8)
+                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    if detail.conversationTruncated == true {
+                        Text("Only the first comments are shown.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } else if source.detail.error == nil {
+                ProgressView().controlSize(.small)
             }
         }
     }
@@ -316,8 +402,7 @@ struct ReviewCommentCard: View {
                 Spacer()
                 Button(comment.isResolved ? "Reopen" : "Resolve") { model.setResolved(comment, !comment.isResolved) }
                     .buttonStyle(.borderless).controlSize(.small)
-                Button("×") { model.deleteComment(comment) }
-                    .buttonStyle(.borderless).help("Delete this comment")
+                RemoveButton(label: "Delete this comment") { model.deleteComment(comment) }
             }
             Text(comment.body)
                 .font(.callout)
@@ -784,6 +869,19 @@ private struct StackLayers: View {
         Task {
             defer { opening = false }
             do { try await review.openPr(entry.ref) } catch { openError = error.localizedDescription }
+        }
+    }
+}
+
+/// A Changes or All files list that couldn't load, with a way to ask again.
+private struct SideLoadError: View {
+    let model: WorkspaceDetailModel
+    let error: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(error).font(.caption).foregroundStyle(.red)
+            Button("Retry", action: model.retrySide).controlSize(.small)
         }
     }
 }

@@ -22,6 +22,13 @@ extension YarvisClient {
         try await get([WorkspaceSummary].self, Self.sidecar("/api/workspaces\(badges ? "?badges=1" : "")"))
     }
 
+    /// The workspaces whose running agent is working or blocked, keyed by id.
+    /// A value this build doesn't know is dropped rather than failing the read.
+    public func workspaceAgentActivity() async throws -> [String: WorkspaceAgentActivity] {
+        let raw = try await get([String: String].self, Self.sidecar("/api/workspaces/agent-activity"))
+        return raw.compactMapValues(WorkspaceAgentActivity.init(rawValue:))
+    }
+
     /// One workspace. `viewing` keeps its PRs fresh on the server; send it
     /// only while the window is in front.
     public func workspace(id: String, viewing: Bool) async throws -> WorkspaceDetail {
@@ -69,6 +76,20 @@ extension YarvisClient {
     /// Tells the server the user ended the agent, so a restart doesn't resume it.
     public func stopWorkspaceAgent(id: String) async throws {
         try await send("POST", Self.workspacePath(id, "/agent/stop"))
+    }
+
+    public func linkWorkspaceTask(id: String, taskId: String) async throws {
+        try await send("POST", Self.workspacePath(id, "/tasks"), body: .object(["taskId": .string(taskId)]))
+    }
+
+    public func linkWorkspaceIssue(id: String, _ input: LinkIssueInput) async throws {
+        try await send("POST", Self.workspacePath(id, "/issues"), body: .object([
+            "provider": .string(input.provider),
+            "sourceKey": .string(input.sourceKey),
+            "externalId": .string(input.externalId),
+            "title": input.title.map(JSONValue.string) ?? .null,
+            "url": input.url.map(JSONValue.string) ?? .null,
+        ]))
     }
 
     public func unlinkWorkspaceTask(id: String, taskId: String) async throws {
@@ -163,6 +184,12 @@ extension YarvisClient {
 
     public func unlinkWorkspacePr(id: String, repo workspaceRepoId: String, number: Int) async throws {
         try await send("DELETE", Self.repoPath(id, workspaceRepoId, "/prs/\(number)"))
+    }
+
+    /// Makes the repo track the branch its worktree has checked out. Unlinks
+    /// the previous branch's PRs and searches for PRs again.
+    public func trackCurrentBranch(id: String, repo workspaceRepoId: String) async throws {
+        try await send("POST", Self.repoPath(id, workspaceRepoId, "/track-branch"))
     }
 
     /// Hands the PR's failing checks to the workspace's coding agent. A

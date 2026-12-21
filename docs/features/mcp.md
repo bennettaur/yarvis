@@ -105,9 +105,11 @@ Whether it needs approval:
 - **Ask** (the default). Each call raises the approval bar above the chat's
   message box. It shows the call at the front of the queue and how many are
   waiting. **Approve** (`A`) and **Deny** (`D`) answer it, and **Arguments**
-  shows what the tool was called with. If you leave the chat while a call
-  waits, the bar floats in the bottom right of every page until you answer it
-  (with the buttons; the keys only work in the chat itself).
+  shows what the tool was called with. **Deny** is on the left and the buttons
+  that approve are on the right, so one isn't clicked by mistake for the other.
+  If you leave the chat while a call waits, the bar floats in the bottom right of
+  every page until you answer it (with the buttons; the keys only work in the
+  chat itself).
 - **Auto.** Runs without asking. **Always allow** on the approval bar sets
   this for that tool. A button at the top of each open MCP server group
   auto-approves, or asks for, every tool on that server.
@@ -332,6 +334,31 @@ alone. The caller also has to send the session key and token of one of that
 workspace's own terminals, so a client holding only the MCP token, or a session
 in another workspace, doesn't get it. A session started from a terminal Yarvis
 didn't open has no session token, so it doesn't get the tool either.
+
+### Tracking the checked-out branch
+
+A workspace session that can use `add_worktree` also gets
+`track_current_branch`. It is for when the agent creates and checks out a new
+branch in a repo's own worktree, such as one stacked on the branch the
+workspace started on. It makes the workspace track that branch, so Yarvis
+shows its PR, diff and sync. See
+[Workspaces](workspaces.md#tracking-a-new-branch).
+
+| Argument | What it is |
+| --- | --- |
+| `repo` | The repo's folder in the workspace, or its name |
+
+The branch comes from git, never from the agent. It answers with
+`previousBranch`, `branch`, `changed` (false when nothing needed to change) and
+`unlinkedPrs`, the PRs from the previous branch it unlinked. It refuses a
+detached HEAD, the repo's base or default branch, a branch that isn't in the
+local clone, and a branch another active workspace uses. The agent is held to
+more than the button: the new branch has to be stacked on the one the
+workspace tracks (it contains that branch's commits), and it can't be a branch
+any workspace has used, archived ones included, or one of this workspace's
+added worktrees. A PR the user unlinked stays unlinked. Like `add_worktree`,
+it needs one of the workspace's own terminals, because it widens the sandbox
+to the new branch.
 
 ### Factory steps
 

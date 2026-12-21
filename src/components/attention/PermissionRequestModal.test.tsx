@@ -85,6 +85,13 @@ describe("PermissionRequestModal", () => {
     expect(text).toContain("/Users/me/ws/fix-the-api");
   });
 
+  it("puts Deny first, apart from Approve", async () => {
+    queue = [REQUEST];
+    const host = await mount();
+    expect(button(host, "Deny").parentElement?.firstElementChild?.textContent).toBe("Deny");
+    expect(button(host, "Approve").parentElement?.textContent).not.toContain("Deny");
+  });
+
   it("shows the purpose a call to a Yarvis tool gives", async () => {
     queue = [
       {

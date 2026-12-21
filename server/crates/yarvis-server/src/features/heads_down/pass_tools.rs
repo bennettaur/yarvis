@@ -228,7 +228,7 @@ impl From<AnnouncedRisk> for MergeRisk {
     }
 }
 
-const ANNOUNCE_MERGE: &str = "Call when a merge can go ahead now, right before you merge the PR, whether with a tool or by telling a workspace's session to. Not while the merge still waits on the user's approval: announce it on the pass that makes it. It pops up an alert over whatever the user has open; it doesn't merge anything or wait for them. Judge the risk from the files the PR changes first, and ask with ask_user instead when it is high or you can't tell.";
+const ANNOUNCE_MERGE: &str = "Call when a merge can go ahead now, right before you merge the PR yourself, with a merge tool or the auto-merge, merge queue, label or comment a playbook names. Not while the merge still waits on the user's approval: announce it on the pass that makes it. It pops up an alert over whatever the user has open; it doesn't merge anything or wait for them. Judge the risk from the files the PR changes first, and ask with ask_user instead when it is high or you can't tell.";
 
 fn announce_merge_tool(deps: PassToolDeps) -> Arc<dyn Tool> {
     typed_tool(

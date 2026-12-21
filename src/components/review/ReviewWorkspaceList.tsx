@@ -23,18 +23,24 @@ export function ago(iso: string | null, now = Date.now()): string {
   return `${Math.round(hours / 24)}d ago`;
 }
 
-const opened = (w: ReviewWorkspaceSummary) => w.lastOpenedAt ?? w.createdAt;
+/**
+ * The list's order: newest workspace first. Opening one doesn't move it, so
+ * a workspace stays where the user last saw it.
+ */
+export function sortReviewWorkspaces(list: ReviewWorkspaceSummary[]): ReviewWorkspaceSummary[] {
+  return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
 
 /**
  * The Review tab's front page: paste a PR to review it, or pick up a review
- * workspace where it was left, most recently opened first.
+ * workspace where it was left, newest first.
  */
 export default function ReviewWorkspaceList({ onSelect }: { onSelect: (id: string) => void }) {
   const [showArchived, setShowArchived] = useState(false);
   const { data, error, refreshing } = useReviewWorkspaces(showArchived);
   const [actionError, setActionError] = useState<string | null>(null);
   const [archiving, setArchiving] = useState<ReviewWorkspaceSummary | null>(null);
-  const all = [...(data ?? [])].sort((a, b) => opened(b).localeCompare(opened(a)));
+  const all = sortReviewWorkspaces(data ?? []);
   const shown = showArchived ? all : all.filter((w) => w.status !== "archived");
 
   const attempt = async (op: () => Promise<void>) => {

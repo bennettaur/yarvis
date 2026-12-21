@@ -18,7 +18,9 @@ import { primeCache, useCachedResource } from "../lib/resourceCache";
 import { BUILTIN_HARNESS_ID } from "../lib/settings";
 import { listTasks, type Task } from "../lib/tasks";
 import { openExternal } from "../lib/url";
+import { useWorkspaceAgentActivity } from "../lib/useWorkspaceAgentActivity";
 import {
+  type AgentActivity,
   createWorkspace,
   getWorkspace,
   idleDays,
@@ -46,6 +48,7 @@ import TerminalTabs, {
 } from "./shell/terminalTabs/TerminalTabs";
 import TerminalPanel from "./TerminalPanel";
 import WorkspaceSidePanel from "./WorkspaceSidePanel";
+import AgentActivityIndicator from "./workspaces/AgentActivityIndicator";
 import ArchiveDialog from "./workspaces/ArchiveDialog";
 import ArchivedView from "./workspaces/ArchivedView";
 import {
@@ -389,6 +392,7 @@ export default function WorkspacesPanel({
 
   const groups = useMemo(() => groupWorkspaces(visibleItems), [visibleItems]);
   const workspacesNeedingAttention = useAttentionWorkspaceIds();
+  const agentActivity = useWorkspaceAgentActivity();
 
   const beginNew = () => {
     setCreating(true);
@@ -480,6 +484,9 @@ export default function WorkspacesPanel({
                         <span className={`truncate ${idleForDays !== null ? "opacity-60" : ""}`}>
                           {ws.name}
                         </span>
+                        {ws.mainPrNumber != null && (
+                          <span className="shrink-0 text-xs text-zinc-500">#{ws.mainPrNumber}</span>
+                        )}
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
                         {idleForDays !== null && (
@@ -490,6 +497,7 @@ export default function WorkspacesPanel({
                             idle {idleForDays}d
                           </span>
                         )}
+                        <AgentActivityIndicator activity={agentActivity[ws.id]} />
                         <WorkspacePrBadges prs={ws.prs} />
                         {ws.codeInContainer && <InContainerBadge />}
                         <StatusBadge status={ws.status} />
@@ -538,6 +546,7 @@ export default function WorkspacesPanel({
           focusSession={focusSession?.id === selectedId ? focusSession.sessionKey : undefined}
           onFocusSessionHandled={() => setFocusSession(null)}
           initialHarness={justCreated?.id === selectedId ? justCreated.harness : undefined}
+          agentActivity={agentActivity[selectedId]}
         />
       ) : (
         <div className="flex h-full items-center justify-center text-sm text-zinc-500">
@@ -932,6 +941,7 @@ function WorkspaceDetailView({
   focusSession,
   onFocusSessionHandled,
   initialHarness,
+  agentActivity,
 }: {
   id: string;
   onChanged: () => void;
@@ -943,6 +953,7 @@ function WorkspaceDetailView({
   /** The harness the New Workspace form picked, for a workspace created in
    * this session; the auto-started session runs on it instead of the default. */
   initialHarness?: string;
+  agentActivity?: AgentActivity;
 }) {
   const [detail, setDetail] = useState<WorkspaceDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1303,8 +1314,13 @@ function WorkspaceDetailView({
     <div className="relative flex h-full min-h-0 flex-col">
       <div className="shrink-0 border-b border-zinc-800 px-4 py-2">
         <div className="flex items-center gap-2">
-          <WorkspaceNameHeading name={detail.name} onRename={rename} />
+          <WorkspaceNameHeading
+            name={detail.name}
+            prNumber={detail.mainPrNumber}
+            onRename={rename}
+          />
           <StatusBadge status={detail.status} />
+          <AgentActivityIndicator activity={agentActivity} />
           {detail.codeInContainer && <InContainerBadge />}
           <span className="ml-auto truncate font-mono text-xs text-zinc-500">
             {detail.rootPath}
@@ -1567,8 +1583,12 @@ function WorkspaceDetailView({
                   initialTab="none"
                   openFileDiff={diffRequest}
                   onFileDiffOpened={() => setDiffRequest(null)}
+                  // Keyed by the file for the same reason as the editor below: a
+                  // reused instance would keep the previous file's diff and its
+                  // Preview choice on screen under the new file's name.
                   renderFileDiff={({ repoId, path, worktree }) => (
                     <WorkspaceFileDiff
+                      key={fileKey(repoId, path, worktree)}
                       workspaceId={detail.id}
                       repoId={repoId}
                       path={path}

@@ -272,10 +272,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `src/test/render.tsx`'s `renderToHtml`.
 - Server tests that touch storage hit a real Postgres. `Api::new()` in
   `server/crates/yarvis-server/tests/common/features.rs` is the pattern: each
-  test gets a fresh, migrated schema in `TEST_DATABASE_URL`
-  (`yarvis_db::testing::db`) and a device holding every scope, and sends
-  requests where clients send them (`/api/sidecar/api/...`). Anything stored in
-  `settings.json` is not in Postgres, so a fresh schema doesn't reset it:
+  test gets a fresh, migrated database, cloned from a template and dropped
+  when the test ends (`yarvis_db::testing::cloned_database`), and a device
+  holding every scope, and sends requests where clients send them
+  (`/api/sidecar/api/...`). The clone isn't the database
+  `TEST_DATABASE_URL` names, so a second connection to it takes the pool's own
+  `connect_options()`. A test that runs migrations, or opens several stores or
+  the binary on one schema, uses `new_schema()`, which is in
+  `TEST_DATABASE_URL`. Anything stored in
+  `settings.json` is not in Postgres, so a fresh database doesn't reset it:
   `yarvis_server::testing::state` gives each test its own `settings.json` in
   a temp folder, so a test never writes the user's real one.
 - Tests wait on the thing they assert, never on a fixed delay. CI runners are
@@ -475,7 +480,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   that PR when no workspace has it on its own branch. It can't remove a PR,
   bring back one the user unlinked (`relink` is the user route's alone), or
   make a PR count as on the workspace's branch, which archive's branch
-  deletion and routing trust. `get_failed_ci_log` asks for no token either:
+  deletion and routing trust. `track_current_branch` can change that branch,
+  so it needs a terminal's token like `add_worktree`: it moves the row to the
+  branch git reports checked out in the repo's own worktree, never a name the
+  caller gives, refuses the base, default and other workspaces' branches
+  (`track_branch.rs`), and unlinks the previous branch's PRs, which is the one
+  way an agent removes a linked PR (one the user unlinked stays). From an
+  agent it also takes only a branch stacked on the tracked one that no
+  workspace row, archived or not, has named (`assert_agent_may_track`), since
+  `add_worktree` never hands an agent an existing local branch.
+  `get_failed_ci_log` asks for no token either:
   it only reads, and only the failing checks' logs of a PR in one of that
   workspace's own GitHub repos, redacted and fenced. Bodies
   with `source = 'user'` go out unfenced, the one exception to the rule below,

@@ -5,6 +5,10 @@ description = "The Yarvis server: auth, devices, events, PTYs, secrets, settings
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+# The test databases in `store::testing`, for this crate's own tests.
+testing = ["yarvis-db/testing"]
+
 [dependencies]
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
@@ -82,5 +86,5 @@ zeroize = { version = "1", features = ["zeroize_derive", "serde"] }
 keyring = { version = "3", features = ["apple-native"] }
 
 [dev-dependencies]
-yarvis-db = { path = "../yarvis-db", features = ["testing"] }
+yarvis-server = { path = ".", features = ["testing"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }

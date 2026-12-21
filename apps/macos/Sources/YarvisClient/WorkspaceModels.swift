@@ -126,13 +126,16 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
     /// The build's code lives in a container: repo rows, but no checkout on this Mac.
     public var codeInContainer: Bool
     public var repos: [WorkspaceRepoDetail]
+    /// The PR number the title shows.
+    public var mainPrNumber: Int?
     public var tasks: [WorkspaceTask]
     public var issues: [IssueLink]
 
     public init(id: String, name: String, slug: String? = nil, status: String, rootPath: String,
                 summary: String? = nil, mergedPrUrl: String? = nil, error: String? = nil,
                 archivedAt: String? = nil, codeInContainer: Bool = false,
-                repos: [WorkspaceRepoDetail] = [], tasks: [WorkspaceTask] = [],
+                repos: [WorkspaceRepoDetail] = [], mainPrNumber: Int? = nil,
+                tasks: [WorkspaceTask] = [],
                 issues: [IssueLink] = []) {
         self.id = id
         self.name = name
@@ -145,6 +148,7 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
         self.archivedAt = archivedAt
         self.codeInContainer = codeInContainer
         self.repos = repos
+        self.mainPrNumber = mainPrNumber
         self.tasks = tasks
         self.issues = issues
     }
@@ -164,6 +168,7 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
         // Older servers don't send it.
         codeInContainer = try c.decodeIfPresent(Bool.self, forKey: .codeInContainer) ?? false
         repos = try c.decodeIfPresent([WorkspaceRepoDetail].self, forKey: .repos) ?? []
+        mainPrNumber = try c.decodeIfPresent(Int.self, forKey: .mainPrNumber)
         tasks = try c.decodeIfPresent([WorkspaceTask].self, forKey: .tasks) ?? []
         issues = try c.decodeIfPresent([IssueLink].self, forKey: .issues) ?? []
     }
@@ -171,7 +176,7 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
     /// The same workspace as the list carries it, for calls that take one.
     public var summaryRow: WorkspaceSummary {
         WorkspaceSummary(id: id, name: name, status: status, rootPath: rootPath,
-                         repoNames: repos.map(\.repo.name))
+                         repoNames: repos.map(\.repo.name), mainPrNumber: mainPrNumber)
     }
 }
 
@@ -260,13 +265,18 @@ public struct SyncStatus: Codable, Sendable, Equatable {
     public var baseBehind: Int
     public var hasRemote: Bool
     public var fetchError: String?
+    /// The branch the worktree has checked out; nil on a detached HEAD or
+    /// when git couldn't say.
+    public var checkedOutBranch: String?
 
-    public init(ahead: Int, behind: Int, baseBehind: Int, hasRemote: Bool, fetchError: String? = nil) {
+    public init(ahead: Int, behind: Int, baseBehind: Int, hasRemote: Bool, fetchError: String? = nil,
+                checkedOutBranch: String? = nil) {
         self.ahead = ahead
         self.behind = behind
         self.baseBehind = baseBehind
         self.hasRemote = hasRemote
         self.fetchError = fetchError
+        self.checkedOutBranch = checkedOutBranch
     }
 }
 

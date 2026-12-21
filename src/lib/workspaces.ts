@@ -81,6 +81,8 @@ export interface WorkspaceRepoDetail {
 
 export interface WorkspaceDetail extends Workspace {
   repos: WorkspaceRepoDetail[];
+  /** The PR number the title shows. */
+  mainPrNumber?: number | null;
   tasks: Task[];
   /** GitHub/JIRA issues linked to this workspace. */
   issues: IssueLink[];
@@ -91,6 +93,8 @@ export interface WorkspaceSummary extends Workspace {
   repoNames: string[];
   /** One entry per repo that has a PR; empty until the poller finds one. */
   prs: WorkspaceSummaryPr[];
+  /** The PR number the title shows; kept once archived. */
+  mainPrNumber?: number | null;
   /** Last time it was opened or its agent wrote to its transcript, else its creation; null when archived. */
   lastActiveAt: string | null;
 }
@@ -126,6 +130,12 @@ export interface WorkspaceRepoSync {
   hasRemote: boolean;
   /** Set when the pre-count fetch failed; counts are then last-known. */
   fetchError: string | null;
+  /**
+   * The branch the worktree has checked out; null on a detached HEAD or when
+   * git couldn't say. It differs from the repo's `branch` when work moved onto
+   * a new branch, which `trackCurrentBranch` makes the tracked one.
+   */
+  checkedOutBranch: string | null;
 }
 
 /** An active workspace a PR was raised from, for the PR-view backlink. */
@@ -207,6 +217,20 @@ export async function listWorkspaces({ showingBadges = false } = {}): Promise<Wo
   const badges = showingBadges && userIsLooking() ? "?badges=1" : "";
   const res = await sidecarFetch(`/api/workspaces${badges}`);
   if (!res.ok) return readError(res, "list workspaces");
+  return res.json();
+}
+
+/** What a workspace's agent looks to be doing; `blocked` is a pending permission prompt. */
+export type AgentActivity = "working" | "blocked";
+
+/**
+ * The workspaces whose running agent is working or blocked, keyed by id. An
+ * idle agent, or one not running, has no entry. The server infers this from
+ * the session's hooks and transcript writes, so it can lag a few seconds.
+ */
+export async function getAgentActivity(): Promise<Record<string, AgentActivity>> {
+  const res = await sidecarFetch("/api/workspaces/agent-activity");
+  if (!res.ok) return readError(res, "read agent activity");
   return res.json();
 }
 
@@ -437,6 +461,36 @@ export async function detectWorkspacePrs(workspaceId: string): Promise<DetectedP
   return (await res.json()).repos;
 }
 
+/** What `trackCurrentBranch` did. */
+export interface TrackedBranch {
+  repo: string;
+  previousBranch: string;
+  branch: string;
+  /** False when the repo already tracked the checked-out branch. */
+  changed: boolean;
+  /** PRs from the previous branch that were unlinked. */
+  unlinkedPrs: number[];
+  /** Why the PR search that follows didn't run; the poller searches later. */
+  detectError: string | null;
+}
+
+/**
+ * Makes a workspace repo track the branch its worktree has checked out, for
+ * work that moved onto a new branch. Unlinks the previous branch's PRs and
+ * searches for PRs again.
+ */
+export async function trackCurrentBranch(
+  workspaceId: string,
+  workspaceRepoId: string,
+): Promise<TrackedBranch> {
+  const res = await sidecarFetch(
+    `/api/workspaces/${workspaceId}/repos/${workspaceRepoId}/track-branch`,
+    { method: "POST" },
+  );
+  if (!res.ok) return readError(res, "track the checked-out branch");
+  return res.json();
+}
+
 /** Links one of a workspace repo's PRs by number, beside the ones it has. */
 export async function linkWorkspacePr(
   workspaceId: string,
@@ -471,6 +525,10 @@ export interface WorkspaceStack {
   /** Why GitHub didn't, when it didn't — the reason each layer's status is blank. */
   prStackError: string | null;
 }
+
+/** The cache key for a workspace repo's stack as read in its primary worktree. */
+export const workspaceStackKey = (workspaceId: string, workspaceRepoId: string): string =>
+  `workspaces:stack:${workspaceId}:${workspaceRepoId}`;
 
 /**
  * The stacked pull requests this repo's branch belongs to. The server reads
