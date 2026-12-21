@@ -36,9 +36,11 @@ public enum LogLevels {
 }
 
 extension YarvisClient {
-    /// The server's recent log lines, newest last. Blank filters are left out.
-    public func logs(minLevel: String, scope: String = "", contains: String = "") async throws -> LogPage {
-        let items = [("minLevel", minLevel), ("scope", scope), ("contains", contains)].filter { !$0.1.isEmpty }
+    /// The server's recent log lines, newest last. Blank filters are left out;
+    /// `limit` keeps only the newest that many.
+    public func logs(minLevel: String, scope: String = "", contains: String = "", limit: Int? = nil) async throws -> LogPage {
+        let items = [("minLevel", minLevel), ("scope", scope), ("contains", contains),
+                     ("limit", limit.map(String.init) ?? "")].filter { !$0.1.isEmpty }
         let query = items.map { "\($0.0)=\(encodeQueryValue($0.1))" }.joined(separator: "&")
         return try await get(LogPage.self, Self.sidecar("/api/logs?\(query)"))
     }

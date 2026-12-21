@@ -1,0 +1,54 @@
+import Markdown from "../Markdown";
+
+/**
+ * A two-way Diff/Preview switch for a markdown file's header. Clicks stop
+ * there: in the PR review the header is a `<summary>`, and a click that
+ * reached it would fold the file the reader just asked to read.
+ */
+export function DiffPreviewToggle({
+  preview,
+  onChange,
+}: {
+  preview: boolean;
+  onChange: (preview: boolean) => void;
+}) {
+  const option = (value: boolean, label: string, extra = "") => (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        onChange(value);
+      }}
+      aria-pressed={preview === value}
+      className={`px-2 py-0.5 ${extra} ${
+        preview === value ? "bg-zinc-800 text-zinc-200" : "hover:bg-zinc-800 hover:text-zinc-200"
+      }`}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <span className="flex shrink-0 overflow-hidden rounded border border-zinc-700 text-xs text-zinc-400">
+      {option(false, "Diff")}
+      {option(true, "Preview", "border-l border-zinc-700")}
+    </span>
+  );
+}
+
+/**
+ * A markdown file's new version, rendered. The text is the branch author's, so
+ * it goes through the same `Markdown` as everything else: no raw HTML, images
+ * shown as their address rather than fetched, links opening where they say.
+ */
+export function MarkdownPreview({ content }: { content: string }) {
+  return (
+    <div data-markdown-preview="" className="px-5 py-3">
+      {content.trim() ? (
+        <Markdown>{content}</Markdown>
+      ) : (
+        <p className="text-xs text-zinc-600">This file is empty.</p>
+      )}
+    </div>
+  );
+}

@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { requestOpenPr } from "../../lib/nav";
+import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import type { PrSummary } from "../../lib/pr/types";
 import { hasConflicts } from "../../lib/prGlance";
 import { repoPrRef } from "../../lib/repos";
@@ -16,6 +17,7 @@ import {
   workspaceRepoSync,
 } from "../../lib/workspaces";
 import CopyLinkButton from "../CopyLinkButton";
+import WorkspaceStackLayer, { multiLayerStack, useRepoStack } from "./WorkspaceStackLayer";
 
 const ROLLUP_LABEL: Record<CheckRollup, string> = {
   success: "✓ checks passing",
@@ -61,29 +63,18 @@ function useRepoSync(workspaceId: string, workspaceRepoId: string): WorkspaceRep
 
   useEffect(() => {
     let live = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const tick = async () => {
+    setSync(null);
+    const stop = pollWhileVisible(async () => {
       try {
         const next = await workspaceRepoSync(workspaceId, workspaceRepoId);
         if (live) setSync(next);
       } catch {
         // Leave the last-known counts in place on a transient failure.
-      } finally {
-        if (live && !document.hidden) timer = setTimeout(tick, SYNC_REFRESH_INTERVAL_MS);
       }
-    };
-    const onVisibility = () => {
-      if (!document.hidden && live && timer === null) void tick();
-    };
-
-    setSync(null);
-    void tick();
-    document.addEventListener("visibilitychange", onVisibility);
+    }, SYNC_REFRESH_INTERVAL_MS);
     return () => {
       live = false;
-      if (timer !== null) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
     };
   }, [workspaceId, workspaceRepoId]);
 
@@ -392,12 +383,16 @@ export default function WorkspacePrStatus({
   onPrsChanged: () => void;
 }) {
   const sync = useRepoSync(workspaceId, repo.id);
+  const stackResource = useRepoStack(workspaceId, repo);
+  const stack = multiLayerStack(stackResource);
 
   return (
     <div className="space-y-1 text-xs">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {showRepoName && <span className="font-medium text-zinc-300">{repo.repo.name}</span>}
-        {repo.prs.length === 0 && (
+        {/* A stack's layers are PRs the poller may not have linked, so the
+            stack line below speaks for the repo instead. */}
+        {repo.prs.length === 0 && !stack && (
           <span className="text-zinc-500">
             {repo.prsPolledAt ? "No PR yet" : "PR not polled yet"}
           </span>
@@ -410,6 +405,14 @@ export default function WorkspacePrStatus({
         {sync && <SyncChips sync={sync} />}
         <LinkPrControl workspaceId={workspaceId} repo={repo} onLinked={onPrsChanged} />
       </div>
+      {stack && (
+        <WorkspaceStackLayer
+          repo={repo}
+          stack={stack}
+          refreshing={stackResource.refreshing}
+          onRefresh={() => void stackResource.refresh()}
+        />
+      )}
       {repo.prs.map((pr) => (
         <PrRow
           key={pr.prNumber}

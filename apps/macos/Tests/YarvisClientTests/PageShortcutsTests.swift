@@ -12,3 +12,12 @@ import Testing
         #expect(digitShortcutPageIds(["review"] + ids).count == 9)
     }
 }
+
+@Suite struct MacShortcutGroupsTests {
+    @Test func noChordIsListedTwiceInAGroup() {
+        for group in macShortcutGroups {
+            let keys = group.shortcuts.map(\.keys)
+            #expect(Set(keys).count == keys.count, "\(group.title) lists a chord twice")
+        }
+    }
+}

@@ -342,7 +342,7 @@ async fn pr_files(
     let result = async {
         let az = client(&state).await?;
         let r = ref_from(path)?;
-        Ok(Json(az.pr_files(&r).await?).into_response())
+        Ok(Json(az.pr_files(&r).await?.files).into_response())
     }
     .await;
     respond(&method, &uri, result)

@@ -208,15 +208,6 @@ public func suggestionText(ref: PrRef, target: CommentTarget, lineText: (Int) ->
     return lines.joined(separator: "\n")
 }
 
-/// The new file's text by line number, from a patch's parsed lines.
-public func newLineTexts(_ lines: [DiffLine]) -> [Int: String] {
-    var out: [Int: String] = [:]
-    for line in lines where line.kind == .added || line.kind == .context {
-        if let number = line.newLine { out[number] = line.text }
-    }
-    return out
-}
-
 /// `body` with a `suggestion` block for `lines` added on a line of its own.
 /// The fence is one backtick longer than any run inside the lines, so code
 /// that has its own fence (a Markdown file) can't close the block early.

@@ -20,7 +20,7 @@ import {
   setRatioAtPath,
   splitPane,
 } from "./paneTree";
-import { reorderTabs } from "./reorderTabs";
+import { orderStripIds, reorderTabs, saveStripOrder } from "./reorderTabs";
 import { parseSessionId, sessionId, storageKeyFor } from "./sessionIds";
 import {
   type DiffTab,
@@ -323,6 +323,7 @@ export default function TerminalTabs({
         root: leaf(paneId),
       };
       return {
+        ...prev,
         tabs: [...prev.tabs, tab],
         activeTabId: tabId,
         focused: { ...prev.focused, [tabId]: paneId },
@@ -443,12 +444,34 @@ export default function TerminalTabs({
     onFocusSessionHandled?.();
   }, [focusSessionKey]);
 
-  const reorder = useCallback((dragId: string, targetId: string, position: "before" | "after") => {
-    setState((prev) => {
-      const next = reorderTabs(prev.tabs, dragId, targetId, position);
-      return next === prev.tabs ? prev : { ...prev, tabs: next };
-    });
-  }, []);
+  // Pinned and regular tabs reorder as one strip. `tabs` is kept in strip
+  // order too: the fallbacks that pick `tabs[0]` (or `remaining[0]` on close)
+  // then land on the leftmost regular tab the user sees.
+  const pinnedIdsSig = pinnedTabs.map((p) => pinnedTabId(p.key)).join(",");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on pinnedIdsSig; pinnedTabs identity changes each render
+  const reorder = useCallback(
+    (dragId: string, targetId: string, position: "before" | "after") => {
+      const pinnedIds = pinnedIdsSig ? pinnedIdsSig.split(",") : [];
+      setState((prev) => {
+        const ids = orderStripIds(
+          pinnedIds,
+          prev.tabs.map((t) => t.id),
+          prev.order,
+        );
+        const next = reorderTabs(
+          ids.map((id) => ({ id })),
+          dragId,
+          targetId,
+          position,
+        ).map((entry) => entry.id);
+        if (next.every((id, i) => id === ids[i])) return prev;
+        const byId = new Map(prev.tabs.map((t) => [t.id, t]));
+        const tabs = next.flatMap((id) => byId.get(id) ?? []);
+        return { ...prev, tabs, order: saveStripOrder(next, prev.order) };
+      });
+    },
+    [pinnedIdsSig],
+  );
 
   // Closing a pinned tab ends its underlying session; the caller stops listing it
   // on its next poll, which removes the header.
@@ -602,6 +625,7 @@ export default function TerminalTabs({
         tabs={state.tabs}
         pinnedTabs={pinnedTabs}
         activeId={state.activeTabId}
+        order={state.order}
         flaggedTabIds={flaggedTabIds}
         dirtyTabIds={dirtyTabIds}
         onSelect={selectTab}
@@ -668,10 +692,13 @@ function TabStrip({
   onClosePinned,
   onNew,
   onReorder,
+  order,
 }: {
   tabs: Tab[];
   pinnedTabs: PinnedTab[];
   activeId: string;
+  /** Saved strip order, see `SurfaceState.order`. */
+  order?: string[];
   /** Tabs with a pending attention item, marked with a dot in the strip. */
   flaggedTabIds: ReadonlySet<string>;
   /** Editor tabs holding unsaved edits, marked with a dot of their own. */
@@ -735,6 +762,130 @@ function TabStrip({
     setDrag((prev) => (prev ? { ...prev, overId: null } : prev));
   };
 
+  const dragState = (id: string) => {
+    const isOver = drag?.overId === id && drag.dragId !== id;
+    return {
+      dragging: drag?.dragId === id,
+      showBefore: isOver && drag?.side === "before",
+      showAfter: isOver && drag?.side === "after",
+    };
+  };
+  const dragHandlers = (id: string) => ({
+    draggable: true,
+    onDragStart: (e: React.DragEvent<HTMLDivElement>) => onTabDragStart(e, id),
+    onDragOver: (e: React.DragEvent<HTMLDivElement>) => onTabDragOver(e, id),
+    onDrop: (e: React.DragEvent<HTMLDivElement>) => onTabDrop(e, id),
+    onDragEnd: onTabDragEnd,
+  });
+
+  const renderPinned = (p: PinnedTab) => {
+    const active = activeId === pinnedTabId(p.key);
+    const id = pinnedTabId(p.key);
+    const flagged = flaggedTabIds.has(id);
+    const { dragging, showBefore, showAfter } = dragState(id);
+    return (
+      // biome-ignore lint/a11y/noStaticElementInteractions: drag handlers on wrapper; the inner buttons still own click/keyboard activation.
+      <div
+        key={`pinned:${p.key}`}
+        {...dragHandlers(id)}
+        className={`group relative flex shrink-0 items-center gap-1 border-b-2 px-2 py-1 text-xs ${
+          active
+            ? "border-indigo-400 text-zinc-100"
+            : flagged
+              ? "border-transparent text-amber-300 hover:text-amber-200"
+              : "border-transparent text-zinc-400 hover:text-zinc-200"
+        } ${dragging ? "opacity-50" : ""}`}
+      >
+        <DropMarks before={showBefore} after={showAfter} />
+        <button
+          type="button"
+          onClick={() => onSelectPinned(p.key)}
+          className="flex max-w-40 items-center gap-1 truncate"
+          title={flagged ? `${p.title} — needs you` : p.title}
+        >
+          <span className={flagged ? "text-amber-400" : "text-emerald-400"}>●</span>
+          {p.title}
+        </button>
+        <button
+          type="button"
+          onClick={() => onClosePinned(p)}
+          aria-label={`End ${p.title}`}
+          title="End session"
+          className="rounded px-1.5 py-0.5 text-sm leading-none text-zinc-500 opacity-0 hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100"
+        >
+          ×
+        </button>
+      </div>
+    );
+  };
+
+  const renderTab = (t: Tab) => {
+    const active = t.id === activeId;
+    const flagged = flaggedTabIds.has(t.id);
+    const dirty = dirtyTabIds.has(t.id);
+    const { dragging, showBefore, showAfter } = dragState(t.id);
+    return (
+      // biome-ignore lint/a11y/noStaticElementInteractions: drag handlers on wrapper; the inner buttons still own click/keyboard activation.
+      <div
+        key={t.id}
+        {...dragHandlers(t.id)}
+        className={`group relative flex shrink-0 items-center gap-1 border-b-2 px-2 py-1 text-xs ${
+          active
+            ? "border-indigo-400 text-zinc-100"
+            : flagged
+              ? "border-transparent text-amber-300 hover:text-amber-200"
+              : "border-transparent text-zinc-400 hover:text-zinc-200"
+        } ${dragging ? "opacity-50" : ""}`}
+      >
+        <DropMarks before={showBefore} after={showAfter} />
+        <button
+          type="button"
+          onClick={() => onSelect(t.id)}
+          className="flex max-w-40 items-center gap-1 truncate"
+          title={
+            t.kind === "diff" || t.kind === "editor"
+              ? t.path
+              : flagged
+                ? `${t.title} — needs you`
+                : t.title
+          }
+        >
+          {flagged && <span className="text-amber-400">●</span>}
+          {t.kind === "diff" && (
+            <span className="text-sky-400" title="Diff view">
+              ±
+            </span>
+          )}
+          {/* One glyph either way, coloured when unsaved: an amber dot
+                  here would read as the attention marker above. */}
+          {t.kind === "editor" && (
+            <span
+              className={dirty ? "text-amber-400" : "text-zinc-500"}
+              title={dirty ? "Unsaved changes" : undefined}
+            >
+              ✎
+            </span>
+          )}
+          {t.kind === "setup" && (
+            <span className="text-red-400" title="Setup log for a repo whose setup failed">
+              ⚠
+            </span>
+          )}
+          {t.title}
+        </button>
+        <button
+          type="button"
+          onClick={() => onClose(t.id)}
+          aria-label={`Close ${t.title}`}
+          title="Close tab (⌘W)"
+          className="rounded px-1.5 py-0.5 text-sm leading-none text-zinc-500 opacity-0 hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100"
+        >
+          ×
+        </button>
+      </div>
+    );
+  };
+
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: dragleave clears the drop indicator; keyboard interaction is on inner buttons.
     <div
@@ -742,126 +893,15 @@ function TabStrip({
       className="flex shrink-0 items-center gap-0.5 border-b border-zinc-800 bg-zinc-950 px-1"
     >
       <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
-        {/* Pinned tabs are externally owned and always lead the strip, so they
-            are intentionally not draggable and not drop targets. */}
-        {pinnedTabs.map((p) => {
-          const active = activeId === pinnedTabId(p.key);
-          const flagged = flaggedTabIds.has(pinnedTabId(p.key));
-          return (
-            <div
-              key={`pinned:${p.key}`}
-              className={`group flex shrink-0 items-center gap-1 border-b-2 px-2 py-1 text-xs ${
-                active
-                  ? "border-indigo-400 text-zinc-100"
-                  : flagged
-                    ? "border-transparent text-amber-300 hover:text-amber-200"
-                    : "border-transparent text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => onSelectPinned(p.key)}
-                className="flex max-w-40 items-center gap-1 truncate"
-                title={flagged ? `${p.title} — needs you` : p.title}
-              >
-                <span className={flagged ? "text-amber-400" : "text-emerald-400"}>●</span>
-                {p.title}
-              </button>
-              <button
-                type="button"
-                onClick={() => onClosePinned(p)}
-                aria-label={`End ${p.title}`}
-                title="End session"
-                className="rounded px-1.5 py-0.5 text-sm leading-none text-zinc-500 opacity-0 hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100"
-              >
-                ×
-              </button>
-            </div>
-          );
-        })}
-        {tabs.map((t) => {
-          const active = t.id === activeId;
-          const flagged = flaggedTabIds.has(t.id);
-          const dirty = dirtyTabIds.has(t.id);
-          const dragging = drag?.dragId === t.id;
-          const isOver = drag?.overId === t.id && drag.dragId !== t.id;
-          const showBefore = isOver && drag?.side === "before";
-          const showAfter = isOver && drag?.side === "after";
-          return (
-            // biome-ignore lint/a11y/noStaticElementInteractions: drag handlers on wrapper; the inner buttons still own click/keyboard activation.
-            <div
-              key={t.id}
-              draggable
-              onDragStart={(e) => onTabDragStart(e, t.id)}
-              onDragOver={(e) => onTabDragOver(e, t.id)}
-              onDrop={(e) => onTabDrop(e, t.id)}
-              onDragEnd={onTabDragEnd}
-              className={`group relative flex shrink-0 items-center gap-1 border-b-2 px-2 py-1 text-xs ${
-                active
-                  ? "border-indigo-400 text-zinc-100"
-                  : flagged
-                    ? "border-transparent text-amber-300 hover:text-amber-200"
-                    : "border-transparent text-zinc-400 hover:text-zinc-200"
-              } ${dragging ? "opacity-50" : ""}`}
-            >
-              {showBefore && (
-                <span
-                  aria-hidden
-                  className="pointer-events-none absolute inset-y-0 -left-0.5 w-0.5 bg-indigo-400"
-                />
-              )}
-              {showAfter && (
-                <span
-                  aria-hidden
-                  className="pointer-events-none absolute inset-y-0 -right-0.5 w-0.5 bg-indigo-400"
-                />
-              )}
-              <button
-                type="button"
-                onClick={() => onSelect(t.id)}
-                className="flex max-w-40 items-center gap-1 truncate"
-                title={
-                  t.kind === "diff" || t.kind === "editor"
-                    ? t.path
-                    : flagged
-                      ? `${t.title} — needs you`
-                      : t.title
-                }
-              >
-                {flagged && <span className="text-amber-400">●</span>}
-                {t.kind === "diff" && (
-                  <span className="text-sky-400" title="Diff view">
-                    ±
-                  </span>
-                )}
-                {/* One glyph either way, coloured when unsaved: an amber dot
-                    here would read as the attention marker above. */}
-                {t.kind === "editor" && (
-                  <span
-                    className={dirty ? "text-amber-400" : "text-zinc-500"}
-                    title={dirty ? "Unsaved changes" : undefined}
-                  >
-                    ✎
-                  </span>
-                )}
-                {t.kind === "setup" && (
-                  <span className="text-red-400" title="Setup log for a repo whose setup failed">
-                    ⚠
-                  </span>
-                )}
-                {t.title}
-              </button>
-              <button
-                type="button"
-                onClick={() => onClose(t.id)}
-                aria-label={`Close ${t.title}`}
-                title="Close tab (⌘W)"
-                className="rounded px-1.5 py-0.5 text-sm leading-none text-zinc-500 opacity-0 hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100"
-              >
-                ×
-              </button>
-            </div>
-          );
+        {orderStripIds(
+          pinnedTabs.map((p) => pinnedTabId(p.key)),
+          tabs.map((t) => t.id),
+          order,
+        ).map((id) => {
+          const pinned = pinnedTabs.find((p) => pinnedTabId(p.key) === id);
+          if (pinned) return renderPinned(pinned);
+          const tab = tabs.find((t) => t.id === id);
+          return tab ? renderTab(tab) : null;
         })}
       </div>
       <button
@@ -874,6 +914,25 @@ function TabStrip({
         +
       </button>
     </div>
+  );
+}
+
+function DropMarks({ before, after }: { before: boolean; after: boolean }) {
+  return (
+    <>
+      {before && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 -left-0.5 w-0.5 bg-indigo-400"
+        />
+      )}
+      {after && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 -right-0.5 w-0.5 bg-indigo-400"
+        />
+      )}
+    </>
   );
 }
 

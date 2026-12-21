@@ -38,7 +38,7 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
     @Test func suggestsTheNewFileLinesOnGitHubOnly() {
         let github = PrRef.github(owner: "o", repo: "r", number: 1)
         let azure = PrRef.azure(org: "o", project: "p", repo: "r", prId: 1)
-        let lines = newLineTexts(parseUnifiedDiff("@@ -1,2 +1,2 @@\n a\n-b\n+c\n"))
+        let lines = [1: "a", 2: "c"]
         let range = CommentTarget(side: .right, line: 2, startLine: 1)
         #expect(suggestionText(ref: github, target: range, lineText: { lines[$0] }) == "a\nc")
         #expect(suggestionText(ref: azure, target: range, lineText: { lines[$0] }) == nil)

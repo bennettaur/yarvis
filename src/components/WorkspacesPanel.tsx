@@ -4,6 +4,7 @@ import { useAttentionWorkspaceIds } from "../lib/attentionStore";
 import { clearDraft, draftKey, fileKey, useWorkspaceDraftKeys } from "../lib/fileDrafts";
 import type { NewWorkspaceRequest, OpenWorkspaceRequest } from "../lib/nav";
 import { useOmniChatContext } from "../lib/omniChatContext";
+import { pollWhileVisible } from "../lib/pollWhileVisible";
 import {
   type AgentConfig,
   getAgentConfig,
@@ -11,6 +12,7 @@ import {
   ptyExists,
   startClaudeSession,
 } from "../lib/pty";
+import { visitPlace } from "../lib/recentPlaces";
 import { createRepo, listRepoBranches, listRepos, type Repo } from "../lib/repos";
 import { primeCache, useCachedResource } from "../lib/resourceCache";
 import { BUILTIN_HARNESS_ID } from "../lib/settings";
@@ -92,6 +94,20 @@ function StatusBadge({ status }: { status: WorkspaceStatus }) {
       className={`rounded px-1.5 py-0.5 text-xs ${STATUS_STYLES[status]}`}
     >
       {status}
+    </span>
+  );
+}
+
+const IN_CONTAINER_HINT =
+  "This build's code lives in its container. There is no checkout on this Mac.";
+
+function InContainerBadge() {
+  return (
+    <span
+      title={IN_CONTAINER_HINT}
+      className="rounded bg-sky-900/40 px-1.5 py-0.5 text-xs text-sky-200"
+    >
+      In container
     </span>
   );
 }
@@ -261,6 +277,13 @@ export default function WorkspacesPanel({
     return () => setViewedWorkspace(null);
   }, [selectedId]);
 
+  // Feeds the quick switcher's recent list and its "back to the previous one".
+  useEffect(() => {
+    if (!selectedId || creating) return;
+    visitPlace({ kind: "workspace", id: selectedId });
+    return () => visitPlace(null);
+  }, [selectedId, creating]);
+
   // Honor a cross-tab open request (Issues "Start work"): select the workspace.
   // Nothing about the kick-off rides along — the server holds the prompt on the
   // workspace row, so the detail view picks it up from there.
@@ -307,37 +330,29 @@ export default function WorkspacesPanel({
     return () => clearInterval(timer);
   }, [archivingCount, refresh]);
 
-  // Keeps the rows' PR badges current. Chained rather than on an interval so a
-  // slow fetch can't overlap the next tick, and it re-reads only the list — the
-  // repos behind it don't change on the poller's account. A failed tick leaves
-  // the last-known rows and says nothing: the user didn't ask for this fetch,
-  // so a transient server hiccup must not paint an error over the list.
+  // Keeps the rows' PR badges current. It re-reads only the list — the repos
+  // behind it don't change on the poller's account. A failed tick leaves the
+  // last-known rows and says nothing: the user didn't ask for this fetch, so a
+  // transient server hiccup must not paint an error over the list.
   useEffect(() => {
     let live = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const tick = async () => {
-      timer = null;
-      try {
-        const ws = await listWithBadges();
-        // Written into the cache rather than into local state so the badges the
-        // poller earned survive the next tab switch along with the list itself.
-        if (live) primeCache(WORKSPACES_KEY, ws);
-      } catch {
-        // Keep what's on screen; the next tick tries again.
-      }
-      if (live && !document.hidden) timer = setTimeout(tick, CACHE_REFRESH_INTERVAL_MS);
-    };
-    const onVisibility = () => {
-      if (!document.hidden && live && timer === null) void tick();
-    };
-
-    timer = setTimeout(tick, CACHE_REFRESH_INTERVAL_MS);
-    document.addEventListener("visibilitychange", onVisibility);
+    const stop = pollWhileVisible(
+      async () => {
+        try {
+          const ws = await listWithBadges();
+          // Written into the cache rather than into local state so the badges the
+          // poller earned survive the next tab switch along with the list itself.
+          if (live) primeCache(WORKSPACES_KEY, ws);
+        } catch {
+          // Keep what's on screen; the next tick tries again.
+        }
+      },
+      CACHE_REFRESH_INTERVAL_MS,
+      { immediate: false },
+    );
     return () => {
       live = false;
-      if (timer !== null) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
     };
   }, []);
 
@@ -465,6 +480,9 @@ export default function WorkspacesPanel({
                         <span className={`truncate ${idleForDays !== null ? "opacity-60" : ""}`}>
                           {ws.name}
                         </span>
+                        {ws.mainPrNumber != null && (
+                          <span className="shrink-0 text-xs text-zinc-500">#{ws.mainPrNumber}</span>
+                        )}
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
                         {idleForDays !== null && (
@@ -476,6 +494,7 @@ export default function WorkspacesPanel({
                           </span>
                         )}
                         <WorkspacePrBadges prs={ws.prs} />
+                        {ws.codeInContainer && <InContainerBadge />}
                         <StatusBadge status={ws.status} />
                       </span>
                     </button>
@@ -564,7 +583,7 @@ function NewWorkspaceForm({
 }) {
   const [name, setName] = useState(prefill?.name ?? "");
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  // repo id -> chosen existing branch ("" means cut a fresh branch).
+  // repo id -> existing branch, picked or typed ("" means cut a fresh branch).
   const [selectedBranchByRepo, setSelectedBranchByRepo] = useState<Record<string, string>>({});
   // repo id -> its fetched remote branches, or a loading/error sentinel.
   const [remoteBranchesByRepo, setRemoteBranchesByRepo] = useState<
@@ -601,7 +620,7 @@ function NewWorkspaceForm({
   }, [log]);
 
   // Fetch a repo's remote branches once, when it's first selected, so the
-  // existing-branch dropdown can be populated without an upfront fetch per repo.
+  // branch field can suggest them without an upfront fetch per repo.
   const loadBranches = (id: string) => {
     setRemoteBranchesByRepo((prev) => (prev[id] ? prev : { ...prev, [id]: "loading" }));
     listRepoBranches(id)
@@ -630,7 +649,8 @@ function NewWorkspaceForm({
     // branch" default so the map carries just the existing-branch picks.
     const existingBranches: Record<string, string> = {};
     for (const id of selected) {
-      if (selectedBranchByRepo[id]) existingBranches[id] = selectedBranchByRepo[id]!;
+      const branch = selectedBranchByRepo[id]?.trim();
+      if (branch) existingBranches[id] = branch;
     }
     try {
       const ws = await createWorkspace({
@@ -743,13 +763,16 @@ function NewWorkspaceForm({
                         />
                         {branches === "loading" && <span className="text-zinc-500">loading…</span>}
                         {branches === "error" && (
-                          <button
-                            type="button"
-                            onClick={() => loadBranches(repo.id)}
-                            className="text-indigo-400 hover:text-indigo-300"
-                          >
-                            retry
-                          </button>
+                          <>
+                            <span className="text-zinc-500">couldn't list branches</span>
+                            <button
+                              type="button"
+                              onClick={() => loadBranches(repo.id)}
+                              className="text-indigo-400 hover:text-indigo-300"
+                            >
+                              retry
+                            </button>
+                          </>
                         )}
                       </div>
                     )}
@@ -1023,40 +1046,19 @@ function WorkspaceDetailView({
     onChanged();
   }, [load, onChanged]);
 
-  // Initial fetch + polling combined: chained setTimeout in `finally` ensures a
-  // slow load doesn't overlap the next tick (the setInterval shape did). Each
-  // mount/id change increments the generation so any still-resolving call from
-  // the previous run is dropped at write time (see `load` above). Skipped while
-  // the tab is hidden so a backgrounded app isn't hitting the server; on
-  // return we fire one immediate load and resume. A running background archive
-  // restarts the loop at a faster cadence so it lands without a manual reload.
+  // Initial fetch + polling. Each mount/id change increments the generation so
+  // any still-resolving call from the previous run is dropped at write time
+  // (see `load` above). A running background archive restarts the loop at a
+  // faster cadence so it lands without a manual reload.
   useEffect(() => {
     generationRef.current += 1;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let live = true;
-
-    const tick = async () => {
-      await load();
-      if (live && !document.hidden) {
-        timer = setTimeout(
-          tick,
-          archiveRunning ? ARCHIVING_REFRESH_INTERVAL_MS : CACHE_REFRESH_INTERVAL_MS,
-        );
-      }
-    };
-    const onVisibility = () => {
-      if (!document.hidden && live && timer === null) {
-        void tick();
-      }
-    };
-
-    void tick();
-    document.addEventListener("visibilitychange", onVisibility);
+    const stop = pollWhileVisible(
+      load,
+      archiveRunning ? ARCHIVING_REFRESH_INTERVAL_MS : CACHE_REFRESH_INTERVAL_MS,
+    );
     return () => {
-      live = false;
+      stop();
       generationRef.current += 1;
-      if (timer !== null) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [load, archiveRunning]);
 
@@ -1304,8 +1306,13 @@ function WorkspaceDetailView({
     <div className="relative flex h-full min-h-0 flex-col">
       <div className="shrink-0 border-b border-zinc-800 px-4 py-2">
         <div className="flex items-center gap-2">
-          <WorkspaceNameHeading name={detail.name} onRename={rename} />
+          <WorkspaceNameHeading
+            name={detail.name}
+            prNumber={detail.mainPrNumber}
+            onRename={rename}
+          />
           <StatusBadge status={detail.status} />
+          {detail.codeInContainer && <InContainerBadge />}
           <span className="ml-auto truncate font-mono text-xs text-zinc-500">
             {detail.rootPath}
           </span>
@@ -1355,8 +1362,8 @@ function WorkspaceDetailView({
               <RepoStatusBadge status={wr.status} />
               {/* The worktree, not the workspace root the header copies: in a
                   multi-repo workspace that is the folder a command is run in. */}
-              <CopyPathButton path={wr.worktreePath} />
-              {wr.repo.runScript && wr.status === "ready" && (
+              {!detail.codeInContainer && <CopyPathButton path={wr.worktreePath} />}
+              {!detail.codeInContainer && wr.repo.runScript && wr.status === "ready" && (
                 <button
                   type="button"
                   onClick={() => setRunRepo(wr)}
@@ -1567,8 +1574,12 @@ function WorkspaceDetailView({
                   initialTab="none"
                   openFileDiff={diffRequest}
                   onFileDiffOpened={() => setDiffRequest(null)}
+                  // Keyed by the file for the same reason as the editor below: a
+                  // reused instance would keep the previous file's diff and its
+                  // Preview choice on screen under the new file's name.
                   renderFileDiff={({ repoId, path, worktree }) => (
                     <WorkspaceFileDiff
+                      key={fileKey(repoId, path, worktree)}
                       workspaceId={detail.id}
                       repoId={repoId}
                       path={path}
@@ -1616,7 +1627,7 @@ function WorkspaceDetailView({
                 />
               </div>
             );
-            if (!runRepo) return terminalArea;
+            if (!runRepo || detail.codeInContainer) return terminalArea;
             const runPanel = (
               <div className="flex h-full min-h-0 min-w-0 flex-col">
                 <div className="flex shrink-0 items-center justify-between bg-zinc-900 px-3 py-1 text-xs text-zinc-400">
@@ -1655,7 +1666,9 @@ function WorkspaceDetailView({
           second={
             // The side panel polls git in worktrees the archive is deleting, which
             // the server refuses until the teardown lands or stops.
-            archiveRunning ? (
+            detail.codeInContainer ? (
+              <p className="p-3 text-xs text-zinc-500">The code lives in this build's container.</p>
+            ) : archiveRunning ? (
               <p className="p-3 text-xs text-zinc-500">Removing worktrees…</p>
             ) : (
               <WorkspaceSidePanel

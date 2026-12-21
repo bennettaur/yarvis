@@ -64,7 +64,7 @@ fn check_line(check: &CheckItem, link_root: &str) -> String {
 }
 
 /// The link, normalized, when it is https and under `root`.
-fn link_under(url: Option<&str>, root: &str) -> Option<String> {
+pub(crate) fn link_under(url: Option<&str>, root: &str) -> Option<String> {
     let url = url.filter(|u| u.len() <= MAX_CHECK_URL_CHARS && HTTPS_URL.is_match(u))?;
     // Parsing resolves `..` segments, so the prefix check sees the real path.
     let href = url::Url::parse(url).ok()?.to_string();

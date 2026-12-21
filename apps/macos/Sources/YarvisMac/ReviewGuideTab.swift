@@ -14,6 +14,9 @@ final class ReviewGuideModel: ReviewTabModel {
     private(set) var loaded = false
     private(set) var generating = false
     var error: String?
+    /// The last place in the guide couldn't be saved. Shown quietly: the move
+    /// itself went ahead, and only a later visit reopens a step back.
+    private(set) var progressError: String?
 
     /// Bumped by every change to which guide is shown (a generation landing,
     /// a dismiss), so an answer started before it can't put an older guide back.
@@ -75,8 +78,18 @@ final class ReviewGuideModel: ReviewTabModel {
         if result.dismiss { return dismiss() }
         step = result.step
         let (client, ref, step) = (client, ref, step)
-        // Fire and forget: a lost save only means the guide reopens a step back.
-        Task { _ = try? await client.setPrGuideProgress(ref, step: step) }
+        // Not awaited: a lost save only means the guide reopens a step back.
+        Task {
+            do {
+                _ = try await client.setPrGuideProgress(ref, step: step)
+                progressError = nil
+            } catch {
+                // A later move's save supersedes this one.
+                if step == self.step {
+                    progressError = "Couldn't save your place in the guide: \(error.localizedDescription)"
+                }
+            }
+        }
         let s = guide.steps[step]
         focus(path: s.path, line: s.startLine, context)
     }
@@ -171,6 +184,7 @@ struct ReviewGuideTab: View {
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(guideStepLocation(step)).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                            .help(guideStepLocation(step))
                         if let kind = step.kind, kind != "walkthrough" {
                             Text("\(kind) check").font(.caption2).foregroundStyle(.secondary)
                         }
@@ -229,6 +243,7 @@ private struct ReviewGuidePanel: View {
                         .disabled(model.generating)
                     Button { model.dismiss() } label: { Image(systemName: "xmark") }
                         .help("End guided review")
+                        .accessibilityLabel("End guided review")
                         .buttonStyle(.borderless)
                 }
                 Button(guideStepLocation(step)) { model.goTo(model.step, context) }
@@ -271,6 +286,7 @@ private struct ReviewGuidePanel: View {
                     ReviewFold(title: "More context") { Text(more).font(.callout).textSelection(.enabled) }
                 }
                 if let error = model.error { ReviewErrorText(error) }
+                if let error = model.progressError { Text(error).font(.caption).foregroundStyle(.secondary) }
                 HStack {
                     Button("Back") { model.back(context) }.disabled(model.step == 0)
                     Spacer()
