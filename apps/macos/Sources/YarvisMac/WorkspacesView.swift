@@ -57,7 +57,8 @@ private struct WorkspaceListColumn: View {
                         SwiftUI.Section(group.label.uppercased()) {
                             ForEach(group.workspaces) { ws in
                                 WorkspaceRow(ws: ws, needsYou: attention.contains(ws.id),
-                                             selected: model.selectedId == ws.id)
+                                             selected: model.selectedId == ws.id,
+                                             activity: model.agentActivity[ws.id])
                                     .tag(ws.id)
                                     .contextMenu { WorkspaceRowMenu(model: model, ws: ws) }
                             }
@@ -82,6 +83,7 @@ private struct WorkspaceRow: View {
     let ws: WorkspaceSummary
     let needsYou: Bool
     let selected: Bool
+    let activity: WorkspaceAgentActivity?
 
     var body: some View {
         let idle = idleDays(ws)
@@ -94,6 +96,13 @@ private struct WorkspaceRow: View {
                 .truncationMode(.tail)
                 .opacity(idle == nil ? 1 : 0.6)
                 .foregroundStyle(needsYou && !selected ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
+            if let number = ws.mainPrNumber {
+                // `verbatim` keeps a four-digit number from reading as "1,234".
+                Text(verbatim: "#\(number)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
             Spacer(minLength: 4)
             if let idle {
                 Text("idle \(idle)d")
@@ -101,9 +110,11 @@ private struct WorkspaceRow: View {
                     .foregroundStyle(.secondary)
                     .help("Not opened and no agent activity for \(idle) days — archive it if the work is done")
             }
+            AgentActivityIndicator(activity: activity)
             ForEach(Array((ws.prs ?? []).enumerated()), id: \.offset) { _, pr in
                 PrGlanceBadge(pr: pr)
             }
+            if ws.codeInContainer == true { InContainerChip() }
             WorkspaceStatusChip(status: ws.status)
         }
         .help(needsYou ? "\(ws.name) — needs you" : ws.name)

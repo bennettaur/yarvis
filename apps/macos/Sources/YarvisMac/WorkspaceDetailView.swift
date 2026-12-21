@@ -55,8 +55,10 @@ private struct WorkspaceHeader: View {
                 .help(collapsed ? "Show repos, PRs and linked work" : "Hide repos, PRs and linked work")
                 .accessibilityLabel(collapsed ? "Show details" : "Hide details")
                 FlowLayout(spacing: 8) {
-                    WorkspaceNameHeading(name: detail.name, rename: model.rename)
+                    WorkspaceNameHeading(name: detail.name, prNumber: detail.mainPrNumber, rename: model.rename)
                     WorkspaceStatusChip(status: detail.status)
+                    AgentActivityIndicator(activity: model.page?.agentActivity[detail.id])
+                    if detail.codeInContainer { InContainerChip() }
                     HStack(spacing: 4) {
                         Text(detail.rootPath)
                             .font(.caption.monospaced())
@@ -97,7 +99,7 @@ private struct WorkspaceHeader: View {
                 }
                 if !detail.repos.isEmpty {
                     FlowLayout(spacing: 6) {
-                        ForEach(detail.repos) { RepoChip(model: model, repo: $0) }
+                        ForEach(detail.repos) { RepoChip(model: model, repo: $0, hasCheckout: !detail.codeInContainer) }
                     }
                 }
                 if detail.isActive, !detail.readyRepos.isEmpty {
@@ -116,6 +118,7 @@ private struct WorkspaceHeader: View {
 /// Escape cancels, and a failure keeps the field open.
 private struct WorkspaceNameHeading: View {
     let name: String
+    let prNumber: Int?
     let rename: (String) async -> String?
     @State private var editing = false
     @State private var draft = ""
@@ -145,6 +148,9 @@ private struct WorkspaceNameHeading: View {
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             } else {
                 Text(name).font(.title3.weight(.semibold)).lineLimit(1)
+                if let prNumber {
+                    Text(verbatim: "#\(prNumber)").font(.title3).foregroundStyle(.secondary).fixedSize()
+                }
                 Button("Rename") {
                     draft = name
                     error = nil
@@ -176,18 +182,22 @@ private struct WorkspaceNameHeading: View {
 private struct RepoChip: View {
     let model: WorkspaceDetailModel
     let repo: WorkspaceRepoDetail
+    /// False for a build whose code lives in a container: there is no worktree here to copy or run in.
+    let hasCheckout: Bool
 
     var body: some View {
         HStack(spacing: 5) {
             Text(repo.repo.name).font(.caption.weight(.medium))
             Text(repo.branch).font(.caption.monospaced()).foregroundStyle(.secondary)
             RepoStatusChip(status: repo.status)
-            CopyButton(text: repo.worktreePath, help: "Copy the worktree's path")
-            if let script = runScript(repo) {
-                Button("Run") { model.openTab(.run(repo: repo.id)) }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
-                    .help(script)
+            if hasCheckout {
+                CopyButton(text: repo.worktreePath, help: "Copy the worktree's path")
+                if let script = runScript(repo) {
+                    Button("Run") { model.openTab(.run(repo: repo.id)) }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .help(script)
+                }
             }
             if repo.status == "error" {
                 Button("Setup log") { model.openTab(.setupLog(repo: repo.id)) }
@@ -246,6 +256,12 @@ private struct RepoPrStatus: View {
                     ForEach(syncChips(sync), id: \.text) { chip in
                         Chip(text: chip.text, color: chip.isPull ? .orange : .secondary)
                     }
+                }
+                if let checkedOut = branchDrift(model.sync[repo.id], tracked: repo.branch) {
+                    Chip(text: "On \(checkedOut), tracking \(repo.branch)", color: .orange)
+                    Button("Track current branch") { model.trackCurrentBranch(repo: repo.id) }
+                        .controlSize(.small)
+                        .help("Track \(checkedOut) instead of \(repo.branch). PRs from \(repo.branch) are unlinked and PRs are searched for again.")
                 }
                 LinkPrControl(model: model, workspaceRepoId: repo.id)
                 if let error = model.prErrors[repo.id] {
@@ -457,7 +473,13 @@ private struct WorkspaceBody: View {
                 WorkspaceMainTabs(model: model)
                     .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
                 Group {
-                    if detail.isTearingDown {
+                    if detail.codeInContainer {
+                        Text("The code lives in this build's container.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    } else if detail.isTearingDown {
                         Text("Removing worktrees…")
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)

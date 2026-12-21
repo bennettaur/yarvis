@@ -218,6 +218,28 @@ pub async fn add_extra_worktree(
         path,
         branch,
         started_from: format!("origin/{start_point}"),
+        note: locked_builder_note(state, workspace_id).await,
+    })
+}
+
+/// A locked builder's sandbox settings are fixed when its session starts,
+/// since Claude Code never reads its settings file again, and every start
+/// builds them afresh from the workspace's rows. So the git grants for a new
+/// worktree reach it only on its next start.
+async fn locked_builder_note(state: &AppState, workspace_id: Uuid) -> Option<String> {
+    use crate::features::factory::app_identity::{BuilderKind, workspace_builder_kind};
+    let kind = match workspace_builder_kind(&state.db, workspace_id).await {
+        Ok(kind) => kind,
+        Err(e) => {
+            tracing::warn!("[workspaces] couldn't tell whether the builder is locked: {e}");
+            return None;
+        }
+    };
+    (kind == BuilderKind::Locked).then(|| {
+        "This workspace's builder is locked, and its sandbox is set when its session \
+         starts. You can edit files in the new worktree now, but git can commit there \
+         only after the session restarts."
+            .to_string()
     })
 }
 
@@ -225,6 +247,13 @@ fn assert_open_for_worktrees(
     state: &AppState,
     detail: &WorkspaceDetail,
 ) -> Result<(), WorktreeRefusal> {
+    // A container build's code is in its container: a worktree on the host
+    // would check its branch out on this Mac, unseen and never removed.
+    if detail.workspace.code_in_container {
+        return Err(WorktreeRefusal::new(
+            "this build's code lives in its container, not on this Mac",
+        ));
+    }
     if detail.status != WorkspaceStatus::Active {
         return Err(WorktreeRefusal::new(format!(
             "the workspace is {}, not active",
@@ -302,7 +331,7 @@ async fn undo_worktree(
 /// branches other active workspaces added with `add_worktree`, and the repo's
 /// default branch. They can be on the remote alone, or gone from the clone
 /// while their row stays, so the clone's own branch list misses them.
-async fn branches_in_use(
+pub(super) async fn branches_in_use(
     db: &PgPool,
     workspace_repo: &WorkspaceRepoDetail,
 ) -> sqlx::Result<Vec<String>> {

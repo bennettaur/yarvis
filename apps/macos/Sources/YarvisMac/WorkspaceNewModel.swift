@@ -27,7 +27,7 @@ final class NewWorkspaceModel {
     private(set) var tasks: [WorkspaceTask] = []
     var ticked: Set<String> = []
     private(set) var branches: [String: Branches] = [:]
-    /// The existing branch picked per repo id; empty or absent is a new branch.
+    /// The existing branch picked or typed per repo id; empty or absent is a new branch.
     var chosenBranch: [String: String] = [:]
     /// The harness the picker settled on; nil is the user's default.
     var pickedHarness: String?

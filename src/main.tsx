@@ -2,6 +2,7 @@ import "./zodConfig";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import AppErrorBoundary from "./components/AppErrorBoundary";
 import BootGate from "./components/shell/BootGate";
 import SignInGate from "./components/shell/SignInGate";
 import VaultGate from "./components/shell/VaultGate";
@@ -11,13 +12,15 @@ import { loadAppearance } from "./lib/appearance";
 function render() {
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
-      <SignInGate>
-        <VaultGate>
-          <BootGate>
-            <App />
-          </BootGate>
-        </VaultGate>
-      </SignInGate>
+      <AppErrorBoundary>
+        <SignInGate>
+          <VaultGate>
+            <BootGate>
+              <App />
+            </BootGate>
+          </VaultGate>
+        </SignInGate>
+      </AppErrorBoundary>
     </React.StrictMode>,
   );
 }

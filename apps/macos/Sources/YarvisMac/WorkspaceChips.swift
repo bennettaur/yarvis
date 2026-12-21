@@ -36,6 +36,38 @@ struct WorkspaceStatusChip: View {
     }
 }
 
+/// A small spinner while a workspace's agent works, or an orange ring while it
+/// waits on a permission prompt. Nothing when it is idle.
+struct AgentActivityIndicator: View {
+    let activity: WorkspaceAgentActivity?
+
+    var body: some View {
+        switch activity {
+        case .working:
+            ProgressView()
+                .controlSize(.mini)
+                .help(WorkspaceAgentActivity.working.label)
+                .accessibilityLabel(WorkspaceAgentActivity.working.label)
+        case .blocked:
+            Circle()
+                .strokeBorder(.orange, lineWidth: 1.5)
+                .frame(width: 9, height: 9)
+                .help(WorkspaceAgentActivity.blocked.label)
+                .accessibilityLabel(WorkspaceAgentActivity.blocked.label)
+        case nil:
+            EmptyView()
+        }
+    }
+}
+
+/// Marks a build whose code lives in its container, with no checkout here.
+struct InContainerChip: View {
+    var body: some View {
+        Chip(text: "In container", color: .blue,
+             help: "This build's code lives in its container. There is no checkout on this Mac.")
+    }
+}
+
 struct RepoStatusChip: View {
     let status: String
 

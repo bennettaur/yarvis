@@ -83,6 +83,13 @@ pub const SECRET_KEYS: &[&str] = &[
     "telegram_bot_token",
     "telegram_allowed_chat_ids",
     "telegram_otp_secret",
+    // The factory's GitHub App private key (PEM). Only the server reads it,
+    // to sign the app's JWTs; no session is ever given it or a write token.
+    "factory_github_app_private_key",
+    // What container builders' model calls carry. The bridge adds one on the
+    // host, so neither is ever put in a container.
+    "factory_anthropic_api_key",
+    "factory_claude_oauth_token",
 ];
 
 /// A backend and the name it goes by in an error the user reads.

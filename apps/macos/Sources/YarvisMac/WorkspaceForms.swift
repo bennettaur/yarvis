@@ -176,7 +176,6 @@ struct NewWorkspaceView: View {
 private struct RepoPickRow: View {
     @Bindable var model: NewWorkspaceModel
     let repo: Repo
-    @State private var filter = ""
 
     var body: some View {
         HStack(spacing: 8) {
@@ -191,26 +190,29 @@ private struct RepoPickRow: View {
         }
     }
 
+    /// Takes any branch name, so it stays usable while the suggestions load or
+    /// after they fail. Empty is a new branch.
     @ViewBuilder private var branchPicker: some View {
+        let typed = Binding(
+            get: { model.chosenBranch[repo.id] ?? "" }, set: { model.chosenBranch[repo.id] = $0 })
+        TextField("New branch", text: typed)
+            .textFieldStyle(.roundedBorder)
+            .frame(maxWidth: 220)
+            .accessibilityLabel("Branch to start the new worktree from")
         switch model.branches[repo.id] {
         case .loaded(let branches)?:
-            let shown = filter.isEmpty ? branches : branches.filter { $0.localizedCaseInsensitiveContains(filter) }
-            if branches.count > 12 {
-                TextField("Filter branches", text: $filter)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 120)
-            }
-            Picker("Branch", selection: Binding(
-                get: { model.chosenBranch[repo.id] ?? "" }, set: { model.chosenBranch[repo.id] = $0 })) {
-                Text("New branch").tag("")
-                ForEach(shown, id: \.self) { Text($0).tag($0) }
-                // Keeps a pick the filter now hides selectable, so the menu still shows it.
-                if let picked = model.chosenBranch[repo.id], !picked.isEmpty, !shown.contains(picked) {
-                    Text(picked).tag(picked)
+            Menu {
+                Button("New branch") { typed.wrappedValue = "" }
+                let shown = branchSuggestions(branches, typed: typed.wrappedValue)
+                ForEach(shown, id: \.self) { branch in
+                    Button(branch) { typed.wrappedValue = branch }
                 }
+                if shown.isEmpty { Text("No matching branches") }
+            } label: {
+                EmptyView()
             }
-            .labelsHidden()
-            .frame(maxWidth: 220)
+            .fixedSize()
+            .accessibilityLabel("Branch suggestions")
         case .failed(let error)?:
             Text(error).font(.caption).foregroundStyle(.red).lineLimit(1)
             Button("retry") { model.loadBranches(repo.id) }.buttonStyle(.link)

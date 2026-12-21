@@ -8,7 +8,8 @@ test("github", async ({ demo, page }) => {
   await demo.shot("my prs");
 
   await demo.click(page.getByRole("button", { name: /^Needs review/ }));
-  const pr = page.getByText("Payment step: show saved cards first");
+  // The list's row, not its Recently viewed entry: an earlier flow opens this PR.
+  const pr = page.getByText("Payment step: show saved cards first").and(page.locator("div"));
   await expect(pr).toBeVisible();
   await demo.shot("needs review");
 

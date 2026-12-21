@@ -107,6 +107,8 @@ final class WorkspaceDetailModel {
     private(set) var sideError: String?
     private(set) var comments: [ReviewComment] = []
     var commentsError: String?
+    /// One reader per repo PR whose review threads the Comments tab lists.
+    private(set) var prThreadSources: [WorkspacePrThreadsSource] = []
 
     private(set) var stopped = false
     private var polls: [Task<Void, Never>] = []
@@ -122,7 +124,8 @@ final class WorkspaceDetailModel {
         // The list row paints the header while the detail loads.
         if let row = page.workspaces.first(where: { $0.id == id }) {
             detail = WorkspaceDetail(id: row.id, name: row.name, status: row.status, rootPath: row.rootPath,
-                                     summary: row.summary, mergedPrUrl: row.mergedPrUrl, error: row.error)
+                                     summary: row.summary, mergedPrUrl: row.mergedPrUrl, error: row.error,
+                                     codeInContainer: row.codeInContainer ?? false)
         }
         start()
     }
@@ -619,6 +622,18 @@ final class WorkspaceDetailModel {
         return failure
     }
 
+    func trackCurrentBranch(repo workspaceRepoId: String) {
+        spawn {
+            if await self.perform({ self.prErrors[workspaceRepoId] = $0 }, { [client = self.client, id = self.id] in
+                try await client.trackCurrentBranch(id: id, repo: workspaceRepoId)
+            }) {
+                self.prErrors[workspaceRepoId] = nil
+                await self.reloadAfterChange(list: false)
+                await self.refreshSync()
+            }
+        }
+    }
+
     func unlinkTask(_ task: WorkspaceTask) {
         spawn {
             if await self.perform({ self.actionError = $0 }, { [client = self.client, id = self.id] in
@@ -686,10 +701,35 @@ final class WorkspaceDetailModel {
         }
     }
 
-    /// Puts the open comments on the clipboard for pasting into the agent.
-    func copyCommentsForClaude() -> Bool {
-        let text = formatReviewComments(comments, repoName: repoNames)
+    /// Puts the open comments on the clipboard for pasting into the agent,
+    /// with the PRs' open review threads after them when `includePrThreads` is set.
+    func copyCommentsForClaude(includePrThreads: Bool) -> Bool {
+        let groups = includePrThreads ? prThreadGroups : []
+        let text = formatReviewComments(comments, repoName: repoNames, prThreads: groups)
         guard !text.isEmpty else { return false }
         return copyToPasteboard(text)
+    }
+
+    /// Each repo's PR threads as last read, for the copied text.
+    var prThreadGroups: [PrThreadGroup] {
+        prThreadSources.map { PrThreadGroup(label: $0.label, threads: $0.detail.value?.reviewThreads ?? []) }
+    }
+
+    /// Matches the Comments tab's PR readers to the PR each repo's workspace
+    /// branch has now, keeping readers already loaded, and reads each one.
+    /// A reader already holding threads is read again behind them, so opening
+    /// the tab never copies threads from an old read.
+    func syncPrThreadSources() {
+        let wanted = (detail?.repos ?? []).compactMap { repo -> (ref: PrRef, label: String)? in
+            guard let pr = repo.pr, let number = pr.prNumber else { return nil }
+            let ref = linkedPrRef(url: pr.prUrl, owner: repo.repo.owner, repo: repo.repo.repo, number: number)
+            return (ref, "\(repo.repo.name) #\(number)")
+        }
+        let next = wanted.map { want in
+            prThreadSources.first { $0.ref == want.ref }
+                ?? WorkspacePrThreadsSource(client: client, ref: want.ref, label: want.label)
+        }
+        if next.map(\.ref) != prThreadSources.map(\.ref) { prThreadSources = next }
+        for source in next { source.loadDetail(force: source.detail.value != nil) }
     }
 }

@@ -247,10 +247,11 @@ async fn an_instance_without_background_workers_is_ready_and_starts_none_of_them
 
 // Channel relay sweep
 
-/// The relay entry a packaged build before the Rust server wrote.
+/// The entries a packaged build before the Rust server wrote.
 fn stale_mcp_json() -> Value {
     json!({
         "mcpServers": {
+            "yarvis": { "type": "http", "url": "http://127.0.0.1:${YARVIS_SIDECAR_PORT}/mcp" },
             "yarvis-channel": {
                 "command": "/Applications/Yarvis.app/Contents/MacOS/yarvis-sidecar",
                 "args": ["channel-relay"],
@@ -260,7 +261,7 @@ fn stale_mcp_json() -> Value {
 }
 
 /// A workspace whose root, under the test's own workspaces folder, holds a
-/// `.mcp.json` with a stale relay.
+/// `.mcp.json` with stale entries.
 async fn seed_workspace(api: &Api, slug: &str, archived: bool) -> std::path::PathBuf {
     let root = api.state.workspaces.root().join(slug);
     std::fs::create_dir_all(&root).unwrap();
@@ -306,6 +307,10 @@ async fn startup_points_open_workspaces_channel_relay_at_this_server_and_leaves_
     let entry = &read_mcp_json(&open)["mcpServers"]["yarvis-channel"];
     assert_eq!(entry["command"], json!(relay.command));
     assert_eq!(entry["args"], json!(["channel-relay"]));
+    assert_eq!(
+        read_mcp_json(&open)["mcpServers"]["yarvis"]["url"],
+        "http://127.0.0.1:${YARVIS_SERVER_PORT:-0}/mcp"
+    );
     assert_eq!(read_mcp_json(&archived), stale_mcp_json());
 }
 

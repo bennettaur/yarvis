@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun
 import { clearResourceCache } from "../lib/resourceCache";
 import type { WorkspaceSummary } from "../lib/workspaces";
 import { nativeInvoke } from "../test/nativeInvoke";
-import { mountForInteraction, renderToHtml, waitFor } from "../test/render";
+import { mountForInteraction, renderToHtml, typeInto, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 
 const EXISTING = {
@@ -17,7 +17,9 @@ const EXISTING = {
   createdAt: "2026-06-01T09:00:00.000Z",
   updatedAt: "2026-06-01T09:00:00.000Z",
   archivedAt: null,
+  codeInContainer: false,
   repoNames: ["web"],
+  mainPrNumber: 12,
   prs: [
     {
       repoName: "web",
@@ -102,6 +104,27 @@ const ARCHIVE_STOPPED = {
   error: "one or more worktrees could not be removed",
 };
 
+/** The repos the server has registered; empty for most tests. */
+let registeredRepos: unknown[] = [];
+
+// A factory build whose code lives in its container: repo rows, no checkout here.
+const IN_CONTAINER = {
+  ...ARCHIVING,
+  id: "ws-container",
+  name: "Container build",
+  slug: "container-build",
+  status: "active",
+  codeInContainer: true,
+  repos: [
+    {
+      ...WEB_REPO,
+      workspaceId: "ws-container",
+      prs: [],
+      repo: { ...WEB_REPO.repo, runScript: "bun dev" },
+    },
+  ],
+};
+
 /** Every path the panel asked the server for, in order. */
 let requested: string[] = [];
 
@@ -133,12 +156,22 @@ stubSidecarApi({
       return stopFails ? json({ error: "database unavailable" }, 500) : json({ ok: true });
     }
     requested.push(url);
+    if (path === "/api/repos") return json(registeredRepos);
+    // Never answers, as with a slow fetch from the remote.
+    if (path.endsWith("/branches")) return new Promise<Response>(() => {});
     // The panel flags its reads for the PR poller (`?badges=1`, `?viewing=1`),
     // which doesn't change what they return.
     if (path === "/api/workspaces")
-      return json([{ ...EXISTING, lastActiveAt: new Date().toISOString() }, IDLE]);
+      return json([
+        { ...EXISTING, lastActiveAt: new Date().toISOString() },
+        IDLE,
+        { ...EXISTING, ...IN_CONTAINER, repoNames: ["web"], prs: [], lastActiveAt: null },
+      ]);
+    if (path === "/api/workspaces/agent-activity")
+      return json({ [EXISTING.id]: "working", [JUST_CREATED.id]: "blocked" });
     if (path === `/api/workspaces/${JUST_CREATED.id}`) return json(JUST_CREATED);
     if (path === `/api/workspaces/${ARCHIVING.id}`) return json(ARCHIVING);
+    if (path === `/api/workspaces/${IN_CONTAINER.id}`) return json(IN_CONTAINER);
     if (path === `/api/workspaces/${ARCHIVE_STOPPED.id}`) return json(ARCHIVE_STOPPED);
     if (path.startsWith("/api/workspaces/ws-missing")) return json({ error: "not found" }, 404);
     return json([]);
@@ -220,6 +253,39 @@ describe("WorkspacesPanel", () => {
     expect(html).toContain("web #12 checks failing");
   });
 
+  it("shows agent activity on the list rows and in the open workspace's header", async () => {
+    const { host, unmount } = await mountForInteraction(
+      <WorkspacesPanel requested={{ id: JUST_CREATED.id }} />,
+    );
+    try {
+      await waitFor(
+        () =>
+          host.querySelector('main [aria-label="Agent is waiting on a permission prompt"]') !==
+          null,
+        "the open workspace's activity in its header",
+      );
+      const row = [...host.querySelectorAll("aside li button")].find((b) =>
+        b.textContent?.includes(EXISTING.name),
+      );
+      expect(row).toBeDefined();
+      expect(row?.querySelector('[aria-label="Agent is working"]')).toBeInstanceOf(Element);
+      // The idle workspace's row has none.
+      const idleRow = [...host.querySelectorAll("aside li button")].find((b) =>
+        b.textContent?.includes(IDLE.name),
+      );
+      expect(idleRow).toBeDefined();
+      expect(idleRow?.querySelector('[role="img"]')).toBeNull();
+    } finally {
+      unmount();
+    }
+  });
+
+  it("shows the main PR's number after the workspace's name on the list row", async () => {
+    const html = await renderToHtml(<WorkspacesPanel />);
+
+    expect(html).toContain(">#12</span>");
+  });
+
   it("marks a workspace idle for a week or more, and dims its name", async () => {
     const html = await renderToHtml(<WorkspacesPanel />);
 
@@ -242,6 +308,26 @@ describe("WorkspacesPanel", () => {
     const html = await renderToHtml(<WorkspacesPanel requested={{ id: ARCHIVE_STOPPED.id }} />);
 
     expect(html).not.toContain("Removing worktrees…");
+    expect(html).toContain("All files");
+  });
+
+  it("badges an in-container workspace and hides its repo code controls", async () => {
+    const list = await renderToHtml(<WorkspacesPanel />);
+    expect(list.match(/In container/g)).toHaveLength(1);
+
+    const html = await renderToHtml(<WorkspacesPanel requested={{ id: IN_CONTAINER.id }} />);
+    expect(html).toContain("In container");
+    expect(html).toContain("There is no checkout on this Mac.");
+    expect(html).toContain("The code lives in this build");
+    expect(html).not.toContain("All files");
+    expect(html).not.toMatch(/>Run</);
+  });
+
+  it("shows no badge and keeps the repo code controls for a normal workspace", async () => {
+    const html = await renderToHtml(<WorkspacesPanel requested={{ id: ARCHIVE_STOPPED.id }} />);
+
+    // The list still holds the container row's badge, so look for the page's note.
+    expect(html).not.toContain("The code lives in this build");
     expect(html).toContain("All files");
   });
 
@@ -367,6 +453,33 @@ describe("WorkspacesPanel agent tab", () => {
     setter?.call(select, value);
     select.dispatchEvent(new Event("change", { bubbles: true }));
   };
+
+  it("sends a typed branch while the branch list is still loading", async () => {
+    registeredRepos = [WEB_REPO.repo];
+    clearResourceCache();
+    lastCreationBody = null;
+    try {
+      const host = await openNewWorkspaceForm();
+      typeInto(
+        host.querySelector<HTMLInputElement>('input[placeholder="rename the API"]')!,
+        "Fix the focus bug",
+      );
+      await waitFor(() => host.querySelector('input[type="checkbox"]') !== null);
+      host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+      await waitFor(() => host.querySelector('[role="combobox"]') !== null);
+      typeInto(host.querySelector<HTMLInputElement>('[role="combobox"]')!, "  feature/pasted  ");
+      Array.from(host.querySelectorAll("button"))
+        .find((b) => b.textContent === "Create")
+        ?.click();
+      await waitFor(() => lastCreationBody !== null);
+      expect(lastCreationBody).toMatchObject({
+        existingBranches: { "repo-web": "feature/pasted" },
+      });
+    } finally {
+      registeredRepos = [];
+      clearResourceCache();
+    }
+  });
 
   it("offers the agent picker in the new-workspace form only when there is a choice", async () => {
     const builtinOnly = await openNewWorkspaceForm();

@@ -22,6 +22,8 @@ export type IconName =
   | "jobs"
   | "sessions"
   | "headsdown"
+  | "coffee"
+  | "factory"
   | "field"
   | "dashboard"
   | "settings"
@@ -131,6 +133,14 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="M17.64 18.67 20 21" />
     </>
   ),
+  factory: (
+    <>
+      <path d="M3 21V10l5 3V10l5 3V6l8 4v11z" />
+      <path d="M7 17h2" />
+      <path d="M12 17h2" />
+      <path d="M17 17h1" />
+    </>
+  ),
   jobs: (
     <>
       <circle cx="12" cy="12" r="9" />
@@ -164,6 +174,15 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
       <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z" />
       <path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+    </>
+  ),
+  // A cup: Keep awake, after macOS's caffeinate.
+  coffee: (
+    <>
+      <path d="M10 2v2" />
+      <path d="M14 2v2" />
+      <path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1" />
+      <path d="M6 2v2" />
     </>
   ),
   // Nodes orbiting a core, like the Agent Field page.
