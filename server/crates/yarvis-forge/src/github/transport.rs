@@ -9,6 +9,8 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reqwest::header::HeaderMap;
 use reqwest::{Method, StatusCode};
+use yarvis_llm::untrusted::get_untrusted;
+use yarvis_llm::url_safety::OutboundUrlOptions;
 
 /// Sent with every request: GitHub refuses a REST call that has no User-Agent.
 const USER_AGENT: &str = concat!("yarvis/", env!("CARGO_PKG_VERSION"));
@@ -163,6 +165,50 @@ impl Transport for ReqwestTransport {
                 status: status.as_u16(),
                 headers,
                 body,
+            })
+        })
+    }
+}
+
+/// The most of a job log a download reads. GitHub keeps a step's output
+/// whole, so a noisy job can run to tens of megabytes; past this the log is
+/// refused rather than read into memory.
+const MAX_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
+
+/// A job log download covers the whole log, which can be tens of megabytes.
+pub(crate) const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Fetches the signed, short-lived link GitHub redirects a job log download
+/// to, on a storage host that varies from one download to the next. It goes
+/// through `yarvis-llm`'s `get_untrusted`, so the SSRF guard runs on every
+/// hop and the body is capped, and nothing sent this way carries the token.
+pub(crate) struct DownloadTransport;
+
+impl Transport for DownloadTransport {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+        Box::pin(async move {
+            let headers: Vec<(&str, &str)> = request
+                .headers
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
+            let response = get_untrusted(
+                &request.url,
+                &headers,
+                MAX_DOWNLOAD_BYTES,
+                request.timeout.unwrap_or(DOWNLOAD_TIMEOUT),
+                OutboundUrlOptions::default(),
+            )
+            .await
+            .map_err(|e| TransportError {
+                timed_out: false,
+                message: e.to_string(),
+            })?;
+            // The caller reads only the status and body of a download.
+            Ok(HttpResponse {
+                status: response.status,
+                headers: HeaderMap::new(),
+                body: response.body.map(|b| b.to_vec()).unwrap_or_default(),
             })
         })
     }

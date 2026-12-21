@@ -123,6 +123,8 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
     public var mergedPrUrl: String?
     public var error: String?
     public var archivedAt: String?
+    /// The build's code lives in a container: repo rows, but no checkout on this Mac.
+    public var codeInContainer: Bool
     public var repos: [WorkspaceRepoDetail]
     /// The PR number the title shows.
     public var mainPrNumber: Int?
@@ -131,7 +133,8 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
 
     public init(id: String, name: String, slug: String? = nil, status: String, rootPath: String,
                 summary: String? = nil, mergedPrUrl: String? = nil, error: String? = nil,
-                archivedAt: String? = nil, repos: [WorkspaceRepoDetail] = [], mainPrNumber: Int? = nil,
+                archivedAt: String? = nil, codeInContainer: Bool = false,
+                repos: [WorkspaceRepoDetail] = [], mainPrNumber: Int? = nil,
                 tasks: [WorkspaceTask] = [],
                 issues: [IssueLink] = []) {
         self.id = id
@@ -143,6 +146,7 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
         self.mergedPrUrl = mergedPrUrl
         self.error = error
         self.archivedAt = archivedAt
+        self.codeInContainer = codeInContainer
         self.repos = repos
         self.mainPrNumber = mainPrNumber
         self.tasks = tasks
@@ -161,6 +165,8 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
         mergedPrUrl = try c.decodeIfPresent(String.self, forKey: .mergedPrUrl)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         archivedAt = try c.decodeIfPresent(String.self, forKey: .archivedAt)
+        // Older servers don't send it.
+        codeInContainer = try c.decodeIfPresent(Bool.self, forKey: .codeInContainer) ?? false
         repos = try c.decodeIfPresent([WorkspaceRepoDetail].self, forKey: .repos) ?? []
         mainPrNumber = try c.decodeIfPresent(Int.self, forKey: .mainPrNumber)
         tasks = try c.decodeIfPresent([WorkspaceTask].self, forKey: .tasks) ?? []
@@ -172,6 +178,29 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
         WorkspaceSummary(id: id, name: name, status: status, rootPath: rootPath,
                          repoNames: repos.map(\.repo.name), mainPrNumber: mainPrNumber)
     }
+}
+
+/// `GET /api/workspaces/{id}/repos/{repoId}/stack`: the Stack tab's read.
+public struct WorkspaceStack: Codable, Sendable, Equatable {
+    public var stack: PrStack?
+    /// Why `gh stack` didn't contribute, when it didn't. The stack is then
+    /// derived from branch names and can't be merged from Yarvis.
+    public var ghStackError: String?
+    /// Why GitHub didn't, when it didn't: the reason each layer's status is blank.
+    public var prStackError: String?
+
+    public init(stack: PrStack?, ghStackError: String? = nil, prStackError: String? = nil) {
+        self.stack = stack
+        self.ghStackError = ghStackError
+        self.prStackError = prStackError
+    }
+}
+
+/// What a stack merge did.
+public struct StackMergeResult: Codable, Sendable, Equatable {
+    public var merged: Bool
+    /// What `gh` said, so a refusal keeps its reason.
+    public var output: String
 }
 
 /// One file that differs from the workspace's base branch.

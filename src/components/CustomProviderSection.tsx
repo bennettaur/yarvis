@@ -75,7 +75,12 @@ function toInput(d: Draft): CustomProviderInput {
  * secret store. The server reads both on each call, so a save applies to the
  * next message.
  */
-export default function CustomProviderSection() {
+export default function CustomProviderSection({
+  onChanged,
+}: {
+  /** Called once a provider has been saved or deleted. */
+  onChanged?: () => void;
+}) {
   const [providers, setProviders] = useState<CustomProvider[]>([]);
   const [secrets, setSecrets] = useState<Record<string, CustomProviderSecretStatus>>({});
   const [editingId, setEditingId] = useState<string | "new" | null>(null);
@@ -128,13 +133,14 @@ export default function CustomProviderSection() {
       } else {
         await createCustomProvider(input);
       }
+      onChanged?.();
       await refresh();
       setEditingId(null);
       setDraft(blankDraft());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [draft, refresh]);
+  }, [draft, refresh, onChanged]);
 
   const remove = useCallback(
     async (id: string) => {
@@ -144,12 +150,13 @@ export default function CustomProviderSection() {
       try {
         await deleteCustomProvider(id);
         await deleteAllCustomProviderSecrets(id);
+        onChanged?.();
         await refresh();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }
     },
-    [refresh],
+    [refresh, onChanged],
   );
 
   const saveSecret = useCallback(

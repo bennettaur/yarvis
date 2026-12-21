@@ -5,6 +5,7 @@ import YarvisClient
 /// Today, Upcoming and This week lists.
 struct TasksView: View {
     @Bindable var model: TasksModel
+    @FocusState private var addFieldFocused: Bool
 
     var body: some View {
         ScrollView {
@@ -38,18 +39,28 @@ struct TasksView: View {
             TextField("Add a task...", text: $model.newTitle)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("New task")
-                .onSubmit { Task { await model.add() } }
+                .focused($addFieldFocused)
+                .onSubmit(add)
             Picker("Task scope", selection: $model.newScope) {
                 Text("Today").tag(UserTask.Scope.daily)
                 Text("This week").tag(UserTask.Scope.weekly)
             }
             .labelsHidden()
             .fixedSize()
-            Button("Add") { Task { await model.add() } }
+            Button("Add", action: add)
                 .buttonStyle(.borderedProminent)
         }
         .padding(12)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// Back to the field afterwards, so the next task can be typed straight
+    /// away even after clicking Add.
+    private func add() {
+        Task {
+            await model.add()
+            addFieldFocused = true
+        }
     }
 
     @ViewBuilder private var groups: some View {
@@ -121,6 +132,8 @@ private struct TaskRowView: View {
     let task: UserTask
     let today: String
     @State private var hovering = false
+    /// The focused row action, so keyboard focus shows the actions hover does.
+    @FocusState private var focusedAction: String?
 
     // The page lists only open tasks, so a row never shows a completed one.
     var body: some View {
@@ -153,6 +166,13 @@ private struct TaskRowView: View {
         .background(hovering ? Color.secondary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Mark complete") { Task { await model.complete(task) } }
+            Button("Create workspace") { model.createWorkspace(for: task, startWork: false) }
+            Button("Start work") { model.createWorkspace(for: task, startWork: true) }
+            Divider()
+            Button("Delete task", role: .destructive) { Task { await model.delete(task) } }
+        }
     }
 
     private func dateChip(_ target: String) -> some View {
@@ -172,7 +192,8 @@ private struct TaskRowView: View {
         Button(action: action) { Image(systemName: symbol) }
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
-            .opacity(hovering ? 1 : 0)
+            .opacity(hovering || focusedAction != nil ? 1 : 0)
+            .focused($focusedAction, equals: label)
             .accessibilityLabel(label)
             .help(help ?? label)
     }

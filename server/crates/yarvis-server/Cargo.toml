@@ -10,6 +10,8 @@ async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 chacha20poly1305 = "0.10"
+# CBOR for security keys' attestation objects and COSE keys.
+ciborium = "0.2"
 # `NaiveDate` for date columns, `Duration` for date arithmetic and `Utc::now`
 # for alarm and token times; timestamps in responses go through
 # `yarvis_db::Timestamp`.
@@ -24,6 +26,7 @@ html5gum = "0.9"
 http-body-util = "0.1"
 libc = "0.2"
 oauth2 = { version = "5", default-features = false }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-pty = "0.9"
 # Stdio MCP children run in their own process group, so npx grandchildren
 # die with the connection.
@@ -36,6 +39,10 @@ rand = "0.9"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "query", "form", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# Reads the pinned CA files (PEM) and gives webpki its certificate types.
+rustls-pki-types = "1"
+# Checks a security key's attestation certificate chain against pinned CAs.
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "client", "transport-child-process", "transport-io", "transport-streamable-http-client-reqwest", "transport-streamable-http-server", "auth", "reqwest-tls-no-provider"] }
 rpassword = "7"
 schemars = "1"
@@ -64,6 +71,7 @@ unicode-normalization = "0.1.26"
 url = "2"
 uuid = { version = "1", features = ["serde"] }
 yarvis-agent-cli = { path = "../yarvis-agent-cli" }
+yarvis-bridge = { path = "../yarvis-bridge", features = ["host"] }
 yarvis-db = { path = "../yarvis-db" }
 yarvis-forge = { path = "../yarvis-forge" }
 yarvis-git = { path = "../yarvis-git" }
@@ -75,3 +83,4 @@ keyring = { version = "3", features = ["apple-native"] }
 
 [dev-dependencies]
 yarvis-db = { path = "../yarvis-db", features = ["testing"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }

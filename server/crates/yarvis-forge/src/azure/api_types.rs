@@ -197,6 +197,7 @@ pub struct AzureChangeItem {
 #[serde(rename_all = "camelCase")]
 pub struct AzureChanges {
     pub change_entries: Option<Vec<AzureChangeEntry>>,
+    pub next_skip: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -61,6 +61,25 @@ public struct CcSession: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// A session list row, keyed by the session's id rather than its position, so
+/// a reload that puts a new session on top doesn't hand the rows below it
+/// another session's identity.
+public struct CcSessionRow: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let session: CcSession
+}
+
+/// The rows the list shows, keeping the sessions whose title, prompts, branch
+/// or directory hold every word of `query`. A session with no id, which can't
+/// open, is keyed by its place in the list, as nothing else names it.
+public func ccSessionRows(_ sessions: [CcSession], query: String = "") -> [CcSessionRow] {
+    sessions.enumerated().compactMap { index, session in
+        guard searchMatches(query, [session.displayTitle, session.firstPrompt, session.lastPrompt,
+                                    session.gitBranch, session.cwd]) else { return nil }
+        return CcSessionRow(id: session.id ?? "no-id:\(index)", session: session)
+    }
+}
+
 public struct CcTranscriptEntry: Codable, Sendable, Equatable, Hashable {
     public var role: String
     public var text: String

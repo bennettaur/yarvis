@@ -187,6 +187,8 @@ impl Fixture {
                         .collect(),
                 })
                 .collect(),
+            denied_tools: Vec::new(),
+            code_in_container: false,
         });
     }
 
@@ -345,6 +347,7 @@ async fn cuts_a_new_branch_from_the_base_and_lets_the_sandbox_commit_to_it() {
             path: format!("{}/widget-stack-two", f.root.display()),
             branch: "stack/two".into(),
             started_from: "origin/main".into(),
+            note: None,
         }
     );
     assert!(Path::new(&added.path).join("base.ts").exists());
@@ -757,4 +760,26 @@ async fn treats_another_workspaces_added_branch_as_in_use() {
     let result = f.archive(false).await;
     assert_archived(&result);
     assert!(f.local_branches().await.contains(&"stack/mine".to_string()));
+}
+
+/// A locked builder's sandbox is set when its session starts, so it is told
+/// the new worktree's git works only after a restart.
+#[tokio::test]
+async fn a_locked_builder_is_told_the_new_worktree_commits_after_a_restart() {
+    let f = with_real_clone().await;
+    f.write_settings().await;
+    let added = f.add("stack/two", None).await.unwrap();
+    assert_eq!(added.note, None);
+
+    sqlx::query(
+        "UPDATE workspaces SET factory_app_builder = true, factory_builder_isolation = 'locked'
+         WHERE id = $1",
+    )
+    .bind(f.workspace_id)
+    .execute(f.api.db())
+    .await
+    .unwrap();
+    let added = f.add("stack/three", None).await.unwrap();
+    let note = added.note.expect("no note for a locked builder");
+    assert!(note.contains("after the session restarts"), "{note}");
 }

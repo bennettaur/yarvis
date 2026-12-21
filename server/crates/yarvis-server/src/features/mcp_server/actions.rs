@@ -1,4 +1,4 @@
-//! The two workspace tools that reach a provider or git. They sit behind a
+//! The workspace tools that reach a provider or git. They sit behind a
 //! trait so the endpoint's tests can run them without either.
 
 use std::sync::Arc;
@@ -9,13 +9,19 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::tools::{AddWorktreeArgs, LinkPullRequestArgs};
+use super::tools::{AddWorktreeArgs, GetFailedCiLogArgs, LinkPullRequestArgs};
 use crate::AppState;
+use crate::features::github::github_client;
+use crate::features::pr::ci_logs::{FailedCiLogs, failed_ci_logs};
+use crate::features::pr::types::PrRef;
 use crate::features::workspaces::extra_worktree::{AddExtraWorktreeInput, AddExtraWorktreeResult};
-use crate::features::workspaces::poller::{PrLinkError, link_workspace_pr};
+use crate::features::workspaces::poller::{
+    PrLinkError, github_repo_of, is_azure_repo, link_workspace_pr,
+};
 use crate::features::workspaces::service::{
     ExtraWorktreeError, add_extra_worktree, find_ready_repo, get_workspace, ready_repo_folders,
 };
+use yarvis_forge::github::FailureReason;
 
 /// How a workspace action failed.
 #[derive(Debug)]
@@ -49,6 +55,13 @@ pub trait WorkspaceActions: Send + Sync {
         workspace_id: Uuid,
         args: AddWorktreeArgs,
     ) -> Result<AddExtraWorktreeResult, ActionError>;
+
+    async fn failed_ci_log(
+        &self,
+        state: &AppState,
+        workspace_id: Uuid,
+        args: GetFailedCiLogArgs,
+    ) -> Result<FailedCiLogs, ActionError>;
 }
 
 /// What the endpoint is built with.
@@ -134,5 +147,56 @@ impl WorkspaceActions for LiveActions {
                 ExtraWorktreeError::Refused(refusal) => ActionError::Refused(refusal.0),
                 ExtraWorktreeError::Failed(e) => ActionError::Failed(e.to_string()),
             })
+    }
+
+    /// Only a PR of one of the workspace's own repos, read with the user's
+    /// GitHub token, so the tool reaches no repo the workspace doesn't have.
+    async fn failed_ci_log(
+        &self,
+        state: &AppState,
+        workspace_id: Uuid,
+        args: GetFailedCiLogArgs,
+    ) -> Result<FailedCiLogs, ActionError> {
+        let failed = |e: &dyn std::fmt::Display| ActionError::Failed(e.to_string());
+        let db = state.db.pool().map_err(|e| failed(&e))?;
+        let detail = get_workspace(db, workspace_id)
+            .await
+            .map_err(|e| failed(&e))?
+            .ok_or_else(|| ActionError::Refused("workspace not found".into()))?;
+        let Some(workspace_repo) = find_ready_repo(&detail, &args.repo) else {
+            return Err(ActionError::Refused(format!(
+                "no ready repo \"{}\" in this workspace (repos: {})",
+                args.repo,
+                ready_repo_folders(&detail)
+            )));
+        };
+        if is_azure_repo(&workspace_repo.repo) {
+            return Err(ActionError::Refused(
+                "CI logs can only be read from GitHub; this repo is on Azure DevOps".into(),
+            ));
+        }
+        let client = github_client(state)
+            .await
+            .map_err(|e| failed(&e))?
+            .ok_or_else(|| ActionError::Refused("no GitHub token is set in Yarvis".into()))?;
+        let (owner, repo) = github_repo_of(&workspace_repo.repo);
+        let pr = client
+            .pr_detail(&owner, &repo, args.number)
+            .await
+            .map_err(|e| match e.reason() {
+                Some(FailureReason::NotFound) => ActionError::Refused(format!(
+                    "{} has no pull request #{}",
+                    workspace_repo.repo.name, args.number
+                )),
+                _ => failed(&e),
+            })?;
+        let pr_ref = PrRef::Github {
+            owner,
+            repo,
+            number: args.number,
+        };
+        failed_ci_logs(&client, &pr_ref, &pr.checks, args.check_run_id)
+            .await
+            .map_err(ActionError::Refused)
     }
 }

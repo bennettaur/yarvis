@@ -3,13 +3,21 @@ import {
   getSettings,
   type Settings,
   setAzureDevopsOrgUrl,
+  setFactoryGithubAppClientId,
   setGoogleClientId,
   setJiraBaseUrl,
   setJiraEmail,
 } from "../lib/settings";
 
 interface SettingMeta {
-  key: keyof Pick<Settings, "azureDevopsOrgUrl" | "jiraBaseUrl" | "jiraEmail" | "googleClientId">;
+  key: keyof Pick<
+    Settings,
+    | "azureDevopsOrgUrl"
+    | "jiraBaseUrl"
+    | "jiraEmail"
+    | "googleClientId"
+    | "factoryGithubAppClientId"
+  >;
   label: string;
   placeholder: string;
   help: string;
@@ -48,6 +56,13 @@ const SETTINGS: SettingMeta[] = [
     placeholder: "...apps.googleusercontent.com",
     help: "Google Cloud OAuth client (Desktop app) id for the calendar integration.",
     set: setGoogleClientId,
+  },
+  {
+    key: "factoryGithubAppClientId",
+    label: "Factory GitHub App client ID",
+    placeholder: "Iv23li...",
+    help: "Client ID of the GitHub App the factory builds as, on repos set to use it. Its private key goes with the secrets above.",
+    set: setFactoryGithubAppClientId,
   },
 ];
 

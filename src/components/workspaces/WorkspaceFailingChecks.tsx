@@ -77,7 +77,7 @@ export default function WorkspaceFailingChecks({ prRef }: { prRef: PrRef }) {
           <h3 className="text-xs font-medium text-red-200">
             {failing.length} failing check{failing.length === 1 ? "" : "s"}
           </h3>
-          <ChecksList checks={failing} />
+          <ChecksList checks={failing} prRef={prRef} />
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {step.kind === "confirm" && (
               <>

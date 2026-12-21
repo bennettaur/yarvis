@@ -1,3 +1,4 @@
+mod actions;
 mod client_a;
 mod client_b;
 mod client_c;
