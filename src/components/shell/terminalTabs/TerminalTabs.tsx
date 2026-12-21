@@ -20,7 +20,7 @@ import {
   setRatioAtPath,
   splitPane,
 } from "./paneTree";
-import { orderStripIds, reorderTabs } from "./reorderTabs";
+import { orderStripIds, reorderTabs, saveStripOrder } from "./reorderTabs";
 import { parseSessionId, sessionId, storageKeyFor } from "./sessionIds";
 import {
   type DiffTab,
@@ -323,6 +323,7 @@ export default function TerminalTabs({
         root: leaf(paneId),
       };
       return {
+        ...prev,
         tabs: [...prev.tabs, tab],
         activeTabId: tabId,
         focused: { ...prev.focused, [tabId]: paneId },
@@ -444,7 +445,8 @@ export default function TerminalTabs({
   }, [focusSessionKey]);
 
   // Pinned and regular tabs reorder as one strip. `tabs` is kept in strip
-  // order too, so the tab-number shortcuts keep matching what the user sees.
+  // order too: the fallbacks that pick `tabs[0]` (or `remaining[0]` on close)
+  // then land on the leftmost regular tab the user sees.
   const pinnedIdsSig = pinnedTabs.map((p) => pinnedTabId(p.key)).join(",");
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on pinnedIdsSig; pinnedTabs identity changes each render
   const reorder = useCallback(
@@ -465,7 +467,7 @@ export default function TerminalTabs({
         if (next.every((id, i) => id === ids[i])) return prev;
         const byId = new Map(prev.tabs.map((t) => [t.id, t]));
         const tabs = next.flatMap((id) => byId.get(id) ?? []);
-        return { ...prev, tabs, order: next };
+        return { ...prev, tabs, order: saveStripOrder(next, prev.order) };
       });
     },
     [pinnedIdsSig],

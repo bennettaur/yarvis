@@ -212,4 +212,107 @@ describe("tab reordering", () => {
   });
 });
 
+describe("tab reordering across changes", () => {
+  const regularTab = (id: string, title: string): SurfaceState["tabs"][number] => ({
+    id,
+    title,
+    kind: "terminal",
+    root: pane(`p-${id}`),
+  });
+  const agentTab = { key: "agent", title: "Agent", sessionId: "agent-session" };
+
+  function fireDrag(el: Element, type: string, data: Map<string, string>, clientX = 0) {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clientX", { value: clientX });
+    Object.defineProperty(event, "dataTransfer", {
+      value: {
+        types: [...data.keys()],
+        setData: (mime: string, value: string) => data.set(mime, value),
+        getData: (mime: string) => data.get(mime) ?? "",
+        effectAllowed: "",
+        dropEffect: "",
+      },
+    });
+    el.dispatchEvent(event);
+  }
+
+  const stripTitles = (host: HTMLElement) =>
+    [...host.querySelectorAll<HTMLElement>("div[draggable] > button:first-of-type")].map((b) =>
+      b.textContent?.replace("●", ""),
+    );
+
+  const savedOrder = () =>
+    JSON.parse(localStorage.getItem(storageKeyFor(SURFACE_KEY)) ?? "{}").order;
+
+  async function drag(host: HTMLElement, from: number, to: number) {
+    const tabs = [...host.querySelectorAll("div[draggable]")];
+    const source = tabs[from];
+    const target = tabs[to];
+    if (!source || !target) throw new Error("tabs not rendered");
+    const data = new Map<string, string>();
+    fireDrag(source, "dragstart", data);
+    fireDrag(target, "dragover", data, 1000);
+    await settle();
+    fireDrag(target, "drop", data, 1000);
+    await settle();
+  }
+
+  const seed = () =>
+    localStorage.setItem(
+      storageKeyFor(SURFACE_KEY),
+      JSON.stringify({
+        tabs: [regularTab("t1", "One"), regularTab("t2", "Two")],
+        activeTabId: "t1",
+        focused: {},
+      } satisfies SurfaceState),
+    );
+
+  it("keeps the saved order when a new tab is opened", async () => {
+    seed();
+    const mounted = await mountForInteraction(
+      createElement(TerminalTabs, {
+        storageKey: SURFACE_KEY,
+        pinnedTabs: [agentTab],
+        onClosePinned: () => {},
+      }),
+    );
+    unmount = mounted.unmount;
+    await drag(mounted.host, 0, 2);
+    expect(stripTitles(mounted.host)).toEqual(["One", "Two", "Agent"]);
+
+    mounted.host
+      .querySelector<HTMLElement>('button[aria-label="New tab"]')
+      ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await settle();
+
+    expect(stripTitles(mounted.host)).toEqual(["One", "Two", "Agent", "Terminal 3"]);
+    expect(savedOrder()).toEqual(["t1", "t2", "pinned:agent"]);
+  });
+
+  it("returns a pinned tab to its saved place after it was absent during a drag", async () => {
+    seed();
+    const withAgent = (pinned: (typeof agentTab)[]) =>
+      createElement(TerminalTabs, {
+        storageKey: SURFACE_KEY,
+        pinnedTabs: pinned,
+        onClosePinned: () => {},
+      });
+    const mounted = await mountForInteraction(withAgent([agentTab]));
+    unmount = mounted.unmount;
+    await drag(mounted.host, 0, 2);
+    expect(savedOrder()).toEqual(["t1", "t2", "pinned:agent"]);
+
+    mounted.rerender(withAgent([]));
+    await settle();
+    expect(stripTitles(mounted.host)).toEqual(["One", "Two"]);
+    await drag(mounted.host, 0, 1);
+    expect(stripTitles(mounted.host)).toEqual(["Two", "One"]);
+
+    mounted.rerender(withAgent([agentTab]));
+    await settle();
+    expect(stripTitles(mounted.host)).toEqual(["Two", "One", "Agent"]);
+    expect(savedOrder()).toEqual(["t2", "t1", "pinned:agent"]);
+  });
+});
+
 afterAll(resetSidecarApi);
