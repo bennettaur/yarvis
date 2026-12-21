@@ -17,7 +17,12 @@ import { mountForInteraction, textOf, waitFor } from "../../test/render";
 import { resetWorkspacesApi, stubWorkspacesApi } from "../../test/workspacesApi";
 
 let stackResult: WorkspaceStack | Error;
-let mergeCalls: { upTo: number; expect: number[]; method?: string }[] = [];
+let mergeCalls: {
+  upTo: number;
+  expect: number[];
+  expectHeads: Record<number, string>;
+  method?: string;
+}[] = [];
 let mergeResult: StackMergeResult | Error = { merged: true, output: "merged" };
 
 // Only the two stack calls are stubbed; the rest of the module stays real.
@@ -31,9 +36,10 @@ stubWorkspacesApi({
     _repoId: string,
     upTo: number,
     expected: number[],
+    expectHeads: Record<number, string>,
     method?: string,
   ) => {
-    mergeCalls.push({ upTo, expect: expected, method });
+    mergeCalls.push({ upTo, expect: expected, expectHeads, method });
     if (mergeResult instanceof Error) throw mergeResult;
     return mergeResult;
   },
@@ -49,6 +55,7 @@ const entry = (number: number, headRef: string, extra: Partial<StackEntry> = {})
   url: `https://github.com/octo/web/pull/${number}`,
   baseRef: "",
   headRef,
+  headSha: `sha${number}`,
   state: "open",
   merged: false,
   draft: false,
@@ -185,7 +192,9 @@ describe("WorkspaceStackView", () => {
     click(mounted.host, "Merge 2 PRs");
     await settle();
 
-    expect(mergeCalls).toEqual([{ upTo: 2, expect: [1, 2], method: undefined }]);
+    expect(mergeCalls).toEqual([
+      { upTo: 2, expect: [1, 2], expectHeads: { 1: "sha1", 2: "sha2" }, method: undefined },
+    ]);
     expect(textOf(mounted.host.innerHTML)).toContain("merged");
   });
 

@@ -148,6 +148,10 @@ private fun Header(
         Row(verticalAlignment = Alignment.CenterVertically) {
             StatusChip(detail.status)
             Spacer(Modifier.width(8.dp))
+            detail.mainPrNumber?.let {
+                Text("#$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+            }
             Text(
                 workspaceStatusHelp(detail.status),
                 style = MaterialTheme.typography.bodySmall,

@@ -193,6 +193,7 @@ fn deps(api: &Api) -> ToolDeps {
         unattended: false,
         specialist_run: false,
         scheduled_task: None,
+        feeder_repos: Arc::default(),
     }
 }
 
@@ -635,6 +636,28 @@ mod ingest {
     }
 
     #[tokio::test]
+    async fn an_item_names_only_a_workspace_its_terminal_belongs_to() {
+        let api = Api::new().await;
+        let other = uuid::Uuid::new_v4();
+        for key in [
+            format!("ws-claude:{other}"),
+            format!("ws:{other}/t1/p1"),
+            "plain".into(),
+        ] {
+            let body = json!({ "workspaceId": WORKSPACE_ID, "sessionKey": key, "kind": "idle" });
+            assert_eq!(raise(&api, body).await, StatusCode::FORBIDDEN, "{key}");
+        }
+        assert!(pending_items(&api).await.is_empty());
+        seed_workspace(&api, "WS").await;
+        let body = json!({
+            "workspaceId": WORKSPACE_ID,
+            "sessionKey": format!("ws-claude:{WORKSPACE_ID}"),
+            "kind": "idle",
+        });
+        assert_eq!(raise(&api, body).await, StatusCode::CREATED);
+    }
+
+    #[tokio::test]
     async fn never_lets_the_ingest_token_reach_the_read_and_mutate_routes() {
         let api = Api::new().await;
         let token = api.state.session_tokens.attention.clone();
@@ -805,6 +828,7 @@ mod ingest {
         assert_eq!(all[0]["toolName"], "Bash");
         assert_eq!(all[0]["toolInput"], hook_input()["tool_input"]);
         assert_eq!(all[0]["workspaceName"], "Fix the API");
+        assert_eq!(all[0]["purpose"], Value::Null);
 
         until_item_raised(&api).await;
         let items = pending_items(&api).await;
@@ -822,6 +846,26 @@ mod ingest {
             json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } })
         );
         assert!(pending_items(&api).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shows_the_purpose_a_call_to_a_yarvis_tool_gives() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(
+            &api,
+            json!({
+                "session_id": "s1",
+                "cwd": "/nonexistent/for/test",
+                "tool_name": "mcp__yarvis__link_pull_request",
+                "tool_input": { "repo": "yarvis", "number": 12, "purpose": "Show the new PR in Yarvis" },
+            }),
+        )
+        .await;
+        let waiting = waiting_requests(&api).await;
+        assert_eq!(waiting[0]["purpose"], "Show the new PR in Yarvis");
+        decide(&api, &asked.id, json!({ "behavior": "deny" })).await;
+        asked.response.await.unwrap();
     }
 
     #[tokio::test]

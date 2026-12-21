@@ -23,6 +23,8 @@ export interface Workspace {
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
+  /** The build's code lives in a container: the repos have rows but no checkout on this host. */
+  codeInContainer: boolean;
 }
 
 /** One PR linked to a workspace repo, with its status as the poller last read it. */
@@ -79,6 +81,8 @@ export interface WorkspaceRepoDetail {
 
 export interface WorkspaceDetail extends Workspace {
   repos: WorkspaceRepoDetail[];
+  /** The PR number the title shows. */
+  mainPrNumber?: number | null;
   tasks: Task[];
   /** GitHub/JIRA issues linked to this workspace. */
   issues: IssueLink[];
@@ -89,6 +93,8 @@ export interface WorkspaceSummary extends Workspace {
   repoNames: string[];
   /** One entry per repo that has a PR; empty until the poller finds one. */
   prs: WorkspaceSummaryPr[];
+  /** The PR number the title shows; kept once archived. */
+  mainPrNumber?: number | null;
   /** Last time it was opened or its agent wrote to its transcript, else its creation; null when archived. */
   lastActiveAt: string | null;
 }
@@ -537,12 +543,15 @@ export interface StackMergeResult {
  * `expect` is the plan the user confirmed (see `mergePlan`). The server
  * re-reads the stack and refuses if it no longer matches, so a restack landing
  * between the confirmation and this call can't quietly widen what merges.
+ * `expectHeads` is each layer's head commit as the user saw it, by PR number;
+ * a layer that gained commits since is refused too.
  */
 export async function mergeWorkspaceRepoStack(
   workspaceId: string,
   workspaceRepoId: string,
   upTo: number,
   expect: number[],
+  expectHeads: Record<number, string>,
   method?: MergeMethod,
   worktree?: string,
 ): Promise<StackMergeResult> {
@@ -551,7 +560,7 @@ export async function mergeWorkspaceRepoStack(
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ upTo, expect, method, worktree }),
+      body: JSON.stringify({ upTo, expect, expectHeads, method, worktree }),
     },
   );
   if (!res.ok) return readError(res, "merge stack");

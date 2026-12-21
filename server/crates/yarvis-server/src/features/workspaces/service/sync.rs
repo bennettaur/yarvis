@@ -46,6 +46,16 @@ pub async fn workspace_repo_sync(
 ) -> WorkspaceResult<WorkspaceRepoSync> {
     let db = state.db.pool()?;
     let wr = get_workspace_repo(db, workspace_repo_id).await?;
+    let in_container: bool =
+        sqlx::query_scalar("SELECT code_in_container FROM workspaces WHERE id = $1")
+            .bind(wr.workspace_id)
+            .fetch_one(db)
+            .await?;
+    if in_container {
+        return Err(WorkspaceError::invalid(
+            "this build's code lives in its container, not on this Mac",
+        ));
+    }
     let repo = get_repo(db, wr.repo_id)
         .await?
         .ok_or_else(|| WorkspaceError::invalid("repo not found"))?;
@@ -175,6 +185,11 @@ pub async fn sync_workspace_with_base(
             "workspace is not active (status: {})",
             detail.status.as_str()
         )));
+    }
+    if detail.workspace.code_in_container {
+        return Err(WorkspaceError::invalid(
+            "this build's code lives in its container, not on this Mac",
+        ));
     }
 
     let mut outcomes = Vec::with_capacity(detail.repos.len());
