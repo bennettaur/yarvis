@@ -353,7 +353,7 @@ fn filled(value: Option<&str>) -> Option<&str> {
 
 /// Where a harness task worked, with its commits fenced: a model wrote their
 /// subjects.
-fn work_view(work: &Value) -> Value {
+fn work_view(work: &Value, status: TaskStatus) -> Value {
     let mut view = work.clone();
     let commits = work["commits"].as_array().filter(|c| !c.is_empty());
     if let Some(commits) = commits {
@@ -371,7 +371,7 @@ fn work_view(work: &Value) -> Value {
         view["commits"] = json!(fence(&lines.join("\n"), &nonce, OFFLOAD_COMMITS_TAG));
         view["warning"] = json!(untrusted_warning(&nonce, OFFLOAD_COMMITS_TAG));
     }
-    if work.get("commits").is_none() {
+    if status.is_finished() && work.get("commits").is_none() {
         view["note"] = json!(
             "Its commits aren't known. If it was just stopped, ask again in a few seconds; otherwise look at the branch."
         );
@@ -597,7 +597,7 @@ impl Call {
             }
         }
         if let Some(work) = &task.work {
-            out.insert("work".into(), work_view(work));
+            out.insert("work".into(), work_view(work, task.status));
         }
         Ok(Value::Object(out))
     }

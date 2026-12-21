@@ -15,7 +15,7 @@ use yarvis_server::AppState;
 use yarvis_server::features::offload::State;
 use yarvis_server::features::offload::config::{OffloadConfig, save_offload_config};
 use yarvis_server::features::offload::runner::Executor;
-use yarvis_server::features::offload::store::{OffloadTask, claim_next, prune_finished};
+use yarvis_server::features::offload::store::{OffloadTask, claim_next, prune_finished, set_work};
 
 use crate::common::features::Api;
 use crate::common::until;
@@ -32,7 +32,7 @@ struct Gate {
 impl Executor for Gate {
     async fn run(
         &self,
-        _state: &AppState,
+        state: &AppState,
         task: &OffloadTask,
         cancel: CancellationToken,
     ) -> Result<String, String> {
@@ -42,6 +42,16 @@ impl Executor for Gate {
             "panic" => panic!("the executor fell over"),
             "long" => return Ok("x".repeat(9000)),
             "leak" => return Ok("found api_key=LEAKED-RESULT-1234 in the log".into()),
+            // Saves its work only once it is stopped, as a harness does.
+            "tidy" => {
+                cancel.cancelled().await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let work = json!({ "commits": [{ "sha": "abc123", "subject": "Fix" }] });
+                set_work(state.db.pool().unwrap(), task.id, &work)
+                    .await
+                    .unwrap();
+                return Err("cancelled".into());
+            }
             // Ignores the cancel token, as a careless executor might.
             "stubborn" => {
                 self.permits.acquire().await.unwrap().forget();
@@ -569,6 +579,16 @@ async fn fails_a_task_that_runs_past_its_time_limit_and_starts_the_next() {
     // its status.
     offload.until_started(2).await;
     assert_eq!(offload.gate.started(), vec!["slow", "next"]);
+}
+
+#[tokio::test]
+async fn ends_a_timed_out_task_only_once_its_work_is_saved() {
+    let offload = Offload::fast(1, Duration::from_secs(1)).await;
+    let task = offload.enqueue("tidy", &[]).await;
+    let failed = offload.until_status(&task["taskId"], "failed").await;
+    assert!(failed["error"].as_str().unwrap().contains("timed out"));
+    let commits = failed["work"]["commits"].as_str().unwrap();
+    assert!(commits.contains("abc123 Fix"), "{commits}");
 }
 
 #[tokio::test]

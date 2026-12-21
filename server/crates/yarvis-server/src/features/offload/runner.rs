@@ -154,7 +154,7 @@ pub async fn pump(state: &AppState) -> Result<usize, String> {
         .map_err(|e| e.to_string())?;
     // Before the claim fails a crashed server's tasks, which frees their
     // branches for new ones.
-    kill_abandoned(db).await;
+    kill_abandoned(state, db).await;
     let mut started = 0;
     while let Some(task) = store::claim_next(db, config.max_concurrent, &state.instance.name)
         .await

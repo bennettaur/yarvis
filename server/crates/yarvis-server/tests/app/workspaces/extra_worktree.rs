@@ -906,9 +906,9 @@ git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm "Harness
             .await
         }
 
-        /// A process group no runner owns, recorded on a running task that
-        /// last beat `beat_ago` ago, as another instance's crash leaves it.
-        async fn orphan(&self, beat_ago: &str) -> std::process::Child {
+        /// A process group recorded on a running task of `runner` that last
+        /// beat `beat_ago` ago, with nothing here running it.
+        async fn orphan(&self, runner: &str, beat_ago: &str) -> std::process::Child {
             let orphan = Command::new("/bin/sleep")
                 .arg("300")
                 .process_group(0)
@@ -918,13 +918,14 @@ git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm "Harness
             sqlx::query(
                 "INSERT INTO offload_tasks (workspace_id, assistant, task, repo, branch, status, runner,
                                             heartbeat_at, harness_pid, harness_pid_started_at)
-                 VALUES ($1, 'harness', 'edit', 'widget', 'stack/base', 'running', 'another-instance',
+                 VALUES ($1, 'harness', 'edit', 'widget', 'stack/base', 'running', $5,
                          now() - $2::interval, $3, $4)",
             )
             .bind(self.f.workspace_id)
             .bind(beat_ago)
             .bind(pid)
             .bind(process_start_time(pid).await.unwrap())
+            .bind(runner)
             .execute(self.f.api.db())
             .await
             .unwrap();
@@ -1024,25 +1025,6 @@ printf '%s\n' '{{"type":"result","subtype":"error_max_turns","is_error":true,"re
 
         assert_eq!(failed.status, TaskStatus::Failed);
         assert!(failed.error.as_deref().unwrap().contains("gave up"));
-        assert_eq!(subjects(&failed), ["Harness change"]);
-    }
-
-    /// The harness commits only once the limit stops it, so the commit is
-    /// listed only if the task waited for the harness before it ended.
-    #[tokio::test]
-    async fn lists_what_a_timed_out_task_committed() {
-        let h = Harnessed::new(&format!(
-            "trap '{}; exit 0' TERM\nwhile :; do sleep 0.1; done",
-            COMMIT.replace('\n', "; ")
-        ))
-        .await
-        .with_timeout(Duration::from_secs(8));
-
-        let failed = h.run(None).await;
-
-        assert_eq!(failed.status, TaskStatus::Failed);
-        let error = failed.error.as_deref().unwrap();
-        assert!(error.contains("timed out"), "{error}");
         assert_eq!(subjects(&failed), ["Harness change"]);
     }
 
@@ -1257,7 +1239,7 @@ while :; do sleep 0.1; done"#
         let h = Harnessed::new(SUCCEED)
             .await
             .with_timeout(Duration::from_secs(600));
-        let orphan = h.orphan("0 seconds").await;
+        let orphan = h.orphan("another-instance", "0 seconds").await;
         // Reaped as it dies, since a zombie still counts as alive.
         let killed = tokio::task::spawn_blocking(move || {
             let mut orphan = orphan;
@@ -1271,13 +1253,53 @@ while :; do sleep 0.1; done"#
     }
 
     #[tokio::test]
-    async fn kills_what_any_crashed_server_left_running() {
+    async fn kills_only_what_this_instance_left_running_when_it_crashed() {
         let h = Harnessed::new(SUCCEED).await;
-        let orphan = h.orphan("1 hour").await;
+        let mut others = h.orphan("another-instance", "1 hour").await;
+        let own = h.orphan(&h.f.api.state.instance.name, "1 hour").await;
 
         pump(&h.f.api.state).await.unwrap();
 
-        assert_eq!(killed_by(orphan).await, Some(9));
+        assert_eq!(killed_by(own).await, Some(9));
+        assert!(others.try_wait().unwrap().is_none());
+        others.kill().unwrap();
+        others.wait().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stops_a_harness_it_cant_record() {
+        let h = Harnessed::new("while :; do sleep 0.1; done").await;
+        sqlx::query("ALTER TABLE offload_tasks ADD CHECK (harness_pid IS NULL)")
+            .execute(h.f.api.db())
+            .await
+            .unwrap();
+
+        let failed = h.run(None).await;
+
+        let error = failed.error.unwrap();
+        assert!(error.contains("couldn't be recorded"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_archive_keeps_the_worktrees_when_the_tasks_cant_be_stopped() {
+        let h = Harnessed::new(SUCCEED).await;
+        let done = h.run(None).await;
+        let worktree = PathBuf::from(work(&done)["worktree"].as_str().unwrap());
+        sqlx::query("ALTER TABLE offload_tasks RENAME harness_pid TO harness_pid_gone")
+            .execute(h.f.api.db())
+            .await
+            .unwrap();
+
+        h.f.archive(true).await;
+
+        assert!(worktree.exists());
+        let status: String =
+            sqlx::query_scalar("SELECT status::text FROM workspaces WHERE id = $1")
+                .bind(h.f.workspace_id)
+                .fetch_one(h.f.api.db())
+                .await
+                .unwrap();
+        assert_eq!(status, "archiving");
     }
 
     #[tokio::test]

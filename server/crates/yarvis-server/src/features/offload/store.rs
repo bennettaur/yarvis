@@ -392,16 +392,20 @@ pub async fn harness_processes_in_workspace(
     .await
 }
 
-/// The harness processes a crashed server left: their tasks stopped showing
-/// they were alive. Any instance's, since one that crashed may never be
-/// started again.
-pub async fn abandoned_harness_processes(db: &PgPool) -> sqlx::Result<Vec<HarnessProcess>> {
+/// The harness processes `runner` left when it crashed: their tasks stopped
+/// showing they were alive. Only its own: after the Mac sleeps, another
+/// instance's live tasks look stale too.
+pub async fn abandoned_harness_processes(
+    db: &PgPool,
+    runner: &str,
+) -> sqlx::Result<Vec<HarnessProcess>> {
     sqlx::query_as(
         "SELECT id AS task_id, harness_pid AS pid, harness_pid_started_at AS started_at
          FROM offload_tasks
-         WHERE harness_pid IS NOT NULL
-           AND heartbeat_at < now() - make_interval(secs => $1)",
+         WHERE harness_pid IS NOT NULL AND runner = $1
+           AND heartbeat_at < now() - make_interval(secs => $2)",
     )
+    .bind(runner)
     .bind(STALE_AFTER_SECS as f64)
     .fetch_all(db)
     .await
@@ -437,11 +441,13 @@ pub async fn cancel(
     get_task(db, id, workspace_id).await
 }
 
-/// Deletes finished tasks past [`KEEP_FINISHED_DAYS`]. Answers how many.
+/// Deletes finished tasks past [`KEEP_FINISHED_DAYS`]. Answers how many. One
+/// with a harness still recorded stays, since its row is the only way to find
+/// that process.
 pub async fn prune_finished(db: &PgPool) -> sqlx::Result<u64> {
     Ok(sqlx::query(
         "DELETE FROM offload_tasks
-         WHERE status IN ('succeeded', 'failed', 'cancelled')
+         WHERE status IN ('succeeded', 'failed', 'cancelled') AND harness_pid IS NULL
            AND finished_at < now() - make_interval(days => $1)",
     )
     .bind(KEEP_FINISHED_DAYS)

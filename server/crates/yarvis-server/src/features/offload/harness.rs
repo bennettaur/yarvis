@@ -227,9 +227,9 @@ where
     }
 }
 
-/// Kills the harnesses a crashed server left running.
-pub async fn kill_abandoned(db: &PgPool) {
-    let abandoned = match store::abandoned_harness_processes(db).await {
+/// Kills what this instance's harnesses left running when it last crashed.
+pub async fn kill_abandoned(state: &AppState, db: &PgPool) {
+    let abandoned = match store::abandoned_harness_processes(db, &state.instance.name).await {
         Ok(abandoned) => abandoned,
         Err(e) => {
             tracing::warn!("[offload] couldn't look for harnesses left running: {e}");
