@@ -2,6 +2,7 @@
 //! that let a session reach back into the server's session listener, and
 //! which ssh-agent its git signs with.
 
+use crate::session_listener::{LEGACY_PORT_ENV, PORT_ENV};
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
@@ -130,7 +131,8 @@ pub(crate) fn session_env(
         return Vec::new();
     }
     let mut env = vec![
-        ("YARVIS_SIDECAR_PORT".to_string(), port.to_string()),
+        (PORT_ENV.to_string(), port.to_string()),
+        (LEGACY_PORT_ENV.to_string(), port.to_string()),
         (
             "YARVIS_ATTENTION_TOKEN".to_string(),
             attention_token.to_string(),
@@ -235,6 +237,7 @@ mod tests {
         assert_eq!(
             env,
             vec![
+                ("YARVIS_SERVER_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_SIDECAR_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_ATTENTION_TOKEN".to_string(), "tok".to_string()),
                 (
@@ -257,6 +260,7 @@ mod tests {
         assert_eq!(
             env,
             vec![
+                ("YARVIS_SERVER_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_SIDECAR_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_ATTENTION_TOKEN".to_string(), "tok".to_string()),
                 (
@@ -296,6 +300,7 @@ mod tests {
         assert_eq!(
             env,
             vec![
+                ("YARVIS_SERVER_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_SIDECAR_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_ATTENTION_TOKEN".to_string(), "tok".to_string()),
                 (

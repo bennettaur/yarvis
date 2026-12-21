@@ -3,42 +3,110 @@
 //! `github.rs`.
 
 use axum::http::StatusCode;
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
+use yarvis_server::auth::Scope;
+use yarvis_server::factory_lines::FactoryLine;
+use yarvis_server::factory_lines::{MAX_FACTORY_IN_FLIGHT, WARN_MAX_IN_FLIGHT};
 use yarvis_server::features::attention::service::{AttentionStatus, ListAttention, list_attention};
 use yarvis_server::features::factory::config::{
     FactoryConfig, get_factory_config, save_factory_config,
 };
 use yarvis_server::features::factory::engine::tick;
+use yarvis_server::features::factory::report::{CompleteInput, complete_step};
+use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_run};
+use yarvis_server::features::factory::turn_end::on_turn_end;
+use yarvis_server::harness::{AgentHarness, HarnessKind};
 
 use crate::common::features::Api;
 use crate::common::until;
+use crate::factory_steps::call_factory_tool;
 use crate::github::{json_reply, setup};
 use crate::issues::offline_workspaces;
 
 /// Turns off the tick a route starts in the background, so a test's own
 /// `tick` is the only one claiming runs.
-fn no_background_ticks(api: &mut Api) {
+pub(crate) fn no_background_ticks(api: &mut Api) {
     api.state.instance.background_workers = false;
 }
 
-async fn add_repo(api: &Api) -> Uuid {
+pub(crate) async fn add_repo(api: &Api) -> Uuid {
+    add_repo_named(api, "widget").await
+}
+
+pub(crate) async fn add_repo_named(api: &Api, name: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
-         VALUES ('widget', 'acme', 'widget', 'git@github.com:acme/widget.git', '/tmp/widget')
+         VALUES ($1, 'acme', $1, 'git@github.com:acme/' || $1 || '.git', '/tmp/' || $1)
          RETURNING id",
     )
+    .bind(name)
     .fetch_one(api.db())
     .await
     .unwrap()
 }
 
-async fn queue(api: &Api, repo_id: Uuid, number: i32) -> FactoryRun {
+/// A line as Settings sends it.
+pub(crate) fn line_json(id: &str, repos: &[Uuid], mode: &str, limit: u32) -> Value {
+    json!({
+        "id": id,
+        "name": format!("Line {id}"),
+        "priority": "normal",
+        "repos": repos,
+        "harness": "claude",
+        "merge": "ask",
+        "inFlight": { "limit": limit, "mode": mode },
+        // The checker has tests of its own; here it would start a real claude.
+        "criteriaReview": "skip",
+    })
+}
+
+/// Saves `lines` through the core command, as Settings does, and returns them.
+pub(crate) async fn set_lines(api: &Api, lines: Vec<Value>) -> Vec<FactoryLine> {
+    let (status, body) = api
+        .core("set_factory_lines", json!({ "lines": lines }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // An empty list is stored as unset, which the view sends as null.
+    serde_json::from_value::<Option<Vec<FactoryLine>>>(body["factoryLines"].clone())
+        .unwrap()
+        .unwrap_or_default()
+}
+
+/// One line, `main`, holding at one build, for tests about something else.
+async fn one_line(api: &Api, repo: Uuid) -> FactoryLine {
+    set_lines(api, vec![line_json("main", &[repo], "hold", 1)])
+        .await
+        .remove(0)
+}
+
+pub(crate) async fn queue(api: &Api, repo_id: Uuid, number: i32) -> FactoryRun {
     queue_at(api, repo_id, number, 0).await
 }
 
+/// Queues on the `main` line, saving it first when it isn't there yet.
 async fn queue_at(api: &Api, repo_id: Uuid, number: i32, priority: i32) -> FactoryRun {
+    let saved = api
+        .state
+        .settings
+        .snapshot()
+        .factory_lines
+        .unwrap_or_default();
+    let line = match saved.into_iter().find(|l| l.id == "main") {
+        Some(line) => line,
+        None => one_line(api, repo_id).await,
+    };
+    queue_on(api, &line, repo_id, number, priority).await
+}
+
+async fn queue_on(
+    api: &Api,
+    line: &FactoryLine,
+    repo_id: Uuid,
+    number: i32,
+    priority: i32,
+) -> FactoryRun {
     enqueue(
         api.db(),
         &NewRun {
@@ -49,6 +117,9 @@ async fn queue_at(api: &Api, repo_id: Uuid, number: i32, priority: i32) -> Facto
             source_body: "Do the thing.",
             source_url: &format!("https://github.com/acme/widget/issues/{number}"),
             priority,
+            line,
+            repo_private: None,
+            fed: None,
         },
     )
     .await
@@ -56,14 +127,73 @@ async fn queue_at(api: &Api, repo_id: Uuid, number: i32, priority: i32) -> Facto
     .expect("queued")
 }
 
-async fn run(api: &Api, id: Uuid) -> FactoryRun {
+pub(crate) async fn run(api: &Api, id: Uuid) -> FactoryRun {
     get_run(api.db(), id).await.unwrap().unwrap()
+}
+
+/// Reports the run's live refine step with `data`, through the same code the
+/// planner's MCP call reaches.
+pub(crate) async fn report_refine(api: &Api, run_id: Uuid, data: Value) -> Value {
+    let planning = run(api, run_id)
+        .await
+        .planning_workspace_id
+        .expect("a planning workspace");
+    let key = format!("ws-claude:{planning}");
+    let step = bound_step(api.db(), &key)
+        .await
+        .unwrap()
+        .expect("a live refine step");
+    complete_step(
+        &api.state,
+        step,
+        &key,
+        CompleteInput {
+            outcome: StepOutcome::Done,
+            summary: "Wrote the criteria.".into(),
+            data: Some(data),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// Ticks a queued run through refine to its build, with one criterion and
+/// the line's default auto gate, and returns the build's workspace.
+pub(crate) async fn tick_to_build(api: &Api, run_id: Uuid) -> Uuid {
+    tick(&api.state).await.unwrap();
+    tick_to_build_from_refine(api, run_id).await
+}
+
+/// [`tick_to_build`] for a run whose refine has already started.
+async fn tick_to_build_from_refine(api: &Api, run_id: Uuid) -> Uuid {
+    report_refine(
+        api,
+        run_id,
+        json!({ "verdict": "complete", "criteria": ["It works"] }),
+    )
+    .await;
+    tick(&api.state).await.unwrap();
+    // Without `no_background_ticks`, the report's own tick may be the one
+    // that starts the build.
+    until("the build's workspace", || async {
+        run(api, run_id).await.workspace_id
+    })
+    .await
+}
+
+async fn pending_brief(api: &Api, workspace_id: Uuid) -> String {
+    sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
+        .bind(workspace_id)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
 async fn a_ticket_can_only_be_queued_once_while_live() {
     let api = Api::new().await;
     let repo = add_repo(&api).await;
+    let line = one_line(&api, repo).await;
     queue(&api, repo, 1).await;
     let again = enqueue(
         api.db(),
@@ -75,6 +205,9 @@ async fn a_ticket_can_only_be_queued_once_while_live() {
             source_body: "",
             source_url: "https://github.com/acme/widget/issues/1",
             priority: 0,
+            line: &line,
+            repo_private: None,
+            fed: None,
         },
     )
     .await
@@ -92,20 +225,25 @@ async fn a_tick_starts_only_as_many_builds_as_the_limit() {
 
     let summary = tick(&api.state).await.unwrap();
     assert_eq!(summary.started, 1);
-    let first = run(&api, first.id).await;
-    assert_eq!(first.status, "building");
-    let workspace_id = first.workspace_id.expect("a workspace");
+    let refining = run(&api, first.id).await;
+    assert_eq!(refining.status, "building");
+    assert_eq!(refining.stage.as_deref(), Some("refine"));
+    assert_eq!(refining.workspace_id, None);
+    let planner = pending_brief(&api, refining.planning_workspace_id.unwrap()).await;
+    assert!(planner.contains("Ticket 1"));
+    assert!(planner.contains("You are the planner"));
+    assert!(planner.contains("3 question round(s)"));
     assert_eq!(run(&api, second.id).await.status, "queued");
 
-    let brief: String =
-        sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
-            .bind(workspace_id)
-            .fetch_one(api.db())
-            .await
-            .unwrap();
+    // Refining holds the line's one slot, and so does the build after it.
+    let workspace_id = tick_to_build_from_refine(&api, first.id).await;
+    assert_eq!(run(&api, second.id).await.status, "queued");
+    let brief = pending_brief(&api, workspace_id).await;
     assert!(brief.contains("Ticket 1"));
     assert!(brief.contains("Closes #1"));
     assert!(brief.contains("link_pull_request"));
+    assert!(brief.contains("## The acceptance criteria"));
+    assert!(brief.contains("1. It works"));
 }
 
 #[tokio::test]
@@ -128,13 +266,12 @@ async fn a_paused_factory_starts_nothing() {
 }
 
 #[tokio::test]
-async fn a_linked_pr_finishes_the_build_and_rings_the_bell() {
+async fn a_linked_pr_finishes_the_build_and_sends_it_to_review() {
     let mut api = Api::new().await;
     let _root = offline_workspaces(&mut api);
     let repo = add_repo(&api).await;
     let queued = queue(&api, repo, 3).await;
-    tick(&api.state).await.unwrap();
-    let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
+    let workspace_id = tick_to_build(&api, queued.id).await;
 
     sqlx::query(
         "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_url)
@@ -145,13 +282,20 @@ async fn a_linked_pr_finishes_the_build_and_rings_the_bell() {
     .execute(api.db())
     .await
     .unwrap();
+    // The PR settles the build only once the session ends a turn without
+    // reporting the build itself.
+    on_turn_end(&api.state, &format!("ws-claude:{workspace_id}"))
+        .await
+        .unwrap();
 
     let summary = tick(&api.state).await.unwrap();
-    assert_eq!(summary.pr_opened, 1);
-    let done = run(&api, queued.id).await;
-    assert_eq!(done.status, "pr_open");
-    assert_eq!(done.pr_number, Some(41));
+    assert_eq!(summary.built, 1);
+    let built = run(&api, queued.id).await;
+    assert_eq!(built.status, "building");
+    assert_eq!(built.stage.as_deref(), Some("pr_review"));
+    assert_eq!(built.pr_number, Some(41));
 
+    // The PR-ready bell waits for the review to pass.
     let items = list_attention(
         api.db(),
         &ListAttention {
@@ -162,9 +306,9 @@ async fn a_linked_pr_finishes_the_build_and_rings_the_bell() {
     .await
     .unwrap();
     assert!(
-        items
+        !items
             .iter()
-            .any(|i| i.title == "Factory PR ready: acme/widget#41"),
+            .any(|i| i.title.starts_with("Factory PR ready")),
         "{items:?}"
     );
 }
@@ -212,11 +356,7 @@ async fn a_queued_run_can_be_cancelled_once() {
     assert_eq!(status, StatusCode::CONFLICT);
 
     let (status, body) = api
-        .call(
-            "GET",
-            &format!("/api/factory/runs/{}/events", queued.id),
-            None,
-        )
+        .call("GET", &format!("/api/factory/runs/{}", queued.id), None)
         .await;
     assert_eq!(status, StatusCode::OK);
     let kinds: Vec<&str> = body["events"]
@@ -229,12 +369,11 @@ async fn a_queued_run_can_be_cancelled_once() {
 }
 
 #[tokio::test]
-async fn the_config_defaults_to_one_build_at_a_time() {
+async fn the_config_defaults_to_running_with_a_two_hour_limit() {
     let api = Api::new().await;
     assert_eq!(
         get_factory_config(&api.state).await.unwrap(),
         FactoryConfig {
-            max_in_flight: 1,
             paused: false,
             build_timeout_minutes: 120,
         }
@@ -243,13 +382,16 @@ async fn the_config_defaults_to_one_build_at_a_time() {
         .call(
             "PUT",
             "/api/factory/config",
-            Some(json!({ "maxInFlight": 3, "paused": false, "buildTimeoutMinutes": 60 })),
+            Some(json!({ "paused": true, "buildTimeoutMinutes": 60 })),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        get_factory_config(&api.state).await.unwrap().max_in_flight,
-        3
+        get_factory_config(&api.state).await.unwrap(),
+        FactoryConfig {
+            paused: true,
+            build_timeout_minutes: 60,
+        }
     );
 }
 
@@ -257,35 +399,36 @@ async fn the_config_defaults_to_one_build_at_a_time() {
 async fn enqueueing_refuses_a_bad_issue_number() {
     let api = Api::new().await;
     let repo = add_repo(&api).await;
+    one_line(&api, repo).await;
     let (status, _) = api
         .call(
             "POST",
             "/api/factory/runs",
-            Some(json!({ "repoId": repo.to_string(), "number": 0 })),
+            Some(json!({ "lineId": "main", "repoId": repo.to_string(), "number": 0 })),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
-async fn the_config_refuses_more_builds_than_the_cap() {
+async fn the_config_refuses_a_time_limit_under_five_minutes() {
     let api = Api::new().await;
     let (status, _) = api
         .call(
             "PUT",
             "/api/factory/config",
-            Some(json!({ "maxInFlight": 50, "paused": false, "buildTimeoutMinutes": 60 })),
+            Some(json!({ "paused": false, "buildTimeoutMinutes": 1 })),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        get_factory_config(&api.state).await.unwrap().max_in_flight,
-        1
+        get_factory_config(&api.state).await.unwrap(),
+        FactoryConfig::default()
     );
 }
 
 /// The issue GitHub's REST API returns, for the fake to answer with.
-fn issue_json(number: i64, state: &str) -> serde_json::Value {
+pub(crate) fn issue_json(number: i64, state: &str) -> serde_json::Value {
     json!({
         "number": number,
         "title": "Add the Devices page to the README",
@@ -305,12 +448,26 @@ async fn queueing_an_issue_copies_it_and_refuses_it_twice() {
     let (mut api, fake) = setup(Some("ghp_test")).await;
     no_background_ticks(&mut api);
     let repo = add_repo(&api).await;
+    set_lines(
+        &api,
+        vec![json!({
+            "id": "main",
+            "name": "Main",
+            "priority": "high",
+            "repos": [repo],
+            "harness": "claude",
+            "merge": "ask",
+            "inFlight": { "limit": 1, "mode": "hold" }
+        })],
+    )
+    .await;
     fake.answer(|seen| match seen.path.as_str() {
+        "/repos/acme/widget" => json_reply(200, &json!({ "private": true })),
         "/repos/acme/widget/issues/5" => json_reply(200, &issue_json(5, "open")),
         "/repos/acme/widget/issues/5/comments" => json_reply(200, &json!([])),
         _ => json_reply(500, &json!({ "message": "use REST" })),
     });
-    let body = json!({ "repoId": repo.to_string(), "number": 5 });
+    let body = json!({ "lineId": "main", "repoId": repo.to_string(), "number": 5 });
 
     let (status, reply) = api
         .call("POST", "/api/factory/runs", Some(body.clone()))
@@ -322,9 +479,82 @@ async fn queueing_an_issue_copies_it_and_refuses_it_twice() {
     assert_eq!(queued.source_title, "Add the Devices page to the README");
     assert_eq!(queued.source_body, "The table is missing a row.");
     assert_eq!(queued.source_url, "https://github.com/acme/widget/issues/5");
+    assert_eq!(queued.line_id.as_deref(), Some("main"));
+    assert_eq!(queued.line_name.as_deref(), Some("Main"));
+    // A high line's run outranks the normal default.
+    assert_eq!(queued.priority, 1);
+    assert_eq!(repo_private(&api, id).await, Some(true));
 
     let (status, _) = api.call("POST", "/api/factory/runs", Some(body)).await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn the_assistant_queues_an_issue_by_repo_name_once() {
+    let (mut api, fake) = setup(Some("ghp_test")).await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    // Known to Yarvis, but not on the line.
+    add_repo_named(&api, "gadget").await;
+    one_line(&api, repo).await;
+    fake.answer(|seen| match seen.path.as_str() {
+        "/repos/acme/widget" => json_reply(200, &json!({ "private": true })),
+        "/repos/acme/widget/issues/5" => json_reply(200, &issue_json(5, "open")),
+        "/repos/acme/widget/issues/5/comments" => json_reply(200, &json!([])),
+        _ => json_reply(500, &json!({ "message": "use REST" })),
+    });
+    let enqueue = |repo: &str, number: i64| {
+        let api = &api;
+        let input = json!({ "lineId": "main", "repo": repo, "number": number });
+        async move { call_factory_tool(api, "factory_enqueue", input).await }
+    };
+
+    let queued = enqueue("Acme/Widget", 5).await.unwrap();
+    assert_eq!(queued["queued"]["ticket"], "acme/widget#5", "{queued}");
+    assert_eq!(queued["queued"]["status"], "queued");
+    let again = enqueue("acme/widget", 5).await.unwrap();
+    assert!(
+        again["error"].as_str().unwrap().contains("already"),
+        "{again}"
+    );
+
+    let off_line = enqueue("acme/gadget", 5).await.unwrap();
+    assert_eq!(
+        off_line["error"],
+        "acme/gadget isn't one of line main's repos"
+    );
+    let bad_name = enqueue("gadget", 5).await.unwrap();
+    assert!(bad_name["error"].as_str().unwrap().contains("owner/name"));
+    let too_big = enqueue("acme/widget", i64::from(i32::MAX) + 1)
+        .await
+        .unwrap_err();
+    assert!(too_big.to_string().contains("2147483647"), "{too_big}");
+}
+
+async fn repo_private(api: &Api, run_id: Uuid) -> Option<bool> {
+    sqlx::query_scalar("SELECT repo_private FROM factory_runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn queueing_leaves_visibility_unknown_when_github_wont_say() {
+    let (mut api, fake) = setup(Some("ghp_test")).await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    one_line(&api, repo).await;
+    fake.answer(|seen| match seen.path.as_str() {
+        "/repos/acme/widget/issues/5" => json_reply(200, &issue_json(5, "open")),
+        "/repos/acme/widget/issues/5/comments" => json_reply(200, &json!([])),
+        _ => json_reply(500, &json!({ "message": "down" })),
+    });
+    let body = json!({ "lineId": "main", "repoId": repo.to_string(), "number": 5 });
+    let (status, reply) = api.call("POST", "/api/factory/runs", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let id: Uuid = reply["run"]["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(repo_private(&api, id).await, None);
 }
 
 #[tokio::test]
@@ -332,6 +562,7 @@ async fn queueing_refuses_a_closed_issue() {
     let (mut api, fake) = setup(Some("ghp_test")).await;
     no_background_ticks(&mut api);
     let repo = add_repo(&api).await;
+    one_line(&api, repo).await;
     fake.answer(|seen| match seen.path.as_str() {
         "/repos/acme/widget/issues/6" => json_reply(200, &issue_json(6, "closed")),
         "/repos/acme/widget/issues/6/comments" => json_reply(200, &json!([])),
@@ -341,7 +572,7 @@ async fn queueing_refuses_a_closed_issue() {
         .call(
             "POST",
             "/api/factory/runs",
-            Some(json!({ "repoId": repo.to_string(), "number": 6 })),
+            Some(json!({ "lineId": "main", "repoId": repo.to_string(), "number": 6 })),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
@@ -367,11 +598,13 @@ async fn provisioned(api: &Api, workspace_id: Uuid) {
 async fn a_failed_workspace_fails_the_run_and_frees_its_slot() {
     let mut api = Api::new().await;
     let _root = offline_workspaces(&mut api);
+    // Only this test's ticks settle the run, so it fails with the error set
+    // below rather than the offline provisioning's own.
+    no_background_ticks(&mut api);
     let repo = add_repo(&api).await;
     let first = queue(&api, repo, 1).await;
     let second = queue(&api, repo, 2).await;
-    tick(&api.state).await.unwrap();
-    let workspace_id = run(&api, first.id).await.workspace_id.unwrap();
+    let workspace_id = tick_to_build(&api, first.id).await;
     provisioned(&api, workspace_id).await;
     sqlx::query("UPDATE workspaces SET status = 'error', error = 'clone failed' WHERE id = $1")
         .bind(workspace_id)
@@ -393,9 +626,9 @@ async fn a_build_past_its_time_limit_fails() {
     let _root = offline_workspaces(&mut api);
     let repo = add_repo(&api).await;
     let queued = queue(&api, repo, 1).await;
-    tick(&api.state).await.unwrap();
-    let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
-    // Held active, so only the clock can end the build.
+    let workspace_id = tick_to_build(&api, queued.id).await;
+    // Held active once offline provisioning has given up, so only the clock
+    // can end the build.
     provisioned(&api, workspace_id).await;
     sqlx::query("UPDATE workspaces SET status = 'active', error = NULL WHERE id = $1")
         .bind(workspace_id)
@@ -407,6 +640,14 @@ async fn a_build_past_its_time_limit_fails() {
         .execute(api.db())
         .await
         .unwrap();
+    // The limit counts from when the build step last started running.
+    sqlx::query(
+        "UPDATE factory_steps SET running_since = now() - interval '3 hours' WHERE run_id = $1",
+    )
+    .bind(queued.id)
+    .execute(api.db())
+    .await
+    .unwrap();
 
     assert_eq!(tick(&api.state).await.unwrap().failed, 1);
     let failed = run(&api, queued.id).await;
@@ -424,8 +665,7 @@ async fn a_cancelled_build_ignores_a_later_pr() {
     no_background_ticks(&mut api);
     let repo = add_repo(&api).await;
     let queued = queue(&api, repo, 1).await;
-    tick(&api.state).await.unwrap();
-    let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
+    let workspace_id = tick_to_build(&api, queued.id).await;
 
     let (status, _) = api
         .call(
@@ -445,7 +685,7 @@ async fn a_cancelled_build_ignores_a_later_pr() {
     .await
     .unwrap();
 
-    assert_eq!(tick(&api.state).await.unwrap().pr_opened, 0);
+    assert_eq!(tick(&api.state).await.unwrap().built, 0);
     let cancelled = run(&api, queued.id).await;
     assert_eq!(cancelled.status, "cancelled");
     assert_eq!(cancelled.workspace_id, Some(workspace_id));
@@ -479,4 +719,484 @@ async fn a_finished_ticket_can_be_queued_again() {
     assert_eq!(status, StatusCode::OK);
     let again = queue(&api, repo, 1).await;
     assert_ne!(again.id, first.id);
+}
+
+#[tokio::test]
+async fn enqueueing_needs_a_line() {
+    let api = Api::new().await;
+    let repo = add_repo(&api).await;
+    let (status, body) = api
+        .call(
+            "POST",
+            "/api/factory/runs",
+            Some(json!({ "lineId": "main", "repoId": repo.to_string(), "number": 5 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("add one in Settings"), "{body}");
+}
+
+#[tokio::test]
+async fn enqueueing_refuses_a_repo_the_line_does_not_build_in() {
+    let api = Api::new().await;
+    let in_line = add_repo(&api).await;
+    let other = add_repo_named(&api, "gadget").await;
+    one_line(&api, in_line).await;
+    let (status, body) = api
+        .call(
+            "POST",
+            "/api/factory/runs",
+            Some(json!({ "lineId": "main", "repoId": other.to_string(), "number": 5 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/factory/runs",
+            Some(json!({ "lineId": "nope", "repoId": in_line.to_string(), "number": 5 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_held_line_waits_at_its_limit_while_another_line_starts() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    let lines = set_lines(
+        &api,
+        vec![
+            line_json("held", &[repo], "hold", 1),
+            line_json("other", &[repo], "hold", 1),
+        ],
+    )
+    .await;
+    let first = queue_on(&api, &lines[0], repo, 1, 0).await;
+    let waiting = queue_on(&api, &lines[0], repo, 2, 0).await;
+    let other = queue_on(&api, &lines[1], repo, 3, 0).await;
+
+    assert_eq!(tick(&api.state).await.unwrap().started, 2);
+    assert_eq!(run(&api, first.id).await.status, "building");
+    assert_eq!(run(&api, waiting.id).await.status, "queued");
+    assert_eq!(run(&api, other.id).await.status, "building");
+}
+
+#[tokio::test]
+async fn a_warn_line_starts_past_its_limit() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    let lines = set_lines(&api, vec![line_json("busy", &[repo], "warn", 1)]).await;
+    let first = queue_on(&api, &lines[0], repo, 1, 0).await;
+    let second = queue_on(&api, &lines[0], repo, 2, 0).await;
+
+    assert_eq!(tick(&api.state).await.unwrap().started, 2);
+    assert_eq!(run(&api, first.id).await.status, "building");
+    assert_eq!(run(&api, second.id).await.status, "building");
+}
+
+#[tokio::test]
+async fn a_warn_line_never_builds_more_than_the_hard_cap() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    let lines = set_lines(&api, vec![line_json("busy", &[repo], "warn", 1)]).await;
+    let cap = WARN_MAX_IN_FLIGHT as i32;
+    let mut queued = Vec::new();
+    for number in 1..=cap + 1 {
+        queued.push(queue_on(&api, &lines[0], repo, number, 0).await);
+    }
+
+    assert_eq!(tick(&api.state).await.unwrap().started, cap as usize);
+    let last = queued.last().unwrap();
+    assert_eq!(run(&api, last.id).await.status, "queued");
+}
+
+#[tokio::test]
+async fn raising_a_held_lines_limit_frees_its_queue() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    let lines = set_lines(&api, vec![line_json("held", &[repo], "hold", 1)]).await;
+    queue_on(&api, &lines[0], repo, 1, 0).await;
+    let waiting = queue_on(&api, &lines[0], repo, 2, 0).await;
+    assert_eq!(tick(&api.state).await.unwrap().started, 1);
+    assert_eq!(run(&api, waiting.id).await.status, "queued");
+
+    set_lines(&api, vec![line_json("held", &[repo], "hold", 2)]).await;
+    assert_eq!(tick(&api.state).await.unwrap().started, 1);
+    assert_eq!(run(&api, waiting.id).await.status, "building");
+}
+
+/// A second harness the assistant may start, so a line can switch to it.
+fn allow_second_harness(api: &Api) {
+    api.state
+        .settings
+        .set_agent_harnesses(
+            &api.state.secrets,
+            vec![AgentHarness {
+                id: "other-agent".into(),
+                name: "Other agent".into(),
+                kind: HarnessKind::Custom,
+                command: "other-agent".into(),
+                assistant_may_use: true,
+                ..AgentHarness::default()
+            }],
+            None,
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_run_keeps_the_line_it_was_queued_on() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    allow_second_harness(&api);
+    let repo = add_repo(&api).await;
+    let lines = set_lines(&api, vec![line_json("main", &[repo], "hold", 1)]).await;
+    let queued = queue_on(&api, &lines[0], repo, 1, 0).await;
+
+    let mut edited = line_json("main", &[repo], "hold", 1);
+    edited["name"] = json!("Renamed");
+    edited["harness"] = json!("other-agent");
+    set_lines(&api, vec![edited]).await;
+
+    let kept = run(&api, queued.id).await;
+    assert_eq!(kept.line_name.as_deref(), Some("Line main"));
+    assert_eq!(kept.line().unwrap().harness, "claude");
+
+    let workspace_id = tick_to_build(&api, queued.id).await;
+    let planning = run(&api, queued.id).await.planning_workspace_id.unwrap();
+    for workspace in [planning, workspace_id] {
+        assert_eq!(
+            pending_harness(&api, workspace).await.as_deref(),
+            Some("claude")
+        );
+    }
+}
+
+async fn pending_harness(api: &Api, workspace_id: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT pending_harness FROM workspaces WHERE id = $1")
+        .bind(workspace_id)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_deleted_lines_runs_use_their_snapshot_to_start() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    let lines = set_lines(&api, vec![line_json("gone", &[repo], "warn", 1)]).await;
+    let first = queue_on(&api, &lines[0], repo, 1, 0).await;
+    let second = queue_on(&api, &lines[0], repo, 2, 0).await;
+    set_lines(&api, vec![]).await;
+
+    assert_eq!(tick(&api.state).await.unwrap().started, 2);
+    assert_eq!(run(&api, first.id).await.status, "building");
+    assert_eq!(run(&api, second.id).await.status, "building");
+}
+
+#[tokio::test]
+async fn the_core_refuses_an_invalid_line_and_saves_nothing() {
+    let api = Api::new().await;
+    let repo = add_repo(&api).await;
+    api.state
+        .settings
+        .set_agent_harnesses(
+            &api.state.secrets,
+            vec![AgentHarness {
+                id: "unticked".into(),
+                name: "Unticked".into(),
+                kind: HarnessKind::Custom,
+                command: "unticked".into(),
+                assistant_may_use: false,
+                ..AgentHarness::default()
+            }],
+            None,
+        )
+        .unwrap();
+    let good = line_json("main", &[repo], "hold", 1);
+    let with = |key: &str, value: Value| {
+        let mut line = good.clone();
+        line[key] = value;
+        line
+    };
+    let cases = [
+        (
+            "isn't registered",
+            vec![with("repos", json!([Uuid::new_v4()]))],
+        ),
+        ("at least one repo", vec![with("repos", json!([]))]),
+        ("may not start", vec![with("harness", json!("unticked"))]),
+        ("no agent harness", vec![with("harness", json!("missing"))]),
+        ("merge must be", vec![with("merge", json!("auto"))]),
+        ("needs a name", vec![with("name", json!(" "))]),
+        ("isn't a line id", vec![with("id", json!("Main Line"))]),
+        ("share the id", vec![good.clone(), good.clone()]),
+        (
+            "between 1 and 8",
+            vec![with("inFlight", json!({ "limit": 9, "mode": "hold" }))],
+        ),
+        ("bad arguments", vec![with("priority", json!("whenever"))]),
+    ];
+    for (message, lines) in cases {
+        let (status, body) = api
+            .core("set_factory_lines", json!({ "lines": lines }))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{message}: {body}");
+        assert!(body.to_string().contains(message), "{message}: {body}");
+    }
+    assert!(api.state.settings.snapshot().factory_lines.is_none());
+}
+
+#[tokio::test]
+async fn the_warning_threshold_is_saved_and_refuses_zero() {
+    let api = Api::new().await;
+    let (status, body) = api
+        .core("set_factory_in_flight_warning", json!({ "value": 4 }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["factoryInFlightWarning"], 4);
+    let (status, _) = api
+        .core("set_factory_in_flight_warning", json!({ "value": 0 }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        api.state.settings.snapshot().factory_in_flight_warning,
+        Some(4)
+    );
+}
+
+/// Writes `lines` into settings.json as a hand edit would, skipping every check.
+fn write_lines_by_hand(api: &Api, lines: Value) {
+    let path = api.state.settings.path();
+    let mut doc: Value = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_else(|| json!({}));
+    doc["factoryLines"] = lines;
+    std::fs::write(path, doc.to_string()).unwrap();
+}
+
+async fn count_status(api: &Api, status: &str) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM factory_runs WHERE status = $1")
+        .bind(status)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_hand_edited_limit_is_clamped_at_admission() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    write_lines_by_hand(
+        &api,
+        json!([
+            line_json("huge", &[repo], "hold", 500),
+            line_json("zero", &[repo], "hold", 0),
+        ]),
+    );
+    let lines = api.state.settings.snapshot().factory_lines.unwrap();
+    assert_eq!(lines[0].in_flight.limit, 500);
+    for number in 1..=10 {
+        queue_on(&api, &lines[0], repo, number, 0).await;
+    }
+    let zero_first = queue_on(&api, &lines[1], repo, 11, 0).await;
+    let zero_second = queue_on(&api, &lines[1], repo, 12, 0).await;
+
+    // 8 from the huge line (the highest limit), 1 from the zero line.
+    assert_eq!(tick(&api.state).await.unwrap().started, 9);
+    assert_eq!(run(&api, zero_first.id).await.status, "building");
+    assert_eq!(run(&api, zero_second.id).await.status, "queued");
+}
+
+#[tokio::test]
+async fn runs_queued_before_lines_build_one_at_a_time() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    for number in [1, 2] {
+        sqlx::query(
+            "INSERT INTO factory_runs
+                (repo_id, source_kind, source_number, source_title, source_body,
+                 source_url, position)
+             VALUES ($1, 'github_issue', $2, 'Old ticket', 'Do it.',
+                 'https://github.com/acme/widget/issues/' || $2, $2)",
+        )
+        .bind(repo)
+        .bind(number)
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
+    let line = one_line(&api, repo).await;
+    let lined = queue_on(&api, &line, repo, 3, 0).await;
+
+    assert_eq!(tick(&api.state).await.unwrap().started, 2);
+    assert_eq!(run(&api, lined.id).await.status, "building");
+    let old_building: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM factory_runs WHERE line_id IS NULL AND status = 'building'",
+    )
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    assert_eq!(old_building, 1);
+}
+
+#[tokio::test]
+async fn the_factory_never_builds_more_than_its_global_cap() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    let lines = set_lines(
+        &api,
+        vec![
+            line_json("a", &[repo], "warn", 1),
+            line_json("b", &[repo], "warn", 1),
+            line_json("c", &[repo], "warn", 1),
+        ],
+    )
+    .await;
+    // Six per line stays under each line's warn cap but passes the global one.
+    let mut number = 0;
+    for line in &lines {
+        for _ in 0..6 {
+            number += 1;
+            queue_on(&api, line, repo, number, 0).await;
+        }
+    }
+
+    tick(&api.state).await.unwrap();
+    assert_eq!(
+        count_status(&api, "building").await,
+        i64::from(MAX_FACTORY_IN_FLIGHT)
+    );
+    assert_eq!(count_status(&api, "queued").await, 2);
+}
+
+#[tokio::test]
+async fn a_deleted_lines_run_builds_with_the_snapshots_harness() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    allow_second_harness(&api);
+    let repo = add_repo(&api).await;
+    let mut line = line_json("gone", &[repo], "hold", 1);
+    line["harness"] = json!("other-agent");
+    let lines = set_lines(&api, vec![line]).await;
+    let queued = queue_on(&api, &lines[0], repo, 1, 0).await;
+    set_lines(&api, vec![]).await;
+
+    let workspace_id = tick_to_build(&api, queued.id).await;
+    let planning = run(&api, queued.id).await.planning_workspace_id.unwrap();
+    for workspace in [planning, workspace_id] {
+        assert_eq!(
+            pending_harness(&api, workspace).await.as_deref(),
+            Some("other-agent")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_save_keeps_the_lines_saved_before() {
+    let api = Api::new().await;
+    let repo = add_repo(&api).await;
+    let saved = one_line(&api, repo).await;
+    let mut bad = line_json("main", &[repo], "hold", 1);
+    bad["merge"] = json!("auto");
+    let (status, _) = api
+        .core("set_factory_lines", json!({ "lines": [bad] }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        api.state.settings.snapshot().factory_lines,
+        Some(vec![saved])
+    );
+}
+
+#[tokio::test]
+async fn a_read_only_device_cannot_change_the_lines() {
+    let api = Api::new().await;
+    let repo = add_repo(&api).await;
+    let saved = one_line(&api, repo).await;
+    let reader = api.token_with(&[Scope::Read]).await;
+    let (status, _) = api
+        .core_as(&reader, "set_factory_lines", json!({ "lines": [] }))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api
+        .core_as(
+            &reader,
+            "set_factory_in_flight_warning",
+            json!({ "value": 3 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let settings = api.state.settings.snapshot();
+    assert_eq!(settings.factory_lines, Some(vec![saved]));
+    assert_eq!(settings.factory_in_flight_warning, None);
+}
+
+#[tokio::test]
+async fn the_brief_carries_the_repos_build_and_test_playbook() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    sqlx::query("UPDATE repos SET playbooks = $2 WHERE id = $1")
+        .bind(repo)
+        .bind(json!({ "buildAndTest": "Run `just ci` before pushing." }))
+        .execute(api.db())
+        .await
+        .unwrap();
+    let queued = queue(&api, repo, 1).await;
+    let workspace_id = tick_to_build(&api, queued.id).await;
+    let brief = pending_brief(&api, workspace_id).await;
+    assert!(
+        brief.contains("## How to build and test this repo"),
+        "{brief}"
+    );
+    assert!(brief.contains("Run `just ci` before pushing."), "{brief}");
+    assert!(!brief.contains("## Tools for this repo"));
+}
+
+#[tokio::test]
+async fn an_explicit_priority_overrides_the_lines_within_its_range() {
+    let (mut api, fake) = setup(Some("ghp_test")).await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let mut high = line_json("main", &[repo], "hold", 1);
+    high["priority"] = json!("high");
+    set_lines(&api, vec![high]).await;
+    fake.answer(|seen| {
+        let number = seen
+            .path
+            .strip_prefix("/repos/acme/widget/issues/")
+            .and_then(|rest| rest.parse::<i64>().ok());
+        match number {
+            Some(n) => json_reply(200, &issue_json(n, "open")),
+            None if seen.path.ends_with("/comments") => json_reply(200, &json!([])),
+            None => json_reply(500, &json!({ "message": "use REST" })),
+        }
+    });
+    for (number, asked, stored) in [(7, -1, -1), (8, 0, 0), (9, 99, 2), (10, -50, -1)] {
+        let (status, reply) = api
+            .call(
+                "POST",
+                "/api/factory/runs",
+                Some(json!({
+                    "lineId": "main",
+                    "repoId": repo.to_string(),
+                    "number": number,
+                    "priority": asked,
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["run"]["priority"], stored, "asked for {asked}");
+    }
 }

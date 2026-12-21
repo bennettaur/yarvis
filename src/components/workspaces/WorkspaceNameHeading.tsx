@@ -6,9 +6,12 @@ import { useEffect, useRef, useState } from "react";
  */
 export default function WorkspaceNameHeading({
   name,
+  prNumber,
   onRename,
 }: {
   name: string;
+  /** The workspace's main PR, shown after the name. */
+  prNumber?: number | null;
   /** Saves the new name. A rejection keeps the field open with its message. */
   onRename: (name: string) => Promise<void>;
 }) {
@@ -69,6 +72,7 @@ export default function WorkspaceNameHeading({
     return (
       <>
         <h2 className="text-sm font-medium text-zinc-100">{name}</h2>
+        {prNumber != null && <span className="shrink-0 text-sm text-zinc-500">#{prNumber}</span>}
         <button
           type="button"
           onClick={start}

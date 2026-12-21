@@ -193,6 +193,36 @@ public func linesText(_ content: String, start: Int, end: Int) -> String {
     return lines[from..<to].joined(separator: "\n")
 }
 
+/// The current text of the lines a comment covers, for a suggested change.
+/// Nil where one can't be applied (GitHub applies a `suggestion` block only to
+/// the new file's lines, and Azure Repos isn't offered one) or a line's text
+/// isn't known.
+public func suggestionText(ref: PrRef, target: CommentTarget, lineText: (Int) -> String?) -> String? {
+    guard case .github = ref, target.side == .right else { return nil }
+    var lines: [String] = []
+    // A composer's range is always ordered, but a backwards one would trap.
+    for line in (target.startLine ?? target.line)...max(target.startLine ?? target.line, target.line) {
+        guard let text = lineText(line) else { return nil }
+        lines.append(text)
+    }
+    return lines.joined(separator: "\n")
+}
+
+/// `body` with a `suggestion` block for `lines` added on a line of its own.
+/// The fence is one backtick longer than any run inside the lines, so code
+/// that has its own fence (a Markdown file) can't close the block early.
+public func appendingSuggestion(_ body: String, lines: String) -> String {
+    var longest = 0
+    var run = 0
+    for character in lines {
+        run = character == "`" ? run + 1 : 0
+        longest = max(longest, run)
+    }
+    let fence = String(repeating: "`", count: max(3, longest + 1))
+    let lead = body.isEmpty || body.hasSuffix("\n") ? "" : "\n"
+    return body + lead + fence + "suggestion\n" + lines + "\n" + fence + "\n"
+}
+
 /// "1 outdated thread", "3 outdated threads".
 public func outdatedThreadsLabel(_ threads: [PrThread]) -> String {
     "\(threads.count) outdated \(threads.count == 1 ? "thread" : "threads")"

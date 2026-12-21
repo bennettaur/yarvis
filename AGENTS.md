@@ -38,7 +38,8 @@ the design):
   over the `/api/pty/{id}` WebSocket (`docs/client-server.md`). The features
   reach them only through `Core` in `src/features/core/mod.rs`, a fixed list of
   narrow methods (`spawn_agent_session`, `resume_agent_session`,
-  `kill_agent_session`, `spawn_review_session`, `kill_review_session`,
+  `spawn_container_agent_session`, `kill_agent_session`,
+  `spawn_review_session`, `kill_review_session`,
   `send_instruction`, `send_slash_command`, `save_mcp_oauth`,
   `save_github_token`, `harness_run_env`). New ways to act on a session
   belong there, as another narrow method — not as a route that writes to
@@ -227,6 +228,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
 ## Conventions
 
 - Package manager is **Bun** everywhere outside `server/` and the native apps.
+  Bun is pinned to an exact version in `mise.toml` and in the `bun-version`
+  of each workflow in `.github/workflows/` (`verify*.yml` keep their own
+  pin). Bump them together, in their own PR, after running the suite on the
+  new version.
 - `video/` is a standalone Remotion package for the showcase video, with its
   own `bun.lock`, so the root `bun install` skips it. Its
   scenes import prop-driven components from `src/`, so changing the props of a
@@ -267,10 +272,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `src/test/render.tsx`'s `renderToHtml`.
 - Server tests that touch storage hit a real Postgres. `Api::new()` in
   `server/crates/yarvis-server/tests/common/features.rs` is the pattern: each
-  test gets a fresh, migrated schema in `TEST_DATABASE_URL`
-  (`yarvis_db::testing::db`) and a device holding every scope, and sends
-  requests where clients send them (`/api/sidecar/api/...`). Anything stored in
-  `settings.json` is not in Postgres, so a fresh schema doesn't reset it:
+  test gets a fresh, migrated database, cloned from a template and dropped
+  when the test ends (`yarvis_db::testing::cloned_database`), and a device
+  holding every scope, and sends requests where clients send them
+  (`/api/sidecar/api/...`). The clone isn't the database
+  `TEST_DATABASE_URL` names, so a second connection to it takes the pool's own
+  `connect_options()`. A test that runs migrations, or opens several stores or
+  the binary on one schema, uses `new_schema()`, which is in
+  `TEST_DATABASE_URL`. Anything stored in
+  `settings.json` is not in Postgres, so a fresh database doesn't reset it:
   `yarvis_server::testing::state` gives each test its own `settings.json` in
   a temp folder, so a test never writes the user's real one.
 - Tests wait on the thing they assert, never on a fixed delay. CI runners are
@@ -470,11 +480,208 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   that PR when no workspace has it on its own branch. It can't remove a PR,
   bring back one the user unlinked (`relink` is the user route's alone), or
   make a PR count as on the workspace's branch, which archive's branch
-  deletion and routing trust. Bodies
+  deletion and routing trust. `track_current_branch` can change that branch,
+  so it needs a terminal's token like `add_worktree`: it moves the row to the
+  branch git reports checked out in the repo's own worktree, never a name the
+  caller gives, refuses the base, default and other workspaces' branches
+  (`track_branch.rs`), and unlinks the previous branch's PRs, which is the one
+  way an agent removes a linked PR (one the user unlinked stays). From an
+  agent it also takes only a branch stacked on the tracked one that no
+  workspace row, archived or not, has named (`assert_agent_may_track`), since
+  `add_worktree` never hands an agent an existing local branch.
+  `get_failed_ci_log` asks for no token either:
+  it only reads, and only the failing checks' logs of a PR in one of that
+  workspace's own GitHub repos, redacted and fenced. Bodies
   with `source = 'user'` go out unfenced, the one exception to the rule below,
   because the user wrote them. Any other source (a verification finding the
   user chose to add) is fenced there and kept out of the event log; a new
   writer gets a source of its own rather than `user`.
+  The agent terminal of a live factory step (`features/factory/`) also gets
+  the `factory_*` tools; its step comes from the session token, never the
+  model. While its run is in flight, step or no step,
+  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory writes and the blocking
+  asks from the terminals of the run's workspaces, and on a repo not known to
+  be private `recall` and `list_memories` go too, since a ticket can be
+  written by anyone. The text those tools show the agent lives in
+  `factory/protocol.rs`. Answers to a factory request are routed on the
+  purpose the app filed it with, never on an option's label, and a session
+  can't offer the app's own labels. A run's planner works in a planning
+  workspace whose `denied_tools` put Bash, the edit tools and the web tools
+  in its settings' `permissions.deny` (a planner on another harness has only
+  its brief), and the factory never reads a PR or commit from it
+  (`factory/refine.rs`). The criteria checker that reviews the planner's
+  criteria is a `start_claude_run` run in that checkout with `--tools`
+  limited to Read, Grep and Glob, `restricted`, and no MCP servers, and has
+  no session or factory tools (`factory/criteria_review/`). Its safety flag
+  sends the criteria to the user at gate A whatever the line says. The PR
+  reviewer (`factory/pr_review/`) is the same kind of run, but never in the
+  builder's live checkout: it reads an export (`git archive`, links removed)
+  of the PR head GitHub reports, plus the diff and changed-file list beside
+  it. All of that git (`pr_review/snapshot.rs`) runs on a bare repo the
+  server keeps per repo beside `settings.json` (`factory/snapshots/`),
+  fetched from the remote: reviewer snapshots never read the shared object
+  store, which every workspace session can write and git doesn't re-hash.
+  That repo is in no sandbox grant and no workspace folder, borrows no
+  objects, and is read with `--git-dir`, `--bare` and the empty tree as
+  attribute source. The review runs only after `check_before_write` finds
+  nothing on the build's checkout, and only for a PR whose base is the
+  run's branch. A pass is checked against GitHub's head and base again
+  before the hand-off, and a head or base that changes while the PR ships
+  asks the user. Its findings reach the builder fenced, as the
+  reviewer's words. Its safety flag, or the app's own from the files the PR
+  touches (`pr_review/floor.rs`), sends the PR to the user whatever the
+  verdict. A passed PR goes to a ship stream the factory opens itself
+  (`factory/ship.rs`), with `factory`-sourced links. Heads-down never counts
+  those as work the user handed over, and `heads_down/policy.rs` makes it
+  ask before acting on a PR only the factory linked. The PR stays a draft
+  and the user merges it. On a repo that builds as the yarvis GitHub App
+  (`factory/app_identity/`) there is no ship stream: the engine publishes
+  the builder's commits as the bot, read from a bare repo it keeps per run
+  (`factory/quarantine/`, filled from the clone through `upload-pack` so
+  every object is hashed again, or for a container run from the snapshot
+  repo and the builder's checked bundle, as below), the same reviewer
+  reads them, and a
+  pass asks the user to approve the commit the review passed, which must be
+  the one the engine published. Only that approval, submitted from Yarvis,
+  lets the engine merge through the app, and only once a check passed on the
+  approved commit, none failed or is pending, GitHub reports the merge
+  clean, and the base branch has required status checks.
+  How a build workspace's agent session launches (the user's own, an app
+  builder, or a locked one) is read from the database on every start and
+  resume, whoever starts it (`app_identity::workspace_factory_builder`), and
+  an isolation this build can't launch refuses the start. A locked
+  builder loads no settings file from the workspace, which it can write:
+  `yarvis_workspace_settings` (`workspaces/claude_settings.rs`) puts
+  Yarvis's hooks and grants in its own settings file at each start, so a
+  hook or grant added there reaches it too. It starts with no login shell, from an
+  empty folder of the server's (`pty/locked.rs`), since a shell's startup
+  and prompt act on the folder they open in, outside any sandbox. Its
+  Claude Code keeps its own temp files in a folder beside its settings
+  (`CLAUDE_CODE_TMPDIR`), which is what lets its commands be denied what
+  other sessions keep in the shared `/private/tmp/claude-<uid>`
+  (`OTHER_SESSIONS_TMP`): without it, its own command output lands there and
+  every command fails. A locked
+  builder's sandbox blocks loopback, so its `gh` reaches the session
+  listener through a Unix socket of its own (`pty/gh_socket.rs`), the one
+  socket its sandbox allows. It serves only `/ingest/github-read`, only for
+  that session's key, and forwards only the listed headers; a new route or
+  header there owes the same narrowing.
+  The chat assistant's own `factory_*` tools (`factory/tools.rs`) are a
+  built-in family, not MCP tools. Queueing, answering, abandoning, notes and
+  pausing are `Confirm::Always`, since a gate is the user's decision, and
+  reordering is in the destructive set. Answering, abandoning and
+  `factory_tell_run` are in `PASS_REFUSED_TOOLS` and `NEVER_DELEGATABLE`: a
+  note is typed into a session that acts with its own permissions. Queueing
+  and pausing are pass-refused too. A note goes in through `send_to_session`
+  with an app lead-in, only to a refine or build step with no request open,
+  under the run lock, and reaches later steps fenced as the user's words
+  (`factory/notes.rs`). Notes count as read only once a send got through or
+  the step they briefed started. What the tools read back from a run is
+  fenced.
+  A line's feeder (`factory/feeder.rs`) queues issues with no model
+  involved, under static trust rules: authors by numeric id; no edit,
+  rename or required label by anyone else; no transferred or converted
+  issue (GraphQL's edit history and timeline, failing closed when it can't
+  read all of it); and not opened or edited by an unwatched turn through
+  `create_repo_issue` or `update_repo_issue`, which record origins by repo
+  id in `factory_created_issues` and `factory_issue_edits`
+  (`factory/created_issues.rs`), keeping the least trusted. A chat call is
+  trusted only when the user confirmed it or the turn read nothing
+  untrusted, and both tools ask before a chat call on a feeder repo. An
+  untrusted create writes a pending row first; an
+  untrusted edit is recorded before it is made, and not made when the
+  record fails. The feeder copies the text it checked, never re-reads it
+  (Queue again on a fed run re-queues that copy), never feeds an issue that
+  had a run on the line, and does nothing while the factory is paused. The
+  real control is the `fed_confirm` request: a line that confirms fed
+  tickets holds each one (`awaiting_confirm`) behind it, filed in the
+  enqueue's transaction and re-filed for any waiting run that lacks one,
+  and a line may turn it off only with a label filter. Its Start is
+  accepted only from the Factory page (`AnswerVia::FactoryPage`). Records
+  match every registered row with the repo's owner and name
+  (`SameRepo`) and GitHub's repo id; a chat turn reads its feeder repos once
+  (`ToolDeps::feeder_repos`), since a confirm check can't reach the database,
+  and a call on a repo fed since counts as unconfirmed. A lost create is
+  looked for by title, and otherwise holds issues with that title for a week. Fed briefs leave out
+  the issue URL and say the live issue is untrusted (`protocol::ticket_heading`).
+  The container runtime (`factory/containers/`) starts every program,
+  `container` included, through `ContainerRunner`, as argv and never a
+  shell line. It builds the base image (`base.Containerfile`, embedded,
+  with the host's Claude Code version, which must be a plain `x.y.z`) and
+  a layer per repo from a link-free export of its default branch in the
+  snapshot repo, bind-mounted rather than copied in, each tagged by a hash
+  of what went into it. A build claims its `factory_container_images` row
+  (a layer only once its base is ready) and refreshes the claim between
+  steps, so one runs per image across instances. Its stored output is
+  redacted and served only to the admin scope. A container builder reaches
+  Yarvis only through the bridge (`server/crates/yarvis-bridge`, built into
+  the base image from source, and `containers/bridge.rs`): a pipe over
+  `container exec -i` into a VM with no network. The host end treats it as
+  hostile, adds the build terminal's tokens and the line's model credential
+  itself, so neither is in the container, and allows only a fixed list of
+  session routes, the Messages API and `CONNECT` to the package registries
+  with the TLS server name held to the host. npm's registry, whose uploads
+  share its host, is answered by the bridge itself (`host/read_only.rs`)
+  with a certificate from a per-process CA name-constrained to that host,
+  and only body-less `GET` and `HEAD` go on. A locked builder's commands
+  use the same proxy on loopback (`pty/egress_proxy.rs`) as both its
+  `httpProxyPort` and its `socksProxyPort`, since Claude Code's own SOCKS
+  proxy would tunnel to npm unread. On a keyed line it parses each
+  Messages body as it streams (`host/inspect.rs`) and refuses anything that
+  makes Anthropic fetch for the builder (URL or file sources, server tools,
+  MCP servers), since that would carry the repo out on the user's key;
+  `anthropic-beta` is held to what the pinned Claude Code sends. The
+  container end runs as its own user, not the builder. `Cargo.image.lock`
+  is the workspace lock cut to the bridge, and a test fails when they
+  drift.
+  Each run built that way gets its own container (`containers/builder.rs`,
+  started by `containers/launch.rs`), with `--network none` and an init
+  that reaps. Its idle process runs as root, by absolute path with only
+  the system folders in `PATH` (the image's `PATH` is the same; the
+  builder's toolchain folders, which it can write, go only in its own
+  execs and the layer's setup script), and every exec names its own
+  numeric user and `PATH`, so ending a session or a bridge kills that
+  user's processes in the container with one `kill -1`
+  (`builder::kill_user`), done whenever the host ends or replaces one,
+  since killing `container exec` on the host leaves the command running
+  there. Every other command in it runs under a deadline inside the
+  container too.
+  The session is `Core::spawn_container_agent_session`: `container exec`
+  by absolute path, as the PTY's own child with no shell and only the
+  bridge's placeholder environment (`containers/session.rs`). Its
+  foreground check is weaker, since the host sees only `container exec`.
+  Its workspace has `code_in_container`, set only by the engine at create:
+  it keeps the repo row for the branch and PRs but has no checkout, so
+  provisioning, the integrity checks, archive's teardown, the worktree
+  routes, `add_extra_worktree` (and `add_worktree`, left off its MCP tool
+  list), the host settings and `.mcp.json` writers and host sessions all
+  skip or refuse it. Its agent tab's stop is recorded
+  (`container_session_stopped_at`), so the keep-alive leaves it and a
+  recovery already under way starts no session, and its Start hands the
+  run back to the keep-alive's recovery (`launch::user_stopped` and
+  `user_resumed`). The tick keeps a build going (`launch::keep_alive`):
+  only the instance that started it (`factory_runs.builder_instance`)
+  restarts a stopped container, a dead bridge or session, or recreates a
+  missing container from the last published commit, at most three times
+  an hour.
+  Git crosses only as bundles. A container run's
+  publish reads nothing from the clone: the base and the published head
+  come from the snapshot repo, and the builder's work from a bundle it
+  writes. The server checks that bundle before git opens it
+  (`containers/bundle.rs`): one ref, the run's branch, and no prerequisite
+  outside the quarantine repo's base or published history. Then come
+  `git bundle verify`, a fetch with `fsckObjects` on and `.git`, `.` and
+  `..` tree entries as errors, and `git fsck --strict` after it.
+  Treat everything a container prints, its exit status included, as the
+  builder's word. The factory's tick removes a container once its run
+  ends, its workspace is archived or it belongs to no run
+  (`containers/reconcile.rs`), after copying its transcripts out of a
+  running one into a capped archive that is never unpacked. It touches
+  only containers labelled with this database's id (a database restored
+  from another's dump shares it), and another instance's in-flight
+  containers only once that instance's heartbeat, which every instance
+  writes each minute, is a day old (for an instance never seen, once the
+  container is a day old).
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

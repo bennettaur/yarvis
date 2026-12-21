@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { currentLayer, mergePlan, needsUpdateCount } from "../../lib/pr/stack";
 import type { MergeMethod } from "../../lib/pr/types";
+import { primeCache } from "../../lib/resourceCache";
 import {
   mergeWorkspaceRepoStack,
   type WorkspaceRepoDetail,
   type WorkspaceStack,
   type WorkspaceWorktree,
   workspaceRepoStack,
+  workspaceStackKey,
 } from "../../lib/workspaces";
 import LoadingIndicator from "../LoadingIndicator";
 import PrStackList from "../pr/PrStackList";
@@ -75,7 +77,12 @@ export default function WorkspaceStackView({
     setError(null);
     try {
       const next = await workspaceRepoStack(workspaceId, repo.id, worktree);
-      if (seq === latest.current) setData(next);
+      if (seq !== latest.current) return;
+      setData(next);
+      // The status line under the header shows the primary worktree's stack
+      // from the cache, so a refresh or merge here is news to it too. Another
+      // worktree's stack is a different branch's and stays out of it.
+      if (!worktree) primeCache(workspaceStackKey(workspaceId, repo.id), next);
     } catch (e) {
       // Whatever is on screen stays: a failed refresh is a reason to say so,
       // not to take away the stack the reader was looking at.
@@ -95,6 +102,12 @@ export default function WorkspaceStackView({
   // What the confirm button promises, and what the server recomputes before it
   // merges anything.
   const plan = stack && target ? mergePlan(stack, target.number) : [];
+  // Each layer's head as shown, so a push after this render is refused.
+  const planHeads = Object.fromEntries(
+    (stack?.entries ?? [])
+      .filter((entry) => plan.includes(entry.number))
+      .map((entry) => [entry.number, entry.headSha ?? ""]),
+  );
   const staleCount = needsUpdateCount(stack);
 
   const merge = async () => {
@@ -107,6 +120,7 @@ export default function WorkspaceStackView({
         repo.id,
         target.number,
         plan,
+        planHeads,
         method || undefined,
         worktree,
       );

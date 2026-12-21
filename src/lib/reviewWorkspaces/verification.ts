@@ -145,6 +145,8 @@ export interface VerificationMustReadFlag {
 
 export interface VerificationMustRead {
   path: string;
+  /** What the file's change does or is trying to do. Absent or empty on older reports. */
+  purpose?: string;
   /** The question to answer while reading. */
   reason: string;
   /** What goes wrong if a mistake here is missed. Absent or empty on older reports. */

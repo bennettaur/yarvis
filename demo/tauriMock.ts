@@ -77,6 +77,7 @@ let settings: Settings = {
   jiraBaseUrl: null,
   jiraEmail: null,
   googleClientId: config.googleClientId,
+  factoryGithubAppClientId: null,
   telegramOtpWindowMinutes: null,
   defaultTelegramOtpWindowMinutes: 120,
   secretBackend: null,
@@ -94,6 +95,8 @@ let settings: Settings = {
   defaultDiskWarningFreeGb: 50,
   defaultDiskCriticalFreeGb: 10,
   sharedCargoTargetDir: null,
+  factoryLines: null,
+  factoryInFlightWarning: null,
 };
 
 const presentSecrets = new Set(config.presentSecrets);

@@ -3,12 +3,12 @@
 
 use std::path::PathBuf;
 
-use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
+use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -16,13 +16,18 @@ use yarvis_forge::types::pr::MergeMethod;
 
 use super::{db, error_status, has_control_characters, uuid_param};
 use crate::AppState;
+use crate::auth::{DeviceContext, Scope};
 use crate::error::{ApiError, ApiResult};
 use crate::features::workspaces::poller::{
     MAX_PR_NUMBER, PrLinkError, detect_workspace_prs, link_workspace_pr, lookup_branch_pr,
     unlink_workspace_pr,
 };
-use crate::features::workspaces::service::get_repo;
-use crate::features::workspaces::stack::{merge_workspace_repo_stack, workspace_repo_stack};
+use crate::features::workspaces::service::{
+    TrackBranchError, TrackRepo, get_repo, track_current_branch,
+};
+use crate::features::workspaces::stack::{
+    StackMerge, merge_workspace_repo_stack, workspace_repo_stack,
+};
 use crate::features::workspaces::worktrees::resolve_worktree;
 use crate::features::{QueryPairs, json_body, parse_uuid};
 
@@ -32,6 +37,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/{id}/prs/detect", post(detect_prs))
         .route("/{id}/repos/{wr_id}/prs", post(link_pr))
         .route("/{id}/repos/{wr_id}/prs/{number}", delete(unlink_pr))
+        .route("/{id}/repos/{wr_id}/track-branch", post(track_branch))
         .route("/{id}/repos/{wr_id}/stack", get(stack))
         .route("/{id}/repos/{wr_id}/stack/merge", post(merge_stack))
 }
@@ -158,6 +164,22 @@ async fn unlink_pr(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Makes the repo track the branch its worktree has checked out, for work
+/// that moved onto a new branch stacked on the one the workspace started on.
+async fn track_branch(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = repo_ids(&id, &wr_id)?;
+    let result = track_current_branch(&state, id, TrackRepo::Id(wr_id))
+        .await
+        .map_err(|e| match e {
+            TrackBranchError::Refused(message) => ApiError::bad_request(message),
+            TrackBranchError::Failed(e) => error_status(e),
+        })?;
+    Ok(Json(json!(result)))
+}
+
 /// The stacked pull requests this repo's branch belongs to. Both ids are
 /// checked: the stack is matched on the pair, so a repo can only be read or
 /// merged through the workspace holding it.
@@ -180,6 +202,9 @@ struct StackMergeBody {
     up_to: i64,
     /// The plan the user was shown; a stack that moved since is refused.
     expect: Vec<i64>,
+    /// Each layer's head commit as the user saw it, keyed by PR number.
+    #[serde(default)]
+    expect_heads: std::collections::HashMap<i64, String>,
     method: Option<MergeMethod>,
     worktree: Option<String>,
 }
@@ -189,11 +214,16 @@ struct StackMergeBody {
 async fn merge_stack(
     State(state): State<AppState>,
     Path((id, wr_id)): Path<(String, String)>,
+    device: Option<Extension<DeviceContext>>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let (id, wr_id) = repo_ids(&id, &wr_id)?;
     let body: StackMergeBody = json_body(&body)?;
-    if body.up_to < 1 || body.expect.len() > 64 || body.expect.iter().any(|n| *n < 1) {
+    if body.up_to < 1
+        || body.expect.len() > 64
+        || body.expect.iter().any(|n| *n < 1)
+        || body.expect_heads.len() > 64
+    {
         return Err(ApiError::bad_request(
             "upTo and expect must be PR numbers, at most 64 of them",
         ));
@@ -203,10 +233,14 @@ async fn merge_stack(
         &state,
         id,
         wr_id,
-        body.up_to,
-        &body.expect,
-        body.method,
-        worktree.as_deref(),
+        StackMerge {
+            up_to: body.up_to,
+            expected: &body.expect,
+            expected_heads: &body.expect_heads,
+            method: body.method,
+            worktree: worktree.as_deref(),
+            may_approve: device.is_some_and(|d| d.has(Scope::Approve)),
+        },
     )
     .await
     .map_err(error_status)?;

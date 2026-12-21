@@ -91,7 +91,8 @@ Clicking the PR's header folds its group away.
 A diff tab shows one file's changes in the editor, side by side or unified as
 set in the top bar, with unchanged stretches folded behind bars you can
 expand. **Whole file** shows it all; **Open file** opens the file at the PR's
-head in a tab of its own.
+head in a tab of its own. A markdown file also has **Diff** and **Preview**:
+**Preview** renders the head version, with no raw HTML and no images loaded.
 
 - **Threads** sit under their lines on either side. Reply, resolve and
   reopen them in place. Threads whose line no longer exists are folded into a
@@ -110,9 +111,9 @@ head in a tab of its own.
 - A **Must read** badge, from the verification report, says why the file
   matters and jumps to the lines it points at.
 - When the [verification report](#verification-report) has something to say
-  about the file, a strip above the diff gives the must-read reason and lists
-  each must-read flag, risk concern and check finding that cites a line, with
-  its source: **Looks off** for a flag, **Risk**, or the check's name. Click a
+  about the file, a strip above the diff says what the file's change does and
+  gives the must-read reason. It also lists each must-read flag, risk concern
+  and check finding that cites a line, with its source: **Looks off** for a flag, **Risk**, or the check's name. Click a
   line number to jump there. The must-read lines are marked in amber on the
   new side of the diff, and each cited line in red; hover one to read why.
 - **Draft comments** from the verification report sit under their lines. See
@@ -533,8 +534,9 @@ contradicted one), the claim is marked **see** with that finding's section and
 isn't drafted as a comment of its own. An improvement idea never stands in
 for a claim.
 
-Each must-read file comes with a question to answer while reading it, and
-why it matters: what goes wrong, and for whom, if the answer is no. **Show
+Each must-read file comes with what its change does or is trying to do, a
+question to answer while reading it, and why it matters: what goes wrong, and
+for whom, if the answer is no. **Show
 the diff** opens the part of the diff the question is about, without leaving
 the report.
 

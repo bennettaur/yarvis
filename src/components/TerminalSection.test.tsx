@@ -32,6 +32,7 @@ function defaultSettings(): Settings {
     jiraBaseUrl: null,
     jiraEmail: null,
     googleClientId: null,
+    factoryGithubAppClientId: null,
     telegramOtpWindowMinutes: null,
     defaultTelegramOtpWindowMinutes: 120,
     secretBackend: null,
@@ -49,6 +50,8 @@ function defaultSettings(): Settings {
     defaultDiskWarningFreeGb: 50,
     defaultDiskCriticalFreeGb: 10,
     sharedCargoTargetDir: null,
+    factoryLines: null,
+    factoryInFlightWarning: null,
   };
 }
 

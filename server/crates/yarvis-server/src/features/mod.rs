@@ -32,6 +32,7 @@ pub mod help;
 pub mod issues;
 pub mod jira;
 pub mod jobs;
+pub mod keep_awake;
 pub mod lib;
 pub mod llm;
 pub mod logs;
@@ -49,6 +50,7 @@ pub mod review_workspaces;
 pub mod scheduled_tasks;
 pub mod scopes;
 pub mod settings;
+pub mod signed_approvals;
 pub mod startup;
 pub mod tasks;
 pub mod telegram;
@@ -109,6 +111,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/issues", issues::router())
         .nest("/jira", jira::router())
         .nest("/jobs", jobs::routes::router())
+        .nest("/keep-awake", keep_awake::router())
         .nest("/logs", logs::router())
         .nest("/mcp", mcp::routes::router())
         .nest("/mcp-endpoint", mcp_server::router())
@@ -123,6 +126,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/review-prep", review_prep::router())
         .nest("/review-workspaces", review_workspaces::routes::router())
         .nest("/revert-investigations", revert_investigation::router())
+        .nest("/signed-approvals", signed_approvals::router())
         .nest("/specialists", agents::router())
         .nest("/telegram", telegram::router())
         .nest("/wip", wip::router())
@@ -147,6 +151,7 @@ pub fn session_router(state: &AppState) -> Router<AppState> {
         .nest("/activity", activity::ingest_router())
         .nest("/agent-session", workspaces::agent_session_ingest::router())
         .nest("/channel", channel::router())
+        .nest("/github-read", factory::gh_read::route::router())
         .fallback(|| async { axum::http::StatusCode::NOT_FOUND })
         .layer(axum::middleware::from_extractor_with_state::<
             attention::ingest::IngestToken,
