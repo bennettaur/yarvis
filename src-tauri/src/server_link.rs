@@ -590,6 +590,8 @@ mod tests {
             "release_alarm",
             "plugin:event|listen",
             "plugin:notification|notify",
+            // `notify.ts` listens for clicks to route them.
+            "plugin:notification|register_listener",
             "plugin:opener|open_url",
             "plugin:opener|reveal_item_in_dir",
         ] {

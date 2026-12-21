@@ -106,6 +106,8 @@ export interface CheckItem {
   status: string;
   conclusion: string | null;
   url: string | null;
+  /** GitHub's id for a check run; for an Actions check, also its job's id. */
+  checkRunId?: number;
 }
 
 /**
@@ -316,6 +318,8 @@ export interface StackEntry {
   /** Branch this layer targets — the head of the layer below, or the trunk. */
   baseRef: string;
   headRef: string;
+  /** The layer's head commit as GitHub reported it; empty when unknown. */
+  headSha?: string;
   /** "open" | "closed" | "merged", or "none" for a branch with no PR. */
   state: string;
   merged: boolean;

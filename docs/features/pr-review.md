@@ -46,7 +46,8 @@ The PRs tab has four lists:
 - **My PRs**: pull requests you opened.
 - **Needs review**: pull requests where your review is requested.
 - **Reviewing**: pull requests you have actually engaged with (see below).
-- **Filters**: your saved searches.
+- **Filters**: your saved searches. Click one to list the PRs it finds; the
+  open one is highlighted, and a new filter runs as soon as you add it.
 
 Each list is grouped under a header per repo. A repo you collapse stays
 collapsed across tabs and restarts.
@@ -57,9 +58,16 @@ accepts:
 - a link, such as `https://github.com/owner/repo/pull/123` or
   `https://dev.azure.com/org/project/_git/repo/pullrequest/123`. An Azure DevOps
   link has to be in the organization set up in Settings,
-- `owner/repo#123` (GitHub only),
-- `repo#123` (GitHub only), which is matched against your registered repos. If
-  the name matches several owners, you are asked which one.
+- `owner/repo#123`. On Azure DevOps that is `project/repo#123`, and it works
+  only for a repo registered under **Settings → Repositories**, since the
+  organization comes from its clone URL,
+- `repo#123`, which is matched against your registered repos, GitHub or Azure
+  DevOps. If the name matches several repos, you are asked which one.
+
+**Recently viewed**, above the lists, holds the last 10 PRs you opened, newest
+first. It comes from the activity log, so PRs opened on your other devices show
+too. PRs from a provider that isn't set up are left out. Click the heading to
+fold it.
 
 Leaving the PRs tab and coming back puts you where you were: the same
 provider, the same list, and the same PR if you had one open. That also
@@ -114,6 +122,10 @@ it can merge.
 - **Whole file** shows the complete file with its changes still highlighted,
   plus a strip down the edge marking where the changes fall. The full text is
   fetched only when you ask for it.
+- A markdown file (`.md` or `.markdown`) has **Diff** and **Preview** in its
+  header. **Preview** renders the file as it is at the PR's head, fetched when
+  you pick it. Raw HTML in the file isn't rendered, and images aren't loaded.
+  A removed file has no preview.
 - Two copy buttons sit beside each filename: the repo-relative path, and the
   provider's link to the file at the commit the PR points at. They are always
   in the diff header, and appear in the file list when you hover a row. See
@@ -131,6 +143,9 @@ loading, or a push landed as it loaded, merging is refused until it reloads.
 GitHub lists at most 3,000 changed files. A bigger PR shows those and says
 the rest aren't shown, and you merge it on GitHub instead.
 
+Yarvis's own assistant and agent runs see the whole file list too, and are
+told when a provider cut it short.
+
 ### Comment on a PR
 
 Review comments are posted to the PR straight away, on GitHub and Azure DevOps
@@ -140,10 +155,15 @@ alike. There is no pending review to submit.
    **+** comments on the old file and the right one on the new file. In
    **Unified**, a deleted line takes its comment on the old file and every
    other line on the new file.
-2. To comment on a range, shift-click the **+** on a second line on the same
-   side. The composer then says which lines it covers. A range stays on one
-   side: shift-clicking a **+** on the other side starts a new comment there.
-3. Type the comment and press **Comment**.
+2. To comment on a range, press the **+** and drag over the lines you want,
+   or shift-click the **+** on a second line on the same side. The selected
+   lines are shaded and the composer says which lines it covers. A range stays
+   on one side: shift-clicking a **+** on the other side starts a new comment
+   there. The Mac app takes ranges by shift-click only.
+3. On GitHub, **Suggest change** in the composer inserts the selected lines of
+   the new file as a `suggestion` block. Edit them, and the author can apply
+   the change from GitHub. It isn't offered on the old file or on Azure DevOps. The Mac app adds the block at the end of the comment.
+4. Type the comment and press **Comment**.
 
 GitHub only takes a line comment on a line inside the diff. A comment on a
 line you expanded into view goes on the whole file instead, opening with the
@@ -446,6 +466,25 @@ review**, or that it was force-pushed — with **See what changed in a review
 workspace**. That opens the PR in a [review workspace](review-workspaces.md) on
 its **Since last review** tab, which shows what the author changed since,
 leaving out what came in from the base branch.
+
+### Read why a check failed
+
+A failed GitHub Actions check in **Checks** has a **View log** button. It
+shows the output of the step that failed, read through Yarvis with your GitHub
+token, so you don't have to open GitHub to see why it broke:
+
+- Only the failing step's last 200 lines are shown, without GitHub's
+  timestamps. **last lines only** says when earlier ones were left out. When
+  no step is marked failed, it is the end of the whole job's log.
+- Credentials the log printed are redacted the same way the server's own log
+  is. GitHub already masks the repo's secrets.
+- A check another app posted (Codecov, say), or a commit status, has no log
+  here; open it on GitHub. A log GitHub no longer keeps says so.
+- Azure DevOps pipelines aren't covered yet.
+
+The same log is in the workspace's **PR checks** tab, and a workspace's coding
+agent can read it with the `get_failed_ci_log` [MCP](mcp.md#reading-a-failed-ci-log)
+tool, since its sandbox can't reach the host GitHub keeps logs on.
 
 ### See where a PR sits in its stack
 

@@ -275,6 +275,10 @@ public struct AttentionItem: Codable, Sendable, Identifiable, Equatable {
     public var payload: JSONValue?
     public var createdAt: String
     public var updatedAt: String
+    /// `review`, `build`, `slack` or `general`. See `attentionCategory`.
+    public var category: String? = nil
+    /// A prepared PR's verification risk: `low`, `medium` or `high`. See `riskLevel`.
+    public var risk: String? = nil
 
     /// A heads-down pass's question. It has its own kind and its own answer
     /// routes on the Heads down page, so it isn't a `question` item.
@@ -314,6 +318,8 @@ public struct PermissionRequest: Codable, Sendable, Identifiable, Equatable {
     public var toolName: String
     public var toolInput: JSONValue
     public var cwd: String?
+    /// Why the agent says it is calling one of Yarvis's own MCP tools: its claim, not the user's.
+    public var purpose: String?
     public var createdAt: String
 }
 
@@ -439,14 +445,34 @@ public struct WorkspaceSummary: Codable, Sendable, Identifiable, Equatable, Hash
     public var mergedPrUrl: String?
     public var error: String?
     public var archivedAt: String?
+    /// The build's code lives in a container, with no checkout on this Mac. Nil from older servers.
+    public var codeInContainer: Bool?
     /// One per linked PR, the main one first. Absent on a create's answer.
     public var prs: [WorkspaceSummaryPr]?
+    /// The PR number the title shows; kept once archived.
+    public var mainPrNumber: Int?
     /// When the workspace was last opened or its agent last did something;
     /// null once archived.
     public var lastActiveAt: String?
 
     /// The PTY id of a workspace's agent session.
     public static func agentSessionId(workspaceId: String) -> String { "\(agentSessionPrefix)\(workspaceId)" }
+}
+
+/// What a workspace's agent looks to be doing, from `/api/workspaces/agent-activity`.
+/// An idle agent, or one not running, has no entry there.
+public enum WorkspaceAgentActivity: String, Sendable, Equatable {
+    case working
+    /// Waiting on a permission prompt.
+    case blocked
+
+    /// The web's wording, for the indicator's tooltip.
+    public var label: String {
+        switch self {
+        case .working: return "Agent is working"
+        case .blocked: return "Agent is waiting on a permission prompt"
+        }
+    }
 }
 
 /// A PR as the workspace list shows it: enough for one glyph.

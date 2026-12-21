@@ -53,7 +53,7 @@ fn kind_meaning(kind: AttentionKind) -> &'static str {
         AttentionKind::Error => "something failed",
         AttentionKind::Info => "a notice",
         AttentionKind::Question => {
-            "the session asked the user a question and is waiting for the answer"
+            "the session asked the user a question, and is waiting for the answer or carrying on without it"
         }
         AttentionKind::Action => "something Yarvis flagged for the user to do",
         AttentionKind::Message => "a note Yarvis left for the user",

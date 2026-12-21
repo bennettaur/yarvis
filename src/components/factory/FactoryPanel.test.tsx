@@ -1,14 +1,49 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { FactoryRun } from "../../lib/factory";
+import {
+  type FactoryEvent,
+  type FactoryFeedSkip,
+  type FactoryRequest,
+  type FactoryRun,
+  type FactoryRunMetrics,
+  type FactoryStep,
+  NOTE_SAVED,
+  type PrReview,
+} from "../../lib/factory";
 import type { Repo } from "../../lib/repos";
 import { clearResourceCache } from "../../lib/resourceCache";
+import type { FactoryLine } from "../../lib/settings";
+import { resetCore, stubCore } from "../../test/coreApi";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetReposApi, stubReposApi } from "../../test/reposApi";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import FactoryPanel from "./FactoryPanel";
+import FactoryRunPage from "./FactoryRunPage";
 
 const REPO = { id: "r1", owner: "acme", repo: "widget" } as Repo;
+const OTHER_REPO = { id: "r2", owner: "acme", repo: "gadget" } as Repo;
+
+function line(over: Partial<FactoryLine>): FactoryLine {
+  return {
+    id: "main",
+    name: "Main",
+    priority: "normal",
+    repos: ["r1"],
+    harness: "claude",
+    merge: "ask",
+    inFlight: { limit: 1, mode: "hold" },
+    maxQuestionRounds: 3,
+    onVague: "stop",
+    gateA: "auto",
+    criteriaReview: "on",
+    criteriaReviewRounds: 2,
+    fixRounds: 2,
+    ...over,
+  };
+}
+
+let lines: FactoryLine[] = [];
+let warningAt: number | null = null;
 
 function run(over: Partial<FactoryRun>): FactoryRun {
   return {
@@ -20,7 +55,29 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     sourceNumber: 7,
     sourceTitle: "Fix the thing",
     sourceUrl: "https://github.com/acme/widget/issues/7",
+    lineId: "main",
+    lineName: "Main",
     status: "queued",
+    stage: null,
+    planningWorkspaceId: null,
+    criteria: null,
+    refineVerdict: null,
+    refineNotes: null,
+    tooBig: false,
+    gateAPassedBy: null,
+    criteriaReviews: [],
+    prReviews: [],
+    shipStage: null,
+    githubIdentity: null,
+    approvalReviewId: null,
+    prReadyAt: null,
+    builderIsolation: null,
+    openRequestPurpose: null,
+    workStreamId: null,
+    shippedHeadSha: null,
+    pausedAt: null,
+    queuedBy: "user",
+    awaitingConfirm: false,
     priority: 0,
     position: 1,
     workspaceId: null,
@@ -31,27 +88,105 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     startedAt: null,
     finishedAt: null,
     updatedAt: "2026-12-13T10:00:00Z",
+    steps: [],
+    ...over,
+  };
+}
+
+function request(over: Partial<FactoryRequest>): FactoryRequest {
+  return {
+    id: "q1",
+    runId: "f1",
+    stepId: "s1",
+    kind: "question",
+    status: "open",
+    title: "Factory question: acme/widget#7",
+    body: "Keep the old table?",
+    bodySource: "builder",
+    purpose: "question",
+    checkerNotes: null,
+    options: [
+      { label: "Keep it", recommended: true },
+      { label: "Drop it", recommended: false },
+    ],
+    answer: null,
+    choice: null,
+    createdAt: "2026-12-13T10:00:00Z",
+    answeredAt: null,
+    repoOwner: "acme",
+    repoName: "widget",
+    sourceNumber: 7,
+    sourceTitle: "Fix the thing",
     ...over,
   };
 }
 
 let runs: FactoryRun[] = [];
+let feedSkips: FactoryFeedSkip[] = [];
+let feedSkipReads = 0;
+let requests: FactoryRequest[] = [];
+let events: FactoryEvent[] = [];
 const posts: { path: string; body: unknown }[] = [];
 let runsReads = 0;
+/** When set, answering fails with this status. */
+let answerStatus: number | null = null;
+let unreadNoteIds: string[] = [];
+let metrics: FactoryRunMetrics | null = null;
+/** How the server answers a note: delivered or not, or a refusal. */
+let noteReply: { delivered: boolean } | { error: string } = { delivered: false };
 
 const json = (value: unknown) =>
   new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 
-stubReposApi({ listRepos: async () => [REPO] });
+stubReposApi({ listRepos: async () => [REPO, OTHER_REPO] });
+stubCore({
+  core: (async (command: string) => {
+    if (command !== "get_settings") throw new Error(`unexpected ${command}`);
+    return { factoryLines: lines.length ? lines : null, factoryInFlightWarning: warningAt };
+  }) as never,
+});
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     if (method === "POST") {
       posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (path.startsWith("/api/factory/requests/")) {
+        if (answerStatus !== null) {
+          return new Response(JSON.stringify({ error: "the run already ended" }), {
+            status: answerStatus,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        requests = [];
+      }
+      if (path.endsWith("/notes")) {
+        return "error" in noteReply
+          ? new Response(JSON.stringify(noteReply), {
+              status: 400,
+              headers: { "content-type": "application/json" },
+            })
+          : json(noteReply);
+      }
       return json({ ok: true, run: run({}) });
     }
-    if (path === "/api/factory/config")
-      return json({ maxInFlight: 1, paused: false, buildTimeoutMinutes: 120 });
+    if (path === "/api/factory/requests") return json({ requests });
+    if (path === "/api/factory/feed-skips") {
+      feedSkipReads += 1;
+      return json({ skips: feedSkips });
+    }
+    if (path === "/api/factory/config") return json({ paused: false, buildTimeoutMinutes: 120 });
+    const detail = path.match(/^\/api\/factory\/runs\/([^/]+)$/);
+    if (detail) {
+      const found = runs.find((r) => r.id === detail[1]);
+      if (!found) return new Response("{}", { status: 404 });
+      return json({
+        run: found,
+        events,
+        requests: requests.filter((q) => q.runId === found.id),
+        unreadNoteIds,
+        metrics,
+      });
+    }
     runsReads += 1;
     return json({ runs });
   },
@@ -60,48 +195,202 @@ stubSidecarApi({
 afterAll(() => {
   resetSidecarApi();
   resetReposApi();
+  resetCore();
 });
 
 beforeEach(() => {
   clearResourceCache();
   posts.length = 0;
+  lines = [line({})];
+  warningAt = null;
+  requests = [];
+  feedSkips = [];
+  feedSkipReads = 0;
+  events = [];
+  answerStatus = null;
+  unreadNoteIds = [];
+  metrics = null;
+  noteReply = { delivered: false };
 });
 
+function step(over: Partial<FactoryStep>): FactoryStep {
+  return {
+    id: "s1",
+    runId: "f1",
+    kind: "build",
+    status: "running",
+    outcome: null,
+    summary: null,
+    data: null,
+    workspaceId: "w1",
+    createdAt: "2026-12-13T10:00:00Z",
+    finishedAt: null,
+    updatedAt: "2026-12-13T10:00:00Z",
+    ...over,
+  };
+}
+
+async function typeInto(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await waitFor(() => input.value === value, "the typed text");
+}
+
+/** A run's page, as opening its card shows it. */
+function runPage(
+  runId = "f1",
+  over: { onOpenWorkspace?: (id: string) => void; onOpenHeadsDown?: () => void } = {},
+) {
+  return createElement(FactoryRunPage, {
+    runId,
+    onBack: () => {},
+    onOpenWorkspace: over.onOpenWorkspace ?? (() => {}),
+    onOpenHeadsDown: over.onOpenHeadsDown ?? (() => {}),
+    onChanged: async () => {},
+  });
+}
+
 describe("FactoryPanel", () => {
-  it("shows each run's state, its workspace and its PR", async () => {
+  it("puts each run on its line's lane, in its stage's column, saying what it waits on", async () => {
+    lines = [line({}), line({ id: "other", name: "Other", repos: ["r2"] })];
     runs = [
-      run({ id: "b", status: "building", workspaceId: "w1", sourceTitle: "Being built" }),
+      run({ id: "b", status: "building", stage: "build", sourceTitle: "Being built" }),
+      run({
+        id: "x",
+        status: "building",
+        stage: "build",
+        sourceTitle: "Being fixed",
+        prReviews: [{ round: 1, verdict: "fix" } as PrReview],
+      }),
+      run({
+        id: "g",
+        lineId: "other",
+        lineName: "Other",
+        status: "building",
+        stage: "gate_a",
+        sourceTitle: "At the gate",
+      }),
       run({
         id: "p",
         status: "pr_open",
-        workspaceId: "w2",
+        shipStage: "ci",
         prNumber: 41,
         prUrl: "https://github.com/acme/widget/pull/41",
-        sourceTitle: "Done",
+        sourceTitle: "Shipping it",
       }),
     ];
-    const opened: string[] = [];
+    requests = [request({ id: "q9", runId: "g", kind: "gate", purpose: "gate" })];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: (id: string) => opened.push(id) }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
-    await waitFor(() => host.textContent?.includes("Being built") ?? false, "the runs");
-    expect(host.textContent).toContain("Building");
-    expect(host.textContent).toContain("PR ready");
-    expect(host.textContent).toContain("PR #41");
-    const workspaceButton = [...host.querySelectorAll("button")].find(
-      (b) => b.textContent === "Workspace",
-    );
-    workspaceButton?.click();
-    expect(opened).toEqual(["w1"]);
+    await waitFor(() => host.textContent?.includes("Gate A: you") ?? false, "the board");
+    const cell = (laneName: string, column: string) =>
+      host
+        .querySelector(`section[aria-label="${laneName} line"]`)
+        ?.querySelector(`ul[aria-label="${column}"]`)?.textContent ?? "";
+    expect(cell("Main", "Building")).toContain("Being built");
+    expect(cell("Main", "Building")).toContain("Builder working");
+    expect(cell("Main", "Fix rounds")).toContain("Builder fixing, round 1");
+    expect(cell("Other", "Gate A")).toContain("At the gate");
+    expect(cell("Other", "Gate A")).toContain("Gate A: you");
+    expect(cell("Main", "Shipping")).toContain("PR #41");
     unmount();
   });
 
-  it("queues the issue number for the chosen repo", async () => {
+  it("lists what a line's feeder passed over, and why", async () => {
+    lines = [
+      line({
+        id: "self-improve",
+        name: "Self improve",
+        feeder: { kind: "github-issues", repo: "r1", authorIds: [7], keepQueued: 2, labels: [] },
+      }),
+    ];
     runs = [];
+    feedSkips = [
+      {
+        lineId: "self-improve",
+        repoId: "r1",
+        number: 12,
+        title: "Someone else's idea",
+        reason: "opened by someone not on the feeder's author list",
+        seenAt: "2026-12-13T10:00:00Z",
+      },
+    ];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
-    await waitFor(() => host.querySelector("option") !== null, "the repo list");
+    await waitFor(
+      () => host.textContent?.includes("Passed over by feeders (1)") ?? false,
+      "the skip list",
+    );
+    const listed = host.querySelector('[data-feed-skips="self-improve"]')?.textContent ?? "";
+    expect(listed).toContain("#12");
+    expect(listed).toContain("Someone else's idea");
+    expect(listed).toContain("opened by someone not on the feeder's author list");
+    unmount();
+  });
+
+  it("doesn't ask for feeder skips when no line has a feeder", async () => {
+    runs = [run({ sourceTitle: "Queued by hand" })];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Queued by hand") ?? false, "the board");
+    expect(feedSkipReads).toBe(0);
+    expect(host.textContent).not.toContain("Passed over by feeders");
+    unmount();
+  });
+
+  it("opens a run's page from its card and comes back", async () => {
+    runs = [run({ status: "building", stage: "build", sourceTitle: "Being built" })];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Being built") ?? false, "the board");
+    [...host.querySelectorAll("button")].find((b) => b.title === "Being built")?.click();
+    await waitFor(() => host.textContent?.includes("← Factory") ?? false, "the run page");
+    expect(host.querySelector("h1")?.textContent).toBe("Being built");
+    [...host.querySelectorAll("button")].find((b) => b.textContent === "← Factory")?.click();
+    await waitFor(() => host.textContent?.includes("Issue number") ?? false, "the board again");
+    unmount();
+  });
+
+  it("opens the run a bell item asked for", async () => {
+    runs = [run({ status: "building", stage: "build", sourceTitle: "From the bell" })];
+    let consumed = 0;
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, {
+        onOpenWorkspace: () => {},
+        onOpenHeadsDown: () => {},
+        requestedRunId: "f1",
+        onRequestConsumed: () => {
+          consumed += 1;
+        },
+      }),
+    );
+    await waitFor(() => host.querySelector("h1")?.textContent === "From the bell", "the run page");
+    expect(consumed).toBe(1);
+    unmount();
+  });
+
+  it("queues the issue number on the chosen line, offering only that line's repos", async () => {
+    runs = [];
+    lines = [line({}), line({ id: "gadgets", name: "Gadgets", repos: ["r2"] })];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const selects = () => [...host.querySelectorAll("select")];
+    await waitFor(() => (selects()[1]?.options.length ?? 0) > 0, "the repo list");
+    const [linePicker, repoPicker] = selects();
+    if (!linePicker || !repoPicker) throw new Error("no pickers");
+    expect([...repoPicker.options].map((o) => o.textContent)).toEqual(["acme/widget"]);
+    linePicker.value = "gadgets";
+    linePicker.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(
+      () => [...(selects()[1]?.options ?? [])].map((o) => o.value).join() === "r2",
+      "the repos of the picked line",
+    );
     const input = host.querySelector<HTMLInputElement>("input[placeholder='123']");
     if (!input) throw new Error("no issue input");
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -113,8 +402,860 @@ describe("FactoryPanel", () => {
       .querySelector("form")
       ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await waitFor(() => posts.length === 1, "the queue request");
-    expect(posts[0]).toEqual({ path: "/api/factory/runs", body: { repoId: "r1", number: 12 } });
+    expect(posts[0]).toEqual({
+      path: "/api/factory/runs",
+      body: { lineId: "gadgets", repoId: "r2", number: 12 },
+    });
     await waitFor(() => runsReads > readsBefore, "the list re-read after queueing");
+    unmount();
+  });
+
+  it("shows each line's building count against its limit, amber past the warning", async () => {
+    lines = [line({}), line({ id: "busy", name: "Busy", inFlight: { limit: 1, mode: "warn" } })];
+    warningAt = 2;
+    runs = [
+      run({ id: "a", status: "building" }),
+      run({ id: "b", status: "building", lineId: "busy", lineName: "Busy" }),
+      run({ id: "c", status: "building", lineId: "busy", lineName: "Busy" }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("3 building") ?? false, "the counts");
+    expect(host.textContent).toContain("Main: 1/1");
+    expect(host.textContent).toContain("Busy: 2/1 (warn)");
+    const total = [...host.querySelectorAll("span")].find((s) =>
+      s.textContent?.startsWith("3 building"),
+    );
+    expect(total?.className).toContain("text-amber-400");
+    unmount();
+  });
+
+  it("counts a shipping run outside the building total and its line's count", async () => {
+    lines = [line({})];
+    warningAt = null;
+    runs = [
+      run({ id: "a", status: "building" }),
+      run({ id: "b", status: "pr_open", shipStage: "ci", prNumber: 5 }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("1 building") ?? false, "the counts");
+    expect(host.textContent).toContain("Main: 1/1");
+    expect(host.textContent).not.toContain("2 building");
+    expect(host.textContent).toContain("Ship stream: CI");
+    unmount();
+  });
+
+  it("asks for a line in Settings when there are none", async () => {
+    lines = [];
+    runs = [];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("Add a factory line in Settings") ?? false,
+      "the prompt to add a line",
+    );
+    const submit = host.querySelector<HTMLButtonElement>("button[type='submit']");
+    expect(submit?.disabled).toBe(true);
+    unmount();
+  });
+
+  it("shows a run's steps with their workspaces, its ship stream and its timeline", async () => {
+    runs = [
+      run({
+        status: "pr_open",
+        shipStage: "ci",
+        workStreamId: "ws1",
+        steps: [
+          step({
+            status: "done",
+            outcome: "done",
+            summary: "Added the index and a test.",
+            workspaceId: "w1",
+          }),
+        ],
+      }),
+    ];
+    events = [
+      { id: "e1", runId: "f1", kind: "queued", detail: null, createdAt: "2026-12-13T09:00:00Z" },
+      {
+        id: "e2",
+        runId: "f1",
+        kind: "pr_open",
+        detail: "PR #41",
+        createdAt: "2026-12-13T11:00:00Z",
+      },
+    ];
+    requests = [
+      request({
+        status: "answered",
+        choice: "Keep it",
+        answer: "and add an index",
+        answeredVia: "chat",
+        createdAt: "2026-12-13T10:00:00Z",
+        answeredAt: "2026-12-13T10:30:00Z",
+      }),
+    ];
+    const opened: string[] = [];
+    let headsDown = 0;
+    const { host, unmount } = await mountForInteraction(
+      runPage("f1", {
+        onOpenWorkspace: (id) => opened.push(id),
+        onOpenHeadsDown: () => {
+          headsDown += 1;
+        },
+      }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("Added the index and a test.") ?? false,
+      "the step's summary",
+    );
+    [...host.querySelectorAll("button")].find((b) => b.textContent === "Open workspace")?.click();
+    expect(opened).toEqual(["w1"]);
+    const stream = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Ship stream"),
+    );
+    stream?.click();
+    expect(headsDown).toBe(1);
+    // Each entry after its relative time, which depends on today.
+    const timeline = [...host.querySelectorAll("ol li")].map((li) =>
+      (li.textContent ?? "").slice((li.querySelector("span")?.textContent ?? "").length + 1),
+    );
+    expect(timeline).toEqual([
+      "Queued",
+      "Asked you: Factory question: acme/widget#7",
+      "You answered (through the assistant): Factory question: acme/widget#7: Keep it — and add an index",
+      "PR passed review: PR #41",
+    ]);
+    // Answered requests aren't offered to answer again.
+    expect(host.textContent).not.toContain("Waiting on you");
+    unmount();
+  });
+
+  it("answers an open request with one of its options", async () => {
+    runs = [run({ status: "building" })];
+    requests = [request({})];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Waiting on you (1)") ?? false, "the request");
+    expect(host.textContent).toContain("The builder asks:");
+    expect(host.textContent).toContain("Keep the old table?");
+    const keep = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Keep it"),
+    );
+    keep?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/requests/q1/answer",
+      body: { choice: "Keep it" },
+    });
+    await waitFor(
+      () => !(host.textContent?.includes("Waiting on you") ?? true),
+      "the request gone after answering",
+    );
+    unmount();
+  });
+
+  it("sends a free-text answer to a question", async () => {
+    runs = [run({ status: "building" })];
+    requests = [request({ options: [] })];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const answerBox = () => host.querySelector<HTMLInputElement>("input[aria-label='Your answer']");
+    await waitFor(() => answerBox() !== null, "the answer box");
+    const input = answerBox();
+    if (!input) throw new Error("no answer box");
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setter?.call(input, "Drop it, nothing reads it");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => input.value === "Drop it, nothing reads it", "the typed answer");
+    input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/requests/q1/answer",
+      body: { answer: "Drop it, nothing reads it" },
+    });
+    unmount();
+  });
+
+  it("labels a step's report and the builder's summary", async () => {
+    runs = [
+      run({
+        status: "building",
+        workspaceId: "w1",
+        steps: [
+          step({ status: "waiting", outcome: "blocked", summary: "CI secrets are missing." }),
+        ],
+      }),
+      run({
+        id: "f2",
+        status: "pr_open",
+        workspaceId: "w2",
+        steps: [step({ id: "s2", runId: "f2", status: "done", summary: "A PR was linked." })],
+      }),
+    ];
+    const first = await mountForInteraction(runPage("f1"));
+    await waitFor(() => first.host.textContent?.includes("CI secrets") ?? false, "the steps");
+    expect(first.host.textContent).toContain("(reported blocked)");
+    expect(first.host.textContent).toContain(": the builder says CI secrets are missing.");
+    first.unmount();
+    // A summary the app wrote isn't put in the builder's mouth.
+    const second = await mountForInteraction(runPage("f2"));
+    await waitFor(() => second.host.textContent?.includes("A PR was linked") ?? false, "the steps");
+    expect(second.host.textContent).toContain(": A PR was linked.");
+    expect(second.host.textContent).not.toContain("the builder says A PR was linked.");
+    second.unmount();
+  });
+
+  it("answers an escalation only by picking an option", async () => {
+    runs = [run({ status: "building" })];
+    requests = [
+      request({
+        kind: "escalation",
+        title: "Factory build needs you: acme/widget#7",
+        body: "The builder ended 2 turns without reporting.",
+        bodySource: "app",
+        purpose: "unreported",
+        options: [
+          { label: "Continue the build", recommended: true },
+          { label: "Fail the run", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const note = () =>
+      host.querySelector<HTMLInputElement>("input[aria-label='A note for the session']");
+    await waitFor(() => note() !== null, "the escalation");
+    expect(host.textContent).not.toContain("The builder says:");
+    const input = note();
+    if (!input) throw new Error("no note box");
+    await typeInto(input, "Check the CI log");
+    input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(posts).toEqual([]);
+
+    const proceed = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Continue the build"),
+    );
+    proceed?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/requests/q1/answer",
+      body: { choice: "Continue the build", answer: "Check the CI log" },
+    });
+    unmount();
+  });
+
+  it("labels a blocked report's body as the builder's", async () => {
+    runs = [run({ status: "building" })];
+    requests = [
+      request({
+        kind: "escalation",
+        title: "Factory build blocked: acme/widget#7",
+        body: "CI secrets are missing.",
+        purpose: "blocked",
+        options: [{ label: "Continue the build", recommended: true }],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("The builder says:") ?? false, "the label");
+    unmount();
+  });
+
+  it("shows a refining run's stage, its planner and its criteria as the planner's", async () => {
+    runs = [
+      run({
+        status: "building",
+        stage: "refine",
+        planningWorkspaceId: "p1",
+        sourceTitle: "Being planned",
+        steps: [step({ kind: "refine", workspaceId: "p1" })],
+      }),
+      run({
+        id: "f2",
+        status: "building",
+        stage: "gate_a",
+        planningWorkspaceId: "p2",
+        criteria: ["The page lists devices", "An empty list says so"],
+        refineVerdict: "too_big",
+        refineNotes: "Split the API from the UI.",
+        tooBig: true,
+        steps: [
+          step({
+            id: "s2",
+            runId: "f2",
+            kind: "refine",
+            status: "done",
+            outcome: "done",
+            summary: "Wrote two criteria.",
+          }),
+        ],
+      }),
+    ];
+    const opened: string[] = [];
+    const first = await mountForInteraction(
+      runPage("f1", { onOpenWorkspace: (id: string) => opened.push(id) }),
+    );
+    await waitFor(() => first.host.textContent?.includes("Being planned") ?? false, "the run");
+    expect(first.host.textContent).toContain("Refining");
+    const planner = [...first.host.querySelectorAll("button")].find(
+      (b) => b.textContent === "Open workspace",
+    );
+    planner?.click();
+    expect(opened).toEqual(["p1"]);
+    first.unmount();
+
+    const second = await mountForInteraction(runPage("f2"));
+    const text = () => second.host.textContent ?? "";
+    await waitFor(() => text().includes("Criteria to approve"), "the run");
+    expect(text()).toContain("Too big for one PR");
+    expect(text()).toContain("Acceptance criteria, as the planner wrote them");
+    expect(text()).toContain("too big for one PR)");
+    expect(text()).toContain("The page lists devices");
+    expect(text()).toContain("The planner's notes: Split the API from the UI.");
+    expect(text()).toContain(": the planner says Wrote two criteria.");
+    second.unmount();
+  });
+
+  it("shows the criteria checker's rounds as its words, and its step as the app's", async () => {
+    runs = [
+      run({
+        status: "building",
+        stage: "criteria_review",
+        planningWorkspaceId: "p1",
+        criteria: ["The page lists devices"],
+        sourceTitle: "Being checked",
+        steps: [
+          step({
+            id: "s2",
+            kind: "criteria_review",
+            status: "done",
+            summary: "The criteria checker asked for changes (1 found).",
+          }),
+        ],
+        criteriaReviews: [
+          {
+            id: "r1",
+            runId: "f1",
+            stepId: "s2",
+            round: 1,
+            agentRunId: "a1",
+            verdict: "revise",
+            problems: [{ kind: "missing", criterion: 1, detail: "Nothing covers an empty list." }],
+            criteria: ["The page lists devices"],
+            needsHuman: null,
+            needsHumanReason: null,
+            evidence: null,
+            checkoutDirty: true,
+            error: null,
+            createdAt: "2026-12-13T10:00:00Z",
+            finishedAt: "2026-12-13T10:01:00Z",
+          },
+          {
+            id: "r2",
+            runId: "f1",
+            stepId: "s3",
+            round: 2,
+            agentRunId: "a2",
+            verdict: null,
+            problems: null,
+            criteria: ["The page lists devices"],
+            needsHuman: null,
+            needsHumanReason: null,
+            evidence: null,
+            checkoutDirty: false,
+            error: "timed out after 900s",
+            createdAt: "2026-12-13T10:05:00Z",
+            finishedAt: "2026-12-13T10:20:00Z",
+          },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Being checked") ?? false, "the run");
+    expect(host.textContent).toContain("Checking criteria");
+    expect(host.textContent).toContain("Criteria check, round 1: the checker asked for changes");
+    expect(host.textContent).toContain(
+      "The checker says (missing, criterion 1): Nothing covers an empty list.",
+    );
+    expect(host.textContent).toContain("the planner's checkout had uncommitted changes");
+    // A failed attempt says so without the run's own error text.
+    expect(host.textContent).toContain("Criteria check, round 2: the check failed");
+    expect(host.textContent).not.toContain("timed out after 900s");
+    expect(host.textContent).toContain(
+      "Criteria check done: The criteria checker asked for changes (1 found).",
+    );
+    expect(host.textContent).not.toContain("says The criteria checker");
+    unmount();
+  });
+
+  it("answers gate A, and sends criteria back only with a note", async () => {
+    runs = [run({ status: "building", stage: "gate_a" })];
+    requests = [
+      request({
+        kind: "gate",
+        stepId: null,
+        title: "Factory criteria to approve: acme/widget#7",
+        body: "Verdict: complete\n\nAcceptance criteria:\n1. The page lists devices",
+        bodySource: "planner",
+        purpose: "gate",
+        options: [
+          { label: "Approve", recommended: true },
+          { label: "Send back", recommended: false },
+          { label: "Fail the run", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("The planner wrote:") ?? false, "the gate");
+    const buttonNamed = (label: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
+    expect(buttonNamed("Send back")?.disabled).toBe(true);
+    const input = host.querySelector<HTMLInputElement>(
+      "input[aria-label='A note for the session']",
+    );
+    if (!input) throw new Error("no note box");
+    expect(input.placeholder).toContain("needed to send back");
+    await typeInto(input, "Cover the empty state");
+    await waitFor(() => buttonNamed("Send back")?.disabled === false, "Send back enabled");
+    buttonNamed("Send back")?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/requests/q1/answer",
+      body: { choice: "Send back", answer: "Cover the empty state" },
+    });
+    unmount();
+  });
+
+  it("gives a session's question with a 'Send back' button no gate behaviour", async () => {
+    runs = [run({ status: "building" })];
+    requests = [
+      request({
+        options: [
+          { label: "Send back", recommended: false },
+          { label: "Answer and refine again", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Waiting on you (1)") ?? false, "the request");
+    const buttonNamed = (label: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
+    expect(buttonNamed("Send back")?.disabled).toBe(false);
+    expect(buttonNamed("Answer and refine again")?.disabled).toBe(false);
+    buttonNamed("Send back")?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]?.body).toEqual({ choice: "Send back" });
+    unmount();
+  });
+
+  it("refines again on a vague ticket only with the user's words", async () => {
+    runs = [run({ status: "building" })];
+    requests = [
+      request({
+        kind: "escalation",
+        purpose: "vague_refine",
+        bodySource: "app",
+        title: "Factory ticket too vague: acme/widget#7",
+        body: "The planner could not tell what to build.",
+        options: [
+          { label: "Answer and refine again", recommended: true },
+          { label: "Fail the run", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const note = () =>
+      host.querySelector<HTMLInputElement>("input[aria-label='A note for the session']");
+    await waitFor(() => note() !== null, "the escalation");
+    const refine = () =>
+      [...host.querySelectorAll("button")].find((b) =>
+        b.textContent?.startsWith("Answer and refine again"),
+      );
+    expect(refine()?.disabled).toBe(true);
+    const input = note();
+    if (!input) throw new Error("no note box");
+    expect(input.placeholder).toContain("needed to refine again");
+    await typeInto(input, "It is the devices page");
+    await waitFor(() => refine()?.disabled === false, "refine again enabled");
+    refine()?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]?.body).toEqual({
+      choice: "Answer and refine again",
+      answer: "It is the devices page",
+    });
+    unmount();
+  });
+
+  it("shows the checker's notes on a gate, apart from the planner's body", async () => {
+    runs = [run({ status: "building", stage: "gate_a" })];
+    requests = [
+      request({
+        kind: "gate",
+        purpose: "gate",
+        bodySource: "planner",
+        body: "Acceptance criteria:\n1. The page lists devices",
+        checkerNotes: "Criterion 1 is covered by the existing list view.",
+        options: [{ label: "Approve", recommended: true }],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("The criteria checker says:") ?? false,
+      "the checker's notes",
+    );
+    expect(host.textContent).toContain("The planner wrote:");
+    expect(host.textContent).toContain("Criterion 1 is covered by the existing list view.");
+    unmount();
+  });
+
+  it("shows the checker's call for a person and its evidence, also on a pass", async () => {
+    runs = [
+      run({
+        status: "building",
+        stage: "gate_a",
+        sourceTitle: "Being checked",
+        criteriaReviews: [
+          {
+            id: "r1",
+            runId: "f1",
+            stepId: "s2",
+            round: 1,
+            agentRunId: "a1",
+            verdict: "pass",
+            problems: [{ kind: "other", criterion: null, detail: "Wording is loose." }],
+            criteria: ["A", "B"],
+            needsHuman: true,
+            needsHumanReason: "Criterion 2 depends on a product choice.",
+            evidence: [
+              { n: 1, ok: true, evidence: "The list view renders devices." },
+              { n: 2, ok: false, evidence: "Nothing in the code decides this." },
+            ],
+            checkoutDirty: false,
+            error: null,
+            createdAt: "2026-12-13T10:00:00Z",
+            finishedAt: "2026-12-13T10:01:00Z",
+          },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Being checked") ?? false, "the run");
+    expect(host.textContent).toContain("the checker passed them");
+    expect(host.textContent).toContain(
+      "The checker wants a person to look — the checker's words: Criterion 2 depends on a product choice.",
+    );
+    expect(host.textContent).toContain("Criterion 1: met — The list view renders devices.");
+    expect(host.textContent).toContain("Criterion 2: not met — Nothing in the code decides this.");
+    expect(host.textContent).toContain("The checker says (other): Wording is loose.");
+    unmount();
+  });
+
+  it("shows the PR reviewer's findings as its words, and a shipping run's stage", async () => {
+    runs = [
+      run({
+        status: "pr_open",
+        sourceTitle: "Shipping it",
+        prNumber: 41,
+        prUrl: "https://github.com/acme/widget/pull/41",
+        shipStage: "staging_test",
+        shippedHeadSha: "abc1234def",
+        prReviews: [
+          {
+            id: "p1",
+            runId: "f1",
+            stepId: "s3",
+            round: 1,
+            prNumber: 41,
+            headSha: "abc123",
+            agentRunId: "a2",
+            verdict: "fix",
+            findings: [
+              {
+                kind: "unmet",
+                criterion: 1,
+                location: "src/a.rs:3",
+                detail: "The page doesn't list devices.",
+              },
+            ],
+            criteriaResults: [{ n: 1, met: false, evidence: "No list in src/a.rs." }],
+            criteria: ["The page lists devices"],
+            needsHuman: false,
+            needsHumanReason: null,
+            diffTruncated: true,
+            appFlag: "The change touches CI config: .github/workflows/ci.yml",
+            error: null,
+            createdAt: "2026-12-13T10:00:00Z",
+            finishedAt: "2026-12-13T10:01:00Z",
+          },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Shipping it") ?? false, "the run");
+    expect(host.textContent).toContain("Shipping (Staging test)");
+    expect(host.textContent).toContain("Reviewed at abc1234");
+    expect(host.textContent).toContain("PR review of #41, round 1: the reviewer asked for fixes");
+    expect(host.textContent).toContain("(Diff cut short)");
+    expect(host.textContent).toContain("The change touches CI config: .github/workflows/ci.yml");
+    expect(host.textContent).not.toContain("The reviewer's words: The change touches");
+    expect(host.textContent).toContain("Criterion 1: not met — No list in src/a.rs.");
+    expect(host.textContent).toContain(
+      "The reviewer says (criterion not met, criterion 1, src/a.rs:3): The page doesn't list devices.",
+    );
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Cancel")).toBe(true);
+    unmount();
+  });
+
+  it("labels the PR reviewer's notes and fixes again only with the user's words", async () => {
+    runs = [run({ status: "building", stage: "pr_review" })];
+    requests = [
+      request({
+        kind: "escalation",
+        purpose: "pr_review_unresolved",
+        bodySource: "app",
+        title: "Factory PR still has review findings: acme/widget#7",
+        body: "The PR reviewer still wants fixes.",
+        checkerNotes: "unmet (criterion 1) at src/a.rs:3: The page doesn't list devices.",
+        options: [
+          { label: "Fix again", recommended: true },
+          { label: "Ship it as is", recommended: false },
+          { label: "Fail the run", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const note = () =>
+      host.querySelector<HTMLInputElement>("input[aria-label='A note for the session']");
+    await waitFor(() => note() !== null, "the escalation");
+    expect(host.textContent).toContain("The PR reviewer says:");
+    expect(host.textContent).not.toContain("The criteria checker says:");
+    const fixAgain = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Fix again"));
+    expect(fixAgain()?.disabled).toBe(true);
+    const input = note();
+    if (!input) throw new Error("no note box");
+    expect(input.placeholder).toContain("needed to fix again");
+    await typeInto(input, "List them in a table");
+    await waitFor(() => fixAgain()?.disabled === false, "fix again enabled");
+    fixAgain()?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]?.body).toEqual({ choice: "Fix again", answer: "List them in a table" });
+    unmount();
+  });
+
+  it("says who let the criteria through gate A", async () => {
+    runs = [
+      run({ id: "a", sourceTitle: "A", criteria: ["x"], gateAPassedBy: "user" }),
+      run({ id: "b", sourceTitle: "B", criteria: ["x"], gateAPassedBy: "auto" }),
+      run({ id: "c", sourceTitle: "C", criteria: ["x"], gateAPassedBy: "auto_after_checker" }),
+    ];
+    const shown = async (runId: string, text: string) => {
+      const { host, unmount } = await mountForInteraction(runPage(runId));
+      await waitFor(() => host.textContent?.includes(text) ?? false, text);
+      unmount();
+    };
+    await shown("a", "Approved by you");
+    await shown("b", "Let through by the line");
+    await shown("c", "Let through by the line after the checker passed them");
+  });
+
+  it("shows why an answer was refused and keeps the request", async () => {
+    runs = [run({ status: "building" })];
+    requests = [request({})];
+    answerStatus = 409;
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Waiting on you (1)") ?? false, "the request");
+    const keep = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Keep it"),
+    );
+    keep?.click();
+    await waitFor(() => host.textContent?.includes("409") ?? false, "the error");
+    expect(host.textContent).toContain("Waiting on you (1)");
+    unmount();
+  });
+});
+
+describe("FactoryRunPage pause and notes", () => {
+  const buttonNamed = (host: HTMLElement, name: string) =>
+    [...host.querySelectorAll("button")].find((b) => b.textContent === name);
+
+  /** Types a note into the run page's box and presses Send. */
+  async function sendNote(host: HTMLElement, text: string) {
+    const box = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note for the run"]');
+    if (!box) throw new Error("no note box");
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    setter?.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const send = buttonNamed(host, "Send");
+    await waitFor(() => send?.disabled === false, "Send to enable");
+    send?.click();
+    return box;
+  }
+
+  it("pauses a building run, and resumes a paused one", async () => {
+    runs = [run({ status: "building", stage: "build", sourceTitle: "Being built" })];
+    const first = await mountForInteraction(runPage());
+    await waitFor(() => first.host.textContent?.includes("Being built") ?? false, "the run");
+    expect(first.host.textContent).not.toContain("Paused");
+    buttonNamed(first.host, "Pause this run")?.click();
+    await waitFor(() => posts.some((p) => p.path === "/api/factory/runs/f1/pause"), "the pause");
+    first.unmount();
+
+    clearResourceCache();
+    runs = [run({ status: "building", stage: "build", pausedAt: "2026-12-13T10:00:00Z" })];
+    const second = await mountForInteraction(runPage());
+    await waitFor(() => buttonNamed(second.host, "Resume this run") !== undefined, "Resume");
+    expect(second.host.textContent).toContain("Paused");
+    buttonNamed(second.host, "Resume this run")?.click();
+    await waitFor(() => posts.some((p) => p.path === "/api/factory/runs/f1/resume"), "the resume");
+    second.unmount();
+  });
+
+  it("shows an ended run's isolation and metrics, with nulls as not recorded", async () => {
+    runs = [run({ status: "failed", builderIsolation: "host" })];
+    metrics = {
+      builderIsolation: "host",
+      outcome: "failed",
+      outcomeReason: "the build broke",
+      reviewerFixRounds: 1,
+      ciFixRounds: null,
+      buildSeconds: 3725,
+      firstCommitSeconds: 42,
+      mergeSeconds: null,
+      inputTokens: 6,
+      outputTokens: 1720,
+      cacheReadTokens: 350100,
+      cacheWriteTokens: 32010,
+      transcripts: 2,
+      sandboxDenials: 2,
+      missingToolCommands: null,
+      bellItems: 1,
+    };
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.querySelector("[aria-label='Run metrics']") !== null, "the metrics");
+    const text = host.textContent ?? "";
+    expect(text).toContain("Builder: host");
+    expect(text).toContain("Build time1h 2m");
+    expect(text).toContain("To first commit42s");
+    expect(text).toContain("CI fix roundsnot recorded");
+    expect(text).toContain("6 / 1,720 / 350,100 / 32,010");
+    expect(text).toContain("Commands not foundnot recorded");
+    expect(text).toContain("Read from 2 Claude Code transcripts.");
+    unmount();
+  });
+
+  it("shows no metrics block before the run's metrics are recorded", async () => {
+    runs = [run({ status: "building", stage: "build" })];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Tell the run something") ?? false, "the page");
+    expect(host.querySelector("[aria-label='Run metrics']")).toBeNull();
+    unmount();
+  });
+
+  it("saves a note without asking, and marks a note no session has had", async () => {
+    runs = [run({ status: "building", stage: "build" })];
+    events = [
+      {
+        id: "e1",
+        runId: "f1",
+        kind: "user_note",
+        detail: "Use the v2 API.",
+        createdAt: "2026-12-13T10:00:00Z",
+      },
+    ];
+    unreadNoteIds = ["e1"];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Tell the run something") ?? false, "the box");
+    expect(host.textContent).toContain("You left a note: Use the v2 API.(not delivered yet)");
+
+    const box = await sendNote(host, "Skip the docs.");
+    await waitFor(() => host.textContent?.includes(NOTE_SAVED) ?? false, "the result");
+    expect(posts).toContainEqual({
+      path: "/api/factory/runs/f1/notes",
+      body: { text: "Skip the docs." },
+    });
+    expect(box.value).toBe("");
+    unmount();
+  });
+
+  it("says when a note went straight to the running session", async () => {
+    runs = [run({ status: "building", stage: "build" })];
+    noteReply = { delivered: true };
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Tell the run something") ?? false, "the box");
+    await sendNote(host, "Skip the docs.");
+    await waitFor(
+      () =>
+        host.textContent?.includes("Sent to the running session, and saved on the run.") ?? false,
+      "the result",
+    );
+    unmount();
+  });
+
+  it("shows why a note was refused and keeps its text", async () => {
+    runs = [run({ status: "building", stage: "build" })];
+    noteReply = { error: "a note is at most 2000 characters" };
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Tell the run something") ?? false, "the box");
+    const box = await sendNote(host, "Too long, say.");
+    await waitFor(
+      () => host.textContent?.includes("a note is at most 2000 characters") ?? false,
+      "the refusal",
+    );
+    expect(box.value).toBe("Too long, say.");
+    unmount();
+  });
+
+  it("cancels a live run", async () => {
+    runs = [run({ status: "queued", sourceTitle: "Waiting" })];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Waiting") ?? false, "the run");
+    buttonNamed(host, "Cancel")?.click();
+    await waitFor(() => posts.some((p) => p.path === "/api/factory/runs/f1/cancel"), "the cancel");
+    unmount();
+  });
+
+  it("offers no pause on a shipping run, but still takes a note", async () => {
+    runs = [
+      run({ status: "pr_open", sourceTitle: "Shipping it", pausedAt: "2026-12-13T10:00:00Z" }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Shipping it") ?? false, "the run");
+    expect(buttonNamed(host, "Pause this run")).toBeUndefined();
+    expect(buttonNamed(host, "Resume this run")).toBeUndefined();
+    expect(host.textContent).not.toContain("Paused");
+    expect(host.textContent).toContain("Tell the run something");
+    unmount();
+  });
+
+  it("offers no note, pause or cancel on an ended run", async () => {
+    runs = [run({ status: "merged", sourceTitle: "All done" })];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("All done") ?? false, "the run");
+    expect(host.querySelector("textarea")).toBeNull();
+    expect(buttonNamed(host, "Pause this run")).toBeUndefined();
+    expect(buttonNamed(host, "Cancel")).toBeUndefined();
     unmount();
   });
 });

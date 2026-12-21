@@ -1,6 +1,7 @@
 //! The GitHub client: REST and GraphQL, rate limits, errors and the device
 //! sign-in flow.
 
+pub mod app;
 mod client;
 pub mod config;
 pub mod device_flow;
@@ -18,12 +19,14 @@ mod test_support;
 mod tests;
 
 pub use client::{
-    AllPrFiles, BaseBranchFacts, BatchResult, BranchCommit, BranchRef, ChecksRollup, CodeHit,
-    CommentPlacement, CommentReview, DirEntry, GithubClient, IssueCommentRef, IssueUpdate,
-    MergeCandidate, MergeCandidateSearch, MergeState, Mergeability, POLL_BATCH_SIZE, PolledPr,
-    PostedComment, PrFilesAtHead, PrNumberRef, RepoIssuesFilter, RevertPr, ReviewCandidate,
-    ReviewContribution, ReviewContributions, ReviewEvent, ReviewLineComment, SubmittedReview,
-    create_github_client,
+    ActionsJob, ActionsStep, AllPrFiles, ApprovalReview, ApprovalTarget, BaseBranchFacts,
+    BatchResult, BranchCommit, BranchRef, CheckOutcome, ChecksRollup, CodeHit, CommentPlacement,
+    CommentReview, CommitOnBranch, CreatedPr, DirEntry, FactoryPrState, GitCommit, GithubClient,
+    IssueCommentRef, IssueUpdate, MergeCandidate, MergeCandidateSearch, MergeState, Mergeability,
+    NewPullRequest, POLL_BATCH_SIZE, PolledPr, PostedComment, PrFilesAtHead, PrNumberRef,
+    PrReviewState, RepoIssuesFilter, RevertPr, ReviewCandidate, ReviewContribution,
+    ReviewContributions, ReviewEvent, ReviewLineComment, SubmittedReview, create_github_client,
+    has_every_label,
 };
 pub use endpoints::{GithubConfig, GithubEndpoints};
 pub use errors::{ClientError, FailureReason, GithubError, GraphqlErrorEntry};

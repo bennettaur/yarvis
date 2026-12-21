@@ -23,7 +23,7 @@ Chrome's own shortcuts alone, so the chords Chrome uses move to
 
 Cmd+=, Cmd+- and Cmd+0 zoom the page as usual. Ctrl+Tab in Review and the
 "anywhere" shortcuts aren't available in a browser. Everything else, including
-Cmd+/, Cmd+F and Cmd+\\, is the same in both. The cheat sheet and the nav-rail
+Cmd+K, Cmd+/, Cmd+F and Cmd+\\, is the same in both. The cheat sheet and the nav-rail
 tooltips show whichever set applies; holding Cmd still labels the rail with
 each view's number.
 
@@ -43,6 +43,7 @@ their own. While one of them holds a chord, it never reaches Yarvis.
 | --- | --- |
 | Cmd+1 … Cmd+9 | Jump to a tab: 1 Chat, 2 Omni, 3 Terminal, 4 Workspaces, 5 Tasks, 6 PRs, 7 Issues, 8 Memory, 9 Calendar |
 | Cmd+Shift+] / Cmd+Shift+[ | Next / previous tab, wrapping around |
+| Cmd+K | [Quick switcher](#quick-switcher): jump to a workspace, review, PR or view |
 | Cmd+/ | Shortcut cheat sheet |
 | Cmd+F | Find on page |
 | Cmd+G / Cmd+Shift+G | Next / previous match, while Find is open |
@@ -101,6 +102,34 @@ why tabs cycle on other keys here. See [Review workspaces](review-workspaces.md)
 | Keys | Does |
 | --- | --- |
 | Cmd+S | Save the file back to the worktree |
+
+## Quick switcher
+
+Cmd+K opens a search box over the app. Type a few words and press Enter to go
+to what you picked:
+
+- a workspace, by its name, a repo name or a PR number such as `812`
+- a review workspace, by its name
+- a PR in a review workspace, by words from its title. It opens in its review
+  workspace with that PR in front.
+- a view, such as Settings or Calendar
+
+Every word you type has to match somewhere. A match at the start of the title
+ranks first.
+
+With nothing typed, the list starts with the workspaces and review workspaces
+you had open most recently. The one on screen goes after the others, so the
+first row is always the one you were on before it. Press **Cmd+K** then
+**Enter** to flip back to it, and again to flip forward.
+
+| Keys | Does |
+| --- | --- |
+| ↑ / ↓ | Move the selection |
+| Enter | Go to the selected row |
+| Esc or Cmd+K | Close |
+
+The recent list is kept in this browser or app window, not on the server, so
+another device has its own.
 
 ## Clipboard palette
 

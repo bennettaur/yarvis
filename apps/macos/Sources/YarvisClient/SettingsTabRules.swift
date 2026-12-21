@@ -149,7 +149,11 @@ public enum ProvidersRules {
         "vision": "Can read images in a prompt.",
         "embed": "Can produce embedding vectors.",
         "decision": "Can answer a yes/no judgement, such as whether a tool call is safe to run unasked.",
+        "reasoning": "Takes an effort level: how much it thinks before answering. Tag only models whose provider accepts it.",
     ]
+
+    /// The tags to offer before the server's own list has loaded.
+    public static let modelCapabilities = ["chat", "stt", "tts", "vision", "embed", "decision", "reasoning"]
 
     /// Every provider worth showing: the ones the server knows, plus any that
     /// only exist in the catalogue. Hiding a provider whose key was removed
@@ -177,6 +181,14 @@ public enum ProvidersRules {
             ? capabilities.filter { $0 != capability }
             : capabilities + [capability]
         return next.isEmpty ? nil : next
+    }
+
+    /// The provider form's models with `id` added as a chat model, the common
+    /// case. A blank or already listed id changes nothing.
+    public static func adding(_ id: String, to models: [CustomProviderModel]) -> [CustomProviderModel] {
+        let id = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !models.contains(where: { $0.id == id }) else { return models }
+        return models + [CustomProviderModel(id: id, capabilities: ["chat"])]
     }
 
     /// The server's bounds on a model's compaction threshold, in tokens.
@@ -214,13 +226,17 @@ public enum ProvidersRules {
     ]
 
     /// The custom provider form's input, or the web's refusal.
-    public static func customProviderInput(name: String, baseUrl: String, apiKind: String, models: [String],
+    public static func customProviderInput(name: String, baseUrl: String, apiKind: String,
+                                           models: [CustomProviderModel],
                                            headerNames: [String]) -> Result<CustomProviderInput, SettingsFormError> {
         let input = CustomProviderInput(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             baseUrl: baseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
             apiKind: apiKind,
-            models: trimmedList(models),
+            // A hand-edited entry can arrive with no tags, which the server would refuse to save.
+            models: models.map { CustomProviderModel(id: $0.id.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                     capabilities: $0.capabilities) }
+                .filter { !$0.id.isEmpty && !$0.capabilities.isEmpty },
             headerNames: trimmedList(headerNames))
         if input.name.isEmpty || input.baseUrl.isEmpty { return .failure(SettingsFormError("Name and base URL are required.")) }
         return .success(input)

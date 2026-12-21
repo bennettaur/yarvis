@@ -15,6 +15,8 @@
 //! since it runs outside the sandbox and would write through one.
 
 use std::collections::HashSet;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -75,6 +77,44 @@ pub fn resolve_admin_name(clone_path: &Path, worktree_path: &Path) -> Option<Str
     });
     let first = matches.next()?;
     matches.next().is_none().then_some(first)
+}
+
+/// Checks that a worktree's `.git` is a regular file naming the admin
+/// directory git itself lists for it ([`resolve_admin_name`], read from the
+/// clone's side). A session can rewrite that file to point git at a folder of
+/// its own, whose config and hooks the next unsandboxed git would run.
+pub fn check_worktree_git_file(clone_path: &Path, worktree_path: &Path) -> Result<(), String> {
+    let git_file = worktree_path.join(".git");
+    let refused = |why: &str| Err(format!("{}: {why}", git_file.display()));
+    // One descriptor, opened without following a link or blocking on a fifo,
+    // so what is checked is what is read.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&git_file);
+    let file = match file {
+        Ok(file) if file.metadata().is_ok_and(|meta| meta.is_file()) => file,
+        Ok(_) => return refused("isn't a regular file"),
+        Err(e) => return refused(&e.to_string()),
+    };
+    let Some(admin) = resolve_admin_name(clone_path, worktree_path) else {
+        return refused("git lists no worktree here");
+    };
+    let expected = canonical_path(&clone_path.join(".git").join("worktrees").join(admin));
+    let mut text = String::new();
+    // A gitfile is one short line; more than this isn't one git wrote.
+    if let Err(e) = file.take(4096).read_to_string(&mut text) {
+        return refused(&e.to_string());
+    }
+    let named = text
+        .lines()
+        .find_map(|line| line.strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|rest| !rest.is_empty());
+    match named {
+        Some(named) if canonical_path(&worktree_path.join(named)) == expected => Ok(()),
+        _ => refused(&format!("doesn't name {}", expected.display())),
+    }
 }
 
 fn git_dir(repo: &SandboxRepo) -> String {
@@ -212,4 +252,57 @@ pub fn ensure_branch_ref_dirs(repo: &SandboxRepo) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod worktree_git_file_tests {
+    use super::*;
+
+    /// A clone with one worktree, laid out as `git worktree add` leaves it.
+    fn layout() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let clone = dir.path().join("clone");
+        let worktree = dir.path().join("ws/repo");
+        let admin = clone.join(".git/worktrees/repo");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        (dir, clone, worktree)
+    }
+
+    #[test]
+    fn a_worktree_naming_its_own_admin_folder_passes() {
+        let (_dir, clone, worktree) = layout();
+        assert_eq!(check_worktree_git_file(&clone, &worktree), Ok(()));
+    }
+
+    #[test]
+    fn a_rewritten_or_linked_git_file_is_refused() {
+        let (dir, clone, worktree) = layout();
+        let evil = dir.path().join("evil");
+        std::fs::create_dir_all(&evil).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", evil.display()),
+        )
+        .unwrap();
+        assert!(check_worktree_git_file(&clone, &worktree).is_err());
+
+        std::fs::remove_file(worktree.join(".git")).unwrap();
+        std::os::unix::fs::symlink(evil.join("x"), worktree.join(".git")).unwrap();
+        assert!(check_worktree_git_file(&clone, &worktree).is_err());
+
+        std::fs::remove_file(worktree.join(".git")).unwrap();
+        std::fs::create_dir(worktree.join(".git")).unwrap();
+        assert!(check_worktree_git_file(&clone, &worktree).is_err());
+    }
 }

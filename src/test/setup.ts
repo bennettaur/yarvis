@@ -7,6 +7,7 @@ import { beforeEach, mock } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { clearResourceCache } from "../lib/resourceCache";
 import { nativeInvoke } from "./nativeInvoke";
+import { notificationPlugin } from "./notificationPlugin";
 
 /**
  * Frontend test setup, preloaded for every `bun test` run under src/ (see
@@ -43,8 +44,11 @@ mock.module("@tauri-apps/plugin-opener", () => ({
 // After the Tauri stubs: `core()` answers through the `invoke` stub above.
 await import("./coreApi");
 
-mock.module("@tauri-apps/plugin-notification", () => ({
-  isPermissionGranted: async () => true,
-  requestPermission: async () => "granted",
-  sendNotification: () => {},
-}));
+// Registered here rather than by the suites that stub them: since Bun 1.5, a
+// `mock.module` no longer reaches a module that imported the real one earlier
+// in the run, and a suite importing `ReviewWorkspaceView` loads every review
+// tab. Whichever such suite ran first would leave the tabs calling the real
+// clients, past any stub a later suite set.
+await import("./reviewWorkspacesApi");
+
+mock.module("@tauri-apps/plugin-notification", () => notificationPlugin);

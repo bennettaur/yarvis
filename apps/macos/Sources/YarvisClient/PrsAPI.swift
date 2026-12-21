@@ -227,11 +227,26 @@ extension YarvisClient {
         return try await get(PrFile.self, Self.prPath(ref, "/file" + Self.prsQuery([("path", file.filename)])))
     }
 
+    /// A file's whole text at a commit, to show the unchanged code a patch leaves out.
+    public func prFileContent(_ ref: PrRef, path: String, sha: String) async throws -> String {
+        struct Content: Decodable { var content: String }
+        return try await get(Content.self, Self.prPath(ref, "/content" + Self.prsQuery([("path", path), ("ref", sha)])))
+            .content
+    }
+
     /// The last review wherever it was made, and how far `head` is past it.
     public func providerReviewMark(_ ref: PrRef, head: String?) async throws -> ProviderReviewMark {
         var items = ref.queryItems
         if let head, !head.isEmpty { items.append(("head", head)) }
         return try await get(ProviderReviewMark.self, Self.sidecar("/api/pr/review-mark" + Self.prsQuery(items)))
+    }
+
+    /// The failing step's output of one failed check run on the PR.
+    public func checkLog(_ ref: PrRef, checkRunId: Int) async throws -> FailedJobLog {
+        let items = ref.queryItems + [("checkRunId", String(checkRunId))]
+        let found = try await get(FailedCiLogs.self, Self.sidecar("/api/pr/check-log" + Self.prsQuery(items)))
+        guard let log = found.logs.first else { throw YarvisError.badResponse }
+        return log
     }
 
     /// Logs opening a PR in the activity log. Best effort: callers ignore a failure.

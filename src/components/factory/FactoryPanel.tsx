@@ -1,52 +1,38 @@
 import { useEffect, useState } from "react";
 import {
-  cancelFactoryRun,
   enqueueFactoryRun,
   FACTORY_CACHE_KEYS,
   type FactoryConfig,
+  type FactoryRequest,
   type FactoryRun,
-  type FactoryRunStatus,
   getFactoryConfig,
+  listFactoryRequests,
   listFactoryRuns,
-  MAX_IN_FLIGHT,
   moveFactoryRun,
   saveFactoryConfig,
 } from "../../lib/factory";
 import { listRepos, type Repo } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
+import { type FactoryLine, getSettings, type Settings } from "../../lib/settings";
 import RefreshingIndicator from "../RefreshingIndicator";
+import { errorText, NO_REQUESTS } from "./board";
+import FactoryBoard from "./FactoryBoard";
+import FactoryRequests from "./FactoryRequests";
+import FactoryRunPage from "./FactoryRunPage";
+import FeedSkips from "./FeedSkips";
 
 /**
- * The factory's queue: tickets waiting, the ones being built in a workspace,
- * and the draft PRs they produced. The server runs everything; this page
- * queues tickets, reorders and cancels them, and shows where each one is.
+ * The Factory page: the form that queues a ticket, the requests waiting on
+ * the user, and the board of runs by line and stage. Opening a run shows its
+ * page. The server runs everything; this page queues, reorders and shows.
  */
 
-/** Builds finish on the server's minute tick, so the list re-reads on its own. */
+/** Builds finish on the server's minute tick, so the board re-reads on its own. */
 const POLL_MS = 10_000;
 
 const NO_RUNS: FactoryRun[] = [];
 const NO_REPOS: Repo[] = [];
-
-const STATUS_LABEL: Record<FactoryRunStatus, string> = {
-  queued: "Queued",
-  building: "Building",
-  pr_open: "PR ready",
-  failed: "Failed",
-  cancelled: "Cancelled",
-};
-
-const STATUS_CLASS: Record<FactoryRunStatus, string> = {
-  queued: "text-zinc-400",
-  building: "text-amber-400",
-  pr_open: "text-emerald-400",
-  failed: "text-red-400",
-  cancelled: "text-zinc-500",
-};
-
-function errorText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
+const NO_LINES: FactoryLine[] = [];
 
 /** A number setting that saves on blur or Enter, so typing "12" saves once. */
 function ConfigNumber({
@@ -93,28 +79,62 @@ function ConfigNumber({
 
 export default function FactoryPanel({
   onOpenWorkspace,
+  onOpenHeadsDown,
+  requestedRunId,
+  onRequestConsumed,
 }: {
   onOpenWorkspace: (workspaceId: string) => void;
+  /** Opens the Heads down page, where a run's ship stream is. */
+  onOpenHeadsDown: () => void;
+  /** A run to open, from a bell item. */
+  requestedRunId?: string | null;
+  onRequestConsumed?: () => void;
 }) {
   const runsRes = useCachedResource<FactoryRun[]>(FACTORY_CACHE_KEYS.runs, listFactoryRuns);
+  const requestsRes = useCachedResource<FactoryRequest[]>(
+    FACTORY_CACHE_KEYS.requests,
+    listFactoryRequests,
+  );
   const configRes = useCachedResource<FactoryConfig>(FACTORY_CACHE_KEYS.config, getFactoryConfig);
   const reposRes = useCachedResource<Repo[]>(FACTORY_CACHE_KEYS.repos, listRepos);
+  const settingsRes = useCachedResource<Settings>(FACTORY_CACHE_KEYS.settings, getSettings);
   const runs = runsRes.data ?? NO_RUNS;
-  const repos = reposRes.data ?? NO_REPOS;
+  const requests = requestsRes.data ?? NO_REQUESTS;
+  const [openRunId, setOpenRunId] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!requestedRunId) return;
+    setOpenRunId(requestedRunId);
+    onRequestConsumed?.();
+  }, [requestedRunId, onRequestConsumed]);
+  const repos = reposRes.data ?? NO_REPOS;
+  const lines = settingsRes.data?.factoryLines ?? NO_LINES;
+  const warningAt = settingsRes.data?.factoryInFlightWarning ?? null;
+
+  const [lineId, setLineId] = useState("");
   const [repoId, setRepoId] = useState("");
   const [number, setNumber] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const { refresh } = runsRes;
+  // The run page polls its own run, and refreshes the list after an action.
   useEffect(() => {
+    if (openRunId) return;
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, openRunId]);
 
-  // Until the user picks one, the form queues for the first repo.
-  const chosenRepo = repoId || repos[0]?.id || "";
+  // Until the user picks, the form queues on the first line, for the first of
+  // that line's repos. A line only builds in its own repos, so the repo list
+  // follows the line.
+  const chosenLine = lines.find((l) => l.id === lineId) ?? lines[0];
+  const lineRepos = chosenLine ? repos.filter((r) => chosenLine.repos.includes(r.id)) : NO_REPOS;
+  const chosenRepo = lineRepos.find((r) => r.id === repoId)?.id ?? lineRepos[0]?.id ?? "";
+
+  const building = runs.filter((r) => r.status === "building");
+  const buildingOn = (id: string) => building.filter((r) => r.lineId === id).length;
+  const overWarning = warningAt !== null && building.length > warningAt;
 
   const act = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -131,7 +151,12 @@ export default function FactoryPanel({
 
   const queue = () =>
     act(async () => {
-      await enqueueFactoryRun({ repoId: chosenRepo, number: Number(number) });
+      if (!chosenLine) return;
+      await enqueueFactoryRun({
+        lineId: chosenLine.id,
+        repoId: chosenRepo,
+        number: Number(number),
+      });
       setNumber("");
     });
 
@@ -141,11 +166,19 @@ export default function FactoryPanel({
       await configRes.refresh();
     });
 
-  // The server only swaps a run with a neighbour of the same priority, so the
-  // arrows are bounded the same way.
-  const queuedAtPriority = (priority: number) =>
-    runs.filter((r) => r.status === "queued" && r.priority === priority);
   const config = configRes.data;
+
+  if (openRunId) {
+    return (
+      <FactoryRunPage
+        runId={openRunId}
+        onBack={() => setOpenRunId(null)}
+        onOpenWorkspace={onOpenWorkspace}
+        onOpenHeadsDown={onOpenHeadsDown}
+        onChanged={() => Promise.all([refresh(), requestsRes.refresh()])}
+      />
+    );
+  }
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -154,13 +187,6 @@ export default function FactoryPanel({
         <RefreshingIndicator active={runsRes.refreshing} />
         {config ? (
           <div className="ml-auto flex items-center gap-3 text-sm text-zinc-400">
-            <ConfigNumber
-              label="Builds at once"
-              value={config.maxInFlight}
-              min={1}
-              max={MAX_IN_FLIGHT}
-              onSave={(maxInFlight) => setConfig({ ...config, maxInFlight })}
-            />
             <ConfigNumber
               label="Time limit (min)"
               value={config.buildTimeoutMinutes}
@@ -174,17 +200,43 @@ export default function FactoryPanel({
               disabled={busy}
               onClick={() => void setConfig({ ...config, paused: !config.paused })}
             >
-              {config.paused ? "Resume" : "Pause"}
+              {config.paused ? "Resume factory" : "Pause factory"}
             </button>
           </div>
         ) : null}
       </header>
 
       <p className="text-sm text-zinc-500">
-        Queue a GitHub issue and the factory builds it in a workspace of its own: acceptance
-        criteria, code, checks, then a draft PR for you to review.
+        Queue a GitHub issue and the factory builds it: a planner writes acceptance criteria, your
+        line approves them or asks you to, then a builder writes the code in a workspace of its own
+        and opens a draft PR. A PR reviewer checks it against the criteria and sends fixes back,
+        then a ship stream carries it. It stays a draft until you mark it ready, and you merge it.
         {config?.paused ? " Paused: queued tickets wait until you resume." : ""}
       </p>
+
+      {lines.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400">
+          <span className={overWarning ? "font-medium text-amber-400" : "text-zinc-300"}>
+            {building.length} building
+            {warningAt !== null ? ` (warning past ${warningAt})` : ""}
+          </span>
+          {lines.map((line) => {
+            const count = buildingOn(line.id);
+            const over = count > line.inFlight.limit;
+            return (
+              <span key={line.id} className={over ? "text-amber-400" : undefined}>
+                {line.name}: {count}/{line.inFlight.limit}
+                {line.inFlight.mode === "warn" ? " (warn)" : ""}
+              </span>
+            );
+          })}
+        </div>
+      ) : settingsRes.data ? (
+        <p className="text-sm text-amber-400">
+          Add a factory line in Settings → Repositories → Factory lines before queueing. A line says
+          which repos it builds in, with which harness, and how many at once.
+        </p>
+      ) : null}
 
       <form
         className="flex flex-wrap items-end gap-2 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4"
@@ -194,13 +246,27 @@ export default function FactoryPanel({
         }}
       >
         <label className="flex flex-col gap-1 text-xs text-zinc-400">
+          Line
+          <select
+            className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-100"
+            value={chosenLine?.id ?? ""}
+            onChange={(e) => setLineId(e.target.value)}
+          >
+            {lines.map((line) => (
+              <option key={line.id} value={line.id}>
+                {line.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-xs text-zinc-400">
           Repo
           <select
             className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-100"
             value={chosenRepo}
             onChange={(e) => setRepoId(e.target.value)}
           >
-            {repos.map((repo) => (
+            {lineRepos.map((repo) => (
               <option key={repo.id} value={repo.id}>
                 {repo.owner}/{repo.repo}
               </option>
@@ -220,11 +286,13 @@ export default function FactoryPanel({
         <button
           type="submit"
           className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm text-white hover:bg-indigo-500 disabled:opacity-50"
-          disabled={busy || !chosenRepo || !number}
+          disabled={busy || !chosenLine || !chosenRepo || !number}
         >
           Queue
         </button>
       </form>
+
+      <FactoryRequests onAnswered={refresh} />
 
       {error ? <p className="text-sm text-red-400">{error}</p> : null}
       {runsRes.error ? <p className="text-sm text-red-400">{runsRes.error}</p> : null}
@@ -233,85 +301,16 @@ export default function FactoryPanel({
         <p className="text-sm text-zinc-500">Nothing queued yet.</p>
       ) : null}
 
-      <ul className="space-y-2">
-        {runs.map((run) => {
-          const peers = queuedAtPriority(run.priority);
-          const place = peers.indexOf(run);
-          const { workspaceId } = run;
-          return (
-            <li key={run.id} className="rounded-xl border border-zinc-800 bg-zinc-900/50 px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className={`text-xs font-medium ${STATUS_CLASS[run.status]}`}>
-                  {STATUS_LABEL[run.status]}
-                </span>
-                <a
-                  href={run.sourceUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs text-zinc-500 hover:text-zinc-300"
-                >
-                  {run.repoOwner}/{run.repoName}#{run.sourceNumber}
-                </a>
-                <span className="min-w-0 flex-1 truncate text-sm text-zinc-100">
-                  {run.sourceTitle}
-                </span>
-                {run.status === "queued" ? (
-                  <>
-                    <button
-                      type="button"
-                      aria-label="Move up"
-                      className="px-1 text-zinc-400 hover:text-zinc-100 disabled:opacity-30"
-                      disabled={busy || place <= 0}
-                      onClick={() => void act(() => moveFactoryRun(run.id, "up"))}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Move down"
-                      className="px-1 text-zinc-400 hover:text-zinc-100 disabled:opacity-30"
-                      disabled={busy || place === peers.length - 1}
-                      onClick={() => void act(() => moveFactoryRun(run.id, "down"))}
-                    >
-                      ↓
-                    </button>
-                  </>
-                ) : null}
-                {workspaceId ? (
-                  <button
-                    type="button"
-                    className="rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600"
-                    onClick={() => onOpenWorkspace(workspaceId)}
-                  >
-                    Workspace
-                  </button>
-                ) : null}
-                {run.prUrl ? (
-                  <a
-                    href={run.prUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-lg border border-emerald-900 px-2 py-1 text-xs text-emerald-300 hover:border-emerald-700"
-                  >
-                    PR #{run.prNumber}
-                  </a>
-                ) : null}
-                {run.status === "queued" || run.status === "building" ? (
-                  <button
-                    type="button"
-                    className="rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-400 hover:border-red-800 hover:text-red-300"
-                    disabled={busy}
-                    onClick={() => void act(() => cancelFactoryRun(run.id))}
-                  >
-                    Cancel
-                  </button>
-                ) : null}
-              </div>
-              {run.error ? <p className="mt-1 text-xs text-red-400">{run.error}</p> : null}
-            </li>
-          );
-        })}
-      </ul>
+      <FactoryBoard
+        runs={runs}
+        lines={lines}
+        requests={requests}
+        busy={busy}
+        onOpen={setOpenRunId}
+        onMove={(id, direction) => void act(() => moveFactoryRun(id, direction))}
+      />
+
+      <FeedSkips lines={lines} />
     </div>
   );
 }

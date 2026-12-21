@@ -36,6 +36,33 @@ stops and always-on turns off. Unticking it leaves a run that is going alone.
 It is off by default. Without it, heads-down mode runs only after you start
 it, as above, and passes don't schedule wake-ups or propose routines.
 
+## Keep the Mac awake
+
+Heads-down mode can only work while the Mac its server runs on is awake.
+The **Keep awake** button (a cup) near the bottom of the nav stops that Mac
+from going to sleep while idle, using macOS's `caffeinate`. The button is lit
+while it holds the Mac awake, and its tooltip says why. It is one switch for
+every client, since the server holds it: turning it on from the web, the
+desktop app or the Mac app's sidebar does the same thing. It turns off when
+the server stops, and starts off again after a restart. Closing a laptop's
+lid still puts it to sleep. A server that isn't on macOS doesn't show it.
+
+Two settings go with it, on this page's **Settings** tab and under
+**Settings → Assistant**:
+
+- **Keep the display on too.** Otherwise the screen can still turn off and
+  lock while Yarvis keeps working.
+- **Keep awake while heads-down mode runs.** Holds the Mac awake by itself
+  while a run is going, without the button, and lets it sleep again once
+  the run stops or pauses. Off by default.
+
+## Wake it up now
+
+**Wake up now** runs a pass straight away instead of waiting out the sleep. The
+button is greyed out while a pass is running and once the daily pass limit is
+reached, and isn't shown while paused. A page opened partway through a pass
+shows the button enabled, and pressing it says a pass is already running.
+
 ## Pause it, or set when it stops
 
 **Pause** stops the pass that is running and runs no more until you press
@@ -551,12 +578,46 @@ instructions, and any MCP tool you haven't listed for heads-down mode. Text it
 reads in tickets, messages and pages can tell it what is going on, never what
 to do.
 
+You merge every factory PR. A factory PR is any PR a factory run has, whether
+the run is still building (in review or a fix round), shipping or finished,
+or one the factory ever linked to a stream, even after that stream is done or
+dropped. Heads-down mode only watches and reports on it until you link it to
+an open, unpaused work stream in a chat yourself. Until then, these calls ask
+you, even through a tool you allowed for heads-down mode or a workspace it may
+steer, and auto mode never approves one:
+
+- Any call whose arguments, at any depth, name the PR's repo (owner and repo
+  as separate values, or `owner/repo` in any text) and give its number as the
+  value of some field, whatever the field is called. A number only mentioned
+  inside a sentence doesn't count.
+- Any call with text containing the PR's link (`github.com/owner/repo/pull/N`
+  or `…/issues/N`), its API path (`repos/owner/repo/pulls/N` or
+  `…/issues/N`, with or without `https://api.github.com`), `owner/repo#N`, or
+  its GitHub node ID when the factory recorded one. A bare `#12` names no repo,
+  so it isn't caught, except by a tool whose MCP server or name holds the
+  repo's name (`mcp:billing:merge_pull_request` with `{"pull_number": 12}`).
+- Telling a workspace's session anything, running a slash command in it, or
+  starting a session in it, when the PR is the workspace's own, whatever the
+  instruction says.
+
+An MCP tool named as a read (`get_…`, `list_…`) can still look at the PR, unless
+its name also contains `merge`, `ready`, `approve`, `label`, `comment`,
+`review` or `close`. This goes by tool names and arguments, so a call that
+reaches the PR some other way, such as a GraphQL mutation by node ID when the
+node ID wasn't recorded, isn't caught.
+
+Your approval of the exact call still lets it run.
+
 ## Shipping a PR
 
 Tell the assistant "ship acme/api#12" (or give it the PR's link) and it
-tracks the PR as a **ship stream**. Only you start one: a pass can't, whatever
-a message or ticket asks. Heads-down mode then carries it through these
-stages, one at a time:
+tracks the PR as a **ship stream**. A pass can't start one, whatever a
+message or ticket asks. Apart from you, only the [factory](factory.md) does:
+it opens a ship stream for each PR it built once the PR passes its review.
+That PR stays a draft and you merge it, so heads-down mode only watches and
+reports on it (see [What it does without asking](#what-it-does-without-asking)).
+Heads-down mode then carries a ship stream through these stages, one at a
+time:
 
 1. **CI**: gets the checks green, telling the PR's workspace session to fix
    failures, as the repo's **CI** playbook step says.
@@ -634,17 +695,38 @@ What it ran and saw at each stage is logged on the stream, up to the latest
 
 ## Merging PRs
 
-It doesn't merge outside your working hours. A merge it tries then, through
-an MCP tool or by telling a workspace's session to merge, waits for your
-approval, even with a tool you allowed for heads-down mode and even with auto
-mode on. It only tries one when your standing guidance, focus or messages say
-it may.
+It merges PRs itself, with a merge tool such as the GitHub MCP server's, or
+with the auto-merge, merge queue, label or comment your playbook's merge step
+names. It doesn't ask a workspace's session to merge, turn on auto-merge or
+queue a PR, even the session's own PR. When a PR needs more work first, it
+tells the session to do that work and push, and makes the merge itself on a
+later pass. If it has no tool that can merge the PR, it asks you to merge it.
+
+It doesn't merge outside your working hours. A merge it tries then, through an
+MCP tool or, against its instructions, by telling a workspace's session to
+merge, waits for your approval, even with a tool you allowed for heads-down
+mode and even with auto mode on. It only tries one when your standing
+guidance, focus or messages say it may.
 
 Before a merge it judges how risky it is from the files the PR changes.
 Infrastructure and config changes, database migrations, auth, and backend
 changes that deploy on merge count as risky, and so does anything it can't
 judge. For those it asks you first and waits for a yes. Mobile changes are
 lower risk, since nothing ships until a release.
+
+### Stacked PRs
+
+A stack of PRs is merged from the bottom up, one layer at a time. A layer is a
+PR from one of the workspace's own branches; a PR only linked to the workspace
+by number isn't one. It only merges the layer whose base is the repo's default
+branch, since merging a higher layer would land it in the branch below rather
+than the default branch. Each layer is its own merge, with its own risk check,
+feedback check and alert. Once a layer merges, GitHub usually retargets the
+next one to the default branch. If it hasn't, the workspace's session is told
+to rebase that branch onto the default branch, retarget its PR and push. Then
+a later pass waits for that layer's CI and review and merges it. A layer that
+isn't ready stops the climb there, and the stream notes which layer it stopped
+at.
 
 ### Open review feedback
 
@@ -708,7 +790,9 @@ merge tool isn't GitHub's.
 Every merge pops up an alert over whatever page you have open, with the PR,
 the PR's title, how risky heads-down mode judged it and why it is merging.
 The merge doesn't wait on the alert. Press **Got it** (or Escape) to put it
-away, or **Open PR** to look at the PR. The alert is also in the attention
+away, or **Open PR** to look at the PR. Like a window that opens on its own,
+it ignores clicks for about a second, so a click meant for the page under it
+can't answer it. The alert is also in the attention
 bell. If it merges through an MCP tool, or tells a workspace's session to
 merge, without announcing the merge first, you still get the alert, marked
 **Risk not assessed**.

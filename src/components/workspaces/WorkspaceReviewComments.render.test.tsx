@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { prDetailKey } from "../../lib/pr/cache";
+import type { PrDetail, PrRef, ReviewThread } from "../../lib/pr/types";
+import { invalidate, primeCache } from "../../lib/resourceCache";
 import type { ReviewComment } from "../../lib/workspaceReview";
 import type { WorkspaceRepoDetail } from "../../lib/workspaces";
-import { mountForInteraction } from "../../test/render";
+import { clipboardWrites, resetClipboardWrites } from "../../test/clipboard";
+import { mountForInteraction, waitFor } from "../../test/render";
 import { resetReviewComments, stubReviewComments } from "../../test/reviewCommentsApi";
 
 /**
- * The clipboard itself is left alone here: `src/test/clipboard.ts` owns the
- * `@tauri-apps/api/core` mock for the run, and a second suite claiming it would
- * take the command out from under that one. What the copy button hands over is
- * `formatReviewComments`, covered in `lib/workspaceReview.test.ts`; this suite
- * checks when it is offered at all.
+ * The exact copied text is `formatReviewComments`, covered in
+ * `lib/workspaceReview.test.ts`. This suite checks when the copy is offered,
+ * and, through `src/test/clipboard.ts`'s recording stub, which comments it hands over.
  */
 let stored: ReviewComment[] = [];
 const patched: { id: string; resolved?: boolean }[] = [];
@@ -133,5 +135,119 @@ describe("WorkspaceReviewComments", () => {
     const host = await mount((repoId, path) => opened.push(`${repoId}:${path}`));
     await clickButton(host, "src/a.ts:4");
     expect(opened).toEqual(["wr-1:src/a.ts"]);
+  });
+});
+
+const prThread = (over: Partial<ReviewThread> = {}): ReviewThread => ({
+  id: "t-1",
+  path: "src/b.ts",
+  line: 40,
+  side: "RIGHT",
+  isResolved: false,
+  isOutdated: false,
+  canReply: false,
+  canResolve: false,
+  canUnresolve: false,
+  comments: [{ id: "rc-1", author: "octocat", body: "Handle the null case.", createdAt: "" }],
+  ...over,
+});
+
+const REPO_WITH_PR = {
+  id: "wr-1",
+  repo: { name: "web", owner: "acme", repo: "web", cloneUrl: "https://github.com/acme/web.git" },
+  pr: { prNumber: 12 },
+} as unknown as WorkspaceRepoDetail;
+
+// The PR the component should build from `REPO_WITH_PR`. Its detail is primed
+// in the resource cache under this ref's key, so a component reading any other
+// PR would find nothing there and show no threads.
+const PR_REF: PrRef = { provider: "github", owner: "acme", repo: "web", number: 12 };
+
+describe("WorkspaceReviewComments with a pull request", () => {
+  beforeEach(() => {
+    primeCache(prDetailKey(PR_REF), {
+      reviewThreads: [
+        prThread(),
+        prThread({
+          id: "t-2",
+          isResolved: true,
+          comments: [{ id: "rc-2", author: "hubot", body: "Fixed already.", createdAt: "" }],
+        }),
+      ],
+      conversation: [{ id: "cv-1", author: "lint-bot", body: "Looks fine.", createdAt: "" }],
+    } as PrDetail);
+    resetClipboardWrites();
+  });
+
+  afterEach(() => invalidate(prDetailKey(PR_REF)));
+
+  // Each test takes its own workspace id: `useReviewComments` caches comments
+  // per id for the whole run, so a shared one would start a test with the
+  // previous test's comments.
+  const mountWithPr = async (workspaceId: string) => {
+    const mounted = await mountForInteraction(
+      <WorkspaceReviewComments
+        workspaceId={workspaceId}
+        repos={[REPO_WITH_PR]}
+        onOpenFile={() => {}}
+      />,
+    );
+    unmount = mounted.unmount;
+    return mounted.host;
+  };
+  const copyButton = (host: HTMLElement) =>
+    [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Copy"));
+
+  it("reads the PR's threads from the provider under the local comments", async () => {
+    const host = await mountWithPr("ws-review-comments-pr-1");
+    expect(host.textContent).toContain("web #12");
+    expect(host.textContent).toContain("Handle the null case.");
+    expect(host.textContent).toContain("Looks fine.");
+    // The resolved thread waits behind a toggle.
+    expect(host.textContent).not.toContain("Fixed already.");
+    const toggle = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent === "Show 1 resolved",
+    );
+    toggle?.click();
+    await waitFor(() => host.textContent?.includes("Fixed already.") ?? false, "resolved thread");
+  });
+
+  it("copies the open PR threads after the local comments", async () => {
+    const host = await mountWithPr("ws-review-comments-pr-2");
+    await waitFor(() => host.textContent?.includes("Rename this.") ?? false, "local comment");
+    copyButton(host)?.click();
+    await waitFor(() => clipboardWrites().length === 1, "a clipboard write");
+    const text = clipboardWrites()[0] ?? "";
+    expect(text).toContain("Rename this.");
+    expect(text).toContain("web #12 · src/b.ts:40");
+    expect(text).toContain("Handle the null case.");
+    expect(text).not.toContain("Fixed already.");
+    expect(text).not.toContain("Looks fine.");
+  });
+
+  it("leaves the PR threads out of the copy once unticked", async () => {
+    const host = await mountWithPr("ws-review-comments-pr-3");
+    await waitFor(() => host.textContent?.includes("Rename this.") ?? false, "local comment");
+    host.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click();
+    await waitFor(
+      () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked === false,
+      "the box unticked",
+    );
+    copyButton(host)?.click();
+    await waitFor(() => clipboardWrites().length === 1, "a clipboard write");
+    expect(clipboardWrites()[0]).toContain("Rename this.");
+    expect(clipboardWrites()[0]).not.toContain("Handle the null case.");
+  });
+
+  it("enables Copy for PR threads alone, and disables it when they're left out", async () => {
+    stored = [];
+    const host = await mountWithPr("ws-review-comments-pr-4");
+    await waitFor(() => host.textContent?.includes("0 open") ?? false, "the empty local list");
+    await waitFor(() => copyButton(host)?.disabled === false, "Copy enabled");
+
+    const include = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(include?.checked).toBe(true);
+    include?.click();
+    await waitFor(() => copyButton(host)?.disabled === true, "Copy disabled");
   });
 });

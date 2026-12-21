@@ -13,7 +13,9 @@ import {
   hasLineComments,
   LineActions,
   LineCommentBlock,
+  SELECTED_GUTTER_CLASS,
   useLineComments,
+  useNewLineText,
 } from "./LineComments";
 import { FOCUS_ATTR, FOCUS_STYLE } from "./shared";
 import { useAskSelection } from "./useAskSelection";
@@ -40,32 +42,44 @@ const FILLER_CLASS = "bg-zinc-900/40";
 function Gutter({
   cell,
   onComment,
+  onDragStart,
+  onDragOver,
+  selected = false,
   onAsk,
   style,
   focusAnchor,
 }: {
   cell: SplitCell | null;
   onComment?: (extend: boolean) => void;
+  onDragStart?: () => void;
+  onDragOver?: (buttons: number) => void;
+  /** Inside the open composer's range. */
+  selected?: boolean;
   onAsk?: (extend: boolean) => void;
   style?: React.CSSProperties;
   /** Marks the first row of a focused range so a scroll can find it. */
   focusAnchor?: boolean;
 }) {
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the drag is a pointer gesture; shift-click on the "+" is the keyboard path to a range
+    // biome-ignore lint/a11y/useKeyWithMouseEvents: the drag is a pointer gesture; shift-click on the "+" is the keyboard path to a range
     <span
       style={style}
       {...(focusAnchor ? { [FOCUS_ATTR]: "true" } : {})}
+      onMouseOver={onDragOver ? (e) => onDragOver(e.buttons) : undefined}
       // Top-aligned rather than centred: a line long enough to wrap makes its
       // row several lines tall, and the number belongs beside the line's first
       // visual row, not floating in the middle of the block.
       className={`group/line relative flex w-12 shrink-0 select-none items-start justify-end pr-2 text-zinc-600 ${
         cell ? rowClass(cell.kind) : FILLER_CLASS
-      }`}
+      } ${selected ? SELECTED_GUTTER_CLASS : ""}`}
     >
       {(onAsk || onComment) && (
         <LineActions>
           {onAsk && <AskAboutLineButton onClick={onAsk} />}
-          {onComment && <AddCommentButton extendable onClick={onComment} />}
+          {onComment && (
+            <AddCommentButton extendable onClick={onComment} onDragStart={onDragStart} />
+          )}
         </LineActions>
       )}
       <span>{cell?.line ?? ""}</span>
@@ -163,7 +177,8 @@ export default function SplitDiffBody({
   headSha?: string;
 }) {
   const rows = useMemo(() => pairAroundGaps(expansion.rows), [expansion.rows]);
-  const comments = useLineComments(prRef, file, threads, { headSha });
+  const newLineText = useNewLineText(expansion.rows);
+  const comments = useLineComments(prRef, file, threads, { headSha }, newLineText);
   const ask = useAskSelection(file.filename, expansion.rows, insights);
   const syntax = useSyntaxHighlight(prRef, file.filename, file.patch ?? "", headSha);
 
@@ -221,6 +236,15 @@ export default function SplitDiffBody({
                     ? (extend) => comments.openComposer("LEFT", leftLine, extend)
                     : undefined
                 }
+                onDragStart={
+                  leftLine != null ? () => comments.startDrag("LEFT", leftLine) : undefined
+                }
+                onDragOver={
+                  leftLine != null
+                    ? (buttons) => comments.dragOver("LEFT", leftLine, buttons)
+                    : undefined
+                }
+                selected={comments.inComposerRange("LEFT", leftLine)}
               />
               <Code cell={row.left} syntax={syntax} />
               <Gutter
@@ -230,6 +254,15 @@ export default function SplitDiffBody({
                     ? (extend) => comments.openComposer("RIGHT", rightLine, extend)
                     : undefined
                 }
+                onDragStart={
+                  rightLine != null ? () => comments.startDrag("RIGHT", rightLine) : undefined
+                }
+                onDragOver={
+                  rightLine != null
+                    ? (buttons) => comments.dragOver("RIGHT", rightLine, buttons)
+                    : undefined
+                }
+                selected={comments.inComposerRange("RIGHT", rightLine)}
                 onAsk={
                   insights && rightLine != null ? (extend) => ask(rightLine, extend) : undefined
                 }

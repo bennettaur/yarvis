@@ -4,7 +4,7 @@ import Observation
 import YarvisClient
 
 /// The pages in the sidebar, in the web UI's nav order. Dashboard and
-/// Settings are pinned to the bottom, as in the web UI's rail.
+/// Settings sit in their own group at the bottom, as in the web UI's rail.
 enum Section: String, Hashable, CaseIterable {
     // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
     case chat, omni, terminal, workspaces, tasks, prs, review, issues, memory, calendar, alarms, jobs, sessions
@@ -29,6 +29,9 @@ enum Section: String, Hashable, CaseIterable {
         .voice,
         .field,
     ]
+
+    /// Below `top` in the sidebar, as the web UI pins them to the rail's foot.
+    static let pinned: [Section] = [.dashboard, .settings]
 
     /// The pages Cmd-1 to Cmd-9 open, in order.
     static let digitPages: [Section] = digitShortcutPageIds(top.map(\.rawValue)).compactMap(Section.init(rawValue:))
@@ -127,17 +130,19 @@ final class AppModel {
 
     init() {
         followTakeover()
+        followDockBadge()
     }
 
     var lastServer: String { UserDefaults.standard.string(forKey: Self.serverKey) ?? "" }
 
-    /// Signs back in with the token saved for the last server, if any.
+    /// Signs back in with the token saved for the last server, if any, unless
+    /// already signed in.
     func restore() {
-        guard let saved = UserDefaults.standard.string(forKey: Self.serverKey),
-              let url = try? parseServerURL(saved),
-              let token = TokenStore.load(server: url)
+        guard let saved = savedSignInToRestore(connected: client != nil,
+                                               savedServer: UserDefaults.standard.string(forKey: Self.serverKey),
+                                               token: TokenStore.load(server:))
         else { return }
-        connect(server: url, token: token, device: nil)
+        connect(server: saved.server, token: saved.token, device: nil)
     }
 
     func signIn(serverInput: String, _ request: SignInRequest) async throws {
@@ -150,6 +155,9 @@ final class AppModel {
     }
 
     private func connect(server: URL, token: String, device: Device?) {
+        // The models about to be replaced would otherwise keep their sockets
+        // and polling tasks running beside the new ones.
+        if client != nil { stopConnections() }
         let connection = UUID()
         self.connection = connection
         let client = YarvisClient(baseURL: server, token: token) { [weak self] in
@@ -348,6 +356,20 @@ final class AppModel {
         } else {
             takeoverPanels.hide()
         }
+    }
+
+    /// What the toolbar bell and the Dock icon count: attention items plus
+    /// ringing alarms.
+    var waitingCount: Int {
+        (attention?.count ?? 0) + (alarms?.ringing.count ?? 0)
+    }
+
+    /// Keeps the Dock icon's badge on `waitingCount`, blank at zero.
+    private func followDockBadge() {
+        let count = withObservationTracking { waitingCount } onChange: { [weak self] in
+            Task { @MainActor in self?.followDockBadge() }
+        }
+        NSApplication.shared.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
     }
 
     /// Why the last code was refused, shown in the prompt.

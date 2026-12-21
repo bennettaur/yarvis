@@ -562,6 +562,7 @@ pub fn to_stack_entry(node: &Value, pr_ref: PrRef, is_current: bool) -> StackEnt
         url: str_or(&node["url"], ""),
         base_ref: str_or(&node["baseRefName"], ""),
         head_ref: str_or(&node["headRefName"], ""),
+        head_sha: str_or(&node["headRefOid"], ""),
         merged: state == "merged",
         state,
         draft: truthy(&node["isDraft"]),

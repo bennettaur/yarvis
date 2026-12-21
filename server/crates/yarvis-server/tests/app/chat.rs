@@ -27,6 +27,11 @@ mod destructive_tools {
             "post_merge_review",
             "file_yarvis_issue",
             "start_pr_verification_queue",
+            "factory_enqueue",
+            "factory_answer",
+            "factory_abandon_run",
+            "factory_tell_run",
+            "factory_pause_run",
         ];
 
         pub const DESTRUCTIVE: &[&str] = &[
@@ -64,6 +69,7 @@ mod destructive_tools {
             "start_pr_guided_review",
             "start_pr_verification_report",
             "prep_pr_review",
+            "factory_reorder",
         ];
 
         /// `conditionalConfirmations`: the tools whose asking depends on their
@@ -75,6 +81,9 @@ mod destructive_tools {
             "update_artifact",
             "update_diagram",
             "read_web_page",
+            // Ask before a chat call on a repo some line's feeder reads.
+            "create_repo_issue",
+            "update_repo_issue",
         ];
 
         pub const SCHEDULED_TASK: &[&str] = &[
@@ -96,6 +105,8 @@ mod destructive_tools {
             "get_work_stream",
             "find_work_streams_for",
             "heads_down_status",
+            "factory_queue",
+            "factory_run_status",
             "search_events",
             "activity_summary",
             "find_dangling_work",

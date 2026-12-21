@@ -2,10 +2,32 @@
 //! workspace of its own until it has a draft PR for the user to review.
 //! `docs/features/factory.md` describes it for users.
 
+pub mod app_identity;
 pub mod config;
+pub mod containers;
+pub mod created_issues;
+pub mod criteria_review;
 pub mod engine;
+pub mod feeder;
+pub mod gh_read;
+pub mod isolation;
+pub mod lines;
+pub mod metrics;
+pub mod notes;
+pub mod pr_review;
+pub mod protocol;
+pub mod publish_scan;
+pub mod queue;
+pub mod refine;
+pub mod report;
+pub mod requests;
+mod review_run;
 pub mod routes;
+pub mod ship;
+pub mod steps;
 pub mod store;
+pub mod tools;
+pub mod turn_end;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +41,31 @@ use crate::features::jobs::scheduler::{JobDefinition, JobResult};
 
 /// `/api/sidecar/api/factory`.
 pub fn router() -> Router<AppState> {
-    routes::router()
+    routes::router().nest("/containers", containers::router())
+}
+
+/// Every minute, on every instance: this instance's factory heartbeat. Its
+/// lease is named for the instance, so instances sharing a database don't
+/// take turns at it as they do at the factory's tick. The reconcile reads it
+/// to tell a live instance's build containers from a gone one's.
+pub fn instance_jobs(state: &AppState) -> Vec<JobDefinition> {
+    vec![JobDefinition {
+        name: format!("factory-heartbeat:{}", state.instance.name).into(),
+        description: "Every minute, record that this instance is running, so the factory keeps its build containers.".into(),
+        schedule: JobSchedule::Interval(Duration::from_secs(60)),
+        run: Arc::new(|ctx| {
+            async move {
+                containers::reconcile::record_heartbeat(&ctx.state).await?;
+                Ok(JobResult {
+                    cursor: None,
+                    skipped: true,
+                    detail: None,
+                })
+            }
+            .boxed()
+        }),
+        lease: None,
+    }]
 }
 
 /// Every minute: settle building runs and start queued ones. Queueing a
@@ -35,9 +81,29 @@ pub fn jobs() -> Vec<JobDefinition> {
                 // No detail on an idle tick, so the log isn't a line a minute.
                 let detail = (!summary.is_empty()).then(|| {
                     format!(
-                        "started {}, {} PR(s) ready, {} failed",
-                        summary.started, summary.pr_opened, summary.failed
+                        "started {}, {} build(s) sent to PR review, {} failed",
+                        summary.started, summary.built, summary.failed
                     )
+                });
+                Ok(JobResult {
+                    cursor: None,
+                    skipped: summary.is_empty(),
+                    detail,
+                })
+            }
+            .boxed()
+        }),
+        lease: None,
+    },
+    JobDefinition {
+        name: "factory-feeder".into(),
+        description: "Every 10 minutes, top up each factory line that has a feeder from its repo's open issues.".into(),
+        schedule: JobSchedule::Interval(feeder::FEED_EVERY),
+        run: Arc::new(|ctx| {
+            async move {
+                let summary = feeder::feed(&ctx.state).await?;
+                let detail = (!summary.is_empty()).then(|| {
+                    format!("fed {}, passed over {}", summary.fed, summary.skipped)
                 });
                 Ok(JobResult {
                     cursor: None,

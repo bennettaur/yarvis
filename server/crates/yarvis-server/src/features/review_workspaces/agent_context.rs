@@ -282,6 +282,11 @@ pub fn sweep_context_dirs() {
         REREVIEW_CONTEXT_DIR_PREFIX,
         REREVIEW_RUN_TIMEOUT,
         now,
+    ) + sweep_context_dirs_in(
+        &root,
+        crate::features::factory::pr_review::PR_REVIEW_CONTEXT_DIR_PREFIX,
+        crate::features::factory::pr_review::PR_REVIEW_TIMEOUT,
+        now,
     );
     if removed > 0 {
         tracing::info!("[agent-context] removed {removed} leftover context folders");

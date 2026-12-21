@@ -1,16 +1,28 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { PrStack, StackEntry } from "../../lib/pr/types";
+import {
+  cachedFetch,
+  clearResourceCache,
+  PROVIDER_FRESHNESS,
+  resourceCacheSize,
+} from "../../lib/resourceCache";
 import type {
   StackMergeResult,
   WorkspaceRepoDetail,
   WorkspaceStack,
   WorkspaceWorktree,
 } from "../../lib/workspaces";
-import { mountForInteraction, textOf } from "../../test/render";
+import { workspaceStackKey } from "../../lib/workspaces";
+import { mountForInteraction, textOf, waitFor } from "../../test/render";
 import { resetWorkspacesApi, stubWorkspacesApi } from "../../test/workspacesApi";
 
 let stackResult: WorkspaceStack | Error;
-let mergeCalls: { upTo: number; expect: number[]; method?: string }[] = [];
+let mergeCalls: {
+  upTo: number;
+  expect: number[];
+  expectHeads: Record<number, string>;
+  method?: string;
+}[] = [];
 let mergeResult: StackMergeResult | Error = { merged: true, output: "merged" };
 
 // Only the two stack calls are stubbed; the rest of the module stays real.
@@ -24,9 +36,10 @@ stubWorkspacesApi({
     _repoId: string,
     upTo: number,
     expected: number[],
+    expectHeads: Record<number, string>,
     method?: string,
   ) => {
-    mergeCalls.push({ upTo, expect: expected, method });
+    mergeCalls.push({ upTo, expect: expected, expectHeads, method });
     if (mergeResult instanceof Error) throw mergeResult;
     return mergeResult;
   },
@@ -42,6 +55,7 @@ const entry = (number: number, headRef: string, extra: Partial<StackEntry> = {})
   url: `https://github.com/octo/web/pull/${number}`,
   baseRef: "",
   headRef,
+  headSha: `sha${number}`,
   state: "open",
   merged: false,
   draft: false,
@@ -123,6 +137,39 @@ describe("WorkspaceStackView", () => {
     expect(text).toContain("layer 1");
   });
 
+  it("keeps another worktree's stack out of the status line's cache", async () => {
+    clearResourceCache();
+    const mounted = await mountForInteraction(
+      <WorkspaceStackView
+        workspaceId="ws-1"
+        repo={REPO}
+        worktree="/ws/web-auth"
+        branch="auth"
+        worktrees={WORKTREES}
+        onViewWorktree={() => {}}
+      />,
+    );
+    unmount = mounted.unmount;
+    await waitFor(() => textOf(mounted.host.innerHTML).includes("2 PRs"), "the stack");
+
+    expect(resourceCacheSize()).toBe(0);
+  });
+
+  it("hands the primary worktree's stack to the status line's cache", async () => {
+    clearResourceCache();
+    const mounted = await view();
+    unmount = mounted.unmount;
+    await waitFor(() => textOf(mounted.host.innerHTML).includes("2 PRs"), "the stack");
+
+    // A loader that fails proves the value came from the cache.
+    const cached = await cachedFetch<WorkspaceStack>(
+      workspaceStackKey("ws-1", "wr-1"),
+      () => Promise.reject(new Error("not primed")),
+      PROVIDER_FRESHNESS,
+    );
+    expect(cached).toEqual(stackResult as WorkspaceStack);
+  });
+
   // One boolean stands between a click and merging several pull requests, so
   // the first press must be inert.
   it("does not merge on the first press", async () => {
@@ -145,7 +192,9 @@ describe("WorkspaceStackView", () => {
     click(mounted.host, "Merge 2 PRs");
     await settle();
 
-    expect(mergeCalls).toEqual([{ upTo: 2, expect: [1, 2], method: undefined }]);
+    expect(mergeCalls).toEqual([
+      { upTo: 2, expect: [1, 2], expectHeads: { 1: "sha1", 2: "sha2" }, method: undefined },
+    ]);
     expect(textOf(mounted.host.innerHTML)).toContain("merged");
   });
 
