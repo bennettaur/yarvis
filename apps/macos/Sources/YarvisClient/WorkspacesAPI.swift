@@ -78,6 +78,20 @@ extension YarvisClient {
         try await send("POST", Self.workspacePath(id, "/agent/stop"))
     }
 
+    public func linkWorkspaceTask(id: String, taskId: String) async throws {
+        try await send("POST", Self.workspacePath(id, "/tasks"), body: .object(["taskId": .string(taskId)]))
+    }
+
+    public func linkWorkspaceIssue(id: String, _ input: LinkIssueInput) async throws {
+        try await send("POST", Self.workspacePath(id, "/issues"), body: .object([
+            "provider": .string(input.provider),
+            "sourceKey": .string(input.sourceKey),
+            "externalId": .string(input.externalId),
+            "title": input.title.map(JSONValue.string) ?? .null,
+            "url": input.url.map(JSONValue.string) ?? .null,
+        ]))
+    }
+
     public func unlinkWorkspaceTask(id: String, taskId: String) async throws {
         try await send("DELETE", Self.workspacePath(id, "/tasks/\(encodePathSegment(taskId))"))
     }

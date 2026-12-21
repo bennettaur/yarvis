@@ -76,8 +76,13 @@ Native:
   `/api/workspaces/{id}/repos/{repoId}/stack` (`WorkspaceStack`,
   `stackMergePlan`). A repo's Run button attaches `ws-run:<repoId>` and
   types its run script only when `pty_exists` says the attach will spawn
-  the shell, as the web's `initialCommand` does. The agent activity indicator reads `/api/workspaces/agent-activity`
-  every 5 seconds while the page is visible, as the web does.
+  the shell, as the web's `initialCommand` does. Link work posts to
+  `/api/workspaces/{id}/tasks` and `/issues` (`LinkIssueInput`,
+  `parseJiraKey`), and the agent's liveness reads are numbered
+  (`WorkspaceAgentState.beginProbe`) so only the newest answer, never a
+  failed or overtaken one, can auto-start the agent. The agent activity
+  indicator reads `/api/workspaces/agent-activity` every 5 seconds while the
+  page is visible, as the web does.
 - Tasks: the open tasks (`/api/tasks?status=open`) grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
   chips (`describeTaskDate`), adding, completing, deleting, and opening

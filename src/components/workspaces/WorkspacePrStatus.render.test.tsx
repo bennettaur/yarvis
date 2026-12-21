@@ -159,6 +159,20 @@ describe("WorkspacePrStatus", () => {
     expect(host.textContent).not.toContain("No PR yet");
   });
 
+  it("names a PR's review state when it was approved or sent back", async () => {
+    const host = await mountStatus([
+      linkedPr(5, { reviewDecision: "approved" }),
+      linkedPr(9, { reviewDecision: "changes_requested" }),
+      linkedPr(3, { reviewDecision: "review_required" }),
+    ]);
+
+    const rows = [...host.querySelectorAll("[data-testid=workspace-pr]")].map((r) => r.textContent);
+    expect(rows[0]).toContain("approved");
+    expect(rows[1]).toContain("changes requested");
+    expect(rows[2]).not.toContain("approved");
+    expect(rows[2]).not.toContain("changes requested");
+  });
+
   it("offers to track the checked-out branch when it isn't the tracked one", async () => {
     replies = {
       "/sync": {

@@ -274,6 +274,104 @@ public func startHarness(_ config: AgentConfig, picked: String?) -> String? {
     return config.harnesses.count > 1 ? chosenHarness(config, picked: picked)?.id : nil
 }
 
+// MARK: - Linking work
+
+/// A GitHub or JIRA issue to link to a workspace, keyed as the issue tables
+/// key it (`LinkIssueInput` in the web's `src/lib/workspaces.ts`).
+public struct LinkIssueInput: Sendable, Equatable {
+    public var provider: String
+    public var sourceKey: String
+    public var externalId: String
+    public var title: String?
+    public var url: String?
+
+    public init(provider: String, sourceKey: String, externalId: String, title: String? = nil, url: String? = nil) {
+        self.provider = provider
+        self.sourceKey = sourceKey
+        self.externalId = externalId
+        self.title = title
+        self.url = url
+    }
+
+    /// A GitHub issue from the issue list.
+    public init(github issue: IssueSummary) {
+        self.init(provider: "github", sourceKey: issue.sourceKey, externalId: issue.externalId,
+                  title: issue.title, url: issue.url.isEmpty ? nil : issue.url)
+    }
+}
+
+/// A JIRA key out of what was typed: a bare `PROJ-123` or a browse URL
+/// ending in one. The project (before the number) is the issue's source key.
+/// The web's `parseJiraKey` in `LinkWorkModal.tsx`.
+public func parseJiraKey(_ raw: String) -> (project: String, key: String)? {
+    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let match = jiraKeyPattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+          let projectRange = Range(match.range(at: 1), in: text),
+          let numberRange = Range(match.range(at: 2), in: text) else { return nil }
+    let project = text[projectRange].uppercased()
+    return (project, "\(project)-\(text[numberRange])")
+}
+
+private let jiraKeyPattern = try! NSRegularExpression(pattern: #"([A-Za-z][A-Za-z0-9]+)-(\d+)\s*$"#)
+
+/// What the JIRA form links: nil until the key parses. Blank title and URL are left out.
+public func jiraLinkInput(key: String, title: String, url: String) -> LinkIssueInput? {
+    guard let parsed = parseJiraKey(key) else { return nil }
+    func trimmed(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
+    }
+    return LinkIssueInput(provider: "jira", sourceKey: parsed.project, externalId: parsed.key,
+                          title: trimmed(title), url: trimmed(url))
+}
+
+/// Open tasks not yet linked to the workspace, matching `query` by title.
+public func linkableTasks(_ tasks: [WorkspaceTask], linked: [WorkspaceTask], query: String) -> [WorkspaceTask] {
+    let linkedIds = Set(linked.map(\.id))
+    let q = query.trimmingCharacters(in: .whitespaces)
+    return tasks.filter { !linkedIds.contains($0.id) && (q.isEmpty || $0.title.localizedCaseInsensitiveContains(q)) }
+}
+
+/// `owner/repo` of the workspace's repos with issues turned on, the only
+/// ones whose GitHub issues can be linked.
+public func githubIssueRepoKeys(_ detail: WorkspaceDetail) -> Set<String> {
+    Set(detail.repos.filter { $0.repo.pullIssues == true }.map { "\($0.repo.owner)/\($0.repo.repo)" })
+}
+
+/// The GitHub issues of the workspace's issue-enabled repos, linked or not.
+public func githubIssuesInRepos(_ issues: [IssueSummary], detail: WorkspaceDetail) -> [IssueSummary] {
+    let repos = githubIssueRepoKeys(detail)
+    return issues.filter { $0.provider == .github && repos.contains($0.sourceKey) }
+}
+
+/// The workspace repos' GitHub issues not yet linked, matching `query` by
+/// title or number.
+public func linkableIssues(_ issues: [IssueSummary], detail: WorkspaceDetail, query: String) -> [IssueSummary] {
+    let linked = Set(detail.issues.map { issueKey($0.provider, $0.sourceKey, $0.externalId) })
+    let q = query.trimmingCharacters(in: .whitespaces)
+    return githubIssuesInRepos(issues, detail: detail).filter { issue in
+        !linked.contains(issue.key)
+            && (q.isEmpty || issue.title.localizedCaseInsensitiveContains(q)
+                || issue.displayId.localizedCaseInsensitiveContains(q))
+    }
+}
+
+/// The review state a linked PR's row names, with the words the PR glyphs
+/// use; `approved` picks its colour.
+public func prReview(_ reviewDecision: String?) -> (label: String, approved: Bool)? {
+    switch reviewDecision {
+    case "approved": return ("approved", true)
+    case "changes_requested": return ("changes requested", false)
+    default: return nil
+    }
+}
+
+/// A list row's PR link, read from the workspace's detail: the row carries
+/// only the repo's name and the number.
+public func prUrl(in detail: WorkspaceDetail, for pr: WorkspaceSummaryPr) -> String? {
+    detail.repos.first { $0.repo.name == pr.repoName }?.prs?.first { $0.prNumber == pr.prNumber }?.prUrl
+}
+
 // MARK: - Archiving
 
 /// The Archive button's label.
@@ -798,10 +896,36 @@ public struct WorkspaceAgentState: Sendable, Equatable {
     /// The user closed the agent's tab during this visit.
     public private(set) var dismissed = false
     public private(set) var startedHere = false
+    /// Bumped per liveness read. Reads overlap (the poll, a PTY event, the
+    /// read after a start), and an older "not running" that lands last
+    /// would otherwise auto-start a second session over one the server
+    /// just launched.
+    private var latestProbe = 0
 
     public init() {}
 
-    public mutating func probed(active: Bool) {
+    /// Numbers a liveness read about to be sent, for `probed(active:probe:)`.
+    public mutating func beginProbe() -> Int {
+        latestProbe += 1
+        return latestProbe
+    }
+
+    /// Applies read `probe`'s answer. False, changing nothing, when a later
+    /// read has been sent since: only the newest read decides. A read that
+    /// failed never gets here, so it leaves the state as it was and the
+    /// auto-start waits for an answer.
+    @discardableResult
+    public mutating func probed(active: Bool, probe: Int) -> Bool {
+        guard probe == latestProbe else { return false }
+        probed(active: active)
+        return true
+    }
+
+    /// Whether `probe` is still the newest read sent.
+    public func isLatest(_ probe: Int) -> Bool { probe == latestProbe }
+
+    /// Unnumbered, for tests: the app goes through `probed(active:probe:)`.
+    mutating func probed(active: Bool) {
         self.active = active
         probed = true
     }

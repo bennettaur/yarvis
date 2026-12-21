@@ -538,8 +538,9 @@ A workspace with something waiting on you is also marked in the list. See
 ### Linking a pull request
 
 A workspace keeps every pull request it finds or is given, for each repo. The
-status line under the workspace's header lists them all, with state, checks
-and merge conflicts. A PR from a branch other than the worktree's own, such as
+status line under the workspace's header lists them all, with state, checks,
+merge conflicts, and "approved" or "changes requested" once a review has
+decided. A PR from a branch other than the worktree's own, such as
 a stack layer, is labelled with its branch. A closed PR is dimmed.
 
 When the repo's branch is part of a [stack](#stacked-pull-requests), the status
