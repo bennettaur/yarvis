@@ -83,7 +83,7 @@ describe("placeZones", () => {
 
   it("moves left zones into the modified editor when inline", () => {
     const placed = placeZones(zones, false, CHANGES);
-    expect(placed.get("l")).toEqual({ editor: "RIGHT", afterLine: 5 });
+    expect(placed.get("l")).toEqual({ editor: "RIGHT", afterLine: 5, ordinal: 10001 });
     expect(placed.get("r")).toEqual({ editor: "RIGHT", afterLine: 2 });
   });
 });
@@ -131,5 +131,32 @@ describe("selectionLines", () => {
       startLine: 3,
       endLine: 3,
     });
+  });
+});
+
+describe("placeZones ordinals", () => {
+  // Original line 5 is replaced by modified line 5.
+  const changes = [
+    {
+      originalStartLineNumber: 5,
+      originalEndLineNumber: 5,
+      modifiedStartLineNumber: 5,
+      modifiedEndLineNumber: 5,
+    },
+  ];
+  const left = (afterLine: number) => ({
+    id: "z",
+    side: "LEFT" as const,
+    afterLine,
+    render: () => null,
+  });
+
+  it("sorts an inline zone on a removed line after the removed lines", () => {
+    expect(placeZones([left(5)], false, changes).get("z")?.ordinal).toBe(10001);
+  });
+
+  it("leaves other zones at the default", () => {
+    expect(placeZones([left(2)], false, changes).get("z")?.ordinal).toBeUndefined();
+    expect(placeZones([left(5)], true, changes).get("z")?.ordinal).toBeUndefined();
   });
 });

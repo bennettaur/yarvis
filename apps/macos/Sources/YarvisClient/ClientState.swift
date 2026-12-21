@@ -123,12 +123,22 @@ public struct AttentionInbox: Equatable, Sendable {
     public private(set) var items: [AttentionItem] = []
     public private(set) var approvals: [Approval] = []
     private var seen = Set<String>()
-    private var itemsLoaded = false
-    private var approvalsLoaded = false
+    /// False until the first list arrives, so a notification click from a
+    /// cold launch can wait for it.
+    public private(set) var itemsLoaded = false
+    public private(set) var approvalsLoaded = false
 
     public init() {}
 
     public var count: Int { items.count + approvals.count }
+
+    /// What the bell counts: one per row the panel shows, so a workspace
+    /// that asked three times counts once, as on the web.
+    public var rowCount: Int { groupAttention(items).count + approvals.count }
+
+    /// Every pending item and approval, so a notification can be taken back
+    /// once its id leaves, wherever it was answered.
+    public var pendingIds: Set<String> { Set(items.map(\.id)).union(approvals.map(\.id)) }
 
     /// Replaces the items with a fresh list. Returns the ones to announce:
     /// none on the first load, since what was waiting at launch isn't news.

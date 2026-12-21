@@ -665,6 +665,343 @@ async fn openai_responses_reports_a_failed_response_as_an_error() {
     assert!(error.to_string().contains("The model crashed."), "{error}");
 }
 
+/// A conversation that asks for a JSON answer instead of offering tools, as
+/// the decision and structured-output callers do.
+fn structured_request() -> ModelRequest {
+    ModelRequest {
+        system: Some("Answer in JSON.".into()),
+        messages: Arc::new(vec![Message::user("Weather in Paris?")]),
+        response_format: Some(yarvis_llm::types::JsonSchemaFormat {
+            name: "answer".into(),
+            schema: weather_schema(),
+        }),
+        ..ModelRequest::default()
+    }
+}
+
+fn responses_model(server: &FakeServer) -> OpenAiResponsesModel {
+    OpenAiResponsesModel::new(
+        config(format!("{}/v1", server.base), "gpt-5"),
+        ResponsesOptions::default(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn openai_responses_generate_parses_reasoning_text_and_a_function_call() {
+    let server = FakeServer::start(vec![Reply::json(json!({
+        "id": "resp_1", "object": "response", "created_at": 1_700_000_000, "status": "completed",
+        "error": null, "incomplete_details": null, "model": "gpt-5",
+        "output": [
+            {"type": "reasoning", "id": "rs_1", "encrypted_content": "enc",
+             "summary": [{"type": "summary_text", "text": "Need the tool."}]},
+            {"type": "message", "id": "msg_1", "status": "completed", "role": "assistant",
+             "content": [{"type": "output_text", "text": "Checking.", "annotations": []}]},
+            {"type": "function_call", "id": "fc_1", "call_id": "call_9", "name": "weather",
+             "arguments": "{\"city\":\"Paris\"}", "status": "completed"}
+        ],
+        "usage": {"input_tokens": 20, "output_tokens": 9, "total_tokens": 29,
+                  "input_tokens_details": {"cached_tokens": 3},
+                  "output_tokens_details": {"reasoning_tokens": 4}}
+    }))])
+    .await;
+    let response = responses_model(&server)
+        .generate(&conversation(), &CancellationToken::new())
+        .await
+        .unwrap();
+
+    assert!(server.request(0).json().get("stream").is_none());
+    assert_eq!(
+        response.content,
+        vec![
+            AssistantPart::Reasoning(ReasoningPart {
+                text: "Need the tool.".into(),
+                item_id: Some("rs_1".into()),
+                encrypted_content: Some("enc".into()),
+                ..ReasoningPart::default()
+            }),
+            AssistantPart::Text {
+                text: "Checking.".into()
+            },
+            AssistantPart::ToolCall(ToolCall {
+                item_id: Some("fc_1".into()),
+                ..call("call_9", json!({"city": "Paris"}))
+            }),
+        ]
+    );
+    assert_eq!(response.finish_reason, FinishReason::ToolCalls);
+    assert_eq!(
+        response.usage,
+        Usage {
+            input_tokens: 20,
+            output_tokens: 9,
+            reasoning_tokens: 4,
+            cache_read_tokens: 3,
+            ..Usage::default()
+        }
+    );
+}
+
+/// LiteLLM's translation of a chat-completions model (a Bedrock Claude, say)
+/// into the Responses shape: every unset field present as null, the
+/// request's settings echoed back, a reasoning item holding its text in
+/// `content` rather than `summary`, and usage carrying fields OpenAI doesn't
+/// send. A tool loop with no text before the call, as the specialists run.
+#[tokio::test]
+async fn openai_responses_generate_parses_a_litellm_translated_tool_call() {
+    let server = FakeServer::start(vec![Reply::json(json!({
+        "id": "chatcmpl-1", "created_at": 1_700_000_000, "error": null, "incomplete_details": null,
+        "instructions": null, "metadata": {}, "model": "bedrock/claude", "object": "response",
+        "output": [
+            {"type": "reasoning", "id": "rs_1", "status": "completed", "role": "assistant",
+             "content": [{"type": "output_text", "text": "Need the tool.", "annotations": []}],
+             "encrypted_content": "enc", "phase": null},
+            {"type": "function_call", "id": "fc_call_9", "call_id": "call_9", "name": "weather",
+             "arguments": "{\"city\":\"Paris\"}", "status": "completed"}
+        ],
+        "parallel_tool_calls": false, "temperature": null, "tool_choice": "required",
+        "tools": [{"type": "function", "name": "weather", "description": "Looks up the weather",
+                   "parameters": weather_schema(), "strict": false}],
+        "top_p": null, "max_output_tokens": 1024, "previous_response_id": null,
+        "reasoning": {"effort": null, "summary": null}, "status": "completed", "text": {},
+        "truncation": null, "user": null, "store": false,
+        "usage": {"input_tokens": 20, "output_tokens": 9, "total_tokens": 29, "cost": 0.0012,
+                  "input_tokens_details": {"audio_tokens": null, "cached_tokens": 0,
+                                           "cached_tokens_details": null, "image_tokens": null,
+                                           "text_tokens": null, "video_tokens": null},
+                  "output_tokens_details": {"audio_tokens": null, "reasoning_tokens": null,
+                                            "text_tokens": null}}
+    }))])
+    .await;
+    let response = responses_model(&server)
+        .generate(&conversation(), &CancellationToken::new())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        response.content,
+        vec![
+            AssistantPart::Reasoning(ReasoningPart {
+                item_id: Some("rs_1".into()),
+                encrypted_content: Some("enc".into()),
+                ..ReasoningPart::default()
+            }),
+            AssistantPart::ToolCall(ToolCall {
+                item_id: Some("fc_call_9".into()),
+                ..call("call_9", json!({"city": "Paris"}))
+            }),
+        ]
+    );
+    assert_eq!(response.finish_reason, FinishReason::ToolCalls);
+    assert_eq!(
+        response.usage,
+        Usage {
+            input_tokens: 20,
+            output_tokens: 9,
+            ..Usage::default()
+        }
+    );
+}
+
+#[tokio::test]
+async fn openai_responses_generate_asks_for_a_json_schema_and_returns_the_json_text() {
+    let answer = r#"{"city":"Paris"}"#;
+    let server = FakeServer::start(vec![Reply::json(json!({
+        "id": "resp_1", "object": "response", "status": "completed", "error": null,
+        "incomplete_details": null,
+        "output": [{"type": "message", "id": "msg_1", "status": "completed", "role": "assistant",
+                    "content": [{"type": "output_text", "text": answer, "annotations": []}]}],
+        "text": {"format": {"type": "json_schema", "name": "answer", "schema": weather_schema(),
+                            "strict": false}},
+        "usage": {"input_tokens": 8, "output_tokens": 5, "total_tokens": 13}
+    }))])
+    .await;
+    let response = responses_model(&server)
+        .generate(&structured_request(), &CancellationToken::new())
+        .await
+        .unwrap();
+
+    let body = server.request(0).json();
+    assert_eq!(
+        body["text"],
+        json!({"format": {"type": "json_schema", "name": "answer", "schema": weather_schema(),
+                          "strict": false}})
+    );
+    assert!(body.get("tools").is_none());
+    assert!(body.get("tool_choice").is_none());
+    assert_eq!(
+        response.content,
+        vec![AssistantPart::Text {
+            text: answer.into()
+        }]
+    );
+    assert_eq!(response.finish_reason, FinishReason::Stop);
+}
+
+/// Every event OpenAI sends around a structured answer, the JSON split
+/// across deltas mid-token.
+#[tokio::test]
+async fn openai_responses_streams_a_json_answer_through_the_full_event_sequence() {
+    let message = |status: &str, text: &str| {
+        json!({"type": "message", "id": "msg_1", "status": status, "role": "assistant",
+        "content": if text.is_empty() { json!([]) } else {
+            json!([{"type": "output_text", "text": text, "annotations": []}])
+        }})
+    };
+    let delta = |piece: &str| {
+        json!({"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0,
+               "content_index": 0, "delta": piece, "logprobs": []})
+    };
+    let answer = r#"{"city":"Paris"}"#;
+    let server = FakeServer::start(vec![Reply::sse_in_pieces(&data(&[
+        (
+            "response.created",
+            json!({"type": "response.created", "sequence_number": 0,
+            "response": {"id": "resp_1", "status": "in_progress", "output": [], "usage": null}}),
+        ),
+        (
+            "response.in_progress",
+            json!({"type": "response.in_progress", "sequence_number": 1,
+            "response": {"id": "resp_1", "status": "in_progress", "output": []}}),
+        ),
+        (
+            "response.output_item.added",
+            json!({"type": "response.output_item.added",
+            "sequence_number": 2, "output_index": 0, "item": message("in_progress", "")}),
+        ),
+        (
+            "response.content_part.added",
+            json!({"type": "response.content_part.added",
+            "sequence_number": 3, "item_id": "msg_1", "output_index": 0, "content_index": 0,
+            "part": {"type": "output_text", "text": "", "annotations": []}}),
+        ),
+        ("response.output_text.delta", delta(r#"{"ci"#)),
+        ("response.output_text.delta", delta(r#"ty":"Par"#)),
+        ("response.output_text.delta", delta(r#"is"}"#)),
+        (
+            "response.output_text.done",
+            json!({"type": "response.output_text.done",
+            "sequence_number": 7, "item_id": "msg_1", "output_index": 0, "content_index": 0,
+            "text": answer, "logprobs": []}),
+        ),
+        (
+            "response.content_part.done",
+            json!({"type": "response.content_part.done",
+            "sequence_number": 8, "item_id": "msg_1", "output_index": 0, "content_index": 0,
+            "part": {"type": "output_text", "text": answer, "annotations": []}}),
+        ),
+        (
+            "response.output_item.done",
+            json!({"type": "response.output_item.done",
+            "sequence_number": 9, "output_index": 0, "item": message("completed", answer)}),
+        ),
+        (
+            "response.completed",
+            json!({"type": "response.completed", "sequence_number": 10,
+            "response": {"id": "resp_1", "status": "completed", "error": null,
+                         "incomplete_details": null, "output": [message("completed", answer)],
+                         "usage": {"input_tokens": 8, "output_tokens": 5, "total_tokens": 13}}}),
+        ),
+    ]))])
+    .await;
+    let (events, error) = drain(&responses_model(&server), &structured_request()).await;
+    assert!(error.is_none(), "{error:?}");
+
+    let body = server.request(0).json();
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["text"]["format"]["type"], "json_schema");
+    // Only the deltas carry text: the done events repeat it whole.
+    assert_eq!(
+        events,
+        vec![
+            ModelEvent::TextDelta(r#"{"ci"#.into()),
+            ModelEvent::TextDelta(r#"ty":"Par"#.into()),
+            ModelEvent::TextDelta(r#"is"}"#.into()),
+            ModelEvent::Finish {
+                finish_reason: FinishReason::Stop,
+                usage: Usage {
+                    input_tokens: 8,
+                    output_tokens: 5,
+                    ..Usage::default()
+                },
+            },
+        ]
+    );
+}
+
+/// A function call streamed the way OpenAI does: added empty, its arguments
+/// in deltas, then done whole. Only the finished item becomes a call.
+#[tokio::test]
+async fn openai_responses_streams_a_function_call_whose_arguments_arrive_in_deltas() {
+    let item = |status: &str, arguments: &str| {
+        json!({"type": "function_call", "id": "fc_1", "call_id": "call_9", "name": "weather",
+               "arguments": arguments, "status": status})
+    };
+    let arguments = r#"{"city":"Paris"}"#;
+    let server = FakeServer::start(vec![Reply::sse_in_pieces(&data(&[
+        (
+            "response.created",
+            json!({"type": "response.created", "sequence_number": 0,
+            "response": {"id": "resp_1", "status": "in_progress", "output": []}}),
+        ),
+        (
+            "response.output_item.added",
+            json!({"type": "response.output_item.added",
+            "sequence_number": 1, "output_index": 0, "item": item("in_progress", "")}),
+        ),
+        (
+            "response.function_call_arguments.delta",
+            json!({
+            "type": "response.function_call_arguments.delta", "sequence_number": 2,
+            "item_id": "fc_1", "output_index": 0, "delta": r#"{"city":"#}),
+        ),
+        (
+            "response.function_call_arguments.delta",
+            json!({
+            "type": "response.function_call_arguments.delta", "sequence_number": 3,
+            "item_id": "fc_1", "output_index": 0, "delta": r#""Paris"}"#}),
+        ),
+        (
+            "response.function_call_arguments.done",
+            json!({
+            "type": "response.function_call_arguments.done", "sequence_number": 4,
+            "item_id": "fc_1", "output_index": 0, "arguments": arguments}),
+        ),
+        (
+            "response.output_item.done",
+            json!({"type": "response.output_item.done",
+            "sequence_number": 5, "output_index": 0, "item": item("completed", arguments)}),
+        ),
+        (
+            "response.completed",
+            json!({"type": "response.completed", "sequence_number": 6,
+            "response": {"id": "resp_1", "status": "completed",
+                         "output": [item("completed", arguments)],
+                         "usage": {"input_tokens": 20, "output_tokens": 9, "total_tokens": 29}}}),
+        ),
+    ]))])
+    .await;
+    let (events, error) = drain(&responses_model(&server), &conversation()).await;
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(
+        events,
+        vec![
+            ModelEvent::ToolCall(ToolCall {
+                item_id: Some("fc_1".into()),
+                ..call("call_9", json!({"city": "Paris"}))
+            }),
+            ModelEvent::Finish {
+                finish_reason: FinishReason::ToolCalls,
+                usage: Usage {
+                    input_tokens: 20,
+                    output_tokens: 9,
+                    ..Usage::default()
+                },
+            },
+        ]
+    );
+}
+
 // Gemini
 
 fn gemini_stream() -> Reply {

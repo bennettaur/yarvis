@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { requestOpenPr } from "../../lib/nav";
+import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import type { PrSummary } from "../../lib/pr/types";
 import { hasConflicts } from "../../lib/prGlance";
 import { repoPrRef } from "../../lib/repos";
@@ -9,6 +10,7 @@ import {
   type DetectedPrs,
   detectWorkspacePrs,
   linkWorkspacePr,
+  trackCurrentBranch,
   unlinkWorkspacePr,
   type WorkspaceRepoDetail,
   type WorkspaceRepoPr,
@@ -16,6 +18,7 @@ import {
   workspaceRepoSync,
 } from "../../lib/workspaces";
 import CopyLinkButton from "../CopyLinkButton";
+import WorkspaceStackLayer, { multiLayerStack, useRepoStack } from "./WorkspaceStackLayer";
 
 const ROLLUP_LABEL: Record<CheckRollup, string> = {
   success: "✓ checks passing",
@@ -61,29 +64,18 @@ function useRepoSync(workspaceId: string, workspaceRepoId: string): WorkspaceRep
 
   useEffect(() => {
     let live = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const tick = async () => {
+    setSync(null);
+    const stop = pollWhileVisible(async () => {
       try {
         const next = await workspaceRepoSync(workspaceId, workspaceRepoId);
         if (live) setSync(next);
       } catch {
         // Leave the last-known counts in place on a transient failure.
-      } finally {
-        if (live && !document.hidden) timer = setTimeout(tick, SYNC_REFRESH_INTERVAL_MS);
       }
-    };
-    const onVisibility = () => {
-      if (!document.hidden && live && timer === null) void tick();
-    };
-
-    setSync(null);
-    void tick();
-    document.addEventListener("visibilitychange", onVisibility);
+    }, SYNC_REFRESH_INTERVAL_MS);
     return () => {
       live = false;
-      if (timer !== null) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
     };
   }, [workspaceId, workspaceRepoId]);
 
@@ -120,6 +112,64 @@ function SyncChips({ sync }: { sync: WorkspaceRepoSync }) {
   }
   if (chips.length === 0) return null;
   return <span className="flex items-center gap-1.5">{chips}</span>;
+}
+
+/**
+ * Shown when the worktree has moved onto a branch the workspace doesn't
+ * track, such as a new branch stacked on the one it started on. Tracking it
+ * makes PR tracking, sync and archive follow the work.
+ */
+function BranchDrift({
+  workspaceId,
+  repo,
+  checkedOut,
+  onTracked,
+}: {
+  workspaceId: string;
+  repo: WorkspaceRepoDetail;
+  checkedOut: string;
+  onTracked: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const track = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const tracked = await trackCurrentBranch(workspaceId, repo.id);
+      // The branch has moved either way; only the follow-up PR search failed.
+      if (tracked.detectError) setError(`Couldn't search for PRs yet: ${tracked.detectError}`);
+      onTracked();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <span className="flex flex-wrap items-center gap-1.5" data-testid="branch-drift">
+      <span className="rounded bg-amber-900/40 px-1.5 py-0.5 text-amber-200">
+        On <span className="font-mono">{checkedOut}</span>, tracking{" "}
+        <span className="font-mono">{repo.branch}</span>
+      </span>
+      <button
+        type="button"
+        onClick={() => void track()}
+        disabled={busy}
+        title={`Track ${checkedOut} instead of ${repo.branch}. PRs from ${repo.branch} are unlinked and PRs are searched for again.`}
+        className="rounded border border-zinc-700 px-1.5 py-0.5 text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+      >
+        {busy ? "Tracking…" : "Track current branch"}
+      </button>
+      {error && (
+        <span role="alert" className="text-red-400">
+          {error}
+        </span>
+      )}
+    </span>
+  );
 }
 
 /** One line on what detection found, for the note beside its button. */
@@ -323,6 +373,14 @@ function PrRow({
         {pr.isDraft && (
           <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">draft</span>
         )}
+        {pr.reviewDecision === "approved" && (
+          <span className="rounded bg-emerald-900/50 px-1.5 py-0.5 text-emerald-200">approved</span>
+        )}
+        {pr.reviewDecision === "changes_requested" && (
+          <span className="rounded bg-amber-900/50 px-1.5 py-0.5 text-amber-200">
+            changes requested
+          </span>
+        )}
         {otherBranch && <span className="font-mono text-zinc-500">{otherBranch}</span>}
       </span>
       <span className={ROLLUP_COLOR[pr.checkRollup]}>{ROLLUP_LABEL[pr.checkRollup]}</span>
@@ -388,16 +446,23 @@ export default function WorkspacePrStatus({
   repo: WorkspaceRepoDetail;
   /** Prefix the block with the repo name (for multi-repo workspaces). */
   showRepoName: boolean;
-  /** Called after a PR is linked or unlinked, to re-read the workspace. */
+  /**
+   * Called after a PR is linked or unlinked, or the tracked branch changes, to
+   * re-read the workspace.
+   */
   onPrsChanged: () => void;
 }) {
   const sync = useRepoSync(workspaceId, repo.id);
+  const stackResource = useRepoStack(workspaceId, repo);
+  const stack = multiLayerStack(stackResource);
 
   return (
     <div className="space-y-1 text-xs">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {showRepoName && <span className="font-medium text-zinc-300">{repo.repo.name}</span>}
-        {repo.prs.length === 0 && (
+        {/* A stack's layers are PRs the poller may not have linked, so the
+            stack line below speaks for the repo instead. */}
+        {repo.prs.length === 0 && !stack && (
           <span className="text-zinc-500">
             {repo.prsPolledAt ? "No PR yet" : "PR not polled yet"}
           </span>
@@ -408,8 +473,24 @@ export default function WorkspacePrStatus({
           </span>
         )}
         {sync && <SyncChips sync={sync} />}
+        {sync?.checkedOutBranch && sync.checkedOutBranch !== repo.branch && (
+          <BranchDrift
+            workspaceId={workspaceId}
+            repo={repo}
+            checkedOut={sync.checkedOutBranch}
+            onTracked={onPrsChanged}
+          />
+        )}
         <LinkPrControl workspaceId={workspaceId} repo={repo} onLinked={onPrsChanged} />
       </div>
+      {stack && (
+        <WorkspaceStackLayer
+          repo={repo}
+          stack={stack}
+          refreshing={stackResource.refreshing}
+          onRefresh={() => void stackResource.refresh()}
+        />
+      )}
       {repo.prs.map((pr) => (
         <PrRow
           key={pr.prNumber}

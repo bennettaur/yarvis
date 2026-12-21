@@ -56,6 +56,16 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(try await list.secretStatus() == [SecretStatus(key: "github_token", present: true)])
     }
 
+    @Test func customProviderModelsKeepTheirTagsBothWays() async throws {
+        let (c, id) = client(200, #"[{"id":"p1","name":"n","baseUrl":"u","apiKind":"openai","models":[{"id":"w","capabilities":["stt"]}],"headerNames":[]}]"#)
+        let models = try await c.customProviders().first?.models
+        #expect(models == [CustomProviderModel(id: "w", capabilities: ["stt"])])
+        try await c.updateCustomProvider(id: "p1", CustomProviderInput(name: "n", baseUrl: "u", apiKind: "openai",
+                                                                        models: models ?? [], headerNames: []))
+        guard case .object(let body) = try sent(id, 1).body else { Issue.record("no body"); return }
+        #expect(body["models"] == .array([.object(["id": .string("w"), "capabilities": .array([.string("stt")])])]))
+    }
+
     @Test func clearingAnIntegrationSettingSendsNull() async throws {
         let (c, id) = client(200, "{}")
         _ = try await c.setIntegrationSetting("set_jira_email", nil)
@@ -327,9 +337,18 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(throws: SettingsFormError("Name and base URL are required.")) {
             try ProvidersRules.customProviderInput(name: " ", baseUrl: "x", apiKind: "openai", models: [], headerNames: []).get()
         }
+        let models = [CustomProviderModel(id: " a ", capabilities: ["stt"]), CustomProviderModel(id: " ", capabilities: ["chat"]),
+                      CustomProviderModel(id: "untagged", capabilities: [])]
         let input = try? ProvidersRules.customProviderInput(name: "n", baseUrl: "u", apiKind: "openai",
-                                                            models: [" a ", ""], headerNames: []).get()
-        #expect(input?.models == ["a"])
+                                                            models: models, headerNames: []).get()
+        #expect(input?.models == [CustomProviderModel(id: "a", capabilities: ["stt"])])
+    }
+
+    @Test func addsAProviderModelOnceAsAChatModel() {
+        let one = ProvidersRules.adding(" a ", to: [])
+        #expect(one == [CustomProviderModel(id: "a", capabilities: ["chat"])])
+        #expect(ProvidersRules.adding("a", to: one) == one)
+        #expect(ProvidersRules.adding("  ", to: one) == one)
     }
 
     @Test func flagsADecisionModelThatLostItsTagOrKey() {

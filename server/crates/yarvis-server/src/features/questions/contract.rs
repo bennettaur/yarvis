@@ -261,6 +261,15 @@ pub fn wait_input_schema() -> Value {
 
 pub const PENDING_MESSAGE: &str = "The user hasn't answered yet. Call wait_for_answer with this questionId to keep waiting, or carry on with work that doesn't depend on the answer and check back later.";
 
+/// What an MCP `ask_user` called with `wait: false` returns. The last
+/// sentence is the point of the mode: an open question goes back to the user
+/// through the inbox, not buried in a pull request's description.
+pub const NOT_WAITING_MESSAGE: &str = "Asked without waiting: the question is in the user's Yarvis inbox. Carry on with work that doesn't depend on it, and call list_questions later to pick up the answer. Before you finish or open a pull request, check list_questions again and act on any answers; list any question still unanswered as open rather than deciding it yourself.";
+
+/// [`NOT_WAITING_MESSAGE`] for a client Yarvis didn't launch, which can't
+/// call `list_questions` and picks the answer up by its questionId instead.
+pub const NOT_WAITING_UNVERIFIED_MESSAGE: &str = "Asked without waiting: the question is in the user's Yarvis inbox. Carry on with work that doesn't depend on it, and call wait_for_answer with this questionId when you need the answer; it returns the answer once there is one, or 'pending' again. Before you finish or open a pull request, check with wait_for_answer again and act on the answer; if it is still unanswered, list it as open rather than deciding it yourself.";
+
 /// What the agent gets back: the answers, a decline, or a pointer to keep
 /// waiting. The answers are not fenced as untrusted text: only the user can
 /// write them (the answer route needs a device token), and they are the
@@ -268,28 +277,7 @@ pub const PENDING_MESSAGE: &str = "The user hasn't answered yet. Call wait_for_a
 pub fn reply_payload(row: &AgentQuestion, pending_message: &str) -> Value {
     match row.status {
         QuestionStatus::Answered => {
-            let answers = row.answers.as_ref().map(|a| &a.0);
-            let answers: Vec<Value> = row
-                .questions
-                .0
-                .iter()
-                .enumerate()
-                .map(|(i, q)| {
-                    let answer = answers.and_then(|a| a.get(i));
-                    let mut out = json!({
-                        "question": q.question,
-                        "selected": answer.map(|a| a.selected.clone()).unwrap_or_default(),
-                    });
-                    if let Some(text) = answer
-                        .and_then(|a| a.text.as_deref())
-                        .filter(|t| !t.is_empty())
-                    {
-                        out["text"] = json!(text);
-                    }
-                    out
-                })
-                .collect();
-            json!({ "status": "answered", "answers": answers })
+            json!({ "status": "answered", "answers": answers_payload(row) })
         }
         QuestionStatus::Declined => json!({
             "status": "declined",
@@ -301,6 +289,58 @@ pub fn reply_payload(row: &AgentQuestion, pending_message: &str) -> Value {
             "message": pending_message,
         }),
     }
+}
+
+/// Each question beside the user's answer to it.
+fn answers_payload(row: &AgentQuestion) -> Vec<Value> {
+    let answers = row.answers.as_ref().map(|a| &a.0);
+    row.questions
+        .0
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let answer = answers.and_then(|a| a.get(i));
+            let mut out = json!({
+                "question": q.question,
+                "selected": answer.map(|a| a.selected.clone()).unwrap_or_default(),
+            });
+            if let Some(text) = answer
+                .and_then(|a| a.text.as_deref())
+                .filter(|t| !t.is_empty())
+            {
+                out["text"] = json!(text);
+            }
+            out
+        })
+        .collect()
+}
+
+/// One entry of `list_questions`: what was asked and where it stands. An
+/// answered question pairs each question with its answer; a pending or
+/// declined one lists the questions asked. Unfenced for the same reason as
+/// [`reply_payload`].
+pub fn question_summary(row: &AgentQuestion) -> Value {
+    let mut out = json!({
+        "questionId": row.id,
+        "task": row.context.task,
+        "status": row.status,
+        "askedAt": row.created_at,
+    });
+    if row.status == QuestionStatus::Answered {
+        out["answers"] = json!(answers_payload(row));
+    } else {
+        let asked: Vec<&str> = row
+            .questions
+            .0
+            .iter()
+            .map(|q| q.question.as_str())
+            .collect();
+        out["questions"] = json!(asked);
+    }
+    if let Some(answered_at) = row.answered_at {
+        out["answeredAt"] = json!(answered_at);
+    }
+    out
 }
 
 /// Whether `session_key` may wait on `row`'s answers: its own question, or a

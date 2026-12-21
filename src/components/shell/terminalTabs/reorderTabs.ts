@@ -32,3 +32,49 @@ export function reorderTabs<T extends { id: string }>(
   without.splice(insertAt, 0, tabs[fromIndex]);
   return without;
 }
+
+/**
+ * The order to save after a drag. `next` is the new order of the tabs shown;
+ * pinned tabs that aren't shown right now (their session ended, or hasn't
+ * started yet) keep their place from `prevOrder`, after the rightmost
+ * of the ids that preceded them there and are still in `next`, so they come back where the user left them. Regular
+ * tabs absent from `next` are closed, and drop out.
+ */
+export function saveStripOrder(next: string[], prevOrder: string[] | undefined): string[] {
+  if (!prevOrder?.length) return next;
+  const shown = new Set(next);
+  const saved = [...next];
+  let anchor = -1;
+  for (const id of prevOrder) {
+    if (shown.has(id)) {
+      anchor = Math.max(anchor, saved.indexOf(id));
+    } else if (id.startsWith("pinned:")) {
+      saved.splice(anchor + 1, 0, id);
+      anchor += 1;
+    }
+  }
+  return saved;
+}
+
+/**
+ * The ids of every tab in the strip, left to right, given the user's saved
+ * order. Pinned tabs and regular tabs share one order so a drag can put either
+ * kind anywhere. Ids the saved order doesn't know yet land where they did
+ * before it existed: a new pinned tab leads the strip, a new regular tab goes
+ * last. Saved ids that no longer exist are dropped.
+ */
+export function orderStripIds(
+  pinnedIds: string[],
+  tabIds: string[],
+  order: string[] | undefined,
+): string[] {
+  if (!order?.length) return [...pinnedIds, ...tabIds];
+  const live = new Set([...pinnedIds, ...tabIds]);
+  const saved = order.filter((id) => live.has(id));
+  const known = new Set(saved);
+  return [
+    ...pinnedIds.filter((id) => !known.has(id)),
+    ...saved,
+    ...tabIds.filter((id) => !known.has(id)),
+  ];
+}

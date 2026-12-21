@@ -11,7 +11,7 @@ import { openExternal } from "../../lib/url";
  * doesn't carry are left empty: the review view refetches the detail anyway, so
  * the only visible gap is a blank title for as long as that takes.
  */
-function toSummary(entry: StackEntry): PrSummary {
+export function stackEntrySummary(entry: StackEntry): PrSummary {
   return {
     ref: entry.ref,
     title: entry.title,
@@ -114,7 +114,7 @@ function StackRow({
 export default function PrStackList({
   stack,
   currentRef,
-  onOpen = (entry) => requestOpenPr(toSummary(entry)),
+  onOpen = (entry) => requestOpenPr(stackEntrySummary(entry)),
   rowAction,
 }: {
   stack: PrStack;

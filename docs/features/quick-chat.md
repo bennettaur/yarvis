@@ -37,6 +37,19 @@ treats it as data, not instructions.
 Only the PRs, Issues and Calendar views describe themselves in detail today.
 Other tabs only say which tab you're on.
 
+### In the Mac app
+
+The native Mac app opens Omni Chat as a floating panel over whatever app is
+in front when you press **Control+Shift+Space**. It needs no Accessibility
+permission. **Go → Omni Chat** and the Yarvis item in the menu bar open it
+too. Esc, New chat and links work as above, and a reply keeps streaming
+while it's hidden. Each message says which page the main window is on.
+
+The menu bar item shows how many things wait in the attention panel, and
+offers **Open Yarvis**, **Omni Chat** and **Attention**. A switch there turns
+the shortcut off on that Mac, for when another app wants the key. Send to
+heads down and voice are web-only for now.
+
 ### Send to heads down
 
 The **Send to heads down** button in the panel header (or **Cmd/Ctrl+Shift+H**)
@@ -82,6 +95,16 @@ strip brings it back. Your open tabs and whether the sidebar is showing are
 remembered across restarts. Chats from before tabs existed are named the same
 way, from their first message. Chat names also show in Telegram's `/chats`
 list.
+
+In the native Mac app the Chat page adds a few things. **Cmd+T** opens a new
+tab, **Cmd+W** closes the current one, **Control+Tab** and
+**Control+Shift+Tab** switch tabs, and **Cmd+L** puts the cursor in the message
+box. Tabs can be dragged to reorder them, and right-clicking one offers
+**Close** and **Close Others**. The Chats sidebar has a search box, can be
+widened by dragging its edge, and right-clicking a chat offers **Open**,
+**Close Tab** and **Copy Title**. Every message has a copy button, and
+right-clicking one offers **Copy**, plus **Edit** and **Resend** on your own
+messages.
 
 The toolbar under the message box holds the rest:
 

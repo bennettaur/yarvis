@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use yarvis_forge::types::pr::AllPrFiles;
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
@@ -64,6 +65,7 @@ fn report() -> Value {
             // The flag repeats the tests finding at line 2, so the server drops it.
             {
                 "path": "src/a.ts",
+                "purpose": "Changes a.",
                 "reason": "the change",
                 "flags": [{ "note": "b is never read; check it is used", "line": 2 }],
             },
@@ -1094,6 +1096,7 @@ async fn starts_one_run_per_section_for_concurrent_requests_and_serves_it_agains
         done["report"]["mustRead"],
         json!([{
             "path": "src/a.ts",
+            "purpose": "Changes a.",
             "reason": "the change",
             "why": "",
             "flags": [{ "note": "b is never read; check it is used", "line": 2 }],
@@ -1735,8 +1738,11 @@ impl PrCodeSource for EvidenceSource {
         detail.checks = vec![failing_check()];
         stubbed(detail)
     }
-    fn files(&self) -> SourceResult<'_, Vec<PrFile>> {
-        stubbed(Vec::new())
+    fn files(&self) -> SourceResult<'_, AllPrFiles> {
+        stubbed(AllPrFiles {
+            files: Vec::new(),
+            incomplete: false,
+        })
     }
     fn file_diff<'a>(&'a self, _path: &'a str) -> SourceResult<'a, PrFile> {
         Box::pin(async { Err(PrSourceError::Failed("not stubbed".into())) })

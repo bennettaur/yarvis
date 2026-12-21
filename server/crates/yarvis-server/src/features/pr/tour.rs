@@ -1121,7 +1121,7 @@ pub async fn generate_tour(
     options: GenerateTourOptions,
 ) -> Result<GenerateTourResult, String> {
     let detail = source.detail().await.map_err(|e| e.to_string())?;
-    let files = source.files().await.map_err(|e| e.to_string())?;
+    let files = source.files().await.map_err(|e| e.to_string())?.files;
     let changed: Arc<HashSet<String>> =
         Arc::new(files.iter().map(|f| f.filename.clone()).collect());
     let graph = SharedGraph::default();
