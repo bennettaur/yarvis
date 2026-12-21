@@ -271,8 +271,8 @@ pub mod testing {
 
     const PREFIX: &str = "yarvis_dbtest_";
 
-    /// The app's schema in a clone. Not `public`, so a query that names no
-    /// schema and one that names the wrong one both still fail.
+    /// The app's schema in a clone. Not `public`, so code that wrongly names
+    /// `public` still fails a test.
     const CLONE_SCHEMA: &str = "yarvis_dbtest";
 
     /// Schemas older than this are dropped when a test starts, so the ones a

@@ -36,7 +36,7 @@ this file.
 
 | What | Where |
 | --- | --- |
-| App data (the old Drizzle schema): pool, migrations, test schemas, `Timestamp` | `server/crates/yarvis-db` |
+| App data (the old Drizzle schema): pool, migrations, test databases, `Timestamp` | `server/crates/yarvis-db` |
 | LLM providers, tool loop, streaming, embeddings (replaces the AI SDK) | `server/crates/yarvis-llm` |
 | A feature's service and routes (the old `sidecar/src/<module>/`) | `server/crates/yarvis-server/src/features/<module>.rs`, or a folder for a big one |
 | Its tests | `server/crates/yarvis-server/tests/app/<module>.rs`, added to `tests/app/main.rs` |

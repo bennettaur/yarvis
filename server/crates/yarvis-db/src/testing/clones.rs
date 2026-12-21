@@ -120,16 +120,18 @@ impl std::fmt::Display for Name {
 /// when it passes, fails or panics. So call this from the test itself, not
 /// from a thread that ends before the test does.
 pub async fn cloned_database(contents: &[Vec<u8>], build: impl AsyncFn(String)) -> String {
-    let hash = hash(contents);
+    let hash = hash_of(contents);
     let mut admin = PgConnection::connect(&test_database_url())
         .await
         .expect("couldn't connect to TEST_DATABASE_URL");
-    let clone = Name::random(Kind::Clone).to_string();
+    let clone = Name::random(Kind::Clone);
     drop_at_thread_end(&clone);
     for _ in 0..CLONE_TRIES {
-        let template = match find_template(&mut admin, &hash).await {
+        let names = databases(&mut admin).await;
+        drop_stale(&mut admin, &names).await;
+        let template = match find_template(names, &hash) {
             Some(template) => template,
-            None => build_template(&mut admin, &hash, &build).await,
+            None => find_or_build_template(&mut admin, &hash, &build).await,
         };
         // Holds up better than the default (`WAL_LOG`) when many tests clone at
         // once: 16 at a time, a clone and its drop took half as long.
@@ -150,25 +152,30 @@ pub async fn cloned_database(contents: &[Vec<u8>], build: impl AsyncFn(String)) 
     panic!("the template database kept disappearing");
 }
 
-/// The template for `hash`, if there is one. Drops what killed runs left.
-async fn find_template(admin: &mut PgConnection, hash: &str) -> Option<Name> {
-    // Only this role's, as another role's can't be cloned or dropped.
+/// Every database this module made. Only this role's, as another role's can't
+/// be cloned or dropped.
+async fn databases(admin: &mut PgConnection) -> Vec<Name> {
     let names: Vec<String> = sqlx::query_scalar(
         "SELECT datname::text FROM pg_database
          WHERE datname LIKE 'yarvis\\_testdb\\_%' AND pg_get_userbyid(datdba) = current_user",
     )
-    .fetch_all(&mut *admin)
+    .fetch_all(admin)
     .await
     .expect("couldn't list the test databases");
-    let (stale, live): (Vec<Name>, Vec<Name>) = names
-        .iter()
-        .filter_map(|name| Name::parse(name))
-        .partition(Name::is_stale);
-    for name in stale {
-        drop_if_unused(admin, &name).await;
+    names.iter().filter_map(|name| Name::parse(name)).collect()
+}
+
+/// Drops what killed runs left, and templates nobody has rebuilt for a day.
+async fn drop_stale(admin: &mut PgConnection, names: &[Name]) {
+    for name in names.iter().filter(|name| name.is_stale()) {
+        drop_if_unused(admin, name).await;
     }
-    live.into_iter()
-        .filter(|name| name.kind == Kind::Template && name.hex == hash)
+}
+
+fn find_template(names: Vec<Name>, hash: &str) -> Option<Name> {
+    names
+        .into_iter()
+        .filter(|name| name.kind == Kind::Template && name.hex == hash && !name.is_stale())
         .max_by_key(|name| name.created_ms)
 }
 
@@ -188,7 +195,7 @@ async fn drop_if_unused(admin: &mut PgConnection, name: &Name) {
     }
 }
 
-async fn build_template(
+async fn find_or_build_template(
     admin: &mut PgConnection,
     hash: &str,
     build: &impl AsyncFn(String),
@@ -200,10 +207,11 @@ async fn build_template(
         .await
         .unwrap();
     // Another test may have built it while this one waited.
-    let template = match find_template(admin, hash).await {
+    let names = databases(admin).await;
+    let template = match find_template(names, hash) {
         Some(template) => template,
         None => {
-            let building = Name::random(Kind::Build).to_string();
+            let building = Name::random(Kind::Build);
             drop_at_thread_end(&building);
             run(admin, format!("CREATE DATABASE \"{building}\""))
                 .await
@@ -229,7 +237,7 @@ async fn build_template(
     template
 }
 
-fn hash(contents: &[Vec<u8>]) -> String {
+fn hash_of(contents: &[Vec<u8>]) -> String {
     let mut hasher = Sha256::new();
     for part in contents {
         hasher.update((part.len() as u64).to_le_bytes());
@@ -253,9 +261,9 @@ fn is_missing_database(e: &sqlx::Error) -> bool {
 }
 
 /// `TEST_DATABASE_URL` with another database's name.
-fn url_of(database: &str) -> String {
+fn url_of(database: &Name) -> String {
     let mut url = url::Url::parse(&test_database_url()).expect("TEST_DATABASE_URL isn't a URL");
-    url.set_path(database);
+    url.set_path(&database.to_string());
     url.into()
 }
 
@@ -270,7 +278,7 @@ thread_local! {
 /// libtest runs each test on a thread of its own and waits for that thread,
 /// so this also covers a failed test, and needs nothing from the tests. A
 /// name that no longer exists by then is ignored.
-fn drop_at_thread_end(name: &str) {
+fn drop_at_thread_end(name: &Name) {
     DROP_AT_THREAD_END.with_borrow_mut(|names| names.0.push(name.to_string()));
 }
 
@@ -344,7 +352,8 @@ mod tests {
 
     async fn drop_template(contents: &[Vec<u8>]) {
         let mut admin = PgConnection::connect(&test_database_url()).await.unwrap();
-        let template = find_template(&mut admin, &hash(contents)).await.unwrap();
+        let names = databases(&mut admin).await;
+        let template = find_template(names, &hash_of(contents)).unwrap();
         run(&mut admin, format!("DROP DATABASE \"{template}\""))
             .await
             .unwrap();
@@ -377,7 +386,7 @@ mod tests {
     fn the_hash_changes_with_any_part_and_where_parts_split() {
         let of = |parts: &[&str]| {
             let parts: Vec<_> = parts.iter().map(|p| p.as_bytes().to_vec()).collect();
-            hash(&parts)
+            hash_of(&parts)
         };
         assert_eq!(of(&["ab", "c"]), of(&["ab", "c"]));
         assert_ne!(of(&["ab", "c"]), of(&["ab", "d"]));
@@ -452,7 +461,33 @@ mod tests {
         .unwrap_err();
         assert!(!exists(&receiver.recv().unwrap()).await);
         let mut admin = PgConnection::connect(&test_database_url()).await.unwrap();
-        assert_eq!(find_template(&mut admin, &hash(&contents)).await, None);
+        let names = databases(&mut admin).await;
+        assert_eq!(find_template(names, &hash_of(&contents)), None);
+    }
+
+    #[test]
+    fn only_a_finished_and_recent_template_with_the_hash_is_cloned() {
+        let hash = "0123456789abcdef";
+        let named = |kind| Name::new(kind, hash.to_string());
+        let find = |names| find_template(names, hash);
+        assert_eq!(find(vec![named(Kind::Build), named(Kind::Clone)]), None);
+        assert_eq!(find(vec![Name::random(Kind::Template)]), None);
+        let old = Name {
+            created_ms: 1,
+            ..named(Kind::Template)
+        };
+        assert_eq!(find(vec![old]), None);
+        assert!(find(vec![named(Kind::Template)]).is_some());
+    }
+
+    /// What `cloned_database` tries again after.
+    #[tokio::test]
+    async fn cloning_a_template_that_vanished_is_a_missing_database() {
+        let mut admin = PgConnection::connect(&test_database_url()).await.unwrap();
+        let (clone, gone) = (Name::random(Kind::Clone), Name::random(Kind::Template));
+        let sql = format!("CREATE DATABASE \"{clone}\" TEMPLATE \"{gone}\" STRATEGY FILE_COPY");
+        let error = run(&mut admin, sql).await.unwrap_err();
+        assert!(is_missing_database(&error), "{error}");
     }
 
     #[test]
@@ -478,7 +513,8 @@ mod tests {
         run(&mut admin, format!("CREATE DATABASE \"{old}\""))
             .await
             .unwrap();
-        find_template(&mut admin, "").await;
+        let names = databases(&mut admin).await;
+        drop_stale(&mut admin, &names).await;
         assert!(!exists(&old).await);
     }
 
@@ -487,13 +523,11 @@ mod tests {
         let mut admin = PgConnection::connect(&test_database_url()).await.unwrap();
         // A recent name, so no other test's sweep takes it first.
         let name = Name::random(Kind::Clone);
-        drop_at_thread_end(&name.to_string());
+        drop_at_thread_end(&name);
         run(&mut admin, format!("CREATE DATABASE \"{name}\""))
             .await
             .unwrap();
-        let user = PgConnection::connect(&url_of(&name.to_string()))
-            .await
-            .unwrap();
+        let user = PgConnection::connect(&url_of(&name)).await.unwrap();
         drop_if_unused(&mut admin, &name).await;
         assert!(exists(&name.to_string()).await);
         drop(user);

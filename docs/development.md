@@ -102,7 +102,8 @@ gets a database of its own beside that one:
 
 - The first test to need a set of migrations runs them once, in a template
   database (`yarvis_testdb_template_<time>_<hash>`). The hash is of the
-  migrations, so a changed one gets a new template.
+  migrations, so a changed one gets a new template. After changing the code
+  that runs them, drop the template by hand.
 - Each test clones the template (`yarvis_testdb_clone_<time>_<random>`) and
   drops its clone when it ends, passed or failed. A clone is about 12 MB.
 - A killed run can't drop its clones. Later tests drop clones older than an
