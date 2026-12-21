@@ -1,5 +1,6 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { usePrDetail } from "../../../lib/pr/cache";
+import { toFileLines } from "../../../lib/pr/expand";
 import type { PrRef, SeenCommits } from "../../../lib/pr/types";
 import InsightBlock from "../../pr/InsightCards";
 import { LineCommentBlock, useLineComments } from "../../pr/LineComments";
@@ -57,7 +58,13 @@ export function useFileAnnotations({
     () => ({ filename: path, status: "", additions: 0, deletions: 0, patch: null }),
     [path],
   );
-  const comments = useLineComments(prRef, file, inline, seen);
+  // Without "\r", so a CRLF file's suggestion carries the code alone.
+  const headLines = useMemo(
+    () => toFileLines(headContent).map((line) => line.replace(/\r$/, "")),
+    [headContent],
+  );
+  const newLineText = useCallback((line: number) => headLines[line - 1], [headLines]);
+  const comments = useLineComments(prRef, file, inline, seen, newLineText);
   const outdatedActions = useThreadActions(prRef, outdated);
   const insights = useReviewInsights(prRef);
   const [notice, setNotice] = useState<string | null>(null);

@@ -257,6 +257,26 @@ public struct PrCheck: Codable, Sendable, Equatable, Hashable {
     public var status: String
     public var conclusion: String?
     public var url: String?
+    /// GitHub's id for a check run; for an Actions check, also its job's id.
+    public var checkRunId: Int? = nil
+}
+
+/// One failed job's log, or why there isn't one (`GET /api/pr/check-log`).
+public struct FailedJobLog: Decodable, Sendable, Equatable {
+    public var checkRunId: Int
+    public var name: String
+    public var url: String?
+    /// The step `log` comes from; nil when it is the end of the whole job's log.
+    public var step: String?
+    public var log: String?
+    /// Earlier lines were left out.
+    public var truncated: Bool
+    public var unavailable: String?
+}
+
+public struct FailedCiLogs: Decodable, Sendable, Equatable {
+    public var logs: [FailedJobLog]
+    public var omitted: Int
 }
 
 /// `pending` covers both "requested, not yet reviewed" and a reset vote;

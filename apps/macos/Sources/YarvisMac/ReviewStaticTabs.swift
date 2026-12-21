@@ -107,7 +107,7 @@ struct ReviewChecksTab: View {
                 ReviewSectionTitle("Checks")
                 PrChecksCount(checks: detail.checks)
             }
-            PrChecksList(detail: detail)
+            PrChecksList(detail: detail, ref: context.pr.ref, client: context.client)
         }
     }
 
@@ -133,8 +133,12 @@ struct PrChecksCount: View {
 }
 
 /// A PR's checks, each linking to its run. Also the PRs page's Checks section.
+/// A failed GitHub Actions check can show its log in place.
 struct PrChecksList: View {
     let detail: PrDetail
+    let ref: PrRef
+    let client: YarvisClient
+    @State private var openLog: Int?
 
     var body: some View {
         if detail.checksUnavailable == true {
@@ -157,6 +161,70 @@ struct PrChecksList: View {
                 Spacer()
                 Text(checkOutcome(check)).font(.caption).foregroundStyle(.secondary)
                 if let url = clipboardSafeURL(check.url) { CopyButton(text: url, help: "Copy the check's link") }
+                if let runId = checkLogRunId(ref, check) {
+                    Button(openLog == runId ? "Hide log" : "View log") {
+                        openLog = openLog == runId ? nil : runId
+                    }
+                    .controlSize(.small)
+                    .help("Show the failing step's output")
+                }
+            }
+            if let runId = checkLogRunId(ref, check), openLog == runId {
+                CheckLogView(ref: ref, checkRunId: runId, client: client)
+            }
+        }
+    }
+}
+
+/// The failing step's output of one failed check, read through the server,
+/// which trims it to the step's last lines and redacts credentials.
+struct CheckLogView: View {
+    let ref: PrRef
+    let checkRunId: Int
+    let client: YarvisClient
+    @State private var log: FailedJobLog?
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+            } else if let log {
+                if let text = log.log {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text((log.step.map { "Step “\($0)”" } ?? "End of the job's log")
+                                + (log.truncated ? " · last lines only" : ""))
+                                .font(.caption).foregroundStyle(.secondary)
+                            CopyButton(text: text, help: "Copy the log")
+                        }
+                        ScrollView {
+                            Text(text)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6)
+                        }
+                        .frame(maxHeight: 320)
+                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                } else {
+                    Text(log.unavailable ?? "No log to show.").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Reading the log…").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.leading, 22)
+        .task(id: checkRunId) {
+            do {
+                log = try await client.checkLog(ref, checkRunId: checkRunId)
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
             }
         }
     }

@@ -159,7 +159,7 @@ async fn falls_back_to_the_workspace_claude_key_outside_a_yarvis_pty() {
 fn reads_the_port_and_token_from_the_environment_not_from_disk() {
     let command =
         attention_hook_command(WORKSPACE_ID, &fallback(), AttentionHookKind::Idle).unwrap();
-    assert!(command.contains("${YARVIS_SIDECAR_PORT}"));
+    assert!(command.contains("${YARVIS_SERVER_PORT}"));
     assert!(command.contains("${YARVIS_ATTENTION_TOKEN}"));
 }
 
@@ -167,7 +167,7 @@ fn reads_the_port_and_token_from_the_environment_not_from_disk() {
 
 fn session_env(port: u16) -> HashMap<&'static str, String> {
     HashMap::from([
-        ("YARVIS_SIDECAR_PORT", port.to_string()),
+        ("YARVIS_SERVER_PORT", port.to_string()),
         ("YARVIS_ATTENTION_TOKEN", "scoped".to_string()),
         ("YARVIS_SESSION_KEY", format!("ws:{WORKSPACE_ID}/t1/p1")),
         ("YARVIS_SESSION_TOKEN", "pty-token".to_string()),
@@ -219,7 +219,7 @@ async fn prints_nothing_and_exits_cleanly_when_the_server_refuses() {
 #[tokio::test]
 async fn prints_nothing_without_a_session_variable_without_calling_anything() {
     for unset in [
-        "YARVIS_SIDECAR_PORT",
+        "YARVIS_SERVER_PORT",
         "YARVIS_SESSION_KEY",
         "YARVIS_SESSION_TOKEN",
     ] {
@@ -270,7 +270,7 @@ fn session_start_input() -> Value {
 async fn run_registration_hook(env: &[(&'static str, &str)]) -> (HookServer, i32) {
     let server = HookServer::start(StatusCode::NO_CONTENT, None).await;
     let mut vars = HashMap::from([
-        ("YARVIS_SIDECAR_PORT", server.port.to_string()),
+        ("YARVIS_SERVER_PORT", server.port.to_string()),
         ("YARVIS_ATTENTION_TOKEN", "tok".to_string()),
         ("YARVIS_SESSION_TOKEN", "session-tok".to_string()),
     ]);
@@ -339,7 +339,7 @@ fn refuses_to_embed_a_workspace_id_the_shell_would_scan() {
 async fn run_activity_hook(env: &[(&'static str, &str)]) -> HookServer {
     let server = HookServer::start(StatusCode::NO_CONTENT, None).await;
     let mut vars = HashMap::from([
-        ("YARVIS_SIDECAR_PORT", server.port.to_string()),
+        ("YARVIS_SERVER_PORT", server.port.to_string()),
         ("YARVIS_ATTENTION_TOKEN", "tok".to_string()),
     ]);
     vars.extend(env.iter().map(|(k, v)| (*k, v.to_string())));
@@ -789,10 +789,86 @@ fn writes_the_settings_at_the_workspace_root_keeping_the_users_keys() {
         id: WORKSPACE_ID.into(),
         root_path: root.clone(),
         repos: vec![],
+        denied_tools: Vec::new(),
+        code_in_container: false,
     });
     let written: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
             .unwrap();
     assert_eq!(written["permissions"], json!({ "allow": ["Bash"] }));
     assert!(written["hooks"]["SessionStart"].is_array());
+}
+
+#[test]
+fn a_workspaces_denied_tools_join_the_users_deny_rules_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::write(
+        root.join(".claude/settings.json"),
+        r#"{"permissions":{"allow":["Read"],"deny":["WebFetch"]}}"#,
+    )
+    .unwrap();
+    let settings = WorkspaceForSettings {
+        id: WORKSPACE_ID.into(),
+        root_path: root.clone(),
+        repos: vec![],
+        denied_tools: vec!["Bash".into(), "WebFetch".into()],
+        code_in_container: false,
+    };
+    // Written twice, as a re-provision does.
+    write_claude_settings(&settings);
+    write_claude_settings(&settings);
+    let written: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        written["permissions"],
+        json!({ "allow": ["Read"], "deny": ["WebFetch", "Bash"] })
+    );
+}
+
+#[test]
+fn a_denied_read_of_a_home_path_also_goes_in_the_sandbox_deny_read_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let settings = WorkspaceForSettings {
+        id: WORKSPACE_ID.into(),
+        root_path: root.clone(),
+        repos: vec![],
+        denied_tools: yarvis_server::features::factory::app_identity::BUILDER_DENIED_READS
+            .map(String::from)
+            .into(),
+        code_in_container: false,
+    };
+    write_claude_settings(&settings);
+    write_claude_settings(&settings);
+    let written: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    let deny = written["permissions"]["deny"].as_array().unwrap();
+    assert!(deny.contains(&json!("Read(~/.config/gh/**)")), "{deny:?}");
+    assert!(
+        deny.contains(&json!("Read(~/.git-credentials)")),
+        "{deny:?}"
+    );
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let deny_read: Vec<&str> = written["sandbox"]["filesystem"]["denyRead"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for path in [".config/gh", ".git-credentials", ".config/git/credentials"] {
+        let full = home.join(path);
+        let count = deny_read
+            .iter()
+            .filter(|p| **p == full.to_str().unwrap())
+            .count();
+        assert_eq!(count, 1, "{deny_read:?}");
+    }
+    assert!(
+        deny_read.iter().all(|p| !p.contains('*')),
+        "globs stay with the Read rules: {deny_read:?}"
+    );
 }

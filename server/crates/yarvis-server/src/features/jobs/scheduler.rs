@@ -21,7 +21,8 @@ use yarvis_llm::error::redact_secrets;
 
 use super::schedule::{JobSchedule, is_due};
 use super::store::{
-    DEFAULT_LEASE, FinishJob, FinishStatus, claim_job, finish_job, get_job_run, list_job_runs,
+    DEFAULT_LEASE, FinishJob, FinishStatus, anchor_job, claim_job, finish_job, get_job_run,
+    list_job_runs,
 };
 use crate::AppState;
 use crate::features::activity::ActivityType;
@@ -239,7 +240,17 @@ pub async fn tick(
         // Read before claiming: the claim writes `last_started_at`, so asking
         // afterwards would always look due.
         let last = match get_job_run(&db, &job.name).await {
-            Ok(run) => run.and_then(|r| r.last_started_at).map(|t| t.0),
+            Ok(run) => match run.and_then(|r| r.last_started_at).map(|t| t.0) {
+                // A cron job with no anchor would never come due. Jobs saved
+                // by builds that didn't anchor on create are like that.
+                None if matches!(job.schedule, JobSchedule::Cron(_)) => {
+                    if let Err(e) = anchor_job(&db, &job.name).await {
+                        tracing::error!("[jobs] couldn't anchor {}'s schedule: {e}", job.name);
+                    }
+                    continue;
+                }
+                last => last,
+            },
             Err(e) => {
                 tracing::error!("[jobs] couldn't read {}'s last run: {e}", job.name);
                 None

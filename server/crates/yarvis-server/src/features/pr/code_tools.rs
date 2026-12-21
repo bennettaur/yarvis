@@ -156,8 +156,9 @@ fn list_changed_files(source: Arc<dyn PrCodeSource>) -> Arc<dyn Tool> {
         move |_, _| {
             let source = source.clone();
             async move {
-                let files = source.files().await.map_err(failed)?;
-                let files: Vec<Value> = files
+                let listed = source.files().await.map_err(failed)?;
+                let files: Vec<Value> = listed
+                    .files
                     .into_iter()
                     .map(|f| {
                         json!({
@@ -168,7 +169,14 @@ fn list_changed_files(source: Arc<dyn PrCodeSource>) -> Arc<dyn Tool> {
                         })
                     })
                     .collect();
-                Ok(json!({ "files": files }))
+                let mut result = json!({ "files": files });
+                if listed.incomplete {
+                    result["incomplete"] = json!(true);
+                    result["note"] = json!(
+                        "The provider cut this list short. The pull request changes more files than these."
+                    );
+                }
+                Ok(result)
             }
             .boxed()
         },

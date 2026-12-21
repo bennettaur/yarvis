@@ -44,12 +44,22 @@ pub(crate) fn settings_view(detail: &WorkspaceDetail) -> WorkspaceForSettings {
                     .collect(),
             })
             .collect(),
+        denied_tools: detail.denied_tools.clone(),
+        code_in_container: detail.workspace.code_in_container,
     }
 }
 
 /// (Re)writes the workspace root's `.mcp.json`. The channel relay is added
 /// only while channel messaging is on.
-pub fn write_mcp_config(root: &Path, workspace_id: Uuid, channel_messaging: bool) {
+pub fn write_mcp_config(detail: &WorkspaceDetail, channel_messaging: bool) {
+    if detail.workspace.code_in_container {
+        tracing::debug!(
+            "[workspaces] not writing .mcp.json for container build {}",
+            detail.id
+        );
+        return;
+    }
+    let (root, workspace_id) = (Path::new(&detail.root_path), detail.id);
     let relay = if channel_messaging {
         match current_relay_command() {
             Ok(relay) => Some(relay),
@@ -64,26 +74,27 @@ pub fn write_mcp_config(root: &Path, workspace_id: Uuid, channel_messaging: bool
     mcp_config::write_mcp_config(root, &workspace_id.to_string(), relay.as_ref());
 }
 
-/// Points the channel relay in each open workspace's `.mcp.json` at this
-/// server, for files an earlier release wrote (or this server at another
-/// path), and drops it where channel messaging is off. Runs before
-/// sessions resume, since a resumed session reads the file as it starts.
-pub async fn refresh_channel_relays(state: &AppState) -> Result<usize, String> {
+/// Brings each open workspace's `.mcp.json` up to date: files an earlier
+/// release wrote, a channel relay naming this server at another path, and a
+/// relay left in while channel messaging is off. Runs before sessions resume,
+/// since a resumed session reads the file as it starts.
+pub async fn refresh_mcp_configs(state: &AppState) -> Result<usize, String> {
     let relay = if crate::features::channel::channel_messaging_enabled(state) {
         Some(current_relay_command().map_err(|e| e.to_string())?)
     } else {
         None
     };
     let pool = state.db.pool().map_err(|e| e.to_string())?;
-    let rows: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT id, root_path FROM workspaces WHERE archived_at IS NULL")
-            .fetch_all(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, root_path FROM workspaces WHERE archived_at IS NULL AND NOT code_in_container",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || {
         rows.iter()
             .filter(|(id, root)| {
-                mcp_config::refresh_channel_relay(Path::new(root), &id.to_string(), relay.as_ref())
+                mcp_config::refresh_mcp_config(Path::new(root), &id.to_string(), relay.as_ref())
             })
             .count()
     })

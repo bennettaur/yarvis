@@ -132,6 +132,9 @@ struct ReviewReportView: View {
             ForEach(mustRead, id: \.self) { m in
                 VStack(alignment: .leading, spacing: 2) {
                     location(m.path, m.lines?.start, suffix: rangeSuffix(m.lines))
+                    if let purpose = m.purpose, !purpose.isEmpty {
+                        Text("What it does: \(purpose)").font(.callout)
+                    }
                     Text(m.reason).font(.callout).strikethrough(ctx.viewed.contains(m.path))
                     ForEach(Array((m.flags ?? []).enumerated()), id: \.offset) { _, f in
                         HStack(alignment: .firstTextBaseline, spacing: 4) {

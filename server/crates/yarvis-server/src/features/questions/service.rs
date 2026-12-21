@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::json;
-use sqlx::PgPool;
 use sqlx::types::Json;
+use sqlx::{PgExecutor, PgPool};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
@@ -111,18 +111,74 @@ fn question_nav_target(
 /// comes from a request header, and a question with no workspace is still
 /// answerable.
 pub async fn ask_questions(db: &PgPool, input: AskQuestions) -> sqlx::Result<AgentQuestion> {
-    let workspace: Option<(Uuid, String)> = match input.workspace_id {
+    let workspace = find_workspace(db, input.workspace_id).await?;
+    let row = insert_question(db, &input, workspace.as_ref().map(|(id, _)| *id)).await?;
+    ring_bell(db, input, workspace, row).await
+}
+
+/// [`ask_questions`], unless the scope the question would join already has
+/// `max_open` unanswered: a session's own questions, or, with no session,
+/// the sessionless questions of the workspace it is stored under. `None`
+/// when it is refused. The count and the insert hold a lock on the scope, so
+/// concurrent asks take turns instead of all passing the count.
+pub async fn ask_questions_capped(
+    db: &PgPool,
+    input: AskQuestions,
+    max_open: i64,
+) -> sqlx::Result<Option<AgentQuestion>> {
+    let mut tx = db.begin().await?;
+    let workspace = find_workspace(&mut *tx, input.workspace_id).await?;
+    let workspace_id = workspace.as_ref().map(|(id, _)| *id);
+    let scope = match (&input.session_key, workspace_id) {
+        (Some(key), _) => format!("agent-questions:session:{key}"),
+        (None, Some(id)) => format!("agent-questions:workspace:{id}"),
+        (None, None) => "agent-questions:sessionless".to_string(),
+    };
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(&scope)
+        .execute(&mut *tx)
+        .await?;
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_questions
+         WHERE status = 'pending' AND CASE
+             WHEN $1::text IS NOT NULL THEN session_key = $1
+             ELSE session_key IS NULL AND workspace_id IS NOT DISTINCT FROM $2
+         END",
+    )
+    .bind(&input.session_key)
+    .bind(workspace_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if open >= max_open {
+        return Ok(None);
+    }
+    let row = insert_question(&mut *tx, &input, workspace_id).await?;
+    tx.commit().await?;
+    ring_bell(db, input, workspace, row).await.map(Some)
+}
+
+/// The workspace's id and name, or `None` when `id` names none.
+async fn find_workspace(
+    db: impl PgExecutor<'_>,
+    id: Option<Uuid>,
+) -> sqlx::Result<Option<(Uuid, String)>> {
+    match id {
         Some(id) => {
             sqlx::query_as("SELECT id, name FROM workspaces WHERE id = $1")
                 .bind(id)
                 .fetch_optional(db)
-                .await?
+                .await
         }
-        None => None,
-    };
-    let workspace_id = workspace.as_ref().map(|(id, _)| *id);
+        None => Ok(None),
+    }
+}
 
-    let row: AgentQuestion = sqlx::query_as(
+async fn insert_question(
+    db: impl PgExecutor<'_>,
+    input: &AskQuestions,
+    workspace_id: Option<Uuid>,
+) -> sqlx::Result<AgentQuestion> {
+    sqlx::query_as(
         "INSERT INTO agent_questions (session_key, workspace_id, context, questions)
          VALUES ($1, $2, $3, $4) RETURNING *",
     )
@@ -131,8 +187,17 @@ pub async fn ask_questions(db: &PgPool, input: AskQuestions) -> sqlx::Result<Age
     .bind(Json(&input.context))
     .bind(Json(&input.questions))
     .fetch_one(db)
-    .await?;
+    .await
+}
 
+/// Raises a stored question's attention item.
+async fn ring_bell(
+    db: &PgPool,
+    input: AskQuestions,
+    workspace: Option<(Uuid, String)>,
+    row: AgentQuestion,
+) -> sqlx::Result<AgentQuestion> {
+    let workspace_id = workspace.as_ref().map(|(id, _)| *id);
     let from_yarvis = input.from == Asker::Yarvis;
     let (source, category, title, nav_target) = if from_yarvis {
         (
@@ -191,6 +256,22 @@ pub async fn list_pending_questions(
          ORDER BY created_at",
     )
     .bind(session_key)
+    .fetch_all(db)
+    .await
+}
+
+/// A session's most recent questions, whatever their status, newest first.
+pub async fn list_recent_questions(
+    db: &PgPool,
+    session_key: &str,
+    limit: i64,
+) -> sqlx::Result<Vec<AgentQuestion>> {
+    sqlx::query_as(
+        "SELECT * FROM agent_questions WHERE session_key = $1
+         ORDER BY created_at DESC LIMIT $2",
+    )
+    .bind(session_key)
+    .bind(limit)
     .fetch_all(db)
     .await
 }
