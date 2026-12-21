@@ -295,7 +295,7 @@ mod github_client_rate_limiting {
 
     /// A REST-only read, so these exercise the backoff without a GraphQL fallback in the way.
     async fn rest_read(gh: &GithubClient) -> Result<Vec<crate::types::pr::PrFile>, ClientError> {
-        gh.pr_files("o", "r", 1).await
+        Ok(gh.all_pr_files("o", "r", 1).await?.files)
     }
 
     #[tokio::test]

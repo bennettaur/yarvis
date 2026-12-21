@@ -68,7 +68,18 @@ fn value(v: impl serde::Serialize) -> Result<Option<Value>, ApiError> {
 /// Runs a command [`scope_of`] knows, after the caller has checked its scope.
 /// A command's own failure comes back as `400` with the message in `error`,
 /// since the UI shows it to the user.
-pub async fn run(pty: &PtyManager, command: &str, args: Value) -> Result<Option<Value>, ApiError> {
+/// `builder` is how an agent session in the workspace a `pty_start_claude`
+/// spawns into launches (a factory builder on the GitHub App, locked or not),
+/// as the server read it from the database. `None` for every other command;
+/// `pty_start_claude` refuses to start without it, since a session the user
+/// starts there becomes the builder and must not get their `gh`, SSH agent,
+/// signing or settings.
+pub async fn run(
+    pty: &PtyManager,
+    command: &str,
+    args: Value,
+    builder: Option<super::FactoryBuilder>,
+) -> Result<Option<Value>, ApiError> {
     let pty = pty.clone();
     let blocking = |f: Box<dyn FnOnce() -> Result<Option<Value>, ApiError> + Send>| async move {
         tokio::task::spawn_blocking(f)
@@ -116,6 +127,9 @@ pub async fn run(pty: &PtyManager, command: &str, args: Value) -> Result<Option<
             let p: StartClaude = parse(args)?;
             crate::features::core::validate_workspace_id(&p.workspace_id)
                 .map_err(ApiError::bad_request)?;
+            let builder = builder.ok_or_else(|| {
+                ApiError::internal("couldn't tell how this workspace's factory builder launches")
+            })?;
             blocking(Box::new(move || {
                 pty.spawn_claude_session(
                     &p.workspace_id,
@@ -125,6 +139,7 @@ pub async fn run(pty: &PtyManager, command: &str, args: Value) -> Result<Option<
                     None,
                     None,
                     p.harness.as_deref(),
+                    builder,
                 )
                 .map_err(ApiError::bad_request)?;
                 Ok(None)
