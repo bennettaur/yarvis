@@ -47,7 +47,12 @@ function Chip({ label, title }: { label: string; title?: string }) {
   );
 }
 
-export default function ModelCatalogSection() {
+export default function ModelCatalogSection({
+  revision = 0,
+}: {
+  /** Bumped by the parent when a custom provider changes, to reload the list. */
+  revision?: number;
+}) {
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -67,9 +72,10 @@ export default function ModelCatalogSection() {
     }
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new revision means reload.
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, revision]);
 
   /**
    * Every provider worth showing: the ones the server knows, plus any that

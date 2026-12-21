@@ -251,7 +251,7 @@ fn kind_refused_prefixes(kind: HarnessKind) -> &'static [&'static str] {
 /// `OPENCODE_API_KEY` is the OpenCode Zen key, which paid Zen models need.
 const HEADLESS_ALLOWED_ENV: [&str; 1] = ["OPENCODE_API_KEY"];
 
-fn refused_in_headless_run(kind: HarnessKind, key: &str) -> bool {
+pub(crate) fn refused_in_headless_run(kind: HarnessKind, key: &str) -> bool {
     if HEADLESS_ALLOWED_ENV.contains(&key) {
         return false;
     }
@@ -294,7 +294,7 @@ pub fn headless_run_env(
 
 /// The executable a command line runs, past any leading `VAR=value`
 /// assignments.
-fn program_of(command: &str) -> Option<String> {
+pub(crate) fn program_of(command: &str) -> Option<String> {
     command
         .split_whitespace()
         .find(|word| !word.contains('='))

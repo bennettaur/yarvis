@@ -41,7 +41,7 @@ struct ReviewSetupSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 560)
+        .frame(minWidth: 480, idealWidth: 560)
         .task {
             pr.loadDetail()
             await load()
@@ -60,12 +60,14 @@ struct ReviewSetupSheet: View {
                 Text("Branch").foregroundStyle(.secondary)
                 HStack {
                     Text(setupBranchLabel(info, fromFork: fromFork)).font(.caption.monospaced()).lineLimit(1)
+                        .help(setupBranchLabel(info, fromFork: fromFork))
                     if fromFork { Text("from a fork").foregroundStyle(.orange) }
                 }
             }
             GridRow {
                 Text("Commit").foregroundStyle(.secondary)
                 Text(info.headSha ?? "unknown").font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                    .help(info.headSha ?? "")
             }
         }
         .font(.caption)

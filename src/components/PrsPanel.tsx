@@ -36,6 +36,7 @@ import DeleteFilterButton from "./DeleteFilterButton";
 import PrDetailView from "./PrDetailView";
 import PrGroupedList from "./pr/PrGroupedList";
 import PrLocator from "./pr/PrLocator";
+import PrRecentlyViewed from "./pr/PrRecentlyViewed";
 import PrReviewingList from "./pr/PrReviewingList";
 import RefreshingIndicator from "./RefreshingIndicator";
 
@@ -315,15 +316,19 @@ export default function PrsPanel({
     setFilterResults(null);
   }, []);
 
-  // A PR opened from the locator can belong to either provider, so the toggle
-  // follows it. Only to a provider whose probe passed, though: switching to one
-  // that hasn't would have the effect below switch back and drop the PR.
+  // A PR opened from the locator or the recently viewed list can belong to
+  // either provider, so the toggle follows it. Only to a provider whose probe
+  // passed, though: switching to one that hasn't would have the effect below
+  // switch back and drop the PR.
   const openLocatedPr = useCallback(
     (pr: PrSummary) => {
-      if (availableProviders.has(pr.ref.provider)) setProvider(pr.ref.provider);
+      if (availableProviders.has(pr.ref.provider) && pr.ref.provider !== provider) {
+        setProvider(pr.ref.provider);
+        setFilterResults(null);
+      }
       setSelected(pr);
     },
-    [availableProviders],
+    [availableProviders, provider],
   );
 
   // Once probing is done, if the user is sitting on a provider that turned out
@@ -466,6 +471,8 @@ export default function PrsPanel({
         {azureProblem && <p className="text-sm text-amber-400">{azureProblem}</p>}
 
         <PrLocator onOpen={openLocatedPr} />
+
+        <PrRecentlyViewed providers={availableProviders} onOpen={openLocatedPr} />
 
         <nav className="flex gap-1 border-b border-zinc-800">
           {tabs.map((tab) => {

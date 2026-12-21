@@ -37,9 +37,9 @@ fn points_at_the_server_through_the_sessions_environment_never_a_literal_token()
         config["mcpServers"]["yarvis"],
         json!({
             "type": "http",
-            "url": "http://127.0.0.1:${YARVIS_SIDECAR_PORT}/mcp",
+            "url": "http://127.0.0.1:${YARVIS_SERVER_PORT:-0}/mcp",
             "headers": {
-                "Authorization": "Bearer ${YARVIS_MCP_TOKEN}",
+                "Authorization": "Bearer ${YARVIS_MCP_TOKEN:-}",
                 "X-Yarvis-Workspace": WORKSPACE_ID,
                 "X-Yarvis-Session-Key": "${YARVIS_SESSION_KEY:-}",
                 "X-Yarvis-Session-Token": "${YARVIS_SESSION_TOKEN:-}",
@@ -57,7 +57,7 @@ fn starts_the_channel_relay_with_the_sessions_own_environment_never_a_literal_to
             "command": "/Applications/Yarvis.app/Contents/MacOS/yarvis-server",
             "args": ["channel-relay"],
             "env": {
-                "YARVIS_SIDECAR_PORT": "${YARVIS_SIDECAR_PORT:-}",
+                "YARVIS_SERVER_PORT": "${YARVIS_SERVER_PORT:-}",
                 "YARVIS_ATTENTION_TOKEN": "${YARVIS_ATTENTION_TOKEN:-}",
                 "YARVIS_SESSION_KEY": "${YARVIS_SESSION_KEY:-}",
                 "YARVIS_SESSION_TOKEN": "${YARVIS_SESSION_TOKEN:-}",
@@ -100,7 +100,7 @@ fn refreshes_a_prior_entry_rather_than_stacking_a_second_one() {
     assert_eq!(server_names(&stale), vec!["yarvis"]);
     assert_eq!(
         stale["mcpServers"]["yarvis"]["url"],
-        "http://127.0.0.1:${YARVIS_SIDECAR_PORT}/mcp"
+        "http://127.0.0.1:${YARVIS_SERVER_PORT:-0}/mcp"
     );
 }
 
@@ -166,7 +166,7 @@ fn a_relay_entry_naming_the_sidecar_binary_is_repointed_at_this_server() {
     });
     std::fs::write(root.path().join(".mcp.json"), old.to_string()).unwrap();
 
-    assert!(refresh_channel_relay(
+    assert!(refresh_mcp_config(
         root.path(),
         WORKSPACE_ID,
         Some(&relay())
@@ -182,7 +182,7 @@ fn a_relay_entry_naming_the_sidecar_binary_is_repointed_at_this_server() {
     );
 
     // Already current: left alone.
-    assert!(!refresh_channel_relay(
+    assert!(!refresh_mcp_config(
         root.path(),
         WORKSPACE_ID,
         Some(&relay())
@@ -204,7 +204,7 @@ fn a_symlinked_file_is_left_alone_and_its_target_untouched() {
     std::fs::write(&target, &stale).unwrap();
     std::os::unix::fs::symlink(&target, root.path().join(".mcp.json")).unwrap();
 
-    refresh_channel_relay(root.path(), WORKSPACE_ID, Some(&relay()));
+    refresh_mcp_config(root.path(), WORKSPACE_ID, Some(&relay()));
 
     assert_eq!(std::fs::read_to_string(&target).unwrap(), stale);
     assert!(
@@ -220,16 +220,35 @@ fn a_relay_entry_is_dropped_when_channel_messaging_is_off() {
     let root = tempfile::tempdir().unwrap();
     write_mcp_config(root.path(), WORKSPACE_ID, Some(&relay()));
 
-    assert!(refresh_channel_relay(root.path(), WORKSPACE_ID, None));
+    assert!(refresh_mcp_config(root.path(), WORKSPACE_ID, None));
     assert_eq!(server_names(&read(root.path())), vec!["yarvis"]);
 }
 
-/// A workspace with no relay, or no file, isn't touched: only files an older
-/// release wrote a relay into are rewritten.
 #[test]
-fn a_file_without_a_relay_is_left_alone() {
+fn an_entry_naming_the_old_port_variable_is_rewritten_once() {
     let root = tempfile::tempdir().unwrap();
-    assert!(!refresh_channel_relay(
+    let old = json!({
+        "mcpServers": {
+            "yarvis": { "type": "http", "url": "http://127.0.0.1:${YARVIS_SIDECAR_PORT}/mcp" },
+        },
+    });
+    std::fs::write(root.path().join(".mcp.json"), old.to_string()).unwrap();
+
+    assert!(refresh_mcp_config(root.path(), WORKSPACE_ID, None));
+    let written = read(root.path());
+    assert_eq!(
+        written["mcpServers"]["yarvis"]["url"],
+        "http://127.0.0.1:${YARVIS_SERVER_PORT:-0}/mcp"
+    );
+    assert_eq!(server_names(&written), vec!["yarvis"]);
+    assert!(!refresh_mcp_config(root.path(), WORKSPACE_ID, None));
+}
+
+/// A current file, or no file, isn't touched.
+#[test]
+fn a_current_file_without_a_relay_is_left_alone() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(!refresh_mcp_config(
         root.path(),
         WORKSPACE_ID,
         Some(&relay())
@@ -237,10 +256,23 @@ fn a_file_without_a_relay_is_left_alone() {
     assert!(!root.path().join(".mcp.json").exists());
 
     write_mcp_config(root.path(), WORKSPACE_ID, None);
-    assert!(!refresh_channel_relay(
+    assert!(!refresh_mcp_config(
         root.path(),
         WORKSPACE_ID,
         Some(&relay())
     ));
     assert_eq!(server_names(&read(root.path())), vec!["yarvis"]);
+}
+
+#[test]
+fn a_file_holding_only_the_users_own_servers_is_left_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let users = r#"{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}"#;
+    std::fs::write(root.path().join(".mcp.json"), users).unwrap();
+
+    assert!(!refresh_mcp_config(root.path(), WORKSPACE_ID, None));
+    assert_eq!(
+        std::fs::read_to_string(root.path().join(".mcp.json")).unwrap(),
+        users
+    );
 }

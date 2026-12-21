@@ -316,6 +316,46 @@ public func prsMergePin(_ files: PrFileSet?) -> (head: String?, refusal: String?
     return (files?.headSha, nil)
 }
 
+// MARK: Keyboard and filtering
+
+/// The PRs whose title, repo, author or number hold every word of `query`,
+/// ignoring case. A blank query keeps them all.
+public func filterPrs(_ prs: [PrSummary], query: String) -> [PrSummary] {
+    let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+    guard !words.isEmpty else { return prs }
+    return prs.filter { pr in
+        let haystack = "\(pr.title) \(pr.ref.displayRepo) \(pr.author) #\(pr.ref.number)".lowercased()
+        return words.allSatisfy { haystack.contains($0) }
+    }
+}
+
+/// The rows a grouped list draws, top to bottom: repos in their order with
+/// folded ones left out, and each stack's bottom PR before its layers.
+public func visiblePrOrder(_ prs: [PrSummary], collapsed: Set<String>) -> [PrSummary] {
+    groupPrsByRepo(prs)
+        .filter { !collapsed.contains($0.repo) }
+        .flatMap { group in nestStacks(group.prs).flatMap { [$0.pr] + $0.layers } }
+}
+
+/// The item `delta` places from `current`, held at either end. With nothing
+/// picked, or a pick no longer listed, a step forward lands on the first
+/// item and a step back on the last.
+public func stepSelection(_ items: [String], from current: String?, by delta: Int) -> String? {
+    guard !items.isEmpty else { return nil }
+    guard let current, let i = items.firstIndex(of: current) else {
+        return delta < 0 ? items.last : items.first
+    }
+    return items[min(max(i + delta, 0), items.count - 1)]
+}
+
+/// The first file after `current` not yet viewed, wrapping round to the top;
+/// nil when every file is viewed. With no file picked the search starts at the top.
+public func nextUnviewedFile(_ order: [String], viewed: Set<String>, after current: String?) -> String? {
+    let start = current.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+    let rotated = order[min(start, order.count)...] + order[..<min(start, order.count)]
+    return rotated.first { !viewed.contains($0) }
+}
+
 // MARK: Where the user was
 
 /// The PRs page's provider, list and open PR, kept between launches.
@@ -351,6 +391,40 @@ extension PrSummary {
         self.init(ref: entry.ref, title: entry.title, url: entry.url, author: "", draft: entry.draft,
                   state: entry.state, createdAt: "", updatedAt: "")
     }
+}
+
+public let recentPrsLimit = 10
+/// More events than PRs listed, since going back and forth logs the same PR repeatedly.
+public let recentPrEventsRead = 200
+
+public struct RecentPr: Sendable, Equatable {
+    public var ref: PrRef
+    public var title: String
+}
+
+/// The distinct PRs in `pr.viewed` events, which arrive newest first.
+public func recentPrs(from events: [EventRecord]) -> [RecentPr] {
+    var positions: [String: Int] = [:]
+    var out: [RecentPr] = []
+    for event in events {
+        guard let payload = event.payload, let ref = payload["ref"].flatMap(prRef) else { continue }
+        let title = payload["title"]?.stringValue ?? ""
+        if let i = positions[ref.key] {
+            // A view logged before the PR had loaded has an empty title, so an older one may fill it.
+            if out[i].title.isEmpty { out[i].title = title }
+        } else {
+            positions[ref.key] = out.count
+            out.append(RecentPr(ref: ref, title: title))
+        }
+    }
+    return out.prefix(recentPrsLimit).map {
+        RecentPr(ref: $0.ref, title: $0.title.isEmpty ? "PR #\($0.ref.number)" : $0.title)
+    }
+}
+
+private func prRef(_ value: JSONValue) -> PrRef? {
+    guard let data = try? JSONEncoder().encode(value) else { return nil }
+    return try? JSONDecoder().decode(PrRef.self, from: data)
 }
 
 /// The file's page on the provider at `headSha`, from the PR's own link, or

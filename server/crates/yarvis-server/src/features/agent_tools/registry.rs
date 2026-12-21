@@ -7,10 +7,11 @@
 //! `mount_tools`, `unmount_tools`) are not here: they are always present and
 //! not user-configurable.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 pub use super::store::{RegistryHit, ToolDescriptor};
-use super::store::{StoreError, SyncScope, ToolSource, search_registry_in, sync_tool_set};
+use super::store::{StoreError, SyncScope, ToolSource, search_registry_among, sync_tool_set};
 use crate::AppState;
 use crate::features::chat::builtin_tools::builtin_tool_families;
 use crate::features::chat::tool_family::{ToolDeps, ToolFamily, ToolPolicy};
@@ -72,6 +73,29 @@ pub fn descriptors_for(families: &[ToolFamily]) -> Vec<ToolDescriptor> {
         .collect()
 }
 
+/// Each built-in's registry id with its family's name, the category
+/// `search_tools` and `mount_tools` group it under.
+pub fn categories_for(families: &[ToolFamily]) -> HashMap<String, String> {
+    families
+        .iter()
+        .flat_map(|family| {
+            family.tools.iter().map(move |t| {
+                (
+                    builtin_id_for_name(&t.tool.spec().name),
+                    family.name.to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// [`categories_for`] over every built-in. Fixed for a build, so it is
+/// computed once.
+pub fn builtin_categories(state: &AppState) -> &'static HashMap<String, String> {
+    static CATEGORIES: OnceLock<HashMap<String, String>> = OnceLock::new();
+    CATEGORIES.get_or_init(|| categories_for(&metadata_families(state)))
+}
+
 pub fn builtin_descriptors(state: &AppState) -> Vec<ToolDescriptor> {
     descriptors_for(&metadata_families(state))
 }
@@ -127,11 +151,12 @@ pub async fn sync_builtins(state: &AppState) -> Result<SyncCounts, AgentToolsErr
     Ok(sync_families(db, &embedder, &metadata_families(state)).await?)
 }
 
-/// The `search`-policy tools closest to `query`, best first. What the agent's
-/// `search_tools` reads.
+/// The `search`-policy tools closest to `query`, best first, only those in
+/// `only_ids` when given. What the agent's `search_tools` reads.
 pub async fn search_registry(
     state: &AppState,
     query: &str,
+    only_ids: Option<&[String]>,
     limit: usize,
 ) -> Result<Vec<RegistryHit>, AgentToolsError> {
     let db = state
@@ -142,7 +167,7 @@ pub async fn search_registry(
         .await
         .map_err(|e| AgentToolsError::Embedding(e.to_string()))?;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-    Ok(search_registry_in(db, &embedder, query, Some(limit)).await?)
+    Ok(search_registry_among(db, &embedder, query, only_ids, Some(limit)).await?)
 }
 
 /// [`sync_builtins`] over the given families, for a test that brings its own.

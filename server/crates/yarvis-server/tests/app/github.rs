@@ -78,6 +78,14 @@ async fn fake_github(State(fake): State<Fake>, request: Request) -> Response {
 
 /// An app whose GitHub is the fake, holding `token` (none when `None`).
 pub(crate) async fn setup(token: Option<&str>) -> (Api, Fake) {
+    setup_with(token, Forge::new).await
+}
+
+/// [`setup`], with the GitHub state `forge` builds from the fake's endpoints.
+pub(crate) async fn setup_with(
+    token: Option<&str>,
+    forge: impl FnOnce(GithubEndpoints) -> Forge,
+) -> (Api, Fake) {
     let fake = Fake {
         seen: Arc::default(),
         answer: Arc::new(Mutex::new(Arc::new(|_: &Seen| {
@@ -93,7 +101,7 @@ pub(crate) async fn setup(token: Option<&str>) -> (Api, Fake) {
 
     let mut api = Api::new().await;
     let endpoints = GithubEndpoints::loopback(&base, &format!("{base}/graphql")).unwrap();
-    api.state.forge = Forge::new(endpoints);
+    api.state.forge = forge(endpoints);
     with_token(&mut api, token);
     (api, fake)
 }

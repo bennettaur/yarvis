@@ -28,6 +28,7 @@ use super::config::{is_night_shift, is_within_working_hours, routine_switch};
 use super::control::{
     ControlError, NOT_RUNNING, clear_heads_down, parse_stop_time, pause_heads_down,
     resume_heads_down, set_heads_down_stop_time, start_heads_down, stop_heads_down,
+    wake_heads_down,
 };
 use super::hub::HeadsDownStreamEvent;
 use super::pass::pass_model_choice;
@@ -69,6 +70,7 @@ pub fn router() -> Router<AppState> {
         .route("/stop", post(stop_route))
         .route("/pause", post(pause_route))
         .route("/resume", post(resume_route))
+        .route("/wake", post(wake_route))
         .route("/stop-at", put(stop_at_route))
         .route("/clear", post(clear_route))
         .route("/config", get(get_config_route).put(put_config_route))
@@ -205,6 +207,13 @@ async fn resume_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         .await
         .map_err(|e| control_error(e, StatusCode::BAD_REQUEST))?
         .ok_or_else(|| ApiError::conflict("heads-down mode isn't paused"))?;
+    Ok(Json(json!(run)))
+}
+
+async fn wake_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let run = wake_heads_down(&state, state.db.pool()?)
+        .await
+        .map_err(|e| control_error(e, StatusCode::CONFLICT))?;
     Ok(Json(json!(run)))
 }
 

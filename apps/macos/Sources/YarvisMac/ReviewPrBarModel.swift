@@ -43,8 +43,8 @@ final class ReviewPrBarModel {
 
     private(set) var conflictStep = ConflictStep.idle
     var conflictError: String?
-    /// The one recheck while the provider is still working out mergeability.
-    var recheckedMergeability = false
+    /// Reads made so far while the provider is still working out mergeability.
+    var mergeabilityRechecks = 0
 
     enum RefreshPhase: Equatable {
         case idle
@@ -137,26 +137,55 @@ final class ReviewPrBarModel {
         }
     }
 
-    func merge(_ method: MergeMethod) {
-        guard let head = reviewedHead() else { return }
-        run({ client, ref, _ in try await client.mergePr(ref, method: method, headSha: head) }, afterReview: false)
+    /// A merge or auto-merge waiting on the user's confirmation, pinned to
+    /// the commit that was on screen when they picked it.
+    struct PendingMerge: Identifiable, Equatable {
+        let id = UUID()
+        let op: MergeOperation
+        let method: MergeMethod
+        let head: String
     }
 
-    func enableAutoMerge(_ method: MergeMethod) {
-        guard let head = reviewedHead() else { return }
-        run({ client, ref, _ in try await client.enableAutoMerge(ref, method: method, headSha: head) },
-            afterReview: false)
+    /// Why a confirmed merge didn't go out, so the sheet stays open saying so
+    /// rather than closing as if it had.
+    struct MergeNotSent: LocalizedError {
+        let errorDescription: String?
     }
 
-    /// The commit on screen, which a merge is pinned to so a push since can't
-    /// merge unseen. Nil, with an error shown, while there is none to pin to.
-    private func reviewedHead() -> String? {
-        let pin = source?.mergePin
-        guard let head = pin?.head, isFullSha(head) else {
-            actionError = pin?.refusal ?? "There's no reviewed commit to merge yet."
-            return nil
+    var pendingMerge: PendingMerge?
+
+    func merge(_ method: MergeMethod) { askToMerge(.merge, method) }
+
+    func enableAutoMerge(_ method: MergeMethod) { askToMerge(.enableAutoMerge, method) }
+
+    /// Pins the commit on screen and asks first; with none to pin to it
+    /// shows why instead.
+    private func askToMerge(_ op: MergeOperation, _ method: MergeMethod) {
+        guard let pr = source, !busy else { return }
+        switch resolveMergePin(head: pr.mergePin.head, refusal: pr.mergePin.refusal) {
+        case .pinned(let head):
+            actionError = nil
+            pendingMerge = PendingMerge(op: op, method: method, head: head)
+        case .refused(let reason):
+            actionError = reason
         }
-        return head
+    }
+
+    /// The confirmation's action. Throws so the sheet keeps the error and
+    /// stays open for a retry.
+    func confirmMerge(_ pending: PendingMerge) async throws {
+        guard let pr = source else { throw MergeNotSent(errorDescription: "This pull request is no longer open here.") }
+        guard !busy else { throw MergeNotSent(errorDescription: "Another action on this PR is still in progress") }
+        busy = true
+        defer { busy = false }
+        actionError = nil
+        let ref = pr.ref
+        switch pending.op {
+        case .merge: try await client.mergePr(ref, method: pending.method, headSha: pending.head)
+        case .enableAutoMerge: try await client.enableAutoMerge(ref, method: pending.method, headSha: pending.head)
+        }
+        pr.loadDetail(force: true)
+        pr.loadStack(force: true)
     }
 
     func disableAutoMerge() {

@@ -87,6 +87,9 @@ struct HeadsDownView: View {
 
             VStack(alignment: .leading, spacing: 24) {
                 HeadsDownSection("Tell it something") { HeadsDownMessageBox(model: model) }
+                if let stream = model.reviewStream, !stream.isEmpty {
+                    HeadsDownSection("Review stream") { HeadsDownReviewStream(stream: stream) }
+                }
             }
             .frame(width: 300, alignment: .leading)
         }
@@ -105,6 +108,9 @@ struct HeadsDownView: View {
             }
             .frame(maxWidth: 720, alignment: .leading)
             .task { await model.loadSettings() }
+            KeepAwakeSection(client: model.client)
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(.top, 8)
         }
     }
 }
@@ -248,6 +254,7 @@ struct HeadsDownRunHeader: View {
                 Text(NextPass(state: state, run: run, working: working).text { $0.formatted(date: .omitted, time: .standard) })
                     .font(.caption)
                     .foregroundStyle(agent == .working ? Color.cyan : Color.secondary)
+                Text(state.passesTodayLine).font(.caption).foregroundStyle(.secondary)
                 HeadsDownModelLine(model: state.model)
                 HeadsDownStopTime(stopAt: run.stopAt, disabled: busy) { stopAt in
                     act { try await $0.setHeadsDownStopAt(stopAt) }
@@ -255,6 +262,11 @@ struct HeadsDownRunHeader: View {
             }
             Spacer()
             HStack(alignment: .top) {
+                if !paused {
+                    Button("Wake up now") { act { try await $0.wakeHeadsDown() } }
+                        .disabled(!canWakeHeadsDown(state: state, working: working))
+                        .help("Run a pass now instead of sleeping on")
+                }
                 if paused {
                     HeadsDownClearButton(disabled: busy) { act { try await $0.clearHeadsDown() } }
                 }

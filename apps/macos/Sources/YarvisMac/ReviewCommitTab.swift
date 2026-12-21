@@ -41,7 +41,7 @@ struct ReviewCommitTab: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(String(sha.prefix(7))).font(.callout.monospaced()).foregroundStyle(.secondary)
-                Text(spec.subject ?? "").lineLimit(1)
+                Text(spec.subject ?? "").lineLimit(1).help(spec.subject ?? "")
                 if gone {
                     Text("No longer in this pull request")
                         .font(.caption)
@@ -64,7 +64,7 @@ struct ReviewCommitTab: View {
                     .help(file.path)
                 }
                 .listStyle(.sidebar)
-                .frame(width: 224)
+                .frame(minWidth: 180, idealWidth: 224, maxWidth: 320)
                 .accessibilityLabel("Files in this commit")
                 Divider()
                 if let current {

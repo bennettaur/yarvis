@@ -47,6 +47,9 @@ pub fn state_with_secrets(
         crate::features::heads_down::routines::Routines::with_dir(dir.join("routines"));
     // The default is the user's real specialists folder.
     state.agents = crate::features::agents::State::with_dir(dir.join("agents"));
+    // The default is the real caffeinate, which would keep the test machine
+    // awake; a test that needs one gives it a fake.
+    state.keep_awake = crate::features::keep_awake::State::with_program(None);
     state
 }
 

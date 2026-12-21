@@ -259,6 +259,20 @@ export const SHIP_STAGES = [
 
 export type ShipStage = (typeof SHIP_STAGES)[number];
 
+/** Mirrors `stage_label` in the server's `features/work_streams/ship.rs`, which titles its attention items. */
+export const SHIP_STAGE_LABEL: Record<ShipStage, string> = {
+  ci: "CI",
+  reviewer: "Reviewer",
+  feedback: "Review feedback",
+  staging_test: "Staging test",
+  merge: "Merge",
+  deploy: "Deploy",
+  monitor_deploy: "Watch deploy",
+  monitor_production: "Watch production",
+  test_production: "Production test",
+  done: "Done",
+};
+
 export interface WorkStreamShip {
   repo: string;
   number: number;
@@ -383,6 +397,9 @@ export const clearHeadsDown = () =>
 export const pauseHeadsDown = () => request<HeadsDownRun>("/api/heads-down/pause", "POST");
 
 export const resumeHeadsDown = () => request<HeadsDownRun>("/api/heads-down/resume", "POST");
+
+/** Runs a pass now. The server refuses it when no pass could start. */
+export const wakeHeadsDown = () => request<HeadsDownRun>("/api/heads-down/wake", "POST");
 
 /** Sets when the run stops on its own, as an ISO timestamp, or clears it with null. */
 export const setHeadsDownStopAt = (stopAt: string | null) =>

@@ -18,8 +18,9 @@ struct ReviewPrBarView: View {
             HStack(spacing: 8) {
                 Circle().fill(reviewPrColor(pr.pr.colorIndex)).frame(width: 8, height: 8)
                 Text(prLabel(pr.ref)).font(.caption.monospaced())
-                Text(pr.pr.title).font(.callout.weight(.medium)).lineLimit(1)
+                Text(pr.pr.title).font(.callout.weight(.medium)).lineLimit(1).help(pr.pr.title)
                 Chip(text: status.label, color: Self.color(status))
+                    .accessibilityLabel("Status: \(status.label)")
                 Spacer()
                 tabButton("Guided review", .guide)
                 tabButton("Story", .story)
@@ -139,15 +140,23 @@ struct ReviewPrActionsRow: View {
                 Spacer()
                 Button { pr.refreshProvider() } label: { Text("↻") }
                     .help("Read the pull request again")
+                    .accessibilityLabel("Read the pull request again")
                 if let url = pr.ref.webURL {
                     Button { openWebLink(url) } label: { Text("↗") }
                         .help("Open on \(pr.ref.providerName)")
+                        .accessibilityLabel("Open on \(pr.ref.providerName)")
                     CopyButton(text: url.absoluteString, help: "Copy the PR's link")
                 }
             }
             .controlSize(.small)
             if let prompt = bar.prompt { promptRow(prompt) }
             if let error = bar.workspaceError { Text(error).font(.caption).foregroundStyle(.red) }
+        }
+        .sheet(item: $bar.pendingMerge) { pending in
+            let ask = mergeConfirmation(pending.op, method: pending.method, pr: prLabel(pr.ref),
+                                        baseRef: detail?.baseRef ?? "", head: pending.head)
+            ReviewConfirmSheet(title: ask.title, message: ask.message, action: ask.action,
+                               busyLabel: ask.busyLabel) { try await bar.confirmMerge(pending) }
         }
     }
 
@@ -208,13 +217,19 @@ struct ReviewConflictBanner: View {
         VStack(spacing: 0) {
             if state == .conflicts, let detail = pr.detail.value { banner(detail) }
         }
-        // Mergeability is still being worked out: look once more shortly.
+        // Mergeability is still being worked out: read the PR again, less
+        // often each time, until the provider answers or the schedule ends.
         .task(id: state == .computing) {
-            guard state == .computing, !bar.recheckedMergeability else { return }
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled else { return }
-            bar.recheckedMergeability = true
-            pr.loadDetail(force: true)
+            guard state == .computing else {
+                bar.mergeabilityRechecks = 0
+                return
+            }
+            while let delay = mergeabilityRecheckDelay(attempt: bar.mergeabilityRechecks) {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled else { return }
+                bar.mergeabilityRechecks += 1
+                pr.loadDetail(force: true)
+            }
         }
     }
 

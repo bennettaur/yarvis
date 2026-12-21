@@ -314,6 +314,8 @@ public struct PermissionRequest: Codable, Sendable, Identifiable, Equatable {
     public var toolName: String
     public var toolInput: JSONValue
     public var cwd: String?
+    /// Why the agent says it is calling one of Yarvis's own MCP tools: its claim, not the user's.
+    public var purpose: String?
     public var createdAt: String
 }
 
@@ -439,6 +441,8 @@ public struct WorkspaceSummary: Codable, Sendable, Identifiable, Equatable, Hash
     public var mergedPrUrl: String?
     public var error: String?
     public var archivedAt: String?
+    /// The build's code lives in a container, with no checkout on this Mac. Nil from older servers.
+    public var codeInContainer: Bool?
     /// One per linked PR, the main one first. Absent on a create's answer.
     public var prs: [WorkspaceSummaryPr]?
     /// When the workspace was last opened or its agent last did something;
