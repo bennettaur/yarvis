@@ -6,9 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
-# The per-test schema harness in `testing`, for this crate's tests and the
+# The per-test database harness in `testing`, for this crate's tests and the
 # server's.
-testing = ["dep:rand"]
+testing = ["dep:rand", "dep:url"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
@@ -20,6 +20,7 @@ sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["time"] }
 tracing = "0.1"
+url = { version = "2", optional = true }
 
 [dev-dependencies]
 rand = "0.9"

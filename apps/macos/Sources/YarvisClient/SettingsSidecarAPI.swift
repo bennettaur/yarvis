@@ -67,18 +67,33 @@ public struct CustomProvider: Codable, Sendable, Equatable, Identifiable {
     public var baseUrl: String
     /// `openai`, `openai-chat`, `anthropic`, `ollama` or `systemone`.
     public var apiKind: String
-    public var models: [String]
+    public var models: [CustomProviderModel]
     public var headerNames: [String]
+}
+
+/// One model the proxy serves, tagged with what it can do.
+public struct CustomProviderModel: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var capabilities: [String]
+
+    public init(id: String, capabilities: [String]) {
+        self.id = id
+        self.capabilities = capabilities
+    }
+
+    var json: JSONValue {
+        .object(["id": .string(id), "capabilities": .array(capabilities.map(JSONValue.string))])
+    }
 }
 
 public struct CustomProviderInput: Sendable, Equatable {
     public var name: String
     public var baseUrl: String
     public var apiKind: String
-    public var models: [String]
+    public var models: [CustomProviderModel]
     public var headerNames: [String]
 
-    public init(name: String, baseUrl: String, apiKind: String, models: [String], headerNames: [String]) {
+    public init(name: String, baseUrl: String, apiKind: String, models: [CustomProviderModel], headerNames: [String]) {
         self.name = name
         self.baseUrl = baseUrl
         self.apiKind = apiKind
@@ -89,7 +104,7 @@ public struct CustomProviderInput: Sendable, Equatable {
     var json: JSONValue {
         .object([
             "name": .string(name), "baseUrl": .string(baseUrl), "apiKind": .string(apiKind),
-            "models": .array(models.map(JSONValue.string)), "headerNames": .array(headerNames.map(JSONValue.string)),
+            "models": .array(models.map(\.json)), "headerNames": .array(headerNames.map(JSONValue.string)),
         ])
     }
 }

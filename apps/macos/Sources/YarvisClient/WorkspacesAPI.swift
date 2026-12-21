@@ -22,6 +22,13 @@ extension YarvisClient {
         try await get([WorkspaceSummary].self, Self.sidecar("/api/workspaces\(badges ? "?badges=1" : "")"))
     }
 
+    /// The workspaces whose running agent is working or blocked, keyed by id.
+    /// A value this build doesn't know is dropped rather than failing the read.
+    public func workspaceAgentActivity() async throws -> [String: WorkspaceAgentActivity] {
+        let raw = try await get([String: String].self, Self.sidecar("/api/workspaces/agent-activity"))
+        return raw.compactMapValues(WorkspaceAgentActivity.init(rawValue:))
+    }
+
     /// One workspace. `viewing` keeps its PRs fresh on the server; send it
     /// only while the window is in front.
     public func workspace(id: String, viewing: Bool) async throws -> WorkspaceDetail {
@@ -69,6 +76,20 @@ extension YarvisClient {
     /// Tells the server the user ended the agent, so a restart doesn't resume it.
     public func stopWorkspaceAgent(id: String) async throws {
         try await send("POST", Self.workspacePath(id, "/agent/stop"))
+    }
+
+    public func linkWorkspaceTask(id: String, taskId: String) async throws {
+        try await send("POST", Self.workspacePath(id, "/tasks"), body: .object(["taskId": .string(taskId)]))
+    }
+
+    public func linkWorkspaceIssue(id: String, _ input: LinkIssueInput) async throws {
+        try await send("POST", Self.workspacePath(id, "/issues"), body: .object([
+            "provider": .string(input.provider),
+            "sourceKey": .string(input.sourceKey),
+            "externalId": .string(input.externalId),
+            "title": input.title.map(JSONValue.string) ?? .null,
+            "url": input.url.map(JSONValue.string) ?? .null,
+        ]))
     }
 
     public func unlinkWorkspaceTask(id: String, taskId: String) async throws {
@@ -170,6 +191,43 @@ extension YarvisClient {
 
     public func unlinkWorkspacePr(id: String, repo workspaceRepoId: String, number: Int) async throws {
         try await send("DELETE", Self.repoPath(id, workspaceRepoId, "/prs/\(number)"))
+    }
+
+    /// Makes the repo track the branch its worktree has checked out. Unlinks
+    /// the previous branch's PRs and searches for PRs again.
+    public func trackCurrentBranch(id: String, repo workspaceRepoId: String) async throws {
+        try await send("POST", Self.repoPath(id, workspaceRepoId, "/track-branch"))
+    }
+
+    /// Hands the PR's failing checks to the workspace's coding agent. A
+    /// `needs_confirm` answer asks again with `confirm` true.
+    public func fixPrChecks(_ ref: PrRef, confirm: Bool) async throws -> AgentHandOff {
+        try await post(AgentHandOff.self, Self.sidecar("/api/pr/fix-checks"),
+                       body: .object(["ref": ref.json, "confirm": .bool(confirm)]))
+    }
+
+    // MARK: Stack
+
+    /// The stacked PRs the worktree's branch belongs to: GitHub for each
+    /// layer's status, `gh stack` in the worktree for the grouping.
+    public func workspaceRepoStack(id: String, repo workspaceRepoId: String,
+                                   worktree: String? = nil) async throws -> WorkspaceStack {
+        try await get(WorkspaceStack.self, Self.repoPath(id, workspaceRepoId, "/stack\(Self.worktreeQuery(worktree))"))
+    }
+
+    /// Merges the stack up to `upTo`. `expect` is the plan the user confirmed;
+    /// the server refuses when the stack no longer matches it. A nil method
+    /// leaves `gh` on the repo's last-used one.
+    public func mergeWorkspaceRepoStack(id: String, repo workspaceRepoId: String, upTo: Int, expect: [Int],
+                                        method: MergeMethod?, worktree: String? = nil) async throws -> StackMergeResult {
+        var body: [String: JSONValue] = [
+            "upTo": .number(Double(upTo)),
+            "expect": .array(expect.map { .number(Double($0)) }),
+        ]
+        if let method { body["method"] = .string(method.rawValue) }
+        if let worktree { body["worktree"] = .string(worktree) }
+        return try await post(StackMergeResult.self, Self.repoPath(id, workspaceRepoId, "/stack/merge"),
+                              body: .object(body))
     }
 
     // MARK: Review comments

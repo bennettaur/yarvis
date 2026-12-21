@@ -13,6 +13,13 @@ func openExternal(_ link: String?) {
     openWebLink(url)
 }
 
+/// True while a text box has the keyboard, so a page's single-key
+/// shortcuts leave the typing alone.
+@MainActor
+func isEditingText() -> Bool {
+    (NSApplication.shared.keyWindow?.firstResponder as? NSTextView)?.isEditable == true
+}
+
 /// How long a copied secret stays on the clipboard if nothing else is copied.
 private let secretClipboardLifetime: Duration = .seconds(60)
 

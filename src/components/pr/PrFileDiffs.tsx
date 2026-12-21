@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildFileTree, flattenFileTree } from "../../lib/fileTree";
-import { usePrDetail, usePrFileDiff, usePrFiles } from "../../lib/pr/cache";
+import { isMarkdownPath } from "../../lib/markdownFile";
+import { usePrDetail, usePrFileContent, usePrFileDiff, usePrFiles } from "../../lib/pr/cache";
 import { rowHtml } from "../../lib/pr/highlight";
 import type { PrFile, PrRef, ReviewThread } from "../../lib/pr/types";
 import { CodeText, rowClass } from "../diff/DiffRow";
+import { DiffPreviewToggle, MarkdownPreview } from "../diff/MarkdownPreview";
 import LoadingIndicator from "../LoadingIndicator";
 import { usePersistedBoolean } from "../SplitPane";
 import ChangeMinimap from "./ChangeMinimap";
@@ -18,7 +20,9 @@ import {
   AskAboutLineButton,
   LineActions,
   LineCommentBlock,
+  SELECTED_GUTTER_CLASS,
   useLineComments,
+  useNewLineText,
 } from "./LineComments";
 import SplitDiffBody from "./SplitDiffBody";
 import {
@@ -76,7 +80,8 @@ export function DiffBody({
   insights?: InsightsController;
   headSha?: string;
 }) {
-  const comments = useLineComments(prRef, file, threads, { headSha });
+  const newLineText = useNewLineText(expansion.rows);
+  const comments = useLineComments(prRef, file, threads, { headSha }, newLineText);
   const ask = useAskSelection(file.filename, expansion.rows, insights);
   const syntax = useSyntaxHighlight(prRef, file.filename, file.patch ?? "", headSha);
 
@@ -110,6 +115,8 @@ export function DiffBody({
             : leftLine != null
               ? { side: "LEFT" as const, line: leftLine }
               : null;
+        const selected =
+          commentAt != null && comments.inComposerRange(commentAt.side, commentAt.line);
         const marked =
           highlight != null &&
           rightLine != null &&
@@ -120,12 +127,23 @@ export function DiffBody({
           <div key={i}>
             {/* Named group rather than a bare one so an unrelated `group` added
                 to an ancestor can't reveal every line's buttons at once. */}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: the drag is a pointer gesture; shift-click on the "+" is the keyboard path to a range */}
+            {/* biome-ignore lint/a11y/useKeyWithMouseEvents: the drag is a pointer gesture; shift-click on the "+" is the keyboard path to a range */}
             <div
               className={`group/line flex ${rowClass(row.kind)}`}
               style={marked ? FOCUS_STYLE : undefined}
               {...(marked && rightLine === highlight.start ? { [FOCUS_ATTR]: "true" } : {})}
+              onMouseOver={
+                commentAt
+                  ? (e) => comments.dragOver(commentAt.side, commentAt.line, e.buttons)
+                  : undefined
+              }
             >
-              <span className="relative flex w-12 shrink-0 select-none items-center justify-end pr-2 text-zinc-600">
+              <span
+                className={`relative flex w-12 shrink-0 select-none items-center justify-end pr-2 text-zinc-600 ${
+                  selected ? SELECTED_GUTTER_CLASS : ""
+                }`}
+              >
                 {commentAt && (
                   <LineActions>
                     {insights && rightLine != null && (
@@ -136,6 +154,7 @@ export function DiffBody({
                       onClick={(extend) =>
                         comments.openComposer(commentAt.side, commentAt.line, extend)
                       }
+                      onDragStart={() => comments.startDrag(commentAt.side, commentAt.line)}
                     />
                   </LineActions>
                 )}
@@ -245,6 +264,35 @@ function WholeFileToggle({
     >
       {loading ? "Loading…" : "Whole file"}
     </button>
+  );
+}
+
+/**
+ * A markdown file's text at the PR's head, rendered. Fetched only once the
+ * reader asks for the preview, through the same cache "Whole file" reads.
+ */
+export function MarkdownFileBody({
+  prRef,
+  path,
+  headSha,
+}: {
+  prRef: PrRef;
+  path: string;
+  headSha: string;
+}) {
+  const content = usePrFileContent(prRef, path, headSha, true);
+  if (content.error) {
+    return (
+      <p className="px-3 py-2 text-xs text-red-400">Could not load this file: {content.error}</p>
+    );
+  }
+  if (content.data == null) {
+    return <LoadingIndicator className="px-3 py-2 text-xs text-zinc-600" label="Loading file…" />;
+  }
+  return (
+    <div className="rounded-b-lg bg-zinc-950">
+      <MarkdownPreview content={content.data} />
+    </div>
   );
 }
 
@@ -361,6 +409,11 @@ function FileDiff({
     [threads, file.filename],
   );
   const expansion = useFileExpansion(prRef, file.filename, patch ?? "", headSha);
+  // A removed file has no new version to render, and without a head commit
+  // there is nothing to read the file at.
+  const canPreview = isMarkdownPath(file.filename) && file.status !== "removed" && Boolean(headSha);
+  const [preview, setPreview] = useState(false);
+  const showPreview = canPreview && preview;
 
   // Single handler so the visual collapse and the underlying viewed mutation
   // happen together — the diff folds away exactly when the user marks it done
@@ -434,7 +487,8 @@ function FileDiff({
           </>
         )}
         {file.status !== "modified" && <span className="text-xs text-zinc-500">{file.status}</span>}
-        {open && patch && expansion.canExpand && (
+        {open && canPreview && <DiffPreviewToggle preview={preview} onChange={setPreview} />}
+        {open && !showPreview && patch && expansion.canExpand && (
           <WholeFileToggle
             on={expansion.wholeFile}
             loading={expansion.loading}
@@ -444,7 +498,9 @@ function FileDiff({
         <ViewedToggle isViewed={isViewed} onClick={toggleViewed} />
       </summary>
       {open &&
-        (loading && !patch ? (
+        (showPreview ? (
+          <MarkdownFileBody prRef={prRef} path={file.filename} headSha={headSha} />
+        ) : loading && !patch ? (
           <LoadingIndicator className="px-3 py-2 text-xs text-zinc-600" label="Loading diff…" />
         ) : patch ? (
           <>

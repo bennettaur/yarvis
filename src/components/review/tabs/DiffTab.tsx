@@ -1,9 +1,11 @@
 import { memo, useMemo, useRef, useState } from "react";
 import { buildFileTree, flattenFileTree } from "../../../lib/fileTree";
+import { isMarkdownPath } from "../../../lib/markdownFile";
 import type { ReviewChangedFile } from "../../../lib/reviewWorkspaces/api";
 import { draftsByLine, inlineDrafts } from "../../../lib/reviewWorkspaces/drafts";
 import { seenAt } from "../../../lib/reviewWorkspaces/sinceReview";
 import type { VerificationMustRead } from "../../../lib/reviewWorkspaces/verification";
+import { DiffPreviewToggle, MarkdownPreview } from "../../diff/MarkdownPreview";
 import LoadingIndicator from "../../LoadingIndicator";
 import { type EditorZone, MonacoDiffView } from "../editor";
 import { useReviewNavigation } from "../navigation";
@@ -136,6 +138,9 @@ function ChangedFileDiff({
   const notes = useMemo(() => fileNotes(report, path), [report, path]);
   const decorations = useMemo(() => reportDecorations(mustRead, notes), [mustRead, notes]);
   const [showAll, setShowAll] = useState(false);
+  const canPreview = hasHead && !file.binary && isMarkdownPath(path);
+  const [preview, setPreview] = useState(false);
+  const showPreview = canPreview && preview;
   const reveal = useReveal(revealLine, revealNonce);
   const { onOpenLocation } = useReviewNavigation(ctx);
 
@@ -207,6 +212,12 @@ function ChangedFileDiff({
         <LoadingIndicator label="Loading file…" />
       </CenteredNote>
     );
+  } else if (showPreview) {
+    body = (
+      <div className="absolute inset-0 overflow-auto bg-zinc-950">
+        <MarkdownPreview content={headContent} />
+      </div>
+    );
   } else {
     body = (
       <MonacoDiffView
@@ -250,15 +261,18 @@ function ChangedFileDiff({
         )}
         {mustRead && <MustReadBadge entry={mustRead} onJump={reveal.jump} />}
         <span className="ml-auto flex items-center gap-3">
-          <label className="flex cursor-pointer items-center gap-1 text-zinc-400">
-            <input
-              type="checkbox"
-              checked={showAll}
-              onChange={(e) => setShowAll(e.target.checked)}
-              className="h-3.5 w-3.5 accent-sky-500"
-            />
-            Whole file
-          </label>
+          {canPreview && <DiffPreviewToggle preview={preview} onChange={setPreview} />}
+          {!showPreview && (
+            <label className="flex cursor-pointer items-center gap-1 text-zinc-400">
+              <input
+                type="checkbox"
+                checked={showAll}
+                onChange={(e) => setShowAll(e.target.checked)}
+                className="h-3.5 w-3.5 accent-sky-500"
+              />
+              Whole file
+            </label>
+          )}
           {hasHead && (
             <button
               type="button"
@@ -291,7 +305,12 @@ function ChangedFileDiff({
         </span>
       </div>
       {(mustRead || notes.length > 0) && (
-        <ReportNotes reason={mustRead?.reason} notes={notes} onJump={reveal.jump} />
+        <ReportNotes
+          purpose={mustRead?.purpose}
+          reason={mustRead?.reason}
+          notes={notes}
+          onJump={reveal.jump}
+        />
       )}
       {drafts.data && (
         <DraftsBar
@@ -316,21 +335,24 @@ function ChangedFileDiff({
 }
 
 /**
- * Why the verification report wants this file read, and what its checks
- * found in it, each a click from its line. The same lines are highlighted in
- * the diff.
+ * What this file's change does, why the verification report wants it read, and
+ * what its checks found in it, each a click from its line. The same lines are
+ * highlighted in the diff.
  */
 function ReportNotes({
+  purpose,
   reason,
   notes,
   onJump,
 }: {
+  purpose?: string;
   reason?: string;
   notes: FileNote[];
   onJump: (line: number) => void;
 }) {
   return (
     <div className="space-y-0.5 border-b border-amber-900/60 bg-amber-950/30 px-3 py-1 text-xs text-amber-200">
+      {purpose && <div>What it does: {purpose}</div>}
       {reason && <div>{reason}</div>}
       {notes.length > 0 && (
         <ul className="space-y-0.5">

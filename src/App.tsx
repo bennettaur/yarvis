@@ -12,6 +12,7 @@ import CalendarView from "./components/calendar/CalendarView";
 import ClipboardPalette from "./components/clipboard/ClipboardPalette";
 import Dashboard from "./components/Dashboard";
 import FloatingApprovals from "./components/FloatingApprovals";
+import FactoryPanel from "./components/factory/FactoryPanel";
 import AgentFieldPanel from "./components/field/AgentFieldPanel";
 import HeadsDownPanel from "./components/headsDown/HeadsDownPanel";
 import HeadsDownQuestionDialog from "./components/headsDown/HeadsDownQuestionDialog";
@@ -23,12 +24,14 @@ import OmniChat from "./components/omnichat/OmniChat";
 import SetupGuide from "./components/onboarding/SetupGuide";
 import Tour from "./components/onboarding/Tour";
 import PrsPanel from "./components/PrsPanel";
+import QuickSwitcher from "./components/quickSwitch/QuickSwitcher";
 import ReviewPanel from "./components/ReviewPanel";
 import ScheduledJobsPanel from "./components/ScheduledJobsPanel";
 import SessionsPanel from "./components/SessionsPanel";
 import SettingsPanel from "./components/SettingsPanel";
 import AppShell from "./components/shell/AppShell";
-import { type Tab, tabLabel } from "./components/shell/nav";
+import { ACTIVE_TAB_KEY, type Tab, tabLabel } from "./components/shell/nav";
+import { isQuickSwitchShortcut } from "./components/shell/shortcuts";
 import {
   attentionSurfaceOf,
   TERMINAL_SURFACE_KEY,
@@ -42,7 +45,11 @@ import { useRingingAlarms } from "./lib/alarmStore";
 import type { AppPlace } from "./lib/appPlace";
 import type { AttentionItem } from "./lib/attention";
 import { getViewedScope, shouldAutoOpen } from "./lib/attentionScope";
-import { markAttention, onAttentionArrived } from "./lib/attentionStore";
+import {
+  markAttention,
+  onAttentionArrived,
+  onAttentionNotificationClicked,
+} from "./lib/attentionStore";
 import { onClipboardSummon } from "./lib/clipboard";
 import { core, localFeaturesAvailable } from "./lib/core";
 import type { IssueSummary } from "./lib/issues/types";
@@ -69,17 +76,19 @@ import { getWip, type WipItem } from "./lib/wip";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>(() => {
-    const saved = localStorage.getItem("yarvis.activeTab") as Tab | null;
+    const saved = localStorage.getItem(ACTIVE_TAB_KEY) as Tab | null;
     return saved ?? "chat";
   });
   // Drives the nav badge; AlarmTakeover owns the full-screen overlay itself.
   const ringingAlarms = useRingingAlarms();
 
   useEffect(() => {
-    localStorage.setItem("yarvis.activeTab", tab);
+    localStorage.setItem(ACTIVE_TAB_KEY, tab);
   }, [tab]);
   const [omniChatOpen, setOmniChatOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
+  const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
+  const closeQuickSwitch = useCallback(() => setQuickSwitchOpen(false), []);
   const [attention, setAttention] = useState<string | null>(null);
   const [attentionPanelOpen, setAttentionPanelOpen] = useState(false);
   const closeAttentionPanel = useCallback(() => setAttentionPanelOpen(false), []);
@@ -109,6 +118,9 @@ export default function App() {
   const [requestedReview, setRequestedReview] = useState<OpenReviewRequest | null>(null);
   // An issue the attention/WIP panel asked us to open. IssuesPanel consumes it.
   const [requestedIssue, setRequestedIssue] = useState<IssueSummary | null>(null);
+  // A factory run a bell item asked us to open. FactoryPanel consumes it.
+  const [requestedFactoryRun, setRequestedFactoryRun] = useState<string | null>(null);
+  const clearRequestedFactoryRun = useCallback(() => setRequestedFactoryRun(null), []);
   // A PTY session on the standalone Terminal tab that an attention item asked us
   // to bring into view. The terminal surface consumes and clears it.
   const [requestedTerminalSession, setRequestedTerminalSession] = useState<string | null>(null);
@@ -120,6 +132,20 @@ export default function App() {
   const clearRequestedSettingsTab = useCallback(() => setRequestedSettingsTab(null), []);
 
   useTabShortcuts(tab, setTab);
+
+  // Capture phase, like the other window-level shortcuts, so the Terminal's
+  // xterm doesn't swallow the combo first.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isQuickSwitchShortcut(e)) return;
+      e.preventDefault();
+      // Holding the keys would otherwise flicker it open and shut.
+      if (e.repeat) return;
+      setQuickSwitchOpen((open) => !open);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 
   const handleOpenPr = useCallback((pr: PrSummary) => {
     setRequestedPr(pr);
@@ -337,6 +363,10 @@ export default function App() {
         case "heads-down":
           setTab("heads-down");
           break;
+        case "factory":
+          setRequestedFactoryRun(target.runId);
+          setTab("factory");
+          break;
         case "artifact":
           handleOpenArtifact(target.id);
           break;
@@ -370,9 +400,18 @@ export default function App() {
       omniChatOpen ||
       attentionPanelOpen ||
       clipboardOpen ||
+      quickSwitchOpen ||
       setupGuideOpen ||
       tourOpen;
-  }, [dialogs.anyOpen, omniChatOpen, attentionPanelOpen, clipboardOpen, setupGuideOpen, tourOpen]);
+  }, [
+    dialogs.anyOpen,
+    omniChatOpen,
+    attentionPanelOpen,
+    clipboardOpen,
+    quickSwitchOpen,
+    setupGuideOpen,
+    tourOpen,
+  ]);
 
   useEffect(
     () =>
@@ -384,6 +423,19 @@ export default function App() {
         openAttentionItem(item, "auto");
       }),
     [openAttentionItem],
+  );
+
+  // Clicking an item's OS notification opens it as clicking its row in the
+  // bell would. One already answered or dismissed only takes the user there.
+  // A dialog opens as "auto": the window comes up under a pointer that was
+  // aimed at the banner, so it needs the longer guard against a stray click.
+  useEffect(
+    () =>
+      onAttentionNotificationClicked((item, stillPending) => {
+        if (stillPending) openAttentionItem(item, "auto");
+        else navigateTo(item.navTarget, item.title);
+      }),
+    [openAttentionItem, navigateTo],
   );
 
   const closeQuestion = dialogs.closeQuestion;
@@ -402,11 +454,14 @@ export default function App() {
 
   // The agent flagged it needs the user. If they aren't already looking at the
   // overlay, raise a badge + an OS notification.
-  const handleAttention = useCallback((reason: string) => {
-    if (openRef.current) return;
-    setAttention(reason);
-    void notify("Yarvis", reason);
-  }, []);
+  const handleAttention = useCallback(
+    (reason: string) => {
+      if (openRef.current) return;
+      setAttention(reason);
+      void notify("Yarvis", reason, openOmniChat);
+    },
+    [openOmniChat],
+  );
 
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
@@ -496,6 +551,14 @@ export default function App() {
             {tab === "jobs" && <ScheduledJobsPanel />}
             {tab === "sessions" && <SessionsPanel />}
             {tab === "heads-down" && <HeadsDownPanel />}
+            {tab === "factory" && (
+              <FactoryPanel
+                onOpenWorkspace={(workspaceId) => navigateTo({ type: "workspace", workspaceId })}
+                onOpenHeadsDown={() => setTab("heads-down")}
+                requestedRunId={requestedFactoryRun}
+                onRequestConsumed={clearRequestedFactoryRun}
+              />
+            )}
             {tab === "voice" && <VoicePanel />}
             {tab === "dashboard" && <Dashboard />}
             {tab === "settings" && (
@@ -515,6 +578,8 @@ export default function App() {
       />
 
       <ClipboardPalette open={clipboardOpen} onClose={() => setClipboardOpen(false)} />
+
+      <QuickSwitcher open={quickSwitchOpen} onClose={closeQuickSwitch} />
 
       {/* Shown only while something waits on an answer, from whichever tab is open. */}
       <div className="fixed right-4 bottom-4 z-40 flex w-96 max-w-[92vw] flex-col gap-2">

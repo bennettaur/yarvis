@@ -199,7 +199,7 @@ pub const SECRET_HOME_PATHS: [&str; 17] = [
 /// `cc-plugin-sec-default` is left alone on purpose: it is the security
 /// default an organization's managed settings put outermost, and turning it
 /// off would be undoing a control, not removing a feature.
-const DISABLED_BUILTIN_PLUGINS: [&str; 13] = [
+pub(crate) const DISABLED_BUILTIN_PLUGINS: [&str; 13] = [
     "cc-plugin-agents-md",
     "cc-plugin-telemetry",
     "cc-plugin-plugin-authoring",

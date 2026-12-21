@@ -130,6 +130,15 @@ pub struct CappedRunResult {
     pub stopped: Option<Stopped>,
 }
 
+/// [`CappedRunResult`] with stdout kept as bytes, uncut.
+#[derive(Debug)]
+pub struct CappedBytesResult {
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+    pub exit_code: i32,
+    pub stopped: Option<Stopped>,
+}
+
 /// Runs a command to completion and collects its output. Never inherits
 /// secrets.
 pub async fn run(args: &[String], opts: RunOptions) -> Result<RunResult, ExecError> {
@@ -179,11 +188,32 @@ pub async fn run_bytes(args: &[String], opts: RunOptions) -> Result<RunBytesResu
 /// wants (a search). stdout is read as it arrives, and the process is killed
 /// once `max_bytes` have come in or the time runs out. Either way it answers
 /// with what it had, cut back to the last complete line, rather than failing.
+/// stderr keeps its first `max_bytes`.
 pub async fn run_capped(
     args: &[String],
     opts: RunOptions,
     max_bytes: usize,
 ) -> Result<CappedRunResult, ExecError> {
+    let out = run_capped_bytes(args, opts, max_bytes).await?;
+    let mut stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.stopped.is_some() {
+        stdout.truncate(stdout.rfind('\n').map_or(0, |i| i + 1));
+    }
+    Ok(CappedRunResult {
+        stdout,
+        stderr: out.stderr,
+        exit_code: out.exit_code,
+        stopped: out.stopped,
+    })
+}
+
+/// [`run_capped`] with stdout as the bytes that came in, for output that
+/// isn't text or isn't split in lines.
+pub async fn run_capped_bytes(
+    args: &[String],
+    opts: RunOptions,
+    max_bytes: usize,
+) -> Result<CappedBytesResult, ExecError> {
     let timeout = opts.timeout.unwrap_or(DEFAULT_TIMEOUT);
     let io = |source| ExecError::Io {
         command: args.join(" "),
@@ -192,7 +222,7 @@ pub async fn run_capped(
     let mut child = spawn(args, &opts)?;
     let mut stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let stderr_task = tokio::spawn(read_all(stderr));
+    let stderr_task = tokio::spawn(read_capped(stderr, max_bytes));
 
     let mut bytes = Vec::new();
     let mut stopped = None;
@@ -236,12 +266,8 @@ pub async fn run_capped(
         Ok(Ok(Ok(err))) => String::from_utf8_lossy(&err).into_owned(),
         _ => String::new(),
     };
-    let mut stdout = String::from_utf8_lossy(&bytes).into_owned();
-    if stopped.is_some() {
-        stdout.truncate(stdout.rfind('\n').map_or(0, |i| i + 1));
-    }
-    Ok(CappedRunResult {
-        stdout,
+    Ok(CappedBytesResult {
+        stdout: bytes,
         stderr,
         exit_code,
         stopped,
@@ -386,6 +412,27 @@ async fn read_all<R: AsyncRead + Unpin>(reader: Option<R>) -> std::io::Result<Ve
         reader.read_to_end(&mut out).await?;
     }
     Ok(out)
+}
+
+/// The first `max` bytes of a stream. The rest is read and dropped, so the
+/// writer never blocks on a full pipe.
+async fn read_capped<R: AsyncRead + Unpin>(
+    reader: Option<R>,
+    max: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let Some(mut reader) = reader else {
+        return Ok(out);
+    };
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(out);
+        }
+        let room = max.saturating_sub(out.len());
+        out.extend_from_slice(&buf[..n.min(room)]);
+    }
 }
 
 async fn read_some<R: AsyncRead + Unpin>(
@@ -539,6 +586,24 @@ mod tests {
         .unwrap();
         assert_eq!(out.stopped, Some(Stopped::Timeout));
         assert_eq!(out.stdout, "one\n");
+    }
+
+    #[tokio::test]
+    async fn a_capped_run_keeps_only_the_start_of_a_huge_stderr() {
+        let out = run_capped(
+            &strings(&[
+                "sh",
+                "-c",
+                "head -c 300000 /dev/zero | tr '\\0' x >&2; echo done",
+            ]),
+            RunOptions::default(),
+            1000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.stderr.len(), 1000);
+        assert_eq!(out.stdout, "done\n");
+        assert_eq!(out.exit_code, 0);
     }
 
     #[tokio::test]

@@ -13,6 +13,7 @@ pub fn all_jobs() -> Vec<JobDefinition> {
     [
         jobs::github_review_sync::jobs(),
         revert_investigation::jobs(),
+        factory::jobs(),
         jobs::cc_sessions::jobs(),
         jobs::consolidate::jobs(),
         scheduled_tasks::jobs(),
@@ -37,7 +38,12 @@ pub async fn all_jobs_with_agent_jobs(state: &AppState) -> Vec<JobDefinition> {
             tracing::error!("[jobs] couldn't load the scheduled agent jobs: {e}");
             Vec::new()
         });
-    [all_jobs(), agent_jobs].concat()
+    [
+        all_jobs(),
+        crate::features::factory::instance_jobs(state),
+        agent_jobs,
+    ]
+    .concat()
 }
 
 /// A job by name, a user's job by its id included.

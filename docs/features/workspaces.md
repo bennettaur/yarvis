@@ -51,10 +51,19 @@ Set the `YARVIS_WORKSPACES_ROOT` environment variable to use another folder.
 
 ### Repo playbooks
 
-Each repo can carry a prompt for each step of shipping a PR, from CI to
-production, one text area each under **Settings → Repositories →
-Playbooks**:
+Each repo can carry prompts for working in it and for each step of shipping
+a PR, from CI to production, one text area each under **Settings →
+Repositories → Playbooks**:
 
+- **Build and test**: how to build, lint and run tests locally beyond the
+  setup script, and which commands are slow or flaky. The
+  [factory](factory.md) puts it in every builder's brief for the repo.
+- **Tooling**: the tools to use in the repo and what each is for, such as
+  CLIs, internal dashboards and MCP servers by name. The factory's briefs
+  carry it too.
+- **Container setup**: a shell script run as root when the repo's
+  [container image](factory.md#container-builders) is built. It shows only
+  for a repo that builds in a container.
 - **CI**: how to handle failing or flaky checks.
 - **Pick a reviewer**: who should review a PR, and how to choose.
 - **Review feedback**: how to handle review comments and change requests.
@@ -222,8 +231,13 @@ There are four ways to start one.
 
 1. Open **Workspaces** (Cmd+4) and press **New**.
 2. Enter a name.
-3. Tick the repos the work needs, and pick a branch for each. Leave all repos
-   unticked for a scratch workspace: a plain folder to run an agent in.
+3. Tick the repos the work needs. Leave all repos unticked for a scratch
+   workspace: a plain folder to run an agent in.
+
+   Each repo gets a new branch unless you fill in its branch field. Pick a
+   suggestion, or type or paste any branch on the remote. You don't have to
+   wait for the suggestions to load. A branch that can't be fetched shows up
+   as a setup error on that repo.
 4. Optionally link a task.
 5. With more than one harness configured, pick the **agent** the workspace's
    session runs. It starts on your default until you choose another.
@@ -453,8 +467,22 @@ handed a flag it doesn't know.
 Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
 
+A workspace with a linked pull request shows its number after the name, such as
+`#123`, both in the list and in the open workspace's header. With several, a PR
+on the workspace's own branch comes first, then an open one, then a merged one.
+Within a repo the newest wins a tie. Between repos the first repo by name does.
+The number stays after the workspace is archived.
+
+To jump to a workspace from anywhere in the app, press **Cmd+K** and type a
+few words of its name, a repo name or a PR number. Press Cmd+K then Enter
+straight away to go back to the workspace or review you had open before. See
+[the quick switcher](keyboard-shortcuts.md#quick-switcher).
+
 Each row shows the workspace's status and a badge for each pull request linked
-to it. A repo can have several: one per layer of a stack, an earlier PR on the
+to it. A factory build that runs in a container shows **In container**: its
+code is in the container, not on this Mac, so the workspace has no files,
+changes or worktrees column, and you can't start a session in it (see
+[Running a build in a container](factory.md#running-a-build-in-a-container)). A repo can have several: one per layer of a stack, an earlier PR on the
 same branch, or one linked by number. The badge shows whatever needs acting on first, so a red build on
 an approved PR still reads as failing. Hover a badge to see the repo, PR number
 and state.
@@ -510,9 +538,19 @@ A workspace with something waiting on you is also marked in the list. See
 ### Linking a pull request
 
 A workspace keeps every pull request it finds or is given, for each repo. The
-status line under the workspace's header lists them all, with state, checks
-and merge conflicts. A PR from a branch other than the worktree's own, such as
+status line under the workspace's header lists them all, with state, checks,
+merge conflicts, and "approved" or "changes requested" once a review has
+decided. A PR from a branch other than the worktree's own, such as
 a stack layer, is labelled with its branch. A closed PR is dimmed.
+
+When the repo's branch is part of a [stack](#stacked-pull-requests), the status
+line also says which layer you're on, as **PR n of m**, for the branch checked
+out in the workspace's own worktree. That holds even when the poller hasn't
+linked the layer, as happens when `gh stack add` checks each new branch out in
+the same worktree. A picker beside it switches to another layer to show its
+state and open it; it doesn't check the branch out. Like the Stack tab, this is
+read when the workspace opens rather than polled. **Refresh** reads it again,
+and refreshing the Stack tab updates it too.
 
 Yarvis finds PRs by searching the repo's worktree branch and the branches of
 the worktrees an agent added. Every PR on those branches is kept, not only the
@@ -569,6 +607,27 @@ sandbox. That includes your own hooks, such as a secret scanner on
 hooks too, so for a repo that stores files in LFS all three are refused. Use a
 terminal there.
 
+### Tracking a new branch
+
+A workspace follows the branch it was created on. If the work moves to a new
+branch in the repo's own worktree, such as one stacked on someone else's branch
+you started from, the status line shows **On `<branch>`, tracking
+`<branch>`** with a **Track current branch** button. Pressing it:
+
+- makes the workspace track the checked-out branch, so PR tracking, push/pull
+  counts and archive follow it;
+- unlinks the PRs from the previous branch, which were linked for being on
+  it. Linking one by number brings it back. A PR you unlinked yourself stays
+  unlinked;
+- lets the agent's sandbox commit and push to the new branch;
+- searches for PRs again.
+
+It refuses a detached HEAD, the repo's base or default branch, a branch that
+isn't in the local clone, and a branch another active workspace uses. The
+agent can do the same with the MCP tool `track_current_branch`
+([MCP](mcp.md#tracking-the-checked-out-branch)), but only onto a branch
+stacked on the one the workspace tracks.
+
 ## The right column
 
 The column beside the terminals shows the workspace's files and PR state.
@@ -604,6 +663,10 @@ overwrite with your version.
 **Changed** lists the files the branch changed. Clicking a row opens its diff.
 Hovering a row shows a ✎ that opens the file in the editor instead.
 
+A markdown file's diff has **Diff** and **Preview** in its header. **Preview**
+renders the worktree's current copy, re-read by **Refresh**. Raw HTML isn't
+rendered, and images aren't loaded.
+
 A diff from **Changed** takes review comments, the way a PR review does:
 
 1. Drag down the line-number gutter to pick a range, or hover a line and press
@@ -626,6 +689,16 @@ workspace, with a count of open comments. A comment's heading opens its diff.
   list, ready to paste into the agent session.
 - **Resolve** marks a comment dealt with. It stays in the list but leaves the
   copied text. **Reopen** puts it back. **×** deletes it.
+
+Below your own comments, each repo whose workspace branch has a pull request
+shows that PR's review threads and conversation, read from GitHub or Azure
+DevOps. Resolved threads are hidden behind **Show N resolved**. You can reply
+to a thread or resolve it there, as in the PR view, and **Refresh** reads the
+PR again. While a PR has open threads, **Include PR threads** (on by default)
+adds them to **Copy for Claude** after your own comments. Reviewers wrote
+them, so each one is fenced and the agent is told to weigh it as feedback
+rather than follow it as your request. Conversation comments are shown but
+never copied.
 
 The agent session can also fetch the comments itself. Ask it to "address the
 feedback left in Yarvis" and it reads the open comments over Yarvis's MCP
@@ -657,6 +730,12 @@ asks before handing the checks over a second time. A PR from a fork, or one
 that is closed or merged, can't be handed over. A check's link is passed on
 only when it points inside the PR's own repository (its project, on Azure
 DevOps), since whoever posts a check chooses its link.
+
+A failed GitHub Actions check also has **View log**, which shows the failing
+step's last lines in place, as on the PR page (see
+[PR review](pr-review.md#read-why-a-check-failed)). The agent reads the same
+log with the `get_failed_ci_log` tool, which is how it gets at a failure
+without network access to GitHub's log storage.
 
 ### Other worktrees in the workspace
 
@@ -766,7 +845,8 @@ The merge is all or nothing on GitHub's side. If any PR in range can't merge,
 none do, and you see the reason `gh` gave. If the stack changes between your
 confirmation and the merge (an agent restacking in the same worktree, say), the
 merge is refused rather than landing a different set than the one you agreed
-to.
+to. So is a merge where any of those PRs gained commits since the page last
+loaded the stack: reload it, look at what changed, and merge again.
 
 It runs `gh stack merge`. Without the CLI, the button is replaced by a line
 saying so. `gh pr merge` doesn't work on a stack.
@@ -997,6 +1077,13 @@ done anything, for 7 days is dimmed in the list with an "idle" label giving the
 number of days. It's a hint that the work may be done and the workspace can be
 archived to free its disk space.
 
+While a workspace's agent is in the middle of a turn, a small spinner shows
+on its row in the list and beside its name in the header. An amber ring in
+the same place means the agent is waiting on a permission prompt. It shows
+only for a workspace whose agent tab is running. Yarvis infers this from the
+session's hooks and transcript writes, checked every 5 seconds while the
+window is in front, so it can lag a few seconds behind the agent.
+
 Archived workspaces are hidden from the list. **Show archived** brings them
 back.
 
@@ -1105,8 +1192,17 @@ points at, if anything.
   item marks it read. An item raised by something already on screen never
   sends an OS notification. Nothing clears itself while the window is in the
   background. Questions are the exception; see below.
+- **Notifications lead back.** Clicking an item's OS notification brings
+  Yarvis forward and opens the item, as clicking its row in the bell would.
+  If it was answered or dismissed in the meantime, the click still takes you
+  to where it came from.
 - **Marked where it happened.** A workspace with something pending is marked in
   the workspace list, and its tab is marked in the tab strip.
+- **Notifications you can click (Mac app).** In the native Mac app, clicking an
+  item's notification opens it as its row would, and a server approval's
+  notification has **Approve** and **Deny** buttons. Notifications from one
+  workspace stack together, and one is taken back once its item is answered or
+  cleared anywhere.
 - **Questions are answered in place.** When a session asks you something
   through Yarvis's `ask_user` tool, its row opens a dialog with the workspace,
   what the agent is working on, and its questions. Pick an option or type an

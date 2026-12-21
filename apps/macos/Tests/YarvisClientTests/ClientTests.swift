@@ -205,6 +205,14 @@ final class Recorder: @unchecked Sendable {
         #expect(urls[2].query == "sessionKey=ws%3Aw1%2Ft1%20p")
     }
 
+    @Test func decodesThePurposeAPermissionPromptCarries() async throws {
+        let body = #"[{"id":"p1","sessionKey":"s","toolName":"mcp__yarvis__link_pull_request","toolInput":{"repo":"yarvis","purpose":"Show the PR"},"purpose":"Show the PR","createdAt":"2026-01-01T00:00:00Z"},{"id":"p2","sessionKey":"s","toolName":"Bash","toolInput":{},"purpose":null,"createdAt":"2026-01-01T00:00:00Z"}]"#
+        let (session, _) = StubProtocol.session { _, _ in (200, json(body)) }
+        let client = YarvisClient(baseURL: base, token: "t", session: session)
+        let requests = try await client.permissionRequests(sessionKey: "s")
+        #expect(requests.map(\.purpose) == ["Show the PR", nil])
+    }
+
     @Test func followsRedirectsOnlyWithinTheServersOrigin() async throws {
         let me = json(#"{"deviceId":"d","name":"n","scopes":[]}"#)
         let (session, id) = StubProtocol.session { req, _ in

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import { mountForInteraction } from "../../test/render";
+import { mountForInteraction, renderToHtml } from "../../test/render";
 import WorkspaceNameHeading from "./WorkspaceNameHeading";
 
 let unmount: (() => void) | null = null;
@@ -157,5 +157,23 @@ describe("WorkspaceNameHeading", () => {
     expect(saved).toEqual(["New name"]);
     expect(host.querySelector("input")).toBeNull();
     expect(host.textContent).not.toContain("failed");
+  });
+});
+
+describe("WorkspaceNameHeading PR number", () => {
+  it("follows the name with the PR number, and leaves it out without one", async () => {
+    const withPr = await renderToHtml(
+      createElement(WorkspaceNameHeading, { name: "Fix", prNumber: 591, onRename: async () => {} }),
+    );
+    const without = await renderToHtml(
+      createElement(WorkspaceNameHeading, {
+        name: "Fix",
+        prNumber: null,
+        onRename: async () => {},
+      }),
+    );
+
+    expect(withPr.replace(/<!-- -->/g, "")).toContain("#591");
+    expect(without).not.toContain("#");
   });
 });

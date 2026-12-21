@@ -22,6 +22,7 @@ use crate::features::issues::service::sanitize_issue_text;
 use crate::features::workspaces::integrity::{
     IntegrityFinding, check_before_write, describe_findings,
 };
+use crate::features::workspaces::worktrees::checked_out_branch;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +37,10 @@ pub struct WorkspaceRepoSync {
     /// Set when the fetch before counting failed (offline, auth); the counts
     /// are then last-known rather than current.
     pub fetch_error: Option<String>,
+    /// The branch the worktree has checked out, when git could say and it
+    /// isn't a detached HEAD. It differs from the tracked branch when work
+    /// moved onto a new branch, which the UI offers to track instead.
+    pub checked_out_branch: Option<String>,
 }
 
 /// Push/pull divergence for a workspace repo's branch. Fetches first, under
@@ -47,6 +52,16 @@ pub async fn workspace_repo_sync(
 ) -> WorkspaceResult<WorkspaceRepoSync> {
     let db = state.db.pool()?;
     let wr = get_workspace_repo(db, workspace_repo_id).await?;
+    let in_container: bool =
+        sqlx::query_scalar("SELECT code_in_container FROM workspaces WHERE id = $1")
+            .bind(wr.workspace_id)
+            .fetch_one(db)
+            .await?;
+    if in_container {
+        return Err(WorkspaceError::invalid(
+            "this build's code lives in its container, not on this Mac",
+        ));
+    }
     let repo = get_repo(db, wr.repo_id)
         .await?
         .ok_or_else(|| WorkspaceError::invalid("repo not found"))?;
@@ -65,12 +80,23 @@ pub async fn workspace_repo_sync(
         &wr.base_branch,
     )
     .await?;
+    let checked_out_branch = checked_out_branch(
+        ws.git(),
+        Path::new(&repo.primary_clone_path),
+        Path::new(&wr.worktree_path),
+    )
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("[workspaces] couldn't read the checked-out branch: {e}");
+        None
+    });
     Ok(WorkspaceRepoSync {
         ahead: sync.ahead,
         behind: sync.behind,
         base_behind: sync.base_behind,
         has_remote: sync.has_remote,
         fetch_error,
+        checked_out_branch,
     })
 }
 
@@ -176,6 +202,11 @@ pub async fn sync_workspace_with_base(
             "workspace is not active (status: {})",
             detail.status.as_str()
         )));
+    }
+    if detail.workspace.code_in_container {
+        return Err(WorkspaceError::invalid(
+            "this build's code lives in its container, not on this Mac",
+        ));
     }
 
     let mut outcomes = Vec::with_capacity(detail.repos.len());
@@ -512,12 +543,29 @@ async fn current_sync(
     )
     .await
     .map_err(git_failure)?;
+    // Same read as the poll's, so a repo showing a branch drift keeps showing
+    // it after a button's result replaces the poll's counts.
+    let db = state.db.pool()?;
+    let repo = get_repo(db, wr.repo_id)
+        .await?
+        .ok_or_else(|| WorkspaceError::invalid("repo not found"))?;
+    let checked_out_branch = checked_out_branch(
+        state.workspaces.git(),
+        Path::new(&repo.primary_clone_path),
+        Path::new(&wr.worktree_path),
+    )
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("[workspaces] couldn't read the checked-out branch: {e}");
+        None
+    });
     Ok(WorkspaceRepoSync {
         ahead: sync.ahead,
         behind: sync.behind,
         base_behind: sync.base_behind,
         has_remote: sync.has_remote,
         fetch_error: None,
+        checked_out_branch,
     })
 }
 

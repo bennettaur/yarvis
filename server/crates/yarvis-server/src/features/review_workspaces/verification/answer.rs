@@ -661,6 +661,9 @@ fn path_1000<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 pub struct MustRead {
     #[serde(deserialize_with = "path_1000")]
     pub path: String,
+    #[serde(default, deserialize_with = "optional_text::<_, 200>")]
+    #[schemars(schema_with = "purpose_schema")]
+    pub purpose: String,
     #[serde(deserialize_with = "bounded_text::<_, 160>")]
     #[schemars(schema_with = "text_schema::<160>")]
     pub reason: String,
@@ -681,6 +684,15 @@ pub struct MustRead {
     )]
     #[schemars(schema_with = "flags_schema")]
     pub flags: Vec<MustReadFlag>,
+}
+
+fn purpose_schema(generator: &mut SchemaGenerator) -> Schema {
+    let mut schema = optional_text_schema::<200>(generator);
+    description(
+        &mut schema,
+        "What this file's change does or is trying to do.".into(),
+    );
+    schema
 }
 
 fn why_schema(generator: &mut SchemaGenerator) -> Schema {

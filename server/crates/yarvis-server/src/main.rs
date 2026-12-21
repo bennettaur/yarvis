@@ -25,7 +25,11 @@ const USAGE: &str = "usage: yarvis-server [--config PATH]
        yarvis-server browser-host
          (the Chrome extension's native-messaging host; Chrome starts it)
        yarvis-server channel-relay
-         (a workspace session's channel relay; Claude Code starts it)";
+         (a workspace session's channel relay; Claude Code starts it)
+       yarvis-server locked-edit-guard WORKSPACE
+         (a locked factory builder's file-edit hook; Claude Code starts it)
+       yarvis-server locked-read-guard ROOT...
+         (a locked factory builder's file-read hook; Claude Code starts it)";
 
 #[derive(Debug)]
 enum Command {
@@ -75,6 +79,27 @@ async fn main() {
         == Some(yarvis_server::features::channel::protocol::CHANNEL_RELAY_ARG)
     {
         std::process::exit(yarvis_server::features::channel::relay::run().await);
+    }
+    // A factory builder's `gh` runs this on every call. Its output is the
+    // caller's, so nothing may log first.
+    if std::env::args().nth(1).as_deref() == Some(yarvis_server::pty::GITHUB_READ_ARG) {
+        std::process::exit(yarvis_server::features::factory::gh_read::client::run().await);
+    }
+    // A locked builder's Claude Code runs this before each file edit, as a
+    // hook whose stderr is the refusal it shows.
+    if std::env::args().nth(1).as_deref()
+        == Some(yarvis_agent_cli::locked_edit_guard::LOCKED_EDIT_GUARD_ARG)
+    {
+        std::process::exit(yarvis_agent_cli::locked_edit_guard::run(
+            std::env::args().skip(2),
+        ));
+    }
+    if std::env::args().nth(1).as_deref()
+        == Some(yarvis_agent_cli::locked_edit_guard::LOCKED_READ_GUARD_ARG)
+    {
+        std::process::exit(yarvis_agent_cli::locked_edit_guard::run_read(
+            std::env::args().skip(2),
+        ));
     }
     let (command, config_path) = match parse_args(std::env::args().skip(1)) {
         Ok(parsed) => parsed,

@@ -15,9 +15,17 @@ struct MessageRow: View {
             HStack(spacing: 8) {
                 Text(chatMessageLabel(role: message.role == "user" ? "You" : "Yarvis", metadata: message.metadata))
                     .font(.caption.bold()).foregroundStyle(.secondary)
-                if canRewind, hovering, editing == nil {
-                    Button("Resend") { thread.rewind(to: message.id, text: message.content) }
-                    Button("Edit") { editing = message.content }
+                if editing == nil {
+                    // Always there for the keyboard and VoiceOver; brighter under the pointer.
+                    HStack(spacing: 8) {
+                        Button { copyToPasteboard(message.content) } label: { Image(systemName: "doc.on.doc") }
+                            .help("Copy")
+                        if canRewind {
+                            Button("Edit") { editing = message.content }
+                            Button("Resend") { thread.rewind(to: message.id, text: message.content) }
+                        }
+                    }
+                    .opacity(hovering ? 1 : 0.35)
                 }
             }
             .buttonStyle(.borderless).font(.caption)
@@ -37,6 +45,14 @@ struct MessageRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Copy") { copyToPasteboard(message.content) }
+            // While editing, Edit would throw the draft away.
+            if canRewind, editing == nil {
+                Button("Edit") { editing = message.content }
+                Button("Resend") { thread.rewind(to: message.id, text: message.content) }
+            }
+        }
     }
 
     private var canRewind: Bool { message.role == "user" && isSavedMessage(message) && !thread.busy }
@@ -314,7 +330,7 @@ private final class ApprovalKeys {
 }
 
 /// Hands its view's window to `found` once it's in one.
-private struct WindowReader: NSViewRepresentable {
+struct WindowReader: NSViewRepresentable {
     let found: (NSWindow?) -> Void
 
     func makeNSView(context: Context) -> NSView {
