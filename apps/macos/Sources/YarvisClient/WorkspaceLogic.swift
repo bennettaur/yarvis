@@ -218,6 +218,41 @@ public func syncChips(_ s: SyncStatus) -> [SyncChip] {
     return chips
 }
 
+public struct SyncAction: Sendable, Equatable {
+    public var action: WorkspaceRepoAction
+    public var label: String
+    public var help: String
+}
+
+/// What a pull, merge or push left to show beside its buttons.
+public struct SyncActionNote: Sendable, Equatable {
+    public enum Tone: Sendable { case ok, warning, error }
+    public var text: String
+    /// `warning` for a merge that left conflicts in the worktree.
+    public var tone: Tone
+
+    public init(text: String, tone: Tone) {
+        self.text = text
+        self.tone = tone
+    }
+}
+
+/// The pull, merge-base and push buttons for whichever directions have work.
+public func syncActions(_ s: SyncStatus, branch: String, base: String) -> [SyncAction] {
+    var actions: [SyncAction] = []
+    if s.behind > 0 {
+        actions.append(SyncAction(action: .pull, label: "Pull", help: "Fast-forward \(branch) to origin/\(branch)"))
+    }
+    if s.baseBehind > 0 {
+        actions.append(SyncAction(action: .mergeBase, label: "Merge \(base)",
+                                  help: "Merge origin/\(base) into \(branch). Conflicts are left in the worktree."))
+    }
+    if s.ahead > 0 {
+        actions.append(SyncAction(action: .push, label: "Push", help: "Push \(branch) to origin"))
+    }
+    return actions
+}
+
 // MARK: - Provisioning and the agent
 
 public struct ProvisionActions: Sendable, Equatable {
