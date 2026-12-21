@@ -115,6 +115,8 @@ export interface UseVoiceResult {
   recording: boolean;
   /** Continuous mode is waiting on the turn detector or the microphone. */
   starting: boolean;
+  /** The turn detector's latest output line while `starting`, if it printed one. */
+  startingDetail: string | null;
   /** Continuous mode hears the user mid-turn. */
   hearing: boolean;
   /** Finished turns waiting for the agent's current reply to end. */
@@ -512,6 +514,7 @@ export function useVoice({
     ready: voiceReadiness(config),
     recording: recorder.recording || continuousListening.listening,
     starting: continuousListening.starting,
+    startingDetail: continuousListening.startingDetail,
     hearing: continuousListening.hearing,
     queued: heldTurns.length,
     level: levelMeter,

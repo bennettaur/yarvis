@@ -176,13 +176,36 @@ pub fn kill_group(pid: u32) {
     }
 }
 
-/// The environment a speech child gets: the headless-run allowlist plus the
-/// Hugging Face cache variables, so downloads land where the user keeps them.
-/// Never the server's own environment, which holds provider keys and tokens
-/// for its API.
+/// What a speech child needs beyond the headless-run allowlist: where the
+/// Hugging Face cache lives, and how to reach package indexes and Hugging Face
+/// on a network that blocks them directly. A machine that has to use a PyPI
+/// mirror or a proxy can't install the speech servers' packages without these.
+pub(super) const SPEECH_CHILD_INHERITED: [&str; 17] = [
+    "HF_HOME",
+    "HF_HUB_CACHE",
+    "XDG_CACHE_HOME",
+    "HF_ENDPOINT",
+    "UV_INDEX_URL",
+    "UV_DEFAULT_INDEX",
+    "UV_INDEX",
+    "UV_EXTRA_INDEX_URL",
+    "UV_NATIVE_TLS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+/// The environment a speech child gets: the headless-run allowlist plus
+/// [`SPEECH_CHILD_INHERITED`]. Never the server's whole environment, which
+/// holds provider keys and tokens for its API.
 pub fn speech_child_env() -> Vec<(String, String)> {
     let mut env = yarvis_agent_cli::claude_cli::claude_child_env();
-    for key in ["HF_HOME", "HF_HUB_CACHE", "XDG_CACHE_HOME"] {
+    for key in SPEECH_CHILD_INHERITED {
         if let Ok(value) = std::env::var(key) {
             env.push((key.to_string(), value));
         }

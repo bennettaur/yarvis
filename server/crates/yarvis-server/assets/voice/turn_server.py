@@ -10,10 +10,8 @@
 #     "transformers==5.22.1",
 # ]
 #
-# [tool.uv]
-# # Exact versions above, and a cutoff for what they pull in, so every machine
-# # installs the same code and a later bad release can't reach this process.
-# exclude-newer = "2026-11-01T00:00:00Z"
+# Exact versions, but no `exclude-newer` cutoff for what they pull in: a PyPI
+# mirror that serves no upload dates makes uv drop every file under a cutoff.
 # ///
 """Turn detection for Yarvis's continuous voice mode.
 

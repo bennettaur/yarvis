@@ -250,7 +250,6 @@ impl TurnDetector {
             program: "uv".into(),
             args: vec![
                 "run".into(),
-                "--quiet".into(),
                 "--script".into(),
                 path.to_string_lossy().into_owned(),
             ],
@@ -552,13 +551,11 @@ mod tests {
         assert_eq!(h.detector.start().state, TurnDetectorState::Starting);
         let child = h.child(0);
         assert_eq!(child.program, "uv");
-        assert_eq!(
-            child.args,
-            ["run", "--quiet", "--script", "/tmp/turn_server.py"]
-        );
+        assert_eq!(child.args, ["run", "--script", "/tmp/turn_server.py"]);
         assert_eq!(child.env("YARVIS_TURN_TOKEN"), Some("tok en"));
         assert_eq!(child.env("HF_HUB_DISABLE_TELEMETRY"), Some("1"));
-        // Built, not inherited: only the allowlist, the HF cache and the two above.
+        // Built, not inherited: only the allowlist, the speech children's
+        // cache and network settings, and the two above.
         let allowed = [
             "PATH",
             "HOME",
@@ -570,14 +567,15 @@ mod tests {
             "TERM",
             "TZ",
             "TMPDIR",
-            "HF_HOME",
-            "HF_HUB_CACHE",
-            "XDG_CACHE_HOME",
             "YARVIS_TURN_TOKEN",
             "HF_HUB_DISABLE_TELEMETRY",
         ];
         for (key, _) in &child.env {
-            assert!(allowed.contains(&key.as_str()), "{key} reached the child");
+            assert!(
+                allowed.contains(&key.as_str())
+                    || super::super::processes::SPEECH_CHILD_INHERITED.contains(&key.as_str()),
+                "{key} reached the child"
+            );
         }
     }
 
