@@ -57,10 +57,7 @@ pub async fn serve_with(setup: Setup) -> Server {
     };
     config.ssh_agent = setup.ssh_agent;
     let secrets = setup.secrets.unwrap_or_else(MemoryBackend::empty);
-    let (store, db) = tokio::join!(
-        yarvis_server::store::testing::store(),
-        yarvis_db::testing::db()
-    );
+    let (store, db) = yarvis_server::store::testing::store_and_db().await;
     let mut state = yarvis_server::testing::state_with_secrets(config, store, secrets.clone());
     if setup.data_dir_name.is_some() {
         state.settings = yarvis_server::settings::SettingsStore::new(

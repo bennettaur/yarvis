@@ -272,10 +272,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `src/test/render.tsx`'s `renderToHtml`.
 - Server tests that touch storage hit a real Postgres. `Api::new()` in
   `server/crates/yarvis-server/tests/common/features.rs` is the pattern: each
-  test gets a fresh, migrated schema in `TEST_DATABASE_URL`
-  (`yarvis_db::testing::db`) and a device holding every scope, and sends
-  requests where clients send them (`/api/sidecar/api/...`). Anything stored in
-  `settings.json` is not in Postgres, so a fresh schema doesn't reset it:
+  test gets a fresh, migrated database, cloned from a template and dropped
+  when the test ends (`yarvis_db::testing::cloned_database`), and a device
+  holding every scope, and sends requests where clients send them
+  (`/api/sidecar/api/...`). The clone isn't the database
+  `TEST_DATABASE_URL` names, so a second connection to it takes the pool's own
+  `connect_options()`. A test that runs migrations, or opens several stores or
+  the binary on one schema, uses `new_schema()`, which is in
+  `TEST_DATABASE_URL`. Anything stored in
+  `settings.json` is not in Postgres, so a fresh database doesn't reset it:
   `yarvis_server::testing::state` gives each test its own `settings.json` in
   a temp folder, so a test never writes the user's real one.
 - Tests wait on the thing they assert, never on a fixed delay. CI runners are

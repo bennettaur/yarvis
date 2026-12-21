@@ -1,4 +1,4 @@
-//! For tests of the routes: an app with the app data on a fresh schema and a
+//! For tests of the routes: an app on a fresh, migrated database and a
 //! device holding every scope, and requests by the route's own path
 //! (`/api/events`), sent where clients send them (`/api/sidecar/api/events`).
 
@@ -21,7 +21,7 @@ pub struct Api {
 
 impl Api {
     pub async fn new() -> Self {
-        let (store, db) = tokio::join!(super::test_store(), yarvis_db::testing::db());
+        let (store, db) = yarvis_server::store::testing::store_and_db().await;
         Self::on(store, db).await
     }
 
