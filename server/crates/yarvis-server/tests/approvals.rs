@@ -11,6 +11,7 @@ use common::{Harness, new_schema, store_on, until};
 use serde_json::json;
 use yarvis_server::approvals::{Approvals, Decision};
 use yarvis_server::events::EventLog;
+use yarvis_server::store::testing::one_connection_store;
 
 /// Waits for a requester, failing rather than stalling if it was never woken.
 async fn settled(requester: tokio::task::JoinHandle<Decision>) -> Decision {
@@ -349,11 +350,13 @@ async fn an_approval_whose_requester_stopped_waiting_is_denied() {
 #[tokio::test]
 async fn an_approval_abandoned_before_its_insert_returned_is_denied() {
     let schema = new_schema().await;
-    let store = store_on(&schema).await;
+    // One connection, so the request runs its INSERT on the one this warm-up
+    // prepared it on. A prepared INSERT waits on the lock at execute, and
+    // commits without being polled again. On a connection that hadn't prepared
+    // it, the prepare would wait instead, and the INSERT would never be sent.
+    // The test's own queries use another pool.
+    let store = one_connection_store(&schema).await;
     let approvals = Approvals::new(store.clone(), EventLog::new(store), "main");
-    // The test's own queries use another pool, so the request's pool keeps the
-    // one connection this warm-up prepares its INSERT on. A prepared INSERT
-    // waits on the lock at execute, and commits without being polled again.
     approvals
         .request("test", "warm-up", json!({}), Duration::ZERO)
         .await
