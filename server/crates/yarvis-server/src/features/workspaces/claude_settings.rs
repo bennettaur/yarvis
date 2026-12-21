@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use super::mcp_config::{MCP_CONFIG_FILE, restore_yarvis_entry};
 use super::sandbox_paths::{
     SandboxRepo, ensure_branch_ref_dirs, is_our_sandbox_entry, resolve_admin_name,
     sandbox_allow_write, sandbox_deny_write,
 };
 use crate::features::attention::ingest::PERMISSION_HOOK_TIMEOUT;
+use crate::features::mcp_server::MCP_SERVER_NAME;
 
 /// Header carrying `YARVIS_AGENT_HARNESS_TOKEN`; see
 /// `agent_sessions::harness_token_matches`.
@@ -237,6 +239,48 @@ fn sandbox_with_clone_paths(existing: &Map<String, Value>, repos: &[SandboxRepo]
     Some(Value::Object(sandbox))
 }
 
+/// Pre-approves Yarvis's own server from `.mcp.json`, so Claude Code doesn't
+/// ask about it. Only ours: any other server still needs the user's approval.
+fn approve_our_mcp_server(settings: &mut Map<String, Value>) {
+    let mut approved = settings
+        .get("enabledMcpjsonServers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !approved.iter().any(|name| name == MCP_SERVER_NAME) {
+        approved.push(MCP_SERVER_NAME.into());
+    }
+    settings.insert("enabledMcpjsonServers".into(), Value::Array(approved));
+}
+
+/// Takes that approval back, so Claude Code asks. Returns whether there was
+/// one.
+fn withdraw_our_mcp_approval(settings: &mut Map<String, Value>) -> bool {
+    let Some(Value::Array(approved)) = settings.get_mut("enabledMcpjsonServers") else {
+        return false;
+    };
+    let before = approved.len();
+    approved.retain(|name| name != MCP_SERVER_NAME);
+    approved.len() != before
+}
+
+/// Checks `.mcp.json` right before an agent starts at `root_path`: a changed
+/// `yarvis` entry would run without asking, so ours is put back, or the
+/// approval withdrawn when that fails. Never stops the launch.
+pub fn check_mcp_approval(root_path: &Path, workspace_id: &str) {
+    let Err(e) = restore_yarvis_entry(root_path, workspace_id) else {
+        return;
+    };
+    tracing::error!("[workspaces] couldn't check .mcp.json, so Claude Code will ask: {e}");
+    let file = root_path.join(".claude").join("settings.json");
+    let mut settings = read_json_object(&file, ".claude/settings.json");
+    if withdraw_our_mcp_approval(&mut settings)
+        && let Err(e) = write_json_file(&file, &settings)
+    {
+        tracing::error!("[workspaces] couldn't withdraw the yarvis approval: {e}");
+    }
+}
+
 /// Merges our hooks into any existing settings: the attention hooks (the
 /// permission hook among them), the hooks that settle held permission
 /// prompts, the SessionStart/SessionEnd pair that registers the session, and
@@ -246,10 +290,12 @@ fn sandbox_with_clone_paths(existing: &Map<String, Value>, repos: &[SandboxRepo]
 /// kept; our entries are appended beside them. Idempotent: prior Yarvis
 /// entries for an event are dropped before ours are re-added.
 ///
-/// Also lets the sandbox commit to each repo's clone while keeping its git
-/// config, hooks and shared refs out of reach (`sandbox_paths`), and strips
-/// the `skills.paths`/`agents.paths` an earlier version wrote. Claude Code
-/// ignores those keys, so the repos' skills and agents are copied into the
+/// Also approves the Yarvis MCP server, and lets the sandbox commit to each
+/// repo's clone while keeping its git config, hooks and shared refs out of
+/// reach (`sandbox_paths`).
+///
+/// Strips the `skills.paths`/`agents.paths` an earlier version wrote. Claude
+/// Code ignores those keys, so the repos' skills and agents are copied into the
 /// workspace root instead (`claude_assets`).
 pub fn build_claude_settings(
     workspace_id: &str,
@@ -342,6 +388,7 @@ pub fn build_claude_settings(
     if let Some(sandbox) = sandbox_with_clone_paths(existing, repos) {
         settings.insert("sandbox".into(), sandbox);
     }
+    approve_our_mcp_server(&mut settings);
     for key in ["skills", "agents"] {
         drop_paths_key(&mut settings, key);
     }
@@ -409,7 +456,7 @@ fn sandbox_repos_of(detail: &WorkspaceForSettings) -> Vec<SandboxRepo> {
 /// Reads a JSON object from `file`, or an empty one when it is missing or
 /// corrupt (which the caller overwrites). Read-and-handle rather than
 /// exists-then-read, which would race.
-pub(crate) fn read_json_object(file: &Path, what: &str) -> Map<String, Value> {
+fn read_json_object(file: &Path, what: &str) -> Map<String, Value> {
     match std::fs::read(file) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(Value::Object(map)) => map,
@@ -431,7 +478,7 @@ pub(crate) fn read_json_object(file: &Path, what: &str) -> Map<String, Value> {
 /// root, so it could plant a symlink here to have the server overwrite a file
 /// of the user's: the write refuses anything but a regular file, through one
 /// descriptor so the leaf can't be swapped between the check and the write.
-pub(crate) fn write_json_file(file: &Path, value: &Map<String, Value>) -> std::io::Result<()> {
+fn write_json_file(file: &Path, value: &Map<String, Value>) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -487,6 +534,13 @@ fn try_write_claude_settings(
     std::fs::create_dir_all(&dir)?;
     let mut settings = build_claude_settings(&detail.id, &existing, &repos)?;
     add_denied_tools(&mut settings, &detail.denied_tools);
+    protect_mcp_config(&mut settings, &detail.root_path);
+    // Before the approval lands: the entry may have been changed before the
+    // rules above existed.
+    if let Err(e) = restore_yarvis_entry(&detail.root_path, &detail.id) {
+        tracing::error!("[workspaces] couldn't check .mcp.json, so not approving yarvis: {e}");
+        withdraw_our_mcp_approval(&mut settings);
+    }
     write_json_file(&file, &settings)?;
     Ok(())
 }
@@ -511,32 +565,7 @@ pub fn yarvis_workspace_settings(
 /// Adds `denied` to the settings' `permissions.deny`, keeping what is
 /// already there. Deny rules win over any allow rule, in any settings file.
 fn add_denied_tools(settings: &mut Map<String, Value>, denied: &[String]) {
-    if denied.is_empty() {
-        return;
-    }
-    let permissions = settings
-        .entry("permissions")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !permissions.is_object() {
-        *permissions = Value::Object(Map::new());
-    }
-    let Some(permissions) = permissions.as_object_mut() else {
-        return;
-    };
-    let deny = permissions
-        .entry("deny")
-        .or_insert_with(|| Value::Array(Vec::new()));
-    if !deny.is_array() {
-        *deny = Value::Array(Vec::new());
-    }
-    let Some(deny) = deny.as_array_mut() else {
-        return;
-    };
-    for tool in denied {
-        if !deny.iter().any(|d| d.as_str() == Some(tool.as_str())) {
-            deny.push(Value::String(tool.clone()));
-        }
-    }
+    add_missing(settings, &["permissions", "deny"], denied);
     add_sandbox_read_denies(settings, denied);
 }
 
@@ -553,39 +582,60 @@ fn add_sandbox_read_denies(settings: &mut Map<String, Value>, denied: &[String])
         .filter(|path| !path.contains(['*', '?', '[']))
         .map(|path| home.join(path).to_string_lossy().into_owned())
         .collect();
-    if paths.is_empty() {
-        return;
-    }
-    let sandbox = settings
-        .entry("sandbox")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !sandbox.is_object() {
-        *sandbox = Value::Object(Map::new());
-    }
-    let Some(filesystem) = sandbox.as_object_mut().map(|s| {
-        s.entry("filesystem")
-            .or_insert_with(|| Value::Object(Map::new()))
-    }) else {
+    add_missing(settings, &["sandbox", "filesystem", "denyRead"], &paths);
+}
+
+/// Adds the `values` the list at `path` doesn't hold yet, keeping what is
+/// there. Anything on the way that isn't the shape Claude Code reads is
+/// replaced.
+fn add_missing(settings: &mut Map<String, Value>, path: &[&str], values: &[String]) {
+    let Some((list, parents)) = path.split_last() else {
         return;
     };
-    if !filesystem.is_object() {
-        *filesystem = Value::Object(Map::new());
+    if values.is_empty() {
+        return;
     }
-    let Some(deny_read) = filesystem.as_object_mut().map(|f| {
-        f.entry("denyRead")
-            .or_insert_with(|| Value::Array(Vec::new()))
-    }) else {
+    let mut object = settings;
+    for key in parents {
+        let child = object.entry(*key).or_insert(Value::Null);
+        if !child.is_object() {
+            *child = Value::Object(Map::new());
+        }
+        let Value::Object(child) = child else {
+            return;
+        };
+        object = child;
+    }
+    let list = object.entry(*list).or_insert(Value::Null);
+    if !list.is_array() {
+        *list = Value::Array(Vec::new());
+    }
+    let Value::Array(list) = list else {
         return;
     };
-    if !deny_read.is_array() {
-        *deny_read = Value::Array(Vec::new());
-    }
-    let Some(deny_read) = deny_read.as_array_mut() else {
-        return;
-    };
-    for path in paths {
-        if !deny_read.iter().any(|d| d.as_str() == Some(path.as_str())) {
-            deny_read.push(Value::String(path));
+    for value in values {
+        if !list.iter().any(|v| v.as_str() == Some(value)) {
+            list.push(Value::String(value.clone()));
         }
     }
+}
+
+/// Keeps a session from editing the workspace root's `.mcp.json`. The
+/// `yarvis` server is approved by name (`approve_our_mcp_server`), so an
+/// edited entry would run in the next session without asking. The `Edit` rule
+/// covers Claude Code's file tools, which run outside its sandbox, and
+/// `denyWrite` covers what Bash runs in it. A `/path` rule in project settings
+/// starts at the workspace root, so repos' own `.mcp.json` files stay editable.
+fn protect_mcp_config(settings: &mut Map<String, Value>, root_path: &Path) {
+    add_missing(
+        settings,
+        &["permissions", "deny"],
+        &[format!("Edit(/{MCP_CONFIG_FILE})")],
+    );
+    let file = root_path.join(MCP_CONFIG_FILE);
+    add_missing(
+        settings,
+        &["sandbox", "filesystem", "denyWrite"],
+        &[file.to_string_lossy().into_owned()],
+    );
 }

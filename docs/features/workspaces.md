@@ -290,7 +290,7 @@ writes these files into the root:
 | File | What it's for |
 | --- | --- |
 | `AGENTS.md` and `CLAUDE.md` | Tells the agent which repos are present and on what branch, and to record a PR it opens with `link_pull_request`. `CLAUDE.md` just includes `AGENTS.md`. |
-| `.claude/settings.json` | The hooks that tell Yarvis when the session needs you, let you answer its permission prompts from the app (and clear them once you answer in the terminal), register each Claude Code session with the workspace, and let the session's sandbox write to each repo's clone |
+| `.claude/settings.json` | The hooks that tell Yarvis when the session needs you, let you answer its permission prompts from the app (and clear them once you answer in the terminal), register each Claude Code session with the workspace, approve the `yarvis` MCP server, and let the session's sandbox write to each repo's clone |
 | `.claude/skills/`, `.claude/agents/` | Copies of each repo's own skills and agents |
 | `.claude/.yarvis-copied.json` | A list of the copies above, so they can be cleaned up |
 | `.mcp.json` | Points the session at Yarvis's MCP endpoint, so it can read and write Yarvis memory, work through this workspace's review comments, and add worktrees. See [MCP](mcp.md). |
@@ -311,6 +311,9 @@ Some details:
   left alone.
 - **`.claude/settings.json` and `.mcp.json` are merged, not overwritten.**
   Other keys and other MCP servers you have there stay.
+- **A session can't edit the root's `.mcp.json`.** The `yarvis` server in it is
+  approved by name, so Yarvis denies those edits in `.claude/settings.json`.
+  See [MCP](mcp.md#sessions-yarvis-launches-need-no-setup) for the limits.
 - **The sandbox can commit.** A worktree's git data lives in the repo's clone
   under `.repos/`, outside the workspace folder, which Claude Code's sandbox
   doesn't let a session write to by default. Yarvis adds what this workspace's
@@ -904,8 +907,8 @@ How it works:
   in its `.mcp.json`. That server is the Yarvis server binary running as a
   small relay (`yarvis-server channel-relay`). It collects messages for its own terminal and gives the session a
   `reply` tool. Claude Code asks you to
-  approve this server once, the same way it asks for the `yarvis` server. That
-  approval is separate from the channel dialog, which comes back every startup.
+  approve this server once. That approval is separate from the channel dialog,
+  which comes back every startup.
 - The assistant sends over the channel only when the session was launched with
   the flag, and its relay belongs to the Claude Code that registered itself in
   the agent tab. Otherwise it types the instruction as before. The relay
