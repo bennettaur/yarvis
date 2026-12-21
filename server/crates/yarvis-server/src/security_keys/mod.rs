@@ -13,6 +13,8 @@
 //!
 //! A credential works only on the host it was registered on (its RP ID), so a
 //! key registered on `localhost` signs nothing for a page on a Tailscale name.
+//! This server is stricter and takes a signature only from the exact origin,
+//! port included, the key was registered from.
 
 pub mod webauthn;
 
@@ -20,7 +22,7 @@ use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, Path, State};
 use axum::http::request::Parts;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use base64::Engine;
@@ -40,7 +42,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::store::{StoreError, now_ms};
 
 /// How long the browser, and the user with their key, have to answer.
-const CEREMONY_TIMEOUT_MS: i64 = 2 * 60 * 1000;
+pub const CEREMONY_TIMEOUT_MS: i64 = 2 * 60 * 1000;
 
 /// The keys are non-discoverable, so this handle is never stored on them;
 /// WebAuthn still requires one.
@@ -49,6 +51,7 @@ const USER_HANDLE: &[u8] = b"yarvis-account";
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/security-keys", get(list).post(register))
+        .route("/api/security-keys/export", get(export))
         .route("/api/security-keys/registration", post(start_registration))
         .route("/api/security-keys/{id}", delete(revoke))
 }
@@ -97,6 +100,20 @@ impl Page {
         listed.then_some(page)
     }
 
+    /// The page that sent a request with these headers.
+    pub fn from_headers(headers: &HeaderMap, state: &AppState) -> ApiResult<Self> {
+        let origin = headers
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        Page::from_origin(origin, &state.config.auth.origins).ok_or_else(|| {
+            ApiError::bad_request("security keys work only from this server's own pages")
+                .with_detail(
+                    "open Yarvis on localhost, or on an HTTPS origin listed in auth.origins",
+                )
+        })
+    }
+
     fn expected<'a>(&'a self, challenge: &'a [u8]) -> Expected<'a> {
         Expected {
             rp_id: &self.rp_id,
@@ -110,17 +127,7 @@ impl FromRequestParts<AppState> for Page {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let origin = parts
-            .headers
-            .get(header::ORIGIN)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        Page::from_origin(origin, &state.config.auth.origins).ok_or_else(|| {
-            ApiError::bad_request("security keys work only from this server's own pages")
-                .with_detail(
-                    "open Yarvis on localhost, or on an HTTPS origin listed in auth.origins",
-                )
-        })
+        Page::from_headers(&parts.headers, state)
     }
 }
 
@@ -161,7 +168,7 @@ async fn start_registration(
 ) -> ApiResult<Json<Ceremony>> {
     let (challenge_id, challenge) =
         issue_challenge(&state, Purpose::Register, &device.device_id, &page).await?;
-    let exclude = credential_descriptors(&active_keys(&state, &page.rp_id).await?);
+    let exclude = credential_descriptors(&keys_on_host(&state, &page.rp_id).await?);
     Ok(Json(Ceremony {
         challenge_id,
         public_key: json!({
@@ -228,8 +235,8 @@ async fn register(
     let inserted = sqlx::query(
         "INSERT INTO security_keys
              (id, name, credential_id, public_key, rp_id, vendor, aaguid, sign_count,
-              created_by, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+              created_by, created_at, origin)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (credential_id) DO NOTHING",
     )
     .bind(&id)
@@ -242,6 +249,7 @@ async fn register(
     .bind(i64::from(credential.sign_count))
     .bind(&device.device_id)
     .bind(created_at)
+    .bind(&page.origin)
     .execute(db)
     .await
     .map_err(StoreError::from)?
@@ -307,6 +315,77 @@ async fn list(State(state): State<AppState>, _: Authed<Admin>) -> ApiResult<Json
     Ok(Json(rows))
 }
 
+/// The active keys as a verifier outside this server needs them: which public
+/// key, and the one page address its signatures may come from.
+#[derive(Serialize)]
+struct KeyExport {
+    version: u32,
+    keys: Vec<ExportedKey>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportedKey {
+    name: String,
+    vendor: String,
+    /// base64url, as an assertion names it.
+    credential_id: String,
+    /// A JWK, which WebCrypto and Node import as it is.
+    public_key: Value,
+    rp_id: String,
+    origin: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct ExportRow {
+    name: String,
+    vendor: String,
+    credential_id: Vec<u8>,
+    public_key: Vec<u8>,
+    rp_id: String,
+    origin: String,
+}
+
+/// The active keys, for a verifier that doesn't trust this server.
+async fn export(State(state): State<AppState>, _: Authed<Admin>) -> ApiResult<Json<KeyExport>> {
+    let rows: Vec<ExportRow> = sqlx::query_as(
+        "SELECT name, vendor, credential_id, public_key, rp_id, origin FROM security_keys
+         WHERE revoked_at IS NULL AND origin IS NOT NULL ORDER BY created_at",
+    )
+    .fetch_all(state.store.db()?)
+    .await
+    .map_err(StoreError::from)?;
+    let keys = rows
+        .into_iter()
+        .map(|row| {
+            Ok(ExportedKey {
+                public_key: jwk(&row.public_key)?,
+                credential_id: URL_SAFE_NO_PAD.encode(&row.credential_id),
+                name: row.name,
+                vendor: row.vendor,
+                rp_id: row.rp_id,
+                origin: row.origin,
+            })
+        })
+        .collect::<ApiResult<_>>()?;
+    Ok(Json(KeyExport { version: 1, keys }))
+}
+
+/// A stored P-256 key (an uncompressed point: 0x04, x, y) as a JWK.
+fn jwk(point: &[u8]) -> ApiResult<Value> {
+    match point {
+        [0x04, xy @ ..] if xy.len() == 64 => Ok(json!({
+            "kty": "EC",
+            "crv": "P-256",
+            "x": URL_SAFE_NO_PAD.encode(&xy[..32]),
+            "y": URL_SAFE_NO_PAD.encode(&xy[32..]),
+        })),
+        _ => Err(ApiError::internal(
+            "a stored security key isn't an uncompressed P-256 point",
+        )),
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Revoked {
@@ -343,7 +422,7 @@ async fn revoke(
 }
 
 /// Starts a signature over `challenge` by any of the active keys registered
-/// on `page`'s host.
+/// from `page`.
 ///
 /// The caller picks the challenge so the key signs what is being approved,
 /// usually a hash of it. That hash must cover a fresh nonce too. A key that
@@ -356,11 +435,11 @@ pub async fn begin_signing(
     page: &Page,
     challenge: [u8; 32],
 ) -> ApiResult<Ceremony> {
-    let keys = active_keys(state, &page.rp_id).await?;
+    let keys = keys_for_page(state, page).await?;
     if keys.is_empty() {
         return Err(ApiError::bad_request(format!(
             "no security key is registered on {}",
-            page.rp_id
+            page.origin.split("://").last().unwrap_or_default()
         ))
         .with_detail("register one from this address first"));
     }
@@ -394,6 +473,8 @@ pub struct AssertionBody {
 pub struct Signed {
     pub key_id: String,
     pub sign_count: u32,
+    /// The challenge the key signed, as given to [`begin_signing`].
+    pub challenge: Vec<u8>,
 }
 
 /// Checks the browser's answer to [`begin_signing`] and records the key's
@@ -412,7 +493,7 @@ pub async fn finish_signing(
     let client_data_json = decode_base64url(&body.client_data_json, "clientDataJSON")?;
     let signature = decode_base64url(&body.signature, "signature")?;
 
-    let key = active_keys(state, &page.rp_id)
+    let key = keys_for_page(state, page)
         .await?
         .into_iter()
         .find(|key| key.credential_id == credential_id)
@@ -455,6 +536,7 @@ pub async fn finish_signing(
     Ok(Signed {
         key_id: key.id,
         sign_count,
+        challenge,
     })
 }
 
@@ -466,7 +548,25 @@ struct ActiveKey {
     sign_count: i64,
 }
 
-async fn active_keys(state: &AppState, rp_id: &str) -> ApiResult<Vec<ActiveKey>> {
+/// The active keys that may sign for `page`: those registered from exactly its
+/// origin. A browser lets any page on the host use a key, so without this
+/// whatever runs on another localhost port could ask for a signature.
+async fn keys_for_page(state: &AppState, page: &Page) -> ApiResult<Vec<ActiveKey>> {
+    let keys = sqlx::query_as(
+        "SELECT id, credential_id, public_key, sign_count FROM security_keys
+         WHERE rp_id = $1 AND origin = $2 AND revoked_at IS NULL ORDER BY created_at",
+    )
+    .bind(&page.rp_id)
+    .bind(&page.origin)
+    .fetch_all(state.store.db()?)
+    .await
+    .map_err(StoreError::from)?;
+    Ok(keys)
+}
+
+/// Every active key on the host, for telling a browser which ones it already
+/// has.
+async fn keys_on_host(state: &AppState, rp_id: &str) -> ApiResult<Vec<ActiveKey>> {
     let keys = sqlx::query_as(
         "SELECT id, credential_id, public_key, sign_count FROM security_keys
          WHERE rp_id = $1 AND revoked_at IS NULL ORDER BY created_at",

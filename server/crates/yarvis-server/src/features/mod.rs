@@ -50,6 +50,7 @@ pub mod review_workspaces;
 pub mod scheduled_tasks;
 pub mod scopes;
 pub mod settings;
+pub mod signed_approvals;
 pub mod startup;
 pub mod tasks;
 pub mod telegram;
@@ -125,6 +126,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/review-prep", review_prep::router())
         .nest("/review-workspaces", review_workspaces::routes::router())
         .nest("/revert-investigations", revert_investigation::router())
+        .nest("/signed-approvals", signed_approvals::router())
         .nest("/specialists", agents::router())
         .nest("/telegram", telegram::router())
         .nest("/wip", wip::router())

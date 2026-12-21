@@ -148,6 +148,21 @@ pub async fn update_repo(
     id: Uuid,
     patch: UpdateRepoInput,
 ) -> WorkspaceResult<Option<Repo>> {
+    if let Some(url) = &patch.clone_url
+        && repo_requires_signed_approval(db, id).await?
+        && !find_registered_repo(db, url)
+            .await?
+            .is_some_and(|same| same.id == id)
+    {
+        return Err(WorkspaceError::invalid(format!(
+            "this clone URL is for another repo; {REQUIRES_SIGNED_APPROVAL}"
+        )));
+    }
+    if patch.github_identity == Some(GithubIdentity::User)
+        && repo_requires_signed_approval(db, id).await?
+    {
+        return Err(WorkspaceError::invalid(REQUIRES_SIGNED_APPROVAL));
+    }
     let mut query = sqlx::QueryBuilder::new("UPDATE repos SET updated_at = now()");
     if let Some(name) = patch.name {
         query.push(", name = ").push_bind(name);
@@ -210,6 +225,53 @@ pub async fn update_repo(
         .push_bind(id)
         .push(" RETURNING *");
     Ok(query.build_query_as().fetch_optional(db).await?)
+}
+
+/// Said when an edit would drop a repo's signed-approval requirement.
+pub const REQUIRES_SIGNED_APPROVAL: &str =
+    "this repo requires signed approvals, so turn that off first";
+
+/// Whether the repo requires signed approvals, by this row or another naming
+/// the same repo in different letter case. Registering it again would start
+/// with the setting off, so while it is on the repo can't be deleted, pointed
+/// at another one, or taken off the app identity whose approvals it covers.
+pub async fn repo_requires_signed_approval(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM repos r JOIN repos named
+               ON lower(r.owner) = lower(named.owner) AND lower(r.repo) = lower(named.repo)
+             WHERE named.id = $1 AND r.require_signed_approval)",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
+}
+
+/// Sets whether factory approvals on the repo need a security key's
+/// signature, on every row naming it. `None` when there is no such repo.
+pub async fn set_require_signed_approval(
+    db: &PgPool,
+    id: Uuid,
+    required: bool,
+) -> WorkspaceResult<Option<Repo>> {
+    let Some(repo) = get_repo(db, id).await? else {
+        return Ok(None);
+    };
+    if required && repo.github_identity != GithubIdentity::App.as_str() {
+        return Err(WorkspaceError::invalid(
+            "signed approvals cover factory PRs opened by the yarvis GitHub App, so set this repo to build as the app first",
+        ));
+    }
+    sqlx::query(
+        "UPDATE repos SET require_signed_approval = $3, updated_at = now()
+         WHERE lower(owner) = lower($1) AND lower(repo) = lower($2)",
+    )
+    .bind(&repo.owner)
+    .bind(&repo.repo)
+    .bind(required)
+    .execute(db)
+    .await?;
+    Ok(get_repo(db, id).await?)
 }
 
 /// Deletes a repo. A repo still used by a workspace is refused by its

@@ -20,6 +20,7 @@ use uuid::Uuid;
 use yarvis_forge::github::app::AppJwtSigner;
 use yarvis_git::runner::{exit, stdout};
 use yarvis_git::{FakeGitRunner, HardenedGitRunner};
+use yarvis_server::auth::{Scope, create_device};
 use yarvis_server::features::factory::app_identity::publish::{
     PublishError, Published, publish_build,
 };
@@ -47,13 +48,16 @@ use yarvis_server::pty::{FactoryBuilder, LockedWorkspace, LockedWorktree};
 use yarvis_server::settings::TextField;
 
 use crate::agent_runs::{fake_claude, lines, result_line};
+use crate::common::ORIGIN;
 use crate::common::features::Api;
+use crate::common::security_key::FakeKey;
 use crate::factory::{add_repo, no_background_ticks, queue, run, tick_to_build};
 use crate::factory_steps::call_factory_tool;
 use crate::github::{Fake, Seen, json_reply, setup_with};
 use crate::issues::offline_workspaces;
+use crate::signed_approvals::sign_approval;
 
-struct FakeSigner;
+pub(crate) struct FakeSigner;
 
 impl AppJwtSigner for FakeSigner {
     fn sign_rs256(&self, _message: &[u8]) -> Result<Vec<u8>, String> {
@@ -96,6 +100,7 @@ struct Gh {
     base: &'static str,
     /// An approval on the head that Yarvis didn't submit.
     outside_approval: bool,
+    comment_fails: bool,
     token_fails: bool,
     /// A commit on the PR that someone other than the bot pushed.
     outside_commit: bool,
@@ -133,6 +138,7 @@ impl Default for Gh {
             merge_state: "CLEAN",
             base: "main",
             outside_approval: false,
+            comment_fails: false,
             token_fails: false,
             outside_commit: false,
             protection_checks: true,
@@ -199,7 +205,7 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             };
             json_reply(200, &reviews)
         }
-        ("GET", "/repos/acme/widget/pulls/5") => json_reply(
+        ("GET", "/repos/acme/widget/pulls/5" | "/repos/acme/widget/pulls/6") => json_reply(
             200,
             &json!({
                 "number": 5,
@@ -207,8 +213,9 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
                 "state": if gh.pr_state == "OPEN" { "open" } else { "closed" },
                 "merged": gh.pr_state == "MERGED",
                 "head": { "sha": gh.head, "ref": "factory-7" },
-                "base": { "ref": gh.base, "sha": BASE },
+                "base": { "ref": gh.base, "sha": BASE, "repo": { "full_name": "acme/widget" } },
                 "node_id": "PR_node",
+                "user": { "login": gh.pr_author },
             }),
         ),
         ("POST", "/graphql") => graphql(gh, seen),
@@ -245,6 +252,9 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             gh.log.push("dismiss");
             gh.review = Some("DISMISSED");
             json_reply(200, &json!({ "id": 9, "state": "DISMISSED" }))
+        }
+        ("POST", "/repos/acme/widget/issues/5/comments") if gh.comment_fails => {
+            json_reply(500, &json!({ "message": "boom" }))
         }
         ("POST", "/repos/acme/widget/issues/5/comments") => {
             gh.log.push("comment");
@@ -1391,6 +1401,231 @@ async fn an_approval_without_a_saved_user_token_is_refused() {
     build.tick().await;
     let why = refused_approval(&build, "Approve").await;
     assert!(why.contains("sign in to GitHub"), "{why}");
+}
+
+/// A run waiting for approval on a repo that requires signed approvals, and
+/// the registered key.
+async fn awaiting_signed_approval() -> (AppBuild, FakeKey) {
+    let build = awaiting_approval().await;
+    sqlx::query("UPDATE repos SET require_signed_approval = true WHERE id = $1")
+        .bind(build.repo_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    let key = FakeKey::new(1);
+    build.api.add_security_key(&key).await;
+    (build, key)
+}
+
+async fn signature_for_the_pr(build: &AppBuild, key: &mut FakeKey) -> Value {
+    let (status, started) = build.api.start_approval("acme", "widget", 5).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    sign_approval(key, &started)
+}
+
+/// Answers the open approval request with **Approve** and `signature`.
+async fn approve_signed(build: &AppBuild, signature: Value) -> (StatusCode, Value) {
+    let (request, _) = build.open_request().await.expect("an approval request");
+    build
+        .api
+        .call_from(
+            ORIGIN,
+            "POST",
+            &format!("/api/factory/requests/{request}/answer"),
+            Some(json!({ "choice": "Approve", "signature": signature })),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_repo_that_requires_signed_approvals_refuses_one_without() {
+    let (build, _) = awaiting_signed_approval().await;
+    let why = refused_approval(&build, "Approve").await;
+    assert!(why.contains("security key"), "{why}");
+
+    let (request, _) = build.open_request().await.unwrap();
+    let answered = call_factory_tool(
+        &build.api,
+        "factory_answer",
+        json!({ "requestId": request.to_string(), "choice": "Approve" }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        answered["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("security key")),
+        "{answered}"
+    );
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+}
+
+#[tokio::test]
+async fn a_signed_factory_approval_is_posted_and_submitted_as_the_user() {
+    let (build, mut key) = awaiting_signed_approval().await;
+    let signature = signature_for_the_pr(&build, &mut key).await;
+    let (status, body) = approve_signed(&build, signature).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(build.gh().log, ["comment"], "the tick does the rest");
+    let approved = run(&build.api, build.run_id).await;
+    assert_eq!(approved.approval_sha.as_deref(), Some(PUBLISHED));
+
+    let seen = build.fake.seen();
+    let posted = |what: &str| {
+        seen.iter()
+            .position(|s| s.method == "POST" && s.path.ends_with(what))
+            .unwrap()
+    };
+    let (comment, review) = (posted("/issues/5/comments"), posted("/pulls/5/reviews"));
+    assert!(comment < review, "the signature is public before it counts");
+    assert!(seen[comment].auth.contains("ghs_installation"));
+    assert!(seen[review].auth.contains("ghp_user"));
+}
+
+#[tokio::test]
+async fn a_factory_approval_whose_signature_cant_be_posted_isnt_made() {
+    let (build, mut key) = awaiting_signed_approval().await;
+    build.gh().comment_fails = true;
+    let signature = signature_for_the_pr(&build, &mut key).await;
+    let (status, body) = approve_signed(&build, signature).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+    assert_eq!(run(&build.api, build.run_id).await.approval_review_id, None);
+    assert!(build.open_request().await.is_some());
+}
+
+#[tokio::test]
+async fn a_signature_on_a_repo_that_doesnt_need_one_is_still_posted() {
+    let build = awaiting_approval().await;
+    let mut key = FakeKey::new(1);
+    build.api.add_security_key(&key).await;
+    let signature = signature_for_the_pr(&build, &mut key).await;
+    let (status, body) = approve_signed(&build, signature).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(build.gh().log, ["comment"]);
+}
+
+#[tokio::test]
+async fn a_signature_for_another_base_doesnt_approve_the_run() {
+    let (build, mut key) = awaiting_signed_approval().await;
+    build.gh().base = "release";
+    let signature = signature_for_the_pr(&build, &mut key).await;
+    build.gh().base = "main";
+    let (status, body) = approve_signed(&build, signature).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("another commit"), "{body}");
+    assert!(build.gh().log.is_empty());
+}
+
+/// Two PRs can share a head, so the signature has to name this one.
+#[tokio::test]
+async fn a_signature_for_another_pr_doesnt_approve_the_run() {
+    let (build, mut key) = awaiting_signed_approval().await;
+    let (status, started) = build.api.start_approval("acme", "widget", 6).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let signature = sign_approval(&mut key, &started);
+    let (status, body) = approve_signed(&build, signature).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("another commit or PR"), "{body}");
+    assert!(build.gh().log.is_empty());
+}
+
+/// A head pushed by someone else can be signed, but isn't what the factory
+/// published; the run's own checks refuse it once the PR is back.
+#[tokio::test]
+async fn a_signature_over_another_commit_doesnt_approve_the_run() {
+    let (build, mut key) = awaiting_signed_approval().await;
+    build.gh().head = OTHER.into();
+    let signature = signature_for_the_pr(&build, &mut key).await;
+    build.gh().head = PUBLISHED.into();
+    let (status, body) = approve_signed(&build, signature).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("another commit"), "{body}");
+    assert!(build.gh().log.is_empty());
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+}
+
+#[tokio::test]
+async fn only_a_fresh_sign_in_changes_the_signed_approval_setting() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    let setting = format!("{repo}/signed-approval");
+    let on = || Some(json!({ "required": true }));
+
+    let (status, body) = build.api.call("PUT", &setting, on()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "reauth_required");
+
+    let store = &build.api.state.store;
+    let (id, login) = create_device(store, "browser", "login", &Scope::ALL, None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE devices SET verified_at = $2 WHERE id = $1")
+        .bind(&id)
+        .bind(yarvis_server::store::now_ms())
+        .execute(store.db().unwrap())
+        .await
+        .unwrap();
+    let (status, body) = build.api.call_as(Some(&login), "PUT", &setting, on()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["requireSignedApproval"], true);
+
+    // The general edit route can't turn it off, and the repo can't be swapped
+    // or deleted to start over with it off.
+    let edit = json!({ "requireSignedApproval": false });
+    build.api.call("PATCH", &repo, Some(edit)).await;
+    let elsewhere = json!({ "cloneUrl": "https://github.com/acme/other.git" });
+    let (status, body) = build.api.call("PATCH", &repo, Some(elsewhere)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = build.api.call("DELETE", &repo, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("signed approvals"), "{body}");
+    let as_user = json!({ "githubIdentity": "user" });
+    let (status, body) = build.api.call("PATCH", &repo, Some(as_user)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let off = || Some(json!({ "required": false }));
+    let (status, _) = build.api.call("PUT", &setting, off()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Saving the form with the repo's own URL, in either form, is fine.
+    for url in [
+        "https://github.com/acme/widget.git",
+        "git@github.com:acme/widget.git",
+    ] {
+        let same = json!({ "cloneUrl": url });
+        let (status, body) = build.api.call("PATCH", &repo, Some(same)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["requireSignedApproval"], true);
+    }
+
+    let (status, body) = build
+        .api
+        .call_as(Some(&login), "PUT", &setting, off())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["requireSignedApproval"], false);
+    let as_user = json!({ "githubIdentity": "user" });
+    let (status, body) = build.api.call("PATCH", &repo, Some(as_user)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The setting covers only PRs the app opens.
+    let (status, body) = build.api.call_as(Some(&login), "PUT", &setting, on()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+/// The run's repo isn't marked itself, but another row for the same GitHub
+/// repo is.
+#[tokio::test]
+async fn registering_the_repo_again_in_other_letter_case_doesnt_drop_the_requirement() {
+    let build = awaiting_approval().await;
+    sqlx::query(
+        "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path, require_signed_approval)
+         VALUES ('again', 'Acme', 'Widget', 'https://github.com/Acme/Widget', '/nowhere', true)",
+    )
+    .execute(build.db())
+    .await
+    .unwrap();
+    let why = refused_approval(&build, "Approve").await;
+    assert!(why.contains("security key"), "{why}");
 }
 
 #[tokio::test]

@@ -502,6 +502,7 @@ fn factory_answer(state: AppState) -> Arc<dyn Tool> {
                         choice: input.choice,
                         text: input.answer,
                         via: AnswerVia::Chat,
+                        signature: None,
                     },
                 )
                 .await;

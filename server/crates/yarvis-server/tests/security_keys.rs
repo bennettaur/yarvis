@@ -386,6 +386,44 @@ async fn a_key_registers_signs_and_is_revoked_over_the_routes() {
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(list_keys(&h, &laptop).await.len(), 1);
 
+    let export = || async {
+        let (status, body) = h
+            .call("GET", "/api/security-keys/export", Some(&laptop), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+    let point = key.public_key();
+    assert_eq!(
+        export().await,
+        json!({ "version": 1, "keys": [{
+            "name": "work YubiKey",
+            "vendor": "Test Key",
+            "credentialId": b64(&key.credential_id),
+            "publicKey": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": b64(&point[1..33]),
+                "y": b64(&point[33..]),
+            },
+            "rpId": RP,
+            "origin": ORIGIN,
+        }] })
+    );
+
+    // A key stored without its origin is left out rather than failing the rest.
+    let db = h.state.store.db().unwrap();
+    sqlx::query("UPDATE security_keys SET origin = NULL")
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(export().await["keys"], json!([]));
+    sqlx::query("UPDATE security_keys SET origin = $1")
+        .bind(ORIGIN)
+        .execute(db)
+        .await
+        .unwrap();
+
     let page = local_page();
     let request = begin_signing(&h.state, &laptop_id, &page, [5; 32])
         .await
@@ -435,6 +473,7 @@ async fn a_key_registers_signs_and_is_revoked_over_the_routes() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     // Revoked keys stay listed, for the audit trail.
     assert!(list_keys(&h, &laptop).await[0]["revokedAt"].is_i64());
+    assert_eq!(export().await["keys"], json!([]));
 
     let refused = begin_signing(&h.state, &laptop_id, &page, [5; 32])
         .await

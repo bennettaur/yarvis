@@ -94,6 +94,9 @@ pub struct Repo {
     /// How factory builds reach GitHub: `user` (the user's own login) or
     /// `app` (the yarvis GitHub App).
     pub github_identity: String,
+    /// Whether approving a factory PR on this repo needs a hardware security
+    /// key's signature.
+    pub require_signed_approval: bool,
     /// The least isolation a factory build on this repo gets, whatever its
     /// line says: `host`, `locked` or `container`. `None` for no floor.
     pub min_builder_isolation: Option<String>,

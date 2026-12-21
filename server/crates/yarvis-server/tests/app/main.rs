@@ -70,6 +70,7 @@ mod review_workspaces_verification;
 mod scheduled_tasks;
 mod session_listener;
 mod settings;
+mod signed_approvals;
 mod startup;
 mod tasks;
 mod telegram;

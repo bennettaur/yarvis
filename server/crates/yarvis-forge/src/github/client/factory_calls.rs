@@ -1,6 +1,7 @@
 //! The calls the factory makes as the yarvis GitHub App, and the approval it
-//! submits as the user. Kept apart from the dashboard's calls so the app's
-//! write surface is in one place.
+//! submits as the user. The calls behind a signed approval of any PR are here
+//! too. Kept apart from the dashboard's calls so the app's write surface is in
+//! one place.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -90,6 +91,22 @@ pub struct ApprovalReview {
     pub id: i64,
     /// The commit GitHub recorded the approval on.
     pub commit_id: String,
+}
+
+/// What the user is shown when they approve a pull request. They sign its
+/// repo, head and base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalTarget {
+    /// `owner/name` as GitHub spells it.
+    pub repo_full_name: String,
+    pub title: String,
+    pub author_login: String,
+    pub url: String,
+    /// Neither merged nor closed.
+    pub is_open: bool,
+    pub is_draft: bool,
+    pub head_sha: String,
+    pub base_ref: String,
 }
 
 /// One submitted review on a PR.
@@ -405,6 +422,34 @@ impl GithubClient {
         Ok(review_from(&body))
     }
 
+    /// The PR as it is now, for asking the user to approve it.
+    pub async fn approval_target(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+    ) -> Result<ApprovalTarget, ClientError> {
+        let path = format!("{}/pulls/{number}", repo_path(owner, repo)?);
+        let pr = self.api(&path).await?;
+        let target = (|| {
+            Some(ApprovalTarget {
+                repo_full_name: opt_str(&pr["base"]["repo"]["full_name"])?,
+                title: str_or(&pr["title"], ""),
+                author_login: opt_str(&pr["user"]["login"])?,
+                url: str_or(&pr["html_url"], ""),
+                is_open: pr["state"] == "open",
+                is_draft: pr["draft"].as_bool().unwrap_or(false),
+                head_sha: opt_str(&pr["head"]["sha"])?,
+                base_ref: opt_str(&pr["base"]["ref"])?,
+            })
+        })();
+        target.ok_or_else(|| {
+            ClientError::Other(format!(
+                "GitHub's answer for {owner}/{repo}#{number} was missing its repo, author, head or base"
+            ))
+        })
+    }
+
     /// Whether the PR is still a draft.
     pub async fn pull_request_is_draft(
         &self,
@@ -597,6 +642,32 @@ impl GithubClient {
         Ok(arr(&rules).iter().any(|rule| {
             rule["type"] == "required_status_checks"
                 && !arr(&rule["parameters"]["required_status_checks"]).is_empty()
+        }))
+    }
+
+    /// Whether a ruleset on `branch` stops a new push from merging on an
+    /// approval of an earlier commit: it requires a review, and either
+    /// dismisses stale ones or needs the last push approved. Classic branch
+    /// protection isn't seen, since reading it takes admin access.
+    pub async fn branch_requires_current_approval(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+    ) -> Result<bool, ClientError> {
+        let rules = self
+            .api(&format!(
+                "{}/rules/branches/{}?per_page=100",
+                repo_path(owner, repo)?,
+                encode_ref_path(branch)
+            ))
+            .await?;
+        Ok(arr(&rules).iter().any(|rule| {
+            let p = &rule["parameters"];
+            rule["type"] == "pull_request"
+                && p["required_approving_review_count"].as_i64().unwrap_or(0) > 0
+                && (p["dismiss_stale_reviews_on_push"] == true
+                    || p["require_last_push_approval"] == true)
         }))
     }
 

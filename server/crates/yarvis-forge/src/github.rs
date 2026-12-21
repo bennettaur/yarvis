@@ -19,12 +19,13 @@ mod test_support;
 mod tests;
 
 pub use client::{
-    ActionsJob, ActionsStep, AllPrFiles, ApprovalReview, BatchResult, BranchCommit, BranchRef,
-    CheckOutcome, CodeHit, CommentPlacement, CommentReview, CommitOnBranch, CreatedPr, DirEntry,
-    FactoryPrState, GitCommit, GithubClient, IssueCommentRef, IssueUpdate, NewPullRequest,
-    POLL_BATCH_SIZE, PolledPr, PostedComment, PrFilesAtHead, PrNumberRef, PrReviewState,
-    RepoIssuesFilter, RevertPr, ReviewCandidate, ReviewContribution, ReviewContributions,
-    ReviewEvent, ReviewLineComment, SubmittedReview, create_github_client, has_every_label,
+    ActionsJob, ActionsStep, AllPrFiles, ApprovalReview, ApprovalTarget, BatchResult, BranchCommit,
+    BranchRef, CheckOutcome, CodeHit, CommentPlacement, CommentReview, CommitOnBranch, CreatedPr,
+    DirEntry, FactoryPrState, GitCommit, GithubClient, IssueCommentRef, IssueUpdate,
+    NewPullRequest, POLL_BATCH_SIZE, PolledPr, PostedComment, PrFilesAtHead, PrNumberRef,
+    PrReviewState, RepoIssuesFilter, RevertPr, ReviewCandidate, ReviewContribution,
+    ReviewContributions, ReviewEvent, ReviewLineComment, SubmittedReview, create_github_client,
+    has_every_label,
 };
 pub use endpoints::{GithubConfig, GithubEndpoints};
 pub use errors::{ClientError, FailureReason, GithubError, GraphqlErrorEntry};
