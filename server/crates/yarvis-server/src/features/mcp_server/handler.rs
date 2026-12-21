@@ -40,7 +40,7 @@ use crate::features::memory::validity::{
     ValidityWindowRequest, parse_instant, resolve_validity_window,
 };
 use crate::features::offload::config::get_offload_config;
-use crate::features::offload::runner::{YARVIS_ASSISTANT, pump_soon};
+use crate::features::offload::runner::{HARNESS_ASSISTANT, YARVIS_ASSISTANT, pump_soon};
 use crate::features::offload::store::{
     self as offload_store, EnqueueError, MAX_QUEUED_PER_WORKSPACE, MAX_QUEUED_TOTAL, NewTask,
     OffloadTask, TaskStatus,
@@ -382,7 +382,27 @@ impl Call {
     async fn offload_task(&self, args: OffloadTaskArgs) -> Outcome {
         let assistant = match args.assistant.unwrap_or(OffloadAssistant::Yarvis) {
             OffloadAssistant::Yarvis => YARVIS_ASSISTANT,
+            OffloadAssistant::Harness => {
+                // It adds a worktree and widens the workspace's sandbox to it,
+                // as add_worktree does, so it asks for the same proof.
+                if !self.caller.proven_terminal || self.caller.code_in_container {
+                    return Err(Failure::Caller(
+                        "A harness task works in a worktree of your workspace, so it can only be sent from one of that workspace's own terminals.".into(),
+                    ));
+                }
+                HARNESS_ASSISTANT
+            }
         };
+        let harness_only = |value: Option<String>| {
+            value
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty() && assistant == HARNESS_ASSISTANT)
+        };
+        let (repo, branch, base) = (
+            harness_only(args.repo),
+            harness_only(args.branch),
+            harness_only(args.base),
+        );
         let task = offload_store::enqueue(
             self.db()?,
             NewTask {
@@ -390,6 +410,9 @@ impl Call {
                 assistant,
                 task: &args.task,
                 context: args.context.as_deref(),
+                repo: repo.as_deref(),
+                branch: branch.as_deref(),
+                base: base.as_deref(),
             },
         )
         .await
@@ -402,6 +425,9 @@ impl Call {
             )),
             EnqueueError::NoSuchWorkspace => Failure::Caller(
                 "The workspace this session names doesn't exist in Yarvis.".into(),
+            ),
+            EnqueueError::BranchBusy => Failure::Caller(
+                "Another offloaded task is already waiting or running on that branch. Wait for it, or pick another branch.".into(),
             ),
             EnqueueError::Db(e) => internal(e),
         })?;
@@ -479,6 +505,9 @@ impl Call {
                     "warning".into(),
                     json!(untrusted_warning(&nonce, OFFLOAD_RESULT_TAG)),
                 );
+                if let Some(work) = &task.work {
+                    out.insert("work".into(), work.clone());
+                }
                 out.insert("finishedAt".into(), json!(task.finished_at));
             }
             TaskStatus::Failed => {

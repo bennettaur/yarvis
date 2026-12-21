@@ -126,6 +126,7 @@ private struct ChatBudgetSection: View {
 private struct OffloadSection: View {
     let client: YarvisClient
     @State private var config: OffloadConfig?
+    @State private var harnesses: [OffloadHarness] = []
     @State private var limit = ""
     @State private var timeout = ""
     @State private var error: String?
@@ -137,12 +138,13 @@ private struct OffloadSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SettingsSectionHeader(title: "Offloaded tasks", blurb: "Claude Code sessions can hand Yarvis lookups and summaries with the offload tools, so the work doesn't fill their context. Tasks wait in one queue and run in order.")
+            SettingsSectionHeader(title: "Offloaded tasks", blurb: "Claude Code sessions can hand Yarvis lookups, summaries and small coding jobs with the offload tools, so the work doesn't fill their context. Tasks wait in one queue and run in order.")
             ErrorLine(text: error)
             if let config { form(config) }
         }
         .task {
             do { show(try await client.offloadConfig()) } catch { self.error = error.localizedDescription }
+            do { harnesses = try await client.offloadHarnesses() } catch { self.error = error.localizedDescription }
         }
     }
 
@@ -176,6 +178,17 @@ private struct OffloadSection: View {
                 ForEach(ComplexityTiers.all, id: \.tier) { Text($0.tier).tag($0.tier) }
             }
             .labelsHidden().frame(width: 120)
+        }
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Coding harness")
+            SettingsHint("Runs coding tasks in a worktree of the session's repo, on a branch of its own, where it can edit, commit and push. Add harnesses under Agent harnesses.")
+            Picker("Coding harness", selection: Binding(
+                get: { config.harness ?? OffloadHarness.builtinID },
+                set: { self.config?.harness = $0 == OffloadHarness.builtinID ? nil : $0 }
+            )) {
+                ForEach(harnesses, id: \.id) { Text($0.name).tag($0.id) }
+            }
+            .labelsHidden().frame(width: 220)
         }
         HStack {
             Button(saving ? "Saving…" : "Save") { Task { await save() } }

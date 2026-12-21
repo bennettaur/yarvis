@@ -11,7 +11,8 @@ use tokio_util::sync::CancellationToken;
 use yarvis_llm::complexity::resolve_complexity_model;
 
 use super::config::get_offload_config;
-use super::store::{self, OffloadTask, TaskStatus};
+use super::harness::HarnessExecutor;
+use super::store::{self, Finished, OffloadTask, TaskStatus};
 use crate::AppState;
 use crate::features::agents::find_specialist;
 use crate::features::agents::run::{RunSpecialist, run_specialist_definition};
@@ -27,7 +28,10 @@ pub const OFFLOAD_SPECIALIST: &str = "offload-agent";
 /// The `assistant` value for the Yarvis agent.
 pub const YARVIS_ASSISTANT: &str = "yarvis";
 
-/// Does one task's work and answers with the text to hand back.
+/// The `assistant` value for the configured coding harness.
+pub const HARNESS_ASSISTANT: &str = "harness";
+
+/// Does one task's work and answers with what to hand back.
 #[async_trait]
 pub trait Executor: Send + Sync {
     async fn run(
@@ -35,10 +39,34 @@ pub trait Executor: Send + Sync {
         state: &AppState,
         task: &OffloadTask,
         cancel: CancellationToken,
-    ) -> Result<String, String>;
+    ) -> Result<Finished, String>;
+}
+
+/// Hands each task to the executor its `assistant` names.
+#[derive(Default)]
+pub struct Assistants {
+    pub yarvis: YarvisExecutor,
+    pub harness: HarnessExecutor,
+}
+
+#[async_trait]
+impl Executor for Assistants {
+    async fn run(
+        &self,
+        state: &AppState,
+        task: &OffloadTask,
+        cancel: CancellationToken,
+    ) -> Result<Finished, String> {
+        match task.assistant.as_str() {
+            YARVIS_ASSISTANT => self.yarvis.run(state, task, cancel).await,
+            HARNESS_ASSISTANT => self.harness.run(state, task, cancel).await,
+            other => Err(format!("no assistant named \"{other}\"")),
+        }
+    }
 }
 
 /// The Yarvis agent: one specialist run on the configured tier's model.
+#[derive(Default)]
 pub struct YarvisExecutor;
 
 #[async_trait]
@@ -48,7 +76,7 @@ impl Executor for YarvisExecutor {
         state: &AppState,
         task: &OffloadTask,
         cancel: CancellationToken,
-    ) -> Result<String, String> {
+    ) -> Result<Finished, String> {
         let specialist = find_specialist(state, OFFLOAD_SPECIALIST)
             .await
             .ok_or_else(|| format!("no specialist named \"{OFFLOAD_SPECIALIST}\""))?;
@@ -83,7 +111,7 @@ impl Executor for YarvisExecutor {
             },
         )
         .await?;
-        Ok(run.text)
+        Ok(run.text.into())
     }
 }
 

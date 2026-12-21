@@ -15,7 +15,7 @@ use yarvis_server::AppState;
 use yarvis_server::features::offload::State;
 use yarvis_server::features::offload::config::{OffloadConfig, save_offload_config};
 use yarvis_server::features::offload::runner::Executor;
-use yarvis_server::features::offload::store::{OffloadTask, claim_next, prune_finished};
+use yarvis_server::features::offload::store::{Finished, OffloadTask, claim_next, prune_finished};
 
 use crate::common::features::Api;
 use crate::common::until;
@@ -33,6 +33,16 @@ impl Executor for Gate {
     async fn run(
         &self,
         _state: &AppState,
+        task: &OffloadTask,
+        cancel: CancellationToken,
+    ) -> Result<Finished, String> {
+        self.answer(task, cancel).await.map(Finished::from)
+    }
+}
+
+impl Gate {
+    async fn answer(
+        &self,
         task: &OffloadTask,
         cancel: CancellationToken,
     ) -> Result<String, String> {
@@ -855,6 +865,68 @@ mod a_replaced_offload_agent {
     }
 }
 
+mod harness_tasks {
+    use super::*;
+
+    #[tokio::test]
+    async fn are_refused_from_anything_but_one_of_the_workspaces_own_terminals() {
+        let offload = Offload::new(1).await;
+        let ws = offload.workspace("harnessed").await;
+        let refused = offload
+            .mcp
+            .call(
+                "offload_task",
+                json!({ "task": "edit", "assistant": "harness" }),
+                &in_workspace(ws),
+            )
+            .await;
+        assert!(refused.is_error());
+        assert!(
+            refused.text().contains("own terminals"),
+            "{}",
+            refused.text()
+        );
+        assert!(offload.gate.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn queue_from_a_terminal_and_refuse_a_second_task_on_the_same_branch() {
+        let offload = Offload::new(1).await;
+        let ws = offload.workspace("harnessed").await;
+        let mut headers = in_workspace(ws);
+        headers.extend(offload.mcp.terminal_of(&ws.to_string()));
+        let args = json!({ "task": "rebase", "assistant": "harness", "branch": "stack/base" });
+
+        let first = offload.mcp.ok("offload_task", args.clone(), &headers).await;
+        assert_eq!(first["assistant"], "harness");
+        let second = offload.mcp.call("offload_task", args, &headers).await;
+        assert!(second.is_error());
+        assert!(
+            second
+                .text()
+                .contains("already waiting or running on that branch"),
+            "{}",
+            second.text()
+        );
+
+        offload.gate.release(1);
+        until("the first task to finish", || async {
+            (offload.status(&first["taskId"], &headers).await["status"] == "succeeded")
+                .then_some(())
+        })
+        .await;
+        let again = offload
+            .mcp
+            .ok(
+                "offload_task",
+                json!({ "task": "rebase", "assistant": "harness", "branch": "stack/base" }),
+                &headers,
+            )
+            .await;
+        assert_eq!(again["assistant"], "harness");
+    }
+}
+
 mod config_route {
     use yarvis_server::settings::SectionUpdate;
 
@@ -880,6 +952,34 @@ mod config_route {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(api.get("/api/offload/config").await.1, saved);
+    }
+
+    #[tokio::test]
+    async fn lists_the_built_in_agent_as_a_harness_for_coding_tasks() {
+        let api = Api::new().await;
+        let (status, body) = api.get("/api/offload/harnesses").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["harnesses"][0]["id"], "claude");
+        assert_eq!(body["harnesses"][0]["kind"], "claude-code");
+    }
+
+    #[tokio::test]
+    async fn saves_the_harness_for_coding_tasks() {
+        let api = Api::new().await;
+        let saved = json!({
+            "maxConcurrent": 1, "timeoutMinutes": 15, "yarvisTier": "max", "harness": "qwen-claude"
+        });
+        let (status, body) = api
+            .call("PUT", "/api/offload/config", Some(saved.clone()))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(api.get("/api/offload/config").await.1, saved);
+
+        let bad = json!({
+            "maxConcurrent": 1, "timeoutMinutes": 15, "yarvisTier": "max", "harness": "Not An Id"
+        });
+        let (status, _) = api.call("PUT", "/api/offload/config", Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

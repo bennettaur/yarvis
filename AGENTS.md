@@ -486,7 +486,12 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   header names, which is convenience, not a boundary: the agent reads every
   workspace and memory, so the bare MCP token now reaches those reads too.
   Since the token's holder writes the task, a run refuses an `offload-agent`
-  file with an `unattended` grant. The queue is one table for the whole
+  file with an `unattended` grant. A `harness` task instead runs the
+  Settings harness headless (`offload/harness.rs`), with the user's own
+  config and every tool allowed, like the session that sent it. That is
+  deliberate: what keeps it from the session's work is the worktree, added
+  through `add_extra_worktree` (so only a proven terminal can queue one)
+  on a branch no other live task holds. The queue is one table for the whole
   database, claimed under an advisory lock so instances share
   `offload.maxConcurrent`, and a heartbeat both keeps a claim alive and
   carries a cancel sent through another instance.

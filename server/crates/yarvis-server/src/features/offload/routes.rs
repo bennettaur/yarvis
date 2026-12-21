@@ -5,14 +5,24 @@ use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
 
+use serde_json::{Value, json};
+
 use super::config::{OffloadConfig, get_offload_config, save_offload_config};
+use super::harness::offload_harnesses;
 use super::runner::pump_soon;
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::json_body;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/config", get(get_config_route).put(put_config_route))
+    Router::new()
+        .route("/config", get(get_config_route).put(put_config_route))
+        .route("/harnesses", get(harnesses_route))
+}
+
+/// What the settings form offers for coding tasks.
+async fn harnesses_route(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({ "harnesses": offload_harnesses(&state) }))
 }
 
 async fn get_config_route(State(state): State<AppState>) -> ApiResult<Json<OffloadConfig>> {

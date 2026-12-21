@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_llm::error::redact_secrets;
@@ -53,13 +54,20 @@ impl TaskStatus {
 pub struct OffloadTask {
     pub id: Uuid,
     pub workspace_id: Option<Uuid>,
-    /// Who does the work: `yarvis` for the Yarvis agent.
+    /// Who does the work: `yarvis` for the Yarvis agent, `harness` for a
+    /// coding harness in a worktree.
     pub assistant: String,
     pub task: String,
     pub context: Option<String>,
+    /// A harness task's repo folder, branch and base, as the session asked.
+    pub repo: Option<String>,
+    pub branch: Option<String>,
+    pub base: Option<String>,
     pub status: TaskStatus,
     pub result: Option<String>,
     pub error: Option<String>,
+    /// Where a harness task worked and what it committed.
+    pub work: Option<Value>,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
@@ -69,8 +77,8 @@ pub struct OffloadTask {
 /// a query string built at runtime.
 macro_rules! columns {
     () => {
-        "id, workspace_id, assistant, task, context, status, result, error, \
-         created_at, started_at, finished_at"
+        "id, workspace_id, assistant, task, context, repo, branch, base, status, \
+         result, error, work, created_at, started_at, finished_at"
     };
 }
 
@@ -79,6 +87,23 @@ pub struct NewTask<'a> {
     pub assistant: &'a str,
     pub task: &'a str,
     pub context: Option<&'a str>,
+    pub repo: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    pub base: Option<&'a str>,
+}
+
+/// How a task's run ended well: the answer, and for a harness task where it
+/// worked.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Finished {
+    pub text: String,
+    pub work: Option<Value>,
+}
+
+impl From<String> for Finished {
+    fn from(text: String) -> Self {
+        Self { text, work: None }
+    }
 }
 
 #[derive(Debug)]
@@ -89,6 +114,8 @@ pub enum EnqueueError {
     QueueFull,
     /// The workspace the header names doesn't exist.
     NoSuchWorkspace,
+    /// Another task waiting or running works on the same branch.
+    BranchBusy,
     Db(sqlx::Error),
 }
 
@@ -117,15 +144,33 @@ pub async fn enqueue(db: &PgPool, input: NewTask<'_>) -> Result<OffloadTask, Enq
     if total >= MAX_QUEUED_TOTAL {
         return Err(EnqueueError::QueueFull);
     }
+    if let Some(branch) = input.branch {
+        let busy: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM offload_tasks
+             WHERE status IN ('queued', 'running') AND workspace_id IS NOT DISTINCT FROM $1
+               AND repo IS NOT DISTINCT FROM $2 AND branch = $3)",
+        )
+        .bind(input.workspace_id)
+        .bind(input.repo)
+        .bind(branch)
+        .fetch_one(&mut *tx)
+        .await?;
+        if busy {
+            return Err(EnqueueError::BranchBusy);
+        }
+    }
     let task = sqlx::query_as(concat!(
-        "INSERT INTO offload_tasks (workspace_id, assistant, task, context)
-         VALUES ($1, $2, $3, $4) RETURNING ",
+        "INSERT INTO offload_tasks (workspace_id, assistant, task, context, repo, branch, base)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ",
         columns!()
     ))
     .bind(input.workspace_id)
     .bind(input.assistant)
     .bind(redact_secrets(input.task))
     .bind(input.context.map(redact_secrets))
+    .bind(input.repo)
+    .bind(input.branch)
+    .bind(input.base)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -259,19 +304,26 @@ pub async fn heartbeat(db: &PgPool, id: Uuid) -> sqlx::Result<Option<TaskStatus>
 
 /// Records how a running task ended. A task cancelled meanwhile stays
 /// cancelled.
-pub async fn finish(db: &PgPool, id: Uuid, outcome: Result<String, String>) -> sqlx::Result<()> {
-    let (status, result, error) = match outcome {
-        Ok(text) => (TaskStatus::Succeeded, Some(truncate_result(&text)), None),
-        Err(e) => (TaskStatus::Failed, None, Some(truncate_result(&e))),
+pub async fn finish(db: &PgPool, id: Uuid, outcome: Result<Finished, String>) -> sqlx::Result<()> {
+    let (status, result, error, work) = match outcome {
+        Ok(done) => (
+            TaskStatus::Succeeded,
+            Some(truncate_result(&done.text)),
+            None,
+            done.work,
+        ),
+        Err(e) => (TaskStatus::Failed, None, Some(truncate_result(&e)), None),
     };
     sqlx::query(
-        "UPDATE offload_tasks SET status = $2, result = $3, error = $4, finished_at = now()
+        "UPDATE offload_tasks
+         SET status = $2, result = $3, error = $4, work = $5, finished_at = now()
          WHERE id = $1 AND status = 'running'",
     )
     .bind(id)
     .bind(status)
     .bind(result)
     .bind(error)
+    .bind(work)
     .execute(db)
     .await?;
     Ok(())

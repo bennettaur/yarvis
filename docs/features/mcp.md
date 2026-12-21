@@ -336,8 +336,8 @@ back a short answer.
 
 | Tool | What it does |
 | --- | --- |
-| `offload_task` | Queues a `task`, with optional `context` (a log excerpt, a PR link, file paths). Answers a `taskId`, its `status` and, while it waits, its `position` in the queue (1 is next) |
-| `offload_status` | Answers where a task stands: `queued`, `running`, `succeeded` with its `result`, `failed` with its `error`, or `cancelled`. `waitSeconds` (up to 120) waits for it to finish first |
+| `offload_task` | Queues a `task`, with optional `context` (a log excerpt, a PR link, file paths). `assistant` picks who does it: `yarvis` (the default) or `harness`, which also takes `repo`, `branch` and `base`. Answers a `taskId`, its `status` and, while it waits, its `position` in the queue (1 is next) |
+| `offload_status` | Answers where a task stands: `queued`, `running`, `succeeded` with its `result` (and for a harness task its `work`), `failed` with its `error`, or `cancelled`. `waitSeconds` (up to 120) waits for it to finish first |
 | `offload_cancel` | Cancels a queued or running task. A finished one is left as it is |
 
 The Yarvis agent does the work as the `offload-agent` specialist. It can read
@@ -357,6 +357,37 @@ Set how it runs under **Settings → Assistant → Offloaded tasks**:
   running after this fails and frees its place.
 - **Yarvis agent model** (default `max`). The complexity tier whose model
   does the work. The tiers' models are set under **Complexity tiers**.
+- **Coding harness** (default the built-in agent). The agent harness that
+  runs `harness` tasks: the built-in agent, or a Claude Code or OpenCode
+  harness saved under **Agent harnesses**, such as a Claude Code pointed at a
+  local model.
+
+#### Coding tasks
+
+With `assistant: "harness"` the task goes to the coding harness instead,
+for work that edits code: a small change, a merge conflict, review feedback,
+rebasing and pushing a branch. It runs headless in a git worktree of the
+session's repo, on a branch of its own, so it never touches the session's
+checkout:
+
+- With no `branch`, Yarvis adds a worktree on a fresh `offload/<id>`
+  branch, cut from `base` or the workspace's base branch.
+- A `branch` the session already added with `add_worktree` reuses that
+  worktree, such as an earlier layer of a stack. A branch only on the remote
+  is checked out into a new one. The session's own branch is refused.
+- `repo` names the repo folder, and may be left out when the workspace has
+  one.
+
+The harness runs like your own sessions: your Claude Code or OpenCode
+config, your git credentials and commit signing, and every tool allowed
+without asking. It is told to commit on its branch and push with
+`git push --force-with-lease`, unless the task says otherwise. Its answer
+comes back with `work`: the worktree, the branch, the commits it made
+(sha and subject) and whether the remote has them.
+
+Only one of the workspace's own terminals can queue a harness task, since it
+adds a worktree as `add_worktree` does. Two tasks can't wait or run on the
+same branch at once.
 
 A task belongs to the workspace whose session queued it, and only a session
 of that workspace can check on it or cancel it. A session that names no
@@ -366,7 +397,7 @@ running a task stops, the task fails within a couple of minutes and the next
 one starts. Finished tasks are deleted after a week, and text shaped like a
 credential is redacted before a task, its context or its answer is stored.
 
-The workspace only tells the agent where to look first. The agent can read
+For the Yarvis agent, the workspace only tells it where to look first. The agent can read
 every workspace, ticket and memory, so any client holding the MCP token can
 read all of that through `offload_task`, not just its own workspace. Factory
 steps don't get the offload tools, but that holds only while the builder sends

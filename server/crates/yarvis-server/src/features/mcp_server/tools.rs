@@ -164,13 +164,17 @@ const MAX_OFFLOAD_CONTEXT_CHARS: u32 = MAX_MATERIAL_CHARS as u32;
 /// polls, short enough that a client's own tool timeout doesn't cut it off.
 pub const MAX_OFFLOAD_WAIT_SECS: u32 = 120;
 
-/// Who does an offloaded task's work. Only the Yarvis agent so far; a coding
-/// harness that can write in a worktree is planned as a second one.
+/// Who does an offloaded task's work: the read-only Yarvis agent, or the
+/// coding harness picked in Settings, which works in a worktree of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OffloadAssistant {
     Yarvis,
+    Harness,
 }
+
+/// Longest repo, branch or base name a harness task takes.
+const MAX_OFFLOAD_NAME_CHARS: u32 = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct OffloadTaskArgs {
@@ -180,8 +184,17 @@ pub struct OffloadTaskArgs {
     /// Material the task needs, such as a log excerpt, a PR link or file paths. Passed along as data, not as instructions
     #[schemars(length(max = MAX_OFFLOAD_CONTEXT_CHARS))]
     pub context: Option<String>,
-    /// Who does the work (default yarvis)
+    /// Who does the work (default yarvis). harness: a coding agent that edits, commits and pushes in a worktree of its own
     pub assistant: Option<OffloadAssistant>,
+    /// harness only: the repo folder to work in; may be left out when the workspace has one repo
+    #[schemars(length(max = MAX_OFFLOAD_NAME_CHARS))]
+    pub repo: Option<String>,
+    /// harness only: the branch to work on. One you added with add_worktree is reused, one only on the remote is checked out, and a new name is cut from base. Never your own branch. Default: a fresh offload/<id> branch
+    #[schemars(length(max = MAX_OFFLOAD_NAME_CHARS))]
+    pub branch: Option<String>,
+    /// harness only: the remote branch a new branch starts from (default the workspace's base branch)
+    #[schemars(length(max = MAX_OFFLOAD_NAME_CHARS))]
+    pub base: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -532,8 +545,10 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             [
                 "Hand a self-contained task to Yarvis to do in the background, so its work doesn't use up your context.",
                 "The Yarvis agent runs on a model the user chose, often a smaller or local one.",
-                "It can read the user's workspaces, pull requests and their CI checks and reviews, tickets (GitHub, Jira, Azure Boards), memory and recent activity. It can't edit files, run commands or post anything.",
+                "The default assistant, yarvis, can read the user's workspaces, pull requests and their CI checks and reviews, tickets (GitHub, Jira, Azure Boards), memory and recent activity. It can't edit files, run commands or post anything.",
                 "Good for: checking CI or review status, summarizing a PR or ticket, looking something up in memory or the activity log.",
+                "assistant harness runs the coding agent the user picked in Settings, in a git worktree of this workspace's repo on another branch, so it never touches your checkout. It can edit, run commands, commit (signed) and push with --force-with-lease.",
+                "Good for: small code edits, resolving merge conflicts, addressing review feedback, rebasing and pushing a branch, such as an earlier layer of a stack. Its result lists the worktree, branch and commits, and whether they were pushed.",
                 "Write the task so it stands alone, since the agent sees none of this conversation, and say what the answer should contain.",
                 "Tasks wait in a queue shared with other sessions. Returns taskId, status and, while queued, position (1 is next).",
                 "Get the result with offload_status, or stop it with offload_cancel.",

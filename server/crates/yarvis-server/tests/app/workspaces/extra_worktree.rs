@@ -783,3 +783,147 @@ async fn a_locked_builder_is_told_the_new_worktree_commits_after_a_restart() {
     let note = added.note.expect("no note for a locked builder");
     assert!(note.contains("after the session restarts"), "{note}");
 }
+
+/// Offloaded harness tasks, which work in an extra worktree. A fake `claude`
+/// stands in for the harness: it records its prompt, commits one file and
+/// answers.
+mod offload_harness {
+    use tokio_util::sync::CancellationToken;
+    use yarvis_server::features::offload::harness::HarnessExecutor;
+    use yarvis_server::features::offload::runner::Executor;
+    use yarvis_server::features::offload::store::{OffloadTask, TaskStatus};
+
+    use super::*;
+
+    struct FakeHarness {
+        dir: tempfile::TempDir,
+    }
+
+    impl FakeHarness {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let seen = dir.path().join("prompt.txt");
+            let script = dir.path().join("claude");
+            fs::write(
+                &script,
+                format!(
+                    r#"#!/bin/sh
+cat > '{seen}.tmp' && mv '{seen}.tmp' '{seen}'
+echo change > harness.txt
+git add harness.txt
+GIT_CONFIG_GLOBAL=/dev/null git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm "Harness change"
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"Made the change."}}'
+"#,
+                    seen = seen.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            Self { dir }
+        }
+
+        fn executor(&self) -> HarnessExecutor {
+            HarnessExecutor::with_program(self.dir.path().join("claude").to_string_lossy())
+        }
+
+        fn prompt(&self) -> String {
+            fs::read_to_string(self.dir.path().join("prompt.txt")).unwrap()
+        }
+    }
+
+    fn task(f: &Fixture, branch: Option<&str>) -> OffloadTask {
+        OffloadTask {
+            id: Uuid::new_v4(),
+            workspace_id: Some(f.workspace_id),
+            assistant: "harness".into(),
+            task: "Fix the typo in base.ts".into(),
+            context: Some("the review comment".into()),
+            repo: None,
+            branch: branch.map(str::to_string),
+            base: None,
+            status: TaskStatus::Running,
+            result: None,
+            error: None,
+            work: None,
+            created_at: chrono::Utc::now(),
+            started_at: None,
+            finished_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn commits_on_a_fresh_branch_in_its_own_worktree_and_lists_the_commits() {
+        let f = with_real_clone().await;
+        let harness = FakeHarness::new();
+        let task = task(&f, None);
+
+        let done = harness
+            .executor()
+            .run(&f.api.state, &task, CancellationToken::new())
+            .await
+            .unwrap();
+
+        assert_eq!(done.text, "Made the change.");
+        let work = done.work.unwrap();
+        let branch = format!("offload/{}", &task.id.simple().to_string()[..8]);
+        assert_eq!(work["branch"], branch.as_str());
+        let worktree = PathBuf::from(work["worktree"].as_str().unwrap());
+        assert_ne!(worktree, f.worktree);
+        assert_eq!(
+            git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            branch
+        );
+        assert_eq!(work["commits"].as_array().unwrap().len(), 1);
+        assert_eq!(work["commits"][0]["subject"], "Harness change");
+        assert_eq!(work["pushed"], false);
+        // The session's own checkout is untouched.
+        assert!(!f.worktree.join("harness.txt").exists());
+
+        let prompt = harness.prompt();
+        assert!(prompt.contains(&format!("on branch {branch}")), "{prompt}");
+        assert!(prompt.contains("--force-with-lease"), "{prompt}");
+        assert!(prompt.contains("Fix the typo in base.ts"), "{prompt}");
+        assert!(prompt.contains("the review comment"), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn reuses_the_worktree_the_session_added_for_the_branch() {
+        let f = with_real_clone().await;
+        let added = f.add("stack/base", None).await.unwrap();
+        let harness = FakeHarness::new();
+
+        let done = harness
+            .executor()
+            .run(
+                &f.api.state,
+                &task(&f, Some("stack/base")),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        let work = done.work.unwrap();
+        assert_eq!(work["worktree"], added.path.as_str());
+        assert!(PathBuf::from(&added.path).join("harness.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn refuses_the_branch_the_session_works_on() {
+        let f = with_real_clone().await;
+        let own = f.branch.clone();
+        let harness = FakeHarness::new();
+
+        let err = harness
+            .executor()
+            .run(
+                &f.api.state,
+                &task(&f, Some(&own)),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(err.contains("the branch the session works on"), "{err}");
+        assert!(!f.worktree.join("harness.txt").exists());
+    }
+}

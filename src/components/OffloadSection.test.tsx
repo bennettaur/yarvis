@@ -5,6 +5,10 @@ import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import OffloadSection from "./OffloadSection";
 
 const DEFAULTS = { maxConcurrent: 1, timeoutMinutes: 15, yarvisTier: "max" };
+const HARNESSES = [
+  { id: "claude", name: "Claude Code", kind: "claude-code" },
+  { id: "qwen", name: "Qwen through Splash", kind: "claude-code" },
+];
 
 let config: Record<string, unknown> = { ...DEFAULTS };
 const puts: unknown[] = [];
@@ -14,6 +18,12 @@ let refusePut = false;
 stubSidecarApi({
   sidecarFetch: async (url: string, init: RequestInit = {}) => {
     urls.push(url);
+    if (url === "/api/offload/harnesses") {
+      return new Response(JSON.stringify({ harnesses: HARNESSES }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
     if (init.method === "PUT" && refusePut) {
       return new Response(JSON.stringify({ error: "maxConcurrent must be between 1 and 8" }), {
         status: 400,
@@ -63,6 +73,25 @@ describe("OffloadSection", () => {
     expect(timeout.value).toBe("45");
     expect((mounted.host.querySelector("select") as HTMLSelectElement).value).toBe("low");
     expect(urls[0]).toBe("/api/offload/config");
+  });
+
+  it("saves the harness picked for coding tasks, and none for the built-in agent", async () => {
+    const mounted = await mountForInteraction(createElement(OffloadSection));
+    unmount = mounted.unmount;
+    await waitFor(() => mounted.host.querySelectorAll("option").length > 3);
+
+    const harness = mounted.host.querySelectorAll("select")[1] as HTMLSelectElement;
+    expect(harness.value).toBe("claude");
+    change(harness, "qwen");
+    const save = [...mounted.host.querySelectorAll("button")].find((b) => b.textContent === "Save");
+    save?.click();
+    await waitFor(() => mounted.host.textContent?.includes("Saved") ?? false);
+    expect(puts).toEqual([{ ...DEFAULTS, harness: "qwen" }]);
+
+    change(mounted.host.querySelectorAll("select")[1] as HTMLSelectElement, "claude");
+    save?.click();
+    await waitFor(() => puts.length === 2);
+    expect(puts[1]).toEqual(DEFAULTS);
   });
 
   it("shows why a save was refused", async () => {
