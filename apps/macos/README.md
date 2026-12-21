@@ -101,7 +101,8 @@ There is one main window, holding the one connection; closing it leaves
 the app signed in, and Window › Yarvis or any Go menu item brings it
 back. The sidebar lists the pages in the web UI's order, with Dashboard
 and Settings in their own group at the bottom; arrow keys move through
-all of them. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review takes no
+all of them. Under the pages, a Keep awake switch keeps the server's Mac
+from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review takes no
 digit, as on the web, and only the first nine pages that do get one, so
 Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none; the
 Go menu lists them without a shortcut. These are the web UI's digits

@@ -145,9 +145,12 @@ struct MainView: View {
 
     /// Who and where this device is signed in.
     private var sidebarFooter: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(app.device?.name ?? "").font(.caption)
-            Text(app.server?.host ?? "").font(.caption2).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            if let client = app.client { KeepAwakeToggle(client: client) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(app.device?.name ?? "").font(.caption)
+                Text(app.server?.host ?? "").font(.caption2).foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
