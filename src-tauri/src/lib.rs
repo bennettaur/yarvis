@@ -65,6 +65,27 @@ fn focus_main_window(app: tauri::AppHandle) {
     }
 }
 
+/// Brings the main window forward when the user clicks one of the app's
+/// notifications. The plugin reports a click only to a handler or a page
+/// listener that existed when the notification was shown, so this is
+/// registered at startup: a notification raised before the page loaded, or by
+/// Rust itself like an alarm's, still has something to bring the app back. The
+/// page routes the click to what the notification was about
+/// (`src/lib/notify.ts`).
+#[cfg(desktop)]
+fn focus_on_notification_click(app: &tauri::AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let handle = app.clone();
+    let registered = app.notification().on_action(move |performed| {
+        if performed.action_id() == "tap" {
+            focus_main_window(handle.clone());
+        }
+    });
+    if let Err(e) = registered {
+        eprintln!("[notify] couldn't listen for notification clicks: {e}");
+    }
+}
+
 /// The tray menu: reopen the window, change which server it talks to, quit.
 #[cfg(desktop)]
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -154,6 +175,7 @@ pub fn run() {
             server_link::init(app.handle());
             #[cfg(desktop)]
             {
+                focus_on_notification_click(app.handle());
                 if let Err(e) = build_tray(app) {
                     eprintln!("[tray] couldn't create the tray icon: {e}");
                 }

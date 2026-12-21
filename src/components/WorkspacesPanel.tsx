@@ -484,6 +484,9 @@ export default function WorkspacesPanel({
                         <span className={`truncate ${idleForDays !== null ? "opacity-60" : ""}`}>
                           {ws.name}
                         </span>
+                        {ws.mainPrNumber != null && (
+                          <span className="shrink-0 text-xs text-zinc-500">#{ws.mainPrNumber}</span>
+                        )}
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
                         {idleForDays !== null && (
@@ -1311,7 +1314,11 @@ function WorkspaceDetailView({
     <div className="relative flex h-full min-h-0 flex-col">
       <div className="shrink-0 border-b border-zinc-800 px-4 py-2">
         <div className="flex items-center gap-2">
-          <WorkspaceNameHeading name={detail.name} onRename={rename} />
+          <WorkspaceNameHeading
+            name={detail.name}
+            prNumber={detail.mainPrNumber}
+            onRename={rename}
+          />
           <StatusBadge status={detail.status} />
           <AgentActivityIndicator activity={agentActivity} />
           {detail.codeInContainer && <InContainerBadge />}

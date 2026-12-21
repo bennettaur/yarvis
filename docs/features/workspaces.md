@@ -467,6 +467,12 @@ handed a flag it doesn't know.
 Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
 
+A workspace with a linked pull request shows its number after the name, such as
+`#123`, both in the list and in the open workspace's header. With several, a PR
+on the workspace's own branch comes first, then an open one, then a merged one.
+Within a repo the newest wins a tie. Between repos the first repo by name does.
+The number stays after the workspace is archived.
+
 To jump to a workspace from anywhere in the app, press **Cmd+K** and type a
 few words of its name, a repo name or a PR number. Press Cmd+K then Enter
 straight away to go back to the workspace or review you had open before. See
@@ -1108,6 +1114,10 @@ points at, if anything.
   item marks it read. An item raised by something already on screen never
   sends an OS notification. Nothing clears itself while the window is in the
   background. Questions are the exception; see below.
+- **Notifications lead back.** Clicking an item's OS notification brings
+  Yarvis forward and opens the item, as clicking its row in the bell would.
+  If it was answered or dismissed in the meantime, the click still takes you
+  to where it came from.
 - **Marked where it happened.** A workspace with something pending is marked in
   the workspace list, and its tab is marked in the tab strip.
 - **Notifications you can click (Mac app).** In the native Mac app, clicking an

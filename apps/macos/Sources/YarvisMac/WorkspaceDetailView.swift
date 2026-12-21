@@ -37,7 +37,7 @@ private struct WorkspaceHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                WorkspaceNameHeading(name: detail.name, rename: model.rename)
+                WorkspaceNameHeading(name: detail.name, prNumber: detail.mainPrNumber, rename: model.rename)
                 WorkspaceStatusChip(status: detail.status)
                 AgentActivityIndicator(activity: model.page?.agentActivity[detail.id])
                 if detail.codeInContainer { InContainerChip() }
@@ -98,6 +98,7 @@ private struct WorkspaceHeader: View {
 /// Escape cancels, and a failure keeps the field open.
 private struct WorkspaceNameHeading: View {
     let name: String
+    let prNumber: Int?
     let rename: (String) async -> String?
     @State private var editing = false
     @State private var draft = ""
@@ -127,6 +128,9 @@ private struct WorkspaceNameHeading: View {
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             } else {
                 Text(name).font(.title3.weight(.semibold)).lineLimit(1)
+                if let prNumber {
+                    Text(verbatim: "#\(prNumber)").font(.title3).foregroundStyle(.secondary).fixedSize()
+                }
                 Button("Rename") {
                     draft = name
                     error = nil

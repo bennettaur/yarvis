@@ -95,6 +95,13 @@ private struct WorkspaceRow: View {
                 .truncationMode(.tail)
                 .opacity(idle == nil ? 1 : 0.6)
                 .foregroundStyle(needsYou && !selected ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
+            if let number = ws.mainPrNumber {
+                // `verbatim` keeps a four-digit number from reading as "1,234".
+                Text(verbatim: "#\(number)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
             Spacer(minLength: 4)
             if let idle {
                 Text("idle \(idle)d")
