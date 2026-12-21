@@ -38,6 +38,7 @@ private struct ReviewChangedFileDiff: View {
     let file: ReviewChangedFile
 
     @State private var wholeFile = false
+    @State private var preview = false
     @State private var find = ReviewFindState()
     @State private var reveal = ReviewRevealState()
     @State private var document: ReviewCodeDocument?
@@ -51,6 +52,8 @@ private struct ReviewChangedFileDiff: View {
     private var path: String { file.path }
     private var hasBase: Bool { file.status != "added" }
     private var hasHead: Bool { file.status != "deleted" }
+    private var canPreview: Bool { hasHead && !file.binary && isMarkdownPath(path) }
+    private var showPreview: Bool { canPreview && preview }
     private var report: VerificationReport? { context.pr.checklist.value?.report }
     private var mustRead: VerificationMustRead? { report?.mustRead?.first { $0.path == path } }
 
@@ -64,7 +67,7 @@ private struct ReviewChangedFileDiff: View {
             toolbar
             Divider()
             if mustRead != nil || !notes.isEmpty {
-                ReviewReportNotes(reason: mustRead?.reason, notes: notes) { reveal.jump($0) }
+                ReviewReportNotes(purpose: mustRead?.purpose, reason: mustRead?.reason, notes: notes) { reveal.jump($0) }
                 Divider()
             }
             if find.shown { ReviewFindBar(state: $find) }
@@ -120,7 +123,8 @@ private struct ReviewChangedFileDiff: View {
                 .help(mustRead.reason)
             }
             Spacer(minLength: 8)
-            Toggle("Whole file", isOn: $wholeFile).toggleStyle(.checkbox)
+            if canPreview { DiffPreviewPicker(preview: $preview) }
+            if !showPreview { Toggle("Whole file", isOn: $wholeFile).toggleStyle(.checkbox) }
             if hasHead {
                 Button("Open file") { context.openTab(.file(prId: pr.prId, path: path)) }
                     .buttonStyle(.link)
@@ -147,6 +151,8 @@ private struct ReviewChangedFileDiff: View {
             ReviewCodeNote(text: "Binary file — no text diff to show.")
         } else if base?.tooLarge == true || head?.tooLarge == true {
             ReviewCodeNote(text: "This file is too large to show here (\(file.additions) additions, \(file.deletions) deletions).")
+        } else if showPreview, let head {
+            MarkdownPreview(content: head.content)
         } else if let document, document.new.lines.isEmpty && (document.old?.lines.isEmpty ?? true) {
             ReviewCodeNote(text: "This file is empty.")
         } else if let document {
@@ -204,15 +210,17 @@ private struct ReviewChangedFileDiff: View {
     }
 }
 
-/// Why the verification report wants this file read, and what its checks
-/// found in it, each a click from its line. Model-written, so plain text.
+/// What this file's change does, why the verification report wants it read,
+/// and what its checks found in it, each a click from its line. Model-written, so plain text.
 private struct ReviewReportNotes: View {
+    let purpose: String?
     let reason: String?
     let notes: [FileNote]
     let jump: (Int) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            if let purpose, !purpose.isEmpty { Text("What it does: \(purpose)") }
             if let reason { Text(reason) }
             ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

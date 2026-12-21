@@ -30,6 +30,8 @@ use super::MAX_WRITE_BYTES;
 use super::session::{Attach, Event, Session, Size};
 use crate::AppState;
 use crate::auth::{CloseReason, Scope, authenticate_ws, close};
+use crate::features::factory::app_identity::builder_uses_app;
+use crate::features::workspaces::service::code_in_container;
 
 /// Input is the largest thing a client sends: a write's worth of bytes,
 /// which JSON escaping can grow.
@@ -73,6 +75,28 @@ fn parse_hello(extra: &Map<String, Value>) -> Option<Hello> {
     })
 }
 
+/// Whether `id` is the agent tab of a workspace that builds as the factory's
+/// GitHub App or runs in a container, or one where that can't be told. Only
+/// the core may start a session there, since it gives the builder the
+/// read-only `gh`, or its `container exec`.
+async fn builder_tab(state: &AppState, id: &str) -> bool {
+    let Some(workspace) = id
+        .strip_prefix("ws-claude:")
+        .and_then(|rest| uuid::Uuid::parse_str(rest).ok())
+    else {
+        return false;
+    };
+    if builder_uses_app(state, workspace).await.unwrap_or(true) {
+        return true;
+    }
+    // A container build's tab is the core's `container exec`; a shell started
+    // here would run on the host. Unknown counts as one.
+    let Ok(db) = state.db.pool() else {
+        return true;
+    };
+    code_in_container(db, workspace).await.unwrap_or(true)
+}
+
 fn is_valid_id(id: &str) -> bool {
     !id.is_empty() && id.chars().count() <= MAX_ID_CHARS && !id.chars().any(char::is_control)
 }
@@ -101,7 +125,15 @@ async fn serve(mut socket: WebSocket, state: AppState, id: String) {
     let pty = state.pty.clone();
     let size = hello.size;
     let cwd = hello.cwd;
-    let attached = tokio::task::spawn_blocking(move || pty.attach_or_spawn(&id, size, cwd)).await;
+    let live_only = builder_tab(&state, &id).await;
+    let attached = tokio::task::spawn_blocking(move || {
+        if live_only {
+            pty.attach_live(&id)
+        } else {
+            pty.attach_or_spawn(&id, size, cwd)
+        }
+    })
+    .await;
     let session = match attached {
         Ok(Ok(session)) => session,
         Ok(Err(e)) => {

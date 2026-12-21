@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { reorderTabs } from "./reorderTabs";
+import { orderStripIds, reorderTabs } from "./reorderTabs";
 
 const tab = (id: string) => ({ id });
 
@@ -65,5 +65,33 @@ describe("reorderTabs", () => {
   it("returns the same array for an empty list", () => {
     const tabs: { id: string }[] = [];
     expect(reorderTabs(tabs, "a", "b", "before")).toBe(tabs);
+  });
+});
+
+describe("orderStripIds", () => {
+  it("leads with pinned tabs when nothing is saved", () => {
+    expect(orderStripIds(["pinned:a"], ["t1", "t2"], undefined)).toEqual(["pinned:a", "t1", "t2"]);
+    expect(orderStripIds(["pinned:a"], ["t1"], [])).toEqual(["pinned:a", "t1"]);
+  });
+
+  it("follows the saved order, pinned tabs included", () => {
+    expect(orderStripIds(["pinned:a"], ["t1", "t2"], ["t1", "pinned:a", "t2"])).toEqual([
+      "t1",
+      "pinned:a",
+      "t2",
+    ]);
+  });
+
+  it("drops saved ids that no longer exist", () => {
+    expect(orderStripIds([], ["t1", "t2"], ["t9", "t2", "t1"])).toEqual(["t2", "t1"]);
+  });
+
+  it("puts a new pinned tab first and a new regular tab last", () => {
+    expect(orderStripIds(["pinned:new"], ["t1", "t2", "t3"], ["t2", "t1"])).toEqual([
+      "pinned:new",
+      "t2",
+      "t1",
+      "t3",
+    ]);
   });
 });

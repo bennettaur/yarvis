@@ -58,14 +58,14 @@ static DISPATCHER: LazyLock<PathBuf> = LazyLock::new(|| {
 
 /// An executable standing in for `claude` (or OpenCode, Pi, sandbox-exec)
 /// that runs `body` as a shell script.
-fn fake_claude(dir: &Path, name: &str, body: &str) -> String {
+pub(crate) fn fake_claude(dir: &Path, name: &str, body: &str) -> String {
     let path = dir.join(name);
     std::fs::write(dir.join(format!("{name}.sh")), format!("{body}\n")).unwrap();
     std::os::unix::fs::symlink(&*DISPATCHER, &path).unwrap();
     path.to_string_lossy().into_owned()
 }
 
-fn lines(items: &[Value]) -> String {
+pub(crate) fn lines(items: &[Value]) -> String {
     let mut text = items
         .iter()
         .map(Value::to_string)
@@ -92,7 +92,7 @@ fn replay(dir: &Path, name: &str) -> String {
 }
 
 /// A `result` line, as Claude Code ends a run.
-fn result_line(overrides: Value) -> Value {
+pub(crate) fn result_line(overrides: Value) -> Value {
     let mut line = json!({
         "type": "result",
         "subtype": "success",

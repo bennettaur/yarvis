@@ -338,7 +338,7 @@ impl OutcomeBase {
 
 /// The program configured for Claude Code runs: the program part of the
 /// `agentCommand` setting, else `claude`.
-async fn configured_claude_program(state: &AppState) -> String {
+pub(crate) async fn configured_claude_program(state: &AppState) -> String {
     let configured = state
         .settings
         .read_section_async::<String>("agentCommand")

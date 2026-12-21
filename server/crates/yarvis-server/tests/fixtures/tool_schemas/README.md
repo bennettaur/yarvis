@@ -31,15 +31,18 @@ remote control off. The other files are:
 
 | File | Tools |
 | --- | --- |
-| `meta.json` | `search_tools`, `mount_tools`, `unmount_tools` |
+| `meta.json` | `search_tools`, `mount_tools`, `unmount_tools`. `search_tools` takes a `category` and `mount_tools` mentions related tools, which the sidecar's didn't |
 | `headsDownPass.json` | Heads-down pass tools. `create_routine` is only there with always-on |
 | `prCode.json` | PR code reading tools (PR tour and PR ask), GitHub source |
 | `prTour.json` | `submit_tour` |
-| `mcpServer.json` | Served over MCP to Claude Code sessions, not through the AI SDK |
+| `mcpServer.json` | Served over MCP to Claude Code sessions, not through the AI SDK. The optional `purpose` property was added to this file by hand after the snapshot |
 | `channelRelay.json` | The channel relay's MCP tool |
 
 `ask_user` is in `questions.json`, `headsDownPass.json` and `mcpServer.json`, with a
 different definition in each place it differs.
+
+Changed in `mcpServer.json` since the snapshot, so it now records the server's own
+tools: `ask_user` takes `wait`, and `list_questions` was added.
 
 ## Variants
 

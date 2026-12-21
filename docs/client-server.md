@@ -109,8 +109,9 @@ The routes that agent sessions, their hooks, the channel relay and the browser
 host call take scoped tokens rather than a device token, so none of them is
 served on the main listener, which may face the network. They are on a second
 listener on 127.0.0.1, which refuses a `Host` that isn't `127.0.0.1` or
-`localhost`. Sessions find it through `YARVIS_SIDECAR_PORT`, the name existing
-hooks and `.mcp.json` files already use. The tokens come from
+`localhost`. Sessions find it through `YARVIS_SERVER_PORT`. They also get the
+same port as `YARVIS_SIDECAR_PORT`, which a workspace's hooks can
+still name. The tokens come from
 `src/session_tokens.rs`, one random set per server process.
 
 The features act on PTY sessions only through `Core`
@@ -265,7 +266,9 @@ reaching a loopback server through DNS rebinding.
 loopback unless `server.allow_plain_http = true`, which is for a server with
 TLS in front of it. On a tailnet, `tailscale serve` gives the server an HTTPS
 `*.ts.net` name. Add that URL to `auth.origins`; sign-in isn't tied to a
-domain, so nothing else is needed.
+domain, so nothing else is needed. Security keys are the exception: a key
+works only on the host it was registered from, so register one from each
+address you'll approve on.
 
 ## Deployments
 
@@ -561,6 +564,60 @@ Devices and the account (token needed):
   replacing every old one.
 - `POST   /api/account/sign-out-others` (admin, fresh) → `{ revokedDevices }`:
   every live device but this one, tokens included.
+- `POST   /api/security-keys/registration` (admin, fresh) → `{ challengeId,
+  publicKey }`, the options for `navigator.credentials.create()` in
+  WebAuthn's JSON form. Then `POST /api/security-keys` `{ challengeId, name,
+  clientDataJson, attestationObject }` (admin, fresh, base64url) → the key's
+  row, or `409` if that key is already registered or was revoked (a revoked
+  credential can't be added back). Only a hardware key whose `packed`
+  attestation chains to a pinned YubiKey or Google Titan FIDO attestation CA
+  registers, with an ES256 credential that isn't
+  backup-eligible, after a touch and the key's PIN
+  (`security_keys/webauthn.rs`). Both need the request's `Origin` to be
+  `localhost` on any port or an HTTPS origin in `auth.origins` (`400`
+  otherwise), and the key signs only from that origin, port included. A challenge lasts two
+  minutes and is good once, for the device and page it was issued to.
+- `GET    /api/security-keys` (admin) → `[{ id, name, vendor, rpId,
+  createdBy, createdAt, lastUsedAt, revokedAt }]`, revoked ones included.
+- `GET    /api/security-keys/export` (admin) → `{ version: 1, keys: [{ name,
+  vendor, credentialId, publicKey, rpId, origin }] }`: the active keys for a
+  verifier outside the server, with each public key as a JWK and the one page
+  address it was registered from, which is also the only one it can sign from
+  here.
+- `DELETE /api/security-keys/{id}` (admin, fresh) → `{ revokedAt }`, or
+  `404` if there's no such active key.
+
+  Signing with a key is not a route of its own: a feature that needs a
+  signature calls `security_keys::begin_signing` with a challenge derived
+  from what is being approved, and `finish_signing` checks the browser's
+  answer (a touch and the PIN, the page's host and origin, and a counter
+  that only moves forward, unless the key keeps none and always reports 0).
+
+  Approving a pull request is the first such feature
+  (`features/signed_approvals/`). Both steps need the `approve` scope and the
+  `Origin` a key needs:
+  - `POST /api/sidecar/api/signed-approvals/challenge` `{ owner, repo,
+    number }` → `{ challengeId, publicKey, statement, pullRequest }`. The
+    `statement` is JSON text naming the repo, PR, head commit, base branch,
+    action, a nonce and an expiry two minutes out; its SHA-256 is the
+    challenge the key signs.
+  - `POST /api/sidecar/api/signed-approvals` `{ challengeId, statement,
+    assertion }` → `{ head, merge }`. If the PR's head and base are still the
+    signed ones, the server posts the statement and signature on the PR as a
+    comment, the yarvis GitHub App's bot takes it out of draft and approves
+    it, and squash auto-merge is turned on. `merge.state` is `armed`,
+    `merged` (nothing was left to wait for) or `refused` with a `reason`; the
+    approval stands either way. Auto-merge is refused unless a ruleset on the
+    base branch requires a review and dismisses stale ones (or requires
+    approval of the last push), since GitHub would otherwise merge a later
+    push on this approval. A PR the bot opened is a `400`.
+  - A PR the factory opened is approved by its request instead: send the same
+    three fields as `signature` in the factory request's answer.
+  - `PUT /api/sidecar/api/repos/{id}/signed-approval` `{ required }` (admin,
+    fresh) → the repo. While it is on, factory PRs on the repo are approved
+    only with a signature, and the repo can't be deleted, pointed at another
+    one or taken off the app identity, which it needs. A run approved before
+    it was turned on still merges.
 
 "Fresh" means a sign-in or a TOTP code in the last 10 minutes. Without one
 these routes answer `403 { "error": "reauth_required" }`.
@@ -598,6 +655,8 @@ Events and approvals:
     are ringing, so a client that sees the same id fire twice rings it once.
   - `approval.requested` and `approval.answered`: see below.
   - `device.created` and `device.revoked`.
+  - `security_key.added` (`{ keyId, name, vendor, rpId }`) and
+    `security_key.revoked` (`{ keyId }`).
   - `account.created`, `account.changed` (`{ what: "passphrase"|"totp"|"backupCodes" }`),
     `account.backup_code_used` (`{ left }`) and `account.reset`
     (`{ signOutAll, revokedDevices }`, preceded by a `device.revoked` for each
@@ -763,7 +822,8 @@ server's user. `admin` reaches a shell indirectly too: `set_agent` and
 The features act on sessions through `Core` (`src/features/core/mod.rs`),
 which keeps the desktop core's control methods and their checks as
 in-process calls: `spawn_agent_session` (`claude.spawn`),
-`resume_agent_session`, `kill_agent_session`, `spawn_review_session`,
+`resume_agent_session`, `spawn_container_agent_session` (a factory
+builder in its build container), `kill_agent_session`, `spawn_review_session`,
 `kill_review_session`, `send_instruction` (`claude.send`),
 `send_slash_command` (`claude.slash`), `save_mcp_oauth` (`mcp.saveOAuth`),
 `save_github_token` (`github.saveToken`) and `harness_run_env`
