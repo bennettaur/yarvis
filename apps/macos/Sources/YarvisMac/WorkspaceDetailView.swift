@@ -239,9 +239,14 @@ private struct RepoPrStatus: View {
     let model: WorkspaceDetailModel
     let repo: WorkspaceRepoDetail
     let showName: Bool
+    @State private var expanded = false
+
+    /// More folded PRs than this scroll, so the header leaves room for the tabs below.
+    private static let maxUnscrolledPrs = 6
 
     var body: some View {
         let prs = (repo.prs ?? []).filter { $0.prNumber != nil }
+        let (shown, folded) = foldPrs(prs)
         VStack(alignment: .leading, spacing: 3) {
             FlowLayout(spacing: 6) {
                 if showName { Text(repo.repo.name).font(.caption.weight(.medium)) }
@@ -271,6 +276,35 @@ private struct RepoPrStatus: View {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
             }
+            rows(shown)
+            if !folded.isEmpty {
+                FlowLayout(spacing: 6) {
+                    Button(expanded ? "▾ Hide \(folded.count) PRs" : "▸ Show \(folded.count) more PRs") {
+                        expanded.toggle()
+                    }
+                    .controlSize(.small)
+                    ForEach(prGlanceCounts(folded), id: \.glance) { state in
+                        Text("\(state.glance.icon) \(state.count)")
+                            .font(.caption)
+                            .foregroundStyle(prGlanceColor(state.glance))
+                            .help("\(state.glance.label): \(state.count)")
+                            .accessibilityLabel("\(state.glance.label): \(state.count)")
+                    }
+                }
+                if expanded {
+                    if folded.count > Self.maxUnscrolledPrs {
+                        ScrollView { rows(folded).frame(maxWidth: .infinity, alignment: .leading) }
+                            .frame(height: 160)
+                    } else {
+                        rows(folded)
+                    }
+                }
+            }
+        }
+    }
+
+    private func rows(_ prs: [WorkspaceRepoPr]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             ForEach(prs, id: \.prNumber) { pr in
                 PrRow(model: model, repo: repo, pr: pr)
             }

@@ -66,6 +66,20 @@ class WorkspaceRulesTest {
     }
 
     @Test
+    fun `more than three PRs fold behind the main one`() {
+        val prs = listOf(
+            WorkspaceRepoPr(prNumber = 9),
+            WorkspaceRepoPr(prNumber = 8, prState = "merged"),
+            WorkspaceRepoPr(prNumber = 7, prState = "merged"),
+            WorkspaceRepoPr(prNumber = 6, checkRollup = "failure"),
+        )
+
+        assertEquals(FoldedPrs(prs.take(3), emptyList()), foldPrs(prs.take(3)))
+        assertEquals(FoldedPrs(prs.take(1), prs.drop(1)), foldPrs(prs))
+        assertEquals(listOf(PrGlance.ChecksFailing to 1, PrGlance.Merged to 2), prGlanceCounts(prs.drop(1)))
+    }
+
+    @Test
     fun `check counts read as passed, failed and running`() {
         val checks = dev.yarvis.android.api.PrCheckCounts(total = 4, success = 2, failure = 1, pending = 1)
 

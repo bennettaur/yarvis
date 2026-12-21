@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { requestOpenPr } from "../../lib/nav";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import type { PrSummary } from "../../lib/pr/types";
-import { hasConflicts } from "../../lib/prGlance";
+import { hasConflicts, prGlanceCounts } from "../../lib/prGlance";
 import { repoPrRef } from "../../lib/repos";
 import { openExternal } from "../../lib/url";
 import {
@@ -533,9 +533,69 @@ function PrRow({
   );
 }
 
+/** A repo with more PRs than this shows only its main one until asked for the rest. */
+const MAX_PRS_SHOWN = 3;
+
+/**
+ * A repo's linked PRs. Past {@link MAX_PRS_SHOWN} the main PR stays and the
+ * rest fold behind a button with a count per state, so a failing PR still
+ * shows while the list is folded. Unfolded, the rest scroll in a fixed height
+ * to leave room for the terminal below.
+ */
+function PrRows({
+  workspaceId,
+  repo,
+  onChanged,
+}: {
+  workspaceId: string;
+  repo: WorkspaceRepoDetail;
+  onChanged: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const row = (pr: WorkspaceRepoPr) => (
+    <PrRow key={pr.prNumber} workspaceId={workspaceId} repo={repo} pr={pr} onChanged={onChanged} />
+  );
+  const prs = repo.prs.filter((pr) => pr.prNumber !== null);
+  if (prs.length <= MAX_PRS_SHOWN) return prs.map(row);
+
+  // The server lists the main PR first.
+  const rest = prs.slice(1);
+  return (
+    <>
+      {prs.slice(0, 1).map(row)}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+          className="rounded border border-zinc-700 px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800"
+        >
+          {expanded ? `▾ Hide ${rest.length} PRs` : `▸ Show ${rest.length} more PRs`}
+        </button>
+        {prGlanceCounts(rest).map(({ glance, icon, status, className, count }) => (
+          <span
+            key={glance}
+            role="img"
+            title={`${status}: ${count}`}
+            aria-label={`${status}: ${count}`}
+            className={className}
+          >
+            {icon} {count}
+          </span>
+        ))}
+      </div>
+      {expanded && (
+        <div data-testid="workspace-more-prs" className="max-h-40 space-y-1 overflow-y-auto">
+          {rest.map(row)}
+        </div>
+      )}
+    </>
+  );
+}
+
 /**
  * A prominent, always-visible PR + branch status block for one workspace repo:
- * every PR linked to it with its state, checks and merge conflicts, and the
+ * the PRs linked to it with their state, checks and merge conflicts, and the
  * branch's push/pull divergence — surfaced on the workspace page rather than
  * hidden inside the side-panel tab.
  */
@@ -597,15 +657,7 @@ export default function WorkspacePrStatus({
           onRefresh={() => void stackResource.refresh()}
         />
       )}
-      {repo.prs.map((pr) => (
-        <PrRow
-          key={pr.prNumber}
-          workspaceId={workspaceId}
-          repo={repo}
-          pr={pr}
-          onChanged={onPrsChanged}
-        />
-      ))}
+      <PrRows workspaceId={workspaceId} repo={repo} onChanged={onPrsChanged} />
     </div>
   );
 }

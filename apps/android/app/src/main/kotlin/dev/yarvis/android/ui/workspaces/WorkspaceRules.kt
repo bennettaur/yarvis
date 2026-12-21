@@ -97,6 +97,36 @@ private fun prGlance(prState: String?, isDraft: Boolean?, mergeable: String?, ch
     }
 }
 
+private val mostPressingFirst = listOf(
+    PrGlance.Conflicts,
+    PrGlance.ChecksFailing,
+    PrGlance.ChangesRequested,
+    PrGlance.ReadyToMerge,
+    PrGlance.ChecksRunning,
+    PrGlance.Approved,
+    PrGlance.Open,
+    PrGlance.Draft,
+    PrGlance.Merged,
+    PrGlance.Closed,
+)
+
+/** How many PRs are in each state, most pressing first, leaving out empty states. */
+fun prGlanceCounts(prs: List<WorkspaceRepoPr>): List<Pair<PrGlance, Int>> {
+    val counts = prs.groupingBy { prGlance(it) }.eachCount()
+    return mostPressingFirst.mapNotNull { glance -> counts[glance]?.let { glance to it } }
+}
+
+data class FoldedPrs(val shown: List<WorkspaceRepoPr>, val folded: List<WorkspaceRepoPr>)
+
+/**
+ * A repo's PRs split into those always shown and those folded behind a
+ * button. Past three, only the main PR, which the server lists first, stays.
+ */
+fun foldPrs(prs: List<WorkspaceRepoPr>): FoldedPrs {
+    val numbered = prs.filter { it.prNumber != null }
+    return if (numbered.size <= 3) FoldedPrs(numbered, emptyList()) else FoldedPrs(numbered.take(1), numbered.drop(1))
+}
+
 /** Read aloud for a list row's badge, such as `api #12 checks failing`. */
 fun prGlanceDescription(pr: WorkspaceSummaryPr): String = "${pr.repoName} #${pr.prNumber} ${prGlance(pr).label}"
 

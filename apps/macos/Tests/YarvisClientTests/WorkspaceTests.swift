@@ -125,6 +125,16 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         let pr = WorkspaceSummaryPr(repoName: "api", prNumber: 7, checkRollup: "failure")
         #expect(prGlanceTooltip(pr) == "api #7 checks failing")
     }
+
+    @Test func moreThanThreePrsFoldBehindTheMainOne() {
+        let prs = [WorkspaceRepoPr(prNumber: 9), WorkspaceRepoPr(prNumber: 8, prState: "merged"),
+                   WorkspaceRepoPr(prNumber: 7, prState: "merged"), WorkspaceRepoPr(prNumber: 6, checkRollup: "failure")]
+        #expect(foldPrs(Array(prs.prefix(3))).folded.isEmpty)
+        #expect(foldPrs(prs).shown.map(\.prNumber) == [9])
+        #expect(foldPrs(prs).folded.map(\.prNumber) == [8, 7, 6])
+        #expect(prGlanceCounts(foldPrs(prs).folded) == [PrGlanceCount(glance: .checksFailing, count: 1),
+                                                       PrGlanceCount(glance: .merged, count: 2)])
+    }
 }
 
 @Suite struct WorkspaceRulesTests {

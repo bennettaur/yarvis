@@ -546,6 +546,11 @@ merge conflicts, and "approved" or "changes requested" once a review has
 decided. A PR from a branch other than the worktree's own, such as
 a stack layer, is labelled with its branch. A closed PR is dimmed.
 
+A repo with more than three PRs shows only its main PR, with a **Show more PRs**
+button for the rest. Beside the button is how many of them are in each state,
+with the same icons as [the workspace list](#the-workspace-list), so you can
+see a failing PR without opening the list.
+
 When the repo's branch is part of a [stack](#stacked-pull-requests), the status
 line also says which layer you're on, as **PR n of m**, for the branch checked
 out in the workspace's own worktree. That holds even when the poller hasn't

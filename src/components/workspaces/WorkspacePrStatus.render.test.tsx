@@ -358,6 +358,43 @@ function pick(select: HTMLSelectElement, value: string): void {
   select.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+describe("WorkspacePrStatus with many PRs", () => {
+  const rows = (host: HTMLElement) =>
+    [...host.querySelectorAll("[data-testid=workspace-pr]")].map(
+      (row) => row.querySelector("span.font-mono")?.textContent,
+    );
+
+  it("lists up to three PRs with nothing to unfold", async () => {
+    const host = await mountStatus([linkedPr(3), linkedPr(2), linkedPr(1)]);
+
+    expect(rows(host)).toEqual(["#3", "#2", "#1"]);
+    expect(host.querySelector("[aria-expanded]")).toBeNull();
+  });
+
+  it("keeps the main PR and folds the rest behind a count per state", async () => {
+    const host = await mountStatus([
+      linkedPr(9),
+      linkedPr(8, { prState: "merged" }),
+      linkedPr(7, { prState: "merged" }),
+      linkedPr(6, { checkRollup: "failure" }),
+    ]);
+
+    expect(rows(host)).toEqual(["#9"]);
+    const counts = [...host.querySelectorAll("[role=img]")].map((c) =>
+      c.getAttribute("aria-label"),
+    );
+    expect(counts).toEqual(["checks failing: 1", "merged: 2"]);
+
+    button(host, "▸ Show 3 more PRs")?.click();
+    await waitFor(() => rows(host).length === 4, "the folded PRs");
+    expect(rows(host)).toEqual(["#9", "#8", "#7", "#6"]);
+    expect(host.querySelectorAll("[data-testid=workspace-more-prs] > div")).toHaveLength(3);
+
+    button(host, "▾ Hide 3 PRs")?.click();
+    await waitFor(() => rows(host).length === 1, "the PRs to fold again");
+  });
+});
+
 describe("WorkspacePrStatus in a stack", () => {
   it("names the checked-out layer of a stack the poller found no PR for", async () => {
     // `gh stack add` checked out stack-2 in the workspace's own worktree, so
