@@ -97,15 +97,27 @@ TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test \
 ```
 
 The tests fail at once without `TEST_DATABASE_URL`. Never point it at your
-real `yarvis` database. Each test makes a schema of its own in that database
-(`yarvis_test_<time>_<random>` for the server's tables,
-`yarvis_dbtest_<time>_<random>` for the app's), and a run drops the ones
-older than an hour that earlier runs left. The role needs `CREATEDB`: the
-`yarvis-db` migration tests create databases of their own. The end-to-end
+real `yarvis` database. The role needs `CREATEDB`, because nearly every test
+gets a database of its own beside that one:
+
+- The first test to need a set of migrations runs them once, in a template
+  database (`yarvis_testdb_template_<time>_<hash>`). The hash is of the
+  migrations, so a changed one gets a new template.
+- Each test clones the template (`yarvis_testdb_clone_<time>_<random>`) and
+  drops its clone when it ends, passed or failed. A clone is about 12 MB.
+- A killed run can't drop its clones. Later tests drop clones older than an
+  hour, and templates older than a day, that nothing is connected to. A
+  template still wanted is built again.
+
+Tests that run migrations, or open several stores or the binary on one schema,
+make a schema in the `TEST_DATABASE_URL` database instead
+(`yarvis_test_<time>_<random>` or `yarvis_dbtest_<time>_<random>`), and a run
+drops the ones older than an hour. The code is in
+`server/crates/yarvis-db/src/testing/clones.rs`. The end-to-end
 test (`bun run e2e`) needs it too, and the `psql` CLI.
 
 Settings kept in `settings.json` (custom providers, voice config and so on)
-aren't in Postgres, so a fresh schema doesn't reset them.
+aren't in Postgres, so a fresh database doesn't reset them.
 `yarvis_server::testing::state` gives each test its own `settings.json` in a
 temp folder, so a test never writes your real one.
 

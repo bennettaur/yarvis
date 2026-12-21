@@ -75,7 +75,7 @@ async fn second_instance_pool(api: &Api) -> PgPool {
                 Ok(())
             })
         })
-        .connect(&yarvis_db::testing::test_database_url())
+        .connect_with((*api.db().connect_options()).clone())
         .await
         .unwrap()
 }
