@@ -34,9 +34,12 @@ struct ReviewFileAnnotations {
     func view(for slot: CodeAnnotationSlot) -> AnyView {
         switch slot.kind {
         case .comment:
-            AnyView(ReviewLineCommentBlock(pr: context.pr, path: path, anchor: ZoneAnchor(side: slot.side, line: slot.line)))
+            let headLines = splitFileLines(headContent)
+            return AnyView(ReviewLineCommentBlock(
+                pr: context.pr, path: path, anchor: ZoneAnchor(side: slot.side, line: slot.line),
+                newLineText: { headLines.indices.contains($0 - 1) ? headLines[$0 - 1] : nil }))
         case .insight:
-            AnyView(ReviewInsightBlock(context: context, path: path, line: slot.line))
+            return AnyView(ReviewInsightBlock(context: context, path: path, line: slot.line))
         }
     }
 
@@ -134,6 +137,9 @@ struct ReviewLineCommentBlock: View {
     let pr: any PrProviderSource
     let path: String
     let anchor: ZoneAnchor
+    /// Reads a line of the new file, which a suggested change starts from.
+    /// Without it there is no Suggest change.
+    var newLineText: ((Int) -> String?)?
 
     private var store: ReviewAnnotationStore { ReviewAnnotationStore.of(pr) }
 
@@ -168,7 +174,8 @@ struct ReviewLineCommentBlock: View {
                 ReviewCommentComposer(
                     label: needsLineLabel(side: composer.side, startLine: composer.startLine)
                         ? "Commenting on \(describeLines(line: composer.line, side: composer.side, startLine: composer.startLine))"
-                        : nil
+                        : nil,
+                    suggestion: newLineText.flatMap { suggestionText(ref: pr.ref, target: composer, lineText: $0) }
                 ) { body in
                     try await store.submitComment(pr, path: path, target: composer, body: body)
                 } cancel: {

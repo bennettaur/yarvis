@@ -20,7 +20,9 @@ import {
   AskAboutLineButton,
   LineActions,
   LineCommentBlock,
+  SELECTED_GUTTER_CLASS,
   useLineComments,
+  useNewLineText,
 } from "./LineComments";
 import SplitDiffBody from "./SplitDiffBody";
 import {
@@ -78,7 +80,8 @@ export function DiffBody({
   insights?: InsightsController;
   headSha?: string;
 }) {
-  const comments = useLineComments(prRef, file, threads, { headSha });
+  const newLineText = useNewLineText(expansion.rows);
+  const comments = useLineComments(prRef, file, threads, { headSha }, newLineText);
   const ask = useAskSelection(file.filename, expansion.rows, insights);
   const syntax = useSyntaxHighlight(prRef, file.filename, file.patch ?? "", headSha);
 
@@ -112,6 +115,8 @@ export function DiffBody({
             : leftLine != null
               ? { side: "LEFT" as const, line: leftLine }
               : null;
+        const selected =
+          commentAt != null && comments.inComposerRange(commentAt.side, commentAt.line);
         const marked =
           highlight != null &&
           rightLine != null &&
@@ -122,12 +127,23 @@ export function DiffBody({
           <div key={i}>
             {/* Named group rather than a bare one so an unrelated `group` added
                 to an ancestor can't reveal every line's buttons at once. */}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: the drag is a pointer gesture; shift-click on the "+" is the keyboard path to a range */}
+            {/* biome-ignore lint/a11y/useKeyWithMouseEvents: the drag is a pointer gesture; shift-click on the "+" is the keyboard path to a range */}
             <div
               className={`group/line flex ${rowClass(row.kind)}`}
               style={marked ? FOCUS_STYLE : undefined}
               {...(marked && rightLine === highlight.start ? { [FOCUS_ATTR]: "true" } : {})}
+              onMouseOver={
+                commentAt
+                  ? (e) => comments.dragOver(commentAt.side, commentAt.line, e.buttons)
+                  : undefined
+              }
             >
-              <span className="relative flex w-12 shrink-0 select-none items-center justify-end pr-2 text-zinc-600">
+              <span
+                className={`relative flex w-12 shrink-0 select-none items-center justify-end pr-2 text-zinc-600 ${
+                  selected ? SELECTED_GUTTER_CLASS : ""
+                }`}
+              >
                 {commentAt && (
                   <LineActions>
                     {insights && rightLine != null && (
@@ -138,6 +154,7 @@ export function DiffBody({
                       onClick={(extend) =>
                         comments.openComposer(commentAt.side, commentAt.line, extend)
                       }
+                      onDragStart={() => comments.startDrag(commentAt.side, commentAt.line)}
                     />
                   </LineActions>
                 )}

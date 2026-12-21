@@ -382,7 +382,8 @@ private struct PrsFileCode: View {
                     slots: slots,
                     annotation: { slot in
                         AnyView(ReviewLineCommentBlock(pr: detail, path: path,
-                                                       anchor: ZoneAnchor(side: slot.side, line: slot.line)))
+                                                       anchor: ZoneAnchor(side: slot.side, line: slot.line),
+                                                       newLineText: { document.new.line($0) }))
                     },
                     onLineAction: { perform($0) },
                     canAsk: false,
