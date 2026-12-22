@@ -18,7 +18,7 @@ The app is laid out like the web UI: a sidebar with every page in the
 web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
 Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Voice and
 Agent Field), Dashboard and Settings at the bottom, and the attention
-bell as a panel.
+bar on the right, opened from the toolbar bell.
 `AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
 returns nothing while a client exists, and `connect` stops the old
 connection's sockets and tasks before replacing its models. The shortcut
@@ -259,7 +259,8 @@ Native:
   (`WipAPI.swift`); its PR and issue rows open natively through
   `prRef(navTarget:)` and `issueSeed(navTarget:title:)`. New attention items
   and approvals post a macOS notification when the app runs as `Yarvis.app`,
-  threaded by `attentionNotificationThread`; `NotificationClicks` (a
+  threaded by `attentionNotificationThread`, and show in the window while the
+  attention bar is collapsed (`AttentionToasts`, `wantsAttentionToast`); `NotificationClicks` (a
   `UNUserNotificationCenterDelegate`) hands a click to
   `routeNotificationTap`, which opens the item, answers a still-pending
   approval, or holds the click until the first load, and a notification is removed once its id leaves

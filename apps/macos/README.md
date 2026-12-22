@@ -311,7 +311,7 @@ Native:
   ticket or work item opens the repo and status picker, which
   remembers the last repos per project on this Mac. Not here: the
   Omni chat context the web page reports, and opening an issue from
-  the attention panel's In progress list.
+  the attention bar's In progress list.
 - **Memory.** The web's five tabs. Memories has the Today and This week
   recaps (summarized with the chat's last model pick), quick notes,
   ingesting a URL or pasted text, and the list with a kind filter,
@@ -469,7 +469,9 @@ Native:
   whether a value is set. The server uses a changed secret from its next
   call, and chat, workspaces and the bell reload. While the server's
   vault is locked or not set up, an unlock screen replaces the app.
-- **Attention.** The toolbar bell (Shift-Cmd-A) opens a panel of pending
+- **Attention.** The toolbar bell (Shift-Cmd-A) opens and collapses the
+  attention bar beside the page. The bar stays open or collapsed as you left
+  it, also between launches. It lists pending
   attention items and server approvals (such as git signatures), live from
   the attention stream, reloaded every 30 seconds in case it missed
   something. The bell counts rows, as on the web. Needs you now
@@ -477,8 +479,8 @@ Native:
   groups by category unless Group is off (review sorted high risk first),
   and shows each row's age, a PR's risk badge, and Mark read on a lone note.
   A failed read shows Retry. Below it, In progress is the server's
-  work-in-progress roll-up, read each time the panel opens; a row opens its
-  PR, issue, task or workspace natively. A git signature can also be approved for 1, 4 or 8 hours, or
+  work-in-progress roll-up, read when the bar opens and every 5 minutes while
+  it stays open; a row opens its PR, issue, task or workspace natively. A git signature can also be approved for 1, 4 or 8 hours, or
   a custom number of minutes up to 480, as on the web. Items from the same workspace, or the same
   terminal session, are grouped under their most urgent one. Opening a
   workspace marks its items read, except questions and permission prompts,
@@ -490,6 +492,10 @@ Native:
   thread per workspace. Clicking one opens its item, waiting for the list
   when the click launched the app; an approval's has Approve (which needs
   the Mac unlocked) and Deny, which answer only while it's still pending.
+  While the bar is collapsed, a new item or approval also shows
+  over the page's bottom right corner for 10 seconds, at most three at once.
+  The web does this for items but not for server approvals. Clicking an
+  approval's opens the bar to answer it.
   Sign-out takes them all back; a notification is taken back once its item is answered
   anywhere, and a reconnect doesn't repeat one. Telegram unlocks, failed
   codes and lockouts post one too, as on the web.

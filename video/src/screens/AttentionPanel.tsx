@@ -1,6 +1,6 @@
 import { TITLE_BAR } from "../components/AppWindow";
 
-// The kinds the scenes use, copied from AttentionPanel's `KIND_DOT`, which isn't exported.
+// The kinds the scenes use, copied from `KIND_DOT` in the app's `attentionKinds.ts`.
 const KIND_DOT = {
   permission: "bg-amber-400",
   idle: "bg-amber-400",
