@@ -782,7 +782,8 @@ async fn remove_worktrees_and_finish(
     // partial archive stays reopenable.
     let completed_tasks = if fully_removed {
         sqlx::query(
-            "UPDATE tasks SET status = 'done', completed_at = now()
+            "UPDATE tasks
+             SET status = 'done', stage = NULL, completed_at = now(), updated_at = now()
              WHERE workspace_id = $1 AND status = 'open'",
         )
         .bind(id)

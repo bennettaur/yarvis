@@ -562,6 +562,7 @@ async fn writes_agents_md_and_claude_md_to_the_workspace_root_describing_the_rep
     assert!(agents.contains("# Workspace: feature with docs"));
     assert!(agents.contains("widget"));
     assert!(agents.contains(&format!("branch `{}`", d.repos[0].branch)));
+    assert!(agents.contains("## Shared task list"));
     assert!(read(Path::new(&d.root_path).join("CLAUDE.md")).contains("AGENTS.md"));
 }
 

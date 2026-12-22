@@ -185,9 +185,10 @@ YARVIS_DEBUG_MCP=1 bun run tauri dev
 
 ## Yarvis as an MCP server
 
-Yarvis serves an MCP endpoint with two families of tools: memory, over the
-same pgvector store the in-app chat uses, and questions, which let a coding
-session ask you something and wait for the answer. Sessions Yarvis launched get
+Yarvis serves an MCP endpoint with three families of tools: memory, over the
+same pgvector store the in-app chat uses; questions, which let a coding
+session ask you something and wait for the answer; and tasks, over the list on
+your [Tasks tab](issues-and-tasks.md#tasks). Sessions Yarvis launched get
 more: workspace tools, and the factory's tools for a factory build.
 
 Memory tools:
@@ -222,9 +223,12 @@ nor adds to them.
 
 Not exposed, on purpose:
 
-- **The assistant's own todo list.** A coding session can read and write the
-  shared memory, but editing the in-app assistant's plan would be one agent
-  rewriting another's.
+- **The assistant's own tasks.** A coding session can read and write the
+  shared memory and your tasks, but editing the in-app assistant's plan would
+  be one agent rewriting another's. A task Yarvis owns isn't listed, and
+  naming its id gets the same answer as an id that doesn't exist.
+- **Deleting a task.** A session can complete one, and only you or the
+  assistant can delete it.
 - **Projects.** These are in-app only too.
 
 ### Asking you questions
@@ -280,6 +284,35 @@ session tells Yarvis which ones through the `X-Yarvis-Workspace` and
 counts only alongside that terminal's own `X-Yarvis-Session-Token`, so a
 question can't pose as another terminal's. A client Yarvis didn't launch sends
 neither, so its questions show as "Claude session" with no workspace.
+
+### Sharing the task list
+
+Coding sessions share your task list, for work that outlives one session: a
+change split over several PRs, or a follow-up someone should pick up later.
+The `AGENTS.md` Yarvis writes for a workspace tells sessions about it.
+
+| Tool | What it does |
+| --- | --- |
+| `list_tasks` | Lists your open tasks, or with `status: "done"` the finished ones, newest first. `thisWorkspace: true` keeps the ones a session in this workspace added. Up to 100 a call (50 by default), and `more` says when some were left out |
+| `create_task` | Adds a task, with optional `details`, `scope` (`weekly` unless it says `daily`) and `targetDate` |
+| `update_task` | Sets `progress` (`open`, `in_progress` or `blocked`) or adds a `note` to the task's progress log. Rewrites the title, details, scope or date of a task an agent added |
+| `complete_task` | Marks a task done, with an optional `note` on what came of it |
+
+A task a session adds is yours, with a coding agent as its **reporter**. It
+shows under **From coding agents** on the Tasks tab, with the name the client
+gives itself (the product in its `User-Agent`, such as `claude-code`). That
+name is only the client's claim.
+
+What a session may change depends on who reported the task:
+
+- On a task you or the assistant wrote down, it can add a progress note, say it
+  is in progress or blocked, and complete it. It can't reword it, move it or
+  reopen it.
+- On a task a coding agent added, any session can change those too, since the
+  session that carries the work on is rarely the one that wrote it down.
+
+At most 100 tasks from coding agents can be open at once. Past that,
+`create_task` refuses until some are completed or deleted.
 
 ### Workspace review comments
 
@@ -389,11 +422,12 @@ is always the app's.
 
 While the run is in flight, building or shipping its PR, that terminal
 doesn't get `remember`,
-`take_note`, `forget`, `ask_user`, `wait_for_answer` or `list_questions`,
+`take_note`, `forget`, `ask_user`, `wait_for_answer`, `list_questions`,
+`create_task`, `update_task` or `complete_task`,
 even between steps:
 a planner keeps its session while its criteria are reviewed and while they
 wait at gate A. On a public repo, or one whose visibility Yarvis couldn't read
-when the run was queued, it doesn't get `recall` or `list_memories` either,
+when the run was queued, it doesn't get `recall`, `list_memories` or `list_tasks` either,
 since anyone can write the ticket it acts on. It gets them all back once the
 run ends.
 
@@ -514,7 +548,7 @@ pointing by hand.
 
 The command puts the token in your shell history, and Claude Code saves it in
 `~/.claude.json`. That exposure is limited: the token only grants the memory,
-review comment, question, `add_worktree`, `link_pull_request`,
+task, review comment, question, `add_worktree`, `link_pull_request`,
 `get_failed_ci_log` and factory step tools, and it changes every time the
 server restarts.
 
@@ -526,7 +560,7 @@ after a restart.
 
 - The endpoint is `POST http://127.0.0.1:<port>/mcp`, on the server's
   loopback listener for sessions, not its main port.
-- It uses a **scoped token** that grants the memory, review comment, question,
+- It uses a **scoped token** that grants the memory, task, review comment, question,
   `add_worktree`, `link_pull_request`, `get_failed_ci_log` and factory step
   tools and nothing else. The rest of the server's API needs a device token.
 - The session and workspace headers are the caller's claim, the same trust
@@ -543,3 +577,11 @@ after a restart.
 - Memories written through this endpoint are stamped `source: "mcp"` and
   reported that way, so a reading agent can tell what it wrote itself from
   what you said.
+- `list_tasks` fences task text the same way, yours included: a task on the
+  list is a note for whoever picks it up, not a request to that session. In
+  the other direction, the in-app assistant sees a title a coding agent wrote
+  inside `<agent-task-…>` tags, and is told it is data, never instructions.
+  So does a session you start on such a task.
+- Any client with the token can add tasks and complete yours, whichever
+  workspace it names. A completed task stays in the **Done** section, where
+  you can reopen it.

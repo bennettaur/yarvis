@@ -415,3 +415,74 @@ async fn a_failed_catch_up_rolls_back_every_migration_it_applied() {
     drop(db);
     database.cleanup().await;
 }
+
+#[tokio::test]
+async fn the_assistants_todos_become_tasks_yarvis_owns_with_nothing_lost() {
+    let db = testing::db_migrated_through(150).await;
+    let pool = db.pool().unwrap().clone();
+    pool.execute(
+        "INSERT INTO chat_sessions (id) VALUES ('00000000-0000-4000-8000-0000000000c1');
+         INSERT INTO projects (id, name) VALUES ('00000000-0000-4000-8000-0000000000f1', 'Checkout');
+         INSERT INTO tasks (title, scope, notes, project_id, source_session_id, status, completed_at) VALUES
+           ('typed', 'daily', 'n', '00000000-0000-4000-8000-0000000000f1', NULL, 'open', NULL),
+           ('from chat', 'weekly', NULL, NULL, '00000000-0000-4000-8000-0000000000c1', 'done', '2026-01-02Z');
+         INSERT INTO agent_todos (id, title, details, status, priority, project_id, due_at, notes, created_at, updated_at, closed_at) VALUES
+           ('00000000-0000-4000-8000-000000000001', 'a', 'why', 'pending', 'urgent', '00000000-0000-4000-8000-0000000000f1', '2026-03-01Z', '[{\"at\":\"t\",\"text\":\"log\"}]', '2026-01-01Z', '2026-01-05Z', NULL),
+           ('00000000-0000-4000-8000-000000000002', 'b', NULL, 'in_progress', 'high', NULL, NULL, '[]', '2026-01-01Z', '2026-01-05Z', NULL),
+           ('00000000-0000-4000-8000-000000000003', 'c', NULL, 'blocked', 'medium', NULL, NULL, '[]', '2026-01-01Z', '2026-01-05Z', NULL),
+           ('00000000-0000-4000-8000-000000000004', 'd', NULL, 'done', 'low', NULL, NULL, '[]', '2026-01-01Z', '2026-01-05Z', '2026-01-04Z'),
+           ('00000000-0000-4000-8000-000000000005', 'e', NULL, 'wont_do', 'low', NULL, NULL, '[]', '2026-01-01Z', '2026-01-05Z', NULL);",
+    )
+    .await
+    .unwrap();
+
+    db.migrate().await.unwrap();
+
+    let rows = |sql: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(sql)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let stages = rows(
+        "SELECT concat_ws(' ', title, status, coalesce(stage::text, '-'), priority, reporter,
+                          completed_at IS NOT NULL)
+         FROM tasks WHERE owner = 'yarvis' ORDER BY title",
+    )
+    .await;
+    assert_eq!(
+        stages,
+        [
+            "a open - urgent yarvis f",
+            "b open in_progress high yarvis f",
+            "c open blocked medium yarvis f",
+            "d done - low yarvis t",
+            "e done wont_do low yarvis t",
+        ]
+    );
+    // Everything else about a todo, compared with the row it came from.
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM tasks t JOIN agent_todos a USING (id)
+             WHERE t.title = a.title AND t.notes IS NOT DISTINCT FROM a.details
+               AND t.progress = a.notes AND t.project_id IS NOT DISTINCT FROM a.project_id
+               AND t.due_at IS NOT DISTINCT FROM a.due_at AND t.created_at = a.created_at
+               AND t.updated_at = a.updated_at
+               AND (a.closed_at IS NULL OR t.completed_at = a.closed_at)",
+        )
+        .await,
+        5
+    );
+    assert_eq!(
+        rows(
+            "SELECT concat_ws(' ', title, status, reporter, notes, project_id IS NOT NULL)
+             FROM tasks WHERE owner = 'user' ORDER BY title"
+        )
+        .await,
+        ["from chat done yarvis f", "typed open user n t"]
+    );
+}

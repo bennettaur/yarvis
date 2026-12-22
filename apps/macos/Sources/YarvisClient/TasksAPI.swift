@@ -2,11 +2,40 @@ import Foundation
 
 // MARK: - Tasks (the server's tasks routes)
 
-/// One of the user's own tasks, as the Tasks page shows it. Named apart from
+/// A task on the shared list, as the Tasks page shows it. Named apart from
 /// Swift's `Task`; `WorkspaceTask` is the smaller shape a workspace links.
-public struct UserTask: Codable, Sendable, Identifiable, Equatable, Hashable {
-    public enum Status: String, Codable, Sendable { case open, done }
-    public enum Scope: String, Codable, Sendable, CaseIterable { case daily, weekly }
+public struct UserTask: Decodable, Sendable, Identifiable, Equatable, Hashable {
+    public enum Status: String, Decodable, Sendable { case open, done }
+    public enum Scope: String, Decodable, Sendable, CaseIterable { case daily, weekly }
+    /// Whose job it is: the user's, or one the assistant took on itself.
+    public enum Owner: String, Decodable, Sendable, CaseIterable { case user, yarvis }
+    /// Who wrote it down. `agent` is a coding agent, over the MCP endpoint.
+    public enum Reporter: String, Decodable, Sendable { case user, yarvis, agent }
+
+    /// How far along it is, when someone has said.
+    public enum Stage: String, Decodable, Sendable {
+        case inProgress = "in_progress"
+        case blocked
+        case wontDo = "wont_do"
+
+        public var label: String {
+            switch self {
+            case .inProgress: return "In progress"
+            case .blocked: return "Blocked"
+            case .wontDo: return "Won't do"
+            }
+        }
+    }
+
+    public struct Note: Decodable, Sendable, Equatable, Hashable {
+        public var at: String
+        public var text: String
+
+        public init(at: String, text: String) {
+            self.at = at
+            self.text = text
+        }
+    }
 
     public var id: String
     public var title: String
@@ -15,21 +44,86 @@ public struct UserTask: Codable, Sendable, Identifiable, Equatable, Hashable {
     /// `YYYY-MM-DD`, or nil for a task with no fixed day.
     public var targetDate: String?
     public var notes: String?
+    public var owner: Owner
+    public var reporter: Reporter
+    /// What a coding agent calls itself, such as "claude-code". Unverified.
+    public var reporterName: String?
+    public var stage: Stage?
+    /// `urgent`, `high`, `medium` or `low`.
+    public var priority: String?
+    public var dueAt: String?
+    public var completedAt: String?
+    /// Its progress log, oldest first.
+    public var progress: [Note]
 
     public init(id: String, title: String, status: Status = .open, scope: Scope, targetDate: String? = nil,
-                notes: String? = nil) {
+                notes: String? = nil, owner: Owner = .user, reporter: Reporter = .user,
+                reporterName: String? = nil, stage: Stage? = nil, priority: String? = nil, dueAt: String? = nil,
+                completedAt: String? = nil, progress: [Note] = []) {
         self.id = id
         self.title = title
         self.status = status
         self.scope = scope
         self.targetDate = targetDate
         self.notes = notes
+        self.owner = owner
+        self.reporter = reporter
+        self.reporterName = reporterName
+        self.stage = stage
+        self.priority = priority
+        self.dueAt = dueAt
+        self.completedAt = completedAt
+        self.progress = progress
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, status, scope, targetDate, notes, owner, reporter, reporterName, stage, priority, dueAt
+        case completedAt, progress
+    }
+
+    /// A server too old to send an owner only has the user's tasks to send.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            title: try c.decode(String.self, forKey: .title),
+            status: try c.decode(Status.self, forKey: .status),
+            scope: try c.decode(Scope.self, forKey: .scope),
+            targetDate: try c.decodeIfPresent(String.self, forKey: .targetDate),
+            notes: try c.decodeIfPresent(String.self, forKey: .notes),
+            owner: try c.decodeIfPresent(Owner.self, forKey: .owner) ?? .user,
+            reporter: try c.decodeIfPresent(Reporter.self, forKey: .reporter) ?? .user,
+            reporterName: try c.decodeIfPresent(String.self, forKey: .reporterName),
+            stage: try c.decodeIfPresent(Stage.self, forKey: .stage),
+            priority: try c.decodeIfPresent(String.self, forKey: .priority),
+            dueAt: try c.decodeIfPresent(String.self, forKey: .dueAt),
+            completedAt: try c.decodeIfPresent(String.self, forKey: .completedAt),
+            progress: try c.decodeIfPresent([Note].self, forKey: .progress) ?? [])
+    }
+
+    /// Who added it, when that wasn't the user.
+    public var reporterLabel: String? {
+        guard owner == .user else { return nil }
+        switch reporter {
+        case .user: return nil
+        case .yarvis: return "Added by Yarvis"
+        case .agent: return "Added by \(reporterName ?? "a coding agent")"
+        }
+    }
+
+    /// The last three notes of an open task: they say what a blocked one waits on.
+    public var recentProgress: [Note] { status == .open ? Array(progress.suffix(3)) : [] }
 }
 
 extension YarvisClient {
-    public func openUserTasks() async throws -> [UserTask] {
-        try await get([UserTask].self, Self.sidecar("/api/tasks?status=open"))
+    public func openTasks(owner: UserTask.Owner) async throws -> [UserTask] {
+        try await get([UserTask].self, Self.sidecar("/api/tasks?status=open&owner=\(owner.rawValue)"))
+    }
+
+    /// The most recently finished tasks, newest first.
+    public func doneTasks(owner: UserTask.Owner, limit: Int) async throws -> [UserTask] {
+        try await get([UserTask].self,
+                      Self.sidecar("/api/tasks?status=done&owner=\(owner.rawValue)&limit=\(limit)"))
     }
 
     @discardableResult
@@ -44,6 +138,11 @@ extension YarvisClient {
     @discardableResult
     public func completeUserTask(id: String) async throws -> UserTask {
         try await post(UserTask.self, Self.sidecar("/api/tasks/\(encodePathSegment(id))/complete"))
+    }
+
+    public func reopenUserTask(id: String) async throws {
+        try await send("PATCH", Self.sidecar("/api/tasks/\(encodePathSegment(id))"),
+                       body: .object(["status": .string("open")]))
     }
 
     public func deleteUserTask(id: String) async throws {
@@ -68,13 +167,18 @@ public struct TaskGroups: Equatable, Sendable {
     public var upcoming: [UserTask] = []
     /// Weekly tasks and undated daily ones, unless overdue.
     public var weekly: [UserTask] = []
+    /// What coding agents added, whatever its date, so a busy agent can't
+    /// bury what the user planned.
+    public var fromAgents: [UserTask] = []
 
-    /// Sorts open tasks into the page's groups. Every task lands in exactly
+    /// Sorts the user's open tasks into the page's groups. Every task lands in exactly
     /// one, so none drops off the page. A daily task dated after today, which
     /// the assistant's tools can create, goes under Upcoming.
     public init(_ tasks: [UserTask], today todayDate: String) {
         for task in tasks {
-            if let target = task.targetDate, target < todayDate {
+            if task.reporter == .agent {
+                fromAgents.append(task)
+            } else if let target = task.targetDate, target < todayDate {
                 overdue.append(task)
             } else if task.scope == .weekly || task.targetDate == nil {
                 weekly.append(task)

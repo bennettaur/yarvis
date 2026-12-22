@@ -1,16 +1,76 @@
 import { useCallback, useMemo, useState } from "react";
 import { requestNewWorkspace } from "../lib/nav";
 import { useCachedResource } from "../lib/resourceCache";
-import { completeTask, createTask, deleteTask, listTasks, type Task } from "../lib/tasks";
+import {
+  completeTask,
+  createTask,
+  deleteTask,
+  listTasks,
+  type Task,
+  type TaskOwner,
+  type TaskPriority,
+  type TaskStage,
+  updateTask,
+} from "../lib/tasks";
 import LoadingIndicator from "./LoadingIndicator";
 import RefreshingIndicator from "./RefreshingIndicator";
 
-const TASKS_KEY = "tasks:open";
+/** How many finished tasks the Done section shows for each owner. */
+const DONE_LIMIT = 30;
+
+/** Whose tasks the panel shows. */
+type OwnerFilter = "mine" | "yarvis" | "all";
+
+const OWNER_FILTERS: { key: OwnerFilter; label: string }[] = [
+  { key: "mine", label: "Mine" },
+  { key: "yarvis", label: "Yarvis" },
+  { key: "all", label: "All" },
+];
+
+const STAGE_LABEL: Record<TaskStage, string> = {
+  in_progress: "In progress",
+  blocked: "Blocked",
+  wont_do: "Won't do",
+};
+
+const STAGE_COLOR: Record<TaskStage, string> = {
+  in_progress: "bg-indigo-900 text-indigo-200",
+  blocked: "bg-amber-900 text-amber-200",
+  wont_do: "bg-zinc-800 text-zinc-500",
+};
+
+const PRIORITY_COLOR: Record<TaskPriority, string> = {
+  urgent: "text-red-400",
+  high: "text-amber-400",
+  medium: "text-zinc-400",
+  low: "text-zinc-600",
+};
 
 /** Stable identity so an unloaded resource doesn't re-render the sections. */
 const NO_TASKS: Task[] = [];
 
-const loadOpenTasks = () => listTasks({ status: "open" });
+/** One owner's open and recently finished tasks; nothing is loaded when `shown` is false. */
+function useOwnerTasks(owner: TaskOwner, shown: boolean) {
+  const open = useCachedResource<Task[]>(shown ? `tasks:open:${owner}` : null, () =>
+    listTasks({ status: "open", owner }),
+  );
+  const done = useCachedResource<Task[]>(shown ? `tasks:done:${owner}` : null, () =>
+    listTasks({ status: "done", owner, limit: DONE_LIMIT }),
+  );
+  const { refresh: refreshOpen } = open;
+  const { refresh: refreshDone } = done;
+  const refresh = useCallback(async () => {
+    if (shown) await Promise.all([refreshOpen(), refreshDone()]);
+  }, [shown, refreshOpen, refreshDone]);
+  return {
+    open: open.data ?? NO_TASKS,
+    done: done.data ?? NO_TASKS,
+    loading: open.loading,
+    refreshing: open.refreshing || done.refreshing,
+    error: open.error ?? done.error,
+    refresh,
+  };
+}
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -60,25 +120,71 @@ export function groupTasks(tasks: Task[], todayDate: string): TaskGroups {
   return groups;
 }
 
+interface TaskActions {
+  onComplete: (id: string) => void;
+  onReopen: (id: string) => void;
+  onDelete: (id: string) => void;
+}
+
+/** Who added a task, when it wasn't the user. */
+function reporterLabel(task: Task): string | null {
+  if (task.owner === "yarvis" || task.reporter === "user") return null;
+  if (task.reporter === "yarvis") return "Added by Yarvis";
+  return `Added by ${task.reporterName ?? "a coding agent"}`;
+}
+
+/** The line under a title, and the last few notes of its progress log. */
+function TaskDetails({ task }: { task: Task }) {
+  // The user knows what their own notes say; someone else's need reading.
+  const notes = task.reporter === "user" ? null : task.notes;
+  const parts = [
+    task.priority && (
+      <span key="priority" className={PRIORITY_COLOR[task.priority]}>
+        {task.priority}
+      </span>
+    ),
+    task.dueAt && <span key="due">due {new Date(task.dueAt).toLocaleDateString()}</span>,
+    reporterLabel(task) && <span key="reporter">{reporterLabel(task)}</span>,
+    notes && (
+      <span key="notes" className="line-clamp-2" title={notes}>
+        {notes}
+      </span>
+    ),
+  ].filter(Boolean);
+  // What a blocked task is waiting on is in its latest notes.
+  const progress = task.status === "open" ? task.progress.slice(-3) : [];
+  if (parts.length === 0 && progress.length === 0) return null;
+  return (
+    <div className="mt-0.5 space-y-0.5 text-xs text-zinc-500">
+      {parts.length > 0 && <div className="flex flex-wrap gap-x-2">{parts}</div>}
+      {progress.map((note) => (
+        <p key={`${note.at}:${note.text}`} className="break-words">
+          {new Date(note.at).toLocaleDateString()} — {note.text}
+        </p>
+      ))}
+    </div>
+  );
+}
+
 function TaskRow({
   task,
+  showOwner,
   onComplete,
+  onReopen,
   onDelete,
-}: {
-  task: Task;
-  onComplete: (id: string) => void;
-  onDelete: (id: string) => void;
-}) {
-  const overdue = task.status === "open" && isOverdue(task.targetDate);
-  const canWorkOn = task.status === "open";
+}: { task: Task; showOwner?: boolean } & TaskActions) {
+  const done = task.status === "done";
+  const overdue = !done && isOverdue(task.targetDate);
+  const canWorkOn = !done && task.owner === "user";
   return (
-    <li className="group flex items-center gap-3 rounded-md px-2 py-2 transition-colors hover:bg-zinc-800/40">
+    <li className="group flex items-start gap-3 rounded-md px-2 py-2 transition-colors hover:bg-zinc-800/40">
       <button
         type="button"
-        onClick={() => onComplete(task.id)}
-        aria-label={task.status === "done" ? "Completed" : "Mark complete"}
+        onClick={() => (done ? onReopen(task.id) : onComplete(task.id))}
+        aria-label={done ? "Reopen task" : "Mark complete"}
+        title={done ? "Reopen" : undefined}
         className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
-          task.status === "done"
+          done
             ? "border-emerald-500 bg-emerald-500/20 text-emerald-300"
             : "border-zinc-600 text-transparent hover:border-indigo-400 hover:text-indigo-300"
         }`}
@@ -94,14 +200,25 @@ function TaskRow({
           />
         </svg>
       </button>
-      <span
-        className={`min-w-0 flex-1 truncate text-sm ${
-          task.status === "done" ? "text-zinc-500 line-through" : "text-zinc-100"
-        }`}
-        title={task.title}
-      >
-        {task.title}
-      </span>
+      <div className="min-w-0 flex-1">
+        <p
+          className={`truncate text-sm ${done ? "text-zinc-500 line-through" : "text-zinc-100"}`}
+          title={task.title}
+        >
+          {task.title}
+        </p>
+        <TaskDetails task={task} />
+      </div>
+      {showOwner && (
+        <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-400">
+          {task.owner === "yarvis" ? "Yarvis" : "Mine"}
+        </span>
+      )}
+      {task.stage && (
+        <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${STAGE_COLOR[task.stage]}`}>
+          {STAGE_LABEL[task.stage]}
+        </span>
+      )}
       {task.targetDate && (
         <span
           className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
@@ -180,20 +297,21 @@ function TaskGroup({
   title,
   caption,
   tasks,
-  onComplete,
-  onDelete,
+  showOwner,
+  actions,
   accent,
 }: {
   title: string;
   caption?: string;
   tasks: Task[];
-  onComplete: (id: string) => void;
-  onDelete: (id: string) => void;
-  accent: "indigo" | "violet" | "zinc";
+  showOwner?: boolean;
+  actions: TaskActions;
+  accent: "indigo" | "violet" | "emerald" | "zinc";
 }) {
   const accentBar: Record<typeof accent, string> = {
     indigo: "bg-indigo-500",
     violet: "bg-violet-500",
+    emerald: "bg-emerald-500",
     zinc: "bg-zinc-600",
   };
   return (
@@ -213,7 +331,7 @@ function TaskGroup({
       ) : (
         <ul className="divide-y divide-zinc-800/60 px-2 py-1">
           {tasks.map((t) => (
-            <TaskRow key={t.id} task={t} onComplete={onComplete} onDelete={onDelete} />
+            <TaskRow key={t.id} task={t} showOwner={showOwner} {...actions} />
           ))}
         </ul>
       )}
@@ -225,9 +343,17 @@ export default function TasksPanel() {
   const [title, setTitle] = useState("");
   const [scope, setScope] = useState<"daily" | "weekly">("daily");
 
-  const tasksRes = useCachedResource<Task[]>(TASKS_KEY, loadOpenTasks);
-  const tasks = tasksRes.data ?? NO_TASKS;
-  const { error, refresh } = tasksRes;
+  const [filter, setFilter] = useState<OwnerFilter>("mine");
+  const showMine = filter !== "yarvis";
+  const showYarvis = filter !== "mine";
+  const mine = useOwnerTasks("user", showMine);
+  const yarvis = useOwnerTasks("yarvis", showYarvis);
+  const { refresh: refreshMine } = mine;
+  const { refresh: refreshYarvis } = yarvis;
+  const refresh = useCallback(async () => {
+    await Promise.all([refreshMine(), refreshYarvis()]);
+  }, [refreshMine, refreshYarvis]);
+  const error = mine.error ?? yarvis.error;
 
   const onAdd = useCallback(async () => {
     const trimmed = title.trim();
@@ -241,102 +367,152 @@ export default function TasksPanel() {
     await refresh();
   }, [title, scope, refresh]);
 
-  const onComplete = useCallback(
-    async (id: string) => {
-      await completeTask(id);
+  const actions = useMemo<TaskActions>(() => {
+    const thenRefresh = (act: (id: string) => Promise<unknown>) => async (id: string) => {
+      await act(id);
       await refresh();
-    },
-    [refresh],
-  );
-
-  const onDelete = useCallback(
-    async (id: string) => {
-      await deleteTask(id);
-      await refresh();
-    },
-    [refresh],
-  );
+    };
+    return {
+      onComplete: thenRefresh(completeTask),
+      onReopen: thenRefresh((id) => updateTask(id, { status: "open" })),
+      onDelete: thenRefresh(deleteTask),
+    };
+  }, [refresh]);
 
   const { overdue, today, upcoming, weekly } = useMemo(
-    () => groupTasks(tasks, todayIso()),
-    [tasks],
+    () =>
+      groupTasks(
+        mine.open.filter((t) => t.reporter !== "agent"),
+        todayIso(),
+      ),
+    [mine.open],
+  );
+  // Kept apart from what the user planned, so a busy agent can't bury it.
+  const fromAgents = useMemo(() => mine.open.filter((t) => t.reporter === "agent"), [mine.open]);
+  const done = useMemo(
+    () =>
+      [...(showMine ? mine.done : []), ...(showYarvis ? yarvis.done : [])].sort((a, b) =>
+        (b.completedAt ?? "").localeCompare(a.completedAt ?? ""),
+      ),
+    [showMine, showYarvis, mine.done, yarvis.done],
   );
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
-      <div className="flex justify-end">
-        <RefreshingIndicator active={tasksRes.refreshing} />
+      <div className="flex items-center gap-2">
+        <fieldset className="mr-auto flex gap-1" aria-label="Whose tasks">
+          {OWNER_FILTERS.map(({ key, label }) => (
+            <button
+              type="button"
+              key={key}
+              aria-pressed={filter === key}
+              onClick={() => setFilter(key)}
+              className={`rounded-md border px-2.5 py-1 text-sm ${
+                filter === key
+                  ? "border-indigo-500 bg-zinc-800 text-zinc-100"
+                  : "border-zinc-700 text-zinc-400 hover:bg-zinc-800"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </fieldset>
+        <RefreshingIndicator active={mine.refreshing || yarvis.refreshing} />
       </div>
-      <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 shadow-sm">
-        <div className="flex gap-2">
-          <input
-            value={title}
-            placeholder="Add a task..."
-            aria-label="New task"
-            onChange={(e) => setTitle(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void onAdd();
-            }}
-            className="flex-1 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm outline-none transition-colors focus:border-indigo-500"
-          />
-          <select
-            value={scope}
-            aria-label="Task scope"
-            onChange={(e) => setScope(e.target.value as "daily" | "weekly")}
-            className="rounded-md border border-zinc-700 bg-zinc-800 px-2 py-2 text-sm outline-none focus:border-indigo-500"
-          >
-            <option value="daily">Today</option>
-            <option value="weekly">This week</option>
-          </select>
-          <button
-            onClick={() => void onAdd()}
-            className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-indigo-500"
-          >
-            Add
-          </button>
+      {showMine && (
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 shadow-sm">
+          <div className="flex gap-2">
+            <input
+              value={title}
+              placeholder="Add a task..."
+              aria-label="New task"
+              onChange={(e) => setTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void onAdd();
+              }}
+              className="flex-1 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm outline-none transition-colors focus:border-indigo-500"
+            />
+            <select
+              value={scope}
+              aria-label="Task scope"
+              onChange={(e) => setScope(e.target.value as "daily" | "weekly")}
+              className="rounded-md border border-zinc-700 bg-zinc-800 px-2 py-2 text-sm outline-none focus:border-indigo-500"
+            >
+              <option value="daily">Today</option>
+              <option value="weekly">This week</option>
+            </select>
+            <button
+              onClick={() => void onAdd()}
+              className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-indigo-500"
+            >
+              Add
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
-      {tasksRes.loading ? (
+      {mine.loading || yarvis.loading ? (
         <LoadingIndicator label="Loading tasks…" />
       ) : (
         <>
-          {overdue.length > 0 && (
+          {showMine && (
+            <>
+              {overdue.length > 0 && (
+                <TaskGroup
+                  title="Overdue"
+                  caption="Carry over or complete to clear"
+                  tasks={overdue}
+                  actions={actions}
+                  accent="zinc"
+                />
+              )}
+              <TaskGroup title="Today" tasks={today} actions={actions} accent="indigo" />
+              {upcoming.length > 0 && (
+                <TaskGroup
+                  title="Upcoming"
+                  caption="Due on a later day"
+                  tasks={upcoming}
+                  actions={actions}
+                  accent="indigo"
+                />
+              )}
+              <TaskGroup
+                title="This week"
+                caption="No fixed day"
+                tasks={weekly}
+                actions={actions}
+                accent="violet"
+              />
+              {fromAgents.length > 0 && (
+                <TaskGroup
+                  title="From coding agents"
+                  caption="Work a coding session left for you or a later session"
+                  tasks={fromAgents}
+                  actions={actions}
+                  accent="zinc"
+                />
+              )}
+            </>
+          )}
+          {showYarvis && (
             <TaskGroup
-              title="Overdue"
-              caption="Carry over or complete to clear"
-              tasks={overdue}
-              onComplete={onComplete}
-              onDelete={onDelete}
+              title="Yarvis's tasks"
+              caption="What the assistant has taken on itself"
+              tasks={yarvis.open}
+              actions={actions}
+              accent="emerald"
+            />
+          )}
+          {done.length > 0 && (
+            <TaskGroup
+              title="Done"
+              caption="Recently finished. Click the check to reopen one."
+              tasks={done}
+              showOwner={filter === "all"}
+              actions={actions}
               accent="zinc"
             />
           )}
-
-          <TaskGroup
-            title="Today"
-            tasks={today}
-            onComplete={onComplete}
-            onDelete={onDelete}
-            accent="indigo"
-          />
-          {upcoming.length > 0 && (
-            <TaskGroup
-              title="Upcoming"
-              caption="Due on a later day"
-              tasks={upcoming}
-              onComplete={onComplete}
-              onDelete={onDelete}
-              accent="indigo"
-            />
-          )}
-          <TaskGroup
-            title="This week"
-            caption="No fixed day"
-            tasks={weekly}
-            onComplete={onComplete}
-            onDelete={onDelete}
-            accent="violet"
-          />
         </>
       )}
 

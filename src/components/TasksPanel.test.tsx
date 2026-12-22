@@ -2,14 +2,25 @@ import { afterAll, describe, expect, it, setSystemTime } from "bun:test";
 import { createElement } from "react";
 import { clearResourceCache } from "../lib/resourceCache";
 import type { Task } from "../lib/tasks";
-import { firstPaintOf, renderToHtml } from "../test/render";
+import { firstPaintOf, mountForInteraction, renderToHtml, textOf, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import TasksPanel, { groupTasks } from "./TasksPanel";
 
 setSystemTime(new Date("2026-06-17T12:00:00"));
 
+const FIELDS = {
+  owner: "user",
+  reporter: "user",
+  reporterName: null,
+  stage: null,
+  priority: null,
+  dueAt: null,
+  progress: [],
+} as const satisfies Partial<Task>;
+
 const TASKS: Task[] = [
   {
+    ...FIELDS,
     id: "task-today",
     title: "Ship the delete button",
     status: "open",
@@ -21,6 +32,7 @@ const TASKS: Task[] = [
     completedAt: null,
   },
   {
+    ...FIELDS,
     id: "task-done",
     title: "Old finished task",
     status: "done",
@@ -32,6 +44,8 @@ const TASKS: Task[] = [
     completedAt: "2026-06-11T09:00:00.000Z",
   },
 ];
+
+const requested: string[] = [];
 
 /** What the mocked server returns for tasks; a test may swap it and must restore it. */
 let currentTasks: Task[] = TASKS;
@@ -51,11 +65,17 @@ stubSidecarApi({
   }),
   getDbHealth: async () => ({ configured: true, reachable: true }),
   streamSSE: async function* streamSSE() {},
-  sidecarFetch: async (path: string) =>
-    new Response(JSON.stringify(path.includes("/api/tasks") ? currentTasks : {}), {
+  sidecarFetch: async (path: string, init?: RequestInit) => {
+    requested.push(`${init?.method ?? "GET"} ${path}${init?.body ? ` ${init.body}` : ""}`);
+    const query = new URL(path, "http://sidecar").searchParams;
+    const listed = currentTasks.filter(
+      (t) => t.status === query.get("status") && t.owner === (query.get("owner") ?? "user"),
+    );
+    return new Response(JSON.stringify(path.includes("/api/tasks") ? listed : {}), {
       status: 200,
       headers: { "content-type": "application/json" },
-    }),
+    });
+  },
 });
 
 describe("TasksPanel", () => {
@@ -111,8 +131,133 @@ describe("TasksPanel", () => {
   });
 });
 
+describe("whose tasks the panel shows", () => {
+  const yarvisTask: Task = {
+    ...TASKS[0],
+    id: "yarvis-1",
+    title: "Check whether that PR merged",
+    owner: "yarvis",
+    reporter: "yarvis",
+    targetDate: null,
+    stage: "blocked",
+    priority: "urgent",
+    notes: "It was close on Monday",
+    progress: [
+      { at: "2026-06-16T10:00:00.000Z", text: "asked in the channel" },
+      { at: "2026-06-16T11:00:00.000Z", text: "waiting on CI" },
+    ],
+  };
+  const agentTask: Task = {
+    ...TASKS[0],
+    id: "agent-1",
+    title: "PR 2: move the callers",
+    reporter: "agent",
+    reporterName: "claude-code",
+    stage: "in_progress",
+    notes: "After the first one lands",
+  };
+
+  /** Mounts the panel over `tasks`, runs `body`, and puts the fixture back. */
+  const withPanel = async (
+    tasks: Task[],
+    body: (panel: Awaited<ReturnType<typeof mountForInteraction>>) => Promise<void>,
+  ) => {
+    currentTasks = tasks;
+    clearResourceCache();
+    requested.length = 0;
+    const panel = await mountForInteraction(createElement(TasksPanel));
+    try {
+      await body(panel);
+    } finally {
+      panel.unmount();
+      currentTasks = TASKS;
+      clearResourceCache();
+    }
+  };
+  const press = (host: ParentNode, selector: string, label?: string) => {
+    const button = [...host.querySelectorAll<HTMLButtonElement>(selector)].find(
+      (b) => !label || b.textContent === label,
+    );
+    if (!button) throw new Error(`no button ${selector} ${label ?? ""}`);
+    button.click();
+  };
+
+  it("starts on the user's own tasks and never asks for Yarvis's", async () => {
+    await withPanel([...TASKS, yarvisTask], async ({ host }) => {
+      await waitFor(() => host.textContent?.includes("Ship the delete button") ?? false);
+      expect(host.textContent).not.toContain(yarvisTask.title);
+      expect(requested.some((r) => r.includes("owner=yarvis"))).toBe(false);
+    });
+  });
+
+  it("shows Yarvis's tasks with where they stand, and no form to add one", async () => {
+    await withPanel([...TASKS, yarvisTask], async ({ host }) => {
+      press(host, "button", "Yarvis");
+      await waitFor(() => host.textContent?.includes(yarvisTask.title) ?? false);
+      const text = host.textContent ?? "";
+      for (const shown of ["Blocked", "urgent", "It was close on Monday", "waiting on CI"]) {
+        expect(text).toContain(shown);
+      }
+      expect(text).not.toContain("Ship the delete button");
+      expect(host.querySelector('[aria-label="New task"]')).toBeNull();
+      expect(host.querySelector('[aria-label="Start work on this task"]')).toBeNull();
+    });
+  });
+
+  it("groups a coding agent's tasks apart from the user's plan and names the agent", async () => {
+    await withPanel([...TASKS, agentTask], async ({ host }) => {
+      await waitFor(() => host.textContent?.includes(agentTask.title) ?? false);
+      const sections = [...host.querySelectorAll("section")];
+      const holding = sections.filter((s) => s.textContent?.includes(agentTask.title));
+      expect(holding).toHaveLength(1);
+      const text = holding[0].textContent ?? "";
+      expect(text).toContain("From coding agents");
+      expect(text).toContain("Added by claude-code");
+      expect(text).toContain("In progress");
+      expect(text).toContain("After the first one lands");
+    });
+  });
+
+  it("keeps finished tasks crossed out in Done, where one can be reopened", async () => {
+    await withPanel(TASKS, async ({ host }) => {
+      await waitFor(() => host.textContent?.includes("Old finished task") ?? false);
+      const done = [...host.querySelectorAll("section")].find((s) =>
+        s.textContent?.includes("Old finished task"),
+      );
+      expect(done?.querySelector("h2")?.textContent).toBe("Done");
+      expect(done?.querySelector(".line-through")?.textContent).toBe("Old finished task");
+
+      press(host, '[aria-label="Reopen task"]');
+      await waitFor(() => requested.some((r) => r.startsWith("PATCH")));
+      expect(requested).toContain('PATCH /api/tasks/task-done {"status":"open"}');
+    });
+  });
+
+  it("marks the owner of each finished task when both lists are shown", async () => {
+    const finished: Task = {
+      ...yarvisTask,
+      status: "done",
+      stage: "wont_do",
+      completedAt: "2026-06-16T09:00:00.000Z",
+    };
+    await withPanel([...TASKS, finished], async ({ host }) => {
+      press(host, "button", "All");
+      await waitFor(() => host.textContent?.includes(finished.title) ?? false);
+      const sections = host.querySelectorAll("section");
+      const done = sections[sections.length - 1];
+      const rows = [...(done?.querySelectorAll("li") ?? [])].map((li) => textOf(li.innerHTML));
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toContain(finished.title);
+      expect(rows[0]).toContain("Yarvis");
+      expect(rows[0]).toContain("Won't do");
+      expect(rows[1]).toContain("Mine");
+    });
+  });
+});
+
 describe("groupTasks", () => {
   const task = (id: string, scope: Task["scope"], targetDate: string | null): Task => ({
+    ...FIELDS,
     id,
     title: id,
     status: "open",

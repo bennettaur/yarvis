@@ -1,8 +1,8 @@
 import SwiftUI
 import YarvisClient
 
-/// The Tasks page, as the web's `TasksPanel`: an add form over the Overdue,
-/// Today, Upcoming and This week lists.
+/// The Tasks page, as the web's `TasksPanel`: whose tasks to show, an add
+/// form, the open tasks in groups, and the ones recently done.
 struct TasksView: View {
     @Bindable var model: TasksModel
     @FocusState private var addFieldFocused: Bool
@@ -11,10 +11,16 @@ struct TasksView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
+                    Picker("Whose tasks", selection: $model.filter) {
+                        ForEach(TasksModel.OwnerFilter.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
                     Spacer()
                     if model.refreshing && model.tasks != nil { ProgressView().controlSize(.small) }
                 }
-                addForm
+                if model.filter != .yarvis { addForm }
                 if model.tasks == nil && model.error == nil {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
@@ -65,18 +71,36 @@ struct TasksView: View {
 
     @ViewBuilder private var groups: some View {
         let today = taskToday()
-        let groups = TaskGroups(model.tasks ?? [], today: today)
-        if !groups.overdue.isEmpty {
-            TaskGroupView(model: model, title: "Overdue", caption: "Carry over or complete to clear",
-                          tasks: groups.overdue, accent: .gray, today: today)
+        let open = model.tasks ?? []
+        if model.filter != .yarvis {
+            let groups = TaskGroups(open.filter { $0.owner == .user }, today: today)
+            if !groups.overdue.isEmpty {
+                TaskGroupView(model: model, title: "Overdue", caption: "Carry over or complete to clear",
+                              tasks: groups.overdue, accent: .gray, today: today)
+            }
+            TaskGroupView(model: model, title: "Today", caption: nil, tasks: groups.today, accent: .indigo,
+                          today: today)
+            if !groups.upcoming.isEmpty {
+                TaskGroupView(model: model, title: "Upcoming", caption: "Due on a later day",
+                              tasks: groups.upcoming, accent: .indigo, today: today)
+            }
+            TaskGroupView(model: model, title: "This week", caption: "No fixed day", tasks: groups.weekly,
+                          accent: .purple, today: today)
+            if !groups.fromAgents.isEmpty {
+                TaskGroupView(model: model, title: "From coding agents",
+                              caption: "Work a coding session left for you or a later session",
+                              tasks: groups.fromAgents, accent: .gray, today: today)
+            }
         }
-        TaskGroupView(model: model, title: "Today", caption: nil, tasks: groups.today, accent: .indigo, today: today)
-        if !groups.upcoming.isEmpty {
-            TaskGroupView(model: model, title: "Upcoming", caption: "Due on a later day",
-                          tasks: groups.upcoming, accent: .indigo, today: today)
+        if model.filter != .mine {
+            TaskGroupView(model: model, title: "Yarvis's tasks", caption: "What the assistant has taken on itself",
+                          tasks: open.filter { $0.owner == .yarvis }, accent: .green, today: today)
         }
-        TaskGroupView(model: model, title: "This week", caption: "No fixed day", tasks: groups.weekly,
-                      accent: .purple, today: today)
+        if !model.done.isEmpty {
+            TaskGroupView(model: model, title: "Done",
+                          caption: "Recently finished. Click the check to reopen one.",
+                          tasks: model.done, accent: .gray, today: today, showOwner: model.filter == .all)
+        }
     }
 }
 
@@ -87,6 +111,7 @@ private struct TaskGroupView: View {
     let tasks: [UserTask]
     let accent: Color
     let today: String
+    var showOwner = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -114,7 +139,7 @@ private struct TaskGroupView: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(tasks) { task in
-                        TaskRowView(model: model, task: task, today: today)
+                        TaskRowView(model: model, task: task, today: today, showOwner: showOwner)
                         if task.id != tasks.last?.id { Divider().padding(.horizontal, 8) }
                     }
                 }
@@ -131,31 +156,45 @@ private struct TaskRowView: View {
     let model: TasksModel
     let task: UserTask
     let today: String
+    var showOwner = false
     @State private var hovering = false
     /// The focused row action, so keyboard focus shows the actions hover does.
     @FocusState private var focusedAction: String?
 
-    // The page lists only open tasks, so a row never shows a completed one.
+    private var isDone: Bool { task.status == .done }
+    /// The assistant's own tasks aren't work to open a workspace for.
+    private var canWorkOn: Bool { !isDone && task.owner == .user }
+
     var body: some View {
-        HStack(spacing: 10) {
-            Button { Task { await model.complete(task) } } label: {
-                Image(systemName: "circle")
-                    .foregroundStyle(.secondary)
+        HStack(alignment: .top, spacing: 10) {
+            Button { toggleDone() } label: {
+                Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isDone ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
                     .imageScale(.large)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Mark complete")
-            Text(task.title)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(task.title)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let target = task.targetDate { dateChip(target) }
-            rowAction("folder.badge.plus", label: "Create workspace for this task", help: "Create workspace") {
-                model.createWorkspace(for: task, startWork: false)
+            .accessibilityLabel(toggleLabel)
+            .help(toggleLabel)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(task.title)
+                    .strikethrough(isDone)
+                    .foregroundStyle(isDone ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(task.title)
+                details
             }
-            rowAction("play.fill", label: "Start work on this task", help: "Start work") {
-                model.createWorkspace(for: task, startWork: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if showOwner { chip(task.owner == .yarvis ? "Yarvis" : "Mine", .secondary) }
+            if let stage = task.stage { chip(stage.label, stageColor(stage)) }
+            if let target = task.targetDate { dateChip(target) }
+            if canWorkOn {
+                rowAction("folder.badge.plus", label: "Create workspace for this task", help: "Create workspace") {
+                    model.createWorkspace(for: task, startWork: false)
+                }
+                rowAction("play.fill", label: "Start work on this task", help: "Start work") {
+                    model.createWorkspace(for: task, startWork: true)
+                }
             }
             rowAction("xmark", label: "Delete task") {
                 Task { await model.delete(task) }
@@ -167,23 +206,62 @@ private struct TaskRowView: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .contextMenu {
-            Button("Mark complete") { Task { await model.complete(task) } }
-            Button("Create workspace") { model.createWorkspace(for: task, startWork: false) }
-            Button("Start work") { model.createWorkspace(for: task, startWork: true) }
+            Button(toggleLabel) { toggleDone() }
+            if canWorkOn {
+                Button("Create workspace") { model.createWorkspace(for: task, startWork: false) }
+                Button("Start work") { model.createWorkspace(for: task, startWork: true) }
+            }
             Divider()
             Button("Delete task", role: .destructive) { Task { await model.delete(task) } }
         }
     }
 
-    private func dateChip(_ target: String) -> some View {
-        let overdue = taskIsOverdue(target, today: today)
-        let tint: Color = overdue ? .red : target == today ? .indigo : .secondary
-        return Text(describeTaskDate(target, today: today))
+    private var toggleLabel: String { isDone ? "Reopen task" : "Mark complete" }
+
+    private func toggleDone() {
+        Task { if isDone { await model.reopen(task) } else { await model.complete(task) } }
+    }
+
+    /// The line under a title, and the last few notes of its progress log.
+    @ViewBuilder private var details: some View {
+        // The user knows what their own notes say; someone else's need reading.
+        let notes = task.reporter == .user ? nil : task.notes
+        let line = [task.priority, task.dueAt.map { "due \(memoryDate($0))" }, task.reporterLabel, notes]
+            .compactMap { $0 }
+            .joined(separator: " · ")
+        if !line.isEmpty {
+            Text(line)
+                .font(.caption)
+                .foregroundStyle(task.priority == "urgent" && !isDone ? .red : .secondary)
+                .lineLimit(2)
+                .help(line)
+        }
+        ForEach(Array(task.recentProgress.enumerated()), id: \.offset) { _, note in
+            Text("\(memoryDate(note.at)) — \(note.text)").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func stageColor(_ stage: UserTask.Stage) -> Color {
+        switch stage {
+        case .inProgress: return .indigo
+        case .blocked: return .orange
+        case .wontDo: return .secondary
+        }
+    }
+
+    private func chip(_ text: String, _ tint: Color) -> some View {
+        Text(text)
             .font(.caption)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .foregroundStyle(tint)
             .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+    }
+
+    private func dateChip(_ target: String) -> some View {
+        let overdue = !isDone && taskIsOverdue(target, today: today)
+        let tint: Color = overdue ? .red : target == today ? .indigo : .secondary
+        return chip(describeTaskDate(target, today: today), tint)
     }
 
     /// Shown on hover, as on the web; kept in the layout so the row doesn't shift.

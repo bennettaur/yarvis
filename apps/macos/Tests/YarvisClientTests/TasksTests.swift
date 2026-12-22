@@ -35,6 +35,24 @@ private let toronto: Calendar = {
         #expect(groups.weekly.map(\.id) == ["weekly-dated", "weekly", "undated-daily"])
     }
 
+    @Test func whatAnAgentAddedStaysOutOfTheUsersPlan() {
+        let added = UserTask(id: "pr-2", title: "PR 2", scope: .daily, targetDate: "2026-11-20", reporter: .agent)
+        let groups = TaskGroups([added, task("today", .daily, "2026-11-27")], today: "2026-11-27")
+        #expect(groups.fromAgents.map(\.id) == ["pr-2"])
+        #expect(groups.overdue.isEmpty)
+        #expect(groups.today.map(\.id) == ["today"])
+    }
+
+    @Test func saysWhoAddedATask() {
+        #expect(UserTask(id: "a", title: "a", scope: .daily).reporterLabel == nil)
+        #expect(UserTask(id: "a", title: "a", scope: .daily, reporter: .yarvis).reporterLabel == "Added by Yarvis")
+        #expect(UserTask(id: "a", title: "a", scope: .daily, reporter: .agent, reporterName: "claude-code")
+            .reporterLabel == "Added by claude-code")
+        #expect(UserTask(id: "a", title: "a", scope: .daily, reporter: .agent).reporterLabel
+            == "Added by a coding agent")
+        #expect(UserTask(id: "a", title: "a", scope: .daily, owner: .yarvis, reporter: .yarvis).reporterLabel == nil)
+    }
+
     @Test func overdueOnlyBeforeToday() {
         #expect(taskIsOverdue("2026-11-26", today: "2026-11-27"))
         #expect(!taskIsOverdue("2026-11-27", today: "2026-11-27"))
@@ -82,14 +100,39 @@ private let toronto: Calendar = {
          {"id":"t2","title":"Plan","status":"open","scope":"weekly","targetDate":null,"notes":"n",
           "sourceSessionId":null,"createdAt":"2026-11-27T10:00:00Z","completedAt":null}]
         """)
-        let tasks = try await c.openUserTasks()
+        let tasks = try await c.openTasks(owner: .user)
         #expect(tasks == [
             UserTask(id: "t1", title: "Ship it", scope: .daily, targetDate: "2026-11-27"),
             UserTask(id: "t2", title: "Plan", scope: .weekly, notes: "n"),
         ])
         let req = StubProtocol.recorded(id)[0].0
         #expect(req.url?.path == "/api/sidecar/api/tasks")
-        #expect(req.url?.query == "status=open")
+        #expect(req.url?.query == "status=open&owner=user")
+    }
+
+    @Test func readsYarvissOwnTasksWithTheirLatestNotes() async throws {
+        let (c, id) = client("""
+        [{"id":"t1","title":"Chase CI","status":"open","scope":"weekly","targetDate":null,"notes":null,
+          "owner":"yarvis","reporter":"yarvis","reporterName":null,"stage":"blocked","priority":"high",
+          "dueAt":null,"completedAt":null,
+          "progress":[{"at":"1","text":"a"},{"at":"2","text":"b"},{"at":"3","text":"c"},{"at":"4","text":"d"}]}]
+        """)
+        let tasks = try await c.openTasks(owner: .yarvis)
+        #expect(tasks.first?.owner == .yarvis)
+        #expect(tasks.first?.stage == .blocked)
+        #expect(tasks.first?.recentProgress.map(\.text) == ["b", "c", "d"])
+        #expect(StubProtocol.recorded(id)[0].0.url?.query == "status=open&owner=yarvis")
+    }
+
+    @Test func listsDoneTasksAndReopensOne() async throws {
+        let (c, id) = client("[]")
+        _ = try await c.doneTasks(owner: .user, limit: 30)
+        try await c.reopenUserTask(id: "t1")
+        let sent = StubProtocol.recorded(id)
+        #expect(sent[0].0.url?.query == "status=done&owner=user&limit=30")
+        #expect(sent[1].0.httpMethod == "PATCH")
+        #expect(sent[1].0.url?.path == "/api/sidecar/api/tasks/t1")
+        #expect(bodyJSON(sent[1].1) == .object(["status": .string("open")]))
     }
 
     @Test func createsADailyTaskWithItsDateAndAWeeklyOneWithout() async throws {
@@ -127,7 +170,7 @@ private let toronto: Calendar = {
     @Test func aMissingDatabaseSaysSo() async {
         let (c, _) = client(#"{"error":"database not configured"}"#, status: 503)
         await #expect(throws: YarvisError.http(status: 503, error: "database not configured", detail: nil)) {
-            try await c.openUserTasks()
+            try await c.openTasks(owner: .user)
         }
     }
 }

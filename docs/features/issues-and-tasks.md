@@ -48,6 +48,21 @@ Tasks are grouped into these lists:
 - **Upcoming**: tasks for a later day, such as one the assistant added for
   Friday. It only appears when there's something in it.
 - **This week**: tasks with no fixed day.
+- **From coding agents**: tasks a coding session added over
+  [MCP](mcp.md#sharing-the-task-list), whatever their date. It only appears
+  when there's something in it.
+- **Done**: the 30 you finished most recently, crossed out. Click a task's
+  check to reopen it.
+
+Each task has an **owner**, whose job it is, and a **reporter**, who wrote it
+down. The buttons at the top choose whose tasks you see:
+
+- **Mine** (the default): your tasks, whoever wrote them down. One the
+  assistant or a coding agent added says so.
+- **Yarvis**: what the [assistant](assistant.md) has taken on itself, with its
+  priority, whether it is in progress or blocked, and its latest progress
+  notes. You can complete or delete one it got wrong.
+- **All**: both.
 
 Each task shows a date chip: Today, Tomorrow, a weekday, a date such as Oct 14,
 or "3d ago" for an overdue one.
@@ -56,9 +71,9 @@ Hover a task to see its actions:
 
 | Action | What it does |
 | --- | --- |
-| Complete | Marks it done |
-| Create workspace | Opens the New workspace form with the task's name and link filled in. You pick the repos. |
-| Start work | The same, but the agent session starts on the task as soon as the workspace is ready |
+| Complete | Marks it done, which moves it to **Done** |
+| Create workspace (your tasks) | Opens the New workspace form with the task's name and link filled in. You pick the repos. |
+| Start work (your tasks) | The same, but the agent session starts on the task as soon as the workspace is ready |
 | Delete | Deletes the task at once. **There is no confirmation.** |
 
 A task linked to a workspace is marked complete when you archive that
@@ -79,6 +94,9 @@ The assistant manages the same list. You can say things like:
 Adding a task that looks like one you already have is reported as a duplicate
 rather than added twice. The assistant only deletes a task when you ask it to.
 Otherwise it completes tasks. See [The assistant](assistant.md).
+
+Tickets the assistant tracks for a project aren't on this list. They are links
+to work kept in JIRA or GitHub, so they stay under **Memory → Projects**.
 
 ## Issues
 

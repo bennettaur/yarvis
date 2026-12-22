@@ -13,6 +13,7 @@ use yarvis_server::features::tasks::similarity::{
     DUPLICATE_THRESHOLD, title_similarity, title_tokens,
 };
 use yarvis_server::features::tasks::*;
+use yarvis_server::features::todos::{NewTodo, TodoPatch, TodoStatus, create_todo, update_todo};
 
 use crate::common::features::Api;
 
@@ -435,7 +436,40 @@ fn brief_task(notes: Option<&str>) -> Task {
         completed_at: None,
         workspace_id: None,
         project_id: None,
+        owner: TaskOwner::User,
+        reporter: TaskReporter::User,
+        reporter_name: None,
+        reporter_workspace_id: None,
+        stage: None,
+        priority: None,
+        due_at: None,
+        progress: sqlx::types::Json(Vec::new()),
+        updated_at: Timestamp::now(),
     }
+}
+
+#[test]
+fn fences_a_brief_whose_text_a_coding_agent_wrote() {
+    let task = Task {
+        reporter: TaskReporter::Agent,
+        ..brief_task(Some("Drop the v1 prefix."))
+    };
+    let brief = build_task_brief(&task, Some("Start with the public routes."));
+    let open = brief.find("<agent-task-").unwrap();
+    let close = brief.find("</agent-task-").unwrap();
+    for text in ["# Rename the API", "Drop the v1 prefix."] {
+        let at = brief.find(text).unwrap();
+        assert!(open < at && at < close, "{text} outside the fence: {brief}");
+    }
+    assert!(brief[..open].contains("not the user"));
+    assert!(brief.find("Start with the public routes.").unwrap() > close);
+
+    let line = task_summary_line(&task);
+    assert!(line.contains("<agent-task-"), "{line}");
+    assert_eq!(
+        task_summary_line(&brief_task(Some("Soon."))),
+        "- Rename the API: Soon."
+    );
 }
 
 #[test]
@@ -878,6 +912,15 @@ async fn routes_create_echoes_every_column() {
             "sourceSessionId",
             "createdAt",
             "completedAt",
+            "dueAt",
+            "owner",
+            "priority",
+            "progress",
+            "reporter",
+            "reporterName",
+            "reporterWorkspaceId",
+            "stage",
+            "updatedAt",
             "workspaceId",
             "projectId"
         ]
@@ -1235,4 +1278,169 @@ async fn a_deduped_create_leaves_duplicate_of_out_of_the_json_unless_it_matched(
             .get("duplicateOf")
             .is_some()
     );
+}
+
+// Owners and reporters
+
+async fn yarvis_todo(api: &Api, title: &str) -> Uuid {
+    create_todo(
+        api.db(),
+        NewTodo {
+            title: title.into(),
+            ..NewTodo::default()
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+fn yarvis_tasks() -> TaskFilter {
+    TaskFilter {
+        owner: TaskOwner::Yarvis,
+        ..TaskFilter::default()
+    }
+}
+
+#[tokio::test]
+async fn keeps_yarviss_own_tasks_out_of_everything_about_the_users() {
+    let api = Api::new().await;
+    create_task(api.db(), daily("Ship the release"))
+        .await
+        .unwrap();
+    let todo = yarvis_todo(&api, "Ship the release notes draft").await;
+
+    assert_eq!(all_tasks(&api).await.len(), 1);
+    let similar = find_similar_tasks(
+        api.db(),
+        "Ship the release notes draft",
+        &SimilarOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert!(similar.iter().all(|m| m.task.id != todo));
+
+    complete_task(api.db(), todo).await.unwrap();
+    let ages_ago = Timestamp::parse("2020-01-01T00:00:00Z").unwrap();
+    assert!(
+        tasks_completed_between(api.db(), ages_ago, Timestamp::now())
+            .await
+            .unwrap()
+            .is_empty(),
+        "a recap covers what the user finished"
+    );
+    let events = event_types(&api).await;
+    assert!(events.contains(&"todo.closed".to_string()), "{events:?}");
+    assert!(!events.contains(&"task.completed".to_string()));
+}
+
+#[tokio::test]
+async fn rollover_leaves_yarviss_tasks_where_they_are() {
+    let api = Api::new().await;
+    let todo = yarvis_todo(&api, "Check the deploy").await;
+    sqlx::query("UPDATE tasks SET target_date = '2026-05-23' WHERE id = $1")
+        .bind(todo)
+        .execute(api.db())
+        .await
+        .unwrap();
+    let moved = rollover_tasks(api.db(), date("2026-05-23"), date("2026-05-24"))
+        .await
+        .unwrap();
+    assert!(moved.is_empty());
+}
+
+#[tokio::test]
+async fn the_list_route_shows_one_owner_at_a_time_and_the_user_by_default() {
+    let api = Api::new().await;
+    create_task(api.db(), daily("mine")).await.unwrap();
+    let todo = yarvis_todo(&api, "its own").await;
+    update_todo(
+        api.db(),
+        todo,
+        TodoPatch {
+            status: Some(TodoStatus::Blocked),
+            note: Some("waiting on CI".into()),
+            ..TodoPatch::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let (_, mine) = api.get("/api/tasks?status=open").await;
+    assert_eq!(mine.as_array().unwrap().len(), 1);
+    assert_eq!(mine[0]["title"], json!("mine"));
+    assert_eq!(mine[0]["owner"], json!("user"));
+    assert_eq!(mine[0]["reporter"], json!("user"));
+
+    let (_, its) = api.get("/api/tasks?status=open&owner=yarvis").await;
+    assert_eq!(its.as_array().unwrap().len(), 1);
+    assert_eq!(its[0]["owner"], json!("yarvis"));
+    assert_eq!(its[0]["stage"], json!("blocked"));
+    assert_eq!(its[0]["priority"], json!("medium"));
+    assert_eq!(its[0]["progress"][0]["text"], json!("waiting on CI"));
+
+    let (status, _) = api.get("/api/tasks?owner=everyone").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn done_tasks_come_newest_finished_first_up_to_the_limit() {
+    let api = Api::new().await;
+    for (title, finished) in [
+        ("first", "2026-05-01T10:00:00Z"),
+        ("last", "2026-05-03T10:00:00Z"),
+        ("middle", "2026-05-02T10:00:00Z"),
+    ] {
+        let task = create_task(api.db(), daily(title)).await.unwrap();
+        sqlx::query("UPDATE tasks SET status = 'done', completed_at = $2 WHERE id = $1")
+            .bind(task.id)
+            .bind(Timestamp::parse(finished).unwrap())
+            .execute(api.db())
+            .await
+            .unwrap();
+    }
+    let (_, done) = api.get("/api/tasks?status=done&limit=2").await;
+    let titles: Vec<&str> = done
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["last", "middle"]);
+    for bad in ["0", "-1", "lots", "501"] {
+        let (status, _) = api.get(&format!("/api/tasks?limit={bad}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "limit={bad}");
+    }
+}
+
+#[tokio::test]
+async fn completing_or_reopening_a_task_clears_how_far_along_it_was() {
+    let api = Api::new().await;
+    let todo = yarvis_todo(&api, "Draft the script").await;
+    let set = |status| TodoPatch {
+        status: Some(status),
+        ..TodoPatch::default()
+    };
+    update_todo(api.db(), todo, set(TodoStatus::InProgress))
+        .await
+        .unwrap();
+    let done = complete_task(api.db(), todo).await.unwrap().unwrap();
+    assert_eq!(done.stage, None);
+    update_todo(api.db(), todo, set(TodoStatus::WontDo))
+        .await
+        .unwrap();
+    let reopened = update_task(
+        api.db(),
+        todo,
+        TaskPatch {
+            status: Some(TaskStatus::Open),
+            ..TaskPatch::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!((reopened.status, reopened.stage), (TaskStatus::Open, None));
+    let listed = list_tasks(api.db(), &yarvis_tasks()).await.unwrap();
+    assert_eq!(listed.len(), 1);
 }

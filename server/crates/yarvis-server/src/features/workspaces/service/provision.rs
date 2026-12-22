@@ -26,6 +26,7 @@ use super::{
 use crate::AppState;
 use crate::features::core::{Core, SpawnAgentSession};
 use crate::features::events::{EventType, NewEvent, emit_event};
+use crate::features::tasks::task_summary_line;
 use crate::features::workspaces::brief::write_workspace_brief;
 use crate::features::workspaces::claude_assets::sync_claude_assets;
 use crate::features::workspaces::harnesses::harness_still_startable;
@@ -610,13 +611,27 @@ fn agents_md(detail: &WorkspaceDetail, copied_any: bool) -> String {
         );
     }
 
+    lines.extend(
+        [
+            "",
+            "## Shared task list",
+            "",
+            "Yarvis keeps a task list you share with the user and other coding sessions, in",
+            "any workspace. Use it, if you have the Yarvis MCP tool `create_task`, when work",
+            "outlives this session, such as a change split over several PRs. Add each piece",
+            "as a task, with what the next session needs to know in its details.",
+            "`list_tasks` finds what earlier sessions left. Mark a task `in_progress` with",
+            "`update_task` before you start it, so two sessions don't both take it, and",
+            "finish it with `complete_task`. The user sees these tasks, so keep steps that",
+            "only matter to this session in your own todo list.",
+        ]
+        .map(String::from),
+    );
+
     if !detail.tasks.is_empty() {
         lines.extend(["", "## Associated tasks", ""].map(String::from));
         for task in &detail.tasks {
-            lines.push(match task.notes.as_deref().filter(|n| !n.is_empty()) {
-                Some(notes) => format!("- {}: {notes}", task.title),
-                None => format!("- {}", task.title),
-            });
+            lines.push(task_summary_line(task));
         }
     }
 
