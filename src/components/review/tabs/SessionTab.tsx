@@ -8,6 +8,7 @@ import ErrorNotice from "../../ErrorNotice";
 import LoadingIndicator from "../../LoadingIndicator";
 import TerminalPanel from "../../TerminalPanel";
 import { agentSessionId } from "../../workspaces/agentTab";
+import { isTextEntry } from "../reviewShortcuts";
 
 /** As often as the workspace view checks the same session. */
 const LIVENESS_POLL_MS = 4000;
@@ -38,6 +39,7 @@ export default function SessionTab({
   workspaceName: string;
 }) {
   const [session, setSession] = useState<SessionState>({ kind: "checking" });
+  const [terminalKey, setTerminalKey] = useState(0);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<DisplayError | null>(null);
   // Only the latest check may set the state, so one sent before a start can't
@@ -47,16 +49,18 @@ export default function SessionTab({
   const check = useCallback(async () => {
     const mine = ++attempt.current;
     let next: SessionState;
+    let running: boolean | null = null;
     try {
-      next = (await ptyExists(agentSessionId(workspaceId)))
+      running = await ptyExists(agentSessionId(workspaceId));
+      next = running
         ? { kind: "live" }
         : { kind: "stopped", workspace: await getWorkspace(workspaceId) };
     } catch (e) {
       next = { kind: "failed", error: formatError(e) };
     }
     if (mine !== attempt.current) return;
-    // A failed check says nothing about a session already on screen.
-    setSession((s) => (next.kind === "failed" && s.kind === "live" ? s : next));
+    // Not knowing whether it runs says nothing about a session already on screen.
+    setSession((s) => (running === null && s.kind === "live" ? s : next));
   }, [workspaceId]);
 
   useEffect(() => {
@@ -66,6 +70,15 @@ export default function SessionTab({
       attempt.current++;
     };
   }, [check]);
+
+  // A terminal whose process ended never attaches again, so a session restarted
+  // elsewhere needs a new one. The key forces it even when the check answers
+  // before "checking" is drawn.
+  const sessionEnded = () => {
+    setSession({ kind: "checking" });
+    setTerminalKey((k) => k + 1);
+    void check();
+  };
 
   const start = async (workspace: WorkspaceDetail) => {
     setStarting(true);
@@ -150,7 +163,15 @@ export default function SessionTab({
         {openWorkspace}
       </div>
       <div className="min-h-0 flex-1">
-        <TerminalPanel sessionId={agentSessionId(workspaceId)} embedded />
+        <TerminalPanel
+          key={terminalKey}
+          sessionId={agentSessionId(workspaceId)}
+          embedded
+          onExit={sessionEnded}
+          // The poll can bring the session up while the reader writes a comment,
+          // whose next keys would then be instructions to the agent.
+          takesFocus={!isTextEntry(document.activeElement)}
+        />
       </div>
     </div>
   );

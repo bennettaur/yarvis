@@ -30,7 +30,8 @@ struct ReviewPrBarView: View {
                         workspace.openTab(.session(prId: pr.prId, workspaceId: linked.id, workspaceName: linked.name))
                     }
                     .controlSize(.small)
-                    .help("Open the agent session of the “\(linked.name)” workspace beside the diff")
+                    .help("Open the “\(linked.name)” workspace's own agent session in a tab. Unlike Ask Claude, it can "
+                        + "change that workspace's files.")
                 }
                 moreMenu
             }

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import YarvisClient
 
@@ -23,9 +24,9 @@ final class ReviewSessionModel: ReviewTabModel {
     var startError: String?
     /// Only the latest check may set the phase, so one sent before a start
     /// can't answer "stopped" after it.
-    private var attempt = 0
+    private var latestCheck = 0
     /// Which `follow` is current, so one that ends late can't detach the next.
-    private var turn = 0
+    private var currentFollow = 0
 
     init(client: YarvisClient, app: AppModel, workspaceId: String) {
         self.client = client
@@ -36,22 +37,23 @@ final class ReviewSessionModel: ReviewTabModel {
     private var sessionId: String { WorkspaceSummary.agentSessionId(workspaceId: workspaceId) }
 
     /// Attaches while the session runs and says when it doesn't, until the
-    /// calling task is cancelled.
-    func follow() async {
-        turn += 1
-        let mine = turn
+    /// calling task is cancelled. Later checks run only while `pageVisible`.
+    func follow(pageVisible: () -> Bool) async {
+        currentFollow += 1
+        let thisFollow = currentFollow
+        await check()
         while !Task.isCancelled {
-            await check()
             // As often as the workspace page checks the same session.
             try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled, pageVisible() { await check() }
         }
-        if mine == turn { stop() }
+        if thisFollow == currentFollow { stop() }
     }
 
     /// Lets go of the terminal. The session keeps running on the server.
     func stop() {
-        turn += 1
-        attempt += 1
+        currentFollow += 1
+        latestCheck += 1
         detach()
         phase = .checking
     }
@@ -61,11 +63,13 @@ final class ReviewSessionModel: ReviewTabModel {
     }
 
     func check() async {
-        attempt += 1
-        let mine = attempt
+        latestCheck += 1
+        let thisCheck = latestCheck
+        var running: Bool?
         do {
-            if try await client.ptyExists(sessionId) {
-                guard mine == attempt else { return }
+            running = try await client.ptyExists(sessionId)
+            if running == true {
+                guard thisCheck == latestCheck else { return }
                 // A controller whose session ended never attaches again, so a
                 // session started since needs its own.
                 if case .live(let controller) = phase, !controller.ended { return }
@@ -73,14 +77,15 @@ final class ReviewSessionModel: ReviewTabModel {
                 phase = .live(TerminalController(app: app, client: client, sessionId: sessionId))
             } else {
                 let workspace = try await client.workspace(id: workspaceId, viewing: false)
-                guard mine == attempt else { return }
+                guard thisCheck == latestCheck else { return }
                 detach()
                 phase = .stopped(workspace)
             }
         } catch {
-            guard mine == attempt else { return }
-            // A failed check says nothing about a session already on screen.
-            if case .live = phase { return }
+            guard thisCheck == latestCheck else { return }
+            // Not knowing whether it runs says nothing about a session already on screen.
+            if running == nil, case .live = phase { return }
+            detach()
             phase = .failed(error.localizedDescription)
         }
     }
@@ -89,7 +94,7 @@ final class ReviewSessionModel: ReviewTabModel {
         guard !starting else { return }
         starting = true
         startError = nil
-        let turnAtStart = turn
+        let followAtStart = currentFollow
         Task { [client, app] in
             defer { starting = false }
             do {
@@ -97,7 +102,7 @@ final class ReviewSessionModel: ReviewTabModel {
                     try await client.startAgentSession(workspace: workspace.summaryRow, harness: nil)
                 }
                 // The tab may have gone off screen meanwhile; it checks when it returns.
-                if turnAtStart == turn { await check() }
+                if followAtStart == currentFollow { await check() }
             } catch {
                 startError = error.localizedDescription
             }
@@ -134,11 +139,14 @@ struct ReviewSessionTab: View {
             case .live(let controller):
                 header
                 Divider()
-                TerminalHost(controller: controller).id(ObjectIdentifier(controller))
+                // The poll can bring the session up while the reader writes a
+                // comment, whose next keys would then go to the agent.
+                TerminalHost(controller: controller, takesFocus: !(NSApp.keyWindow?.firstResponder is NSText))
+                    .id(ObjectIdentifier(controller))
             }
         }
         .task(id: context.isActive) {
-            if context.isActive { await model.follow() }
+            if context.isActive { await model.follow { context.workspace.page.pageVisible } }
         }
     }
 

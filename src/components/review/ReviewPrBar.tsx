@@ -252,7 +252,7 @@ export default function ReviewPrBar({
           <button
             type="button"
             onClick={() => openSession(linked)}
-            title={`Open the agent session of the “${linked.name}” workspace beside the diff`}
+            title={`Open the “${linked.name}” workspace's own agent session in a tab. Unlike Ask Claude, it can change that workspace's files.`}
             className="shrink-0 whitespace-nowrap rounded-md border border-emerald-800 px-2 py-1.5 text-xs text-emerald-200 hover:bg-emerald-950"
           >
             Workspace session

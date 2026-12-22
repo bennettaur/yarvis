@@ -95,9 +95,9 @@ function withGroup(layout: TabLayout, index: number, group: TabGroup): TabLayout
  * Opens `spec`, or focuses it where it is already open. A file or diff that is
  * open already takes a new `revealLine` with a bumped `revealNonce`, so asking
  * for the same line again scrolls there again; an interdiff takes the new
- * spec's `from`, and a session tab the PR it was opened from last. A new tab goes into `group`
- * (the focused one by default); a second group is created when asked for and
- * missing.
+ * spec's `from`, and a session tab the PR it was opened from last. A new tab
+ * goes into `group` (the focused one by default); a second group is created
+ * when asked for and missing.
  */
 export function openTab(layout: TabLayout, spec: TabSpec, group?: number): TabLayout {
   const id = tabId(spec);
@@ -108,10 +108,9 @@ export function openTab(layout: TabLayout, spec: TabSpec, group?: number): TabLa
     let next: TabSpec = old;
     if ("revealLine" in spec && spec.revealLine !== undefined) {
       next = { ...spec, revealNonce: ("revealNonce" in old ? (old.revealNonce ?? 0) : 0) + 1 };
-    } else if (spec.kind === "since-file") {
-      // Reopened from a newer review: the tab compares from that one now.
-      next = spec;
-    } else if (spec.kind === "session") {
+    } else if (spec.kind === "since-file" || spec.kind === "session") {
+      // An interdiff compares from the newer review now, and a session tab
+      // closes with the PR it was last opened from.
       next = spec;
     }
     const tabs = g.tabs.map((t, i) => (i === found.index ? next : t));

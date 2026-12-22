@@ -828,23 +828,26 @@ It is the same session the Workspaces page shows, not a copy: what you type in
 one shows in the other. It isn't Ask Claude. **Ask Claude** is a separate,
 read-only session over the review checkouts. The workspace session works in the
 workspace's own folder with the permissions you gave it there. Its tab is
-called **Session:** and the workspace's name, is marked **❯**, and has a green
-line across the top.
+called **Session:** and the workspace's name and is marked **❯**. While the
+session runs, a green bar above it says it can edit files and run commands.
 
 - Closing the tab, or switching to another one, leaves the session running. To
   end it, close its tab in the workspace.
 - If no session is running, the tab says so and offers **Start session**, which
-  starts your default agent in the workspace. Nothing starts until you press it.
+  starts your default agent in the workspace. The tab never starts one by
+  itself.
 - A workspace that is still being created, failed to set up or is archived
-  can't start one. **Open workspace** takes you there.
+  can't start one.
+- **Open workspace** takes you to the workspace, which starts a session when it
+  opens if none is running.
 - Each connected workspace has one tab, so two PRs from the same workspace
   share it, and PRs from different workspaces get one each. Removing the PR you
   last opened it from closes the tab.
-- A terminal has one size at a time. When the session is also open on another
-  device, it takes the size of whichever one you typed in last.
+- A terminal has one size at a time. When the session is also open in
+  another window or on another device, it takes the size of whichever one you typed in last.
 
 A PR with no connected workspace doesn't have the button. Use **Start
-workspace** in the PR bar to make one.
+workspace** in the PR bar to make one (not for a PR from a fork).
 
 ### Since last review
 

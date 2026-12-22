@@ -75,8 +75,9 @@ public struct ReviewTabLayout: Sendable, Equatable {
     /// Opens `spec`, or focuses it where it is open already. An open file
     /// given a `revealLine` takes it with a bumped `revealNonce`, so the
     /// same line scrolls into view again; a since-file tab takes the new
-    /// `from`, and a session tab the PR it was opened from last. A new tab goes into `group` (the focused one by default),
-    /// creating the second group when that one is asked for.
+    /// `from`, and a session tab the PR it was opened from last. A new tab
+    /// goes into `group` (the focused one by default), creating the second
+    /// group when that one is asked for.
     public func opening(_ spec: ReviewTabSpec, group: Int? = nil) -> ReviewTabLayout {
         var next = self
         if let found = find(spec.id) {
