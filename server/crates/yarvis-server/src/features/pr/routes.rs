@@ -45,6 +45,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::features::azure::{AzureGate, azure_client};
 use crate::features::events::{EventType, NewEvent, emit_event};
 use crate::features::github::github_client;
+use crate::features::review_workspaces::drafts::quote_unmentioned;
 use crate::features::review_workspaces::review_marks::mark_reviewed;
 use crate::features::{json_body, parse_uuid};
 
@@ -514,6 +515,16 @@ async fn list_insights_route(
     Ok(Json(json!({ "insights": insights })))
 }
 
+/// An insight as the author reads it: without the question, the answer has
+/// nothing to be an answer to. The question is quoted with its mentions broken,
+/// so posting it notifies no one and addresses no bot.
+fn insight_comment_body(question: &str, answer: &str) -> String {
+    format!(
+        "> **Q:**\n{}\n\n{answer}",
+        quote_unmentioned(question.trim())
+    )
+}
+
 /// Shares an insight with the pull request's author as a line comment.
 ///
 /// The stamp is written only after the provider accepts the comment: marking
@@ -543,7 +554,7 @@ async fn post_insight_route(
     let comment = NewComment {
         path: insight.path.clone(),
         line: i64::from(insight.end_line),
-        body: insight.answer.clone(),
+        body: insight_comment_body(&insight.question, &insight.answer),
         side: None,
         start_line: None,
         start_side: None,

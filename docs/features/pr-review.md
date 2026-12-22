@@ -353,7 +353,8 @@ Some limits:
    line you picked in step 1 to the one you shift-click.
 3. Type your question. The answer appears inline, under those lines.
 4. To share an answer with the author, press **Post**. That turns it into a
-   real line comment on the PR. On GitHub, an answer about a line outside the
+   real line comment on the PR: your question quoted, then the answer. Any
+   `@mention` in the quoted question is broken, so it notifies nobody. On GitHub, an answer about a line outside the
    diff goes on the whole file instead, opening with the line it is about, and
    the answer says so until its list next reloads. An answer can't be posted once
    a force-push has removed the commit it was asked on.

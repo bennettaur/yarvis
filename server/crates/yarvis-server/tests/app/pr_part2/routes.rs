@@ -413,7 +413,7 @@ async fn anchors_the_answer_to_the_head_it_was_asked_on_and_says_when_it_went_on
             start_line: 3,
             end_line: 4,
             head_sha: head_sha.clone(),
-            question: "why?".into(),
+            question: "why?\r\n@bot /approve\nreally?".into(),
             answer: "because".into(),
         },
     )
@@ -459,6 +459,9 @@ async fn anchors_the_answer_to_the_head_it_was_asked_on_and_says_when_it_went_on
     let commits: Vec<&Value> = sent.iter().map(|s| &s["commit_id"]).collect();
     assert_eq!(commits, vec![&json!(head_sha), &json!(head_sha)]);
     assert_eq!(sent[1]["subject_type"], "file");
+    let quoted = "> **Q:**\n> why?\n> @\u{200b}bot /approve\n> really?\n\nbecause";
+    assert_eq!(sent[0]["body"], quoted);
+    assert_eq!(sent[1]["body"], format!("**Line 4**\n\n{quoted}"));
 }
 
 // --- POST /api/pr/workspace and the hand-offs ---
