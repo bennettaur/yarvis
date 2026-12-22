@@ -71,7 +71,8 @@ impl GitRunner for RealGit {
     fn run(&self, args: Vec<String>, opts: GitRunOptions) -> GitFuture<'_> {
         Box::pin(async move {
             // Past the `-c` pair that turns hooks off.
-            if args.iter().any(|a| a == "fetch") {
+            let command = args.iter().find(|a| *a != "-c" && !a.contains('='));
+            if command.map(String::as_str) == Some("fetch") {
                 return Ok(GitRunResult::default());
             }
             let adds_worktree =

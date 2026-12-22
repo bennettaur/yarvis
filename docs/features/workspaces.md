@@ -936,7 +936,8 @@ A repo is skipped, with the reason reported, when its worktree:
   which LFS needs), or
 - hasn't finished provisioning.
 
-**No git hooks run** during the merge or the push. The agent can edit hook
+**No git hooks run** while it fetches, reads the worktree's status, merges or
+pushes. The agent can edit hook
 config in the worktree (for example `lefthook.yml`), and the sync runs outside
 its sandbox. CI is what checks a synced branch. Without hooks and the LFS
 filter a push can't upload LFS files, which is why LFS repos are skipped.

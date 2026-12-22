@@ -318,11 +318,13 @@ pub async fn worktree_status(
 /// access.
 const HOOKS_OFF: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 
-/// Turns the LFS filter off for one command that checks files out. A
-/// `.gitattributes` in the worktree picks the filters, untracked ones
-/// included, and git-lfs would fetch from whatever host a `.lfsconfig` there
-/// names, past the session's network allowlist. Blank commands turn it off;
-/// `required=false` keeps the checkout from failing without it.
+/// Turns the LFS filter off for one command that checks files out, or reads
+/// them the way `status` and `diff` do. A `.gitattributes` in the worktree
+/// picks the filters, untracked ones included, and git-lfs would fetch from
+/// whatever host a `.lfsconfig` there names, past the session's network
+/// allowlist. Blank commands turn it off (a blank `process` keeps git from
+/// falling back to `clean` too); `required=false` keeps the checkout from
+/// failing without it.
 const LFS_FILTER_OFF: [&str; 6] = [
     "-c",
     "filter.lfs.process=",
@@ -373,6 +375,7 @@ pub async fn merge_base_into_worktree(
         );
     }
 
+    // Like status, this can refresh the index, which fires `post-index-change`.
     let mut args = HOOKS_OFF.to_vec();
     args.extend(LFS_FILTER_OFF);
     args.extend([
