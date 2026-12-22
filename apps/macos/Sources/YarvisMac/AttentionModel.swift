@@ -14,8 +14,13 @@ final class AttentionModel {
     private(set) var inbox = AttentionInbox() {
         // A notification for something no longer waiting, answered here or
         // elsewhere, is taken back.
-        didSet { Notifier.remove(ids: oldValue.pendingIds.subtracting(inbox.pendingIds)) }
+        didSet {
+            Notifier.remove(ids: oldValue.pendingIds.subtracting(inbox.pendingIds))
+            toasts.keep(ids: inbox.pendingIds)
+        }
     }
+    /// What has just come in, shown over the page while the bar is collapsed.
+    private(set) var toasts = AttentionToasts()
     var items: [AttentionItem] { inbox.items }
     var groups: [AttentionGroup] { groupAttention(inbox.items) }
     var approvals: [Approval] { inbox.approvals }
@@ -23,7 +28,7 @@ final class AttentionModel {
     var count: Int { inbox.rowCount }
     var error: String?
 
-    /// The In progress list, read each time the panel opens, as on the web.
+    /// The In progress list, read when the bar opens and every few minutes while it stays open, as on the web.
     private(set) var wip: [WipItem] = []
     private(set) var wipLoading = false
     private(set) var wipError: String?
@@ -153,8 +158,29 @@ final class AttentionModel {
     }
 
     private func announce(_ item: AttentionItem) {
+        if wantsAttentionToast(item, viewedWorkspaceId: NSApp.isActive ? viewedWorkspaceId : nil) {
+            toast(AttentionToast(item))
+        }
         Notifier.post(id: item.id, title: item.title, body: item.body ?? "", subject: .item,
                       thread: attentionNotificationThread(item))
+    }
+
+    private func toast(_ toast: AttentionToast) {
+        guard !app.attentionOpen else { return }
+        toasts.show(toast)
+    }
+
+    func hideToast(id: String) { toasts.hide(id: id) }
+    func clearToasts() { toasts.clear() }
+
+    /// An item opens as its row would. An approval is answered in the bar,
+    /// which shows all of what it covers.
+    func open(_ toast: AttentionToast) {
+        toasts.hide(id: toast.id)
+        switch toast.subject {
+        case .item(let item): open(item)
+        case .approval: app.attentionOpen = true
+        }
     }
 
     func reloadApprovals() {
@@ -164,6 +190,7 @@ final class AttentionModel {
     private func loadApprovals() async {
         do {
             for a in inbox.loadApprovals(try await client.approvals()) {
+                toast(AttentionToast(a))
                 // The kind in the title, so Approve is never pressed blind.
                 Notifier.post(id: a.id, title: "Approval needed: \(a.kind)", body: a.summary, subject: .approval,
                               thread: "approvals", category: Notifier.approvalCategory)
@@ -208,8 +235,6 @@ final class AttentionModel {
         case .showPanel:
             app.attentionOpen = true
         case .open(let item):
-            // The answer sheet hangs off the panel, so the panel has to show.
-            if item.kind == "question" || item.isHookPermission { app.attentionOpen = true }
             open(item)
         }
     }
@@ -293,7 +318,6 @@ final class AttentionModel {
         }
         if item.isHeadsDown, let headsDown = app.headsDown {
             headsDown.openQuestions(from: item)
-            app.attentionOpen = false
             return
         }
         inbox.remove(itemId: item.id)
@@ -369,7 +393,6 @@ final class AttentionModel {
         default:
             app.showWebUI()
         }
-        app.attentionOpen = false
     }
 
     /// Called after a question or prompt is answered elsewhere in the app.

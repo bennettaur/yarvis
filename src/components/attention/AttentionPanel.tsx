@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import { acknowledgeAlarm, snoozeAlarm, useRingingAlarms } from "../../lib/alarmStore";
 import type { Alarm } from "../../lib/alarms";
 import {
   ATTENTION_CATEGORIES,
   type AttentionCategory,
   type AttentionItem,
-  type AttentionKind,
 } from "../../lib/attention";
 import { type AttentionGroup, arrangeAttention, countByCategory } from "../../lib/attentionGroups";
 import { markAttention, markAttentionScope, useAttentionGroups } from "../../lib/attentionStore";
@@ -14,45 +13,22 @@ import { useGroupByCategory } from "../../lib/useGroupByCategory";
 import type { WipItem, WipSource } from "../../lib/wip";
 import LoadingIndicator from "../LoadingIndicator";
 import { sessionTabTitle } from "../shell/terminalTabs/sessionIds";
+import { KIND_DOT, KIND_HINT } from "./attentionKinds";
 import RiskBadge, { RISK_ACCENT } from "./RiskBadge";
 
 /**
- * A right slide-out panel with three streams: "Ringing" (alarms that have fired
+ * The attention bar, a collapsible sidebar with three streams: "Ringing" (alarms that have fired
  * and nobody dismissed), "Needs you now" (pending attention items: Claude
  * sessions blocked on the user, questions, things Yarvis flagged for the user
  * to do and notes it left them, grouped by category) and "In progress" (the
- * ambient WIP roll-up). Modeled on the Omni Chat overlay: a
- * fixed, z-50 layer that stays mounted while hidden so the store subscription
- * persists, with a click-away backdrop and Esc-to-close.
+ * ambient WIP roll-up). It sits beside the page, so it can stay open while the
+ * user works; in a window too narrow for both it covers the page. It stays
+ * mounted while collapsed, which keeps the category filter.
  *
  * Alarms have their own table rather than living in the attention table, so
  * they get their own section fed by the alarm store — the same shape the WIP
  * roll-up already uses.
  */
-
-/** Accent colour per attention kind — amber for blocked, others muted. */
-const KIND_DOT: Record<AttentionKind, string> = {
-  permission: "bg-amber-400",
-  idle: "bg-amber-400",
-  error: "bg-red-500",
-  completed: "bg-emerald-500",
-  info: "bg-indigo-400",
-  question: "bg-sky-400",
-  action: "bg-orange-400",
-  message: "bg-zinc-400",
-};
-
-/** Tooltip for the kind dot, which carries its meaning by colour alone. */
-const KIND_HINT: Record<AttentionKind, string> = {
-  permission: "Needs permission to continue",
-  idle: "Waiting for your input",
-  error: "Hit an error",
-  completed: "Finished and ready for you",
-  info: "Wants your attention",
-  question: "Has a question for you",
-  action: "Something for you to do",
-  message: "A note for you to read",
-};
 
 const CATEGORY_LABEL: Record<AttentionCategory, string> = {
   review: "Review",
@@ -305,7 +281,7 @@ function SectionHeader({ label, count }: { label: string; count: number }) {
 
 export default function AttentionPanel({
   open,
-  onClose,
+  onCollapse,
   onOpenAttention,
   wip,
   wipLoading,
@@ -313,7 +289,7 @@ export default function AttentionPanel({
   onOpenAlarms,
 }: {
   open: boolean;
-  onClose: () => void;
+  onCollapse: () => void;
   onOpenAttention: (item: AttentionItem) => void;
   wip: WipItem[];
   wipLoading: boolean;
@@ -326,101 +302,93 @@ export default function AttentionPanel({
   const [categoryFilter, setCategoryFilter] = useState<AttentionCategory | null>(null);
   const sections = arrangeAttention(groups, { groupByCategory, categoryFilter });
 
+  // Redraws the rows' relative times, which would otherwise go stale in a bar left open.
+  const [, tick] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    const timer = setInterval(tick, 60_000);
+    return () => clearInterval(timer);
+  }, [open]);
 
   return (
-    <div className={`fixed inset-0 z-50 ${open ? "" : "hidden"}`}>
-      <button
-        type="button"
-        aria-label="Close attention panel"
-        onClick={onClose}
-        className="absolute inset-0 h-full w-full cursor-default bg-black/40"
-      />
-      <aside className="absolute inset-y-0 right-0 flex w-[420px] max-w-[92vw] flex-col border-l border-zinc-800 bg-zinc-900 shadow-2xl">
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
-          <span className="text-sm font-medium text-zinc-200">Attention</span>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="text-zinc-500 hover:text-zinc-200"
-          >
-            ✕
-          </button>
-        </header>
+    <aside
+      aria-label="Attention"
+      className={`w-[360px] max-w-full shrink-0 flex-col border-l border-zinc-800 bg-zinc-900 max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 ${open ? "flex" : "hidden"}`}
+    >
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
+        <span className="text-sm font-medium text-zinc-200">Attention</span>
+        <button
+          type="button"
+          onClick={onCollapse}
+          aria-label="Collapse attention bar"
+          title="Collapse"
+          className="text-zinc-500 hover:text-zinc-200"
+        >
+          »
+        </button>
+      </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {/* Only shown when something is actually ringing — an empty alarm
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {/* Only shown when something is actually ringing — an empty alarm
               section would push the two permanent streams down for nothing. */}
-          {ringing.length > 0 && (
-            <>
-              <SectionHeader label="Ringing" count={ringing.length} />
-              <ul className="divide-y divide-zinc-800">
-                {ringing.map((alarm) => (
-                  <RingingAlarmRow key={alarm.id} alarm={alarm} onOpen={onOpenAlarms} />
-                ))}
-              </ul>
-            </>
-          )}
-
-          <SectionHeader label="Needs you now" count={groups.length} />
-          <AttentionFilterBar
-            groups={groups}
-            categoryFilter={categoryFilter}
-            onCategoryFilterChange={setCategoryFilter}
-            groupByCategory={groupByCategory}
-            onGroupByCategoryChange={setGroupByCategory}
-          />
-          {sections.length === 0 ? (
-            <p className="px-4 py-4 text-xs text-zinc-500">
-              {categoryFilter
-                ? `Nothing in ${CATEGORY_LABEL[categoryFilter]} needs you right now.`
-                : "Nothing needs you right now."}
-            </p>
-          ) : (
-            sections.map((section) => (
-              <section key={section.category ?? "all"}>
-                {section.category && (
-                  <div className="flex items-center justify-between bg-zinc-900/80 px-4 pt-2 pb-1">
-                    <span className="text-[11px] font-medium text-zinc-400">
-                      {CATEGORY_LABEL[section.category]}
-                    </span>
-                    <span className="text-[11px] text-zinc-600">{section.groups.length}</span>
-                  </div>
-                )}
-                <ul className="divide-y divide-zinc-800">
-                  {section.groups.map((group) => (
-                    <AttentionGroupRow key={group.key} group={group} onOpen={onOpenAttention} />
-                  ))}
-                </ul>
-              </section>
-            ))
-          )}
-
-          <SectionHeader label="In progress" count={wip.length} />
-          {wipLoading && wip.length === 0 ? (
-            <LoadingIndicator className="px-4 py-4 text-xs text-zinc-500" />
-          ) : wip.length === 0 ? (
-            <p className="px-4 py-4 text-xs text-zinc-500">No work in progress.</p>
-          ) : (
+        {ringing.length > 0 && (
+          <>
+            <SectionHeader label="Ringing" count={ringing.length} />
             <ul className="divide-y divide-zinc-800">
-              {wip.map((item) => (
-                <WipRow key={item.id} item={item} onOpen={onOpenWip} />
+              {ringing.map((alarm) => (
+                <RingingAlarmRow key={alarm.id} alarm={alarm} onOpen={onOpenAlarms} />
               ))}
             </ul>
-          )}
-        </div>
-      </aside>
-    </div>
+          </>
+        )}
+
+        <SectionHeader label="Needs you now" count={groups.length} />
+        <AttentionFilterBar
+          groups={groups}
+          categoryFilter={categoryFilter}
+          onCategoryFilterChange={setCategoryFilter}
+          groupByCategory={groupByCategory}
+          onGroupByCategoryChange={setGroupByCategory}
+        />
+        {sections.length === 0 ? (
+          <p className="px-4 py-4 text-xs text-zinc-500">
+            {categoryFilter
+              ? `Nothing in ${CATEGORY_LABEL[categoryFilter]} needs you right now.`
+              : "Nothing needs you right now."}
+          </p>
+        ) : (
+          sections.map((section) => (
+            <section key={section.category ?? "all"}>
+              {section.category && (
+                <div className="flex items-center justify-between bg-zinc-900/80 px-4 pt-2 pb-1">
+                  <span className="text-[11px] font-medium text-zinc-400">
+                    {CATEGORY_LABEL[section.category]}
+                  </span>
+                  <span className="text-[11px] text-zinc-600">{section.groups.length}</span>
+                </div>
+              )}
+              <ul className="divide-y divide-zinc-800">
+                {section.groups.map((group) => (
+                  <AttentionGroupRow key={group.key} group={group} onOpen={onOpenAttention} />
+                ))}
+              </ul>
+            </section>
+          ))
+        )}
+
+        <SectionHeader label="In progress" count={wip.length} />
+        {wipLoading && wip.length === 0 ? (
+          <LoadingIndicator className="px-4 py-4 text-xs text-zinc-500" />
+        ) : wip.length === 0 ? (
+          <p className="px-4 py-4 text-xs text-zinc-500">No work in progress.</p>
+        ) : (
+          <ul className="divide-y divide-zinc-800">
+            {wip.map((item) => (
+              <WipRow key={item.id} item={item} onOpen={onOpenWip} />
+            ))}
+          </ul>
+        )}
+      </div>
+    </aside>
   );
 }

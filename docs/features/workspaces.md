@@ -1200,14 +1200,28 @@ every workspace. Opening more fails until you close one. See
 
 ## The attention bell
 
-The bell in the top bar collects everything waiting on you, and only that.
+The bell in the top bar collects everything waiting on you, and only that. It
+opens and collapses the attention bar, a sidebar on the right.
 Mostly that is a Claude Code session blocked on a permission prompt or sitting
 idle waiting for input. The hooks Yarvis writes into each workspace's
 `.claude/settings.json` raise these. Questions from Yarvis, heads-down mode and
 coding agents, verification reports that are ready, things Yarvis flagged for
 you to do, and notes it left you are in the bell too. Work that is only in
-progress, such as a guided review you're partway through, is in the panel's
+progress, such as a guided review you're partway through, is in the bar's
 **In progress** list instead.
+
+The bar sits beside the page, so you can leave it open and watch items come in
+while you work. Press the bell again, or **»** in the bar, to collapse it when
+you need the room. Yarvis remembers which you chose, in this browser. The bar
+starts collapsed. In a window narrower than 768 pixels the bar covers the page
+instead, and collapses when you open something from it.
+
+While the bar is collapsed, each new item also pops up in the bottom right
+corner for 10 seconds. Click it to open the item, as clicking its row would.
+**✕** hides it early. Either way, an item you don't open stays in the bar. The
+countdown stops while your pointer is on the notification or Yarvis is in the
+background. At most three show at once. What you're already looking at, and
+heads-down approvals and merges, which have their own pop-ups, don't show here.
 
 Items are tied to the exact terminal that raised them, so a Claude run you
 started by hand in one of a workspace's shell tabs flags *that tab*, not the
@@ -1229,7 +1243,7 @@ A Claude session takes the category of the [work stream](heads-down.md) its
 workspace belongs to, and **Build** when it has none. A heads-down question
 takes its stream's category, and **General** when it has none.
 
-The panel groups **Needs you now** by category, with **Review** first and a
+The bar groups **Needs you now** by category, with **Review** first and a
 count on each. The bar above the list filters to one category; press it again,
 or **All**, to see everything. Untick **Group** for one list, newest first
 (narrowed to **Review**, it is ordered by risk as below).
@@ -1248,7 +1262,7 @@ Yarvis can leave you a note in the bell, for example to say a check you asked
 it to watch finished. A note is titled **Note from Yarvis**, and something it
 wants you to do is titled **Yarvis flagged something for you**, so neither can
 pass for an alert from the app itself; what it wrote is underneath. A note
-shows in full in the panel and needs no answer.
+shows in full in the bar and needs no answer.
 **Mark read** clears it, and so does clicking it, which also opens what it
 points at, if anything.
 
@@ -1299,7 +1313,7 @@ open, its window opens on its own, so you don't have to reach for the bell. Its
 buttons and Escape do nothing for just over a second, and it takes keyboard focus
 without putting it on a button, so a click or keypress you'd already started
 doesn't answer or close it. It doesn't open while Yarvis is in the background, or while
-another window is up, such as another prompt, Omni Chat or the attention panel
-itself; the item waits on the bell instead.
+another window is up, such as another prompt or Omni Chat; the item waits on the
+bell instead.
 
 The assistant doesn't read the bell. It is for you.

@@ -1,8 +1,12 @@
 import SwiftUI
 import YarvisClient
 
+/// The In progress list searches GitHub, so it isn't reloaded too often.
+private let wipRefreshInterval: Duration = .seconds(300)
+
+/// The attention bar.
 struct AttentionView: View {
-    @Bindable var model: AttentionModel
+    let model: AttentionModel
     @Environment(AppModel.self) private var app
     @State private var filter: AttentionCategory?
     /// On until turned off, as on the web, and kept between launches.
@@ -17,7 +21,6 @@ struct AttentionView: View {
             if let alarms = app.alarms, !alarms.ringing.isEmpty {
                 AlarmRingingSection(model: alarms) {
                     app.section = .alarms
-                    app.attentionOpen = false
                 }
             }
             if !model.approvals.isEmpty {
@@ -66,10 +69,11 @@ struct AttentionView: View {
             }
             AttentionWipSection(model: model)
         }
-        .task { model.reloadWip() }
-        .sheet(item: Binding(get: { app.alarmTakeoverShowing ? nil : model.answering },
-                             set: { if !app.alarmTakeoverShowing { model.answering = $0 } })) { item in
-            AnswerSheet(model: model, item: item)
+        .task {
+            while !Task.isCancelled {
+                model.reloadWip()
+                try? await Task.sleep(for: wipRefreshInterval)
+            }
         }
     }
 
@@ -100,7 +104,7 @@ struct AttentionView: View {
 
     private func row(_ item: AttentionItem, note: Bool = false) -> some View {
         HStack(alignment: .top) {
-            kindIcon(item.kind)
+            AttentionKindIcon(kind: item.kind)
             VStack(alignment: .leading, spacing: 2) {
                 titleLine(item)
                 if let body = item.body {
@@ -125,7 +129,7 @@ struct AttentionView: View {
     /// A group's collapsed row: its most urgent item, a count, and a dismiss for the lot.
     private func groupLabel(_ group: AttentionGroup) -> some View {
         HStack(alignment: .top) {
-            kindIcon(group.lead.kind)
+            AttentionKindIcon(kind: group.lead.kind)
             VStack(alignment: .leading, spacing: 2) {
                 titleLine(group.lead)
                 Text("\(group.items.count) items").font(.caption).foregroundStyle(.secondary)
@@ -138,10 +142,6 @@ struct AttentionView: View {
                 .help("Dismiss all \(group.items.count)")
         }
         .padding(.vertical, 2)
-    }
-
-    private func kindIcon(_ kind: String) -> some View {
-        Image(systemName: symbol(kind)).frame(width: 18).help(attentionKindHint(kind) ?? "")
     }
 
     private func titleLine(_ item: AttentionItem) -> some View {
@@ -170,8 +170,16 @@ struct AttentionView: View {
         if item.isHookPermission { return "Review" }
         return "Open"
     }
+}
 
-    private func symbol(_ kind: String) -> String {
+struct AttentionKindIcon: View {
+    let kind: String
+
+    var body: some View {
+        Image(systemName: symbol).frame(width: 18).help(attentionKindHint(kind) ?? "")
+    }
+
+    private var symbol: String {
         switch kind {
         case "permission": return "lock"
         case "question": return "questionmark.bubble"

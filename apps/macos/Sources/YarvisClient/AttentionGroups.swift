@@ -194,6 +194,64 @@ public func attentionNotificationThread(_ item: AttentionItem) -> String? {
     item.workspaceId.map { "workspace:\($0)" } ?? item.sessionKey.map { "session:\($0)" }
 }
 
+/// Something new, shown over the page for a short time while the attention bar
+/// is collapsed. Its `id` is the item's or approval's.
+public struct AttentionToast: Sendable, Equatable, Identifiable {
+    public enum Subject: Sendable, Equatable {
+        case item(AttentionItem)
+        case approval
+    }
+
+    public var id: String
+    public var title: String
+    public var body: String?
+    public var subject: Subject
+
+    public init(_ item: AttentionItem) {
+        id = item.id
+        title = item.title
+        body = item.body
+        subject = .item(item)
+    }
+
+    public init(_ approval: Approval) {
+        id = approval.id
+        title = "Approval needed: \(approval.kind)"
+        body = approval.summary
+        subject = .approval
+    }
+}
+
+/// The toasts on screen, oldest first.
+public struct AttentionToasts: Sendable, Equatable {
+    /// More than this would cover the page; the rest wait in the attention bar.
+    static let limit = 3
+
+    public private(set) var shown: [AttentionToast] = []
+
+    public init() {}
+
+    public mutating func show(_ toast: AttentionToast) {
+        shown = (shown.filter { $0.id != toast.id } + [toast]).suffix(Self.limit)
+    }
+
+    public mutating func hide(id: String) { shown.removeAll { $0.id == id } }
+
+    /// Drops the toasts whose item or approval is no longer pending.
+    public mutating func keep(ids: Set<String>) { shown.removeAll { !ids.contains($0.id) } }
+
+    public mutating func clear() { shown = [] }
+}
+
+/// Whether a new item gets a toast, as the web's `wantsToast`: heads-down
+/// merges have their own pop-ups, and an item from the workspace on screen is
+/// about to be marked read.
+public func wantsAttentionToast(_ item: AttentionItem, viewedWorkspaceId: String?) -> Bool {
+    if mergeAnnouncement(of: item) != nil || mergeReview(of: item) != nil { return false }
+    guard let viewedWorkspaceId else { return true }
+    return attentionSeenByViewing(workspaceId: viewedWorkspaceId, in: [item]).isEmpty
+}
+
 /// A click on one of the app's notifications, or on one of its buttons.
 public struct NotificationTap: Sendable, Equatable {
     public enum Subject: String, Sendable {

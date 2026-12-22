@@ -78,7 +78,9 @@ const item = (id: string, seq: number): AttentionItem => ({
 describe("TopBar attention animation", () => {
   it("sweeps the bar and rings the bell while something is pending", async () => {
     pending = [item("a", 2), item("b", 1)];
-    const html = await renderToHtml(<TopBar title="Chat" onOpenAttention={() => {}} />);
+    const html = await renderToHtml(
+      <TopBar title="Chat" attentionBarOpen={false} onToggleAttentionBar={() => {}} />,
+    );
 
     expect(html).toContain('data-testid="attention-sweep"');
     expect(html).toContain("yarvis-bell-ring");
@@ -86,7 +88,9 @@ describe("TopBar attention animation", () => {
 
   it("restarts the sweep and the bell when a newer item arrives, and only then", async () => {
     pending = [item("a", 2)];
-    const mounted = await mountForInteraction(<TopBar title="Chat" onOpenAttention={() => {}} />);
+    const mounted = await mountForInteraction(
+      <TopBar title="Chat" attentionBarOpen={false} onToggleAttentionBar={() => {}} />,
+    );
     unmount = mounted.unmount;
     const sweep = () => mounted.host.querySelector('[data-testid="attention-sweep"]');
     const bell = () => mounted.host.querySelector("svg");
@@ -118,7 +122,9 @@ describe("TopBar attention animation", () => {
     pending = [item("a", 2)];
     loadAttentionAnimation(false);
     try {
-      const html = await renderToHtml(<TopBar title="Chat" onOpenAttention={() => {}} />);
+      const html = await renderToHtml(
+        <TopBar title="Chat" attentionBarOpen={false} onToggleAttentionBar={() => {}} />,
+      );
       expect(html).not.toContain('data-testid="attention-sweep"');
       expect(html).not.toContain("yarvis-bell-ring");
       expect(html).toContain("Attention: 1 pending");
@@ -130,7 +136,9 @@ describe("TopBar attention animation", () => {
   // Runs last so the shared store is left empty for any later test file.
   it("stays still when nothing is pending", async () => {
     pending = [];
-    const html = await renderToHtml(<TopBar title="Chat" onOpenAttention={() => {}} />);
+    const html = await renderToHtml(
+      <TopBar title="Chat" attentionBarOpen={false} onToggleAttentionBar={() => {}} />,
+    );
 
     expect(html).not.toContain('data-testid="attention-sweep"');
     expect(html).not.toContain("yarvis-bell-ring");

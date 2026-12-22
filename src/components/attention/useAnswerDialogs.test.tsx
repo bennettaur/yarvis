@@ -24,17 +24,11 @@ function item(overrides: Partial<AttentionItem> & { id: string; seq: number }): 
 type Dialogs = ReturnType<typeof useAnswerDialogs>;
 
 let pending: AttentionItem[] = [];
-let opened = 0;
 let dialogs: Dialogs;
 let unmount: (() => void) | null = null;
 
 function Probe() {
-  dialogs = useAnswerDialogs({
-    onOpen: () => {
-      opened++;
-    },
-    pending: () => pending,
-  });
+  dialogs = useAnswerDialogs({ pending: () => pending });
   return null;
 }
 
@@ -46,7 +40,6 @@ afterEach(() => {
   unmount?.();
   unmount = null;
   pending = [];
-  opened = 0;
 });
 
 const permission = item({ id: "perm", seq: 3 });
@@ -99,7 +92,6 @@ describe("useAnswerDialogs", () => {
     await mount();
     expect(dialogs.open(item({ id: "idle", seq: 1, kind: "idle" }), "click")).toBe(false);
     expect(dialogs.anyOpen).toBe(false);
-    expect(opened).toBe(0);
   });
 
   it("keeps the dialog's own click delay for a click, and lengthens it otherwise", async () => {
@@ -124,8 +116,6 @@ describe("useAnswerDialogs", () => {
     expect(dialogs.permissionItem).toBeNull();
     expect(dialogs.questionItem?.id).toBe("question");
     expect(dialogs.armingMs).toBe(AUTO_OPEN_ARMING_MS);
-    // The chained open tells the caller too, so App can close the bell panel.
-    expect(opened).toBe(2);
   });
 
   it("just closes when nothing else in the workspace waits", async () => {

@@ -4,6 +4,7 @@ import AlarmsPanel from "./components/AlarmsPanel";
 import AlarmTakeover from "./components/AlarmTakeover";
 import AttentionAutoClear from "./components/attention/AttentionAutoClear";
 import AttentionPanel from "./components/attention/AttentionPanel";
+import AttentionToasts from "./components/attention/AttentionToasts";
 import PermissionRequestModal from "./components/attention/PermissionRequestModal";
 import QuestionDialog from "./components/attention/QuestionDialog";
 import { type OpenedBy, useAnswerDialogs } from "./components/attention/useAnswerDialogs";
@@ -72,8 +73,15 @@ import { shouldAutoOpenSetupGuide } from "./lib/onboarding";
 import type { PrSummary } from "./lib/pr/types";
 import type { SettingsTabKey } from "./lib/settingsTabs";
 import { AUTO_OPEN_ARMING_MS } from "./lib/useArmed";
+import { useAttentionBarOpen } from "./lib/useAttentionBarOpen";
 import { useTelegramSecurityAlerts } from "./lib/useTelegramSecurityAlerts";
 import { getWip, type WipItem } from "./lib/wip";
+
+/** How often the In progress list reloads while the attention bar is open. It searches GitHub, so not too often. */
+const WIP_REFRESH_MS = 5 * 60_000;
+
+/** Whether the window is too narrow for the attention bar to sit beside the page (`max-md` in AttentionPanel). */
+const attentionBarCoversPage = () => window.matchMedia("(max-width: 767px)").matches;
 
 export default function App() {
   const [tab, setTab] = useState<Tab>(() => {
@@ -91,9 +99,11 @@ export default function App() {
   const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const closeQuickSwitch = useCallback(() => setQuickSwitchOpen(false), []);
   const [attention, setAttention] = useState<string | null>(null);
-  const [attentionPanelOpen, setAttentionPanelOpen] = useState(false);
-  const closeAttentionPanel = useCallback(() => setAttentionPanelOpen(false), []);
-  const dialogs = useAnswerDialogs({ onOpen: closeAttentionPanel });
+  const [attentionBarOpen, setAttentionBarOpen] = useAttentionBarOpen();
+  const uncoverPage = useCallback(() => {
+    if (attentionBarCoversPage()) setAttentionBarOpen(false);
+  }, [setAttentionBarOpen]);
+  const dialogs = useAnswerDialogs();
   const { questionItem, headsDownItem, permissionItem } = dialogs;
   const [wip, setWip] = useState<WipItem[]>([]);
   const [wipLoading, setWipLoading] = useState(false);
@@ -251,19 +261,23 @@ export default function App() {
     setOmniChatOpen(true);
   }, []);
 
-  // Opening the panel refreshes the work-in-progress roll-up (the attention
-  // items are already live via the store's SSE subscription).
-  const openAttentionPanel = useCallback(() => {
-    setAttentionPanelOpen(true);
-    setWipLoading(true);
-    getWip()
-      .then(setWip)
-      .catch((e) => {
-        console.error("[wip] failed to load the work-in-progress list:", e);
-        setWip([]);
-      })
-      .finally(() => setWipLoading(false));
-  }, []);
+  // The work-in-progress roll-up has no live stream, unlike the attention
+  // items, so it reloads on opening the bar and on a timer while it is open.
+  useEffect(() => {
+    if (!attentionBarOpen) return;
+    const load = () => {
+      setWipLoading(true);
+      getWip()
+        .then(setWip)
+        .catch((e) => console.error("[wip] failed to load the work-in-progress list:", e))
+        .finally(() => setWipLoading(false));
+    };
+    load();
+    const timer = setInterval(() => {
+      if (document.visibilityState !== "hidden") load();
+    }, WIP_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [attentionBarOpen]);
 
   // Routes a nav target to the right tab/overlay, selecting the exact item where
   // the destination supports it. `title` (when known) seeds the detail view's
@@ -276,7 +290,7 @@ export default function App() {
           console.error("[app] focus_main_window failed:", e);
         });
       }
-      setAttentionPanelOpen(false);
+      uncoverPage();
       switch (target.type) {
         case "workspace-claude":
         case "workspace":
@@ -381,7 +395,7 @@ export default function App() {
           break;
       }
     },
-    [openOmniChat, handleOpenReview, handleOpenArtifact],
+    [openOmniChat, handleOpenReview, handleOpenArtifact, uncoverPage],
   );
 
   const openDialog = dialogs.open;
@@ -404,20 +418,11 @@ export default function App() {
     overlayOpenRef.current =
       dialogs.anyOpen ||
       omniChatOpen ||
-      attentionPanelOpen ||
       clipboardOpen ||
       quickSwitchOpen ||
       setupGuideOpen ||
       tourOpen;
-  }, [
-    dialogs.anyOpen,
-    omniChatOpen,
-    attentionPanelOpen,
-    clipboardOpen,
-    quickSwitchOpen,
-    setupGuideOpen,
-    tourOpen,
-  ]);
+  }, [dialogs.anyOpen, omniChatOpen, clipboardOpen, quickSwitchOpen, setupGuideOpen, tourOpen]);
 
   useEffect(
     () =>
@@ -492,10 +497,35 @@ export default function App() {
         onTabChange={setTab}
         onOpenOmniChat={openOmniChat}
         onOpenClipboard={() => setClipboardOpen(true)}
-        onOpenAttention={openAttentionPanel}
+        attentionBarOpen={attentionBarOpen}
+        onToggleAttentionBar={() => setAttentionBarOpen(!attentionBarOpen)}
         onOpenSetupGuide={openSetupGuide}
         onStartTour={startTour}
         attentionPending={attention !== null || ringingAlarms.length > 0}
+        attentionBar={
+          <AttentionPanel
+            open={attentionBarOpen}
+            onCollapse={() => setAttentionBarOpen(false)}
+            onOpenAttention={openAttentionItem}
+            wip={wip}
+            wipLoading={wipLoading}
+            onOpenWip={openWipItem}
+            onOpenAlarms={() => {
+              setTab("alarms");
+              uncoverPage();
+            }}
+          />
+        }
+        floating={
+          <>
+            <AttentionToasts barOpen={attentionBarOpen} onOpen={openAttentionItem} />
+            {/* Shown only while something waits on an answer, from whichever tab is open. */}
+            <FloatingApprovals
+              hideHeadsDown={tab === "heads-down"}
+              onOpenHeadsDown={openAttentionItem}
+            />
+          </>
+        }
       >
         {/* Chat stays mounted while another tab is showing, so a turn keeps
             streaming instead of being cancelled by the unmount. */}
@@ -586,27 +616,6 @@ export default function App() {
       <ClipboardPalette open={clipboardOpen} onClose={() => setClipboardOpen(false)} />
 
       <QuickSwitcher open={quickSwitchOpen} onClose={closeQuickSwitch} />
-
-      {/* Shown only while something waits on an answer, from whichever tab is open. */}
-      <div className="fixed right-4 bottom-4 z-40 flex w-96 max-w-[92vw] flex-col gap-2">
-        <FloatingApprovals
-          hideHeadsDown={tab === "heads-down"}
-          onOpenHeadsDown={openAttentionItem}
-        />
-      </div>
-
-      <AttentionPanel
-        open={attentionPanelOpen}
-        onClose={() => setAttentionPanelOpen(false)}
-        onOpenAttention={openAttentionItem}
-        wip={wip}
-        wipLoading={wipLoading}
-        onOpenWip={openWipItem}
-        onOpenAlarms={() => {
-          setTab("alarms");
-          setAttentionPanelOpen(false);
-        }}
-      />
 
       <QuestionDialog
         item={questionItem}

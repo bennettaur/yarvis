@@ -65,7 +65,7 @@ async function mountPanel(): Promise<HTMLElement> {
   const mounted = await mountForInteraction(
     createElement(AttentionPanel, {
       open: true,
-      onClose: () => {},
+      onCollapse: () => {},
       onOpenAttention: () => {},
       wip: [],
       wipLoading: false,

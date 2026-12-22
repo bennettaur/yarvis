@@ -106,6 +106,7 @@ struct MainView: View {
         } detail: {
             page
                 .navigationTitle(app.section.title)
+                .attentionPopups()
                 .inspector(isPresented: $app.attentionOpen) {
                     if let attention = app.attention {
                         AttentionView(model: attention)

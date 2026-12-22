@@ -144,6 +144,36 @@ private func client(_ body: String) -> (YarvisClient, String) {
     }
 }
 
+@Suite struct AttentionToastTests {
+    @Test func keepsTheThreeNewestAndDropsWhatIsDealtWith() {
+        var toasts = AttentionToasts()
+        for id in ["a", "b", "c", "d"] { toasts.show(AttentionToast(item(id, seq: 1))) }
+        #expect(toasts.shown.map(\.id) == ["b", "c", "d"])
+        toasts.keep(ids: ["b", "d"])
+        #expect(toasts.shown.map(\.id) == ["b", "d"])
+        toasts.hide(id: "b")
+        #expect(toasts.shown.map(\.id) == ["d"])
+        toasts.clear()
+        #expect(toasts.shown.isEmpty)
+    }
+
+    @Test func skipsWhatViewingTheWorkspaceClears() {
+        let idle = item("i", seq: 1, kind: "idle", workspace: "w")
+        #expect(wantsAttentionToast(idle, viewedWorkspaceId: nil))
+        #expect(wantsAttentionToast(idle, viewedWorkspaceId: "other"))
+        #expect(!wantsAttentionToast(idle, viewedWorkspaceId: "w"))
+        #expect(wantsAttentionToast(item("p", seq: 1, kind: "permission", workspace: "w"), viewedWorkspaceId: "w"))
+    }
+
+    @Test func leavesMergesToTheirPopup() {
+        var merge = item("m", seq: 1, session: "heads-down-merge:1")
+        merge.payload = .object(["headsDownMerge": .object([
+            "repo": .string("o/r"), "number": .number(1), "risk": .string("low"), "why": .string("ok"),
+        ])])
+        #expect(!wantsAttentionToast(merge, viewedWorkspaceId: nil))
+    }
+}
+
 @Suite struct WipTests {
     @Test func decodesTheInProgressList() async throws {
         let (c, id) = client("""

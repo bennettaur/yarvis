@@ -259,7 +259,8 @@ Native:
   (`WipAPI.swift`); its PR and issue rows open natively through
   `prRef(navTarget:)` and `issueSeed(navTarget:title:)`. New attention items
   and approvals post a macOS notification when the app runs as `Yarvis.app`,
-  threaded by `attentionNotificationThread`; `NotificationClicks` (a
+  threaded by `attentionNotificationThread`, and show in the window while the
+  attention bar is collapsed (`AttentionToasts`, `wantsAttentionToast`); `NotificationClicks` (a
   `UNUserNotificationCenterDelegate`) hands a click to
   `routeNotificationTap`, which opens the item, answers a still-pending
   approval, or holds the click until the first load, and a notification is removed once its id leaves
