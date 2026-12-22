@@ -12,8 +12,11 @@
 //! callers go through `spawn_blocking`.
 
 pub mod core;
+mod egress_proxy;
 mod env;
+mod gh_socket;
 mod guards;
+mod locked;
 pub mod process;
 mod review;
 pub mod session;
@@ -21,7 +24,7 @@ pub mod ws;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -33,17 +36,19 @@ use crate::agent_policy::{
     resolve_max_sessions,
 };
 use crate::config::SshAgentConfig;
+use crate::disk;
 use crate::events::EventLog;
 use crate::harness::{self, HarnessSummary, ResolvedHarness};
 use crate::secret_blob::SecretBlob;
 use crate::settings::SettingsStore;
 
 pub use env::SessionAccess;
-use env::{harness_token, session_env, ssh_auth_sock};
+pub(crate) use env::session_token;
+use env::{harness_token, session_env, shared_cargo_target_dir, ssh_auth_sock};
 pub(crate) use guards::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 use guards::{
     agent_launch_command, check_remote_control, check_resume, prepare_instruction,
-    prepare_slash_command,
+    prepare_slash_command, shell_single_quote,
 };
 pub use review::review_session_id;
 use review::{
@@ -52,6 +57,15 @@ use review::{
     review_files_dir, review_launch_command, review_settings_with_dirs, write_review_file,
 };
 use session::{Limits, Session, Size, Start, lock};
+
+pub use egress_proxy::{EgressProxy, open as open_egress_proxy};
+pub use gh_socket::{
+    GH_SOCKET_DIR, GH_SOCKET_ENV, GhReadSocket, open as open_gh_read_socket,
+    sweep_stale as sweep_stale_gh_sockets,
+};
+pub use locked::{
+    FactoryBuilder, LOCKED_BUILDER_DIR, LOCKED_BUILDER_PASSED_ENV, LockedWorkspace, LockedWorktree,
+};
 
 /// Upper bound on per-session captured output, in bytes. Older output is
 /// dropped from the front once exceeded so memory stays bounded.
@@ -72,6 +86,50 @@ const CLIENT_QUEUE: usize = 256;
 /// value is a margin chosen by hand, not a measured threshold.
 const INSTRUCTION_SUBMIT_DELAY: Duration = Duration::from_millis(250);
 
+/// The argument that makes this binary a factory builder's token-free `gh`:
+/// it sends the read to the session listener and prints the answer.
+pub const GITHUB_READ_ARG: &str = "github-read";
+
+/// The folder, under the settings folder's `bin`, holding the factory's `gh`
+/// shim.
+pub const FACTORY_GH_SHIM_DIR: &str = "factory-github";
+
+/// The empty folder, beside `settings.json`, that a factory builder's
+/// `GH_CONFIG_DIR` points at, so the real `gh` finds no stored login.
+pub const FACTORY_GH_CONFIG_DIR: &str = "factory-gh-config";
+
+/// What a factory builder on a repo that uses the GitHub App identity runs
+/// before its launch command, so its shell holds as little of the user's
+/// GitHub access as Yarvis can take away:
+///
+/// - `PATH` starts with the folder holding the `gh` shim, which holds no
+///   token and sends allowlisted reads to the server;
+/// - `GH_CONFIG_DIR` is an empty folder, so the real `gh` run by path finds
+///   no login;
+/// - no SSH agent, and git runs ssh with no agent, so a push can't use the
+///   user's keys through it;
+/// - git has no credential helper and never prompts;
+/// - commits aren't signed, so the user's key never signs a builder's work:
+///   the engine publishes it as commits GitHub signs.
+///
+/// Typed after the login shell's profile has run, since the profile can set
+/// `PATH` or `SSH_AUTH_SOCK` again. The whole line runs under `/bin/sh -c`
+/// with each step chained by `&&`, so a login shell that isn't POSIX (fish,
+/// say) can't skip a step and still start the agent. Commands the session
+/// runs can still set any of these back; the shell only starts without them.
+fn factory_app_launch_line(shim_dir: &Path, gh_config_dir: &Path, command: &str) -> String {
+    let script = format!(
+        "unset SSH_AUTH_SOCK GH_TOKEN GITHUB_TOKEN && export GH_CONFIG_DIR={config} \
+         GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o IdentityAgent=none' \
+         GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
+         GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1= && \
+         export PATH={shim}:\"$PATH\" && exec env {command}",
+        config = shell_single_quote(&gh_config_dir.to_string_lossy()),
+        shim = shell_single_quote(&shim_dir.to_string_lossy()),
+    );
+    format!("/bin/sh -c {}", shell_single_quote(&script))
+}
+
 /// Variable carrying an agent session's harness id into its shell.
 const AGENT_HARNESS_ENV: &str = "YARVIS_AGENT_HARNESS";
 /// Variable carrying `harness_token` for that id.
@@ -87,6 +145,10 @@ pub struct SessionAgent {
     /// The launch command's program; what the foreground check compares
     /// against when no registered pid matches.
     program: Option<String>,
+    /// A factory builder running in its build container: the PTY's own
+    /// child is the `container exec` that runs it (see
+    /// [`PtyManager::spawn_container_claude_session`]).
+    in_container: bool,
 }
 
 /// Parameters for spawning a session.
@@ -95,11 +157,17 @@ struct SpawnSpec {
     cwd: Option<String>,
     /// Typed into the fresh shell to run once on startup (e.g. launching `claude`).
     initial_command: Option<String>,
+    /// Run in place of the shell, as argv, with only `TERM`, `HOME` and
+    /// `PATH` in its environment.
+    program: Option<Vec<String>>,
     /// Drop `ANTHROPIC_API_KEY` from the inherited env so a Claude Code session
     /// uses the user's subscription login (Remote Control does not support
     /// API-key auth). A harness that sets the key itself still gets it: its
     /// variables are applied after the strip.
     strip_provider_secrets: bool,
+    /// Give the shell no SSH agent, for a factory builder that must not push
+    /// with the user's keys.
+    no_ssh_agent: bool,
     /// The harness an agent session runs and the environment it adds. `None`
     /// for a plain terminal.
     agent: Option<SpawnAgent>,
@@ -108,6 +176,25 @@ struct SpawnSpec {
     /// client resuming from the dead session's last offset carries on into
     /// the new one rather than being told it lost bytes.
     start_offset: u64,
+    /// A locked builder's `gh` socket and proxy, kept open until the shell
+    /// exits.
+    listeners: Option<BuilderListeners>,
+    /// Run this program, in its own folder, instead of the login shell, for
+    /// a locked builder: the shell's startup and prompt act on the folder
+    /// they open in, outside any sandbox.
+    direct: Option<DirectStart>,
+}
+
+/// What a locked builder's session reaches Yarvis and the network through.
+struct BuilderListeners {
+    _gh: gh_socket::GhReadSocket,
+    _egress: egress_proxy::EgressProxy,
+}
+
+/// A program a session runs in place of the login shell.
+struct DirectStart {
+    argv: Vec<String>,
+    cwd: PathBuf,
 }
 
 /// What an agent session's spawn needs from its harness.
@@ -167,6 +254,13 @@ struct Inner {
     session: SessionAccess,
     options: PtyOptions,
     next_client: AtomicU64,
+    /// See [`PtyManager::set_free_space_check`].
+    free_space_check: AtomicBool,
+    /// Held across a locked builder's spawn, from the check that no session
+    /// holds its id to the insert. Its files are shared per workspace, so a
+    /// spawn that loses the race would otherwise leave them naming its own
+    /// socket, which is removed with it.
+    locked_spawn: Mutex<()>,
 }
 
 /// The harness a live agent session runs, so its tab is titled after it.
@@ -271,12 +365,21 @@ impl PtyManager {
                 session,
                 options,
                 next_client: AtomicU64::new(0),
+                free_space_check: AtomicBool::new(true),
+                locked_spawn: Mutex::new(()),
             }),
         }
     }
 
     pub fn secrets(&self) -> &SecretBlob {
         &self.inner.secrets
+    }
+
+    /// Whether a new agent session waits for free disk space (see
+    /// [`crate::disk`]). On unless turned off; tests turn it off, since a
+    /// runner's disk says nothing about the code under test.
+    pub fn set_free_space_check(&self, on: bool) {
+        self.inner.free_space_check.store(on, Ordering::Relaxed);
     }
 
     pub fn options(&self) -> &PtyOptions {
@@ -307,6 +410,24 @@ impl PtyManager {
         lock(&self.inner.sessions).get(id).cloned()
     }
 
+    /// Refuses a new agent session while the disk holding its folder, or the
+    /// temp folder, is under the critical free-space threshold. Read on each
+    /// launch, so space freed (or a threshold changed) applies to the next one.
+    /// `cwd` is `None` for a session with no folder on this Mac.
+    fn check_free_space(&self, cwd: Option<&str>) -> Result<(), String> {
+        let thresholds = disk::Thresholds::from_settings(&self.inner.settings.snapshot());
+        if !self.inner.free_space_check.load(Ordering::Relaxed) || thresholds.critical_bytes == 0 {
+            return Ok(());
+        }
+        let paths: Vec<PathBuf> = cwd
+            .map(PathBuf::from)
+            .into_iter()
+            .chain([std::env::temp_dir()])
+            .collect();
+        let volumes = disk::volumes_of(&paths);
+        disk::critical_refusal(&volumes, thresholds).map_or(Ok(()), Err)
+    }
+
     fn max_sessions(&self) -> usize {
         resolve_max_sessions(self.inner.settings.snapshot().max_pty_sessions)
     }
@@ -334,6 +455,12 @@ impl PtyManager {
         )
     }
 
+    /// The harness `requested` names, or the default.
+    fn resolve_harness(&self, requested: Option<&str>) -> Result<ResolvedHarness, String> {
+        let (builtin, stored, default_id) = self.harness_settings();
+        harness::resolve(builtin, &stored, default_id.as_deref(), requested)
+    }
+
     /// The harness a launch runs (`requested` when given, otherwise the
     /// default) and the full environment it gets: its plain variables plus its
     /// secret ones. The secrets are read here, at launch, so the secret store
@@ -342,8 +469,7 @@ impl PtyManager {
         &self,
         requested: Option<&str>,
     ) -> Result<(ResolvedHarness, Vec<(String, String)>), String> {
-        let (builtin, stored, default_id) = self.harness_settings();
-        let harness = harness::resolve(builtin, &stored, default_id.as_deref(), requested)?;
+        let harness = self.resolve_harness(requested)?;
         let mut env = harness.env.clone();
         if !harness.secret_env.is_empty() {
             let root = self.inner.secrets.read_root()?;
@@ -405,19 +531,36 @@ impl PtyManager {
 
     /// Spawns a shell in a new PTY. It opens in `spec.cwd` when given (e.g. a
     /// workspace folder), otherwise in `$HOME`.
-    fn spawn_session(&self, id: &str, spec: &SpawnSpec) -> Result<Arc<Session>, String> {
+    fn spawn_session(
+        &self,
+        id: &str,
+        spec: &SpawnSpec,
+        listeners: Option<BuilderListeners>,
+    ) -> Result<Arc<Session>, String> {
         let pair = native_pty_system()
             .openpty(spec.size.pty())
             .map_err(|e| e.to_string())?;
+        if let Some(argv) = &spec.program {
+            let cmd = self.program_command(argv)?;
+            let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+            return self.start_session(id, spec, pair, child, listeners);
+        }
 
-        let shell = self
-            .inner
-            .options
-            .shell
-            .clone()
-            .or_else(|| std::env::var("SHELL").ok())
-            .unwrap_or_else(|| "/bin/zsh".to_string());
-        let mut cmd = CommandBuilder::new(shell);
+        let mut cmd = match &spec.direct {
+            Some(direct) => {
+                let mut cmd = CommandBuilder::new(&direct.argv[0]);
+                cmd.args(&direct.argv[1..]);
+                cmd
+            }
+            None => CommandBuilder::new(
+                self.inner
+                    .options
+                    .shell
+                    .clone()
+                    .or_else(|| std::env::var("SHELL").ok())
+                    .unwrap_or_else(|| "/bin/zsh".to_string()),
+            ),
+        };
         cmd.env("TERM", "xterm-256color");
         if let Some(path) = &self.inner.options.path {
             cmd.env("PATH", path);
@@ -433,8 +576,8 @@ impl PtyManager {
             server_agent.as_deref(),
             std::env::var_os("SSH_AUTH_SOCK"),
         ) {
-            Some(socket) => cmd.env("SSH_AUTH_SOCK", socket),
-            None => cmd.env_remove("SSH_AUTH_SOCK"),
+            Some(socket) if !spec.no_ssh_agent => cmd.env("SSH_AUTH_SOCK", socket),
+            _ => cmd.env_remove("SSH_AUTH_SOCK"),
         }
         if spec.strip_provider_secrets {
             cmd.env_remove("ANTHROPIC_API_KEY");
@@ -443,6 +586,13 @@ impl PtyManager {
         // tables. A shell's rc files can still set one; this only stops the
         // server handing over its own.
         cmd.env_remove(crate::database_url::ENV_VAR);
+        // Before the harness's variables, so a harness that names its own
+        // build folder keeps it.
+        if let Some(dir) =
+            shared_cargo_target_dir(id, self.inner.settings.snapshot().shared_cargo_target_dir)
+        {
+            cmd.env("CARGO_TARGET_DIR", dir);
+        }
         // After the strip, so a harness that sets its own provider key keeps it.
         if let Some(agent) = &spec.agent {
             for (key, value) in &agent.env {
@@ -479,7 +629,9 @@ impl PtyManager {
                 );
             }
         }
-        if let Some(dir) = spec
+        if let Some(direct) = &spec.direct {
+            cmd.cwd(&direct.cwd);
+        } else if let Some(dir) = spec
             .cwd
             .clone()
             .filter(|d| !d.is_empty())
@@ -489,6 +641,41 @@ impl PtyManager {
         }
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+        self.start_session(id, spec, pair, child, listeners)
+    }
+
+    /// `argv` run directly, with no shell, the server's variables or the
+    /// session tokens: whatever it needs comes in its own arguments.
+    fn program_command(&self, argv: &[String]) -> Result<CommandBuilder, String> {
+        let (program, args) = argv.split_first().ok_or("no program to run")?;
+        let mut cmd = CommandBuilder::new(program);
+        cmd.args(args);
+        cmd.env_clear();
+        cmd.env("TERM", "xterm-256color");
+        let home = std::env::var_os("HOME");
+        if let Some(home) = &home {
+            cmd.env("HOME", home);
+            cmd.cwd(home);
+        }
+        match &self.inner.options.path {
+            Some(path) => cmd.env("PATH", path),
+            None => {
+                if let Some(path) = std::env::var_os("PATH") {
+                    cmd.env("PATH", path);
+                }
+            }
+        }
+        Ok(cmd)
+    }
+
+    fn start_session(
+        &self,
+        id: &str,
+        spec: &SpawnSpec,
+        pair: portable_pty::PtyPair,
+        child: Box<dyn portable_pty::Child + Send + Sync>,
+        listeners: Option<BuilderListeners>,
+    ) -> Result<Arc<Session>, String> {
         let events = self.inner.events.clone();
         let manager = Arc::downgrade(&self.inner);
         let runtime = tokio::runtime::Handle::try_current().ok();
@@ -507,6 +694,8 @@ impl PtyManager {
                     client_queue: self.inner.options.client_queue,
                 },
                 on_exit: Box::new(move |session, code| {
+                    // The builder's gh socket and proxy go with its shell.
+                    drop(listeners);
                     // A spawn that lost a race for its id never held it, so its
                     // exit says nothing about the session clients see there.
                     let held = manager.upgrade().is_some_and(|inner| {
@@ -531,7 +720,10 @@ impl PtyManager {
     /// Spawns a session and inserts it under `id`, enforcing the session cap
     /// and handling a concurrent spawn of the same id. Returns the session that
     /// holds the id afterwards, which is the other spawn's when it won.
-    fn spawn_into_state(&self, id: &str, spec: SpawnSpec) -> Result<Arc<Session>, String> {
+    fn spawn_into_state(&self, id: &str, mut spec: SpawnSpec) -> Result<Arc<Session>, String> {
+        // Moved out so the shell's on-exit hook can own it; `spawn_session`
+        // only borrows the spec.
+        let listeners = spec.listeners.take();
         refuse_plain_review_shell(id, spec.initial_command.as_deref())?;
         // Checked before spawning, not after, so a flood of attaches doesn't
         // briefly hold more shells than the cap allows.
@@ -545,7 +737,7 @@ impl PtyManager {
 
         // Spawned outside the lock: openpty, spawn and the threads do real I/O
         // and would otherwise block every other PTY call meanwhile.
-        let session = self.spawn_session(id, &spec)?;
+        let session = self.spawn_session(id, &spec, listeners)?;
 
         let mut sessions = lock(&self.inner.sessions);
         if let Some(winner) = sessions.get(id) {
@@ -627,6 +819,15 @@ impl PtyManager {
         Ok(end)
     }
 
+    /// The live session `id`, never spawning one. For an id a plain shell
+    /// mustn't take, such as a factory builder's agent tab, where it would
+    /// run with the user's `gh`, SSH agent and signing.
+    pub fn attach_live(&self, id: &str) -> Result<Arc<Session>, String> {
+        self.get(id)
+            .filter(|s| s.is_running())
+            .ok_or_else(|| "the factory builder's session has ended".to_string())
+    }
+
     /// The live session `id`, spawning a plain shell there when there is none
     /// or its shell has exited. The new shell carries on the dead one's offsets
     /// (see `SpawnSpec::start_offset`).
@@ -646,9 +847,13 @@ impl PtyManager {
                 size,
                 cwd,
                 initial_command: None,
+                program: None,
                 strip_provider_secrets: false,
+                no_ssh_agent: false,
                 agent: None,
                 start_offset,
+                listeners: None,
+                direct: None,
             },
         )
     }
@@ -702,6 +907,53 @@ impl PtyManager {
         }
     }
 
+    /// Writes the `gh` a factory builder on an app-identity repo runs, and
+    /// returns its folder. The script runs this server binary as
+    /// `github-read`, which sends the read to the session listener and
+    /// prints what the server's own `gh` answered, so the builder never
+    /// holds a GitHub token. It sits beside `settings.json`, outside every
+    /// workspace. Also makes the
+    /// empty folder the builder's `GH_CONFIG_DIR` points at, and returns both.
+    fn write_factory_gh_shim(&self) -> Result<(PathBuf, PathBuf), String> {
+        static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = self
+            .inner
+            .settings
+            .path()
+            .parent()
+            .ok_or("the settings file has no folder")?;
+        let config_dir = base.join(FACTORY_GH_CONFIG_DIR);
+        std::fs::create_dir_all(&config_dir)
+            .map_err(|e| format!("couldn't create {}: {e}", config_dir.display()))?;
+        let dir = base.join("bin").join(FACTORY_GH_SHIM_DIR);
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("couldn't find the server binary for the gh wrapper: {e}"))?;
+        let script = format!(
+            "#!/bin/sh\nexec {} {} \"$@\"\n",
+            shell_single_quote(&exe.to_string_lossy()),
+            GITHUB_READ_ARG
+        );
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
+        let path = dir.join("gh");
+        // Written under a temp name and renamed, so a session starting now
+        // never runs a half-written script. The counter keeps two spawns in
+        // this process from sharing a temp file.
+        let n = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = dir.join(format!(".gh.{}.{n}", std::process::id()));
+        std::fs::write(&temp, script)
+            .and_then(|()| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))
+            })
+            .and_then(|()| std::fs::rename(&temp, &path))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&temp);
+                format!("couldn't write the gh wrapper: {e}")
+            })?;
+        Ok((dir, config_dir))
+    }
+
     /// Starts an agent session in `cwd` under the stable id
     /// `ws-claude:<workspace_id>`, which clients later attach to. Returns once
     /// the session is registered; it keeps running until killed or the server
@@ -727,6 +979,10 @@ impl PtyManager {
     /// `harness` is the id of a saved harness; `None` means the default. An id
     /// that names no saved harness is refused rather than replaced by the
     /// default.
+    ///
+    /// `builder` marks a factory builder on a repo that uses the GitHub App
+    /// identity, which gets [`factory_app_launch_line`], and a locked one,
+    /// whose Claude Code also starts locked down (`locked.rs`).
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_claude_session(
         &self,
@@ -737,19 +993,144 @@ impl PtyManager {
         resume: Option<&str>,
         instruction: Option<&str>,
         harness: Option<&str>,
+        builder: FactoryBuilder,
     ) -> Result<(), String> {
-        let (harness, env) = self.launch_harness(harness)?;
+        // A resume brings back a session a restart cut off rather than adding
+        // one, so only a new session waits for space.
+        if resume.is_none() {
+            self.check_free_space(Some(&cwd))?;
+        }
+        // A locked builder refuses a harness with secrets before the store
+        // is read, so the refusal is the error it sees.
+        let locked = match &builder {
+            FactoryBuilder::Locked(workspace) => Some(workspace),
+            _ => None,
+        };
+        let (harness, env) = if locked.is_some() {
+            let harness = self.resolve_harness(harness)?;
+            locked::check_locked_harness(&harness)?;
+            let env = harness.env.clone();
+            (harness, env)
+        } else {
+            self.launch_harness(harness)?
+        };
         check_resume(harness.kind, resume)?;
         check_remote_control(harness.kind, remote_control)?;
         let id = format!("ws-claude:{workspace_id}");
-        let command = agent_launch_command(
-            &harness.command,
-            name,
-            remote_control,
-            resume,
-            instruction,
-            harness.prompt_args.as_deref(),
-        );
+        let github_app = builder.github_app();
+        let _spawning = locked.is_some().then(|| lock(&self.inner.locked_spawn));
+        // Written first, since a locked builder's settings let it read them.
+        let gh_shim = if github_app {
+            Some(self.write_factory_gh_shim()?)
+        } else {
+            None
+        };
+        let mut builder_listeners = None;
+        let mut direct = None;
+        let command = if let Some(workspace) = locked {
+            // A running session's settings name its own socket. Rewriting
+            // them for a spawn that `spawn_into_state` would drop anyway
+            // could hand it one that is about to be removed.
+            if self.exists(&id) {
+                return Ok(());
+            }
+            let settings_dir = self
+                .inner
+                .settings
+                .path()
+                .parent()
+                .ok_or("the settings file has no folder")?;
+            let port = self.inner.session.port.get().ok_or(
+                "Yarvis's session listener isn't up, so a locked builder's gh couldn't reach it",
+            )?;
+            let socket = gh_socket::open(settings_dir, port, &id)?;
+            let egress =
+                egress_proxy::open(&yarvis_agent_cli::locked_builder::LOCKED_BUILDER_DOMAINS)?;
+            let server_program = std::env::current_exe()
+                .map_err(|e| format!("couldn't find the server binary: {e}"))?;
+            let (shim_dir, gh_config_dir) = gh_shim
+                .clone()
+                .ok_or("a locked builder is always an app builder")?;
+            // Only each clone's git folder: its working tree can hold untracked
+            // files such as a `.env` that the worktrees don't share.
+            let readable: Vec<PathBuf> = workspace
+                .clone_paths
+                .iter()
+                .map(|clone| clone.join(".git"))
+                .chain([
+                    shim_dir.clone(),
+                    gh_config_dir.clone(),
+                    server_program.clone(),
+                ])
+                .collect();
+            let server_path = self
+                .inner
+                .options
+                .path
+                .clone()
+                .or_else(|| std::env::var("PATH").ok())
+                .unwrap_or_default();
+            let start = locked::write_locked_launch(
+                &harness,
+                &locked::LockedLaunch {
+                    base: &settings_dir.join(LOCKED_BUILDER_DIR),
+                    workspace_id,
+                    home: &yarvis_agent_cli::args::home_dir(),
+                    workspace: Path::new(&cwd),
+                    gh_socket: socket.path(),
+                    proxy_port: egress.port(),
+                    gh_shim_dir: &shim_dir,
+                    gh_config_dir: &gh_config_dir,
+                    server_path: &server_path,
+                    server_program: &server_program,
+                    readable: &readable,
+                    workspace_settings: &workspace.settings,
+                    worktrees: &workspace.worktrees,
+                    name,
+                    remote_control,
+                    resume,
+                    instruction,
+                },
+            )?;
+            builder_listeners = Some(BuilderListeners {
+                _gh: socket,
+                _egress: egress,
+            });
+            direct = Some(DirectStart {
+                argv: vec![
+                    "/bin/sh".into(),
+                    start.script.to_string_lossy().into_owned(),
+                ],
+                cwd: start.start_dir,
+            });
+            None
+        } else {
+            // A locked builder reads no `.mcp.json` from its workspace.
+            crate::features::workspaces::claude_settings::check_mcp_approval(
+                Path::new(&cwd),
+                workspace_id,
+            );
+            let command = agent_launch_command(
+                &harness.command,
+                name,
+                remote_control,
+                resume,
+                instruction,
+                harness.prompt_args.as_deref(),
+            );
+            match gh_shim {
+                Some((shim_dir, gh_config_dir)) => {
+                    let command = factory_app_launch_line(&shim_dir, &gh_config_dir, &command);
+                    // macOS drops what passes 1024 bytes of a line typed before
+                    // the shell's editor starts, which would lose the agent command.
+                    if command.len() > review::MAX_LAUNCH_LINE_BYTES {
+                        return Err("the factory builder's launch line is too long to type".into());
+                    }
+                    Some(command)
+                }
+                None => Some(command),
+            }
+        };
         self.spawn_into_state(
             &id,
             SpawnSpec {
@@ -758,19 +1139,80 @@ impl PtyManager {
                     rows: 32,
                 },
                 cwd: Some(cwd),
-                initial_command: Some(command),
+                initial_command: command,
+                program: None,
                 strip_provider_secrets: true,
+                no_ssh_agent: github_app,
                 agent: Some(SpawnAgent {
                     identity: SessionAgent {
                         program: harness.program(),
                         harness_id: harness.id,
                         harness_name: harness.name,
+                        in_container: false,
                     },
                     env,
                 }),
                 // Nothing to carry: `spawn_into_state` keeps a session already
                 // holding the id, so this spawn only lands where none does.
                 start_offset: 0,
+                listeners: builder_listeners,
+                direct,
+            },
+        )
+        .map(|_| ())
+    }
+
+    /// Starts a factory builder's Claude Code inside its build container,
+    /// under `ws-claude:<workspace_id>`. `argv` is the `container exec` the
+    /// core built, run as the PTY's own child with no host shell, so nothing
+    /// in a login shell's rc files runs and nothing is typed. A session
+    /// already running there is left alone; an exited one is replaced, and
+    /// the new one's output carries on from the old one's offsets. Unless
+    /// `resume` is set, it waits for free disk space like any new session.
+    ///
+    /// The foreground check is weaker for these sessions: the host sees only
+    /// the `container exec`, so [`foreground_is_agent`] passes while that
+    /// process holds the PTY, whatever runs in the foreground inside the
+    /// container.
+    pub fn spawn_container_claude_session(
+        &self,
+        workspace_id: &str,
+        argv: Vec<String>,
+        resume: bool,
+    ) -> Result<(), String> {
+        let id = format!("ws-claude:{workspace_id}");
+        let start_offset = match self.reap(&id) {
+            Ok(offset) => offset,
+            Err(_live) => return Ok(()),
+        };
+        if !resume {
+            self.check_free_space(None)?;
+        }
+        self.spawn_into_state(
+            &id,
+            SpawnSpec {
+                size: Size {
+                    cols: 120,
+                    rows: 32,
+                },
+                cwd: None,
+                initial_command: None,
+                program: Some(argv),
+                // The program's environment is cleared anyway; these say so.
+                strip_provider_secrets: true,
+                no_ssh_agent: true,
+                agent: Some(SpawnAgent {
+                    identity: SessionAgent {
+                        harness_id: "container".into(),
+                        harness_name: "Claude Code (container)".into(),
+                        program: None,
+                        in_container: true,
+                    },
+                    env: Vec::new(),
+                }),
+                start_offset,
+                listeners: None,
+                direct: None,
             },
         )
         .map(|_| ())
@@ -808,6 +1250,7 @@ impl PtyManager {
             Ok(offset) => offset,
             Err(_live) => return Ok(()),
         };
+        self.check_free_space(Some(&cwd))?;
         let real_cwd = std::fs::canonicalize(&cwd).map_err(|e| e.to_string())?;
         let dir = review_files_dir(&real_cwd, workspace_id)?;
         let settings_file = write_review_file(
@@ -834,8 +1277,12 @@ impl PtyManager {
                 },
                 cwd: Some(cwd),
                 initial_command: Some(launch),
+                program: None,
                 strip_provider_secrets: true,
+                no_ssh_agent: false,
                 start_offset,
+                listeners: None,
+                direct: None,
                 agent: None,
             },
         )
@@ -995,6 +1442,17 @@ fn too_many(cap: usize) -> String {
 /// interpreter (`node`, `bun`), which doesn't match the harness's program, so
 /// the send is refused rather than delivered to a process this can't identify.
 fn foreground_is_agent(session: &Session, agent_pids: &[u32]) -> bool {
+    // Pids registered from inside a container are the VM's, and mean nothing
+    // here.
+    if session.agent().is_some_and(|agent| agent.in_container) {
+        let leads = session.child_leads_foreground();
+        if !leads {
+            tracing::warn!(
+                "refused instruction: the container session's `container exec` doesn't hold its foreground"
+            );
+        }
+        return leads;
+    }
     let Some(pid) = session.foreground_pid() else {
         tracing::warn!(
             "refused instruction: no process other than the shell holds the session's foreground"
@@ -1043,5 +1501,34 @@ mod list_tests {
             assert_eq!(session_kind(id), kind, "{id}");
             assert_eq!(session_workspace_id(id), workspace, "{id}");
         }
+    }
+}
+
+#[cfg(test)]
+mod launch_line_tests {
+    use std::path::Path;
+
+    use super::factory_app_launch_line;
+
+    #[test]
+    fn the_builders_launch_line_hardens_the_shell_then_execs_the_agent() {
+        let line = factory_app_launch_line(
+            Path::new("/opt/shim dir"),
+            Path::new("/opt/it's config"),
+            "FOO=bar sh -c 'printf \"%s|%s|%s|%s\" \"${SSH_AUTH_SOCK-unset}\" \"$GH_CONFIG_DIR\" \"$FOO\" \"${PATH%%:*}\"'",
+        );
+        assert!(line.starts_with("/bin/sh -c '"), "{line}");
+        // The login shell only has to run one quoted command, which every
+        // shell parses the same way.
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &line])
+            .env("SSH_AUTH_SOCK", "/tmp/agent.sock")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "unset|/opt/it's config|bar|/opt/shim dir"
+        );
     }
 }

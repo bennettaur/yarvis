@@ -39,10 +39,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -148,6 +151,10 @@ private fun Header(
         Row(verticalAlignment = Alignment.CenterVertically) {
             StatusChip(detail.status)
             Spacer(Modifier.width(8.dp))
+            detail.mainPrNumber?.let {
+                Text("#$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+            }
             Text(
                 workspaceStatusHelp(detail.status),
                 style = MaterialTheme.typography.bodySmall,
@@ -315,9 +322,29 @@ private fun RepoCard(repo: WorkspaceRepoDetail) {
             repo.prsPollError?.let {
                 Text("Couldn't search for PRs: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
-            for (pr in repo.prs) PrRow(repo, pr)
+            val (shown, folded) = foldPrs(repo.prs)
+            for (pr in shown) PrRow(repo, pr)
+            if (folded.isNotEmpty()) FoldedPrRows(repo, folded)
         }
     }
+}
+
+@Composable
+private fun FoldedPrRows(repo: WorkspaceRepoDetail, prs: List<WorkspaceRepoPr>) {
+    var expanded by rememberSaveable(repo.id) { mutableStateOf(false) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "▾ Hide ${prs.size} PRs" else "▸ Show ${prs.size} more PRs")
+        }
+        for ((glance, count) in prGlanceCounts(prs)) {
+            Text(
+                "${glance.icon} $count",
+                color = glanceColor(glance),
+                modifier = Modifier.semantics { contentDescription = "${glance.label}: $count" },
+            )
+        }
+    }
+    if (expanded) for (pr in prs) PrRow(repo, pr)
 }
 
 @Composable

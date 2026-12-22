@@ -10,18 +10,16 @@ struct ApprovalRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                VStack(alignment: .leading) {
-                    Text(approval.summary)
-                    Text(approval.kind).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Group {
-                    Button("Deny") { answer(false, nil) }
-                    Button("Approve") { answer(true, nil) }.buttonStyle(.borderedProminent)
-                }
-                .armedAfterAppearing(id: approval.id)
+            VStack(alignment: .leading) {
+                Text(approval.summary)
+                Text(approval.kind).font(.caption).foregroundStyle(.secondary)
             }
+            HStack {
+                Button("Deny") { answer(false, nil) }
+                Spacer()
+                Button("Approve") { answer(true, nil) }.buttonStyle(.borderedProminent)
+            }
+            .armedAfterAppearing(id: approval.id)
             let maxMinutes = SigningGrant.maxMinutes(for: approval)
             if maxMinutes >= 1 {
                 let customSecs = SigningGrant.customSecs(typedMinutes, for: approval)

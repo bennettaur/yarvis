@@ -12,6 +12,8 @@ enum WorkspaceTab: Hashable, Identifiable {
     case diff(repo: String, path: String, worktree: String?)
     case editor(repo: String, path: String, worktree: String?)
     case setupLog(repo: String)
+    /// The repo's run script in its own terminal (`ws-run:<repoId>`).
+    case run(repo: String)
 
     var id: Self { self }
 }
@@ -21,6 +23,7 @@ enum WorkspaceSideTab: String, CaseIterable, Identifiable {
     case changed = "Changed"
     case comments = "Comments"
     case checks = "PR checks"
+    case stack = "Stack"
 
     var id: String { rawValue }
 }
@@ -48,6 +51,10 @@ final class WorkspaceDetailModel {
     /// False while the header shows only what the list row knew.
     private(set) var detailLoaded = false
     var showArchive = false
+    var showLinkWork = false
+    /// Archive was picked from the list before the detail loaded: the sheet
+    /// waits for it, so it offers the linked issues to close.
+    private var archiveWhenLoaded = false
 
     // Agent: see WorkspaceDetailModel+Agent.swift.
     var agent = WorkspaceAgentState()
@@ -78,6 +85,8 @@ final class WorkspaceDetailModel {
     private(set) var selectedTab: WorkspaceTab = .terminals
     private(set) var diffs: [WorkspaceTab: WorkspaceDiffModel] = [:]
     private(set) var editors: [WorkspaceTab: WorkspaceEditorModel] = [:]
+    /// Run terminals by workspace repo id, once `pty_exists` has answered.
+    private(set) var runs: [String: TerminalController] = [:]
     /// A pane to bring into view once the surface has it, such as the agent
     /// before its first liveness answer.
     var pendingFocus: String?
@@ -98,6 +107,8 @@ final class WorkspaceDetailModel {
     private(set) var sideError: String?
     private(set) var comments: [ReviewComment] = []
     var commentsError: String?
+    /// One reader per repo PR whose review threads the Comments tab lists.
+    private(set) var prThreadSources: [WorkspacePrThreadsSource] = []
 
     private(set) var stopped = false
     private var polls: [Task<Void, Never>] = []
@@ -113,7 +124,8 @@ final class WorkspaceDetailModel {
         // The list row paints the header while the detail loads.
         if let row = page.workspaces.first(where: { $0.id == id }) {
             detail = WorkspaceDetail(id: row.id, name: row.name, status: row.status, rootPath: row.rootPath,
-                                     summary: row.summary, mergedPrUrl: row.mergedPrUrl, error: row.error)
+                                     summary: row.summary, mergedPrUrl: row.mergedPrUrl, error: row.error,
+                                     codeInContainer: row.codeInContainer ?? false)
         }
         start()
     }
@@ -125,6 +137,8 @@ final class WorkspaceDetailModel {
         oneOffs.values.forEach { $0.cancel() }
         oneOffs = [:]
         provisionTask?.cancel()
+        runs.values.forEach { $0.stop() }
+        runs = [:]
         surface?.onClosePinned = nil
     }
 
@@ -214,10 +228,16 @@ final class WorkspaceDetailModel {
             loadError = nil
             ensureSurface()
             afterDetailLoad()
+            if archiveWhenLoaded {
+                archiveWhenLoaded = false
+                if !fresh.isArchived { showArchive = true }
+            }
             if changedStatus { await page?.refresh(background: true) }
         } catch {
             guard !stopped, generation == detailGeneration else { return }
             if !background || !detailLoaded { loadError = error.localizedDescription }
+            // An archive asked for from the list shouldn't pop up on a much later Retry.
+            if !detailLoaded { archiveWhenLoaded = false }
         }
     }
 
@@ -279,6 +299,12 @@ final class WorkspaceDetailModel {
         }
     }
 
+    /// The Retry beside a failed Changes or All files list.
+    func retrySide() {
+        sideError = nil
+        spawn { await self.refreshSide() }
+    }
+
     private func refreshSide() async {
         guard let selection = side else { return }
         let key = selection.value
@@ -301,7 +327,7 @@ final class WorkspaceDetailModel {
                     files[key] = fresh
                     fileTrees[key] = buildFileTree(fresh)
                 }
-            case .comments, .checks:
+            case .comments, .checks, .stack:
                 return
             }
             if sideError != nil { sideError = nil }
@@ -386,6 +412,8 @@ final class WorkspaceDetailModel {
             case .editor(let repo, let path, let worktree):
                 editors[tab] = WorkspaceEditorModel(app: app, client: client, workspaceId: id, workspaceRepoId: repo,
                                                     path: path, worktree: worktree)
+            case .run(let repo):
+                startRun(repo)
             case .terminals, .setupLog:
                 break
             }
@@ -408,6 +436,8 @@ final class WorkspaceDetailModel {
         diffs[tab] = nil
         editors[tab]?.stop()
         editors[tab] = nil
+        // Closing only detaches: the script keeps running, as the web's Close does.
+        if case .run(let repo) = tab { runs.removeValue(forKey: repo)?.stop() }
         if selectedTab == tab { selectedTab = tabs.last ?? .terminals }
     }
 
@@ -420,6 +450,22 @@ final class WorkspaceDetailModel {
             let dirty = editors[tab]?.dirty == true ? " ●" : ""
             return (path as NSString).lastPathComponent + branchSuffix(repo, worktree) + dirty
         case .setupLog(let repo): return "setup · \(self.repo(repo)?.repo.name ?? "repo")"
+        case .run(let repo): return "run · \(self.repo(repo)?.repo.name ?? "repo")"
+        }
+    }
+
+    /// Attaches the repo's run terminal. The script is typed only when this
+    /// attach spawns the shell, so reopening the tab doesn't start it twice.
+    private func startRun(_ workspaceRepoId: String) {
+        guard let repo = repo(workspaceRepoId), let script = runScript(repo) else { return }
+        let sessionId = runSessionId(workspaceRepoId)
+        spawn {
+            let exists = try? await self.client.ptyExists(sessionId)
+            guard !self.stopped, self.tabs.contains(.run(repo: workspaceRepoId)),
+                  self.runs[workspaceRepoId] == nil else { return }
+            self.runs[workspaceRepoId] = TerminalController(
+                app: self.app, client: self.client, sessionId: sessionId, cwd: repo.worktreePath,
+                initialCommand: runInitialCommand(script: script, sessionExists: exists))
         }
     }
 
@@ -497,6 +543,15 @@ final class WorkspaceDetailModel {
         }
     }
 
+    /// Opens the archive sheet, once the detail has loaded.
+    func requestArchive() {
+        if detailLoaded {
+            if let detail, !detail.isArchived { showArchive = true }
+        } else {
+            archiveWhenLoaded = true
+        }
+    }
+
     /// Starts the archive. Returns the failure, or nil.
     func archive(_ request: ArchiveRequest) async -> String? {
         var failure: String?
@@ -523,6 +578,20 @@ final class WorkspaceDetailModel {
         }
     }
 
+    /// Runs a pull, base merge or push and takes the counts it answers with.
+    /// Returns what to show beside the buttons: the result, or why it failed.
+    func runRepoAction(repo workspaceRepoId: String, _ action: WorkspaceRepoAction) async -> SyncActionNote {
+        do {
+            let result = try await app.withFreshCode { [client = self.client, id = self.id] in
+                try await client.runWorkspaceRepoAction(id: id, repo: workspaceRepoId, action)
+            }
+            if !stopped { sync[workspaceRepoId] = result.sync }
+            return SyncActionNote(text: result.message, tone: result.conflictCount > 0 ? .warning : .ok)
+        } catch {
+            return SyncActionNote(text: error.localizedDescription, tone: .error)
+        }
+    }
+
     /// Links a PR by number. Returns the failure, or nil.
     func linkPr(repo workspaceRepoId: String, input: String) async -> String? {
         guard let number = parsePrNumberInput(input) else { return "Enter a PR number, such as 123." }
@@ -541,6 +610,40 @@ final class WorkspaceDetailModel {
                 try await client.unlinkWorkspacePr(id: id, repo: workspaceRepoId, number: number)
             }) {
                 await self.reloadAfterChange(list: false)
+            }
+        }
+    }
+
+    /// Links a task. Returns the failure, or nil.
+    func linkTask(_ taskId: String) async -> String? {
+        var failure: String?
+        if await perform({ failure = $0 }, { [client = self.client, id = self.id] in
+            try await client.linkWorkspaceTask(id: id, taskId: taskId)
+        }) {
+            await reloadAfterChange(list: false)
+        }
+        return failure
+    }
+
+    /// Links a GitHub or JIRA issue. Returns the failure, or nil.
+    func linkIssue(_ input: LinkIssueInput) async -> String? {
+        var failure: String?
+        if await perform({ failure = $0 }, { [client = self.client, id = self.id] in
+            try await client.linkWorkspaceIssue(id: id, input)
+        }) {
+            await reloadAfterChange(list: false)
+        }
+        return failure
+    }
+
+    func trackCurrentBranch(repo workspaceRepoId: String) {
+        spawn {
+            if await self.perform({ self.prErrors[workspaceRepoId] = $0 }, { [client = self.client, id = self.id] in
+                try await client.trackCurrentBranch(id: id, repo: workspaceRepoId)
+            }) {
+                self.prErrors[workspaceRepoId] = nil
+                await self.reloadAfterChange(list: false)
+                await self.refreshSync()
             }
         }
     }
@@ -612,10 +715,35 @@ final class WorkspaceDetailModel {
         }
     }
 
-    /// Puts the open comments on the clipboard for pasting into the agent.
-    func copyCommentsForClaude() -> Bool {
-        let text = formatReviewComments(comments, repoName: repoNames)
+    /// Puts the open comments on the clipboard for pasting into the agent,
+    /// with the PRs' open review threads after them when `includePrThreads` is set.
+    func copyCommentsForClaude(includePrThreads: Bool) -> Bool {
+        let groups = includePrThreads ? prThreadGroups : []
+        let text = formatReviewComments(comments, repoName: repoNames, prThreads: groups)
         guard !text.isEmpty else { return false }
         return copyToPasteboard(text)
+    }
+
+    /// Each repo's PR threads as last read, for the copied text.
+    var prThreadGroups: [PrThreadGroup] {
+        prThreadSources.map { PrThreadGroup(label: $0.label, threads: $0.detail.value?.reviewThreads ?? []) }
+    }
+
+    /// Matches the Comments tab's PR readers to the PR each repo's workspace
+    /// branch has now, keeping readers already loaded, and reads each one.
+    /// A reader already holding threads is read again behind them, so opening
+    /// the tab never copies threads from an old read.
+    func syncPrThreadSources() {
+        let wanted = (detail?.repos ?? []).compactMap { repo -> (ref: PrRef, label: String)? in
+            guard let pr = repo.pr, let number = pr.prNumber else { return nil }
+            let ref = linkedPrRef(url: pr.prUrl, owner: repo.repo.owner, repo: repo.repo.repo, number: number)
+            return (ref, "\(repo.repo.name) #\(number)")
+        }
+        let next = wanted.map { want in
+            prThreadSources.first { $0.ref == want.ref }
+                ?? WorkspacePrThreadsSource(client: client, ref: want.ref, label: want.label)
+        }
+        if next.map(\.ref) != prThreadSources.map(\.ref) { prThreadSources = next }
+        for source in next { source.loadDetail(force: source.detail.value != nil) }
     }
 }

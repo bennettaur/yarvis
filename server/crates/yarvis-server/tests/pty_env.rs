@@ -74,7 +74,16 @@ async fn sessions_never_get_the_servers_database_url_and_agents_not_its_api_key(
     server.write_settings(serde_json::json!({ "agentCommand": REPORT }));
     let pty = server.state.pty.clone();
     let agent: Arc<Session> = tokio::task::spawn_blocking(move || {
-        pty.spawn_claude_session(WORKSPACE, cwd, "n", false, None, None, None)?;
+        pty.spawn_claude_session(
+            WORKSPACE,
+            cwd,
+            "n",
+            false,
+            None,
+            None,
+            None,
+            yarvis_server::pty::FactoryBuilder::No,
+        )?;
         pty.attach_or_spawn(
             &format!("ws-claude:{WORKSPACE}"),
             Size {

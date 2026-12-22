@@ -2,6 +2,7 @@
 //! that let a session reach back into the server's session listener, and
 //! which ssh-agent its git signs with.
 
+use crate::session_listener::{LEGACY_PORT_ENV, PORT_ENV};
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
@@ -57,6 +58,14 @@ pub(crate) fn attention_workspace_id(id: &str) -> Option<&str> {
     let rest = id.strip_prefix("ws:")?;
     let workspace_id = rest.split_once('/').map_or(rest, |(head, _)| head);
     (!workspace_id.is_empty()).then_some(workspace_id)
+}
+
+/// The shared Cargo build folder (`sharedCargoTargetDir`) a session gets as
+/// `CARGO_TARGET_DIR`: only a workspace's own sessions, the agent and its
+/// terminals, since those are the worktrees that each grew a `target/`. The
+/// Terminal tab is the user's own shell and keeps whatever they set.
+pub(crate) fn shared_cargo_target_dir(id: &str, configured: Option<String>) -> Option<String> {
+    attention_workspace_id(id).and(configured)
 }
 
 /// Whether an item raised by this session could be shown to the user. Only the
@@ -122,7 +131,8 @@ pub(crate) fn session_env(
         return Vec::new();
     }
     let mut env = vec![
-        ("YARVIS_SIDECAR_PORT".to_string(), port.to_string()),
+        (PORT_ENV.to_string(), port.to_string()),
+        (LEGACY_PORT_ENV.to_string(), port.to_string()),
         (
             "YARVIS_ATTENTION_TOKEN".to_string(),
             attention_token.to_string(),
@@ -227,6 +237,7 @@ mod tests {
         assert_eq!(
             env,
             vec![
+                ("YARVIS_SERVER_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_SIDECAR_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_ATTENTION_TOKEN".to_string(), "tok".to_string()),
                 (
@@ -249,6 +260,7 @@ mod tests {
         assert_eq!(
             env,
             vec![
+                ("YARVIS_SERVER_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_SIDECAR_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_ATTENTION_TOKEN".to_string(), "tok".to_string()),
                 (
@@ -288,6 +300,7 @@ mod tests {
         assert_eq!(
             env,
             vec![
+                ("YARVIS_SERVER_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_SIDECAR_PORT".to_string(), "8765".to_string()),
                 ("YARVIS_ATTENTION_TOKEN".to_string(), "tok".to_string()),
                 (
@@ -361,6 +374,16 @@ mod tests {
             session_token("bearer", "ws-claude:a"),
             session_token("bearer", "ws-claude:b")
         );
+    }
+
+    #[test]
+    fn only_workspace_sessions_get_the_shared_cargo_folder() {
+        let dir = || Some("/Users/me/dev/yarvis-workspaces/.cargo-target".to_string());
+        assert_eq!(shared_cargo_target_dir("ws-claude:w1", dir()), dir());
+        assert_eq!(shared_cargo_target_dir("ws:w1/t1/p1", dir()), dir());
+        assert_eq!(shared_cargo_target_dir("tab:terminal/t1/p1", dir()), None);
+        assert_eq!(shared_cargo_target_dir("ws-run:repo-1", dir()), None);
+        assert_eq!(shared_cargo_target_dir("ws-claude:w1", None), None);
     }
 
     #[test]

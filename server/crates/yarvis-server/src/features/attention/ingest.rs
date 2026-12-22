@@ -46,7 +46,7 @@ pub const SESSION_KEY_HEADER: &str = "x-yarvis-session-key";
 pub const SESSION_TOKEN_HEADER: &str = "x-yarvis-session-token";
 
 /// Header the permission hooks name their workspace in.
-const WORKSPACE_HEADER: &str = "x-yarvis-workspace-id";
+pub const WORKSPACE_ID_HEADER: &str = "x-yarvis-workspace-id";
 
 /// How long Claude Code waits for the permission hook (the hook's `timeout`
 /// in the workspace's Claude settings).
@@ -246,6 +246,13 @@ async fn attention_route(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let (body, workspace_id) = IngestBody::parse(&body)?;
+    // Every terminal holds the ingest token, so one could otherwise raise an
+    // item under another workspace's name.
+    if workspace_id.is_some_and(|id| !session_key_belongs_to(&body.session_key, &id.to_string())) {
+        return Err(ApiError::forbidden(
+            "sessionKey isn't one of that workspace's terminals",
+        ));
+    }
     let db = state.db.pool()?;
     let workspace = workspace_id.map(|id| id.to_string());
     let item = create_attention(
@@ -282,7 +289,7 @@ struct SessionOrigin {
 /// act under another terminal's name.
 fn session_origin(state: &AppState, headers: &HeaderMap) -> Result<SessionOrigin, ApiError> {
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    let workspace_id = match header(WORKSPACE_HEADER).filter(|v| !v.is_empty()) {
+    let workspace_id = match header(WORKSPACE_ID_HEADER).filter(|v| !v.is_empty()) {
         Some(raw) if is_uuid(raw) => parse_uuid(raw),
         Some(_) => return Err(ApiError::bad_request("workspaceId must be a uuid")),
         None => None,
@@ -582,9 +589,22 @@ async fn settled_route(
             if let Some(tool_name) = hook.tool_name.as_deref().filter(|t| !t.is_empty()) {
                 let input = hook.tool_input.unwrap_or_default();
                 store.settle(&origin.session_key, Some((tool_name, &input)));
+                // A builder working while its factory step waits on the user
+                // is back under the time limit.
+                crate::features::factory::turn_end::tool_used(
+                    &state,
+                    &origin.session_key,
+                    tool_name,
+                );
             }
         }
-        "Stop" | "UserPromptSubmit" => store.settle(&origin.session_key, None),
+        "Stop" => {
+            store.settle(&origin.session_key, None);
+            // A factory step's session that stopped without reporting is
+            // reminded, then escalated.
+            crate::features::factory::turn_end::turn_ended(&state, &origin.session_key);
+        }
+        "UserPromptSubmit" => store.settle(&origin.session_key, None),
         _ => {}
     }
     StatusCode::NO_CONTENT.into_response()

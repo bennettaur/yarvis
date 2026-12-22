@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { SETTINGS_TABS, type SettingsTabKey, useSettingsTab } from "../lib/settingsTabs";
 import AccountSection from "./AccountSection";
 import AgentSection from "./AgentSection";
@@ -9,9 +10,13 @@ import CustomProviderSection from "./CustomProviderSection";
 import DecisionModelSection from "./DecisionModelSection";
 import DevicesSection from "./DevicesSection";
 import DiagnosticsSection from "./DiagnosticsSection";
+import DiskSection from "./DiskSection";
 import EmbeddingsSection from "./EmbeddingsSection";
+import FactoryContainersSection from "./FactoryContainersSection";
+import FactoryLinesSection from "./FactoryLinesSection";
 import IntegrationSettingsSection from "./IntegrationSettingsSection";
 import JobsSection from "./JobsSection";
+import KeepAwakeSettings from "./KeepAwakeSettings";
 import KeychainSection from "./KeychainSection";
 import McpEndpointSection from "./McpEndpointSection";
 import McpServerSection from "./McpServerSection";
@@ -43,6 +48,8 @@ export default function SettingsPanel({
   onRequestConsumed?: () => void;
 } = {}) {
   const [active, select] = useSettingsTab(requestedTab, onRequestConsumed);
+  // The Models list shows custom providers' models, so it reloads when one changes.
+  const [providerRevision, setProviderRevision] = useState(0);
 
   return (
     <div className="space-y-5">
@@ -71,8 +78,8 @@ export default function SettingsPanel({
       )}
       {active === "providers" && (
         <div className="space-y-5">
-          <ModelCatalogSection />
-          <CustomProviderSection />
+          <ModelCatalogSection revision={providerRevision} />
+          <CustomProviderSection onChanged={() => setProviderRevision((n) => n + 1)} />
         </div>
       )}
       {active === "tools" && (
@@ -87,7 +94,10 @@ export default function SettingsPanel({
         <div className="space-y-5">
           <ReposSection />
           <AgentSection />
+          <FactoryLinesSection />
+          <FactoryContainersSection />
           <TerminalSection />
+          <DiskSection />
         </div>
       )}
       {active === "assistant" && (
@@ -96,6 +106,7 @@ export default function SettingsPanel({
           <ComplexityModelSection />
           <SpecialistSection />
           <JobsSection />
+          <KeepAwakeSettings />
         </div>
       )}
       {active === "prs" && (

@@ -72,8 +72,9 @@ restart. It is stored as `maxPtySessions` in `~/.yarvis/settings.json` (see
 The Terminal tab and each workspace use the same component, each with its own
 saved layout. The differences:
 
-- A workspace always has its **agent tab** pinned at the front of the strip. It
-  can't be split or dragged, and closing it ends the Claude Code session. See
+- A workspace's **agent tab** starts at the front of the strip, and you can drag it
+  (or any tab) to another place, which is saved with the layout. It
+  can't be split, and closing it ends the Claude Code session. See
   [Workspaces](workspaces.md#the-agent-tab).
 - Workspace tabs can also hold diffs, the file editor and setup logs.
 - Workspace shells start in the workspace folder. Terminal tab shells start in
@@ -93,7 +94,7 @@ variables:
 | `YARVIS_WORKSPACE_ID` | The workspace it belongs to (workspace terminals only) |
 | `YARVIS_ATTENTION_TOKEN` | Lets hooks in this terminal raise attention items, pass permission prompts to the app and register a Claude Code session, and nothing else |
 | `YARVIS_SESSION_TOKEN` | Signs this terminal's session registrations, permission prompts and `ask_user` questions, so one terminal can't send them under another's name |
-| `YARVIS_SIDECAR_PORT`, `YARVIS_MCP_TOKEN` | Let a Claude Code session here reach Yarvis's MCP endpoint, its memory and question tools and, in a workspace, its review comment tools |
+| `YARVIS_SERVER_PORT`, `YARVIS_MCP_TOKEN` | Let a Claude Code session here reach Yarvis's MCP endpoint, its memory and question tools and, in a workspace, its review comment tools |
 
 What this gives you:
 
@@ -113,7 +114,8 @@ shows what it wants, for example `Bash: bun test`. Click the item to answer it
 in a window over whatever page you're on. If you already have that workspace
 open, the window opens by itself. It shows:
 
-- the tool and its full input, with Claude's own description of a command,
+- the tool and its full input, with Claude's own description of a command, or
+  the purpose it gives for calling one of Yarvis's own tools,
 - the workspace and the directory the session runs in,
 - what Claude said just before asking, and the last prompt you typed.
 
@@ -155,4 +157,6 @@ Some details:
 ## Known gap
 
 When a shell exits, the pane shows "[process exited]" and has no restart
-button. Close the pane (or the tab) and open a new one.
+button. Close the pane (or the tab) and open a new one. The one exception is a
+workspace's **Run** pane, whose **Restart** button starts a new shell and runs
+the run script again.

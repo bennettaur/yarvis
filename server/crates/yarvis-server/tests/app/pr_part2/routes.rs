@@ -687,6 +687,136 @@ async fn fix_checks_409s_a_second_request_while_the_first_is_being_handled() {
     assert_eq!(status, StatusCode::CREATED);
 }
 
+// --- GET /api/pr/check-log ---
+
+/// A PR failing `test` (job 7) and passing `lint`, whose job 7 log the fake serves.
+fn answer_ci(fake: &crate::github::Fake) {
+    use axum::response::IntoResponse;
+    let mut pr = open_pr();
+    pr["commits"] = json!({ "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [
+        { "__typename": "CheckRun", "databaseId": 7, "name": "test", "status": "COMPLETED", "conclusion": "FAILURE" },
+        { "__typename": "CheckRun", "databaseId": 8, "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS" },
+    ] } } } }] });
+    fake.answer(move |seen| {
+        if seen.path.ends_with("/actions/jobs/7/logs") {
+            return (
+                StatusCode::OK,
+                "2026-01-01T10:00:00.0000000Z checking out\n2026-01-01T10:00:03.0000000Z test b ... FAILED\n2026-01-01T10:00:04.0000000Z token ghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
+            )
+                .into_response();
+        }
+        if seen.path.ends_with("/actions/jobs/7") {
+            return json_reply(200, &json!({
+                "id": 7, "name": "test", "conclusion": "failure",
+                "steps": [
+                    { "number": 1, "name": "Checkout", "conclusion": "success",
+                      "started_at": "2026-01-01T10:00:00Z", "completed_at": "2026-01-01T10:00:01Z" },
+                    { "number": 2, "name": "Run tests", "conclusion": "failure",
+                      "started_at": "2026-01-01T10:00:03Z", "completed_at": "2026-01-01T10:00:04Z" },
+                ],
+            }));
+        }
+        json_reply(200, &json!({ "data": { "repository": { "pullRequest": pr.clone() } } }))
+    });
+}
+
+#[tokio::test]
+async fn check_log_reads_the_failing_steps_redacted_output() {
+    let (api, fake, _root) = github_api().await;
+    answer_ci(&fake);
+    let (status, body) = api.get(&format!("/api/pr/check-log?{REF_QUERY}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let logs = body["logs"].as_array().unwrap();
+    assert_eq!(logs.len(), 1, "only the failing check: {body}");
+    assert_eq!(logs[0]["checkRunId"], 7);
+    assert_eq!(logs[0]["step"], "Run tests");
+    let log = logs[0]["log"].as_str().unwrap();
+    assert!(log.starts_with("test b ... FAILED"), "{log}");
+    assert!(!log.contains("checking out"), "{log}");
+    assert!(!log.contains("ghp_abcdefghijklmnopqrstuvwxyz"), "{log}");
+}
+
+#[tokio::test]
+async fn check_log_refuses_a_check_run_that_isnt_failing_on_the_pr() {
+    let (api, fake, _root) = github_api().await;
+    answer_ci(&fake);
+    let (status, body) = api
+        .get(&format!("/api/pr/check-log?{REF_QUERY}&checkRunId=8"))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error_of(&body).contains("not a failing check"), "{body}");
+    // Nothing was asked of GitHub about a job it wasn't going to read.
+    assert!(
+        !fake
+            .seen()
+            .iter()
+            .any(|s| s.path.contains("/actions/jobs/"))
+    );
+}
+
+#[tokio::test]
+async fn check_log_says_why_a_check_from_another_app_has_no_log_and_drops_its_link() {
+    let (api, fake, _root) = github_api().await;
+    let mut pr = open_pr();
+    pr["commits"] = json!({ "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [
+        { "__typename": "CheckRun", "databaseId": 9, "name": "codecov", "status": "COMPLETED",
+          "conclusion": "FAILURE", "detailsUrl": "https://codecov.example.com/o/r" },
+    ] } } } }] });
+    fake.answer(move |seen| {
+        if seen.path.contains("/actions/jobs/") {
+            return json_reply(404, &json!({ "message": "Not Found" }));
+        }
+        json_reply(
+            200,
+            &json!({ "data": { "repository": { "pullRequest": pr.clone() } } }),
+        )
+    });
+    let (status, body) = api.get(&format!("/api/pr/check-log?{REF_QUERY}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entry = &body["logs"][0];
+    assert_eq!(entry["log"], Value::Null);
+    assert_eq!(entry["url"], Value::Null);
+    assert!(
+        entry["unavailable"]
+            .as_str()
+            .unwrap()
+            .contains("GitHub Actions"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn check_log_refuses_a_check_run_id_that_isnt_a_positive_integer() {
+    let api = Api::new().await;
+    for bad in ["abc", "0", "-1"] {
+        let (status, _) = api
+            .get(&format!("/api/pr/check-log?{REF_QUERY}&checkRunId={bad}"))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn check_log_is_github_only() {
+    let api = Api::new().await;
+    let (status, body) = api
+        .get("/api/pr/check-log?provider=azure&org=contoso&project=p&repo=r&prId=3")
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error_of(&body).contains("GitHub"), "{body}");
+}
+
+#[tokio::test]
+async fn check_log_reports_a_missing_github_token() {
+    if env_has_github_token() {
+        return;
+    }
+    let (api, _) = setup(None).await;
+    let (status, body) = api.get(&format!("/api/pr/check-log?{REF_QUERY}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error_of(&body).contains("github token"), "{body}");
+}
+
 // --- GET /api/pr/stack ---
 
 // Stacks are a GitHub feature. Answering null rather than an error is what

@@ -26,7 +26,7 @@ use yarvis_server::features::workspaces::poller::{
 };
 use yarvis_server::features::workspaces::service::{PrLocator, find_workspace_for_pr};
 
-use crate::common::features::Api;
+use crate::common::features::{Api, clone_path};
 
 // --- Fakes -------------------------------------------------------------------
 
@@ -323,7 +323,7 @@ async fn seed_ready_repo_at(db: &PgPool, suffix: &str, clone_url: &str) -> Uuid 
     .bind(format!("r{suffix}"))
     .bind(format!("o{suffix}"))
     .bind(clone_url)
-    .bind(format!("/tmp/primary-{suffix}"))
+    .bind(clone_path(db, &format!("primary-{suffix}")))
     .fetch_one(db)
     .await
     .unwrap();

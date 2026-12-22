@@ -70,7 +70,8 @@ struct RealGit {
 impl GitRunner for RealGit {
     fn run(&self, args: Vec<String>, opts: GitRunOptions) -> GitFuture<'_> {
         Box::pin(async move {
-            if args.first().map(String::as_str) == Some("fetch") {
+            // Past the `-c` pair that turns hooks off.
+            if args.iter().any(|a| a == "fetch") {
                 return Ok(GitRunResult::default());
             }
             let adds_worktree =
@@ -187,6 +188,8 @@ impl Fixture {
                         .collect(),
                 })
                 .collect(),
+            denied_tools: Vec::new(),
+            code_in_container: false,
         });
     }
 
@@ -345,6 +348,7 @@ async fn cuts_a_new_branch_from_the_base_and_lets_the_sandbox_commit_to_it() {
             path: format!("{}/widget-stack-two", f.root.display()),
             branch: "stack/two".into(),
             started_from: "origin/main".into(),
+            note: None,
         }
     );
     assert!(Path::new(&added.path).join("base.ts").exists());
@@ -757,4 +761,260 @@ async fn treats_another_workspaces_added_branch_as_in_use() {
     let result = f.archive(false).await;
     assert_archived(&result);
     assert!(f.local_branches().await.contains(&"stack/mine".to_string()));
+}
+
+mod track_current_branch {
+    use yarvis_server::features::workspaces::service::{
+        TrackBranchError, TrackBranchResult, TrackRepo, track_current_branch,
+    };
+
+    use super::*;
+
+    impl Fixture {
+        async fn track(&self) -> Result<TrackBranchResult, TrackBranchError> {
+            track_current_branch(
+                &self.api.state,
+                self.workspace_id,
+                TrackRepo::Named("widget"),
+            )
+            .await
+        }
+
+        async fn link(&self, number: i32, head_branch: &str) {
+            sqlx::query(
+                "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, head_branch)
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(self.wr_id)
+            .bind(number)
+            .bind(head_branch)
+            .execute(self.api.db())
+            .await
+            .unwrap();
+        }
+
+        async fn linked(&self) -> Vec<i32> {
+            sqlx::query_scalar(
+                "SELECT pr_number FROM workspace_repo_pr WHERE workspace_repo_id = $1
+                 ORDER BY pr_number",
+            )
+            .bind(self.wr_id)
+            .fetch_all(self.api.db())
+            .await
+            .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn tracks_a_branch_stacked_on_the_original_and_moves_its_prs_and_sandbox_with_it() {
+        let f = with_real_clone().await;
+        f.write_settings().await;
+        f.link(1, &f.branch).await;
+        f.link(2, "someone/else").await;
+        git(&f.worktree, &["checkout", "-q", "-b", "stacked"]);
+
+        let tracked = f.track().await.unwrap();
+
+        assert_eq!(
+            tracked,
+            TrackBranchResult {
+                repo: "widget".into(),
+                previous_branch: f.branch.clone(),
+                branch: "stacked".into(),
+                changed: true,
+                unlinked_prs: vec![1],
+                detect_error: None,
+            }
+        );
+        let wr = &f.detail().await.repos[0];
+        assert_eq!(wr.branch, "stacked");
+        assert!(wr.existing_branch);
+        // Only the previous branch's PR goes; one linked from elsewhere stays.
+        assert_eq!(f.linked().await, vec![2]);
+        let (allow, _) = f.settings();
+        let git_dir = format!("{}/.git", f.clone.display());
+        assert!(allow.contains(&format!("{git_dir}/refs/heads/stacked")));
+        assert!(!allow.contains(&format!("{git_dir}/refs/heads/{}", f.branch)));
+    }
+
+    #[tokio::test]
+    async fn changes_nothing_when_the_repo_already_tracks_the_checked_out_branch() {
+        let f = with_real_clone().await;
+        f.link(1, &f.branch).await;
+
+        let tracked = f.track().await.unwrap();
+
+        assert!(!tracked.changed);
+        assert_eq!(tracked.branch, f.branch);
+        assert_eq!(f.linked().await, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_detached_head() {
+        let f = with_real_clone().await;
+        git(&f.worktree, &["checkout", "-q", "--detach"]);
+
+        let refusal = f.track().await.unwrap_err().to_string();
+
+        assert!(refusal.contains("detached HEAD"), "{refusal}");
+        assert_eq!(f.detail().await.repos[0].branch, f.branch);
+    }
+
+    #[tokio::test]
+    async fn refuses_the_base_branch() {
+        let f = with_real_clone().await;
+        git(
+            &f.worktree,
+            &["checkout", "-q", "--ignore-other-worktrees", "main"],
+        );
+
+        let refusal = f.track().await.unwrap_err().to_string();
+
+        assert!(refusal.contains("base branch"), "{refusal}");
+        assert_eq!(f.detail().await.repos[0].branch, f.branch);
+    }
+
+    #[tokio::test]
+    async fn lets_only_the_user_track_a_branch_that_isnt_stacked_on_the_tracked_one() {
+        let f = with_real_clone().await;
+        commit(&f.worktree, "mine.ts");
+        git(&f.worktree, &["checkout", "-q", "-b", "elsewhere", "main"]);
+        commit(&f.worktree, "elsewhere.ts");
+
+        let refusal = f.track().await.unwrap_err().to_string();
+        assert!(refusal.contains("isn't stacked on"), "{refusal}");
+        assert_eq!(f.detail().await.repos[0].branch, f.branch);
+
+        let tracked = track_current_branch(&f.api.state, f.workspace_id, TrackRepo::Id(f.wr_id))
+            .await
+            .unwrap();
+        assert_eq!(tracked.branch, "elsewhere");
+    }
+
+    #[tokio::test]
+    async fn refuses_the_agent_a_branch_an_archived_workspace_kept() {
+        let f = with_real_clone().await;
+        let other = f.other_workspace("old").await;
+        sqlx::query("UPDATE workspaces SET status = 'archived' WHERE id = $1")
+            .bind(other.id)
+            .execute(f.api.db())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE workspace_repos SET branch = 'kept' WHERE workspace_id = $1")
+            .bind(other.id)
+            .execute(f.api.db())
+            .await
+            .unwrap();
+        git(&f.worktree, &["checkout", "-q", "-b", "kept"]);
+
+        let refusal = f.track().await.unwrap_err().to_string();
+
+        assert!(refusal.contains("a workspace already uses"), "{refusal}");
+        assert_eq!(f.detail().await.repos[0].branch, f.branch);
+    }
+
+    #[tokio::test]
+    async fn keeps_a_pr_the_user_unlinked_so_it_stays_unlinked() {
+        let f = with_real_clone().await;
+        f.link(1, &f.branch).await;
+        sqlx::query("UPDATE workspace_repo_pr SET dismissed = true WHERE pr_number = 1")
+            .execute(f.api.db())
+            .await
+            .unwrap();
+        git(&f.worktree, &["checkout", "-q", "-b", "stacked"]);
+
+        let tracked = f.track().await.unwrap();
+
+        assert!(tracked.unlinked_prs.is_empty());
+        assert_eq!(f.linked().await, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_reserved_name() {
+        let f = with_real_clone().await;
+        git(&f.worktree, &["checkout", "-q", "-b", "origin/sneaky"]);
+
+        let refusal = f.track().await.unwrap_err().to_string();
+
+        assert!(refusal.contains("can't be tracked"), "{refusal}");
+        assert_eq!(f.detail().await.repos[0].branch, f.branch);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_branch_that_isnt_in_the_clone() {
+        let f = with_real_clone().await;
+        // An unborn branch, as a session writing HEAD itself could leave it.
+        git(&f.worktree, &["symbolic-ref", "HEAD", "refs/heads/ghost"]);
+
+        let refusal = f.track().await.unwrap_err().to_string();
+
+        assert!(refusal.contains("not a local branch"), "{refusal}");
+        assert_eq!(f.detail().await.repos[0].branch, f.branch);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_branch_another_active_workspace_tracks() {
+        let f = with_real_clone().await;
+        let other = f.other_workspace("other").await;
+        sqlx::query("UPDATE workspace_repos SET branch = 'shared' WHERE workspace_id = $1")
+            .bind(other.id)
+            .execute(f.api.db())
+            .await
+            .unwrap();
+        git(&f.worktree, &["checkout", "-q", "-b", "Shared"]);
+
+        let refusal = f.track().await.unwrap_err().to_string();
+
+        assert!(refusal.contains("collides with shared"), "{refusal}");
+        assert_eq!(f.detail().await.repos[0].branch, f.branch);
+    }
+
+    #[tokio::test]
+    async fn the_route_retracks_and_the_sync_reports_the_checked_out_branch() {
+        let f = with_real_clone().await;
+        git(&f.worktree, &["checkout", "-q", "-b", "stacked"]);
+        let base = format!("/api/workspaces/{}/repos/{}", f.workspace_id, f.wr_id);
+
+        let (status, sync) = f.api.get(&format!("{base}/sync")).await;
+        assert_eq!(status, StatusCode::OK, "{sync}");
+        assert_eq!(sync["checkedOutBranch"], "stacked");
+
+        let (status, body) = f
+            .api
+            .call("POST", &format!("{base}/track-branch"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["branch"], "stacked");
+        assert_eq!(body["previousBranch"], f.branch.as_str());
+        assert_eq!(body["changed"], true);
+
+        git(&f.worktree, &["checkout", "-q", "--detach"]);
+        let (status, body) = f
+            .api
+            .call("POST", &format!("{base}/track-branch"), None)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+}
+
+/// A locked builder's sandbox is set when its session starts, so it is told
+/// the new worktree's git works only after a restart.
+#[tokio::test]
+async fn a_locked_builder_is_told_the_new_worktree_commits_after_a_restart() {
+    let f = with_real_clone().await;
+    f.write_settings().await;
+    let added = f.add("stack/two", None).await.unwrap();
+    assert_eq!(added.note, None);
+
+    sqlx::query(
+        "UPDATE workspaces SET factory_app_builder = true, factory_builder_isolation = 'locked'
+         WHERE id = $1",
+    )
+    .bind(f.workspace_id)
+    .execute(f.api.db())
+    .await
+    .unwrap();
+    let added = f.add("stack/three", None).await.unwrap();
+    let note = added.note.expect("no note for a locked builder");
+    assert!(note.contains("after the session restarts"), "{note}");
 }

@@ -24,18 +24,30 @@ use super::json::{
 use super::queries::*;
 use super::rate_limit::SendError;
 use super::shapes::{
-    encode_repo_path, fork_qualified, map_review_state, pr_status_from_node, rest_like_issue,
-    rest_like_pr, rest_like_reviews, sum_check_summaries, summarize_checks,
+    allowed_merge_methods, encode_repo_path, fork_qualified, map_review_state, pr_status_from_node,
+    rest_like_issue, rest_like_pr, rest_like_reviews, sum_check_summaries, summarize_checks,
     summarize_commit_statuses, summarize_review_decision, to_issue_detail, to_issue_labels,
     to_issue_summary, to_pr_detail, to_pr_involvement, to_pr_summary, to_review_decision,
     to_review_thread, to_stack_entry, variables,
 };
-use super::transport::{HttpRequest, HttpResponse};
-use crate::types::issues::{IssueDetail, IssueRepoMeta, IssueRepoMetaTruncated, IssueSummary};
+use super::transport::{DOWNLOAD_TIMEOUT, HttpRequest, HttpResponse};
+use crate::types::issues::{
+    FeedCandidate, FeedPage, IssueDetail, IssueRepoMeta, IssueRepoMetaTruncated, IssueSummary,
+    RecentIssue,
+};
+pub use crate::types::pr::AllPrFiles;
 use crate::types::pr::{
     AnnotationLevel, CheckAnnotation, CheckRunOutput, CommitsSince, DiffSide, MergeMethod,
-    NewComment, PrDetail, PrFile, PrInvolvement, PrRef, PrStack, PrStatus, PrSummary,
+    NewComment, PrDetail, PrFile, PrHead, PrInvolvement, PrRef, PrStack, PrStatus, PrSummary,
     ReviewDecision, ReviewThread, ReviewerState, ScanAlert, StackEntry, Viewer, ViewerReview,
+    is_commit_sha,
+};
+
+mod factory_calls;
+
+pub use factory_calls::{
+    ApprovalReview, ApprovalTarget, CheckOutcome, CommitOnBranch, CreatedPr, FactoryPrState,
+    GitCommit, NewPullRequest, PrReviewState,
 };
 
 const API_VERSION: &str = "2022-11-28";
@@ -48,6 +60,10 @@ const VIEWER_LOGIN_TTL_MS: i64 = 10 * 60_000;
 /// How long the PR lists wait for branch names before rendering without them.
 /// Nesting is a nicety, so it must not hold the list itself hostage.
 const BRANCH_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A caller that acts on a PR's exact head (the factory's PR reviewer) waits
+/// this long for it, so a stalled GitHub can't hold up its tick.
+const PR_HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `contributionsCollection` is an expensive query; a stalled one shouldn't hold up the job tick.
 const CONTRIBUTIONS_TIMEOUT: Duration = Duration::from_secs(20);
@@ -110,6 +126,76 @@ pub struct ReviewCandidate {
     pub changed_files: i64,
 }
 
+/// Where a PR's checks stand, from GitHub's rollup of its head commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChecksRollup {
+    Passing,
+    Pending,
+    Failing,
+    /// The token was refused the checks, so nothing is known about them.
+    Unreadable,
+}
+
+/// Whether GitHub can merge a PR's head into its base without conflicts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mergeability {
+    Mergeable,
+    Conflicting,
+    /// GitHub hasn't worked it out yet; it does so lazily after a push.
+    Unknown,
+}
+
+/// One open PR with what deciding whether it can merge needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCandidate {
+    /// With `base_ref` and `head_ref` filled in (`head_ref` unset for a fork).
+    pub summary: PrSummary,
+    pub head_sha: String,
+    pub default_branch: Option<String>,
+    /// The method a merge from the queue uses: the viewer's default on the repo
+    /// when the repo still allows it, else the first it allows.
+    pub merge_method: Option<MergeMethod>,
+    pub mergeable: Mergeability,
+    pub review_decision: Option<ReviewDecision>,
+    /// `None` when the head commit has no checks at all.
+    pub checks: Option<ChecksRollup>,
+    pub unresolved_threads: i64,
+    /// The PR has more threads than were read, so some may be unresolved unseen.
+    pub threads_truncated: bool,
+    /// Commits among the PR's last 100 without a verified signature.
+    pub unsigned_commits: i64,
+}
+
+/// Open PRs as merge candidates, and whether the search had more than it returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCandidateSearch {
+    pub candidates: Vec<MergeCandidate>,
+    pub truncated: bool,
+}
+
+/// What the merge queue needs to know about a PR's base branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BaseBranchFacts {
+    /// A ruleset or branch protection requires signed commits.
+    pub requires_signatures: bool,
+    /// A ruleset or branch protection requires a code owner's review.
+    pub requires_code_owner_review: bool,
+    /// The open PR in the repo whose head is this branch: the layer below in a stack.
+    pub open_pr_on_branch: Option<i64>,
+}
+
+/// GitHub's merge verdict on one PR and the head it judged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeState {
+    /// GitHub's `MergeStateStatus`, upper case: `CLEAN`, `BLOCKED`, `BEHIND`...
+    pub status: String,
+    pub head_sha: String,
+}
+
+/// How many PRs one merge-state query asks about. GitHub computes each one's
+/// state as it answers, and a large batch runs past its time limit.
+const MERGE_STATE_BATCH: usize = 10;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevertPr {
@@ -118,6 +204,28 @@ pub struct RevertPr {
     pub body: String,
     pub url: String,
     pub merged_at: String,
+}
+
+/// A GitHub Actions job, as `actions_job` reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionsJob {
+    pub id: i64,
+    pub name: String,
+    pub conclusion: Option<String>,
+    pub html_url: Option<String>,
+    pub steps: Vec<ActionsStep>,
+}
+
+/// One step of a job. Its times are RFC 3339 to the second, as GitHub sends them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionsStep {
+    pub number: i64,
+    pub name: String,
+    pub conclusion: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,13 +299,6 @@ pub struct PrFilesAtHead {
     pub head_sha: Option<String>,
     pub files: Vec<PrFile>,
     /// The list is shorter than the PR's own file count.
-    pub incomplete: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AllPrFiles {
-    pub files: Vec<PrFile>,
-    /// GitHub stopped listing before the end, which it does at 3,000 files.
     pub incomplete: bool,
 }
 
@@ -383,6 +484,30 @@ fn repo_path(owner: &str, repo: &str) -> Result<String, ClientError> {
     ))
 }
 
+/// The hosts GitHub sends a job log download to: Actions' results service
+/// and the Azure blob storage behind it. A redirect anywhere else isn't
+/// followed, since the link is GitHub's to choose and nothing else's.
+const LOG_HOST_SUFFIXES: [&str; 2] = [".actions.githubusercontent.com", ".blob.core.windows.net"];
+
+/// The redirect's target, when it is https on one of [`LOG_HOST_SUFFIXES`].
+fn log_download_url(location: &str) -> Result<String, ClientError> {
+    let refused = || {
+        ClientError::Other(
+            "GitHub sent the job's log somewhere other than its log storage, so it wasn't fetched"
+                .into(),
+        )
+    };
+    let url = url::Url::parse(location).map_err(|_| refused())?;
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let on_log_storage = LOG_HOST_SUFFIXES
+        .iter()
+        .any(|suffix| host.ends_with(suffix));
+    if url.scheme() != "https" || !on_log_storage {
+        return Err(refused());
+    }
+    Ok(url.into())
+}
+
 /// A refused review comment whose line isn't part of the diff: an unchanged
 /// line outside every hunk, or a line number from the other side of the diff.
 /// GitHub has worded this more than one way, so each known wording is matched,
@@ -454,6 +579,86 @@ fn to_review_candidate(node: &Value) -> ReviewCandidate {
         review_decision: to_review_decision(&node["reviewDecision"]),
         changed_lines: number_or_zero(&node["additions"]) + number_or_zero(&node["deletions"]),
         changed_files: number_or_zero(&node["changedFiles"]),
+    }
+}
+
+fn to_merge_candidate(node: &Value, checks_refused: bool) -> MergeCandidate {
+    let non_empty = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let mut summary = to_pr_involvement(node).summary;
+    summary.base_ref = non_empty(&node["baseRefName"]);
+    // A fork's branch lives outside the repo, so no PR there can be stacked on it.
+    summary.head_ref = if truthy(&node["isCrossRepository"]) {
+        None
+    } else {
+        non_empty(&node["headRefName"])
+    };
+    let repo = &node["repository"];
+    let allowed = allowed_merge_methods(repo);
+    let preferred =
+        serde_json::from_value::<MergeMethod>(repo["viewerDefaultMergeMethod"].clone()).ok();
+    let merge_method = preferred
+        .filter(|m| allowed.contains(m))
+        .or_else(|| allowed.first().copied());
+    let mergeable = match js_string(&node["mergeable"]).unwrap_or_default().as_str() {
+        "MERGEABLE" => Mergeability::Mergeable,
+        "CONFLICTING" => Mergeability::Conflicting,
+        _ => Mergeability::Unknown,
+    };
+    let rollup = &node["head"]["nodes"][0]["commit"]["statusCheckRollup"];
+    let checks = if checks_refused {
+        Some(ChecksRollup::Unreadable)
+    } else if truthy(rollup) {
+        Some(
+            match js_string(&rollup["state"]).unwrap_or_default().as_str() {
+                "SUCCESS" => ChecksRollup::Passing,
+                "PENDING" | "EXPECTED" => ChecksRollup::Pending,
+                _ => ChecksRollup::Failing,
+            },
+        )
+    } else {
+        None
+    };
+    let threads = arr(&node["reviewThreads"]["nodes"]);
+    let unresolved_threads = threads.iter().filter(|t| !truthy(&t["isResolved"])).count() as i64;
+    let threads_truncated = i64_or(&node["reviewThreads"]["totalCount"], 0) > threads.len() as i64;
+    let unsigned_commits = arr(&node["signatures"]["nodes"])
+        .iter()
+        .filter(|c| !truthy(&c["commit"]["signature"]["isValid"]))
+        .count() as i64;
+    MergeCandidate {
+        summary,
+        head_sha: str_or(&node["headRefOid"], ""),
+        default_branch: non_empty(&repo["defaultBranchRef"]["name"]),
+        merge_method,
+        mergeable,
+        review_decision: to_review_decision(&node["reviewDecision"]),
+        checks,
+        unresolved_threads,
+        threads_truncated,
+        unsigned_commits,
+    }
+}
+
+/// Reads a base branch's rules from both places GitHub keeps them: classic
+/// branch protection and rulesets (`Ref.rules` lists the rules that apply).
+fn to_base_branch_facts(node: &Value, branch: &str) -> BaseBranchFacts {
+    let protection = &node["branchProtectionRule"];
+    let rules = arr(&node["rules"]["nodes"]);
+    let rule = |kind: &'static str| {
+        rules
+            .iter()
+            .filter(move |r| r["type"].as_str() == Some(kind))
+    };
+    BaseBranchFacts {
+        requires_signatures: truthy(&protection["requiresCommitSignatures"])
+            || rule("REQUIRED_SIGNATURES").next().is_some(),
+        requires_code_owner_review: truthy(&protection["requiresCodeOwnerReviews"])
+            || rule("PULL_REQUEST").any(|r| truthy(&r["parameters"]["requireCodeOwnerReview"])),
+        // `associatedPullRequests` can hold PRs from forks with a same-named branch.
+        open_pr_on_branch: arr(&node["associatedPullRequests"]["nodes"])
+            .iter()
+            .find(|p| p["headRefName"].as_str() == Some(branch) && !truthy(&p["isCrossRepository"]))
+            .map(|p| i64_or(&p["number"], 0)),
     }
 }
 
@@ -1019,6 +1224,109 @@ impl GithubClient {
             .collect())
     }
 
+    /// Open PRs matching `query` with what the merge queue judges them on, in
+    /// one request. A token refused the checks still gets the rest, with each
+    /// PR's checks marked unreadable rather than missing.
+    pub async fn search_merge_candidates(
+        &self,
+        query: &str,
+        limit: i64,
+    ) -> Result<MergeCandidateSearch, ClientError> {
+        let payload = self
+            .graphql_payload(
+                MERGE_CANDIDATE_SEARCH_QUERY,
+                json!({ "q": query, "limit": limit }),
+                None,
+            )
+            .await?;
+        if let Some(refusal) = payload.refusal() {
+            return Err(refusal.into());
+        }
+        let checks_refused = payload.errors.is_some();
+        let search = &payload.data["search"];
+        let candidates: Vec<MergeCandidate> = arr(&search["nodes"])
+            .iter()
+            .filter(|n| truthy(&n["number"]))
+            .map(|n| to_merge_candidate(n, checks_refused))
+            .collect();
+        let truncated = i64_or(&search["issueCount"], 0) > candidates.len() as i64;
+        Ok(MergeCandidateSearch {
+            candidates,
+            truncated,
+        })
+    }
+
+    /// The merge rules on each branch and the open PR whose head it is, in one
+    /// request, in the order asked. `None` for a branch that couldn't be read,
+    /// which a token without access to a repo's rules gets.
+    pub async fn base_branch_facts(
+        &self,
+        branches: &[BranchRef],
+    ) -> Result<Vec<Option<BaseBranchFacts>>, ClientError> {
+        if branches.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pairs = branches
+            .iter()
+            .enumerate()
+            .flat_map(|(i, b)| {
+                [
+                    (format!("o{i}"), json!(b.owner)),
+                    (format!("r{i}"), json!(b.repo)),
+                    (format!("b{i}"), json!(format!("refs/heads/{}", b.branch))),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let data = self
+            .graphql(
+                &build_base_branch_query(branches.len()),
+                variables(pairs),
+                GraphqlOptions {
+                    allow_partial: true,
+                    timeout: None,
+                },
+            )
+            .await?;
+        Ok(branches
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let node = &data[format!("b{i}")]["ref"];
+                truthy(node).then(|| to_base_branch_facts(node, &b.branch))
+            })
+            .collect())
+    }
+
+    /// GitHub's merge verdict on each PR, in the order asked; `None` for one
+    /// that didn't resolve. Asked in small batches, since GitHub works each
+    /// verdict out as it answers.
+    pub async fn merge_states(
+        &self,
+        refs: &[PrNumberRef],
+    ) -> Result<Vec<Option<MergeState>>, ClientError> {
+        let mut states = Vec::with_capacity(refs.len());
+        for batch in refs.chunks(MERGE_STATE_BATCH) {
+            let data = self
+                .graphql(
+                    &build_merge_state_query(batch.len()),
+                    variables(number_ref_variables(batch)),
+                    GraphqlOptions {
+                        allow_partial: true,
+                        timeout: None,
+                    },
+                )
+                .await?;
+            states.extend((0..batch.len()).map(|i| {
+                let node = &data[format!("m{i}")]["pullRequest"];
+                truthy(node).then(|| MergeState {
+                    status: str_or(&node["mergeStateStatus"], "UNKNOWN").to_uppercase(),
+                    head_sha: str_or(&node["headRefOid"], ""),
+                })
+            }));
+        }
+        Ok(states)
+    }
+
     /// One PR's list-row summary, for a PR the user named directly rather than
     /// picked out of a search result.
     pub async fn pr_summary(
@@ -1081,6 +1389,49 @@ impl GithubClient {
             || self.pr_status_via_rest(&path, number),
         )
         .await
+    }
+
+    /// A PR's head commit, base branch and state, from one REST read. For a
+    /// caller that has to act on exactly the commit the PR holds now. A head
+    /// that isn't a full commit SHA is an error rather than a guess.
+    pub async fn pr_head(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+    ) -> Result<PrHead, ClientError> {
+        let path = repo_path(owner, repo)?;
+        let request_path = format!("{path}/pulls/{number}");
+        let request = self
+            .rest_request(
+                Method::GET,
+                format!("{}{request_path}", self.api_base()),
+                JSON_MEDIA_TYPE,
+            )
+            .timeout(PR_HEAD_TIMEOUT);
+        let response = self.rest_send(request).await?;
+        if !response.ok() {
+            return Err(self.error_from(&response, &request_path));
+        }
+        let pr = Self::parse_json(&response, &request_path)?;
+        let head_sha = str_or(&pr["head"]["sha"], "");
+        if !is_commit_sha(&head_sha) {
+            return Err(not_found(&format!("{owner}/{repo}#{number}'s head commit")));
+        }
+        let base_sha = str_or(&pr["base"]["sha"], "");
+        if !is_commit_sha(&base_sha) {
+            return Err(not_found(&format!("{owner}/{repo}#{number}'s base commit")));
+        }
+        Ok(PrHead {
+            head_sha,
+            base_sha,
+            node_id: str_or(&pr["node_id"], ""),
+            base_ref: str_or(&pr["base"]["ref"], ""),
+            state: str_or(&pr["state"], "open"),
+            merged: truthy(&pr["merged"]),
+            title: str_or(&pr["title"], ""),
+            body: str_or(&pr["body"], ""),
+        })
     }
 
     async fn pr_status_via_rest(&self, path: &str, number: i64) -> Result<PrStatus, ClientError> {
@@ -1825,6 +2176,83 @@ impl GithubClient {
             .collect())
     }
 
+    /// A GitHub Actions job with its steps. A check run made by Actions has
+    /// the same id as its job; any other app's check run answers 404 here.
+    pub async fn actions_job(
+        &self,
+        owner: &str,
+        repo: &str,
+        job_id: i64,
+    ) -> Result<ActionsJob, ClientError> {
+        let data = self
+            .api(&format!(
+                "{}/actions/jobs/{job_id}",
+                repo_path(owner, repo)?
+            ))
+            .await?;
+        Ok(ActionsJob {
+            id: number_or_zero(&data["id"]),
+            name: str_or(&data["name"], "job"),
+            conclusion: opt_str(&data["conclusion"]),
+            html_url: opt_str(&data["html_url"]),
+            steps: arr(&data["steps"])
+                .iter()
+                .map(|step| ActionsStep {
+                    number: number_or_zero(&step["number"]),
+                    name: str_or(&step["name"], "step"),
+                    conclusion: opt_str(&step["conclusion"]),
+                    started_at: opt_str(&step["started_at"]),
+                    completed_at: opt_str(&step["completed_at"]),
+                })
+                .collect(),
+        })
+    }
+
+    /// A GitHub Actions job's whole log, as plain text. GitHub answers with a
+    /// redirect to a signed link on its log storage, which is fetched without
+    /// the token, and only on a host GitHub keeps its logs on.
+    pub async fn actions_job_log(
+        &self,
+        owner: &str,
+        repo: &str,
+        job_id: i64,
+    ) -> Result<String, ClientError> {
+        let path = format!("{}/actions/jobs/{job_id}/logs", repo_path(owner, repo)?);
+        let request = self.rest_request(
+            Method::GET,
+            format!("{}{path}", self.api_base()),
+            JSON_MEDIA_TYPE,
+        );
+        let response = self.rest_send(request).await?;
+        // A local stand-in for GitHub (a test's or the demo's) may answer with
+        // the log itself rather than a redirect.
+        if response.ok() {
+            return Ok(response.text());
+        }
+        if !(300..400).contains(&response.status) {
+            return Err(self.error_from(&response, &path));
+        }
+        let location = response
+            .headers
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| {
+                ClientError::Other(format!("GitHub redirected {path} without saying where"))
+            })?;
+        let url = log_download_url(location)?;
+        let download = HttpRequest::new(Method::GET, url).timeout(DOWNLOAD_TIMEOUT);
+        let response = self.config.0.download.send(download).await.map_err(|e| {
+            ClientError::Other(format!("Couldn't download the job's log: {}", e.message))
+        })?;
+        if !response.ok() {
+            return Err(ClientError::Other(format!(
+                "GitHub's log storage answered {} for the job's log",
+                response.status
+            )));
+        }
+        Ok(response.text())
+    }
+
     /// Open code-scanning alerts found on the PR. Scanners analyse a PR at its
     /// merge ref, so that is the ref asked about.
     pub async fn pr_code_scanning_alerts(
@@ -1861,22 +2289,6 @@ impl GithubClient {
                 }
             })
             .collect())
-    }
-
-    /// The first page of a PR's changed files.
-    pub async fn pr_files(
-        &self,
-        owner: &str,
-        repo: &str,
-        number: i64,
-    ) -> Result<Vec<PrFile>, ClientError> {
-        let files = self
-            .api(&format!(
-                "{}/pulls/{number}/files?per_page=100",
-                repo_path(owner, repo)?
-            ))
-            .await?;
-        Ok(arr(&files).iter().map(|f| to_pr_file(f, false)).collect())
     }
 
     /// The changed files together with the commit they were read at, so a merge
@@ -1973,6 +2385,27 @@ impl GithubClient {
     ) -> Result<(), ClientError> {
         let id = self.resolve_pr_node_id(owner, repo, number).await?;
         self.graphql_strict(DISABLE_AUTO_MERGE_MUTATION, json!({ "id": id }))
+            .await
+            .map(|_| ())
+    }
+
+    /// Closes the pull request without merging. A non-blank `comment` is
+    /// posted first, so a comment GitHub refuses leaves the PR open. A close
+    /// that fails after the comment posted leaves the comment in place.
+    /// (`close_pull_request` is the factory's variant, which always comments.)
+    pub async fn close_pull_request_with_optional_comment(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+        comment: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let id = self.resolve_pr_node_id(owner, repo, number).await?;
+        if let Some(body) = comment.filter(|body| !body.trim().is_empty()) {
+            self.graphql_strict(ADD_COMMENT_MUTATION, json!({ "id": id, "body": body }))
+                .await?;
+        }
+        self.graphql_strict(CLOSE_PR_MUTATION, json!({ "id": id }))
             .await
             .map(|_| ())
     }
@@ -2283,6 +2716,111 @@ impl GithubClient {
     pub async fn default_branch(&self, owner: &str, repo: &str) -> Result<String, ClientError> {
         let data = self.api(&repo_path(owner, repo)?).await?;
         Ok(str_or(&data["default_branch"], "main"))
+    }
+
+    /// Whether the repo is private, or `None` when GitHub's answer doesn't say.
+    pub async fn repo_is_private(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Option<bool>, ClientError> {
+        let data = self.api(&repo_path(owner, repo)?).await?;
+        Ok(data["private"].as_bool())
+    }
+
+    /// One page of open issues, oldest first, with who opened and changed
+    /// each, for a factory feeder. Only issues carrying every label in
+    /// `labels` come back. GraphQL only: REST has no record of body edits,
+    /// and a feeder that can't read one must not guess.
+    pub async fn feed_candidates(
+        &self,
+        owner: &str,
+        repo: &str,
+        labels: &[String],
+        cursor: Option<&str>,
+    ) -> Result<FeedPage, ClientError> {
+        repo_path(owner, repo)?;
+        let wanted = (!labels.is_empty()).then_some(labels);
+        let data = self
+            .graphql_strict(
+                FEED_CANDIDATES_QUERY,
+                json!({ "owner": owner, "repo": repo, "labels": wanted, "cursor": cursor }),
+            )
+            .await?;
+        let issues = &data["repository"]["issues"];
+        if !truthy(&data["repository"]) {
+            return Err(not_found(&format!("{owner}/{repo}")));
+        }
+        let candidates = arr(&issues["nodes"])
+            .iter()
+            .map(feed_candidate)
+            // GraphQL matches any listed label; the feeder wants every one. An
+            // issue with more labels than were read is kept for the feeder to
+            // refuse, rather than dropped unseen.
+            .filter(|c| !c.labels_complete || has_every_label(&c.labels, labels))
+            .collect();
+        let next = issues["pageInfo"]["hasNextPage"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(|| opt_str(&issues["pageInfo"]["endCursor"]))
+            .flatten();
+        Ok(FeedPage {
+            candidates,
+            next,
+            repo_database_id: data["repository"]["databaseId"].as_i64(),
+        })
+    }
+
+    /// GitHub's id for a repo, which a rename doesn't change.
+    pub async fn repo_database_id(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Option<i64>, ClientError> {
+        let data = self.api(&repo_path(owner, repo)?).await?;
+        Ok(data["id"].as_i64())
+    }
+
+    /// The newest issues `creator` opened on the repo, newest first, open or
+    /// closed. Pull requests are left out.
+    pub async fn recent_issues_by(
+        &self,
+        owner: &str,
+        repo: &str,
+        creator: &str,
+    ) -> Result<Vec<RecentIssue>, ClientError> {
+        let path = format!(
+            "{}/issues?state=all&sort=created&direction=desc&per_page=30&creator={}",
+            repo_path(owner, repo)?,
+            encode_uri_component(creator)
+        );
+        let data = self.api(&path).await?;
+        Ok(arr(&data)
+            .iter()
+            .filter(|i| i["pull_request"].is_null())
+            .map(|i| RecentIssue {
+                number: i64_or(&i["number"], 0),
+                title: str_or(&i["title"], ""),
+                created_at: str_or(&i["created_at"], ""),
+            })
+            .collect())
+    }
+
+    /// A GitHub login's numeric user id.
+    pub async fn user_id(&self, login: &str) -> Result<u64, ClientError> {
+        let valid = !login.is_empty()
+            && login.len() <= 39
+            && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if !valid {
+            return Err(ClientError::Other(format!(
+                "\"{login}\" isn't a GitHub login"
+            )));
+        }
+        let user = self.api(&format!("/users/{login}")).await?;
+        user["id"]
+            .as_u64()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| not_found(login))
     }
 
     /// The reviews the viewer submitted between `from` and `to`, wherever they
@@ -2636,7 +3174,7 @@ impl GithubClient {
         .await
     }
 
-    /// Every file a PR changes, not just `pr_files`'s first page.
+    /// Every file a PR changes, up to GitHub's limit of 3,000.
     pub async fn all_pr_files(
         &self,
         owner: &str,
@@ -2860,4 +3398,62 @@ fn logins(users: &Value) -> Vec<String> {
                 .map(str::to_string)
         })
         .collect()
+}
+
+/// A GraphQL actor's numeric id; `None` for one GitHub no longer names.
+fn actor_id(actor: &Value) -> Option<u64> {
+    actor["databaseId"].as_u64()
+}
+
+fn feed_candidate(node: &Value) -> FeedCandidate {
+    let edits = &node["userContentEdits"];
+    let timeline = &node["timelineItems"];
+    let labels = &node["labels"];
+    let editor_ids: Vec<Option<u64>> = arr(&edits["nodes"])
+        .iter()
+        .map(|e| actor_id(&e["editor"]))
+        .collect();
+    let events = arr(&timeline["nodes"]);
+    let of_type = |name: &'static str| {
+        events
+            .iter()
+            .filter(move |e| e["__typename"].as_str() == Some(name))
+    };
+    let label_names: Vec<String> = arr(&labels["nodes"])
+        .iter()
+        .filter_map(|l| opt_str(&l["name"]))
+        .collect();
+    FeedCandidate {
+        number: i64_or(&node["number"], 0),
+        title: str_or(&node["title"], ""),
+        body: str_or(&node["body"], ""),
+        url: str_or(&node["url"], ""),
+        created_at: str_or(&node["createdAt"], ""),
+        last_edited_at: opt_str(&node["lastEditedAt"]),
+        labels_complete: i64_or(&labels["totalCount"], i64::MAX) <= label_names.len() as i64,
+        labels: label_names,
+        author_id: actor_id(&node["author"]),
+        author_login: str_or(&node["author"]["login"], ""),
+        edits_complete: i64_or(&edits["totalCount"], i64::MAX) <= editor_ids.len() as i64,
+        editor_ids,
+        renamer_ids: of_type("RenamedTitleEvent")
+            .map(|e| actor_id(&e["actor"]))
+            .collect(),
+        label_events: of_type("LabeledEvent")
+            .map(|e| (str_or(&e["label"]["name"], ""), actor_id(&e["actor"])))
+            .collect(),
+        transferred: of_type("TransferredEvent").next().is_some(),
+        converted: of_type("ConvertedFromDraftEvent")
+            .chain(of_type("ConvertedNoteToIssueEvent"))
+            .next()
+            .is_some(),
+        timeline_complete: i64_or(&timeline["totalCount"], i64::MAX) <= events.len() as i64,
+    }
+}
+
+/// Whether `have` carries every label in `want`. GitHub's label names are
+/// case-insensitive.
+pub fn has_every_label(have: &[String], want: &[String]) -> bool {
+    want.iter()
+        .all(|w| have.iter().any(|h| h.eq_ignore_ascii_case(w)))
 }

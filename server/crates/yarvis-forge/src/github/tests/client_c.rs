@@ -5,15 +5,17 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use crate::github::client::{
-    CommentPlacement, CommentReview, GithubClient, ReviewEvent, ReviewLineComment,
-    create_github_client,
+    BaseBranchFacts, BranchRef, ChecksRollup, CommentPlacement, CommentReview, GithubClient,
+    Mergeability, ReviewEvent, ReviewLineComment, create_github_client,
 };
 use crate::github::endpoints::{GithubEndpoints, system_clock};
 use crate::github::errors::{ClientError, FailureReason};
 use crate::github::shapes::{summarize_check_items, to_review_thread, to_stack_entry};
 use crate::github::test_support::*;
 use crate::github::transport::{HttpRequest, HttpResponse};
-use crate::types::pr::{CheckItem, ChecksSummary, DiffSide, NewComment, PrRef};
+use crate::types::pr::{
+    CheckItem, ChecksSummary, DiffSide, MergeMethod, NewComment, PrRef, ReviewDecision,
+};
 
 /// A GraphQL-aware fake: the stack walk issues several different queries
 /// against one endpoint, so the routing keys on the operation, not the path.
@@ -1322,6 +1324,107 @@ async fn resolves_and_unresolves_by_thread_id() {
             .map(|c| c.1["variables"].clone())
             .collect::<Vec<_>>(),
         [json!({ "id": "T1" }), json!({ "id": "T1" })]
+    );
+}
+
+fn merge_candidate_node(extra: Value) -> Value {
+    let mut node = json!({
+        "number": 5, "title": "t", "url": "u", "isDraft": false, "state": "OPEN",
+        "createdAt": "c", "updatedAt": "u", "author": { "login": "me" },
+        "repository": { "name": "r", "owner": { "login": "o" }, "defaultBranchRef": { "name": "main" },
+            "mergeCommitAllowed": true, "squashMergeAllowed": true, "rebaseMergeAllowed": false,
+            "viewerDefaultMergeMethod": "SQUASH" },
+        "baseRefName": "main", "headRefName": "f", "headRefOid": "abc",
+        "isCrossRepository": false, "mergeable": "UNKNOWN", "reviewDecision": "REVIEW_REQUIRED",
+        "reviewThreads": { "totalCount": 120, "nodes": [{ "isResolved": true }, { "isResolved": false }] },
+        "head": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "EXPECTED" } } }] },
+        "signatures": { "nodes": [
+            { "commit": { "signature": { "isValid": true } } },
+            { "commit": { "signature": { "isValid": false } } },
+            { "commit": { "signature": null } }
+        ] }
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        node[key] = value.clone();
+    }
+    node
+}
+
+#[tokio::test]
+async fn reads_what_the_merge_queue_judges_a_pr_on() {
+    let (calls, gh) = capture(json!({ "data": { "search": {
+        "issueCount": 3,
+        "nodes": [merge_candidate_node(json!({})), {}]
+    } } }));
+    let found = gh.search_merge_candidates("is:pr", 50).await.unwrap();
+    assert_eq!(
+        calls.all()[0].1["variables"],
+        json!({ "q": "is:pr", "limit": 50 })
+    );
+    // The empty node is an issue the search also matched.
+    assert_eq!(found.candidates.len(), 1);
+    assert!(found.truncated);
+    let c = &found.candidates[0];
+    assert_eq!(c.merge_method, Some(MergeMethod::Squash));
+    assert_eq!(c.mergeable, Mergeability::Unknown);
+    assert_eq!(c.checks, Some(ChecksRollup::Pending));
+    assert_eq!(c.unresolved_threads, 1);
+    assert!(c.threads_truncated);
+    assert_eq!(c.unsigned_commits, 2);
+    assert_eq!(c.review_decision, Some(ReviewDecision::ReviewRequired));
+    assert_eq!(c.summary.base_ref.as_deref(), Some("main"));
+    assert_eq!(c.default_branch.as_deref(), Some("main"));
+}
+
+#[tokio::test]
+async fn marks_the_checks_unreadable_when_the_token_is_refused_them() {
+    let (_, gh) = capture(json!({
+        "data": { "search": { "issueCount": 1, "nodes": [merge_candidate_node(json!({
+            "head": { "nodes": [{ "commit": { "statusCheckRollup": null } }] }
+        }))] } },
+        "errors": [{ "type": "FORBIDDEN", "message": "no",
+            "path": ["search", "nodes", 0, "head", "nodes", 0, "commit", "statusCheckRollup"] }]
+    }));
+    let found = gh.search_merge_candidates("is:pr", 50).await.unwrap();
+    assert_eq!(found.candidates[0].checks, Some(ChecksRollup::Unreadable));
+}
+
+#[tokio::test]
+async fn reads_a_base_branchs_rules_from_rulesets_and_skips_a_forks_same_named_branch() {
+    let (calls, gh) = capture(json!({ "data": { "b0": { "ref": {
+        "branchProtectionRule": null,
+        "rules": { "nodes": [
+            { "type": "REQUIRED_SIGNATURES", "parameters": null },
+            { "type": "PULL_REQUEST", "parameters": { "requireCodeOwnerReview": true } }
+        ] },
+        "associatedPullRequests": { "nodes": [
+            { "number": 8, "headRefName": "lower", "isCrossRepository": true },
+            { "number": 9, "headRefName": "lower", "isCrossRepository": false }
+        ] }
+    } }, "b1": { "ref": null } } }));
+    let branch = |b: &str| BranchRef {
+        owner: "o".into(),
+        repo: "r".into(),
+        branch: b.into(),
+    };
+    let facts = gh
+        .base_branch_facts(&[branch("lower"), branch("gone")])
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.all()[0].1["variables"]["b0"],
+        json!("refs/heads/lower")
+    );
+    assert_eq!(
+        facts,
+        vec![
+            Some(BaseBranchFacts {
+                requires_signatures: true,
+                requires_code_owner_review: true,
+                open_pr_on_branch: Some(9),
+            }),
+            None,
+        ]
     );
 }
 

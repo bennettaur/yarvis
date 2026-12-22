@@ -510,10 +510,17 @@ task. So it is strict:
 - It refuses an issue whose edit history includes anyone not on the author
   list.
 - Comments and linked issues or pages never go into the brief.
-- It refuses issues created by factory sessions or by unattended agents, such as
-  the `project-manager` specialist. For that, Yarvis starts recording the ids of
-  issues its own tools create. Issues filed through `file_yarvis_issue`, which always asks you,
-  are fine.
+- It refuses issues that unattended agents, such as the `project-manager`
+  specialist, opened or edited through Yarvis's own issue tools. Yarvis records
+  where each issue `create_repo_issue` opens came from (`factory_created_issues`,
+  with a pending row written before the call) and each edit an unwatched turn
+  makes through `update_repo_issue` (`factory_issue_edits`). A chat call counts
+  as the user's only when they confirmed it or the turn read nothing untrusted.
+  Issues filed through `file_yarvis_issue`, which always asks you, are fine.
+- It does not refuse an issue a factory session filed or edited with its own
+  `gh`: that runs with the user's login and GitHub records it as theirs. The
+  `fed_confirm` request, which shows the copied ticket before anything builds,
+  is the control for that, and a line may turn it off only with a label filter.
 
 Your account is the author for anything that runs with your GitHub login, so
 "authored by you" is a weaker check than it sounds. See
@@ -816,17 +823,35 @@ either with the same code plus a WebAuthn wrapper.
    key, with an attestation where the platform gives one. The private key
    never leaves the chip.
 2. **Asking.** You tap Approve. The server makes a challenge: a single-use
-   nonce, the repo, the PR number, the head SHA, the action (approve or merge)
-   and an expiry about 2 minutes out. It stores the challenge.
+   nonce, the repo, the PR number, the head SHA, the base branch, the action
+   and an expiry about 2 minutes out. It stores the challenge. The base branch
+   is signed because an approval of a PR into a feature branch would otherwise
+   still count after the PR was pointed at main.
 3. **Signing.** The client shows what it is about to sign, and a successful
    biometric or security-key touch unlocks one signature over it.
 4. **Checking.** The server checks the signature against the registered key,
    that the nonce is unused and unexpired, and that the PR's head is still the
    signed SHA. It posts the signed approval to the PR and has the bot approve.
-5. **CI verifies it too.** A required GitHub Action checks the posted
-   signature against the public keys committed in the repo, and fails unless
-   the signed SHA is the PR's head. So a compromised yarvis-server, which
-   holds the app's key, still can't produce an approval that passes.
+5. **CI verifies it too.** A GitHub Action checks the posted signature against
+   the public keys committed in the repo, and sets a required status on the
+   signed SHA. A PR whose head is any other commit doesn't have it. So a
+   compromised yarvis-server, which holds the app's key, still can't produce
+   an approval that passes. The status comes from a second GitHub App that can
+   do nothing else, whose key only that workflow can read. GitHub Actions' own
+   token wouldn't do, since a workflow on any branch could set the same status.
+   This holds only while neither the server nor your sessions have a GitHub
+   token that can edit the repo's rulesets or environments, which an owner's
+   classic `repo` token can.
+
+The server side of steps 2 to 4 and the Action are built. No client can sign
+yet, and the status isn't required until the setup in
+[development.md](development.md#signed-approvals) is done.
+
+Factory PRs: one needs a signature only on a repo set to require one
+(`repos.require_signed_approval`, off by default), and changing that setting
+needs a fresh sign-in. The posted comment shows the address of the page you
+signed from, since WebAuthn signs it. On a public repo, signing from a tailnet
+address makes that hostname public; signing on `localhost` doesn't.
 
 The web is weaker in two ways:
 
@@ -843,9 +868,12 @@ The web is weaker in two ways:
   it. The server asks for attestation at registration and accepts only
   authenticators known to be device-bound, so every client works the same
   way as the phone: one key, held by one device. Synced passkeys are
-  refused. I haven't checked whether Chrome can be made to create a
-  non-synced platform passkey on a Mac or Windows machine; if it can't, the
-  web path means a security key.
+  refused. For now the web path means a security key: the server pins the
+  YubiKey and Google Titan FIDO attestation CAs and accepts only `packed`
+  attestation that chains to one (`security_keys/webauthn.rs`). A key signs
+  only from the origin it was registered from (`localhost`, or an HTTPS origin
+  in `auth.origins`), so approving from a tailnet name needs a key
+  registered there.
 
 Why this shape:
 
@@ -866,7 +894,10 @@ Why this shape:
 
 Registering a key is the root of trust, so a new client is approved by one
 already registered, or registered in person on the Mac with a TOTP code.
-Adding a public key to the repo is itself a PR that needs a signed approval.
+The server itself only asks for a fresh admin sign-in or TOTP code before it
+stores a key, since its table isn't what the Action trusts: the key file on
+the base branch is, and adding a public key to the repo is itself a PR that
+needs a signed approval.
 Register at least two, such as the phone and the Mac, so losing one doesn't
 leave you unable to merge.
 

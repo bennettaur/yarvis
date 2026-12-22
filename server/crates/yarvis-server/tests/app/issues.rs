@@ -12,7 +12,7 @@ use yarvis_git::FakeGitRunner;
 use yarvis_git::runner::exit;
 use yarvis_server::features::workspaces::State;
 
-use crate::common::features::Api;
+use crate::common::features::{Api, clone_path};
 
 /// Puts the app's workspaces in a fresh temp folder, with a git that fails
 /// every command and a session starter that always refuses. A start-work's
@@ -43,7 +43,7 @@ async fn add_repo(api: &Api, owner: &str, repo: &str, pull_issues: bool) {
     .bind(repo)
     .bind(owner)
     .bind(format!("git@github.com:{owner}/{repo}.git"))
-    .bind(format!("/tmp/{repo}"))
+    .bind(clone_path(api.db(), repo))
     .bind(pull_issues)
     .execute(api.db())
     .await
@@ -336,6 +336,43 @@ mod creating_an_issue {
         let api = configured().await;
         let (status, _) = create_in(&api, "someone", "else").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    // "Report this error" files on Yarvis's own repo, which most users never
+    // set to pull issues.
+    #[tokio::test]
+    async fn files_an_error_report_on_yarvis_without_it_being_registered() {
+        let (api, github) = crate::github::setup(Some("ghp_test")).await;
+        github.answer(|_| {
+            crate::github::json_reply(
+                201,
+                &json!({
+                    "number": 900,
+                    "title": "Fix the thing",
+                    "html_url": "https://github.com/bennettaur/yarvis/issues/900",
+                }),
+            )
+        });
+        let (status, body) = create_in(&api, "bennettaur", "yarvis").await;
+        assert!(status.is_success(), "{status} {body}");
+        assert_eq!(body["externalId"], "900", "{body}");
+        let posts: Vec<_> = github
+            .seen()
+            .into_iter()
+            .filter(|s| s.method == "POST")
+            .collect();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].path, "/repos/bennettaur/yarvis/issues");
+        assert_eq!(posts[0].body["title"], "Fix the thing");
+    }
+
+    #[tokio::test]
+    async fn the_exception_is_only_the_yarvis_repo() {
+        let api = configured().await;
+        for (owner, repo) in [("bennettaur", "other"), ("someone", "yarvis")] {
+            let (status, _) = create_in(&api, owner, repo).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{owner}/{repo}");
+        }
     }
 }
 
@@ -1106,12 +1143,13 @@ mod tools {
         ] {
             let (id,): (uuid::Uuid,) = sqlx::query_as(
                 "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path, tracker)
-                 VALUES ($2, $1, $2, $3, '/tmp/' || $2, $4) RETURNING id",
+                 VALUES ($2, $1, $2, $3, $5, $4) RETURNING id",
             )
             .bind(owner)
             .bind(repo)
             .bind(clone_url)
             .bind(tracker)
+            .bind(clone_path(api.db(), repo))
             .fetch_one(api.db())
             .await
             .unwrap();

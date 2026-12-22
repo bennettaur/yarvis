@@ -351,9 +351,9 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                 )
                 if (long) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Show all") }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onAnswer(true) }) { Text("Approve") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 OutlinedButton(onClick = { onAnswer(false) }) { Text("Deny") }
+                Button(onClick = { onAnswer(true) }) { Text("Approve") }
             }
         }
     }

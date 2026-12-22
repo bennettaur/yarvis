@@ -67,12 +67,11 @@ struct HeadsDownQuestionCard: View {
         let id = question.id
         HStack {
             if question.isApproval {
-                Button("Approve this call") { run { try await $0.answerHeadsDownQuestion(id: id, choice: "approve") } }
-                    .buttonStyle(.borderedProminent)
                 let denyWith = denialDirections(directions)
                 Button(denyWith == nil ? "Deny" : "Deny with directions") {
                     run { try await $0.answerHeadsDownQuestion(id: id, choice: "deny", answer: denyWith) }
                 }
+                Spacer()
                 if let tool = question.mcpTool {
                     Button("Always allow \(question.mcpToolName ?? tool) in heads-down mode") {
                         run {
@@ -82,6 +81,8 @@ struct HeadsDownQuestionCard: View {
                     }
                     .help("Lets heads-down mode call \(tool) without asking, and approves this call")
                 }
+                Button("Approve this call") { run { try await $0.answerHeadsDownQuestion(id: id, choice: "approve") } }
+                    .buttonStyle(.borderedProminent)
             } else {
                 ForEach(question.options, id: \.self) { option in
                     Button(option) { run { try await $0.answerHeadsDownQuestion(id: id, choice: option) } }

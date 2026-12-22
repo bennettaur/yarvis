@@ -5,7 +5,8 @@
 //!
 //! Each PR's row in `review_preps` records the workspace it went into and how
 //! verification ended; `review_workspaces.opened_by` records which workspaces
-//! this opened, which are the only ones `archive.rs` archives on its own.
+//! this opened, which `archive.rs` archives once the user approved their PRs
+//! rather than waiting for them to merge or close.
 //!
 //! It never runs the PR's setup script: that runs the PR's code unsandboxed,
 //! and the user's go-ahead is given in the workspace for one script against one

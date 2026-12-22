@@ -281,7 +281,7 @@ pub(crate) fn to_check_item(node: &Value) -> CheckItem {
 
 /// The repo-level merge settings that gate which strategies the merge and
 /// auto-merge UI may offer.
-fn allowed_merge_methods(repo: &Value) -> Vec<MergeMethod> {
+pub(crate) fn allowed_merge_methods(repo: &Value) -> Vec<MergeMethod> {
     let mut methods = Vec::new();
     if truthy(&repo["mergeCommitAllowed"]) {
         methods.push(MergeMethod::Merge);
@@ -562,6 +562,7 @@ pub fn to_stack_entry(node: &Value, pr_ref: PrRef, is_current: bool) -> StackEnt
         url: str_or(&node["url"], ""),
         base_ref: str_or(&node["baseRefName"], ""),
         head_ref: str_or(&node["headRefName"], ""),
+        head_sha: str_or(&node["headRefOid"], ""),
         merged: state == "merged",
         state,
         draft: truthy(&node["isDraft"]),

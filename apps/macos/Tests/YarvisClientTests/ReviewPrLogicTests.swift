@@ -54,6 +54,45 @@ private func gh(_ owner: String, _ repo: String, _ n: Int) -> PrRef { .github(ow
         }
     }
 
+    @Test func readsAnAzureCloneUrlInEveryForm() {
+        for url in [
+            "https://dev.azure.com/acme/Shop/_git/web",
+            "https://acme@dev.azure.com/acme/Shop/_git/web",
+            "git@ssh.dev.azure.com:v3/acme/Shop/web",
+            "https://acme.visualstudio.com/Shop/_git/web.git",
+            "https://acme.visualstudio.com/DefaultCollection/Shop/_git/web",
+            "git@vs-ssh.visualstudio.com:v3/acme/Shop/web",
+            "https://Dev.Azure.com/acme/Shop/_git/web",
+        ] {
+            let remote = azureRemote(url)
+            #expect(remote?.org == "acme" && remote?.project == "Shop" && remote?.repo == "web", "\(url)")
+        }
+        #expect(azureRemote("git@github.com:acme/widgets.git") == nil)
+        #expect(azureRemote("https://dev.azure.com/acme/%2E%2E/_git/web") == nil)
+        #expect(azureRemote("https://dev.azure.com/acme/Shop") == nil)
+        #expect(azureRemote("https://dev.azure.com/acme/My%20Project/_git/web")?.project == "My Project")
+        #expect(azureRemote("git@ssh.dev.azure.com:v3/acme/My%20Project/web")?.project == "My Project")
+    }
+
+    @Test func readsARegisteredRepoProviderFromItsCloneUrlNotItsStoredOwner() {
+        let azure = Repo(id: "a", name: "web", owner: "_git", repo: "web", cloneUrl: "https://dev.azure.com/acme/Shop/_git/web")
+        #expect(KnownRepo(azure) == KnownRepo(owner: "Shop", repo: "web", azureOrg: "acme"))
+        let github = Repo(id: "g", name: "widgets", owner: "acme", repo: "widgets", cloneUrl: "git@github.com:acme/widgets.git")
+        #expect(KnownRepo(github) == KnownRepo(owner: "acme", repo: "widgets"))
+    }
+
+    @Test func resolvesShorthandsForARegisteredAzureRepoToAzurePrs() {
+        let shop = KnownRepo(owner: "Shop", repo: "web", azureOrg: "acme")
+        let azure = PrRef.azure(org: "acme", project: "Shop", repo: "web", prId: 7)
+        #expect(resolvePrLocator("web#7", knownRepos: repos + [shop]) == [azure])
+        #expect(resolvePrLocator("web#7", knownRepos: [KnownRepo(owner: "acme", repo: "web"), shop])
+            == [gh("acme", "web", 7), azure])
+        #expect(resolvePrLocator("shop/WEB#7", knownRepos: [shop]) == [azure])
+        #expect(resolvePrLocator("Shop/web#7", knownRepos: [KnownRepo(owner: "Shop", repo: "web"), shop])
+            == [gh("Shop", "web", 7), azure])
+        #expect(resolvePrLocator("acme/widgets#7", knownRepos: [shop]) == [gh("acme", "widgets", 7)])
+    }
+
     @Test func rejectsLinksThatArentPrs() {
         #expect(resolvePrLocator("https://github.com/acme/widgets/issues/42").isEmpty)
         #expect(resolvePrLocator("https://example.com/acme/widgets/pull/42").isEmpty)
@@ -121,12 +160,48 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
         #expect(mergeControlsFor(nil, status: .readyToMerge) == MergeControls())
     }
 
+    @Test func closeIsOfferedOnlyOnAnOpenGithubPr() {
+        #expect(canClosePr(gh("o", "r", 1), status: .awaitingReview))
+        #expect(canClosePr(gh("o", "r", 1), status: .draft))
+        #expect(!canClosePr(gh("o", "r", 1), status: .merged))
+        #expect(!canClosePr(gh("o", "r", 1), status: .closed))
+        #expect(!canClosePr(.azure(org: "o", project: "p", repo: "r", prId: 1), status: .awaitingReview))
+    }
+
     @Test func conflictState() {
         #expect(prConflictState(detail(hasConflicts: true)) == .conflicts)
         #expect(prConflictState(detail(state: "MERGED", hasConflicts: true)) == .none)
         #expect(prConflictState(detail(mergeable: "UNKNOWN")) == .computing)
         #expect(prConflictState(detail()) == .none)
         #expect(prConflictState(nil) == .none)
+    }
+
+    @Test func mergeabilityRechecksBackOffThenStop() {
+        let delays = (0..<10).compactMap { mergeabilityRecheckDelay(attempt: $0) }
+        #expect(delays == [3, 6, 12, 24, 48, 60])
+        #expect(mergeabilityRecheckDelay(attempt: 6) == nil)
+        #expect(mergeabilityRecheckDelay(attempt: -1) == nil)
+    }
+
+    @Test func mergePinsTheFullHeadOnScreenOrRefuses() {
+        let sha = String(repeating: "a", count: 40)
+        #expect(resolveMergePin(head: sha, refusal: nil) == .pinned(sha))
+        #expect(resolveMergePin(head: "abc1234", refusal: nil) == .refused("There's no reviewed commit to merge yet."))
+        #expect(resolveMergePin(head: nil, refusal: nil) == .refused("There's no reviewed commit to merge yet."))
+        #expect(resolveMergePin(head: nil, refusal: "Only part of the diff loaded.") == .refused("Only part of the diff loaded."))
+    }
+
+    @Test func mergeConfirmationNamesTheTargetAndThePinnedCommit() {
+        let head = "0123456789abcdef0123456789abcdef01234567"
+        let merge = mergeConfirmation(.merge, method: .squash, pr: "widgets#4", baseRef: "main", head: head)
+        #expect(merge.title == "Merge widgets#4 into main?")
+        #expect(merge.message.hasPrefix("Squash and merge."))
+        #expect(merge.message.contains("0123456"))
+        #expect(merge.action == "Merge")
+        let auto = mergeConfirmation(.enableAutoMerge, method: .rebase, pr: "widgets#4", baseRef: "", head: head)
+        #expect(auto.title == "Enable auto-merge for widgets#4?")
+        #expect(auto.message.contains("the base branch"))
+        #expect(auto.message.contains("0123456"))
     }
 
     @Test func newCommitsOnlyOnceTheCheckoutIsReadyAndBehind() {
@@ -141,6 +216,21 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
 }
 
 @Suite struct PrChecksAndReviewersTests {
+    @Test func onlyAFailedGithubCheckRunHasALogToView() {
+        let gh = PrRef.github(owner: "o", repo: "r", number: 1)
+        let az = PrRef.azure(org: "a", project: "p", repo: "r", prId: 1)
+        var failed = check("COMPLETED", "FAILURE", name: "test")
+        failed.checkRunId = 7
+        #expect(checkLogRunId(gh, failed) == 7)
+        #expect(checkLogRunId(az, failed) == nil)
+        #expect(checkLogRunId(nil, failed) == nil)
+        var cancelled = failed
+        cancelled.conclusion = "CANCELLED"
+        #expect(checkLogRunId(gh, cancelled) == nil)
+        // A commit status has no run.
+        #expect(checkLogRunId(gh, check("COMPLETED", "FAILURE", name: "ci/legacy")) == nil)
+    }
+
     @Test func checkLinesStripControlCharactersAndUnsafeLinks() {
         let checks = [
             check("COMPLETED", "SUCCESS", url: "https://ci/1", name: "build"),
@@ -221,6 +311,13 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
         #expect(shortAgo("2026-11-24T11:15:00Z", now: now) == "45m ago")
         #expect(shortAgo("2026-11-24T07:00:00Z", now: now) == "5h ago")
         #expect(shortAgo("2026-11-21T12:00:00Z", now: now) == "3d ago")
+    }
+
+    @Test func workspacesListNewestFirstHoweverRecentlyOthersWereOpened() {
+        let old = ReviewWorkspace(id: "old", name: "Old", createdAt: "2026-10-01", lastOpenedAt: "2026-12-10")
+        let new = ReviewWorkspace(id: "new", name: "New", createdAt: "2026-10-05")
+        let middle = ReviewWorkspace(id: "middle", name: "Middle", createdAt: "2026-10-03", lastOpenedAt: "2026-12-11")
+        #expect(sortedReviewWorkspaces([old, new, middle]).map(\.id) == ["new", "middle", "old"])
     }
 
     @Test func filterPathsNeedsEveryWord() {

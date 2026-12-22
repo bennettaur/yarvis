@@ -1140,6 +1140,11 @@ function MustReadItem({
         className="text-xs"
         onOpen={onOpen}
       />
+      {entry.purpose && (
+        <Labelled label="What it does:" tone="text-zinc-300">
+          {entry.purpose}
+        </Labelled>
+      )}
       <Labelled label="Answer while reading:" tone="text-zinc-300">
         {entry.reason}
       </Labelled>

@@ -66,6 +66,47 @@ class WorkspaceRulesTest {
     }
 
     @Test
+    fun `PR counts cover every state, most pressing first`() {
+        val counts = prGlanceCounts(
+            listOf(
+                WorkspaceRepoPr(prNumber = 1, prState = "closed"),
+                WorkspaceRepoPr(prNumber = 2, prState = "merged"),
+                WorkspaceRepoPr(prNumber = 3, isDraft = true),
+                WorkspaceRepoPr(prNumber = 4),
+                WorkspaceRepoPr(prNumber = 5, mergeable = "blocked", reviewDecision = "approved"),
+                WorkspaceRepoPr(prNumber = 6, checkRollup = "pending"),
+                WorkspaceRepoPr(prNumber = 7, mergeable = "clean", reviewDecision = "approved"),
+                WorkspaceRepoPr(prNumber = 8, reviewDecision = "changes_requested"),
+                WorkspaceRepoPr(prNumber = 9, checkRollup = "failure"),
+                WorkspaceRepoPr(prNumber = 10, mergeable = "dirty"),
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                PrGlance.Conflicts, PrGlance.ChecksFailing, PrGlance.ChangesRequested, PrGlance.ReadyToMerge,
+                PrGlance.ChecksRunning, PrGlance.Approved, PrGlance.Open, PrGlance.Draft, PrGlance.Merged, PrGlance.Closed,
+            ).map { it to 1 },
+            counts,
+        )
+    }
+
+    @Test
+    fun `more than three PRs fold behind the main one`() {
+        val prs = listOf(
+            WorkspaceRepoPr(prNumber = 9),
+            WorkspaceRepoPr(prNumber = 8, prState = "merged"),
+            WorkspaceRepoPr(prNumber = 7, prState = "merged"),
+            WorkspaceRepoPr(prNumber = 6, checkRollup = "failure"),
+        )
+
+        assertEquals(FoldedPrs(prs.take(3), emptyList()), foldPrs(prs.take(3)))
+        assertEquals(FoldedPrs(prs.take(3), emptyList()), foldPrs(prs.take(3) + WorkspaceRepoPr(prNumber = null)))
+        assertEquals(FoldedPrs(prs.take(1), prs.drop(1)), foldPrs(prs))
+        assertEquals(listOf(PrGlance.ChecksFailing to 1, PrGlance.Merged to 2), prGlanceCounts(prs.drop(1)))
+    }
+
+    @Test
     fun `check counts read as passed, failed and running`() {
         val checks = dev.yarvis.android.api.PrCheckCounts(total = 4, success = 2, failure = 1, pending = 1)
 

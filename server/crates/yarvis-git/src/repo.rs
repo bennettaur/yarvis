@@ -125,9 +125,13 @@ pub async fn fetch_remote(
     runner: &dyn GitRunner,
     primary_clone_path: &Path,
 ) -> Result<(), GitError> {
+    // Hooks off: a sync, pull or push fetches right before it writes, and the
+    // fetch fires `reference-transaction` like any other ref update.
+    let mut args = HOOKS_OFF.to_vec();
+    args.extend(["fetch", "origin", "--prune"]);
     git(
         runner,
-        &["fetch", "origin", "--prune"],
+        &args,
         Some(primary_clone_path),
         Some(NETWORK_TIMEOUT),
         None,
@@ -235,20 +239,19 @@ pub async fn worktree_status(
     // `-z` turns off the quoting `--porcelain` applies to names with spaces or
     // non-ASCII characters. It also reverses the rename fields: entries are
     // "XY <path>\0", and a rename or copy adds "<original>\0" after the new path.
-    let porcelain = git(
-        runner,
-        &without_hooks_or_lfs(&[
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=no",
-            "--ignore-submodules=all",
-        ]),
-        Some(worktree_path),
-        None,
-        None,
-    )
-    .await?;
+    // Hooks and the LFS filter are off: status rewrites the index when it
+    // refreshes it, which fires `post-index-change`, and runs the clean filter
+    // on files whose stat data changed.
+    let mut args = HOOKS_OFF.to_vec();
+    args.extend(LFS_FILTER_OFF);
+    args.extend([
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=no",
+        "--ignore-submodules=all",
+    ]);
+    let porcelain = git(runner, &args, Some(worktree_path), None, None).await?;
     let fields: Vec<&str> = porcelain.split('\0').filter(|f| !f.is_empty()).collect();
     let mut dirty_files = Vec::new();
     let mut i = 0;
@@ -308,6 +311,27 @@ pub async fn worktree_status(
     })
 }
 
+/// Turns the repo's hooks off for one command. A worktree is shared with an
+/// agent session that can write a hook manager's config (`lefthook.yml`,
+/// `.husky/`), and the server's git runs outside that session's sandbox, so a
+/// hook here would run whatever the session put there with the user's full
+/// access.
+const HOOKS_OFF: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+
+/// Turns the LFS filter off for one command that checks files out. A
+/// `.gitattributes` in the worktree picks the filters, untracked ones
+/// included, and git-lfs would fetch from whatever host a `.lfsconfig` there
+/// names, past the session's network allowlist. Blank commands turn it off;
+/// `required=false` keeps the checkout from failing without it.
+const LFS_FILTER_OFF: [&str; 6] = [
+    "-c",
+    "filter.lfs.process=",
+    "-c",
+    "filter.lfs.smudge=",
+    "-c",
+    "filter.lfs.required=false",
+];
+
 /// The outcome of merging a base branch into a worktree's branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeOutcome {
@@ -319,75 +343,24 @@ pub enum MergeOutcome {
     },
 }
 
-/// Git options for commands the server runs outside a workspace agent's
-/// sandbox on files the agent can write. Hook managers read their commands from
-/// the worktree, so hooks are off. A branch's `.gitattributes` picks the
-/// filters, and git-lfs would fetch from a host the branch's `.lfsconfig` names,
-/// past the sandbox's network allowlist. Blank commands turn the filter off;
-/// `required=false` keeps the checkout from failing without it.
-const NO_HOOKS_OR_LFS: [&str; 8] = [
-    "-c",
-    "core.hooksPath=/dev/null",
-    "-c",
-    "filter.lfs.process=",
-    "-c",
-    "filter.lfs.smudge=",
-    "-c",
-    "filter.lfs.required=false",
-];
-
-fn without_hooks_or_lfs<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    [&NO_HOOKS_OR_LFS[..], args].concat()
-}
-
-/// Whether the worktree's commit or the fetched base turns on the LFS filter in
-/// a `.gitattributes`.
-pub async fn uses_lfs(
-    runner: &dyn GitRunner,
-    worktree_path: &Path,
-    base_branch: &str,
-) -> Result<bool, GitError> {
-    let base = remote_ref(base_branch);
-    let args = [
-        "grep",
-        "-q",
-        "-E",
-        "^[[:space:]]*[^#[:space:]].*filter=lfs",
-        "HEAD",
-        &base,
-        "--",
-        // Matches the file in any folder.
-        "*.gitattributes",
-    ];
-    let result = probe(runner, &args, worktree_path).await?;
-    match result.exit_code {
-        0 => Ok(true),
-        1 => Ok(false),
-        code => Err(GitError::Failed {
-            args: args.join(" "),
-            code,
-            stderr: result.stderr.trim().to_string(),
-        }),
-    }
-}
-
-/// Merges `origin/<base_branch>` into whatever the worktree has checked out.
-/// Fetch the base first or this merges a stale ref.
+/// Merges `origin/<base_branch>` into whatever the worktree has checked out,
+/// with the repo's hooks and the LFS filter off. Fetch the base first or this
+/// merges a stale ref.
 ///
 /// A conflicted merge is left in the worktree rather than aborted: an agent
 /// session started there needs the conflict markers to resolve them, and a
 /// caller that wanted the branch untouched can check [`worktree_status`]
 /// first. A merge that fails for any other reason is an error, since only
 /// conflicts have a defined half-done state.
-///
-/// Hooks and the LFS filter are off, see [`NO_HOOKS_OR_LFS`].
 pub async fn merge_base_into_worktree(
     runner: &dyn GitRunner,
     worktree_path: &Path,
     base_branch: &str,
 ) -> Result<MergeOutcome, GitError> {
     let base = remote_ref(base_branch);
-    let args = without_hooks_or_lfs(&["merge", "--no-edit", &base]);
+    let mut args = HOOKS_OFF.to_vec();
+    args.extend(LFS_FILTER_OFF);
+    args.extend(["merge", "--no-edit", &base]);
     let result = probe(runner, &args, worktree_path).await?;
     if result.exit_code == 0 {
         // The hardened runner pins LC_ALL=C, so this message isn't translated.
@@ -400,19 +373,15 @@ pub async fn merge_base_into_worktree(
         );
     }
 
-    let conflicted = git(
-        runner,
-        &without_hooks_or_lfs(&[
-            "diff",
-            "--name-only",
-            "--diff-filter=U",
-            "--ignore-submodules=all",
-        ]),
-        Some(worktree_path),
-        None,
-        None,
-    )
-    .await?;
+    let mut args = HOOKS_OFF.to_vec();
+    args.extend(LFS_FILTER_OFF);
+    args.extend([
+        "diff",
+        "--name-only",
+        "--diff-filter=U",
+        "--ignore-submodules=all",
+    ]);
+    let conflicted = git(runner, &args, Some(worktree_path), None, None).await?;
     let files: Vec<String> = conflicted
         .split('\n')
         .filter(|l| !l.is_empty())
@@ -428,22 +397,109 @@ pub async fn merge_base_into_worktree(
     )))
 }
 
-/// Pushes the branch to origin and sets it as upstream. No hooks run, so LFS
-/// objects aren't uploaded: check [`uses_lfs`] first.
+/// Pushes the branch to origin and sets it as upstream, with the repo's hooks
+/// off. That includes git-lfs's `pre-push`, so a repo that stores files in
+/// LFS would push pointers with no objects behind them: check
+/// [`tracks_lfs_files`] first.
 pub async fn push_branch(
     runner: &dyn GitRunner,
     worktree_path: &Path,
     branch: &str,
 ) -> Result<(), GitError> {
+    let mut args = HOOKS_OFF.to_vec();
+    args.extend(["push", "--set-upstream", "origin", branch]);
     git(
         runner,
-        &without_hooks_or_lfs(&["push", "--set-upstream", "origin", branch]),
+        &args,
         Some(worktree_path),
         Some(NETWORK_TIMEOUT),
         None,
     )
     .await?;
     Ok(())
+}
+
+/// What fast-forwarding a worktree to its remote branch did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FastForward {
+    /// The checkout already has every commit the remote branch has.
+    UpToDate,
+    FastForwarded,
+    /// The checkout and the remote branch each have commits the other lacks,
+    /// so only a merge or a rebase could bring them together. Nothing was
+    /// changed.
+    Diverged,
+}
+
+/// Fast-forwards whatever the worktree has checked out to
+/// `origin/<branch>`, never merging, with the repo's hooks and the LFS filter
+/// off. Fetch first or this moves to a stale ref.
+///
+/// Git refuses a fast-forward that would overwrite uncommitted changes, which
+/// comes back as an error rather than a half-done state.
+pub async fn fast_forward_worktree(
+    runner: &dyn GitRunner,
+    worktree_path: &Path,
+    branch: &str,
+) -> Result<FastForward, GitError> {
+    let target = remote_ref(branch);
+    // `--is-ancestor` answers 0 for yes and 1 for no; anything else is git
+    // failing to answer, which mustn't read as either.
+    let is_ancestor = |a: &str, b: &str| {
+        let (a, b) = (a.to_string(), b.to_string());
+        async move {
+            let result = probe(
+                runner,
+                &["merge-base", "--is-ancestor", &a, &b],
+                worktree_path,
+            )
+            .await?;
+            match result.exit_code {
+                0 => Ok(true),
+                1 => Ok(false),
+                code => Err(GitError::Failed {
+                    args: format!("merge-base --is-ancestor {a} {b}"),
+                    code,
+                    stderr: result.stderr.trim().to_string(),
+                }),
+            }
+        }
+    };
+    if is_ancestor(&target, "HEAD").await? {
+        return Ok(FastForward::UpToDate);
+    }
+    if !is_ancestor("HEAD", &target).await? {
+        return Ok(FastForward::Diverged);
+    }
+    let mut args = HOOKS_OFF.to_vec();
+    args.extend(LFS_FILTER_OFF);
+    args.extend(["merge", "--ff-only", &target]);
+    git(runner, &args, Some(worktree_path), None, None).await?;
+    Ok(FastForward::FastForwarded)
+}
+
+/// Whether a `.gitattributes` file anywhere in any of `revisions` sends
+/// files through Git LFS. Yarvis runs git with hooks off, and LFS needs its
+/// hooks to upload and its filter to download, so a pull or push for such a
+/// repo would publish or check out pointer files in place of the content.
+pub async fn tracks_lfs_files(
+    runner: &dyn GitRunner,
+    worktree_path: &Path,
+    revisions: &[&str],
+) -> Result<bool, GitError> {
+    let mut args = vec!["grep", "--quiet", "--fixed-strings", "filter=lfs"];
+    args.extend(revisions);
+    args.extend(["--", ":(glob)**/.gitattributes"]);
+    let result = probe(runner, &args, worktree_path).await?;
+    match result.exit_code {
+        0 => Ok(true),
+        1 => Ok(false),
+        code => Err(GitError::Failed {
+            args: args.join(" "),
+            code,
+            stderr: result.stderr.trim().to_string(),
+        }),
+    }
 }
 
 /// Fetches the latest default branch into its remote-tracking ref. No
@@ -729,8 +785,9 @@ pub struct NewWorktreeBranch<'a> {
 }
 
 /// Creates a worktree at `worktree_path` on a new local branch, started from
-/// `origin/<start_point>`. Hooks and the LFS filter are off, see
-/// [`NO_HOOKS_OR_LFS`]: the checkout can be a branch an agent pushed.
+/// `origin/<start_point>`. The repo's hooks and the LFS filter are off: the
+/// checkout can be a branch an agent pushed, and a post-checkout hook driven
+/// by its files would run outside the agent's sandbox.
 pub async fn add_worktree_without_hooks(
     runner: &dyn GitRunner,
     primary_clone_path: &Path,
@@ -747,7 +804,22 @@ pub async fn add_worktree_without_hooks(
     .await?;
     let path = worktree_path.to_string_lossy();
     let start = remote_ref(new.start_point);
-    let mut args = without_hooks_or_lfs(&["worktree", "add"]);
+    let mut args = vec![
+        "-c",
+        "core.hooksPath=/dev/null",
+        // A branch's .gitattributes picks the filters, and git-lfs would fetch
+        // from a host the branch's .lfsconfig names, past the sandbox's network
+        // allowlist. Blank commands turn the filter off; `required=false` keeps
+        // the checkout from failing without it.
+        "-c",
+        "filter.lfs.process=",
+        "-c",
+        "filter.lfs.smudge=",
+        "-c",
+        "filter.lfs.required=false",
+        "worktree",
+        "add",
+    ];
     if new.track {
         args.push("--track");
     }

@@ -65,7 +65,13 @@ function mergeUnblocked(mergeable: string | null): boolean {
   return (mergeable ?? "").toLowerCase() === "clean";
 }
 
-export function prGlance(pr: WorkspaceSummaryPr): PrGlance {
+/** What the verdict is read off, which a list row and a workspace repo's PR both carry. */
+type PrGlanceFields = Pick<
+  WorkspaceSummaryPr,
+  "prState" | "isDraft" | "mergeable" | "checkRollup" | "reviewDecision"
+>;
+
+export function prGlance(pr: PrGlanceFields): PrGlance {
   // A row only reaches here with a PR number, so an unset state is a provider
   // that didn't say — which for a PR that exists means open.
   const state = (pr.prState ?? "open").toLowerCase();
@@ -107,6 +113,37 @@ const GLANCE_BADGES: Record<PrGlance, { icon: string; label: string; className: 
   no_pr: { icon: "·", label: "no pull request yet", className: "text-zinc-600" },
   unknown: { icon: "?", label: "status unavailable", className: "text-zinc-500" },
 };
+
+/**
+ * What the user would act on first, down to what needs nothing. Holds every
+ * state {@link prGlance} returns; the others belong to stack layers only.
+ */
+const MOST_PRESSING_FIRST: PrGlance[] = [
+  "conflicts",
+  "checks_failing",
+  "changes_requested",
+  "ready_to_merge",
+  "checks_running",
+  "approved",
+  "open",
+  "draft",
+  "merged",
+  "closed",
+];
+
+/** How many PRs are in each state, most pressing first, leaving out empty states. */
+export function prGlanceCounts(
+  prs: PrGlanceFields[],
+): { glance: PrGlance; icon: string; status: string; className: string; count: number }[] {
+  const glances = prs.map(prGlance);
+  return MOST_PRESSING_FIRST.map((glance) => ({
+    glance,
+    icon: GLANCE_BADGES[glance].icon,
+    status: GLANCE_BADGES[glance].label,
+    className: GLANCE_BADGES[glance].className,
+    count: glances.filter((g) => g === glance).length,
+  })).filter((state) => state.count > 0);
+}
 
 /** The icon, color and tooltip text for one PR's list-row badge. */
 export function prGlanceBadge(pr: WorkspaceSummaryPr): PrGlanceBadge {

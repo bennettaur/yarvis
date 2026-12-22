@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SidecarError } from "../lib/api";
 import { useOmniChatContext } from "../lib/omniChatContext";
 import { addStar, removeStar } from "../lib/pr/api";
@@ -34,8 +34,10 @@ import {
 } from "../lib/resourceCache";
 import DeleteFilterButton from "./DeleteFilterButton";
 import PrDetailView from "./PrDetailView";
+import MergeQueueSection from "./pr/MergeQueueSection";
 import PrGroupedList from "./pr/PrGroupedList";
 import PrLocator from "./pr/PrLocator";
+import PrRecentlyViewed from "./pr/PrRecentlyViewed";
 import PrReviewingList from "./pr/PrReviewingList";
 import RefreshingIndicator from "./RefreshingIndicator";
 
@@ -149,6 +151,9 @@ async function loadProviderLists(provider: Provider): Promise<ProviderLists> {
   };
 }
 
+const filterChipClass = (active: boolean) =>
+  active ? "font-medium text-sky-400" : "hover:text-zinc-100";
+
 /**
  * The "Reviewing" tab is GitHub-only: it needs both the user's GitHub
  * comment/review history and a per-PR view of their own reviews, neither of
@@ -190,6 +195,14 @@ export default function PrsPanel({
   const [provider, setProvider] = useState<Provider>(restoredPlace.provider);
   const [activeTab, setActiveTab] = useState<PrsTabKey>(restoredPlace.tab);
   const [filterResults, setFilterResults] = useState<PrSummary[] | null>(null);
+  // The saved filter whose PRs are on show, so its chip can say so and a
+  // finished search can't land under a filter the user has since moved off.
+  const [activeFilterId, setActiveFilterId] = useState<string | null>(null);
+  const [filterLoading, setFilterLoading] = useState(false);
+  const [filterError, setFilterError] = useState<string | null>(null);
+  const filterRun = useRef(0);
+  // The same id as `activeFilterId`, readable from callbacks that outlive a render.
+  const activeFilterIdRef = useRef<string | null>(null);
   const [newGhFilter, setNewGhFilter] = useState({ name: "", query: "" });
   const [newAzFilter, setNewAzFilter] = useState<{
     name: string;
@@ -302,6 +315,15 @@ export default function PrsPanel({
     onRequestConsumed?.();
   }, [requestedPr, onRequestConsumed]);
 
+  const clearFilter = useCallback(() => {
+    filterRun.current++;
+    activeFilterIdRef.current = null;
+    setActiveFilterId(null);
+    setFilterResults(null);
+    setFilterLoading(false);
+    setFilterError(null);
+  }, []);
+
   /**
    * User-initiated provider switch. Resets the selection and filter results
    * because they belong to the old provider. Provider state changes from other
@@ -309,21 +331,28 @@ export default function PrsPanel({
    * `selected`, so e.g. `requestedPr` lands on the detail view even when the
    * background list-fetch effect re-runs after the availability probe resolves.
    */
-  const selectProvider = useCallback((p: Provider) => {
-    setProvider(p);
-    setSelected(null);
-    setFilterResults(null);
-  }, []);
+  const selectProvider = useCallback(
+    (p: Provider) => {
+      setProvider(p);
+      setSelected(null);
+      clearFilter();
+    },
+    [clearFilter],
+  );
 
-  // A PR opened from the locator can belong to either provider, so the toggle
-  // follows it. Only to a provider whose probe passed, though: switching to one
-  // that hasn't would have the effect below switch back and drop the PR.
+  // A PR opened from the locator or the recently viewed list can belong to
+  // either provider, so the toggle follows it. Only to a provider whose probe
+  // passed, though: switching to one that hasn't would have the effect below
+  // switch back and drop the PR.
   const openLocatedPr = useCallback(
     (pr: PrSummary) => {
-      if (availableProviders.has(pr.ref.provider)) setProvider(pr.ref.provider);
+      if (availableProviders.has(pr.ref.provider) && pr.ref.provider !== provider) {
+        setProvider(pr.ref.provider);
+        setFilterResults(null);
+      }
       setSelected(pr);
     },
-    [availableProviders],
+    [availableProviders, provider],
   );
 
   // Once probing is done, if the user is sitting on a provider that turned out
@@ -371,31 +400,65 @@ export default function PrsPanel({
 
   const isStarred = useCallback((pr: PrSummary) => starredKeys.has(refKey(pr.ref)), [starredKeys]);
 
-  const runGhFilter = useCallback(async (query: string) => {
-    setFilterResults(await ghSearch(query));
+  const runFilter = useCallback(async (id: string, search: () => Promise<PrSummary[]>) => {
+    const run = ++filterRun.current;
+    activeFilterIdRef.current = id;
+    setActiveFilterId(id);
+    setFilterLoading(true);
+    setFilterError(null);
+    try {
+      const found = await search();
+      if (run === filterRun.current) setFilterResults(found);
+    } catch (e) {
+      if (run !== filterRun.current) return;
+      setFilterResults(null);
+      setFilterError(e instanceof Error ? e.message : "The filter's search failed.");
+    } finally {
+      if (run === filterRun.current) setFilterLoading(false);
+    }
   }, []);
 
-  const runAzFilter = useCallback(async (scope: "mine" | "review", project: string | null) => {
-    setFilterResults(await azSearch(scope, project ?? undefined));
-  }, []);
+  const runGhFilter = useCallback(
+    (f: GhFilter) => runFilter(f.id, () => ghSearch(f.query)),
+    [runFilter],
+  );
+
+  const runAzFilter = useCallback(
+    (f: AzFilter) => runFilter(f.id, () => azSearch(f.scope, f.project ?? undefined)),
+    [runFilter],
+  );
 
   const addGhFilter = useCallback(async () => {
     if (!newGhFilter.name.trim() || !newGhFilter.query.trim()) return;
-    await ghCreateFilter(newGhFilter.name.trim(), newGhFilter.query.trim());
-    setNewGhFilter({ name: "", query: "" });
-    await listsRes.refresh();
-  }, [newGhFilter, listsRes.refresh]);
+    const run = filterRun.current;
+    try {
+      const created = await ghCreateFilter(newGhFilter.name.trim(), newGhFilter.query.trim());
+      setNewGhFilter({ name: "", query: "" });
+      // Show what the new filter finds, so adding one does something visible —
+      // unless the user moved to another filter or provider while it saved.
+      if (run === filterRun.current) void runGhFilter(created);
+      await listsRes.refresh();
+    } catch (e) {
+      setFilterError(e instanceof Error ? e.message : "Couldn't add the filter.");
+    }
+  }, [newGhFilter, listsRes.refresh, runGhFilter]);
 
   const addAzFilter = useCallback(async () => {
     if (!newAzFilter.name.trim()) return;
-    await azCreateFilter(
-      newAzFilter.name.trim(),
-      newAzFilter.scope,
-      newAzFilter.project.trim() || null,
-    );
-    setNewAzFilter({ name: "", scope: "mine", project: "" });
-    await listsRes.refresh();
-  }, [newAzFilter, listsRes.refresh]);
+    const run = filterRun.current;
+    try {
+      const created = await azCreateFilter(
+        newAzFilter.name.trim(),
+        newAzFilter.scope,
+        newAzFilter.project.trim() || null,
+      );
+      setNewAzFilter({ name: "", scope: "mine", project: "" });
+      if (run === filterRun.current) void runAzFilter(created);
+      await listsRes.refresh();
+    } catch (e) {
+      setFilterError(e instanceof Error ? e.message : "Couldn't add the filter.");
+    }
+  }, [newAzFilter, listsRes.refresh, runAzFilter]);
 
   const visibleProviders = useMemo(
     () => PROVIDERS.filter((p) => availableProviders.has(p.key)),
@@ -454,6 +517,18 @@ export default function PrsPanel({
 
   const listProps = { isStarred, onToggleStar, onReview: setSelected };
 
+  const filterPanel = filterError ? (
+    <p className="text-sm text-red-400">{filterError}</p>
+  ) : filterLoading ? (
+    <p className="text-sm text-zinc-600">Searching…</p>
+  ) : filterResults === null ? (
+    <p className="text-sm text-zinc-600">Pick a filter to list its PRs.</p>
+  ) : filterResults.length === 0 ? (
+    <p className="text-sm text-zinc-600">No PRs match this filter.</p>
+  ) : (
+    <PrGroupedList prs={filterResults} {...listProps} />
+  );
+
   return (
     <div className="h-full overflow-y-auto p-6">
       <div className="space-y-5">
@@ -466,6 +541,8 @@ export default function PrsPanel({
         {azureProblem && <p className="text-sm text-amber-400">{azureProblem}</p>}
 
         <PrLocator onOpen={openLocatedPr} />
+
+        <PrRecentlyViewed providers={availableProviders} onOpen={openLocatedPr} />
 
         <nav className="flex gap-1 border-b border-zinc-800">
           {tabs.map((tab) => {
@@ -488,6 +565,9 @@ export default function PrsPanel({
           })}
         </nav>
 
+        {activeTab === "mine" && provider === "github" && listsReady && (
+          <MergeQueueSection onReview={setSelected} onMerged={() => void listsRes.refresh()} />
+        )}
         {activeTab === "mine" && <PrGroupedList prs={mine} {...listProps} />}
         {activeTab === "review" && <PrGroupedList prs={review} {...listProps} />}
 
@@ -510,14 +590,16 @@ export default function PrsPanel({
                     className="flex items-center gap-1 rounded-md border border-zinc-700 px-2 py-1 text-xs"
                   >
                     <button
-                      onClick={() => void runGhFilter(f.query)}
-                      className="hover:text-zinc-100"
+                      onClick={() => void runGhFilter(f)}
+                      aria-pressed={activeFilterId === f.id}
+                      className={filterChipClass(activeFilterId === f.id)}
                     >
                       {f.name}
                     </button>
                     <DeleteFilterButton
                       onDelete={async () => {
                         await ghDeleteFilter(f.id);
+                        if (activeFilterIdRef.current === f.id) clearFilter();
                         await listsRes.refresh();
                       }}
                     />
@@ -547,7 +629,7 @@ export default function PrsPanel({
                 </button>
               </div>
             </section>
-            {filterResults && <PrGroupedList prs={filterResults} {...listProps} />}
+            {filterPanel}
           </div>
         )}
 
@@ -561,14 +643,16 @@ export default function PrsPanel({
                     className="flex items-center gap-1 rounded-md border border-zinc-700 px-2 py-1 text-xs"
                   >
                     <button
-                      onClick={() => void runAzFilter(f.scope, f.project)}
-                      className="hover:text-zinc-100"
+                      onClick={() => void runAzFilter(f)}
+                      aria-pressed={activeFilterId === f.id}
+                      className={filterChipClass(activeFilterId === f.id)}
                     >
                       {f.name}
                     </button>
                     <DeleteFilterButton
                       onDelete={async () => {
                         await azDeleteFilter(f.id);
+                        if (activeFilterIdRef.current === f.id) clearFilter();
                         await listsRes.refresh();
                       }}
                     />
@@ -609,7 +693,7 @@ export default function PrsPanel({
                 </button>
               </div>
             </section>
-            {filterResults && <PrGroupedList prs={filterResults} {...listProps} />}
+            {filterPanel}
           </div>
         )}
 

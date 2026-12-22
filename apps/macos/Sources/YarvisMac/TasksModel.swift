@@ -89,6 +89,9 @@ final class TasksModel {
     private func act(_ action: () async throws -> Void) async {
         do {
             try await action()
+            // The last failure no longer describes the list, even if the
+            // reload below is overtaken by another.
+            error = nil
             await refresh()
         } catch {
             self.error = error.localizedDescription

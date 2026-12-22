@@ -2,15 +2,70 @@ import Foundation
 
 // MARK: Finding a PR from what the user pasted
 
-/// A registered repo, enough to resolve a bare repo name.
+/// A registered repo, enough to resolve a shorthand. On Azure DevOps `owner`
+/// is the project and `azureOrg` is set; on GitHub it is nil.
 public struct KnownRepo: Sendable, Equatable {
     public var owner: String
     public var repo: String
+    public var azureOrg: String?
 
-    public init(owner: String, repo: String) {
+    public init(owner: String, repo: String, azureOrg: String? = nil) {
         self.owner = owner
         self.repo = repo
+        self.azureOrg = azureOrg
     }
+
+    /// The clone URL decides the provider, as `repoPrRef` in src/lib/repos.ts
+    /// does: the stored owner of an Azure repo is read off the URL's path as if it were
+    /// GitHub's (`_git` for an HTTPS remote), so it can't address an Azure PR.
+    public init(_ repo: Repo) {
+        if let azure = azureRemote(repo.cloneUrl) {
+            self.init(owner: azure.project, repo: azure.repo, azureOrg: azure.org)
+        } else {
+            self.init(owner: repo.owner, repo: repo.repo)
+        }
+    }
+
+    func ref(number: Int) -> PrRef {
+        if let azureOrg { return .azure(org: azureOrg, project: owner, repo: repo, prId: number) }
+        return .github(owner: owner, repo: repo, number: number)
+    }
+}
+
+/// An Azure DevOps clone URL's org, project and repo; nil for any other host.
+/// Reads the forms `parseRepoRemote` in src/lib/repos.ts and the server's
+/// `parse_repo_remote` read: `dev.azure.com/{org}/{project}/_git/{repo}`, SSH
+/// `v3/{org}/{project}/{repo}` and legacy `{org}.visualstudio.com`.
+public func azureRemote(_ cloneUrl: String) -> (org: String, project: String, repo: String)? {
+    var trimmed = cloneUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasSuffix(".git") { trimmed.removeLast(4) }
+    let host: String
+    let path: String
+    if let scp = firstMatch("^[^/]+@([^/:]+):(.+)$", trimmed) {
+        host = scp[1].lowercased()
+        path = scp[2]
+    } else if let url = URLComponents(string: trimmed), let h = url.host {
+        host = h.lowercased()
+        path = url.percentEncodedPath
+    } else {
+        return nil
+    }
+    let azureHost = host == "dev.azure.com" || host == "ssh.dev.azure.com"
+        || host == "vs-ssh.visualstudio.com" || host.hasSuffix(".visualstudio.com")
+    guard azureHost else { return nil }
+    var segments: [String] = []
+    for raw in path.split(separator: "/") {
+        let decoded = String(raw).removingPercentEncoding ?? String(raw)
+        // These would escape their place in the API paths built from them.
+        if isDotSegment(decoded) || decoded.contains("/") || decoded.contains("\\") { return nil }
+        segments.append(decoded)
+    }
+    if segments.first == "v3" && segments.count >= 4 {
+        return (segments[1], segments[2], segments[3])
+    }
+    guard let gitIdx = segments.firstIndex(of: "_git"), gitIdx >= 1, segments.count > gitIdx + 1 else { return nil }
+    let org = host.hasSuffix(".visualstudio.com") ? String(host.split(separator: ".").first ?? "") : segments[0]
+    return (org, segments[gitIdx - 1], segments[gitIdx + 1])
 }
 
 // The server's route validation uses the same character classes, so a
@@ -68,11 +123,15 @@ public func parsePrLink(_ href: String) -> PrRef? {
 
 private func isDotSegment(_ s: String) -> Bool { s == "." || s == ".." }
 
+private func sameName(_ a: String, _ b: String) -> Bool { a.lowercased() == b.lowercased() }
+
 /// The PRs a locator input could mean: a GitHub or Azure link,
 /// `owner/repo#123` (or ` 123`, `/123`), or `repo#123` resolved against the
 /// registered repos. Empty when nothing was recognized; several when a bare
 /// repo name matches several owners, and the user should pick. A bare number
-/// is refused: there is no repo to attach it to.
+/// is refused: there is no repo to attach it to. A shorthand names an Azure
+/// DevOps PR only through a registered Azure repo (`project/repo#123` or
+/// `repo#123`), since no shorthand carries the Azure org.
 public func resolvePrLocator(_ input: String, knownRepos: [KnownRepo] = []) -> [PrRef] {
     let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
@@ -86,11 +145,15 @@ public func resolvePrLocator(_ input: String, knownRepos: [KnownRepo] = []) -> [
     if let ref = parsePrLink(hasScheme ? trimmed : "https://\(trimmed)"), case .azure = ref { return [ref] }
     if let m = firstMatch("^(\(ownerPattern))/(\(repoPattern))(?:/|#|\\s+)#?(\\d+)$", trimmed), let n = Int(m[3]),
        !isDotSegment(m[2]) {
+        // owner/repo means GitHub, registered or not, unless it matches a
+        // registered Azure repo's project/repo. If a GitHub repo is registered
+        // under the same name too, both are offered and the user picks.
+        let registered = knownRepos.filter { sameName($0.owner, m[1]) && sameName($0.repo, m[2]) }
+        if registered.contains(where: { $0.azureOrg != nil }) { return registered.map { $0.ref(number: n) } }
         return [.github(owner: m[1], repo: m[2], number: n)]
     }
     if let m = firstMatch("^(\(repoPattern))(?:#|\\s+)#?(\\d+)$", trimmed), let n = Int(m[2]), !isDotSegment(m[1]) {
-        let name = m[1].lowercased()
-        return knownRepos.filter { $0.repo.lowercased() == name }.map { .github(owner: $0.owner, repo: $0.repo, number: n) }
+        return knownRepos.filter { sameName($0.repo, m[1]) }.map { $0.ref(number: n) }
     }
     return []
 }
@@ -153,6 +216,12 @@ public func mergeControlsFor(_ detail: PrDetail?, status: PrUiStatus) -> MergeCo
     return MergeControls(merge: merge, enableAuto: !merge && detail.canEnableAutoMerge)
 }
 
+/// "Close" is GitHub only, like merge, and only while the PR is still open.
+public func canClosePr(_ ref: PrRef, status: PrUiStatus) -> Bool {
+    guard case .github = ref else { return false }
+    return status != .merged && status != .closed
+}
+
 extension MergeMethod {
     public var menuLabel: String {
         switch self {
@@ -175,6 +244,60 @@ public func prConflictState(_ detail: PrDetail?) -> PrConflictState {
     if detail.hasConflicts { return .conflicts }
     if detail.mergeable == "UNKNOWN" { return .computing }
     return .none
+}
+
+/// How long to wait before reading the PR again while the provider is still
+/// working out whether it can merge, after `attempt` reads already made:
+/// soon at first, then less often, and nil once it is time to stop asking.
+/// GitHub usually answers within seconds, but a busy repo can take minutes.
+public func mergeabilityRecheckDelay(attempt: Int) -> Int? {
+    let delays = [3, 6, 12, 24, 48, 60]
+    return delays.indices.contains(attempt) ? delays[attempt] : nil
+}
+
+public enum MergePin: Sendable, Equatable {
+    case pinned(String)
+    case refused(String)
+}
+
+/// The commit a merge is pinned to, so a push since can't merge unseen. With
+/// no full commit on screen (a checkout still cloning, a diff still loading)
+/// it refuses rather than merge unpinned.
+public func resolveMergePin(head: String?, refusal: String?) -> MergePin {
+    if let head, isFullSha(head) { return .pinned(head) }
+    return .refused(refusal ?? "There's no reviewed commit to merge yet.")
+}
+
+public enum MergeOperation: Sendable, Equatable {
+    case merge, enableAutoMerge
+}
+
+/// What the merge confirmation asks, naming the commit it is pinned to.
+public struct MergeConfirmation: Sendable, Equatable {
+    public var title: String
+    public var message: String
+    public var action: String
+    public var busyLabel: String
+}
+
+public func mergeConfirmation(_ op: MergeOperation, method: MergeMethod, pr: String, baseRef: String,
+                              head: String) -> MergeConfirmation {
+    let base = baseRef.isEmpty ? "the base branch" : baseRef
+    let pin = "It is pinned to \(head.prefix(7)), the commit on screen, and is refused if the pull request has "
+        + "moved past it."
+    switch op {
+    case .merge:
+        return MergeConfirmation(
+            title: "Merge \(pr) into \(base)?",
+            message: "\(method.menuLabel). \(pin)",
+            action: "Merge", busyLabel: "Merging…")
+    case .enableAutoMerge:
+        return MergeConfirmation(
+            title: "Enable auto-merge for \(pr)?",
+            message: "It merges into \(base) on its own (\(method.menuLabel.lowercased())) once its required "
+                + "checks and reviews pass. \(pin)",
+            action: "Enable auto-merge", busyLabel: "Enabling…")
+    }
 }
 
 /// What the conflict banner says once the agent has the conflicts.
@@ -202,6 +325,13 @@ public enum CheckTone: Sendable { case running, passed, failed }
 public func checkTone(_ check: PrCheck) -> CheckTone {
     if check.status != "COMPLETED" { return .running }
     return passingConclusions.contains((check.conclusion ?? "").uppercased()) ? .passed : .failed
+}
+
+/// The check run whose log "View log" reads: a failed GitHub check run. The
+/// server reads logs from GitHub Actions only, and a commit status has no run.
+public func checkLogRunId(_ ref: PrRef?, _ check: PrCheck) -> Int? {
+    guard case .github = ref, isFailingCheck(check) else { return nil }
+    return check.checkRunId
 }
 
 public func checkGlyph(_ check: PrCheck) -> String {
@@ -352,9 +482,10 @@ public func shortAgo(_ iso: String?, now: Date = Date()) -> String {
     return "\(Int((Double(hours) / 24).rounded()))d ago"
 }
 
-/// The list's order: most recently opened (or made) first.
+/// The list's order: newest workspace first. Opening one doesn't move it,
+/// so a workspace stays where the user last saw it.
 public func sortedReviewWorkspaces(_ list: [ReviewWorkspace]) -> [ReviewWorkspace] {
-    list.sorted { ($0.lastOpenedAt ?? $0.createdAt) > ($1.lastOpenedAt ?? $1.createdAt) }
+    list.sorted { $0.createdAt > $1.createdAt }
 }
 
 /// Paths matching every space-separated word of `query`, in any case, so

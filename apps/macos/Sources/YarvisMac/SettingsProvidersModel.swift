@@ -25,7 +25,7 @@ final class ProvidersTabModel {
         var name = ""
         var baseUrl = ""
         var apiKind = "openai"
-        var models: [String] = []
+        var models: [CustomProviderModel] = []
         var headerNames: [String] = []
     }
 
@@ -194,7 +194,7 @@ final class ProvidersTabModel {
                 } else {
                     try await client.createCustomProvider(input)
                 }
-                await refreshCustomProviders()
+                await load()
                 draft = nil
             } catch {
                 customError = error.localizedDescription
@@ -207,7 +207,7 @@ final class ProvidersTabModel {
             try await client.deleteCustomProvider(id: p.id)
             try await client.deleteAllCustomProviderSecrets(providerId: p.id)
             settings.secretsChanged()
-            await refreshCustomProviders()
+            await load()
         } catch {
             customError = error.localizedDescription
         }

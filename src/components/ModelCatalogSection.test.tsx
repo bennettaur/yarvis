@@ -155,3 +155,14 @@ describe("ModelCatalogSection", () => {
 });
 
 afterAll(resetSidecarApi);
+
+describe("ModelCatalogSection revision", () => {
+  it("reloads the list when the revision changes", async () => {
+    const mounted = await mountForInteraction(createElement(ModelCatalogSection));
+    calls.length = 0;
+    mounted.rerender(createElement(ModelCatalogSection, { revision: 1 }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls.some((c) => c.url === "/api/model-catalog")).toBe(true);
+    mounted.unmount();
+  });
+});

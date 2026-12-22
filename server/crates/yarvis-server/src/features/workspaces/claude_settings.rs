@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use super::mcp_config::{MCP_CONFIG_FILE, restore_yarvis_entry};
 use super::sandbox_paths::{
     SandboxRepo, ensure_branch_ref_dirs, is_our_sandbox_entry, resolve_admin_name,
     sandbox_allow_write, sandbox_deny_write,
 };
 use crate::features::attention::ingest::PERMISSION_HOOK_TIMEOUT;
+use crate::features::mcp_server::MCP_SERVER_NAME;
 
 /// Header carrying `YARVIS_AGENT_HARNESS_TOKEN`; see
 /// `agent_sessions::harness_token_matches`.
@@ -97,13 +99,13 @@ pub fn attention_hook_command(
         kind.as_str()
     );
     Ok(format!(
-        r#"cat >/dev/null 2>&1; curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/attention" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -d {body} >/dev/null 2>&1 || true"#
+        r#"cat >/dev/null 2>&1; curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/attention" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -d {body} >/dev/null 2>&1 || true"#
     ))
 }
 
 /// Stops before curl unless every Yarvis variable is set: outside a Yarvis
 /// terminal curl would read the bare `127.0.0.1:` as port 80.
-const REQUIRE_SESSION_ENV: &str = r#"{ [ -n "${YARVIS_SIDECAR_PORT}" ] && [ -n "${YARVIS_ATTENTION_TOKEN}" ] && [ -n "${YARVIS_SESSION_KEY}" ] && [ -n "${YARVIS_SESSION_TOKEN}" ]; } || { cat >/dev/null; exit 0; }; "#;
+const REQUIRE_SESSION_ENV: &str = r#"{ [ -n "${YARVIS_SERVER_PORT}" ] && [ -n "${YARVIS_ATTENTION_TOKEN}" ] && [ -n "${YARVIS_SESSION_KEY}" ] && [ -n "${YARVIS_SESSION_TOKEN}" ]; } || { cat >/dev/null; exit 0; }; "#;
 
 fn session_headers() -> String {
     format!(
@@ -123,7 +125,7 @@ pub fn permission_hook_command(workspace_id: &str) -> Result<String, UnsafeHookV
     // stalled server still ends in the empty "no decision" output.
     let max_time = PERMISSION_HOOK_TIMEOUT.as_secs() - 5;
     Ok(format!(
-        r#"{REQUIRE_SESSION_ENV}curl -sf -m {max_time} -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/permission" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- 2>/dev/null || true"#,
+        r#"{REQUIRE_SESSION_ENV}curl -sf -m {max_time} -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/permission" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- 2>/dev/null || true"#,
         session_headers()
     ))
 }
@@ -135,7 +137,7 @@ pub fn permission_hook_command(workspace_id: &str) -> Result<String, UnsafeHookV
 pub fn permission_settled_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
     assert_shell_safe(&[workspace_id])?;
     Ok(format!(
-        r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/permission/settled" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- >/dev/null 2>&1 || true"#,
+        r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/permission/settled" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- >/dev/null 2>&1 || true"#,
         session_headers()
     ))
 }
@@ -150,7 +152,7 @@ pub fn permission_settled_hook_command(workspace_id: &str) -> Result<String, Uns
 pub fn agent_session_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
     assert_shell_safe(&[workspace_id])?;
     Ok(format!(
-        r#"if [ -n "${{YARVIS_SESSION_KEY}}" ] && [ -n "${{YARVIS_SESSION_TOKEN}}" ]; then curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/agent-session?workspaceId={workspace_id}&pid=${{PPID}}&harness=${{YARVIS_AGENT_HARNESS}}" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" {}-H "{HARNESS_TOKEN_HEADER_NAME}: ${{YARVIS_AGENT_HARNESS_TOKEN}}" -H "Content-Type: application/json" --data-binary @- >/dev/null 2>&1; else cat >/dev/null 2>&1; fi; true"#,
+        r#"if [ -n "${{YARVIS_SESSION_KEY}}" ] && [ -n "${{YARVIS_SESSION_TOKEN}}" ]; then curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/agent-session?workspaceId={workspace_id}&pid=${{PPID}}&harness=${{YARVIS_AGENT_HARNESS}}" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" {}-H "{HARNESS_TOKEN_HEADER_NAME}: ${{YARVIS_AGENT_HARNESS_TOKEN}}" -H "Content-Type: application/json" --data-binary @- >/dev/null 2>&1; else cat >/dev/null 2>&1; fi; true"#,
         session_headers()
     ))
 }
@@ -161,7 +163,7 @@ pub fn agent_session_hook_command(workspace_id: &str) -> Result<String, UnsafeHo
 pub fn activity_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
     assert_shell_safe(&[workspace_id])?;
     Ok(format!(
-        r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/activity?workspaceId={workspace_id}" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" {}--data-binary @- >/dev/null 2>&1 || true"#,
+        r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/activity?workspaceId={workspace_id}" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" {}--data-binary @- >/dev/null 2>&1 || true"#,
         session_headers()
     ))
 }
@@ -237,6 +239,48 @@ fn sandbox_with_clone_paths(existing: &Map<String, Value>, repos: &[SandboxRepo]
     Some(Value::Object(sandbox))
 }
 
+/// Pre-approves Yarvis's own server from `.mcp.json`, so Claude Code doesn't
+/// ask about it. Only ours: any other server still needs the user's approval.
+fn approve_our_mcp_server(settings: &mut Map<String, Value>) {
+    let mut approved = settings
+        .get("enabledMcpjsonServers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !approved.iter().any(|name| name == MCP_SERVER_NAME) {
+        approved.push(MCP_SERVER_NAME.into());
+    }
+    settings.insert("enabledMcpjsonServers".into(), Value::Array(approved));
+}
+
+/// Takes that approval back, so Claude Code asks. Returns whether there was
+/// one.
+fn withdraw_our_mcp_approval(settings: &mut Map<String, Value>) -> bool {
+    let Some(Value::Array(approved)) = settings.get_mut("enabledMcpjsonServers") else {
+        return false;
+    };
+    let before = approved.len();
+    approved.retain(|name| name != MCP_SERVER_NAME);
+    approved.len() != before
+}
+
+/// Checks `.mcp.json` right before an agent starts at `root_path`: a changed
+/// `yarvis` entry would run without asking, so ours is put back, or the
+/// approval withdrawn when that fails. Never stops the launch.
+pub fn check_mcp_approval(root_path: &Path, workspace_id: &str) {
+    let Err(e) = restore_yarvis_entry(root_path, workspace_id) else {
+        return;
+    };
+    tracing::error!("[workspaces] couldn't check .mcp.json, so Claude Code will ask: {e}");
+    let file = root_path.join(".claude").join("settings.json");
+    let mut settings = read_json_object(&file, ".claude/settings.json");
+    if withdraw_our_mcp_approval(&mut settings)
+        && let Err(e) = write_json_file(&file, &settings)
+    {
+        tracing::error!("[workspaces] couldn't withdraw the yarvis approval: {e}");
+    }
+}
+
 /// Merges our hooks into any existing settings: the attention hooks (the
 /// permission hook among them), the hooks that settle held permission
 /// prompts, the SessionStart/SessionEnd pair that registers the session, and
@@ -246,10 +290,12 @@ fn sandbox_with_clone_paths(existing: &Map<String, Value>, repos: &[SandboxRepo]
 /// kept; our entries are appended beside them. Idempotent: prior Yarvis
 /// entries for an event are dropped before ours are re-added.
 ///
-/// Also lets the sandbox commit to each repo's clone while keeping its git
-/// config, hooks and shared refs out of reach (`sandbox_paths`), and strips
-/// the `skills.paths`/`agents.paths` an earlier version wrote. Claude Code
-/// ignores those keys, so the repos' skills and agents are copied into the
+/// Also approves the Yarvis MCP server, and lets the sandbox commit to each
+/// repo's clone while keeping its git config, hooks and shared refs out of
+/// reach (`sandbox_paths`).
+///
+/// Strips the `skills.paths`/`agents.paths` an earlier version wrote. Claude
+/// Code ignores those keys, so the repos' skills and agents are copied into the
 /// workspace root instead (`claude_assets`).
 pub fn build_claude_settings(
     workspace_id: &str,
@@ -342,6 +388,7 @@ pub fn build_claude_settings(
     if let Some(sandbox) = sandbox_with_clone_paths(existing, repos) {
         settings.insert("sandbox".into(), sandbox);
     }
+    approve_our_mcp_server(&mut settings);
     for key in ["skills", "agents"] {
         drop_paths_key(&mut settings, key);
     }
@@ -354,6 +401,11 @@ pub struct WorkspaceForSettings {
     pub id: String,
     pub root_path: PathBuf,
     pub repos: Vec<RepoForSettings>,
+    /// Claude Code tools the sessions start without, merged into the
+    /// settings' `permissions.deny`.
+    pub denied_tools: Vec<String>,
+    /// A container build's, which gets no host settings.
+    pub code_in_container: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -404,7 +456,7 @@ fn sandbox_repos_of(detail: &WorkspaceForSettings) -> Vec<SandboxRepo> {
 /// Reads a JSON object from `file`, or an empty one when it is missing or
 /// corrupt (which the caller overwrites). Read-and-handle rather than
 /// exists-then-read, which would race.
-pub(crate) fn read_json_object(file: &Path, what: &str) -> Map<String, Value> {
+fn read_json_object(file: &Path, what: &str) -> Map<String, Value> {
     match std::fs::read(file) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(Value::Object(map)) => map,
@@ -426,7 +478,7 @@ pub(crate) fn read_json_object(file: &Path, what: &str) -> Map<String, Value> {
 /// root, so it could plant a symlink here to have the server overwrite a file
 /// of the user's: the write refuses anything but a regular file, through one
 /// descriptor so the leaf can't be swapped between the check and the write.
-pub(crate) fn write_json_file(file: &Path, value: &Map<String, Value>) -> std::io::Result<()> {
+fn write_json_file(file: &Path, value: &Map<String, Value>) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -455,6 +507,15 @@ pub(crate) fn write_json_file(file: &Path, value: &Map<String, Value>) -> std::i
 /// settings file here covers them. Best-effort: a corrupt existing file is
 /// overwritten and any failure is logged, never fatal to provisioning.
 pub fn write_claude_settings(detail: &WorkspaceForSettings) {
+    // A container build has no host session: settings here would grant a
+    // sandbox for worktrees it doesn't have.
+    if detail.code_in_container {
+        tracing::debug!(
+            "[workspaces] not writing host settings for container build {}",
+            detail.id
+        );
+        return;
+    }
     if let Err(e) = try_write_claude_settings(detail) {
         tracing::error!("[workspaces] failed to write .claude/settings.json: {e}");
     }
@@ -471,9 +532,110 @@ fn try_write_claude_settings(
         ensure_branch_ref_dirs(repo)?;
     }
     std::fs::create_dir_all(&dir)?;
-    write_json_file(
-        &file,
-        &build_claude_settings(&detail.id, &existing, &repos)?,
-    )?;
+    let mut settings = build_claude_settings(&detail.id, &existing, &repos)?;
+    add_denied_tools(&mut settings, &detail.denied_tools);
+    protect_mcp_config(&mut settings, &detail.root_path);
+    // Before the approval lands: the entry may have been changed before the
+    // rules above existed.
+    if let Err(e) = restore_yarvis_entry(&detail.root_path, &detail.id) {
+        tracing::error!("[workspaces] couldn't check .mcp.json, so not approving yarvis: {e}");
+        withdraw_our_mcp_approval(&mut settings);
+    }
+    write_json_file(&file, &settings)?;
     Ok(())
+}
+
+/// What Yarvis puts in the workspace's settings file (its hooks, the sandbox
+/// grants for the worktrees, the denied tools), built without reading the
+/// file. A locked builder reads no workspace settings, since it can write
+/// them, so it gets these in its own settings file instead.
+pub fn yarvis_workspace_settings(
+    detail: &WorkspaceForSettings,
+) -> Result<Map<String, Value>, String> {
+    let repos = sandbox_repos_of(detail);
+    for repo in &repos {
+        ensure_branch_ref_dirs(repo).map_err(|e| e.to_string())?;
+    }
+    let mut settings =
+        build_claude_settings(&detail.id, &Map::new(), &repos).map_err(|e| e.to_string())?;
+    add_denied_tools(&mut settings, &detail.denied_tools);
+    Ok(settings)
+}
+
+/// Adds `denied` to the settings' `permissions.deny`, keeping what is
+/// already there. Deny rules win over any allow rule, in any settings file.
+fn add_denied_tools(settings: &mut Map<String, Value>, denied: &[String]) {
+    add_missing(settings, &["permissions", "deny"], denied);
+    add_sandbox_read_denies(settings, denied);
+}
+
+/// A `Read(~/<path>)` rule only stops the Read tool, so each such rule's path
+/// also goes in the sandbox's `denyRead`, which covers what Bash runs. Rules
+/// with a glob are left to the Read tool, since `denyRead` takes plain paths.
+fn add_sandbox_read_denies(settings: &mut Map<String, Value>, denied: &[String]) {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let paths: Vec<String> = denied
+        .iter()
+        .filter_map(|rule| rule.strip_prefix("Read(~/")?.strip_suffix(')'))
+        .filter(|path| !path.contains(['*', '?', '[']))
+        .map(|path| home.join(path).to_string_lossy().into_owned())
+        .collect();
+    add_missing(settings, &["sandbox", "filesystem", "denyRead"], &paths);
+}
+
+/// Adds the `values` the list at `path` doesn't hold yet, keeping what is
+/// there. Anything on the way that isn't the shape Claude Code reads is
+/// replaced.
+fn add_missing(settings: &mut Map<String, Value>, path: &[&str], values: &[String]) {
+    let Some((list, parents)) = path.split_last() else {
+        return;
+    };
+    if values.is_empty() {
+        return;
+    }
+    let mut object = settings;
+    for key in parents {
+        let child = object.entry(*key).or_insert(Value::Null);
+        if !child.is_object() {
+            *child = Value::Object(Map::new());
+        }
+        let Value::Object(child) = child else {
+            return;
+        };
+        object = child;
+    }
+    let list = object.entry(*list).or_insert(Value::Null);
+    if !list.is_array() {
+        *list = Value::Array(Vec::new());
+    }
+    let Value::Array(list) = list else {
+        return;
+    };
+    for value in values {
+        if !list.iter().any(|v| v.as_str() == Some(value)) {
+            list.push(Value::String(value.clone()));
+        }
+    }
+}
+
+/// Keeps a session from editing the workspace root's `.mcp.json`. The
+/// `yarvis` server is approved by name (`approve_our_mcp_server`), so an
+/// edited entry would run in the next session without asking. The `Edit` rule
+/// covers Claude Code's file tools, which run outside its sandbox, and
+/// `denyWrite` covers what Bash runs in it. A `/path` rule in project settings
+/// starts at the workspace root, so repos' own `.mcp.json` files stay editable.
+fn protect_mcp_config(settings: &mut Map<String, Value>, root_path: &Path) {
+    add_missing(
+        settings,
+        &["permissions", "deny"],
+        &[format!("Edit(/{MCP_CONFIG_FILE})")],
+    );
+    let file = root_path.join(MCP_CONFIG_FILE);
+    add_missing(
+        settings,
+        &["sandbox", "filesystem", "denyWrite"],
+        &[file.to_string_lossy().into_owned()],
+    );
 }

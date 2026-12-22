@@ -82,14 +82,16 @@ pub enum WorkStreamLinkKind {
     ReviewRequest,
 }
 
-/// Who made a link: a chat turn the user typed or spoke in, or a heads-down
-/// pass. A link a pass made itself doesn't count as the user's go-ahead.
+/// Who made a link: a chat turn the user typed or spoke in, a heads-down
+/// pass, or the factory handing its PR to a ship stream. Only a chat turn's
+/// link counts as the user's go-ahead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "kebab-case")]
 #[sqlx(type_name = "work_stream_link_source", rename_all = "kebab-case")]
 pub enum WorkStreamLinkSource {
     Chat,
     HeadsDown,
+    Factory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
@@ -268,6 +270,19 @@ pub struct WorkStreamShip {
     /// The last check of the repo's reviewBeforeMerge playbook step, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_gate: Option<ShipReviewGate>,
+    /// The user's go-ahead to ship the PR as it stood when they marked it.
+    /// Only the user's own route sets it, never a tool, and it counts only
+    /// while the PR's head is still the commit they marked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_to_ship: Option<SafeToShip>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeToShip {
+    /// The PR's head commit when the user marked it, read from GitHub.
+    pub head_sha: String,
+    pub at: String,
 }
 
 // Every item met, or the user said to merge anyway. An unmet check isn't

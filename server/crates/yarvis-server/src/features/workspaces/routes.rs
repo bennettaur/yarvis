@@ -10,7 +10,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use futures_util::Stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,7 +25,11 @@ use super::service::{
 };
 use super::tracker::RepoTracker;
 use crate::AppState;
+use crate::auth::Admin;
+use crate::auth::fresh::Fresh;
 use crate::error::{ApiError, ApiResult};
+use crate::factory_lines::BuilderIsolation;
+use crate::features::factory::app_identity::GithubIdentity;
 use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
 
 mod views;
@@ -92,10 +96,12 @@ fn db(state: &AppState) -> ApiResult<&sqlx::PgPool> {
 }
 
 /// An error the service wrote for the user, with a status by kind:
-/// "not found" is 404, "being archived" 409, anything else 400.
+/// "not found" is 404, "being archived" 409, a missing scope 403, anything /// else 400.
 fn error_status(e: WorkspaceError) -> ApiError {
     match e {
-        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) => e.into(),
+        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) | WorkspaceError::Forbidden(_) => {
+            e.into()
+        }
         other => {
             let message = other.to_string();
             let status = if message.contains("not found") {
@@ -113,7 +119,9 @@ fn error_status(e: WorkspaceError) -> ApiError {
 /// A 400 with the service's message.
 fn bad_request(e: WorkspaceError) -> ApiError {
     match e {
-        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) => e.into(),
+        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) | WorkspaceError::Forbidden(_) => {
+            e.into()
+        }
         other => ApiError::bad_request(other.to_string()),
     }
 }
@@ -131,6 +139,7 @@ pub fn repos_router() -> Router<AppState> {
             get(get_repo).patch(update_repo).delete(delete_repo),
         )
         .route("/{id}/branches", get(list_repo_branches))
+        .route("/{id}/signed-approval", put(set_signed_approval))
 }
 
 async fn list_repos(State(state): State<AppState>) -> ApiResult<Json<Value>> {
@@ -242,6 +251,14 @@ struct UpdateRepoBody {
     /// Null goes back to the app's defaults; leaving it out keeps it.
     #[serde(default)]
     verification_checks: Patch<Vec<String>>,
+    /// `user` or `app`: how factory builds on this repo reach GitHub.
+    github_identity: Option<GithubIdentity>,
+    /// The least builder isolation factory runs on this repo get. Null
+    /// clears the floor; leaving it out keeps it.
+    #[serde(default)]
+    min_builder_isolation: Patch<BuilderIsolation>,
+    /// Whether the repo builds and tests on Linux.
+    container_builds: Option<bool>,
 }
 
 async fn update_repo(
@@ -267,6 +284,9 @@ async fn update_repo(
         tracker,
         playbooks: validated_playbooks(body.playbooks)?,
         verification_checks,
+        github_identity: body.github_identity,
+        min_builder_isolation: body.min_builder_isolation.into_option(),
+        container_builds: body.container_builds,
     };
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());
@@ -280,10 +300,44 @@ async fn update_repo(
     }
 }
 
+#[derive(Deserialize)]
+struct SignedApprovalBody {
+    required: bool,
+}
+
+/// Turns the signed-approval requirement on or off. A route of its own
+/// because it needs a fresh sign-in: a stolen admin token that could turn the
+/// requirement off would get around it.
+async fn set_signed_approval(
+    State(state): State<AppState>,
+    Fresh { device, .. }: Fresh<Admin>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<service::Repo>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    let SignedApprovalBody { required } = json_body(&body)?;
+    let repo = service::set_require_signed_approval(db(&state)?, id, required)
+        .await
+        .map_err(bad_request)?
+        .ok_or_else(ApiError::not_found)?;
+    state
+        .events
+        .append(
+            Some(&device.device_id),
+            "repo.signed_approval_changed",
+            json!({ "repo": format!("{}/{}", repo.owner, repo.repo), "required": required }),
+        )
+        .await?;
+    Ok(Json(repo))
+}
+
 async fn delete_repo(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());
     };
+    if service::repo_requires_signed_approval(db(&state)?, id).await? {
+        return Err(ApiError::conflict(service::REQUIRES_SIGNED_APPROVAL));
+    }
     match service::delete_repo(db(&state)?, id).await {
         Ok(true) => Ok(Json(json!({"ok": true})).into_response()),
         Ok(false) => Err(ApiError::not_found()),
@@ -306,10 +360,15 @@ pub fn router() -> Router<AppState> {
         .merge(views::router())
         .route("/", get(list_workspaces).post(create_workspace))
         .route("/for-pr", get(workspace_for_pr))
+        .merge(super::disk::router())
+        .route("/agent-activity", get(agent_activity))
         .route("/{id}", get(get_workspace).patch(rename_workspace))
         .route("/{id}/provision", post(provision))
         .route("/{id}/ignore-error", post(ignore_error))
         .route("/{id}/repos/{wr_id}/sync", get(repo_sync))
+        .route("/{id}/repos/{wr_id}/pull", post(repo_pull))
+        .route("/{id}/repos/{wr_id}/merge-base", post(repo_merge_base))
+        .route("/{id}/repos/{wr_id}/push", post(repo_push))
         .route("/{id}/tasks", post(link_task))
         .route("/{id}/tasks/{task_id}", delete(unlink_task))
         .route("/{id}/issues", post(link_issue).delete(unlink_issue))
@@ -330,6 +389,14 @@ async fn list_workspaces(
         .await
         .map_err(ApiError::from)?;
     Ok(Json(json!(rows)))
+}
+
+/// Which workspaces' agents are working or blocked on a permission prompt,
+/// keyed by workspace id. Polled every few seconds, so it stays free of PR and
+/// repo reads.
+async fn agent_activity(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let activity = super::agent_busy::workspaces_agent_activity(&state, db(&state)?).await?;
+    Ok(Json(json!(activity)))
 }
 
 /// The active workspace (if any) a PR was raised from, so the PR view can link
@@ -457,6 +524,11 @@ async fn create_workspace(State(state): State<AppState>, body: Bytes) -> ApiResu
             task_id,
             brief,
             harness: body.harness,
+            denied_tools: Vec::new(),
+            factory_app_builder: false,
+            factory_builder_isolation: None,
+            // Only the factory engine makes a container build's workspace.
+            code_in_container: false,
         },
     )
     .await
@@ -559,6 +631,46 @@ async fn repo_sync(
         .await
         .map_err(error_status)?;
     Ok(Json(json!(sync)))
+}
+
+/// A workspace's and one of its repos' ids from the path. The action routes
+/// map their errors by kind rather than through [`error_status`], whose match
+/// on the message would turn git's own "not found" into a 404.
+fn workspace_repo_ids(id: &str, wr_id: &str) -> ApiResult<(Uuid, Uuid)> {
+    let id = parse_uuid(id).ok_or_else(ApiError::not_found)?;
+    let wr_id = parse_uuid(wr_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace repo not found"))?;
+    Ok((id, wr_id))
+}
+
+/// Fast-forwards a workspace repo's branch to its remote branch.
+async fn repo_pull(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
+    let result = service::pull_workspace_repo(&state, id, wr_id).await?;
+    Ok(Json(json!(result)))
+}
+
+/// Merges the base branch into a workspace repo's branch, without pushing.
+async fn repo_merge_base(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
+    let result = service::merge_base_into_workspace_repo(&state, id, wr_id).await?;
+    Ok(Json(json!(result)))
+}
+
+/// Pushes a workspace repo's branch.
+async fn repo_push(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
+    let result = service::push_workspace_repo(&state, id, wr_id).await?;
+    Ok(Json(json!(result)))
 }
 
 #[derive(Deserialize)]

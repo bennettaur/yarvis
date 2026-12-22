@@ -28,6 +28,14 @@ pub struct Setup {
     pub ssh_agent: SshAgentConfig,
     /// What the secrets store holds at the start. Empty when unset.
     pub secrets: Option<Arc<MemoryBackend>>,
+    /// Turns on the free-space gate on new agent sessions, which tests
+    /// otherwise skip so a full runner disk can't fail them.
+    pub free_space_check: bool,
+    /// A folder inside the temp dir to hold the data dir and `settings.json`,
+    /// so a test can put a space in the settings file's path.
+    pub data_dir_name: Option<&'static str>,
+    /// An app database that never becomes ready, as while Postgres is down.
+    pub no_db: bool,
 }
 
 pub async fn serve(options: PtyOptions) -> Server {
@@ -42,14 +50,29 @@ pub async fn serve_with(setup: Setup) -> Server {
     let options = setup.pty;
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::default();
-    config.server.data_dir = dir.path().to_path_buf();
+    config.server.data_dir = match setup.data_dir_name {
+        Some(name) => {
+            let data = dir.path().join(name);
+            std::fs::create_dir_all(&data).unwrap();
+            data
+        }
+        None => dir.path().to_path_buf(),
+    };
     config.ssh_agent = setup.ssh_agent;
     let secrets = setup.secrets.unwrap_or_else(MemoryBackend::empty);
-    let mut state = yarvis_server::testing::state_with_secrets(
-        config,
-        yarvis_server::store::testing::store().await,
-        secrets.clone(),
-    );
+    let (store, db) = yarvis_server::store::testing::store_and_db().await;
+    let mut state = yarvis_server::testing::state_with_secrets(config, store, secrets.clone());
+    if setup.data_dir_name.is_some() {
+        state.settings = yarvis_server::settings::SettingsStore::new(
+            state.config.server.data_dir.join("settings.json"),
+        );
+    }
+    // `pty_start_claude` reads whether the workspace is a factory build.
+    state.db = if setup.no_db {
+        yarvis_db::Db::unavailable()
+    } else {
+        db
+    };
     let settings = state.settings.clone();
     let blob = state.secrets.clone();
     // As `main` does, so shells are given the session listener's port.
@@ -68,6 +91,7 @@ pub async fn serve_with(setup: Setup) -> Server {
     state
         .pty
         .set_server_ssh_agent(yarvis_server::ssh_agent::socket_path(&state));
+    state.pty.set_free_space_check(setup.free_space_check);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = app(state.clone());
