@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createElement } from "react";
 import type { Alarm } from "../lib/alarms";
 import { resetAlarms, stubAlarmsApi } from "../test/alarmFixture";
-import { mountForInteraction, renderToHtml } from "../test/render";
+import { mountForInteraction, renderToHtml, waitFor } from "../test/render";
 
 /**
  * Verifies the takeover's meeting affordance: a "Join meeting" button appears
@@ -102,6 +102,24 @@ describe("AlarmOverlay", () => {
     expect(opened).toEqual(["https://meet.google.com/abc"]);
     expect(acknowledged).toEqual(["a1"]);
 
+    unmount();
+  });
+
+  it("ignores clicks until armed, with focus on the alarm rather than a button", async () => {
+    const { host, unmount } = await mountForInteraction(
+      createElement(AlarmOverlay, { alarm: baseAlarm, remaining: 0, armingMs: 1_000 }),
+      0,
+    );
+    const button = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Acknowledge");
+    await waitFor(() => button() !== undefined, "the takeover");
+    await waitFor(() => document.activeElement?.getAttribute("role") === "alertdialog", "focus");
+    button()?.click();
+    await waitFor(() => button()?.disabled === false, "arming");
+    expect(acknowledged).toEqual([]);
+
+    button()?.click();
+    await waitFor(() => acknowledged.length === 1, "the acknowledgement");
     unmount();
   });
 

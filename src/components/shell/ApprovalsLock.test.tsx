@@ -251,8 +251,18 @@ describe("ApprovalsLock", () => {
     mouseDownOn(buttonNamed("Deny"));
     expect(popoverOpen(host)).toBe(true);
 
+    // It opened by itself, so a click already under way doesn't hide it.
     mouseDownOn(document.body);
-    await waitFor(() => !popoverOpen(host), "the popover to close");
+    expect(popoverOpen(host)).toBe(true);
+
+    await waitFor(
+      () => {
+        mouseDownOn(document.body);
+        return !popoverOpen(host);
+      },
+      "the popover to close once armed",
+      4_000,
+    );
   });
 
   it("says why the grant didn't end, and keeps the padlock open", async () => {

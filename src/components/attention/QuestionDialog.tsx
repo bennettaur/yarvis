@@ -171,7 +171,7 @@ export default function QuestionDialog({
               onClick={onClose}
               disabled={!canDismiss}
               aria-label="Close"
-              className="text-zinc-500 hover:text-zinc-200"
+              className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
             >
               ✕
             </button>
@@ -211,7 +211,7 @@ export default function QuestionDialog({
             type="button"
             onClick={() => onOpenSession(item)}
             disabled={!canDismiss}
-            className="text-xs text-zinc-400 hover:text-zinc-100"
+            className="text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-50"
           >
             Go to session
           </button>

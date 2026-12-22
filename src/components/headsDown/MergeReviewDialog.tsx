@@ -7,8 +7,7 @@ import {
   type MergeReview,
   type PrFeedback,
 } from "../../lib/headsDown";
-import { useArmed, useFocusOnShow } from "../../lib/useArmed";
-import { AUTO_OPEN_ARMING_MS } from "../attention/PermissionRequestModal";
+import { AUTO_OPEN_ARMING_MS, useArmed, useFocusOnShow } from "../../lib/useArmed";
 
 /**
  * Asks the user about a merge heads-down mode held back because the PR has

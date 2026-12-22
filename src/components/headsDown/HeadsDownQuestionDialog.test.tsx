@@ -250,6 +250,37 @@ describe("HeadsDownQuestionDialog", () => {
     expect(card()?.hasAttribute("inert")).toBe(true);
   });
 
+  it("ignores Escape and close clicks until armed when it opened on its own", async () => {
+    open = [CLICKED];
+    const mounted = await mountForInteraction(
+      createElement(HeadsDownQuestionDialog, {
+        item: ITEM,
+        onClose: () => closed++,
+        onOpenPage: () => {},
+        armingMs: 1_000,
+      }),
+      0,
+    );
+    unmount = mounted.unmount;
+    const close = () => mounted.host.querySelector<HTMLButtonElement>('[aria-label="Close"]');
+    await waitFor(() => close() !== null, "the dialog");
+    await waitFor(() => document.activeElement?.getAttribute("role") === "dialog", "focus");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    close()?.click();
+    mounted.host
+      .querySelector<HTMLButtonElement>('[aria-label="Close heads-down question"]')
+      ?.click();
+    expect(closed).toBe(0);
+
+    await waitFor(() => close()?.disabled === false, "arming");
+    // The key listener is swapped in an effect, just after the buttons enable.
+    await waitFor(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      return closed > 0;
+    }, "Escape to close it");
+  });
+
   it("keeps the answered card inert while the list reloads", async () => {
     open = [CLICKED, OLDER];
     const host = await mount();

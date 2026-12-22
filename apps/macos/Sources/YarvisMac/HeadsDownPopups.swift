@@ -100,7 +100,7 @@ private struct HeadsDownQuestionDialog: View {
 
 // MARK: - Merges
 
-/// How long a merge pop-up ignores clicks and Return after it appears over
+/// How long a merge pop-up ignores clicks and Escape after it appears over
 /// whatever the user is doing, so input already on its way can't answer it.
 private let mergePopupArmingDelay: Duration = .milliseconds(1200)
 
@@ -141,12 +141,12 @@ private struct HeadsDownMergeAlertSheet: View {
             Divider()
             HStack {
                 Spacer()
-                // Clicks and Return answer only once armed: the alert pops up
-                // over whatever the user is clicking or typing in.
+                // Clicks answer only once armed: the alert pops up over
+                // whatever the user is clicking or typing in.
                 Group {
                     Button(openLabel) { model.openMerge(item) }
+                    // No default shortcut: typing that carries on mustn't dismiss it.
                     Button("Got it") { model.dismissMerge(item) }
-                        .keyboardShortcut(armed ? .defaultAction : nil)
                 }
                 .disabled(!armed)
             }

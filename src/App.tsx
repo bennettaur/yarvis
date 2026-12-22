@@ -4,9 +4,7 @@ import AlarmsPanel from "./components/AlarmsPanel";
 import AlarmTakeover from "./components/AlarmTakeover";
 import AttentionAutoClear from "./components/attention/AttentionAutoClear";
 import AttentionPanel from "./components/attention/AttentionPanel";
-import PermissionRequestModal, {
-  AUTO_OPEN_ARMING_MS,
-} from "./components/attention/PermissionRequestModal";
+import PermissionRequestModal from "./components/attention/PermissionRequestModal";
 import QuestionDialog from "./components/attention/QuestionDialog";
 import { type OpenedBy, useAnswerDialogs } from "./components/attention/useAnswerDialogs";
 import ChatTabs from "./components/ChatTabs";
@@ -73,6 +71,7 @@ import { OmniChatOverlayProvider } from "./lib/omniChatOverlay";
 import { shouldAutoOpenSetupGuide } from "./lib/onboarding";
 import type { PrSummary } from "./lib/pr/types";
 import type { SettingsTabKey } from "./lib/settingsTabs";
+import { AUTO_OPEN_ARMING_MS } from "./lib/useArmed";
 import { useTelegramSecurityAlerts } from "./lib/useTelegramSecurityAlerts";
 import { getWip, type WipItem } from "./lib/wip";
 

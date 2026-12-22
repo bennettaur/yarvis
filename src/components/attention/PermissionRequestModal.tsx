@@ -18,12 +18,6 @@ const REFRESH_MS = 2_000;
 const ARMING_MS = 400;
 
 /**
- * The arming delay for a modal that opened by itself. A click already on its way
- * to whatever was under the pointer takes longer to stop than a double click.
- */
-export const AUTO_OPEN_ARMING_MS = 1_200;
-
-/**
  * The reply Claude Code reads for each question, keyed by its text: the picked
  * labels comma-separated, then any note on its own line.
  */
@@ -206,7 +200,7 @@ export default function PermissionRequestModal({
               onClick={onClose}
               disabled={!canDismiss}
               aria-label="Close"
-              className="text-zinc-500 hover:text-zinc-200"
+              className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
             >
               ✕
             </button>
@@ -287,7 +281,7 @@ export default function PermissionRequestModal({
               onClick={onGoToSession}
               disabled={!canDismiss}
               title="Open the terminal this session runs in, without answering."
-              className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200"
+              className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-50"
             >
               Go to session
             </button>

@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AttentionItem, AttentionNavTarget } from "../../lib/attention";
 import { markAttention, useAttentionItems } from "../../lib/attentionStore";
 import { type MergeRisk, mergeAnnouncementOf, mergeReviewOf } from "../../lib/headsDown";
-import { useArmed, useFocusOnShow } from "../../lib/useArmed";
-import { AUTO_OPEN_ARMING_MS } from "../attention/PermissionRequestModal";
+import { AUTO_OPEN_ARMING_MS, useArmed, useFocusOnShow } from "../../lib/useArmed";
 import MergeReviewDialog from "./MergeReviewDialog";
 
 const RISK_STYLE: Record<MergeRisk, string> = {

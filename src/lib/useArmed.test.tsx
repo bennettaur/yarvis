@@ -4,7 +4,7 @@ import { mountForInteraction, waitFor } from "../test/render";
 import { useArmed } from "./useArmed";
 
 function Probe({ id, ms }: { id: string | null; ms: number }) {
-  return createElement("output", null, String(useArmed(id, ms)));
+  return createElement("output", { "data-id": id ?? "" }, String(useArmed(id, ms)));
 }
 
 let unmount: (() => void) | null = null;
@@ -19,10 +19,10 @@ async function mount(id: string | null, ms: number) {
   await waitFor(() => view.host.textContent !== "", "the first render");
   return {
     armed: () => view.host.textContent === "true",
-    async show(next: string | null, nextMs = ms) {
-      view.rerender(createElement(Probe, { id: next, ms: nextMs }));
-      // Rendering is async; a macrotask lets React commit and run effects.
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    async show(next: string | null) {
+      view.rerender(createElement(Probe, { id: next, ms }));
+      const shown = () => view.host.querySelector("output")?.getAttribute("data-id");
+      await waitFor(() => shown() === (next ?? ""), "the new key to render");
     },
   };
 }

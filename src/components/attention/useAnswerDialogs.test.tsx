@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import type { AttentionItem } from "../../lib/attention";
+import { AUTO_OPEN_ARMING_MS } from "../../lib/useArmed";
 import { mountForInteraction, waitFor } from "../../test/render";
-import { AUTO_OPEN_ARMING_MS } from "./PermissionRequestModal";
 import { useAnswerDialogs } from "./useAnswerDialogs";
 
 function item(overrides: Partial<AttentionItem> & { id: string; seq: number }): AttentionItem {

@@ -228,7 +228,7 @@ describe("MergeAlert", () => {
 
   it("ignores a key and a click that land before it arms", async () => {
     pending = [MERGE];
-    const host = await mount(300);
+    const host = await mount(1_000);
     const button = () =>
       [...host.querySelectorAll("button")].find((b) => b.textContent === "Got it");
     await waitFor(() => button() !== undefined, "the alert");
@@ -404,6 +404,22 @@ describe("MergeAlert with a merge held for review feedback", () => {
     button(host, "Approve merge")?.click();
     button(host, "Review, don't merge")?.click();
     expect(posts).toEqual([]);
+  });
+
+  it("isn't put away by an Escape that lands before it arms", async () => {
+    pending = [MERGE, HELD];
+    const host = await mount(1_000);
+    const approve = () => button(host, "Approve merge");
+    await waitFor(() => approve() !== undefined, "the question");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await waitFor(() => approve()?.disabled === false, "arming");
+    expect(dialogText(host)).toContain("with open feedback");
+
+    // The key listener is swapped in an effect, just after the buttons enable.
+    await waitFor(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      return dialogText(host).includes("Heads down is merging a PR");
+    }, "the alert");
   });
 
   it("arms after a moment, with focus on the dialog rather than a button", async () => {

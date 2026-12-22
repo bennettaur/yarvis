@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { acknowledgeAlarm, snoozeAlarm } from "../lib/alarmStore";
 import type { Alarm } from "../lib/alarms";
 import { openExternal } from "../lib/url";
-import { useArmed, useFocusOnShow } from "../lib/useArmed";
-import { AUTO_OPEN_ARMING_MS } from "./attention/PermissionRequestModal";
+import { AUTO_OPEN_ARMING_MS, useArmed, useFocusOnShow } from "../lib/useArmed";
 
 /**
  * Full-screen takeover shown when an alarm fires. Only one alarm is shown at a
@@ -64,7 +63,9 @@ export default function AlarmOverlay({
       role="alertdialog"
       aria-modal="true"
       aria-label={`Alarm: ${alarm.label}`}
-      className={`fixed inset-0 z-50 flex flex-col items-center justify-center gap-8 outline-none ${
+      // Above the z-[60] dialogs: armed underneath one, it would be live the
+      // moment that one closed.
+      className={`fixed inset-0 z-[70] flex flex-col items-center justify-center gap-8 outline-none ${
         escalated ? "animate-pulse bg-red-950" : "bg-zinc-950"
       }`}
     >
