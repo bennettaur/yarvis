@@ -22,8 +22,8 @@ use super::tools::{
     Access, AddWorktreeArgs, AskHumanArgs, CompleteStepArgs, CompleteTaskArgs, CreateTaskArgs,
     FactoryAccess, ForgetArgs, GetFailedCiLogArgs, LinkPullRequestArgs, ListMemoriesArgs,
     ListQuestionsArgs, ListReviewCommentsArgs, ListTasksArgs, MAX_PURPOSE_CHARS, PURPOSE_FIELD,
-    RecallArgs, RememberArgs, ResolveReviewCommentArgs, TakeNoteArgs, TaskProgressArg,
-    TaskScopeArg, TaskStatusArg, TrackCurrentBranchArgs, UpdateTaskArgs, offered,
+    RecallArgs, RememberArgs, ResolveReviewCommentArgs, TakeNoteArgs, TaskScopeArg, TaskStageArg,
+    TaskStatusArg, TrackCurrentBranchArgs, UpdateTaskArgs, offered,
 };
 use super::{MCP_SERVER_NAME, MCP_SERVER_VERSION};
 use crate::AppState;
@@ -49,10 +49,12 @@ use crate::features::questions::service::{
     wait_for_reply,
 };
 use crate::features::tasks::agents::{
-    self as agent_tasks, AgentProgress, AgentTask, AgentTaskError, AgentTaskPatch,
+    self as agent_tasks, AgentStage, AgentTaskError, AgentTaskPatch, NewAgentTask,
 };
 use crate::features::tasks::tool_input::iso_date;
-use crate::features::tasks::{Task, TaskFilter, TaskScope, TaskStatus, list_tasks};
+use crate::features::tasks::{
+    Task, TaskFilter, TaskOwner, TaskScope, TaskStatus, get_task, list_tasks,
+};
 use crate::features::workspaces::review_comments::{
     list_located_review_comments, update_review_comment,
 };
@@ -88,6 +90,9 @@ const CI_LOG_TAG: &str = "ci-log";
 const TASK_TAG: &str = "task-text";
 
 const DEFAULT_LISTED_TASKS: i64 = 50;
+/// How much of each task a list of them carries.
+const LISTED_NOTES: usize = 3;
+const LISTED_DETAILS_CHARS: usize = 500;
 
 /// Who is calling, worked out from the request before rmcp sees it.
 #[derive(Clone)]
@@ -696,6 +701,20 @@ impl Call {
     /// text is fenced, the user's included, since a task is a note to whoever
     /// picks it up and not a request to this session.
     async fn list_tasks(&self, args: ListTasksArgs) -> Outcome {
+        if let Some(id) = &args.id {
+            let id = task_id(id)?;
+            let task = get_task(self.db()?, id)
+                .await
+                .map_err(internal)?
+                .filter(|task| task.owner == TaskOwner::User)
+                .ok_or_else(|| Failure::Caller(format!("No task {id}.")))?;
+            let nonce = new_nonce();
+            return Ok(json!({
+                "warning": untrusted_warning(&nonce, TASK_TAG),
+                "tasks": [task_json(&task, &nonce, true)],
+                "more": false,
+            }));
+        }
         let reporter_workspace_id = if args.this_workspace.unwrap_or(false) {
             Some(self.caller.workspace_id.ok_or_else(|| {
                 Failure::Caller(
@@ -724,7 +743,7 @@ impl Call {
         let more = tasks.len() as i64 > limit;
         tasks.truncate(limit as usize);
         let nonce = new_nonce();
-        let listed: Vec<Value> = tasks.iter().map(|t| task_json(t, &nonce)).collect();
+        let listed: Vec<Value> = tasks.iter().map(|t| task_json(t, &nonce, false)).collect();
         Ok(json!({
             "warning": untrusted_warning(&nonce, TASK_TAG),
             "tasks": listed,
@@ -736,7 +755,7 @@ impl Call {
         let title = task_title(args.title)?;
         let task = agent_tasks::create(
             self.db()?,
-            AgentTask {
+            NewAgentTask {
                 title,
                 details: args.details.filter(|d| !d.trim().is_empty()),
                 scope: args.scope.map_or(TaskScope::Weekly, task_scope),
@@ -753,15 +772,13 @@ impl Call {
     async fn update_task(&self, args: UpdateTaskArgs) -> Outcome {
         let patch = AgentTaskPatch {
             title: args.title.map(task_title).transpose()?,
-            details: args
-                .details
-                .map(|d| Some(d).filter(|d| !d.trim().is_empty())),
+            details: args.details,
             scope: args.scope.map(task_scope),
-            target_date: task_date(args.target_date.as_deref())?.map(Some),
-            progress: args.progress.map(|p| match p {
-                TaskProgressArg::Open => AgentProgress::Open,
-                TaskProgressArg::InProgress => AgentProgress::InProgress,
-                TaskProgressArg::Blocked => AgentProgress::Blocked,
+            target_date: task_date(args.target_date.as_deref())?,
+            stage: args.stage.map(|p| match p {
+                TaskStageArg::Open => AgentStage::Open,
+                TaskStageArg::InProgress => AgentStage::InProgress,
+                TaskStageArg::Blocked => AgentStage::Blocked,
             }),
             note: args.note,
         };
@@ -910,24 +927,39 @@ impl Call {
     }
 }
 
-fn task_json(task: &Task, nonce: &str) -> Value {
+/// `whole` is for one task. A list shows the end of each log and the start of
+/// long details, so it can't flood the session's context.
+fn task_json(task: &Task, nonce: &str, whole: bool) -> Value {
     let fenced = |text: &str| fence(text, nonce, TASK_TAG);
-    let progress: Vec<Value> = task
-        .progress
-        .0
+    let log = &task.progress.0;
+    let shown = if whole { log.len() } else { LISTED_NOTES };
+    let progress: Vec<Value> = log[log.len().saturating_sub(shown)..]
         .iter()
         .map(|note| json!({ "at": note.at, "text": fenced(&note.text) }))
         .collect();
+    let details = task.notes.as_deref().map(|text| {
+        let max = if whole {
+            usize::MAX
+        } else {
+            LISTED_DETAILS_CHARS
+        };
+        (
+            text.chars().take(max).collect::<String>(),
+            text.chars().count() > max,
+        )
+    });
     json!({
         "id": task.id,
         "title": fenced(&task.title),
-        "details": task.notes.as_deref().map(fenced),
+        "details": details.as_ref().map(|(text, _)| fenced(text)),
+        "detailsCut": details.is_some_and(|(_, cut)| cut),
         "status": task.status,
         "stage": task.stage,
         "scope": task.scope,
         "targetDate": task.target_date,
         "reporter": task.reporter,
         "progress": progress,
+        "progressCount": log.len(),
         "createdAt": task.created_at,
         "completedAt": task.completed_at,
     })

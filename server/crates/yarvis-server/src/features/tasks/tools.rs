@@ -25,6 +25,9 @@ use crate::AppState;
 use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
 use crate::features::fencing::new_nonce;
 
+/// How much of an agent's notes on a task `list_tasks` shows.
+const MAX_AGENT_NOTES_CHARS: usize = 500;
+
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let state = &deps.state;
     ToolFamily {
@@ -332,6 +335,9 @@ fn list(state: AppState) -> Arc<dyn Tool> {
                         json!({
                             "id": t.id,
                             "title": t.model_title(&nonce),
+                            // Shown so the user can hear what an agent wrote
+                            // before a session is started on it.
+                            "agentNotes": t.agent_notes(&nonce, MAX_AGENT_NOTES_CHARS),
                             "status": t.status,
                             "stage": t.stage,
                             "reporter": t.reporter,

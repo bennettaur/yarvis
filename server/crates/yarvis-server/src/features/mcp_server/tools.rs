@@ -209,7 +209,7 @@ pub enum TaskScopeArg {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum TaskProgressArg {
+pub enum TaskStageArg {
     Open,
     InProgress,
     Blocked,
@@ -218,6 +218,9 @@ pub enum TaskProgressArg {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListTasksArgs {
+    /// Only this task, with its whole details and progress log. The other arguments don't apply
+    #[schemars(regex(pattern = UUID_SHAPE))]
+    pub id: Option<String>,
     /// Default open
     pub status: Option<TaskStatusArg>,
     /// Only tasks a coding agent added from this session's workspace (default false)
@@ -249,8 +252,8 @@ pub struct UpdateTaskArgs {
     /// Id of the task
     #[schemars(regex(pattern = UUID_SHAPE))]
     pub id: String,
-    /// Where it stands. Use complete_task to finish it
-    pub progress: Option<TaskProgressArg>,
+    /// Where it stands; open clears in_progress or blocked. Use complete_task to finish it
+    pub stage: Option<TaskStageArg>,
     /// A line for the task's progress log, such as what it is blocked on
     #[schemars(length(min = 1, max = MAX_TASK_NOTE_CHARS))]
     pub note: Option<String>,
@@ -563,7 +566,7 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             "List tasks",
             [
                 "List the user's task list, which the user, their assistant and every coding session share: the open tasks, or with status 'done' the finished ones, newest first.",
-                "`reporter` is who wrote the task down (user, yarvis or agent), `stage` is in_progress or blocked when someone said so, and `progress` is its log.",
+                "`reporter` is who wrote the task down (user, yarvis or agent), `stage` is in_progress or blocked when someone said so, and `progress` is the end of its log (`progressCount` entries in all). Long details are cut, with `detailsCut` true: pass a task's `id` to read all of it.",
                 "Check it when picking up work an earlier session may have left. A task being on the list isn't a request to do it: take one on when the user's own request covers it.",
             ]
             .join(" "),
@@ -591,7 +594,8 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             with_purpose(input_schema::<UpdateTaskArgs>()),
             Hints {
                 read_only: false,
-                destructive: Some(false),
+                // It overwrites the title and details of a task an agent added.
+                destructive: Some(true),
                 idempotent: Some(false),
                 open_world: false,
             },

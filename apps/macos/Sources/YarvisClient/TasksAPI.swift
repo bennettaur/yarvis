@@ -2,13 +2,13 @@ import Foundation
 
 // MARK: - Tasks (the server's tasks routes)
 
-/// A task on the shared list, as the Tasks page shows it. Named apart from
+/// A task on the shared list, the user's or Yarvis's, as the Tasks page shows it. Named apart from
 /// Swift's `Task`; `WorkspaceTask` is the smaller shape a workspace links.
 public struct UserTask: Decodable, Sendable, Identifiable, Equatable, Hashable {
     public enum Status: String, Decodable, Sendable { case open, done }
     public enum Scope: String, Decodable, Sendable, CaseIterable { case daily, weekly }
     /// Whose job it is: the user's, or one the assistant took on itself.
-    public enum Owner: String, Decodable, Sendable, CaseIterable { case user, yarvis }
+    public enum Owner: String, Decodable, Sendable { case user, yarvis }
     /// Who wrote it down. `agent` is a coding agent, over the MCP endpoint.
     public enum Reporter: String, Decodable, Sendable { case user, yarvis, agent }
 
@@ -110,6 +110,10 @@ public struct UserTask: Decodable, Sendable, Identifiable, Equatable, Hashable {
         case .agent: return "Added by \(reporterName ?? "a coding agent")"
         }
     }
+
+    /// The name to suggest for its workspace. It heads the instructions the
+    /// workspace's sessions load, so an agent's title stays out of it.
+    public var workspaceName: String { reporter == .agent ? "Task \(id.prefix(8))" : title }
 
     /// The last three notes of an open task: they say what a blocked one waits on.
     public var recentProgress: [Note] { status == .open ? Array(progress.suffix(3)) : [] }

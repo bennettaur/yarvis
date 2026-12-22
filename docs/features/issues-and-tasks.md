@@ -51,14 +51,15 @@ Tasks are grouped into these lists:
 - **From coding agents**: tasks a coding session added over
   [MCP](mcp.md#sharing-the-task-list), whatever their date. It only appears
   when there's something in it.
-- **Done**: the 30 you finished most recently, crossed out. Click a task's
-  check to reopen it.
+- **Done**: the most recently finished, up to 30 for each owner shown, crossed
+  out. Click a task's check to reopen it.
 
 Each task has an **owner**, whose job it is, and a **reporter**, who wrote it
 down. The buttons at the top choose whose tasks you see:
 
 - **Mine** (the default): your tasks, whoever wrote them down. One the
-  assistant or a coding agent added says so.
+  assistant or a coding agent added says so and shows its notes. A coding
+  session can also mark one in progress or blocked and leave progress notes.
 - **Yarvis**: what the [assistant](assistant.md) has taken on itself, with its
   priority, whether it is in progress or blocked, and its latest progress
   notes. You can complete or delete one it got wrong.
@@ -72,8 +73,8 @@ Hover a task to see its actions:
 | Action | What it does |
 | --- | --- |
 | Complete | Marks it done, which moves it to **Done** |
-| Create workspace (your tasks) | Opens the New workspace form with the task's name and link filled in. You pick the repos. |
-| Start work (your tasks) | The same, but the agent session starts on the task as soon as the workspace is ready |
+| Create workspace (your open tasks) | Opens the New workspace form with the task's name and link filled in. A task a coding agent added gets a plain name, such as Task 1a2b3c4d, that you can change. You pick the repos. |
+| Start work (your open tasks) | The same, but the agent session starts on the task as soon as the workspace is ready |
 | Delete | Deletes the task at once. **There is no confirmation.** |
 
 A task linked to a workspace is marked complete when you archive that

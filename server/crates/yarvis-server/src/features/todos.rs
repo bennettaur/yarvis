@@ -286,17 +286,21 @@ pub async fn delete_todo(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
     Ok(done.rows_affected() > 0)
 }
 
-/// Logs a todo the user marked done from the Tasks tab, as [`update_todo`]
-/// logs one the assistant closed.
-pub(super) async fn emit_closed(db: &PgPool, task: &Task) {
+/// Logs a todo the user completed or reopened from the Tasks tab, as
+/// [`update_todo`] logs one the assistant changed.
+pub(super) async fn emit_status(db: &PgPool, task: &Task) {
+    let (kind, status) = match task.status {
+        TaskStatus::Done => (EventType::TodoClosed, TodoStatus::Done),
+        TaskStatus::Open => (EventType::TodoUpdated, TodoStatus::Pending),
+    };
     emit_event(
         db,
         NewEvent {
             source: Some("todos"),
             payload: Some(json!({
-                "todoId": task.id, "title": task.title, "status": TodoStatus::Done
+                "todoId": task.id, "title": task.title, "status": status
             })),
-            ..NewEvent::new(EventType::TodoClosed)
+            ..NewEvent::new(kind)
         },
     )
     .await;

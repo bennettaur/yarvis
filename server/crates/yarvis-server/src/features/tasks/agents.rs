@@ -15,13 +15,15 @@ use yarvis_db::Timestamp;
 use super::{
     EventType, ProgressNote, Task, TaskReporter, TaskScope, TaskStage, TaskStatus, emit_task_event,
 };
+use crate::features::web::extract::single_line;
 
-/// Most open tasks agents may have on the list at once, all of them together
-/// since an unproven client can't be told apart. Only there to stop a runaway
-/// loop from burying the user's own.
+/// Most open tasks coding agents may have on the list at once. One cap for all
+/// of them, since a client's name is only its claim. It stops a runaway loop
+/// from burying the user's own tasks.
 const MAX_OPEN_AGENT_TASKS: i64 = 100;
 
-/// Most progress notes a task holds before an agent is refused another.
+/// Most progress notes a task holds before an agent is refused another. The
+/// one that completes it always fits.
 const MAX_PROGRESS_NOTES: usize = 50;
 
 /// Marks the events these calls log.
@@ -40,7 +42,7 @@ fn refused(message: impl Into<String>) -> AgentTaskError {
     AgentTaskError::Refused(message.into())
 }
 
-pub struct AgentTask {
+pub struct NewAgentTask {
     pub title: String,
     pub details: Option<String>,
     pub scope: TaskScope,
@@ -49,12 +51,8 @@ pub struct AgentTask {
     pub workspace_id: Option<Uuid>,
 }
 
-pub async fn create(db: &PgPool, input: AgentTask) -> Result<Task, AgentTaskError> {
+pub async fn create(db: &PgPool, input: NewAgentTask) -> Result<Task, AgentTaskError> {
     let mut tx = db.begin().await?;
-    // Held to the end of the insert, so parallel calls can't all pass the count.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('agent-tasks'))")
-        .execute(&mut *tx)
-        .await?;
     refuse_past_open_cap(&mut tx).await?;
     // The workspace is the caller's claim, so one that doesn't exist is dropped.
     let task: Task = sqlx::query_as(
@@ -63,7 +61,7 @@ pub async fn create(db: &PgPool, input: AgentTask) -> Result<Task, AgentTaskErro
          VALUES ($1, $2, $3, $4, 'agent', $5, (SELECT id FROM workspaces WHERE id = $6))
          RETURNING *",
     )
-    .bind(input.title.trim())
+    .bind(single_line(&input.title))
     .bind(input.details)
     .bind(input.scope)
     .bind(input.target_date)
@@ -77,6 +75,10 @@ pub async fn create(db: &PgPool, input: AgentTask) -> Result<Task, AgentTaskErro
 }
 
 async fn refuse_past_open_cap(db: &mut PgConnection) -> Result<(), AgentTaskError> {
+    // Held until the transaction ends, so parallel calls can't all pass the count.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('agent-tasks'))")
+        .execute(&mut *db)
+        .await?;
     let open: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM tasks WHERE reporter = 'agent' AND status = 'open'",
     )
@@ -90,28 +92,28 @@ async fn refuse_past_open_cap(db: &mut PgConnection) -> Result<(), AgentTaskErro
     Ok(())
 }
 
-/// A field left `None` is left alone; an inner `None` clears it.
+/// A field left `None` is left alone; empty details clear them.
 #[derive(Debug, Default)]
 pub struct AgentTaskPatch {
     pub title: Option<String>,
-    pub details: Option<Option<String>>,
+    pub details: Option<String>,
     pub scope: Option<TaskScope>,
-    pub target_date: Option<Option<NaiveDate>>,
-    pub progress: Option<AgentProgress>,
+    pub target_date: Option<NaiveDate>,
+    pub stage: Option<AgentStage>,
     /// Added to the progress log.
     pub note: Option<String>,
 }
 
 /// Where an agent can say an open task stands. Finishing is [`complete`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentProgress {
+pub enum AgentStage {
     Open,
     InProgress,
     Blocked,
 }
 
-impl AgentProgress {
-    fn stage(self) -> Option<TaskStage> {
+impl AgentStage {
+    fn stored(self) -> Option<TaskStage> {
         match self {
             Self::Open => None,
             Self::InProgress => Some(TaskStage::InProgress),
@@ -123,70 +125,70 @@ impl AgentProgress {
 pub async fn update(db: &PgPool, id: Uuid, patch: AgentTaskPatch) -> Result<Task, AgentTaskError> {
     let mut tx = db.begin().await?;
     let mut task = lock_users_task(&mut tx, id).await?;
-    let agents_own = task.reporter == TaskReporter::Agent;
     let rewrites = patch.title.is_some()
         || patch.details.is_some()
         || patch.scope.is_some()
         || patch.target_date.is_some();
-    if rewrites && !agents_own {
+    if rewrites && !task.agent_written() {
         return Err(refused(
             "A coding agent didn't add this task, so its title, details, scope and date aren't yours to change. Add a `note` instead.",
         ));
     }
     if let Some(title) = patch.title {
-        task.title = title.trim().to_string();
+        task.title = single_line(&title);
     }
     if let Some(details) = patch.details {
-        task.notes = details;
+        task.notes = Some(details).filter(|d| !d.trim().is_empty());
     }
     if let Some(scope) = patch.scope {
         task.scope = scope;
     }
     if let Some(date) = patch.target_date {
-        task.target_date = date;
+        task.target_date = Some(date);
     }
-    if let Some(progress) = patch.progress {
+    if let Some(stage) = patch.stage {
         if task.status == TaskStatus::Done {
-            if !agents_own {
+            if !task.agent_written() {
                 return Err(refused(
                     "This task is done, and only the user can reopen one a coding agent didn't add.",
                 ));
             }
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtext('agent-tasks'))")
-                .execute(&mut *tx)
-                .await?;
             refuse_past_open_cap(&mut tx).await?;
         }
         task.status = TaskStatus::Open;
-        task.stage = progress.stage();
+        task.stage = stage.stored();
         task.completed_at = None;
     }
     if let Some(note) = patch.note {
-        add_note(&mut task, note)?;
+        if task.progress.0.len() >= MAX_PROGRESS_NOTES {
+            return Err(refused(format!(
+                "This task already has {MAX_PROGRESS_NOTES} progress notes, the most it holds, so nothing was changed. Leave `note` out."
+            )));
+        }
+        add_note(&mut task, note);
     }
     let task = save(&mut tx, &task).await?;
     tx.commit().await?;
     Ok(task)
 }
 
-/// Marks a task done. One already done keeps the time it was finished.
+/// Marks a task done. One already done is left as it is, so a retry is safe.
 pub async fn complete(db: &PgPool, id: Uuid, note: Option<String>) -> Result<Task, AgentTaskError> {
     let mut tx = db.begin().await?;
     let mut task = lock_users_task(&mut tx, id).await?;
-    let finishes = task.status == TaskStatus::Open;
-    if finishes {
-        task.status = TaskStatus::Done;
-        task.stage = None;
-        task.completed_at = Some(Timestamp::now());
+    if task.status == TaskStatus::Done {
+        return Ok(task);
     }
+    task.status = TaskStatus::Done;
+    task.stage = None;
+    task.completed_at = Some(Timestamp::now());
     if let Some(note) = note {
-        add_note(&mut task, note)?;
+        // Past the cap too: a long log mustn't keep a finished task open.
+        add_note(&mut task, note);
     }
     let task = save(&mut tx, &task).await?;
     tx.commit().await?;
-    if finishes {
-        emit_task_event(db, EventType::TaskCompleted, EVENT_SOURCE, &task).await;
-    }
+    emit_task_event(db, EventType::TaskCompleted, EVENT_SOURCE, &task).await;
     Ok(task)
 }
 
@@ -200,18 +202,12 @@ async fn lock_users_task(db: &mut PgConnection, id: Uuid) -> Result<Task, AgentT
         .ok_or_else(|| refused(format!("No task {id}. Call list_tasks for current ids.")))
 }
 
-fn add_note(task: &mut Task, text: String) -> Result<(), AgentTaskError> {
-    if task.progress.0.len() >= MAX_PROGRESS_NOTES {
-        return Err(refused(format!(
-            "This task already has {MAX_PROGRESS_NOTES} progress notes, the most it holds."
-        )));
-    }
+fn add_note(task: &mut Task, text: String) {
     task.progress.0.push(ProgressNote {
         at: Timestamp::now().to_js_string(),
         text,
         by: Some(TaskReporter::Agent),
     });
-    Ok(())
 }
 
 async fn save(db: &mut PgConnection, task: &Task) -> sqlx::Result<Task> {

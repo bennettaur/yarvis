@@ -37,6 +37,7 @@ final class TasksModel {
             // The other owner's tasks don't belong under this filter.
             tasks = nil
             done = []
+            error = nil
             Task { await refresh() }
         }
     }
@@ -130,7 +131,7 @@ final class TasksModel {
     /// With `startWork`, the agent starts on the task once the workspace is ready.
     func createWorkspace(for task: UserTask, startWork: Bool) {
         app.section = .workspaces
-        app.workspaces?.startNewWorkspace(name: task.title, taskId: task.id, startWork: startWork ? true : nil)
+        app.workspaces?.startNewWorkspace(name: task.workspaceName, taskId: task.id, startWork: startWork ? true : nil)
     }
 
     private func act(_ action: () async throws -> Void) async {

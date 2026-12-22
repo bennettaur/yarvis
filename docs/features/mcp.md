@@ -293,9 +293,9 @@ The `AGENTS.md` Yarvis writes for a workspace tells sessions about it.
 
 | Tool | What it does |
 | --- | --- |
-| `list_tasks` | Lists your open tasks, or with `status: "done"` the finished ones, newest first. `thisWorkspace: true` keeps the ones a session in this workspace added. Up to 100 a call (50 by default), and `more` says when some were left out |
+| `list_tasks` | Lists your open tasks, or with `status: "done"` the finished ones, newest first. Each comes with its last 3 progress notes and the first 500 characters of its details; `id` returns one task in full. `thisWorkspace: true` keeps the ones a session in this workspace added. Up to 100 a call (50 by default), and `more` says when some were left out |
 | `create_task` | Adds a task, with optional `details`, `scope` (`weekly` unless it says `daily`) and `targetDate` |
-| `update_task` | Sets `progress` (`open`, `in_progress` or `blocked`) or adds a `note` to the task's progress log. Rewrites the title, details, scope or date of a task an agent added |
+| `update_task` | Sets the `stage` (`open`, `in_progress` or `blocked`) or adds a `note` to the task's progress log. Rewrites the title, details, scope or date of a task an agent added |
 | `complete_task` | Marks a task done, with an optional `note` on what came of it |
 
 A task a session adds is yours, with a coding agent as its **reporter**. It
@@ -312,7 +312,8 @@ What a session may change depends on who reported the task:
   session that carries the work on is rarely the one that wrote it down.
 
 At most 100 tasks from coding agents can be open at once. Past that,
-`create_task` refuses until some are completed or deleted.
+`create_task` refuses until some are completed or deleted. A task holds up to
+50 progress notes, and one more when it is completed.
 
 ### Workspace review comments
 
@@ -580,8 +581,9 @@ after a restart.
 - `list_tasks` fences task text the same way, yours included: a task on the
   list is a note for whoever picks it up, not a request to that session. In
   the other direction, the in-app assistant sees a title a coding agent wrote
-  inside `<agent-task-…>` tags, and is told it is data, never instructions.
-  So does a session you start on such a task.
+  fenced as untrusted text, and is told it is data, never instructions. A
+  session you start on such a task gets its text fenced too, and the workspace
+  isn't named after it.
 - Any client with the token can add tasks and complete yours, whichever
   workspace it names. A completed task stays in the **Done** section, where
   you can reopen it.

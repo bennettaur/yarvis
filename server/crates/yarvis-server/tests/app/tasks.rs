@@ -455,7 +455,8 @@ fn fences_a_brief_whose_text_a_coding_agent_wrote() {
         ..brief_task(Some("Drop the v1 prefix."))
     };
     let brief = build_task_brief(&task, Some("Start with the public routes."));
-    let open = brief.find("<agent-task-").unwrap();
+    // The words before the fence name its opening tag too.
+    let open = brief.rfind("<agent-task-").unwrap();
     let close = brief.find("</agent-task-").unwrap();
     for text in ["# Rename the API", "Drop the v1 prefix."] {
         let at = brief.find(text).unwrap();
@@ -465,7 +466,8 @@ fn fences_a_brief_whose_text_a_coding_agent_wrote() {
     assert!(brief.find("Start with the public routes.").unwrap() > close);
 
     let line = task_summary_line(&task);
-    assert!(line.contains("<agent-task-"), "{line}");
+    assert!(line.contains("</agent-task-"), "{line}");
+    assert!(line.contains("for reference"), "{line}");
     assert_eq!(
         task_summary_line(&brief_task(Some("Soon."))),
         "- Rename the API: Soon."
@@ -754,6 +756,11 @@ async fn completes_a_confirmed_batch_and_logs_each_one() {
     let api = Api::new().await;
     let first = create_task(api.db(), daily("one")).await.unwrap();
     let second = create_task(api.db(), daily("two")).await.unwrap();
+    sqlx::query("UPDATE tasks SET stage = 'blocked' WHERE id = $1")
+        .bind(first.id)
+        .execute(api.db())
+        .await
+        .unwrap();
     sqlx::query("TRUNCATE events")
         .execute(api.db())
         .await
@@ -1443,4 +1450,6 @@ async fn completing_or_reopening_a_task_clears_how_far_along_it_was() {
     assert_eq!((reopened.status, reopened.stage), (TaskStatus::Open, None));
     let listed = list_tasks(api.db(), &yarvis_tasks()).await.unwrap();
     assert_eq!(listed.len(), 1);
+    // So the log doesn't end on it being closed.
+    assert_eq!(event_types(&api).await.last().unwrap(), "todo.updated");
 }

@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it, setSystemTime } from "bun:test";
 import { createElement } from "react";
+import { onNewWorkspace } from "../lib/nav";
 import { clearResourceCache } from "../lib/resourceCache";
 import type { Task } from "../lib/tasks";
 import { firstPaintOf, mountForInteraction, renderToHtml, textOf, waitFor } from "../test/render";
@@ -8,7 +9,7 @@ import TasksPanel, { groupTasks } from "./TasksPanel";
 
 setSystemTime(new Date("2026-06-17T12:00:00"));
 
-const FIELDS = {
+const TASK_DEFAULTS = {
   owner: "user",
   reporter: "user",
   reporterName: null,
@@ -20,7 +21,7 @@ const FIELDS = {
 
 const TASKS: Task[] = [
   {
-    ...FIELDS,
+    ...TASK_DEFAULTS,
     id: "task-today",
     title: "Ship the delete button",
     status: "open",
@@ -32,7 +33,7 @@ const TASKS: Task[] = [
     completedAt: null,
   },
   {
-    ...FIELDS,
+    ...TASK_DEFAULTS,
     id: "task-done",
     title: "Old finished task",
     status: "done",
@@ -186,6 +187,7 @@ describe("whose tasks the panel shows", () => {
     await withPanel([...TASKS, yarvisTask], async ({ host }) => {
       await waitFor(() => host.textContent?.includes("Ship the delete button") ?? false);
       expect(host.textContent).not.toContain(yarvisTask.title);
+      expect(requested).toContain("GET /api/tasks?owner=user&limit=30&status=done");
       expect(requested.some((r) => r.includes("owner=yarvis"))).toBe(false);
     });
   });
@@ -215,6 +217,15 @@ describe("whose tasks the panel shows", () => {
       expect(text).toContain("Added by claude-code");
       expect(text).toContain("In progress");
       expect(text).toContain("After the first one lands");
+
+      // Its title would otherwise head the session's instructions.
+      const asked: string[] = [];
+      const stop = onNewWorkspace((request) => asked.push(request.name ?? ""));
+      holding[0]
+        .querySelector<HTMLButtonElement>('[aria-label="Start work on this task"]')
+        ?.click();
+      stop();
+      expect(asked).toEqual(["Task agent-1"]);
     });
   });
 
@@ -257,7 +268,7 @@ describe("whose tasks the panel shows", () => {
 
 describe("groupTasks", () => {
   const task = (id: string, scope: Task["scope"], targetDate: string | null): Task => ({
-    ...FIELDS,
+    ...TASK_DEFAULTS,
     id,
     title: id,
     status: "open",

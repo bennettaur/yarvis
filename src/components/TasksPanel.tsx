@@ -102,6 +102,11 @@ export interface TaskGroups {
   upcoming: Task[];
   /** Weekly tasks and undated daily ones, unless overdue. */
   weekly: Task[];
+  /**
+   * What coding agents added, whatever its date, so a busy agent can't bury
+   * what the user planned.
+   */
+  fromAgents: Task[];
 }
 
 /**
@@ -110,14 +115,29 @@ export interface TaskGroups {
  * assistant's tools can create, goes under Upcoming.
  */
 export function groupTasks(tasks: Task[], todayDate: string): TaskGroups {
-  const groups: TaskGroups = { overdue: [], today: [], upcoming: [], weekly: [] };
+  const groups: TaskGroups = {
+    overdue: [],
+    today: [],
+    upcoming: [],
+    weekly: [],
+    fromAgents: [],
+  };
   for (const task of tasks) {
-    if (task.targetDate && task.targetDate < todayDate) groups.overdue.push(task);
+    if (task.reporter === "agent") groups.fromAgents.push(task);
+    else if (task.targetDate && task.targetDate < todayDate) groups.overdue.push(task);
     else if (task.scope === "weekly" || !task.targetDate) groups.weekly.push(task);
     else if (task.targetDate === todayDate) groups.today.push(task);
     else groups.upcoming.push(task);
   }
   return groups;
+}
+
+/**
+ * The name to suggest for a task's workspace. It heads the instructions the
+ * workspace's sessions load, so an agent's title stays out of it.
+ */
+function workspaceNameFor(task: Task): string {
+  return task.reporter === "agent" ? `Task ${task.id.slice(0, 8)}` : task.title;
 }
 
 interface TaskActions {
@@ -236,7 +256,7 @@ function TaskRow({
         <>
           <button
             type="button"
-            onClick={() => requestNewWorkspace({ name: task.title, taskId: task.id })}
+            onClick={() => requestNewWorkspace({ name: workspaceNameFor(task), taskId: task.id })}
             aria-label="Create workspace for this task"
             title="Create workspace"
             className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-500 opacity-0 transition-opacity hover:text-indigo-300 focus:opacity-100 group-hover:opacity-100"
@@ -261,7 +281,11 @@ function TaskRow({
           <button
             type="button"
             onClick={() =>
-              requestNewWorkspace({ name: task.title, taskId: task.id, startWork: true })
+              requestNewWorkspace({
+                name: workspaceNameFor(task),
+                taskId: task.id,
+                startWork: true,
+              })
             }
             aria-label="Start work on this task"
             title="Start work"
@@ -379,16 +403,10 @@ export default function TasksPanel() {
     };
   }, [refresh]);
 
-  const { overdue, today, upcoming, weekly } = useMemo(
-    () =>
-      groupTasks(
-        mine.open.filter((t) => t.reporter !== "agent"),
-        todayIso(),
-      ),
+  const { overdue, today, upcoming, weekly, fromAgents } = useMemo(
+    () => groupTasks(mine.open, todayIso()),
     [mine.open],
   );
-  // Kept apart from what the user planned, so a busy agent can't bury it.
-  const fromAgents = useMemo(() => mine.open.filter((t) => t.reporter === "agent"), [mine.open]);
   const done = useMemo(
     () =>
       [...(showMine ? mine.done : []), ...(showYarvis ? yarvis.done : [])].sort((a, b) =>

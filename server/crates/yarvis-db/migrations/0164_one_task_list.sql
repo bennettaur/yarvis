@@ -1,6 +1,6 @@
 -- One task list. Each task has an owner, who is meant to do it, and a
--- reporter, who wrote it down. The assistant's own todos move in as tasks it
--- owns; `agent_todos` keeps its rows but nothing reads or writes it any more.
+-- reporter, who wrote it down. The assistant's todos are the tasks Yarvis
+-- owns. `agent_todos` is kept only for its old rows.
 
 CREATE TYPE task_owner AS ENUM ('user', 'yarvis');
 -- 'agent' is a coding agent on the MCP endpoint.

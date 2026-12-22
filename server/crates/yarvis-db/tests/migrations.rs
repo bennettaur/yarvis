@@ -472,7 +472,8 @@ async fn the_assistants_todos_become_tasks_yarvis_owns_with_nothing_lost() {
                AND t.progress = a.notes AND t.project_id IS NOT DISTINCT FROM a.project_id
                AND t.due_at IS NOT DISTINCT FROM a.due_at AND t.created_at = a.created_at
                AND t.updated_at = a.updated_at
-               AND (a.closed_at IS NULL OR t.completed_at = a.closed_at)",
+               AND t.completed_at IS NOT DISTINCT FROM
+                   coalesce(a.closed_at, CASE WHEN a.status = 'wont_do' THEN a.updated_at END)",
         )
         .await,
         5

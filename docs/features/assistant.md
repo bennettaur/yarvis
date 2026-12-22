@@ -258,8 +258,8 @@ named. It works well for status updates and brag docs.
 | **Activity log** | A record of what you did in the app | Memory → Activity |
 
 They share one list, and each task has an owner: you, or the assistant. The
-Tasks tab starts on yours, and what the assistant says about your day leaves
-its own out, so its bookkeeping doesn't fill up your plan. See
+Tasks tab starts on yours, and recaps and rollover leave its own out, so its
+bookkeeping doesn't fill up your plan. See
 [Tasks](issues-and-tasks.md#tasks).
 
 ### Artifacts

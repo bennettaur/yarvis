@@ -501,9 +501,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   The agent terminal of a live factory step (`features/factory/`) also gets
   the `factory_*` tools; its step comes from the session token, never the
   model. While its run is in flight, step or no step,
-  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory writes and the blocking
-  asks from the terminals of the run's workspaces, and on a repo not known to
-  be private `recall` and `list_memories` go too, since a ticket can be
+  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory and task writes and the
+  blocking asks from the terminals of the run's workspaces, and on a repo not
+  known to be private `recall`, `list_memories` and `list_tasks` go too, since a ticket can be
   written by anyone. The text those tools show the agent lives in
   `factory/protocol.rs`. Answers to a factory request are routed on the
   purpose the app filed it with, never on an option's label, and a session
@@ -1407,11 +1407,12 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `agent_todos` table; migration 0164 copied its rows into `tasks`. `project_items`
   stay apart because they are pointers to tickets kept elsewhere.
 - Over the MCP endpoint a coding session reaches only the user's tasks
-  (`features/tasks/agents.rs`). Yarvis's are deliberately absent, and look
-  missing by id: editing the in-app agent's plan would be one agent rewriting
-  another's. There is no delete tool, and only a task an agent reported can be
+  (`features/tasks/agents.rs`). Yarvis's are deliberately left out, and
+  asking for one by id gets the same answer as an id that doesn't exist: editing
+  the in-app agent's plan would be one agent rewriting another's. There is no delete tool, and only a task an agent reported can be
   reworded or reopened. Text an agent wrote reaches a model through
-  `Task::model_title` or a fence of its own, and stays out of event payloads.
+  `Task::model_title` or a fence of its own, and stays out of event payloads and
+  workspace names (`workspace_name`), which are shown unfenced.
 - Anything that acts on the user's behalf outside this machine is narrowed at the
   tool layer, not just at the scope. Google's `calendar.events` scope permits
   update and delete; the client has no method for either and no tool exposes one,

@@ -280,7 +280,7 @@ struct MemoryProjectsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top) {
                     Text("Tell the assistant about a project in chat and it appears here, with the tickets and "
-                        + "priorities it is tracking. These are links to work kept elsewhere; things to do are on "
+                        + "priorities it is tracking. These link to work kept elsewhere. Your own to-dos are on "
                         + "the Tasks tab.")
                         .foregroundStyle(.secondary)
                     MemoryRefreshing(active: model.refreshing && model.projects != nil)

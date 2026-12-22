@@ -53,6 +53,12 @@ private let toronto: Calendar = {
         #expect(UserTask(id: "a", title: "a", scope: .daily, owner: .yarvis, reporter: .yarvis).reporterLabel == nil)
     }
 
+    @Test func anAgentsTitleDoesntNameAWorkspace() {
+        #expect(UserTask(id: "1a2b3c4d-5e6f", title: "t", scope: .daily, reporter: .agent).workspaceName
+            == "Task 1a2b3c4d")
+        #expect(UserTask(id: "1a2b3c4d-5e6f", title: "t", scope: .daily).workspaceName == "t")
+    }
+
     @Test func overdueOnlyBeforeToday() {
         #expect(taskIsOverdue("2026-11-26", today: "2026-11-27"))
         #expect(!taskIsOverdue("2026-11-27", today: "2026-11-27"))

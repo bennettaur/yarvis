@@ -73,7 +73,7 @@ export default function ProjectsTab() {
       <div className="flex items-start gap-2">
         <p className="text-sm text-zinc-500">
           Tell the assistant about a project in chat and it appears here, with the tickets and
-          priorities it is tracking. These are links to work kept elsewhere; things to do are on the
+          priorities it is tracking. These link to work kept elsewhere. Your own to-dos are on the
           Tasks tab.
         </p>
         <RefreshingIndicator active={projectsRes.refreshing || overviewRes.refreshing} />

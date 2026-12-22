@@ -319,8 +319,7 @@ Native:
   ingesting a URL or pasted text, and the list with a kind filter,
   search, paging and delete (which asks first). Activity pages through the event log with
   a domain filter and search, and marks events not yet summarized.
-  Artifacts
-  can be read, deleted one at a time or several at once (each with a
+  Artifacts can be read, deleted one at a time or several at once (each with a
   confirm), and opened
   beside the chat, and Projects shows each project's tickets and open
   tasks, with its status and Done on a ticket. An event's payload line

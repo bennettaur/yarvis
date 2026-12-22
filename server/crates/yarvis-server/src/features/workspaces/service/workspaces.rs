@@ -25,7 +25,8 @@ use crate::features::issues::service::{
     IssueLink, IssueLocalStatus, UpsertLinkInput, delete_link_for_workspace,
     list_links_for_workspace, sanitize_issue_text, upsert_link,
 };
-use crate::features::tasks::Task;
+use crate::features::tasks::{Task, get_task};
+use crate::features::web::extract::single_line;
 use crate::features::workspaces::prs::{order_prs, title_pr_number};
 
 #[derive(Debug, Clone, Default)]
@@ -103,7 +104,8 @@ pub async fn create_workspace(
         return Err(WorkspaceError::invalid("one or more repos not found"));
     }
 
-    let slug = resolve_unique_slug(db, &slugify(&input.name)).await?;
+    let name = workspace_name(db, &input).await?;
+    let slug = resolve_unique_slug(db, &slugify(&name)).await?;
     let root_path = state.workspaces.root().join(&slug);
     let branch = format!("yarvis/{slug}");
 
@@ -154,7 +156,7 @@ pub async fn create_workspace(
              factory_app_builder, factory_builder_isolation, code_in_container)
          VALUES ($1, $2, $3, 'creating', $4, $5, $6, $7, $8, $9) RETURNING *",
     )
-    .bind(input.name.trim())
+    .bind(&name)
     .bind(&slug)
     .bind(root_path.to_string_lossy().as_ref())
     .bind(&pending_brief)
@@ -182,7 +184,7 @@ pub async fn create_workspace(
         .await?;
     }
     if let Some(task_id) = input.task_id {
-        sqlx::query("UPDATE tasks SET workspace_id = $1 WHERE id = $2")
+        sqlx::query("UPDATE tasks SET workspace_id = $1 WHERE id = $2 AND owner = 'user'")
             .bind(workspace.id)
             .bind(task_id)
             .execute(&mut *tx)
@@ -574,6 +576,21 @@ pub async fn get_workspace(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Workspa
     }))
 }
 
+/// The name a new workspace gets. It heads the instructions its sessions load
+/// and goes in the event log, both unfenced, so it is one line, and never a
+/// title a coding agent wrote.
+async fn workspace_name(db: &PgPool, input: &CreateWorkspaceInput) -> sqlx::Result<String> {
+    let name = single_line(&input.name);
+    if let Some(task_id) = input.task_id
+        && let Some(task) = get_task(db, task_id).await?
+        && task.agent_written()
+        && single_line(&task.title) == name
+    {
+        return Ok(task.neutral_name());
+    }
+    Ok(name)
+}
+
 async fn tasks_for_workspace(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<Task>> {
     sqlx::query_as("SELECT * FROM tasks WHERE workspace_id = $1 ORDER BY created_at")
         .bind(workspace_id)
@@ -599,19 +616,20 @@ pub async fn rename_workspace(
 ) -> sqlx::Result<Option<Workspace>> {
     sqlx::query_as("UPDATE workspaces SET name = $2, updated_at = now() WHERE id = $1 RETURNING *")
         .bind(id)
-        .bind(name.trim())
+        .bind(single_line(name))
         .fetch_optional(db)
         .await
 }
 
-/// Links a task to a workspace; archiving the workspace will complete it.
-/// False when the task doesn't exist.
+/// Links one of the user's tasks to a workspace; archiving the workspace will
+/// complete it. False when there is no such task.
 pub async fn link_task(db: &PgPool, workspace_id: Uuid, task_id: Uuid) -> sqlx::Result<bool> {
-    let updated = sqlx::query("UPDATE tasks SET workspace_id = $1 WHERE id = $2")
-        .bind(workspace_id)
-        .bind(task_id)
-        .execute(db)
-        .await?;
+    let updated =
+        sqlx::query("UPDATE tasks SET workspace_id = $1 WHERE id = $2 AND owner = 'user'")
+            .bind(workspace_id)
+            .bind(task_id)
+            .execute(db)
+            .await?;
     Ok(updated.rows_affected() > 0)
 }
 
