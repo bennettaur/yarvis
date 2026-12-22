@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { saveMicrophoneId } from "./microphone";
 import { saveDeviceToken, signOut } from "./server";
 import {
   createResampler,
@@ -201,6 +202,7 @@ describe("openTurnStream", () => {
     }
   }
 
+  let askedFor: MediaTrackConstraints | null = null;
   let trackStops = 0;
   let track = new EventTarget();
   let contextsClosed = 0;
@@ -249,7 +251,12 @@ describe("openTurnStream", () => {
     };
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,
-      value: { getUserMedia: () => permission.promise },
+      value: {
+        getUserMedia: (constraints: { audio: MediaTrackConstraints }) => {
+          askedFor = constraints.audio;
+          return permission.promise;
+        },
+      },
     });
   });
 
@@ -301,6 +308,16 @@ describe("openTurnStream", () => {
     const { socket } = await opened(h);
     expect(socket.url).toBe("ws://yarvis.test/api/voice/turn-detector/socket");
     expect(socket.texts.map((t) => JSON.parse(t))).toEqual([{ type: "auth", token: "tok-me" }]);
+  });
+
+  it("opens the microphone picked in Settings", async () => {
+    saveMicrophoneId("desk");
+    try {
+      await opened(handlers().h);
+      expect(askedFor?.deviceId).toEqual({ exact: "desk" });
+    } finally {
+      saveMicrophoneId("");
+    }
   });
 
   it("streams the microphone to the detector as 16 kHz 16-bit audio", async () => {

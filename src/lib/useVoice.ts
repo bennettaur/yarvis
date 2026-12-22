@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toSpeechWav } from "./audioEncoding";
+import { recordingToSpeechWav } from "./audioEncoding";
 import { playAudioBlob } from "./audioPlayback";
 import { looksLikeEcho, wordCount } from "./echoFilter";
 import { createLevelMeter, type LevelMeter } from "./levelMeter";
@@ -73,7 +73,7 @@ const REAL_IO: VoiceIO = {
   transcribe,
   speak,
   playAudio: playAudioBlob,
-  toWav: toSpeechWav,
+  toWav: recordingToSpeechWav,
   loadConfig: getVoiceConfig,
   saveConfig: saveVoiceConfig,
   startDetector: startTurnDetector,
@@ -319,7 +319,7 @@ export function useVoice({
       const generation = turnGenerationRef.current;
       try {
         // Converted because backends disagree about compressed containers; see
-        // `toSpeechWav`. The turn detector already sends WAV.
+        // `recordingToSpeechWav`. The turn detector already sends WAV.
         const wav = await ioRef.current.toWav(recording);
         const text = await transcribeTurn(wav, generation);
         if (!text || generation !== turnGenerationRef.current) return;
@@ -474,6 +474,7 @@ export function useVoice({
   }, [config.continuous]);
 
   const startListening = useCallback(() => {
+    setError(null);
     if (configRef.current.continuous) setContinuousArmed(true);
     else void startRecording();
   }, [startRecording]);

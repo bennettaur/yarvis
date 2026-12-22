@@ -8,6 +8,7 @@ import {
   speechRequestFor,
   type VoiceConfig,
 } from "../lib/voiceConfig";
+import MicrophoneSettings from "./voice/MicrophoneSettings";
 
 /**
  * Which backends carry speech, for every surface that uses it — the chat tabs
@@ -183,6 +184,8 @@ export default function VoiceSection() {
           </p>
         )}
       </header>
+
+      <MicrophoneSettings />
 
       <div className="grid gap-4 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 sm:grid-cols-3">
         <Field label="Speech to text">
