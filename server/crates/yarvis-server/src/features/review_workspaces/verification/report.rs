@@ -212,10 +212,12 @@ impl FindingList {
 /// The first list here to report a problem keeps it. Malicious intent comes
 /// first, so a planted backdoor is never filed as a plain bug. Then bugs,
 /// whose text carries the trigger and the fix, then unfinished work, then the
-/// remaining checks in report order. Risk concerns come last: the verdict
+/// remaining checks in report order. The second opinion comes after them, so
+/// what it repeats shows beside the original, but before improvements, which
+/// never hold the PR. Risk concerns come last: the verdict
 /// counts findings and unfinished work by severity but not concerns, so a
 /// finding folded into a concern would stop holding the PR.
-const KEEP_ORDER: [FindingList; 13] = [
+const KEEP_ORDER: [FindingList; 14] = [
     FindingList::Check(ReportSection::Malice),
     FindingList::Check(ReportSection::Bugs),
     FindingList::Gaps,
@@ -227,6 +229,7 @@ const KEEP_ORDER: [FindingList; 13] = [
     FindingList::Check(ReportSection::Quality),
     FindingList::Check(ReportSection::RepoVerify),
     FindingList::Check(ReportSection::PlaybookVerify),
+    FindingList::Check(ReportSection::SecondOpinion),
     FindingList::Check(ReportSection::Improvements),
     FindingList::Concerns,
 ];
@@ -293,11 +296,11 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
                         path: path.to_string(),
                         line,
                     });
-                    note_duplicate(
-                        &mut kept_items[earlier.item_at],
-                        finding_list,
-                        severity_rank(&item),
-                    );
+                    let kept_item = &mut kept_items[earlier.item_at];
+                    note_duplicate(kept_item, finding_list, severity_rank(&item));
+                    if *kept_in != FindingList::Check(ReportSection::SecondOpinion) {
+                        carry_opinion(kept_item, &item);
+                    }
                     folded.push((*kept_in, item));
                     continue;
                 }
@@ -378,6 +381,16 @@ fn note_duplicate(kept: &mut Value, list: FindingList, severity: Severity) {
         if !also.contains(&key) {
             also.push(key);
         }
+    }
+}
+
+/// Keeps the second opinion's verdict on a dropped copy, unless the kept one has its own.
+fn carry_opinion(kept: &mut Value, dropped: &Value) {
+    if let Some(opinion) = dropped.get("secondOpinion")
+        && let Some(kept) = kept.as_object_mut()
+    {
+        kept.entry("secondOpinion")
+            .or_insert_with(|| opinion.clone());
     }
 }
 
@@ -788,6 +801,7 @@ fn section_fields(
         S::Risk => risk_report(parse(name, value)?),
         S::RepoVerify => to_value(parse::<RepoCheckAnswer>(name, value)?),
         S::PlaybookVerify => to_value(parse::<InstructedCheckAnswer>(name, value)?),
+        S::SecondOpinion => to_value(parse::<SecondOpinionAnswer>(name, value)?),
         S::Approach => to_value(parse::<Approach>(name, value)?),
         S::Flow => to_value(parse::<Flow>(name, value)?),
         S::Malice
@@ -837,6 +851,9 @@ fn relative_report_paths(report: &mut Report, limits: &ReportLimits) {
                 .and_then(|c| c.get_mut("findings")),
             limits,
         );
+    }
+    if let Some(second) = report.get_mut(ReportSection::SecondOpinion.as_str()) {
+        relative_paths(second.get_mut("verdicts"), limits);
     }
     if let Some(claims) = report.get_mut("claims") {
         relative_paths(claims.get_mut("items"), limits);
@@ -899,6 +916,7 @@ pub fn check_section_answer(section: ReportSection, answer: &Value) -> Result<()
         S::Risk => parse::<RiskInput>(name, answer).map(drop),
         S::RepoVerify => parse::<RepoCheckAnswer>(name, answer).map(drop),
         S::PlaybookVerify => parse::<InstructedCheckAnswer>(name, answer).map(drop),
+        S::SecondOpinion => parse::<SecondOpinionAnswer>(name, answer).map(drop),
         S::Approach => parse::<ApproachAnswer>(name, answer).map(drop),
         S::Flow => parse::<Flow>(name, answer).map(drop),
         S::Malice
@@ -942,6 +960,7 @@ fn field_schema(section: ReportSection) -> Value {
         S::Risk => schema_of::<RiskInput>(),
         S::RepoVerify => schema_of::<RepoCheckAnswer>(),
         S::PlaybookVerify => schema_of::<InstructedCheckAnswer>(),
+        S::SecondOpinion => schema_of::<SecondOpinionAnswer>(),
         S::Approach => schema_of::<Approach>(),
         S::Flow => schema_of::<Flow>(),
         _ => schema_of::<CheckAnswer>(),
@@ -1142,10 +1161,13 @@ fn combine_risk(answers: &[Value], fell_back: &[bool]) -> Value {
 
 /// The sections that run one process per reading group; the rest run one for
 /// the whole PR. A repo or playbook check follows its instructions over the
-/// whole change, so it isn't split.
+/// whole change, and the second opinion judges findings from all of it, so
+/// they aren't split.
 pub fn is_grouped(section: ReportSection) -> bool {
     section == ReportSection::Risk
-        || (CHECK_SECTIONS.contains(&section) && !section.is_repo_section())
+        || (CHECK_SECTIONS.contains(&section)
+            && section != ReportSection::SecondOpinion
+            && !section.is_repo_section())
 }
 
 /// Puts a section's answers, one per reading group in group order, together

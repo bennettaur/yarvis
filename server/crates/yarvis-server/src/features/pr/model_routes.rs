@@ -25,7 +25,7 @@ use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::review_workspaces::checklist::checklist_entry;
 use crate::features::review_workspaces::verification::{
-    REPORT_SECTIONS, ReportSection, section_run_default,
+    REPORT_SECTIONS, ReportSection, second_opinion, section_run_default,
 };
 use crate::features::workspaces::harnesses::list_verification_harnesses;
 use crate::features::{Patch, json_body};
@@ -150,6 +150,17 @@ struct SaveVerificationBody {
     harness: Patch<String>,
     #[serde(default)]
     harness_models: Patch<BTreeMap<String, Option<HarnessModelsBody>>>,
+    #[serde(default)]
+    second_opinion: Patch<SecondOpinionBody>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecondOpinionBody {
+    #[serde(default)]
+    enabled: Patch<bool>,
+    #[serde(default)]
+    harness: Patch<String>,
 }
 
 /// One report section's name, label and the run choice it has before the
@@ -204,12 +215,14 @@ async fn verification_harnesses(state: &AppState) -> ApiResult<Vec<VerificationH
 }
 
 /// The settings, with each section's name and default and the harnesses a
-/// run can use, so Settings can list them.
+/// run can use, so Settings can list them, and the checks the second opinion
+/// would share its model with, so Settings can warn about them.
 async fn verification_view(
     state: &AppState,
     settings: VerificationRunConfig,
 ) -> ApiResult<Json<Value>> {
-    let mut view = serde_json::to_value(settings).map_err(ApiError::internal)?;
+    let mut view = serde_json::to_value(&settings).map_err(ApiError::internal)?;
+    view["secondOpinionSameModel"] = json!(second_opinion::checks_on_the_same_model(&settings));
     view["harnesses"] = json!(verification_harnesses(state).await?);
     view["sectionDefaults"] = json!(section_defaults());
     Ok(Json(view))
@@ -240,9 +253,19 @@ async fn patch_verification_route(
         )));
     }
     let harness = body.harness.into_option();
-    if let Some(Some(id)) = &harness
-        && !harness::is_valid_id(id)
-    {
+    let second_opinion = body
+        .second_opinion
+        .non_null("secondOpinion")?
+        .unwrap_or_default();
+    let second_opinion_enabled = second_opinion.enabled.non_null("enabled")?;
+    let second_opinion_harness = second_opinion.harness.into_option();
+    let picked_harnesses = || {
+        [&harness, &second_opinion_harness]
+            .into_iter()
+            .flatten()
+            .flatten()
+    };
+    if picked_harnesses().any(|id| !harness::is_valid_id(id)) {
         return Err(ApiError::bad_request("harness isn't a harness id"));
     }
     let mut harness_models = None;
@@ -262,9 +285,7 @@ async fn patch_verification_route(
     // The core refuses such a harness at run time too; checking here fails
     // the save instead.
     let harnesses = verification_harnesses(&state).await?;
-    if let Some(Some(id)) = &harness
-        && !harnesses.iter().any(|h| &h.id == id)
-    {
+    if let Some(id) = picked_harnesses().find(|id| !harnesses.iter().any(|h| &h.id == *id)) {
         return Err(ApiError::bad_request(format!(
             "\"{id}\" isn't a Claude Code, OpenCode or Pi harness a check can run with"
         )));
@@ -293,6 +314,8 @@ async fn patch_verification_route(
             sections,
             harness,
             harness_models,
+            second_opinion_enabled,
+            second_opinion_harness,
         },
     )
     .await?;

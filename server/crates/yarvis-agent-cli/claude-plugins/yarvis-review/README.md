@@ -9,8 +9,8 @@ private temp directory for each run, removed when the run ends.
 
 The verification report has one run per section (summary, change map,
 claims, risk, malicious intent, bugs, tests, complexity, performance,
-comments, observability, quality, improvements, approach, the flow diagram,
-and the repo's own and the user's playbook verification), so each can be
+comments, observability, quality, improvements, the second opinion,
+approach, the flow diagram, and the repo's own and the user's playbook verification), so each can be
 re-run on its own, and `server/crates/yarvis-server/src/features/review_workspaces/checklist.rs` puts the report
 together from each section's newest answer. A run starts from
 `server/crates/yarvis-server/src/features/review_workspaces/verification.rs`, which writes the PR's context,
@@ -30,6 +30,11 @@ playbook check, the user's `verify` playbook as `playbook.md`.
 For the malicious-intent check it also writes `tripwires.md`, what
 `review_workspaces/tripwires.rs`'s fixed rules found in the diff, and adds that
 list to the check's answer itself, so the agent can't drop one.
+For the second opinion it writes the other checks' findings at the same head as
+`findings.md` and leaves out `pr.md`
+(`review_workspaces/verification/second_opinion.rs`). The agent answers by the
+ids in that file, and `checklist.rs` puts each verdict on the finding it
+judged.
 Duplicate findings across sections are removed when `checklist.rs` puts the
 report together, among results for the same head.
 

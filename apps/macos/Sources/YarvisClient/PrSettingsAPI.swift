@@ -180,13 +180,19 @@ public struct VerificationRunConfigPatch: Sendable, Equatable {
     public var harness: String??
     /// A nil tier map clears that harness's.
     public var harnessModels: [String: [String: String]?]?
+    public var secondOpinionEnabled: Bool?
+    /// `.some(nil)` goes back to the checks' harness.
+    public var secondOpinionHarness: String??
 
     public init(maxBudgetUsd: Double? = nil, sections: [String: RunChoice]? = nil, harness: String?? = nil,
-                harnessModels: [String: [String: String]?]? = nil) {
+                harnessModels: [String: [String: String]?]? = nil, secondOpinionEnabled: Bool? = nil,
+                secondOpinionHarness: String?? = nil) {
         self.maxBudgetUsd = maxBudgetUsd
         self.sections = sections
         self.harness = harness
         self.harnessModels = harnessModels
+        self.secondOpinionEnabled = secondOpinionEnabled
+        self.secondOpinionHarness = secondOpinionHarness
     }
 
     /// `config` with this change made, to show before the save returns, so a
@@ -201,6 +207,8 @@ public struct VerificationRunConfigPatch: Sendable, Equatable {
             for (id, tiers) in harnessModels { models[id] = tiers }
             next.harnessModels = models
         }
+        if let secondOpinionEnabled { next.secondOpinion?.enabled = secondOpinionEnabled }
+        if let secondOpinionHarness { next.secondOpinion?.harness = secondOpinionHarness }
         return next
     }
 }
@@ -268,6 +276,10 @@ extension YarvisClient {
                 tiers.map { .object($0.mapValues(JSONValue.string)) } ?? .null
             })
         }
+        var second: [String: JSONValue] = [:]
+        if let enabled = patch.secondOpinionEnabled { second["enabled"] = .bool(enabled) }
+        if let harness = patch.secondOpinionHarness { second["harness"] = harness.map(JSONValue.string) ?? .null }
+        if !second.isEmpty { body["secondOpinion"] = .object(second) }
         return try Self.decode(VerificationRunConfig.self, await send(
             "PATCH", Self.sidecar("/api/pr-models/verification"), body: .object(body)))
     }

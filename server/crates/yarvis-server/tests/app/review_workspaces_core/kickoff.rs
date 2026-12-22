@@ -124,6 +124,7 @@ impl VerificationDeps for FakeVerification {
                 .collect(),
             harness: None,
             harness_models: Default::default(),
+            second_opinion: Default::default(),
         })
     }
 

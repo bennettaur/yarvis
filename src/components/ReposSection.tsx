@@ -549,6 +549,9 @@ function ScriptEditor({
   );
 }
 
+/** The second opinion judges the other checks once they finish, so it can't run with them by default. */
+const REPO_DEFAULT_CHOICES = REPORT_SECTIONS.filter((s) => s !== "secondOpinion");
+
 /**
  * The checks a PR in this repo runs when a run names none, review prep's
  * included. Repo verification follows the repo's own instructions, so it runs
@@ -564,7 +567,7 @@ function VerificationChecks({
   const shown = picked ?? DEFAULT_SECTIONS;
   const toggle = (section: ReportSection) =>
     onChange(
-      REPORT_SECTIONS.filter((s) => (s === section ? !shown.includes(s) : shown.includes(s))),
+      REPO_DEFAULT_CHOICES.filter((s) => (s === section ? !shown.includes(s) : shown.includes(s))),
     );
   return (
     <div className="mt-4">
@@ -588,7 +591,7 @@ function VerificationChecks({
         runs only when ticked. Playbook verification needs a Verify a PR playbook above.
       </p>
       <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-        {REPORT_SECTIONS.map((section) => (
+        {REPO_DEFAULT_CHOICES.map((section) => (
           <label key={section} className="flex items-center gap-2 text-sm text-zinc-300">
             <input
               type="checkbox"

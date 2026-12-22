@@ -158,6 +158,13 @@ public func resultVerdict(section: String, report: VerificationReport) -> Report
     case "flow":
         guard let flow = report.flow else { return nil }
         return ReportChip(flow.mermaid.isEmpty ? "Not drawn" : "Drawn", .muted)
+    case "secondOpinion":
+        guard let second = report.secondOpinion else { return nil }
+        var parts: [String] = []
+        if second.tally.disagree > 0 { parts.append("disagrees with \(second.tally.disagree)") }
+        if !second.findings.isEmpty { parts.append("found \(second.findings.count) more") }
+        if parts.isEmpty { return ReportChip("Nothing to add", .good) }
+        return ReportChip(parts.joined(separator: ", "), second.findings.contains { $0.severity == "high" } ? .bad : .warn)
     default:
         guard let check = report.check(section) else { return nil }
         if check.findings.isEmpty { return ReportChip("Pass", .good) }

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import { mountForInteraction, renderToHtml, textOf } from "../test/render";
+import { mountForInteraction, renderToHtml, textOf, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import PrModelSection from "./PrModelSection";
 
@@ -18,9 +18,12 @@ const VERIFICATION_DEFAULTS = {
   maxBudgetUsd: 2,
   sections: {},
   harnesses: [{ id: "claude", name: "Claude" }],
+  secondOpinion: { enabled: false },
+  secondOpinionSameModel: ["risk"],
   sectionDefaults: [
     { section: "risk", label: "Risk", model: "opus", effort: "high" },
     { section: "comments", label: "Comment quality", model: "haiku", effort: "low" },
+    { section: "secondOpinion", label: "Second opinion", model: "opus", effort: "high" },
   ],
 };
 let verification: Record<string, unknown> = { ...VERIFICATION_DEFAULTS };
@@ -47,6 +50,7 @@ stubSidecarApi({
         verification = {
           ...verification,
           ...patch,
+          secondOpinion: { ...(verification.secondOpinion as object), ...patch.secondOpinion },
           sections: { ...(verification.sections as object), ...patch.sections },
         };
       }
@@ -286,6 +290,49 @@ describe("PrModelSection", () => {
     ]);
   });
 
+  it("keeps the second opinion off until ticked, then takes its own harness and names shared models", async () => {
+    verification = {
+      ...VERIFICATION_DEFAULTS,
+      harnesses: [
+        { id: "claude", name: "Claude", kind: "claude-code" },
+        { id: "oc", name: "OpenCode", kind: "opencode" },
+      ],
+    };
+    const mounted = await mountForInteraction(createElement(PrModelSection));
+    unmount = mounted.unmount;
+    const { host } = mounted;
+    const harness = () =>
+      host.querySelector<HTMLSelectElement>('[aria-label="Second opinion harness"]');
+    const toggle = () =>
+      [...host.querySelectorAll("label")]
+        .find((l) => l.textContent === "Second opinion")
+        ?.querySelector("input");
+    await waitFor(() => !!toggle());
+    expect(toggle()?.checked).toBe(false);
+    expect(harness()).toBeNull();
+    expect(host.querySelector('[aria-label="Second opinion model"]')).toBeNull();
+    expect(host.textContent).not.toContain("Same model as");
+
+    toggle()?.click();
+    await waitFor(() => !!harness());
+    expect(harness()?.value).toBe("");
+    expect(host.textContent).toContain("Same model as Risk, so it may share their blind spots.");
+    expect(host.querySelectorAll('[aria-label="Second opinion model"]')).toHaveLength(1);
+
+    enter(harness() as HTMLSelectElement, "oc", "change");
+    await waitFor(() => !!host.querySelector('[aria-label="OpenCode model for the Opus tier"]'));
+    enter(harness() as HTMLSelectElement, "", "change");
+    await waitFor(() => harness()?.value === "");
+    const saves = calls
+      .filter((c) => c.url === "/api/pr-models/verification" && c.method === "PATCH")
+      .map((c) => JSON.parse(c.body ?? "{}"));
+    expect(saves).toEqual([
+      { secondOpinion: { enabled: true } },
+      { secondOpinion: { harness: "oc" } },
+      { secondOpinion: { harness: null } },
+    ]);
+  });
+
   it("shows a saved harness that is gone, so it can be changed", async () => {
     verification = { ...VERIFICATION_DEFAULTS, harness: "deleted" };
     const mounted = await mountForInteraction(createElement(PrModelSection));
@@ -317,7 +364,9 @@ describe("PrModelSection", () => {
     enter(budget, "0.5", "input");
     budget.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
     await settle();
-    const auto = mounted.host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    const auto = [...mounted.host.querySelectorAll("label")]
+      .find((l) => l.textContent?.startsWith("Start it when"))
+      ?.querySelector("input") as HTMLInputElement;
     expect(auto.checked).toBe(false);
     auto.click();
     await settle();

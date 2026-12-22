@@ -11,13 +11,17 @@ import {
   type ClaimStatus,
   changedUpstack,
   coverageKnown,
+  type FindingOpinion,
   findingListLabel,
   type ImpactBand,
   type InstructedCheck,
+  OPINION_LABEL,
   type RepoCommand,
   type RepoInstructions,
   type ReportSection,
+  type SecondOpinionCheck,
   type Severity,
+  secondOpinionSummary,
   THEME_RISK_LABEL,
   type ThemeCohesion,
   type ThemeRisk,
@@ -53,6 +57,30 @@ function AlsoIn({ alsoIn }: { alsoIn?: string[] }) {
   const labels = alsoInLabels(alsoIn);
   if (!labels) return null;
   return <span className="text-[11px] text-zinc-500">also reported by {labels}</span>;
+}
+
+const OPINION_CLASS: Record<FindingOpinion["verdict"], string> = {
+  agree: "border-emerald-800 text-emerald-300",
+  disagree: "border-amber-700 text-amber-300",
+  unsure: "border-zinc-700 text-zinc-400",
+};
+
+/** The second opinion's verdict on a finding, under the finding itself. */
+function OpinionNote({ opinion, onOpen }: { opinion?: FindingOpinion; onOpen: OpenLocation }) {
+  if (!opinion) return null;
+  return (
+    <p className="text-xs text-zinc-400">
+      <span
+        className={`mr-1.5 rounded border px-1 py-0.5 text-[10px] ${OPINION_CLASS[opinion.verdict]}`}
+      >
+        {OPINION_LABEL[opinion.verdict]}
+      </span>
+      {opinion.reason} <Location path={opinion.path} line={opinion.line} onOpen={onOpen} />
+      {opinion.sameModel && (
+        <span className="text-[11px] text-zinc-500"> · same model as this check</span>
+      )}
+    </p>
+  );
 }
 
 /** Where the finding about an unmet claim's problem is listed. */
@@ -398,6 +426,7 @@ const CHECK_QUESTION: Record<VerificationCheckKey, Question> = {
   improvements: "quality",
   repoVerify: "repo",
   playbookVerify: "repo",
+  secondOpinion: "safety",
 };
 
 const CHECK_PURPOSE: Record<VerificationCheckKey, string> = {
@@ -414,6 +443,8 @@ const CHECK_PURPOSE: Record<VerificationCheckKey, string> = {
   repoVerify:
     "The PR verification the repo's own AGENTS.md and skills describe, read from its default branch.",
   playbookVerify: "Your Verify a PR playbook for this repo.",
+  secondOpinion:
+    "What the other checks missed. Its verdict on each of their findings is shown beside that finding.",
 };
 
 function QuestionGroup({ question, children }: { question: Question; children: React.ReactNode }) {
@@ -532,6 +563,7 @@ function CheckRow({
               <UpstackNote upstack={upstack} path={f.path} line={f.line} />
             </div>
             <p className="text-xs text-zinc-400">{f.detail}</p>
+            <OpinionNote opinion={f.secondOpinion} onOpen={onOpen} />
             <ReportItemActions
               section={section}
               sectionLabel={label}
@@ -588,6 +620,19 @@ function Tripwires({
         {omitted > 0 && <li className="text-zinc-500">{omitted} more not listed.</li>}
       </ul>
     </details>
+  );
+}
+
+/** How the second opinion's verdicts add up, and whether it was a different model at all. */
+function SecondOpinionNote({ second }: { second: SecondOpinionCheck }) {
+  return (
+    <div className="pl-6 text-[11px] text-zinc-500">
+      {secondOpinionSummary(second).map((line) => (
+        <p key={line} className={line.startsWith("Same model") ? "text-amber-300" : undefined}>
+          {line}
+        </p>
+      ))}
+    </div>
   );
 }
 
@@ -1385,6 +1430,7 @@ function RiskDetail({
                   <AlsoIn alsoIn={c.alsoIn} />
                 </div>
                 <p className="text-xs text-zinc-400">{c.detail}</p>
+                <OpinionNote opinion={c.secondOpinion} onOpen={onOpen} />
                 {c.fix && (
                   <Labelled label="Suggested fix:" tone="text-sky-200/90">
                     {c.fix}
@@ -1604,6 +1650,9 @@ export default function VerificationReportView({
               omitted={report.malice.tripwiresOmitted ?? 0}
               onOpen={onOpen}
             />
+          )}
+          {key === "secondOpinion" && report.secondOpinion && (
+            <SecondOpinionNote second={report.secondOpinion} />
           )}
           {key === "repoVerify" && report.repoVerify && (
             <InstructedNote

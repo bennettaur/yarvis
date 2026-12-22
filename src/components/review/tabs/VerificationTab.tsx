@@ -187,6 +187,18 @@ export function resultVerdict(
       return report.flow.mermaid
         ? { text: "Drawn", tone: "muted" }
         : { text: "Not drawn", tone: "muted" };
+    case "secondOpinion": {
+      const second = report.secondOpinion;
+      if (!second) return null;
+      const { findings, tally } = second;
+      const parts = [
+        tally.disagree > 0 && `disagrees with ${tally.disagree}`,
+        findings.length > 0 && `found ${findings.length} more`,
+      ].filter(Boolean);
+      if (parts.length === 0) return { text: "Nothing to add", tone: "good" };
+      const high = findings.some((f) => f.severity === "high");
+      return { text: parts.join(", "), tone: high ? "bad" : "warn" };
+    }
     default: {
       const check = report[section];
       if (!check) return null;
@@ -704,7 +716,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
             {harnesses.length > 1 && (
               <select
                 aria-label="Harness for the checks you run"
-                title="Run the checks you start with another Claude Code, OpenCode or Pi harness than the one set in Settings"
+                title="Run the checks you start with another Claude Code, OpenCode or Pi harness than the one set in Settings. The second opinion keeps its own."
                 value={runHarness}
                 onChange={(e) => setRunHarness(e.target.value)}
                 className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
@@ -725,7 +737,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
             )}
             <select
               aria-label="Model for the checks you run"
-              title="Run the checks you start on one model instead of each check's own, set in Settings"
+              title="Run the checks you start on one model instead of each check's own, set in Settings. The second opinion keeps its own."
               value={runChoice.model ?? ""}
               onChange={(e) =>
                 setRunChoice((prev) => ({
@@ -744,7 +756,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
             </select>
             <select
               aria-label="Effort for the checks you run"
-              title="Run the checks you start at one effort instead of each check's own, set in Settings"
+              title="Run the checks you start at one effort instead of each check's own, set in Settings. The second opinion keeps its own."
               value={runChoice.effort ?? ""}
               onChange={(e) =>
                 setRunChoice((prev) => ({
