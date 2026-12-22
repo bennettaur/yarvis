@@ -112,6 +112,7 @@ export function RequestCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [signingPr, setSigningPr] = useState<number | null>(null);
+  const waiting = busy || signingPr !== null;
   const isQuestion = request.kind === "question";
   const label = bodyLabel(request);
 
@@ -169,7 +170,7 @@ export function RequestCard({
             <button
               key={option.label}
               type="button"
-              disabled={busy || (needsText(request, option.label) && !text.trim())}
+              disabled={waiting || (needsText(request, option.label) && !text.trim())}
               className={`rounded-lg border px-2 py-1 text-xs disabled:opacity-50 ${
                 option.recommended
                   ? "border-indigo-700 text-indigo-200 hover:border-indigo-500"
@@ -203,7 +204,7 @@ export function RequestCard({
           <button
             type="submit"
             className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm text-white hover:bg-indigo-500 disabled:opacity-50"
-            disabled={busy || !text.trim()}
+            disabled={waiting || !text.trim()}
           >
             Send
           </button>
@@ -215,6 +216,7 @@ export function RequestCard({
           owner={request.repoOwner}
           repo={request.repoName}
           number={signingPr}
+          effect="Yarvis approves this commit as you and squash-merges it once its checks pass."
           onSigned={async (signature) => {
             await submit(APPROVE_OPTION, signature);
             setSigningPr(null);

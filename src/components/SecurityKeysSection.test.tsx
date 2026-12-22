@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createElement } from "react";
-import type { Device } from "../lib/auth";
+import { type Device, setCodePrompter } from "../lib/auth";
 import { clearResourceCache } from "../lib/resourceCache";
 import type { SecurityKey } from "../lib/securityKeys";
 import { saveDeviceToken, signOut } from "../lib/server";
@@ -23,6 +23,7 @@ const titan: SecurityKey = {
 const exported = { version: 1, keys: [] };
 let scopes: Device["scopes"] = [];
 let keys: SecurityKey[] = [];
+let codeIsFresh = true;
 
 const server = stubServerRoutes({
   "GET /api/devices/me": () => Response.json({ deviceId: "d-me", name: "Chrome", scopes }),
@@ -35,7 +36,12 @@ const server = stubServerRoutes({
     keys = [...keys, added];
     return Response.json(added);
   },
+  "POST /api/auth/reverify": () => {
+    codeIsFresh = true;
+    return Response.json({});
+  },
   "DELETE /api/security-keys/k1": () => {
+    if (!codeIsFresh) return Response.json({ error: "reauth_required" }, { status: 403 });
     keys = keys.map((k) => (k.id === "k1" ? { ...k, revokedAt: 2 } : k));
     return Response.json({ revokedAt: 2 });
   },
@@ -63,6 +69,8 @@ beforeEach(() => {
   key.asked.create.length = 0;
   scopes = ["read", "approve", "admin"];
   keys = [titan];
+  codeIsFresh = true;
+  confirmed.mockImplementation(() => true);
 });
 afterEach(() => unmount());
 
@@ -112,6 +120,24 @@ describe("SecurityKeysSection", () => {
     await waitFor(() => button(host, "Revoke") !== undefined, "the key");
     button(host, "Revoke")?.click();
     await waitFor(() => host.textContent?.includes("No security keys.") ?? false, "the key gone");
+  });
+
+  it("keeps the key when the user declines to revoke it", async () => {
+    confirmed.mockImplementation(() => false);
+    const host = await mount();
+    await waitFor(() => button(host, "Revoke") !== undefined, "the key");
+    button(host, "Revoke")?.click();
+    expect(server.calls.map((c) => c.route)).not.toContain("DELETE /api/security-keys/k1");
+  });
+
+  it("asks for a code and tries again when the last one is too old", async () => {
+    codeIsFresh = false;
+    const stop = setCodePrompter(async () => "123456");
+    const host = await mount();
+    await waitFor(() => button(host, "Revoke") !== undefined, "the key");
+    button(host, "Revoke")?.click();
+    await waitFor(() => host.textContent?.includes("No security keys.") ?? false, "the key gone");
+    stop();
   });
 
   it("copies the public keys as the key file", async () => {

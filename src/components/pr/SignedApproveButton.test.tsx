@@ -57,18 +57,22 @@ beforeEach(() => {
 });
 afterEach(() => unmount());
 
+const showing = (reviewedHead: string | undefined) =>
+  createElement(SignedApproveButton, {
+    prRef: { provider: "github", owner: "acme", repo: "widget", number: 7 },
+    reviewedHead,
+    disabled: false,
+    onApproved: () => {
+      approvals += 1;
+    },
+  });
+
+let rerender: (next: ReturnType<typeof showing>) => void = () => {};
+
 async function mount(reviewedHead: string | undefined = HEAD) {
-  const view = await mountForInteraction(
-    createElement(SignedApproveButton, {
-      prRef: { provider: "github", owner: "acme", repo: "widget", number: 7 },
-      reviewedHead,
-      disabled: false,
-      onApproved: () => {
-        approvals += 1;
-      },
-    }),
-  );
+  const view = await mountForInteraction(showing(reviewedHead));
   unmount = view.unmount;
+  rerender = view.rerender;
   return view.host;
 }
 
@@ -92,7 +96,7 @@ describe("SignedApproveButton", () => {
     expect(key.asked.get).toEqual([]);
 
     button(host, "Sign and approve")?.click();
-    await waitFor(() => host.textContent?.includes("merges once its checks pass") ?? false, "done");
+    await waitFor(() => host.querySelector("[role=status]") !== null, "done");
     expect(key.asked.get).toEqual([{ challenge: "abc" }]);
     expect(server.calls.find((c) => c.route === APPROVE)?.body).toEqual({
       challengeId: "c1",
@@ -107,6 +111,39 @@ describe("SignedApproveButton", () => {
     await openDialog(host);
     expect(host.textContent).toContain("has moved past the commit");
     expect(button(host, "Sign and approve")).toBeUndefined();
+  });
+
+  it("still refuses when the page reloads to the new commit behind the dialog", async () => {
+    const host = await mount("b".repeat(40));
+    await openDialog(host);
+    for (const reloaded of [HEAD, undefined]) {
+      rerender(showing(reloaded));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(host.textContent).toContain("has moved past the commit");
+      expect(button(host, "Sign and approve")).toBeUndefined();
+    }
+  });
+
+  it("moves focus into the dialog and closes it on Escape", async () => {
+    const host = await mount();
+    await openDialog(host);
+    expect(host.querySelector("[role=dialog]")?.contains(document.activeElement)).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await waitFor(() => host.querySelector("[role=dialog]") === null, "the dialog closed");
+  });
+
+  it("approves nothing when the key is touched after the dialog is gone", async () => {
+    const release = key.holdTouch();
+    const host = await mount();
+    await openDialog(host);
+    button(host, "Sign and approve")?.click();
+    await waitFor(() => key.asked.get.length === 1, "the key prompt");
+    unmount();
+    unmount = () => {};
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(routes()).not.toContain(APPROVE);
+    expect(approvals).toBe(0);
   });
 
   it("gets a new challenge to retry with after a refusal", async () => {

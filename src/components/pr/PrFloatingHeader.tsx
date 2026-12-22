@@ -442,6 +442,7 @@ export function usePrActions(
   return {
     /** The commit on screen, which a signed approval has to match. */
     reviewedHead: mergeHeadSha ?? undefined,
+    mergeRefusal,
     open,
     setOpen,
     pending,
@@ -571,6 +572,7 @@ export function PrActionButtons({
           key={refKey(prRef)}
           prRef={prRef}
           reviewedHead={state.reviewedHead}
+          refusal={state.mergeRefusal}
           disabled={busy}
           onApproved={state.approvedWithKey}
         />

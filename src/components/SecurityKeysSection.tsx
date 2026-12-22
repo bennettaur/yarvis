@@ -116,7 +116,7 @@ export default function SecurityKeysSection() {
             </button>
           </li>
         ))}
-        {active.length === 0 && !keys.loading && (
+        {active.length === 0 && keys.data !== null && (
           <li className="px-3 py-2 text-xs text-zinc-500">No security keys.</li>
         )}
       </ul>

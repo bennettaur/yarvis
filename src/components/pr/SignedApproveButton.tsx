@@ -4,7 +4,8 @@ import { type SignedMerge, submitSignedApproval, useCanSignHere } from "../../li
 import SignApprovalDialog from "../SignApprovalDialog";
 
 const MERGE_OUTCOME: Record<SignedMerge["state"], string> = {
-  armed: "Signed, merges once its checks pass",
+  // The header's own badge says whether auto-merge is still on.
+  armed: "Signed and approved",
   merged: "Signed and merged",
   refused: "Signed, not set to merge",
 };
@@ -17,17 +18,22 @@ const MERGE_OUTCOME: Record<SignedMerge["state"], string> = {
 export default function SignedApproveButton({
   prRef,
   reviewedHead,
+  refusal,
   disabled,
   onApproved,
 }: {
   prRef: Extract<PrRef, { provider: "github" }>;
   /** The commit on screen; without one there is nothing reviewed to sign. */
   reviewedHead?: string;
+  /** Why there is no reviewed commit, when the page knows. */
+  refusal?: string;
   disabled: boolean;
   onApproved: () => void;
 }) {
   const canSign = useCanSignHere();
-  const [open, setOpen] = useState(false);
+  // The commit on screen at the click. The page can reload to a newer one
+  // behind the dialog, which the user hasn't read.
+  const [signingHead, setSigningHead] = useState<string | null>(null);
   const [approved, setApproved] = useState<{ head: string; merge: SignedMerge } | null>(null);
 
   if (!canSign) return null;
@@ -51,26 +57,27 @@ export default function SignedApproveButton({
         disabled={disabled || !reviewedHead}
         title={
           reviewedHead
-            ? "Sign an approval of this commit with your security key, and squash-merge it once its checks pass"
-            : "There's no reviewed commit to sign yet"
+            ? "Sign an approval of this commit with your security key, and set it to squash-merge if the base branch's rules allow"
+            : (refusal ?? "There's no reviewed commit to sign yet")
         }
-        onClick={() => setOpen(true)}
+        onClick={() => setSigningHead(reviewedHead ?? null)}
         className="rounded-md border border-emerald-700 px-3 py-1.5 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-950 disabled:opacity-50"
       >
         Approve with key
       </button>
-      {open && (
+      {signingHead && (
         <SignApprovalDialog
           owner={prRef.owner}
           repo={prRef.repo}
           number={prRef.number}
-          reviewedHead={reviewedHead}
+          reviewedHead={signingHead}
+          effect="The yarvis bot takes the PR out of draft, approves this commit and squash-merges it once its checks pass."
           onSigned={async (signature) => {
             setApproved(await submitSignedApproval(signature));
-            setOpen(false);
+            setSigningHead(null);
             onApproved();
           }}
-          onClose={() => setOpen(false)}
+          onClose={() => setSigningHead(null)}
         />
       )}
     </>

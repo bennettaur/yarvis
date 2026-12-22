@@ -100,9 +100,11 @@ click a button, but only you can touch the key and enter its PIN.
    maker it can check, so synced passkeys are refused.
 4. Add a second key, so losing one doesn't lock you out.
 
-A key signs only from the address it was added on, port included, so add it
-again on each address you use. **Revoke** stops a key at once, and a revoked
-registration can't be brought back. Adding and revoking need the `admin` scope
+A key signs only from the address it was added on, port included. Add it again
+on each host name you use. To move it to another port on the same host, revoke
+it there first. **Revoke** stops Yarvis taking a key at once, and a revoked
+registration can't be brought back. If a repo's own key file lists the key,
+remove it there too. Adding and revoking need the `admin` scope
 and a recent code. **Copy public keys** gives the active keys as JSON, for a
 repo whose CI checks the signatures itself.
 

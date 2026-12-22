@@ -84,7 +84,11 @@ async function askKey(ask: () => Promise<Credential | null>): Promise<PublicKeyC
     if (credential) return credential as PublicKeyCredential;
   } catch (e) {
     const name = e instanceof DOMException ? e.name : "";
-    if (name === "InvalidStateError") throw new Error("That key is already registered.");
+    if (name === "InvalidStateError") {
+      throw new Error(
+        "That key is already registered on this host. To use it from another port, revoke it first.",
+      );
+    }
     if (name !== "NotAllowedError" && name !== "AbortError") throw e;
   }
   throw new Error("The security key prompt was cancelled or timed out. Try again.");
@@ -197,12 +201,18 @@ export function readStatement(statement: string): StatementSummary {
   return { repo, pr, head, base };
 }
 
-/** Has the user's key sign the approval. Call it from a click: Safari needs one. */
-export async function signApproval(approval: ApprovalToSign): Promise<ApprovalSignature> {
+/**
+ * Has the user's key sign the approval. Call it from a click: Safari needs one.
+ * Aborting `signal` closes the browser's prompt.
+ */
+export async function signApproval(
+  approval: ApprovalToSign,
+  signal: AbortSignal,
+): Promise<ApprovalSignature> {
   const options = PublicKeyCredential.parseRequestOptionsFromJSON(
     approval.publicKey as PublicKeyCredentialRequestOptionsJSON,
   );
-  const credential = await askKey(() => navigator.credentials.get({ publicKey: options }));
+  const credential = await askKey(() => navigator.credentials.get({ publicKey: options, signal }));
   const { id, response } = credential.toJSON() as AuthenticationResponseJSON;
   return {
     challengeId: approval.challengeId,

@@ -20,6 +20,7 @@ export default function SignApprovalDialog({
   repo,
   number,
   reviewedHead,
+  effect,
   onSigned,
   onClose,
 }: {
@@ -28,6 +29,8 @@ export default function SignApprovalDialog({
   number: number;
   /** The commit on screen. Signing is refused when the PR's head is another one. */
   reviewedHead?: string;
+  /** What signing sets off, in the user's words: more than an approval. */
+  effect: string;
   onSigned: (signature: ApprovalSignature) => Promise<unknown>;
   onClose: () => void;
 }) {
@@ -37,6 +40,8 @@ export default function SignApprovalDialog({
   const [busy, setBusy] = useState(false);
   // Only the latest request may fill the dialog in.
   const latest = useRef(0);
+  const prompt = useRef<AbortController | null>(null);
+  const close = useRef<HTMLButtonElement>(null);
 
   const start = useCallback(async () => {
     const request = ++latest.current;
@@ -57,15 +62,36 @@ export default function SignApprovalDialog({
     };
   }, [start, unavailable]);
 
+  // A key touched after the dialog is gone must not approve anything.
+  useEffect(() => () => prompt.current?.abort(), []);
+
+  // Focus moves in, so the keyboard can't press what is behind the dialog.
+  useEffect(() => {
+    close.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
+
   const statement = approval && readStatement(approval.statement);
   const moved = !!statement && !!reviewedHead && statement.head !== reviewedHead;
 
   const sign = async () => {
     if (!approval) return;
+    const controller = new AbortController();
+    prompt.current = controller;
+    const { signal } = controller;
     setBusy(true);
     setError(null);
     try {
-      await onSigned(await signApproval(approval));
+      const signature = await signApproval(approval, signal);
+      if (signal.aborted) return;
+      await onSigned(signature);
     } catch (e) {
       setApproval(null);
       setError(errorText(e));
@@ -111,7 +137,7 @@ export default function SignApprovalDialog({
           <p className="text-xs text-zinc-500">
             {busy
               ? "Enter the key's PIN if your browser asks, then touch the key."
-              : "Your key signs this commit only. The signature is posted on the PR as a comment."}
+              : `${effect} The signature is posted on the PR as a comment.`}
           </p>
         )}
         {error && (
@@ -140,6 +166,7 @@ export default function SignApprovalDialog({
             </button>
           )}
           <button
+            ref={close}
             type="button"
             className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
             disabled={busy}

@@ -200,20 +200,26 @@ export default function ReposSection() {
       };
       if (draft.id) {
         const id = draft.id;
-        const { requireSignedApproval } = draft;
-        const signingChanged =
-          (repos.find((r) => r.id === id)?.requireSignedApproval ?? false) !==
-          requireSignedApproval;
-        // The server keeps a repo that requires signatures on the app identity,
-        // so the requirement goes off before other changes and on after them.
-        if (signingChanged && !requireSignedApproval) await setRequireSignedApproval(id, false);
+        // Only a repo on the app identity can require signatures.
+        const requireSignedApproval = draft.githubIdentity === "app" && draft.requireSignedApproval;
+        const saved = repos.find((r) => r.id === id);
+        const signingChanged = (saved?.requireSignedApproval ?? false) !== requireSignedApproval;
+        // The server refuses these two changes while signatures are required.
+        // Otherwise the requirement changes last, so a failed save keeps it.
+        const offFirst =
+          signingChanged &&
+          !requireSignedApproval &&
+          (draft.githubIdentity !== "app" || payload.cloneUrl !== saved?.cloneUrl);
+        if (offFirst) await setRequireSignedApproval(id, false);
         await updateRepo(id, {
           ...payload,
           githubIdentity: draft.githubIdentity,
           minBuilderIsolation: draft.minBuilderIsolation || null,
           containerBuilds: draft.containerBuilds,
         });
-        if (signingChanged && requireSignedApproval) await setRequireSignedApproval(id, true);
+        if (signingChanged && !offFirst) {
+          await setRequireSignedApproval(id, requireSignedApproval);
+        }
       } else {
         await createRepo(payload);
       }
@@ -227,6 +233,9 @@ export default function ReposSection() {
       setEditingId(null);
       setDraft(blankDraft());
     } catch (e) {
+      // Part of the save may have gone through, and the next one compares
+      // against this list.
+      await refresh();
       setError(e instanceof Error ? e.message : String(e));
     }
   }, [draft, refresh, repos]);
@@ -388,8 +397,6 @@ function DraftEditor({
                 setDraft((d) => ({
                   ...d,
                   githubIdentity: e.target.value as GithubIdentity,
-                  // Only a repo on the app identity can require signatures.
-                  requireSignedApproval: e.target.value === "app" && d.requireSignedApproval,
                 }))
               }
               className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
@@ -419,8 +426,9 @@ function DraftEditor({
             <span>
               Require a signed approval
               <span className="mt-0.5 block text-xs text-zinc-500">
-                Factory PRs on this repo are approved only with a security key. Add your keys in
-                Settings → Devices first. Changing this asks for a code from your authenticator app.
+                Yarvis approves factory PRs on this repo only with a security key. It doesn't stop a
+                merge on GitHub itself. Add your keys in Settings → Devices first. Changing this may
+                ask for a code from your authenticator app.
               </span>
             </span>
           </label>

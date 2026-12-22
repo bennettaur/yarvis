@@ -115,8 +115,9 @@ it can merge.
 
 On a GitHub repo with the yarvis GitHub App installed, you can approve a PR,
 your own included, by signing it with a hardware key. Add the key in
-[Settings → Devices](devices.md#security-keys) first. The PR's header then has
-an **Approve with key** button in the browser you added it in.
+[Settings → Devices](devices.md#security-keys) first. An open GitHub PR's
+header then has an **Approve with key** button, on the address the key was
+added on and on a device with the `admin` scope.
 
 - The dialog shows the PR, the commit and the branch it merges into. Check
   them, click **Sign and approve**, enter the key's PIN and touch it. If the PR

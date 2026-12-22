@@ -151,6 +151,48 @@ describe("ReposSection signed approvals", () => {
     expect(order).toEqual(["required: false", "identity: user"]);
   });
 
+  it("keeps the requirement when another part of the save fails", async () => {
+    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
+    stubReposApi({
+      updateRepo: async () => {
+        throw new Error("update repo failed");
+      },
+    });
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
+    signedBox(host)?.click();
+    await waitFor(() => signedBox(host)?.checked === false, "the box unticked");
+    button(host, "Save")?.click();
+    await waitFor(() => host.textContent?.includes("update repo failed") ?? false, "the error");
+    expect(order).toEqual([]);
+  });
+
+  it("asks for signatures again after a failed save that had turned them off", async () => {
+    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
+    stubReposApi({
+      updateRepo: async () => {
+        // The server took the change made before this one.
+        listed = { ...listed, requireSignedApproval: false };
+        throw new Error("update repo failed");
+      },
+    });
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
+    pick(host, "user");
+    await waitFor(() => !signedBox(host), "the box gone");
+    button(host, "Save")?.click();
+    await waitFor(() => host.textContent?.includes("update repo failed") ?? false, "the error");
+
+    stubReposApi({ updateRepo: async () => REPO });
+    pick(host, "app");
+    await waitFor(() => signedBox(host)?.checked === true, "the box still ticked");
+    button(host, "Save")?.click();
+    await waitFor(() => order.length === 2, "the requirement back on");
+    expect(order).toEqual(["required: false", "required: true"]);
+  });
+
   it("leaves the setting alone when it didn't change", async () => {
     listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
     const { host } = await mountWithRepo();

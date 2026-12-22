@@ -6,6 +6,7 @@
 export function stubSecurityKey() {
   const asked: { create: unknown[]; get: unknown[] } = { create: [], get: [] };
   let refusal: string | null = null;
+  let touch: Promise<void> | null = null;
   const answer = (credential: unknown) => {
     if (refusal) {
       const name = refusal;
@@ -37,6 +38,7 @@ export function stubSecurityKey() {
       },
       get: async ({ publicKey }: { publicKey: unknown }) => {
         asked.get.push(publicKey);
+        await touch;
         return answer({
           id: "cred",
           response: { clientDataJSON: "client", authenticatorData: "auth", signature: "sig" },
@@ -52,6 +54,17 @@ export function stubSecurityKey() {
     asked,
     refuseWith: (name: string) => {
       refusal = name;
+    },
+    /** Holds signing prompts open until the returned function is called. */
+    holdTouch: () => {
+      let release = () => {};
+      touch = new Promise((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        release();
+        touch = null;
+      };
     },
     restore: () => {
       putBack(globalThis, "PublicKeyCredential", saved.credential);
