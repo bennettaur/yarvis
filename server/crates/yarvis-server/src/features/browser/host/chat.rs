@@ -39,12 +39,14 @@ fn is_tool_call_id(id: &str) -> bool {
 
 /// `None` for anything the panel isn't allowed to ask for.
 pub fn chat_request(message: &Value) -> Option<ChatRequest> {
-    let session_id = || {
+    let uuid_field = |name: &str| {
         message
-            .get("sessionId")
+            .get(name)
             .and_then(Value::as_str)
             .filter(|id| is_uuid(id))
     };
+    let session_id = || uuid_field("sessionId");
+    let listen_id = || uuid_field("listenId");
     match message.get("op")?.as_str()? {
         "sessions" => Some(ChatRequest {
             method: reqwest::Method::GET,
@@ -71,6 +73,9 @@ pub fn chat_request(message: &Value) -> Option<ChatRequest> {
             if let Some(tab) = message.get("tab") {
                 body["tab"] = tab.clone();
             }
+            if message.get("spoken") == Some(&Value::Bool(true)) {
+                body["spoken"] = json!(true);
+            }
             Some(ChatRequest {
                 method: reqwest::Method::POST,
                 path: "/browser/chat".into(),
@@ -91,6 +96,24 @@ pub fn chat_request(message: &Value) -> Option<ChatRequest> {
                 stream: false,
             })
         }
+        "listen" => Some(ChatRequest {
+            method: reqwest::Method::POST,
+            path: "/browser/chat/listen".into(),
+            body: None,
+            stream: true,
+        }),
+        "audio" => Some(ChatRequest {
+            method: reqwest::Method::POST,
+            path: format!("/browser/chat/listen/{}/audio", listen_id()?),
+            body: Some(json!({ "pcm": message.get("pcm").filter(|p| p.is_string())? })),
+            stream: false,
+        }),
+        "finish_listening" => Some(ChatRequest {
+            method: reqwest::Method::POST,
+            path: format!("/browser/chat/listen/{}/finish", listen_id()?),
+            body: None,
+            stream: false,
+        }),
         _ => None,
     }
 }
@@ -277,6 +300,45 @@ mod tests {
                     ),
                     stream: true,
                 })
+            );
+        }
+
+        #[test]
+        fn passes_captured_audio_to_the_capture_it_names() {
+            let audio = chat_request(&json!({ "op": "audio", "listenId": SESSION, "pcm": "AAA=" }));
+            assert_eq!(
+                audio,
+                Some(ChatRequest {
+                    method: reqwest::Method::POST,
+                    path: format!("/browser/chat/listen/{SESSION}/audio"),
+                    body: Some(json!({ "pcm": "AAA=" })),
+                    stream: false,
+                })
+            );
+            assert_eq!(
+                chat_request(&json!({ "op": "finish_listening", "listenId": SESSION }))
+                    .unwrap()
+                    .path,
+                format!("/browser/chat/listen/{SESSION}/finish")
+            );
+            assert!(chat_request(&json!({ "op": "listen" })).unwrap().stream);
+            assert_eq!(
+                chat_request(&json!({ "op": "audio", "listenId": "../x", "pcm": "AAA=" })),
+                None
+            );
+            assert_eq!(
+                chat_request(&json!({ "op": "audio", "listenId": SESSION })),
+                None
+            );
+        }
+
+        #[test]
+        fn marks_a_captured_message_as_spoken() {
+            let said =
+                json!({ "op": "send", "sessionId": SESSION, "message": "hi", "spoken": true });
+            assert_eq!(
+                chat_request(&said).unwrap().body,
+                Some(json!({ "sessionId": SESSION, "message": "hi", "spoken": true }))
             );
         }
 

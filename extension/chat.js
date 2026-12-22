@@ -4,7 +4,8 @@
 // which calls the server (see the server's features/browser/host/chat.rs). Every message can carry
 // the tab beside the panel, so "what is this page about?" means this page.
 
-import { sessionLabel, tabContext, titleFor } from "./conversation.js";
+import { joinHeldTurns, sessionLabel, tabContext, titleFor } from "./conversation.js";
+import { listenToTab } from "./listen.js";
 import { loadProfile } from "./profile.js";
 
 const instanceSelect = document.getElementById("instance");
@@ -19,10 +20,15 @@ const tabTitle = document.getElementById("tab-title");
 const approvalBar = document.getElementById("approval");
 const approvalText = document.getElementById("approval-text");
 const approvalArgs = document.getElementById("approval-args");
+const listenButton = document.getElementById("listen");
+const listenMicrophone = document.getElementById("listen-microphone");
+const listenContinuous = document.getElementById("listen-continuous");
+const listenStatus = document.getElementById("listen-status");
 
 const NEW_CHAT = "";
 const STOPPED = Symbol("stopped");
 const sessionKey = (instance) => `chatSession:${instance}`;
+const LISTEN_OPTIONS_KEY = "listenOptions";
 
 let port = null;
 const pending = new Map();
@@ -42,6 +48,14 @@ const approvals = [];
 
 /** The app the running turn went to; an answer to its approvals must go there too. */
 let turnInstance = "";
+
+/** The capture in progress. `listenState` is null when nothing is captured. */
+let listener = null;
+let listenState = null;
+let listenTitle = "";
+
+/** What was said while a reply was running, sent when it ends. */
+let heldTurns = [];
 
 function worker() {
   if (port) return port;
@@ -75,6 +89,13 @@ function ask(op, fields = {}, onEvent) {
   });
   worker().postMessage({ id, op, instance: instanceSelect.value, ...fields });
   return { id, promise };
+}
+
+function cancelRequest(id, answer) {
+  worker().postMessage({ id, cancel: true });
+  const request = pending.get(id);
+  pending.delete(id);
+  request?.resolve(answer);
 }
 
 function showStatus(text) {
@@ -209,10 +230,12 @@ function setBusy(next) {
   sendButton.textContent = next ? "Stop" : "Send";
   input.disabled = next;
   sessionSelect.disabled = next;
-  instanceSelect.disabled = next;
+  // A capture belongs to the app it started on.
+  instanceSelect.disabled = next || listenState !== null;
 }
 
-async function send(text) {
+async function send(text, { spoken = false } = {}) {
+  const wasTyping = document.activeElement === input;
   showStatus("");
   addBubble("user", text);
   const reply = addBubble("assistant", "");
@@ -239,7 +262,8 @@ async function send(text) {
       reply.remove();
       return;
     }
-    const turn = ask("send", { sessionId, message: text, tab, instance: turnInstance }, (event) => {
+    const fields = { sessionId, message: text, tab, spoken, instance: turnInstance };
+    const turn = ask("send", fields, (event) => {
       if (event?.type === "delta") {
         body.textContent += event.text;
         reply.scrollIntoView({ block: "end" });
@@ -274,26 +298,103 @@ async function send(text) {
     reply.classList.remove("streaming");
     if (!body.textContent) reply.remove();
     setBusy(false);
-    input.focus();
+    if (!spoken || wasTyping) input.focus();
     if (refreshAfterTurn) {
       refreshAfterTurn = false;
+      heldTurns = [];
       refresh();
     }
+    sendHeldTurns();
+  }
+}
+
+function sendHeldTurns() {
+  if (!busy && heldTurns.length > 0) {
+    const { message, rest } = joinHeldTurns(heldTurns);
+    heldTurns = rest;
+    send(message, { spoken: true });
+  }
+  renderListening();
+}
+
+function addToDraft(text) {
+  input.value = input.value.trim() ? `${input.value.trimEnd()}\n${text}` : text;
+  input.scrollTop = input.scrollHeight;
+}
+
+function heard(text) {
+  if (!listenContinuous.checked) {
+    addToDraft(text);
+    return;
+  }
+  heldTurns.push(text);
+  sendHeldTurns();
+}
+
+const LISTEN_LABELS = {
+  starting: "Starting turn detection… The first time can take a few minutes.",
+  listening: "Listening",
+  hearing: "Hearing speech",
+  finishing: "Transcribing the last words…",
+};
+
+function renderListening() {
+  listenButton.textContent = listenState ? "Stop listening" : "Listen to this tab";
+  listenButton.disabled = listenState === "finishing" || (listenState !== null && !listener);
+  listenMicrophone.disabled = listenState !== null;
+  instanceSelect.disabled = busy || listenState !== null;
+  let text = LISTEN_LABELS[listenState] ?? "";
+  if (listenState === "listening" || listenState === "hearing") text += ` · ${listenTitle}`;
+  if (heldTurns.length > 0) text += ` · ${heldTurns.length} queued`;
+  listenStatus.textContent = text;
+  listenStatus.hidden = !text;
+}
+
+function setListenState(next) {
+  listenState = next;
+  renderListening();
+}
+
+async function startListening() {
+  showStatus("");
+  const instance = instanceSelect.value;
+  setListenState("starting");
+  try {
+    const tab = await activeTab();
+    if (!tab) throw new Error("There is no tab to listen to.");
+    listenTitle = tab.title || tab.url || "this tab";
+    const started = await listenToTab({
+      tabId: tab.id,
+      includeMicrophone: listenMicrophone.checked,
+      ask: (op, fields, onEvent) => ask(op, { ...fields, instance }, onEvent),
+      cancel: cancelRequest,
+      onState: setListenState,
+      onTurn: heard,
+      onWarning: showStatus,
+      onEnd: (message) => {
+        listener = null;
+        setListenState(null);
+        if (message) showStatus(message);
+      },
+    });
+    // It can end before this resumes, and then there is nothing to stop.
+    if (listenState !== null) listener = started;
+    renderListening();
+  } catch (error) {
+    setListenState(null);
+    showStatus(error.message);
   }
 }
 
 function stop() {
   showStatus("Stopped.");
+  heldTurns = [];
   if (!turnId) {
     // Still creating the chat or reading the tab; send() checks this before streaming.
     stopRequested = true;
     return;
   }
-  const id = turnId;
-  worker().postMessage({ id, cancel: true });
-  const request = pending.get(id);
-  pending.delete(id);
-  request?.resolve(STOPPED);
+  cancelRequest(turnId, STOPPED);
 }
 
 composer.addEventListener("submit", (event) => {
@@ -313,6 +414,29 @@ input.addEventListener("keydown", (event) => {
     event.preventDefault();
     composer.requestSubmit();
   }
+});
+
+listenButton.addEventListener("click", () => {
+  if (listener) listener.finish();
+  else if (listenState === null) startListening();
+});
+
+function saveListenOptions() {
+  chrome.storage.local.set({
+    [LISTEN_OPTIONS_KEY]: {
+      microphone: listenMicrophone.checked,
+      continuous: listenContinuous.checked,
+    },
+  });
+}
+listenMicrophone.addEventListener("change", saveListenOptions);
+listenContinuous.addEventListener("change", () => {
+  saveListenOptions();
+  if (listenContinuous.checked) return;
+  // Turned off with turns still queued: they become a draft like the rest.
+  for (const text of heldTurns) addToDraft(text);
+  heldTurns = [];
+  renderListening();
 });
 
 sessionSelect.addEventListener("change", () => {
@@ -340,6 +464,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 async function init() {
   showActiveTab();
+  const { [LISTEN_OPTIONS_KEY]: options } = await chrome.storage.local.get(LISTEN_OPTIONS_KEY);
+  listenMicrophone.checked = options?.microphone ?? true;
+  listenContinuous.checked = options?.continuous ?? false;
   const { status: state } = await chrome.storage.session.get("status");
   renderInstances(state);
   if (instanceSelect.value) await refresh();

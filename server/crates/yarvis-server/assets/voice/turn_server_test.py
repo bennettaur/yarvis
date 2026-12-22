@@ -163,6 +163,21 @@ class TurnTrackerTest(unittest.TestCase):
         self.assertEqual(events[-1][0]["reason"], "cap")
         self.assertEqual(models.asked, [])
 
+    def test_flush_ends_the_turn_in_progress_without_waiting_for_a_pause(self):
+        models = FakeModels()
+        tracker = ts.TurnTracker(models)
+        feed(tracker, models, [SPEECH] * 20)
+        events = tracker.flush()
+        self.assertEqual(types(events), ["turn"])
+        self.assertEqual(events[0][0]["reason"], "flush")
+        self.assertGreater(len(events[0][1]), 0)
+
+    def test_flush_with_nobody_speaking_ends_nothing(self):
+        models = FakeModels()
+        tracker = ts.TurnTracker(models)
+        feed(tracker, models, [SILENCE] * 20)
+        self.assertEqual(tracker.flush(), [])
+
     def test_only_smart_turns_window_is_copied_for_a_check(self):
         models = FakeModels(verdicts=[0.9])
         tracker = ts.TurnTracker(models)

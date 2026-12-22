@@ -34,6 +34,7 @@ use yarvis_llm::types::{FinishReason, Message};
 use super::builtin_tools::builtin_tool_families;
 use super::compaction::{CompactParams, compact_session, select_replay, summary_message};
 use super::config::ChatConfig;
+use super::meeting::{is_meeting, meeting_model_message};
 use super::service::{ChatMessage, NewMessage, Role, add_message, get_messages};
 use super::system_prompt::system_prompt;
 use super::tool_family::{
@@ -446,6 +447,10 @@ fn replay_messages(rows: &[ChatMessage]) -> Vec<Message> {
             messages.push(scheduled_task_model_message(&task.id, &m.content));
             continue;
         }
+        if is_meeting(m) {
+            messages.push(meeting_model_message(m.id, &m.content));
+            continue;
+        }
         match m.role {
             Role::Assistant => {
                 if let Some(record) = tool_activity_model_message(m.id, m.tool_calls()) {
@@ -469,11 +474,11 @@ struct TurnPolicy {
     started_remotely: bool,
     scheduled_task: bool,
     /// The Chrome side panel, whose turns carry the page's own title and
-    /// selection.
+    /// selection, or what other people said in a meeting.
     from_panel: bool,
     /// Nobody proof-read the message: a spoken turn, a scheduled task's
     /// model-written prompt, or a side-panel turn. The tools that can't be
-    /// taken back ask on all three.
+    /// taken back ask on all of them.
     unreviewed: bool,
 }
 
@@ -481,7 +486,10 @@ impl TurnPolicy {
     fn for_source(source: Option<MessageSource>) -> Self {
         let unattended = source == Some(MessageSource::HeadsDown);
         let scheduled_task = source == Some(MessageSource::ScheduledTask);
-        let from_panel = source == Some(MessageSource::Browser);
+        let from_panel = matches!(
+            source,
+            Some(MessageSource::Browser | MessageSource::Meeting)
+        );
         Self {
             unattended,
             started_remotely: source == Some(MessageSource::Telegram) || unattended,
@@ -602,10 +610,8 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     let last = history.iter().rposition(|m| m.role != Role::System);
     let repeats_last =
         last.is_some_and(|i| history[i].role == Role::User && history[i].content == message);
-    if repeats_last {
-        if let Some(i) = last {
-            history.remove(i);
-        }
+    let message_id = if let Some(i) = last.filter(|_| repeats_last) {
+        history.remove(i).id
     } else {
         add_message(
             db,
@@ -614,8 +620,9 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
                 ..NewMessage::new(session_id, Role::User, message.clone())
             },
         )
-        .await?;
-    }
+        .await?
+        .id
+    };
 
     // Summarize the older part of a long chat before it outgrows the window.
     let summary_row = compact_session(CompactParams {
@@ -642,12 +649,16 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     let scheduled_task = user_metadata
         .as_ref()
         .and_then(|m| m.scheduled_task.clone());
+    let source = user_metadata.as_ref().and_then(|m| m.source);
     messages.push(match &scheduled_task {
         Some(task) => scheduled_task_model_message(&task.id, &message),
+        None if source == Some(MessageSource::Meeting) => {
+            meeting_model_message(message_id, &message)
+        }
         None => Message::user(message.clone()),
     });
 
-    let policy = TurnPolicy::for_source(user_metadata.as_ref().and_then(|m| m.source));
+    let policy = TurnPolicy::for_source(source);
     let reads = Arc::new(UntrustedReads::new(policy.from_panel));
     let attention = Arc::new(Mutex::new(AttentionState::default()));
 
@@ -683,13 +694,15 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     }
 
     // URLs the user typed, as opposed to ones a page or tool supplied. Every
-    // stored row counts, so a link from before a compaction still does.
+    // stored row counts, so a link from before a compaction still does. One
+    // said in a meeting may be anyone's.
+    let typed_now = (source != Some(MessageSource::Meeting)).then_some(message.as_str());
     let user_urls = urls_in(
         history
             .iter()
-            .filter(|m| m.role == Role::User)
+            .filter(|m| m.role == Role::User && !is_meeting(m))
             .map(|m| m.content.as_str())
-            .chain([message.as_str()]),
+            .chain(typed_now),
     );
 
     let reviewer = if approval.is_some() && policy.may_review() {
@@ -1011,6 +1024,7 @@ mod tests {
         for source in [
             MessageSource::Voice,
             MessageSource::Browser,
+            MessageSource::Meeting,
             MessageSource::ScheduledTask,
         ] {
             let policy = TurnPolicy::for_source(Some(source));

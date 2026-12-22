@@ -34,6 +34,7 @@ use crate::AppState;
 use crate::error::ApiError;
 use crate::features::chat::config::get_chat_budget;
 use crate::features::chat::service::Role;
+use crate::features::chat::types::MessageSource;
 use crate::features::llm::provider_context;
 use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequested};
 use crate::features::mcp::service::list_mcp_servers;
@@ -63,6 +64,7 @@ pub fn router() -> axum::Router<AppState> {
         .route("/sessions", get(list_sessions).post(create_session))
         .route("/sessions/{id}/messages", get(session_messages))
         .route("/approvals/{tool_call_id}", post(approve))
+        .nest("/listen", super::listen::router())
 }
 
 /// The tab beside the panel when the message was sent. The title, URL and
@@ -100,6 +102,9 @@ struct SendBody {
     message: String,
     #[serde(default)]
     tab: Option<BrowserTab>,
+    /// The message is speech captured from a tab, not something typed.
+    #[serde(default)]
+    spoken: bool,
 }
 
 /// The newest messages that fit the panel's count and size limits, oldest first.
@@ -306,14 +311,30 @@ async fn approve(
     Ok(Json(json!({ "delivered": delivered })).into_response())
 }
 
-fn parse_send(body: &[u8]) -> Option<(Uuid, String, Option<BrowserTab>)> {
+struct PanelMessage {
+    session_id: Uuid,
+    text: String,
+    tab: Option<BrowserTab>,
+    source: MessageSource,
+}
+
+fn parse_send(body: &[u8]) -> Option<PanelMessage> {
     let parsed: SendBody = serde_json::from_slice(body).ok()?;
     let session_id = Uuid::parse_str(&parsed.session_id).ok()?;
     let length = parsed.message.chars().count();
     if !(1..=20_000).contains(&length) || parsed.tab.as_ref().is_some_and(|t| !t.fits()) {
         return None;
     }
-    Some((session_id, parsed.message, parsed.tab))
+    Some(PanelMessage {
+        session_id,
+        text: parsed.message,
+        tab: parsed.tab,
+        source: if parsed.spoken {
+            MessageSource::Meeting
+        } else {
+            MessageSource::Browser
+        },
+    })
 }
 
 async fn server_names(state: &AppState) -> HashMap<String, String> {
@@ -331,8 +352,7 @@ async fn send(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     database(&state)?;
-    let (session_id, message, tab) =
-        parse_send(&body).ok_or_else(|| ApiError::bad_request("invalid message"))?;
+    let message = parse_send(&body).ok_or_else(|| ApiError::bad_request("invalid message"))?;
 
     // The panel has no model picker yet, so it uses the same default as Telegram.
     let ctx = provider_context(&state.secrets, &state.settings).await?;
@@ -386,9 +406,10 @@ async fn send(
     let turn = PanelTurn {
         model,
         budget,
-        session_id,
-        message,
-        context: tab.as_ref().map(describe_tab),
+        session_id: message.session_id,
+        message: message.text,
+        source: message.source,
+        context: message.tab.as_ref().map(describe_tab),
         server_names,
         approval,
         cancel: cancel.clone(),
@@ -409,6 +430,15 @@ async fn send(
     });
 
     // The panel closing drops this stream, which cancels the turn.
+    Ok(event_stream(received, cancel))
+}
+
+/// Sends each event to the panel as it arrives. Dropping the response cancels
+/// `cancel`.
+pub(super) fn event_stream<E: Serialize + Send + 'static>(
+    received: mpsc::Receiver<E>,
+    cancel: CancellationToken,
+) -> Response {
     let stream = futures_util::stream::unfold(
         (received, cancel.drop_guard()),
         |(mut received, guard)| async move {
@@ -420,7 +450,7 @@ async fn send(
             ))
         },
     );
-    Ok(Sse::new(stream).into_response())
+    Sse::new(stream).into_response()
 }
 
 #[cfg(test)]

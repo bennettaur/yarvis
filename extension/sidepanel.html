@@ -27,6 +27,18 @@
           <button id="approve" type="button">Allow</button>
         </div>
       </div>
+      <div class="listen">
+        <button id="listen" type="button">Listen to this tab</button>
+        <label class="share">
+          <input id="listen-microphone" type="checkbox" checked />
+          <span>Include my microphone</span>
+        </label>
+        <label class="share">
+          <input id="listen-continuous" type="checkbox" />
+          <span>Continuous: send each turn as people talk</span>
+        </label>
+        <p id="listen-status" class="hint" role="status" hidden></p>
+      </div>
       <form id="composer" class="composer">
         <label class="share">
           <input id="share-tab" type="checkbox" checked />
