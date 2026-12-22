@@ -1316,11 +1316,24 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     itself. A tool that writes where other people can see it sits between those
     two cases: available, but only to a definition that also names it under
     `unattended:`, which Settings flags on the row as "acts unattended".
-    Two shipped definitions have a grant, each because the action is the job:
-    `project-manager` files tickets, and `merge-reviewer` posts a signed
-    approval a repo's CI can merge on. The second is narrowed again at the
+    Three shipped definitions have a grant, each because the action is the job:
+    `project-manager` files tickets, `deep-researcher` searches and reads the
+    web (next bullet), and `merge-reviewer` posts a signed
+    approval a repo's CI can merge on. The last is narrowed again at the
     tool: `post_merge_review` re-reads the PR and its report itself, and posts
     only for a current report whose verdict asked for an agent.
+  - A specialist granted `web_search` is a research run (`does_research` in
+    `agents/run.rs`). Its limits are code, in `WebUse` (`features/web/usage.rs`),
+    since nobody approves its calls: caps on searches and pages, and it may
+    fetch only a URL it was given, found or read. Browser tools are left out
+    unless the user approved `delegate` with `browser: true` for that run. Any
+    browser tool sets a flag before it runs that refuses every later search,
+    and in a research run every fetch. A chat keeps that flag for good, read
+    back from its stored tool calls, because replies written from a page stay
+    in the chat. Something new that sends model-written text out checks the
+    same flag. The app, not the model, saves the report (`agents/research.rs`),
+    dropping links the run never saw. A new search provider is another
+    `SearchProvider` in `features/web/search/`.
 - Heads-down routines (`features/heads_down/routines.rs`) follow the same
   files-not-rows shape: shipped ones in `heads_down/routines/`, embedded, and
   `~/.yarvis/routines/*.md` beside them, winning on a name. The body goes into

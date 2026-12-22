@@ -47,6 +47,8 @@ use super::types::{
 };
 use crate::AppState;
 use crate::features::activity::turn::TurnActivity;
+use crate::features::agents::tools::BROWSER_READ_MARK;
+use crate::features::browser::tools::BROWSER_TOOLS;
 use crate::features::factory::created_issues::feeder_repo_aliases;
 use crate::features::fencing::new_nonce;
 use crate::features::llm::get_decision_model_config;
@@ -55,6 +57,7 @@ use crate::features::mcp::chat_tools::{
 };
 use crate::features::scheduled_tasks::message::scheduled_task_model_message;
 use crate::features::web::provenance::{is_user_given_url, urls_in};
+use crate::features::web::usage::WebUse;
 
 /// What one turn reports, in order. The chat route maps these onto its SSE
 /// wire format; Telegram collects the `Delta` text into one message.
@@ -523,6 +526,27 @@ fn keep_scheduled_task_tools(families: &mut [ToolFamily]) {
     }
 }
 
+/// Whether an earlier turn of the chat read the user's signed-in browser. The
+/// page text isn't replayed, but the replies written from it are, so searching
+/// stays off for the rest of the chat.
+fn has_read_browser(history: &[ChatMessage]) -> bool {
+    history.iter().any(|row| {
+        let from_panel = row
+            .metadata()
+            .is_some_and(|m| m.source == Some(MessageSource::Browser));
+        from_panel
+            || row.tool_calls().iter().any(|call| {
+                call.status != ToolActivityStatus::Denied
+                    && (BROWSER_TOOLS.contains(&call.name.as_str())
+                        || (call.name == "delegate"
+                            && call
+                                .result
+                                .as_deref()
+                                .is_some_and(|r| r.starts_with(BROWSER_READ_MARK))))
+            })
+    })
+}
+
 struct PendingCall {
     index: usize,
     started_at: Instant,
@@ -675,6 +699,9 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
                 |t| t.origin,
             ),
         }),
+        web: Arc::new(WebUse::for_chat(
+            policy.from_panel || has_read_browser(&history),
+        )),
         feeder_repos: Arc::new(feeder_repo_aliases(&state).await),
     };
     let mut families = builtin_tool_families(&deps);

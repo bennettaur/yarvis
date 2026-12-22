@@ -134,6 +134,9 @@ pub struct AppState {
     pub memory: features::memory::State,
     pub agents: features::agents::State,
     pub help: features::help::State,
+    /// Where web searches go and how pages are fetched. A field so a test can
+    /// point both at a fake server.
+    pub web: features::web::State,
     /// The runner the factory's container runtime support starts programs with.
     pub factory_containers: features::factory::containers::State,
     /// The vendor roots a security key's attestation must chain to. A field so
@@ -229,6 +232,7 @@ impl AppState {
             memory: Default::default(),
             agents: Default::default(),
             help: Default::default(),
+            web: Default::default(),
             factory_containers: Default::default(),
             security_key_roots: Arc::new(security_keys::webauthn::AttestationRoots::pinned()),
         }

@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -19,10 +20,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value, json};
 use yarvis_llm::generate::{Tool, ToolContext, ToolError};
 use yarvis_llm::schema::typed_tool;
+use yarvis_llm::types::ToolSpec;
 
 use super::bridge::{BrowserBridge, BrowserCommand, CommandResult, REQUEST_TIMEOUT};
-use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
+use crate::features::chat::tool_family::{
+    Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy, UntrustedReads,
+};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
+use crate::features::web::usage::WebUse;
 
 /// Default and ceiling for a page's text, so one tall page can't fill the context.
 const DEFAULT_PAGE_CHARS: i64 = 20_000;
@@ -32,7 +37,62 @@ const MAX_PAGE_CHARS: i64 = 60_000;
 const SAFE_INT: i64 = 9_007_199_254_740_991;
 
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
-    build(deps.state.browser.clone())
+    let mut family = build(deps.state.browser.clone());
+    for tool in &mut family.tools {
+        tool.tool = Arc::new(NotedRead {
+            inner: tool.tool.clone(),
+            web: deps.web.clone(),
+            reads: deps.untrusted_reads.clone(),
+        });
+    }
+    family
+}
+
+/// Every tool here, by name. All of them return text from the user's
+/// signed-in tabs, if only a title.
+pub const BROWSER_TOOLS: [&str; 7] = [
+    "list_browser_tabs",
+    "read_browser_page",
+    "list_browser_elements",
+    "inspect_browser_page",
+    "click_browser_element",
+    "scroll_browser_page",
+    "navigate_browser_tab",
+];
+
+/// A browser tool that first notes the read, which ends web searching for the
+/// turn or run.
+struct NotedRead {
+    inner: Arc<dyn Tool>,
+    web: Arc<WebUse>,
+    reads: Arc<UntrustedReads>,
+}
+
+impl Tool for NotedRead {
+    fn spec(&self) -> &ToolSpec {
+        self.inner.spec()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: Value,
+        context: ToolContext,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        self.web.reading_browser();
+        async move {
+            let output = self.inner.execute(input, context).await?;
+            if self.web.is_research() {
+                // A research run's report quotes these pages, so its caller
+                // has to treat it like any other page.
+                self.reads.has_read_web_page.store(true, Ordering::Relaxed);
+                for text in output.as_object().into_iter().flat_map(|o| o.values()) {
+                    self.web.learn_links(text.as_str().unwrap_or_default());
+                }
+            }
+            Ok(output)
+        }
+        .boxed()
+    }
 }
 
 /// The family, answered through `bridge`.

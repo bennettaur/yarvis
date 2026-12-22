@@ -56,6 +56,7 @@ const SECRET_KEYS = [
   "jira_api_token",
   "database_url",
   "google_client_secret",
+  "parallel_api_key",
   "telegram_bot_token",
   "telegram_allowed_chat_ids",
   "telegram_otp_secret",

@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 use yarvis_llm::complexity::{ComplexityModelConfig, ComplexityTier, ModelSelection};
@@ -23,15 +23,18 @@ use yarvis_llm::types::{AssistantPart, Message, ToolOutput};
 
 use super::catalog::{SpecialistDefinition, SpecialistKind};
 use super::decide::{Consult, DecisionUse, consult_decision_specialist};
+use super::research::{RunUsage, SavedReport, build_report, save_report};
 use crate::AppState;
 use crate::features::activity::ActivityType;
 use crate::features::activity::classify::yarvis_tool_type;
 use crate::features::agent_tools::registry::{builtin_id_for_name, name_for_builtin_id};
 use crate::features::agent_tools::store::list_disabled_tool_ids;
+use crate::features::browser::tools::BROWSER_TOOLS;
 use crate::features::chat::builtin_tools::builtin_tool_families;
 use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps};
 use crate::features::fencing::new_nonce;
 use crate::features::llm::provider_context;
+use crate::features::web::usage::WebUse;
 
 /// Ceiling on the material handed to a specialist, so one giant transcript
 /// can't blow up the prompt. Public because a caller that assembles material
@@ -39,8 +42,12 @@ use crate::features::llm::provider_context;
 /// truncation here is silent.
 pub const MAX_MATERIAL_CHARS: usize = 24_000;
 
-/// Wall clock for a run whose caller supplied no cancel token of its own.
-const DEFAULT_RUN_TIMEOUT: Duration = Duration::from_secs(120);
+/// The tool that makes a run a research run: its links are tracked, its
+/// searches and pages capped, and its report saved as an artifact.
+const SEARCH_TOOL: &str = "web_search";
+
+/// Steps at the end of a research run in which nothing more can be fetched.
+const REPORT_STEPS: usize = 2;
 
 /// Where the complexity tiers' models live in settings.json.
 const COMPLEXITY_MODELS_KEY: &str = "complexityModels";
@@ -53,11 +60,14 @@ pub struct RunSpecialist {
     /// Reference material, such as a transcript or a window of events. Fenced
     /// as data, since it can hold text other people wrote.
     pub material: Option<String>,
-    /// Cancels the run. A caller without one gets [`DEFAULT_RUN_TIMEOUT`], so
-    /// a provider that stalls can't outlive a job's lease.
+    /// Cancels the run. A caller without one gets the definition's
+    /// `maxMinutes`, so a provider that stalls can't outlive a job's lease.
     pub cancel: Option<CancellationToken>,
     /// Overrides the specialist's model, for a caller that has one.
     pub model: Option<ModelSelection>,
+    /// The user allowed this research run to read their signed-in browser.
+    /// Without it such a run gets no browser tools, whatever its file lists.
+    pub browser: bool,
 }
 
 impl RunSpecialist {
@@ -68,6 +78,7 @@ impl RunSpecialist {
             material: None,
             cancel: None,
             model: None,
+            browser: false,
         }
     }
 }
@@ -82,6 +93,24 @@ pub struct SpecialistRun {
     /// report into another prompt fences it with the same one, since the
     /// specialist composed it from the untrusted material.
     pub nonce: String,
+    /// The run read untrusted content, so its report may carry some.
+    pub read_untrusted: bool,
+    /// The run read the user's signed-in browser.
+    pub read_browser: bool,
+    pub research: Option<Research>,
+}
+
+/// What a research run leaves behind besides its text.
+#[derive(Debug, Clone)]
+pub struct Research {
+    pub usage: RunUsage,
+    /// `None` when the run read nothing, or the report couldn't be saved.
+    pub saved: Option<SavedReport>,
+}
+
+/// Whether the specialist can search the web with nobody approving each query.
+pub fn does_research(specialist: &SpecialistDefinition) -> bool {
+    specialist.unattended.iter().any(|t| t == SEARCH_TOOL)
 }
 
 /// Tools no specialist may hold under any configuration.
@@ -267,8 +296,9 @@ pub async fn run_specialist(
 }
 
 /// How a specialist run's built-in tools differ from a chat's.
-fn specialist_tool_deps(state: &AppState) -> ToolDeps {
+fn specialist_tool_deps(state: &AppState, web: Arc<WebUse>) -> ToolDeps {
     ToolDeps {
+        web,
         // A delegated run is not the user asking for a session, so nothing it
         // starts is made remotely controllable.
         remote_control: false,
@@ -296,6 +326,7 @@ pub async fn run_specialist_definition(
             specialist.name
         ));
     }
+    let time_limit = Duration::from_secs(specialist.max_minutes * 60);
     // A run with no token of its own gets a deadline, ended when the run
     // returns so its timer task doesn't outlive it.
     let mut _deadline = None;
@@ -306,7 +337,7 @@ pub async fn run_specialist_definition(
             let deadline = token.clone();
             tokio::spawn(async move {
                 tokio::select! {
-                    _ = tokio::time::sleep(DEFAULT_RUN_TIMEOUT) => deadline.cancel(),
+                    _ = tokio::time::sleep(time_limit) => deadline.cancel(),
                     _ = deadline.cancelled() => {}
                 }
             });
@@ -331,7 +362,22 @@ pub async fn run_specialist_definition(
         .map_err(|e| format!("couldn't read the disabled tools: {e}"))?
         .into_iter()
         .collect();
-    let all: Vec<FamilyTool> = builtin_tool_families(&specialist_tool_deps(state))
+    let research = does_research(specialist);
+    let web = Arc::new(if research {
+        WebUse::for_research(
+            [
+                input.task.as_str(),
+                input.material.as_deref().unwrap_or_default(),
+                specialist.prompt.as_str(),
+            ],
+            // The last quarter is for writing the report.
+            Instant::now() + time_limit * 3 / 4,
+        )
+    } else {
+        WebUse::default()
+    });
+    let deps = specialist_tool_deps(state, web.clone());
+    let all: Vec<FamilyTool> = builtin_tool_families(&deps)
         .into_iter()
         .flat_map(|family| family.tools)
         .collect();
@@ -341,12 +387,13 @@ pub async fn run_specialist_definition(
             .map(|n| builtin_id_for_name(n))
             .collect::<Vec<_>>()
     };
-    let tools = select_tools(
-        &all,
-        &ids(&specialist.tools),
-        &disabled,
-        &ids(&specialist.unattended),
-    );
+    let wanted: Vec<String> = specialist
+        .tools
+        .iter()
+        .filter(|t| !research || input.browser || !BROWSER_TOOLS.contains(&t.as_str()))
+        .cloned()
+        .collect();
+    let tools = select_tools(&all, &ids(&wanted), &disabled, &ids(&specialist.unattended));
 
     let nonce = new_nonce();
     let prompt = match &input.material {
@@ -365,6 +412,18 @@ pub async fn run_specialist_definition(
     options.cancel = cancel;
     let reporter = activity.clone();
     let step_source = source.clone();
+    if research {
+        let web = web.clone();
+        let max_steps = specialist.max_steps as usize;
+        // The last step is offered no tools, so the run ends in a report
+        // rather than one more call.
+        options.active_tools = Some(Arc::new(move |step| {
+            if step + REPORT_STEPS >= max_steps {
+                web.wrap_up();
+            }
+            (step + 1 >= max_steps).then(Vec::new)
+        }));
+    }
     options.on_step = Some(Arc::new(move |step: &StepResult| {
         report_step(&reporter, &step_source, step)
     }));
@@ -372,6 +431,26 @@ pub async fn run_specialist_definition(
     match generate_text(options).await {
         Ok(result) => {
             activity.report_yarvis(&source, ActivityType::SubagentDone, "run complete");
+            let mut text = result.text;
+            let mut research_done = None;
+            if research {
+                let usage = RunUsage {
+                    counts: web.counts(),
+                    steps: result.steps.len(),
+                    tokens: result.usage.total_tokens(),
+                };
+                if text.trim().is_empty() {
+                    return Err(format!(
+                        "specialist \"{}\" ran out of steps before writing its report. It used {}.",
+                        specialist.name,
+                        usage.describe()
+                    ));
+                }
+                let (checked, saved) =
+                    finish_research(state, &text, &input.task, &web, &usage).await;
+                text = checked;
+                research_done = Some(Research { usage, saved });
+            }
             Ok(SpecialistRun {
                 specialist: specialist.name.clone(),
                 tool_calls: result
@@ -380,8 +459,11 @@ pub async fn run_specialist_definition(
                     .flat_map(|s| &s.content)
                     .filter(|p| matches!(p, AssistantPart::ToolCall(_)))
                     .count(),
-                text: result.text,
+                text,
                 nonce,
+                read_untrusted: deps.untrusted_reads.any(),
+                read_browser: web.has_read_signed_in_page(),
+                research: research_done,
             })
         }
         Err(e) => {
@@ -396,6 +478,28 @@ pub async fn run_specialist_definition(
             Err(format!("specialist \"{}\" failed", specialist.name))
         }
     }
+}
+
+/// Checks the report's links and saves it as an artifact. A run that read
+/// nothing has no research to keep, only a note of what it was missing.
+async fn finish_research(
+    state: &AppState,
+    text: &str,
+    task: &str,
+    web: &WebUse,
+    usage: &RunUsage,
+) -> (String, Option<SavedReport>) {
+    let report = build_report(text, task, web, usage);
+    let counts = usage.counts;
+    let saved = if counts.searches + counts.pages_read + counts.browser_reads == 0 {
+        None
+    } else {
+        save_report(state, &report)
+            .await
+            .inspect_err(|e| tracing::error!("[agents] couldn't save a research report: {e}"))
+            .ok()
+    };
+    (report.content, saved)
 }
 
 fn report_step(activity: &crate::features::activity::ActivityHub, source: &str, step: &StepResult) {

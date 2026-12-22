@@ -39,7 +39,7 @@
     }
   },
   "yarvis_setup_status": {
-    "description": "Which parts of Yarvis this user has configured: the database, each chat provider, and the integrations (GitHub, Azure DevOps, JIRA, Google Calendar, Hugging Face voice, Telegram). Use it to tell the user what is already done and what they still need.",
+    "description": "Which parts of Yarvis this user has configured: the database, each chat provider, and the integrations (GitHub, Azure DevOps, JIRA, Google Calendar, Hugging Face voice, Telegram, web search). Use it to tell the user what is already done and what they still need.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",

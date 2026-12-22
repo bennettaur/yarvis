@@ -268,6 +268,9 @@ struct ToolApprovalBar: View {
             if let url = request.args?["url"]?.stringValue {
                 Text(url).font(.caption.monospaced()).textSelection(.enabled)
             }
+            if request.readsBrowser {
+                Text("This run may read the pages open in your signed-in Chrome.").font(.callout)
+            }
             if hasReason, let reason = request.reason {
                 Text("The assistant says: \(reason)").font(.callout).foregroundStyle(.secondary)
             }

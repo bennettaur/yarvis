@@ -505,6 +505,15 @@ final class NeverEndingSSE: URLProtocol, @unchecked Sendable {
         #expect(t.tools == [ToolActivity(id: "c1", name: "recall", status: "ok", result: "3 hits", durationMs: 4)])
     }
 
+    @Test func onlyADelegationThatAsksForTheBrowserSaysSo() {
+        func reads(_ toolId: String, _ args: JSONValue) -> Bool {
+            ToolApprovalRequest(id: "a", toolId: toolId, name: "delegate", args: args).readsBrowser
+        }
+        #expect(reads("delegate", .object(["browser": .bool(true)])))
+        #expect(!reads("delegate", .object(["browser": .bool(false)])))
+        #expect(!reads("mcp:x:delegate", .object(["browser": .bool(true)])))
+    }
+
     @Test func aSavedTurnKeepsItsReplyUntilReloaded() {
         var t = LiveTurn()
         t.apply(.delta("Hi"))

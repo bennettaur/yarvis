@@ -99,6 +99,10 @@ export default function ToolApprovalBar({
   // id is its bare name; an MCP tool's always has a server prefix.
   const routine = current.toolId === "save_heads_down_routine" ? asRoutineArgs(current.args) : null;
 
+  const readsBrowser =
+    current.toolId === "delegate" &&
+    (current.args as { browser?: unknown } | null)?.browser === true;
+
   return (
     <div
       // Only the floating copy ignores clicks until armed; in the chat the user
@@ -170,6 +174,11 @@ export default function ToolApprovalBar({
       </div>
       {typeof url === "string" && (
         <div className="mt-1 break-all font-mono text-xs text-amber-200">{url}</div>
+      )}
+      {readsBrowser && (
+        <p className="mt-1 text-xs text-amber-200">
+          This run may read the pages open in your signed-in Chrome.
+        </p>
       )}
       {routine && <RoutinePreview routine={routine} />}
       {current.reason && (

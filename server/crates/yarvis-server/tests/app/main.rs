@@ -61,6 +61,7 @@ mod projects;
 mod provider_context;
 mod questions;
 mod reflections;
+mod research;
 mod revert_investigation;
 mod review_prep;
 mod review_workspaces_core;
