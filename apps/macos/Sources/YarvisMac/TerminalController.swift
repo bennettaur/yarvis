@@ -6,7 +6,7 @@ import YarvisClient
 
 /// One SwiftTerm view wired to one `PtyConnection`.
 @MainActor
-final class TerminalController: NSObject, TerminalViewDelegate {
+final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
     let sessionId: String
     let view: TerminalView
     private let pty: PtyConnection
@@ -21,6 +21,13 @@ final class TerminalController: NSObject, TerminalViewDelegate {
     /// True once the connection has stopped for good (exit, a refusal, or a
     /// server-started session that ended). It never attaches again.
     private(set) var ended = false
+    /// Called when the program changes its title or folder.
+    var onShellTitle: ((TerminalShellTitle) -> Void)?
+    private var shellTitle = TerminalShellTitle() {
+        didSet { if shellTitle != oldValue { onShellTitle?(shellTitle) } }
+    }
+    /// The pane's own entries in the context menu, below Copy and Paste.
+    var menuEntries: (() -> [TerminalMenuEntry])?
     /// Long enough that a window drag sends one resize, not dozens.
     private static let resizeDebounce = Duration.milliseconds(80)
 
@@ -39,14 +46,25 @@ final class TerminalController: NSObject, TerminalViewDelegate {
         TerminalAppearance.shared.attach(view)
         let terminal = view.terminalDimensions
         var mayReconnect: (@Sendable () async -> Bool)?
+        // `pty` needs the check before `super.init`, when `self` can't be captured
+        // yet, so the check reaches the controller through this box, set below.
+        let owner = WeakController()
         if isServerStartedSession(sessionId) {
-            mayReconnect = { (try? await client.ptyExists(sessionId)) ?? false }
+            mayReconnect = {
+                await checkSessionStillRuns(
+                    exists: { try await client.ptyExists(sessionId) },
+                    onFailure: { message in await owner.note("couldn't check the session, retrying: \(message)") })
+            }
         }
         pty = PtyConnection(baseURL: client.baseURL, token: client.token, sessionId: sessionId,
                             cols: UInt16(clamping: terminal.cols), rows: UInt16(clamping: terminal.rows),
                             cwd: cwd, mayReconnect: mayReconnect)
         super.init()
+        owner.controller = self
         view.terminalDelegate = self
+        let menu = NSMenu()
+        menu.delegate = self
+        view.menu = menu
         let pty = self.pty
         pump = Task { [weak self] in
             await pty.start()
@@ -56,6 +74,11 @@ final class TerminalController: NSObject, TerminalViewDelegate {
             }
             self?.ended = true
         }
+    }
+
+    /// A line of the app's own among the program's output.
+    fileprivate func note(_ message: String) {
+        view.feed(text: "\r\n[\(message)]\r\n")
     }
 
     func stop() {
@@ -76,6 +99,26 @@ final class TerminalController: NSObject, TerminalViewDelegate {
         view.window?.makeFirstResponder(view)
     }
 
+    /// Types the dropped files' paths, bracketed like any paste when the
+    /// program asked for that.
+    func paste(files: [URL]) {
+        guard !ended, !files.isEmpty else { return }
+        view.pasteText(droppedFilesText(files.map(\.path)))
+    }
+
+    // MARK: NSMenuDelegate
+
+    /// Built as it opens, so it matches the tab's state then.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let view = self.view
+        var entries: [TerminalMenuEntry] = [.action("Paste") { view.paste(view) }]
+        // SwiftTerm's copy empties the clipboard when nothing is selected.
+        if view.selectionActive { entries.insert(.action("Copy") { view.copy(view) }, at: 0) }
+        if let own = menuEntries?(), !own.isEmpty { entries += [.separator] + own }
+        for entry in entries { menu.addItem(entry.item()) }
+    }
+
     private func apply(_ update: PtyConnection.Update) async {
         switch update {
         case .reset:
@@ -93,7 +136,7 @@ final class TerminalController: NSObject, TerminalViewDelegate {
         case .exit(let code):
             view.feed(text: "\r\n[process exited\(code.map { " with code \($0)" } ?? "")]\r\n")
         case .error(let message):
-            view.feed(text: "\r\n[\(message)]\r\n")
+            note(message)
         case .refused(let code):
             view.feed(text: "\r\n[the server closed the terminal (\(code))]\r\n")
         case .signedOut:
@@ -152,8 +195,15 @@ final class TerminalController: NSObject, TerminalViewDelegate {
         }
     }
 
-    nonisolated func setTerminalTitle(source: TerminalView, title: String) {}
-    nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    // SwiftTerm calls both of these on the main thread.
+    nonisolated func setTerminalTitle(source: TerminalView, title: String) {
+        MainActor.assumeIsolated { shellTitle.setTitle(title) }
+    }
+
+    nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+        MainActor.assumeIsolated { shellTitle.setDirectory(directory) }
+    }
+
     nonisolated func scrolled(source: TerminalView, position: Double) {}
     nonisolated func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
     nonisolated func bell(source: TerminalView) {
@@ -177,6 +227,43 @@ final class TerminalController: NSObject, TerminalViewDelegate {
     }
 }
 
+@MainActor
+private final class WeakController {
+    weak var controller: TerminalController?
+
+    func note(_ message: String) {
+        controller?.note(message)
+    }
+}
+
+/// One entry of a pane's context menu.
+enum TerminalMenuEntry {
+    case action(String, () -> Void)
+    case separator
+
+    @MainActor func item() -> NSMenuItem {
+        switch self {
+        case .separator: return .separator()
+        case .action(let title, let run): return ClosureMenuItem(title: title, run: run)
+        }
+    }
+}
+
+private final class ClosureMenuItem: NSMenuItem {
+    private let run: () -> Void
+
+    init(title: String, run: @escaping () -> Void) {
+        self.run = run
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("not used from a nib") }
+
+    @objc private func fire() { run() }
+}
+
 /// Hosts a controller's long-lived `TerminalView`.
 struct TerminalHost: NSViewRepresentable {
     let controller: TerminalController
@@ -187,10 +274,8 @@ struct TerminalHost: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let container = FocusReportingView()
-        container.onFocus = { [controller, onClick] in
-            controller.focused()
-            onClick?()
-        }
+        container.registerForDraggedTypes([.fileURL])
+        wire(container)
         let view = controller.view
         view.removeFromSuperview()
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -208,16 +293,44 @@ struct TerminalHost: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        (nsView as? FocusReportingView)?.onFocus = { [controller, onClick] in
+        if let container = nsView as? FocusReportingView { wire(container) }
+    }
+
+    private func wire(_ container: FocusReportingView) {
+        container.onFocus = { [controller, onClick] in
             controller.focused()
             onClick?()
+        }
+        container.onDrop = { [controller, onClick] files in
+            controller.focused()
+            onClick?()
+            controller.makeFirstResponder()
+            controller.paste(files: files)
         }
     }
 }
 
-/// Reports a click into the terminal, which takes over the PTY size.
+/// Reports a click into the terminal, which takes over the PTY size, and takes
+/// files dropped onto it.
 final class FocusReportingView: NSView {
     var onFocus: (() -> Void)?
+    var onDrop: (([URL]) -> Void)?
+
+    private func files(_ info: any NSDraggingInfo) -> [URL] {
+        info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                            options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        files(sender).isEmpty ? [] : .copy
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let dropped = files(sender)
+        guard !dropped.isEmpty else { return false }
+        onDrop?(dropped)
+        return true
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)

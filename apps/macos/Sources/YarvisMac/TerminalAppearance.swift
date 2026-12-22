@@ -1,20 +1,23 @@
 import AppKit
+import Observation
 import SwiftTerm
 import YarvisClient
 
 /// The font size and colours every terminal in the app uses. Both are server
 /// settings, so the web UI shares them.
-@MainActor
+@MainActor @Observable
 final class TerminalAppearance {
     static let shared = TerminalAppearance()
 
     private(set) var size = TerminalFontSize.defaultSize
     private(set) var theme = TerminalTheme.standard
-    private let views = NSHashTable<TerminalView>.weakObjects()
-    private var loadedFrom: ObjectIdentifier?
+    /// Why the last size change wasn't saved, shown above the terminals.
+    var saveError: String?
+    @ObservationIgnored private let views = NSHashTable<TerminalView>.weakObjects()
+    @ObservationIgnored private var loadedFrom: ObjectIdentifier?
     /// Cmd+= held down steps faster than a save lands; chaining the saves
     /// leaves the server on the last size rather than whichever write won.
-    private var saving: Task<Void, Never>?
+    @ObservationIgnored private var saving: Task<Void, Never>?
 
     var font: NSFont {
         NSFont(name: TerminalFontSize.family, size: CGFloat(size))
@@ -32,6 +35,7 @@ final class TerminalAppearance {
         let id = ObjectIdentifier(client)
         guard loadedFrom != id else { return }
         loadedFrom = id
+        saveError = nil
         Task {
             guard let saved = try? await client.terminalAppearance() else { return }
             apply(saved.fontSize)
@@ -51,14 +55,21 @@ final class TerminalAppearance {
         let next = delta.map { TerminalFontSize.clamp(size + $0) } ?? TerminalFontSize.defaultSize
         guard next != size else { return }
         apply(next)
-        // Saving needs admin. A key chord has nowhere to show an error, and a
-        // failed save only means the size reverts on the next launch.
-        if let scopes = app.device?.scopes, !scopes.contains(.admin) { return }
+        // Saving needs admin, so don't send a write the server will refuse.
+        if let scopes = app.device?.scopes, !scopes.contains(.admin) {
+            saveError = "The text size isn't saved: this device doesn't have admin access."
+            return
+        }
         let previous = saving
         let stored = TerminalFontSize.stored(next)
         saving = Task {
             await previous?.value
-            try? await client.setTerminalFontSize(stored)
+            do {
+                try await client.setTerminalFontSize(stored)
+                saveError = nil
+            } catch {
+                saveError = "Couldn't save the text size: \(error.localizedDescription)"
+            }
         }
     }
 
