@@ -185,7 +185,13 @@ Native:
   after a dropped connection; a session the server started (`ws-claude:`,
   `review-claude:`) isn't reattached after it ends, since that would start
   a plain shell under its id. Programs in a terminal can't write the
-  clipboard (OSC 52 is ignored), and only http(s) links open.
+  clipboard (OSC 52 is ignored), and only http(s) links open. A tab is
+  named by what its focused pane's program sets (OSC 0 or 2), else the
+  folder it reports (OSC 7), and can be renamed from its context menu; the
+  name is kept on this Mac. A Terminal menu has New Tab, Split Right and
+  Below, Close Tab and the text size, tabs and panes have context menus, and
+  files dropped on a pane paste their paths, shell-quoted. Shell titles and
+  tab rename are not on the web.
 - **Workspaces.** The list grouped by repo, with status, PR glyphs and the
   attention dot. Right-clicking a row offers Open, Open PR, Copy path and
   Archive (there is no unarchive, as on the web). A workspace's page has

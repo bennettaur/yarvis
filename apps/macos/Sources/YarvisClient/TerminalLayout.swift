@@ -128,11 +128,20 @@ public struct TerminalTab: Codable, Equatable, Sendable, Identifiable {
     /// Always `terminal`; kept so the JSON matches the web's.
     public var kind: String = "terminal"
     public var root: TerminalPane
+    /// The name the user gave the tab. Kept apart from `title`, so clearing it
+    /// goes back to the automatic one.
+    public var customTitle: String?
 
     public init(id: String, title: String, root: TerminalPane) {
         self.id = id
         self.title = title
         self.root = root
+    }
+
+    /// What the tab is called: the user's name for it, else what the program
+    /// in it set, else its folder, else the numbered default.
+    public func displayTitle(_ shell: TerminalShellTitle?) -> String {
+        customTitle ?? shell?.title ?? shell?.directory ?? title
     }
 }
 
@@ -270,6 +279,12 @@ public struct TerminalSurfaceState: Codable, Equatable, Sendable {
         return tab
     }
 
+    /// Names a tab, or with a blank name goes back to its automatic title.
+    public mutating func renameTab(_ id: String, to name: String) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        tabs[index].customTitle = sanitizedTerminalTitle(name)
+    }
+
     /// Removes a tab. Its sessions are the caller's to kill. Closing the last
     /// tab opens a fresh one when the surface opens a shell tab; otherwise the
     /// surface selects `fallbackPinnedKey`, or nothing.
@@ -348,6 +363,100 @@ public struct TerminalSurfaceState: Codable, Equatable, Sendable {
             activeTabId = Self.pinnedTabId(appeared)
         }
     }
+}
+
+// MARK: - Titles
+
+/// What the program in one pane has said about itself.
+public struct TerminalShellTitle: Equatable, Sendable {
+    /// Set with OSC 0 or 2.
+    public private(set) var title: String?
+    /// The last component of the folder reported with OSC 7.
+    public private(set) var directory: String?
+
+    public init() {}
+
+    public mutating func setTitle(_ raw: String) {
+        title = sanitizedTerminalTitle(raw)
+    }
+
+    /// `raw` is OSC 7's payload, a `file://host/path` URL; a bare path is
+    /// taken too.
+    public mutating func setDirectory(_ raw: String?) {
+        directory = raw.flatMap(terminalDirectoryName)
+    }
+}
+
+private func terminalDirectoryName(_ raw: String) -> String? {
+    let path: String
+    if raw.hasPrefix("/") {
+        path = raw
+    } else if let url = URLComponents(string: raw), url.scheme == "file" {
+        path = url.path
+    } else {
+        return nil
+    }
+    return sanitizedTerminalTitle((path as NSString).lastPathComponent)
+}
+
+/// A title is text any program can set, so control characters and the marks
+/// that reorder the text around them are dropped, and its length is capped.
+/// Nil when nothing is left to show.
+public func sanitizedTerminalTitle(_ raw: String) -> String? {
+    let kept = raw.unicodeScalars.filter { scalar in
+        scalar.properties.generalCategory != .control && !scalar.properties.isBidiControl
+    }
+    let title = String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespaces)
+    return title.isEmpty ? nil : String(title.prefix(80))
+}
+
+// MARK: - Dropped files
+
+/// `path` as one shell word. A path holding control characters is written with
+/// `$'…'` escapes, so no raw newline or escape byte is ever typed.
+public func shellQuotedPath(_ path: String) -> String {
+    let isControl = { (s: Unicode.Scalar) in s.properties.generalCategory == .control }
+    guard path.unicodeScalars.contains(where: isControl) else {
+        return "'" + path.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+    var out = "$'"
+    for scalar in path.unicodeScalars {
+        if isControl(scalar) {
+            for byte in String(scalar).utf8 { out += String(format: #"\x%02x"#, byte) }
+        } else {
+            if scalar == "'" || scalar == "\\" { out += "\\" }
+            out.unicodeScalars.append(scalar)
+        }
+    }
+    return out + "'"
+}
+
+/// What dropping files onto a pane types: each path quoted, then a space, ready
+/// for the next word.
+public func droppedFilesText(_ paths: [String]) -> String {
+    paths.map { shellQuotedPath($0) + " " }.joined()
+}
+
+// MARK: - Reconnecting
+
+/// Whether a server-started session may be attached to again. A failed check
+/// is neither yes nor no, since attaching to an ended session would start a
+/// plain shell under its id, so it is reported once and asked again.
+/// False when cancelled.
+public func checkSessionStillRuns(exists: @Sendable () async throws -> Bool,
+                                  onFailure: @Sendable (String) async -> Void,
+                                  sleep: Sleeper = realSleep) async -> Bool {
+    var reported = false
+    while !Task.isCancelled {
+        do {
+            return try await exists()
+        } catch {
+            if !reported { await onFailure(error.localizedDescription) }
+            reported = true
+        }
+        do { try await sleep(.seconds(1)) } catch { return false }
+    }
+    return false
 }
 
 // MARK: - Keys

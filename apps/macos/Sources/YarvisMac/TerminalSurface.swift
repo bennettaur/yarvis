@@ -21,9 +21,10 @@ struct PinnedTerminalTab: Equatable, Identifiable {
 /// Pane PTY ids are `<storageKey>/<tabId>/<paneId>`, so
 /// attention items can name the exact pane.
 ///
-/// Shortcuts, only while a terminal of this surface has keyboard focus:
+/// Shortcuts while a terminal of this surface has keyboard focus:
 /// Cmd+T new tab, Cmd+W close tab, Cmd+D split right, Cmd+Shift+D split
 /// below, Cmd+= / Cmd+- / Cmd+0 font size, Shift+Enter a newline for agents.
+/// The Terminal menu (`TerminalCommands`) reaches the surface on screen too.
 @MainActor @Observable
 final class TerminalSurfaceModel {
     let storageKey: String
@@ -45,6 +46,8 @@ final class TerminalSurfaceModel {
         /// `pty_exists` hasn't answered.
         case checking
         case notRunning
+        /// `pty_exists` failed, with why.
+        case failed(String)
     }
     private(set) var pinnedAttach: [String: PinnedAttach] = [:]
     /// Called when the user closes a pinned tab.
@@ -59,6 +62,8 @@ final class TerminalSurfaceModel {
     private let client: YarvisClient
     /// One per pane opened, so switching tabs keeps scrollback and the socket.
     @ObservationIgnored private var controllers: [String: TerminalController] = [:]
+    /// What each pane's program calls itself, by PTY id.
+    private var shellTitles: [String: TerminalShellTitle] = [:]
     @ObservationIgnored private var keyMonitor: Any?
     private let serverDefaults: ServerDefaults
     private var defaultsKey: String { Self.defaultsKey(storageKey) }
@@ -92,6 +97,7 @@ final class TerminalSurfaceModel {
         keyMonitor = nil
         controllers.values.forEach { $0.stop() }
         controllers = [:]
+        shellTitles = [:]
         pinnedAttach = [:]
     }
 
@@ -128,6 +134,12 @@ final class TerminalSurfaceModel {
 
     func focusedPane(in tabId: String) -> String? { state.focusedPane(in: tabId) }
 
+    /// The tab's name, following its focused pane when the user hasn't set one.
+    func title(of tab: TerminalTab) -> String {
+        let shell = state.focusedPane(in: tab.id).flatMap { shellTitles[sessionId(tab: tab.id, pane: $0)] }
+        return tab.displayTitle(shell)
+    }
+
     func sessionId(tab: String, pane: String) -> String {
         terminalPaneSessionId(surface: storageKey, tab: tab, pane: pane)
     }
@@ -155,16 +167,20 @@ final class TerminalSurfaceModel {
         guard !stopped, pinnedAttach[id] != .checking else { return }
         pinnedAttach[id] = .checking
         Task {
-            let running = (try? await client.ptyExists(id)) ?? false
+            let running: Result<Bool, Error>
+            do { running = .success(try await client.ptyExists(id)) } catch { running = .failure(error) }
             // The tab may have gone while the check ran.
             guard !stopped, pinnedAttach[id] == .checking, self.pinned.contains(where: { $0.sessionId == id }) else { return }
-            if running {
+            switch running {
+            case .success(true):
                 // A pinned session already runs, so its attach never needs a folder.
                 _ = controller(for: id, cwd: nil)
                 pinnedAttach[id] = nil
                 focusActivePane()
-            } else {
+            case .success(false):
                 pinnedAttach[id] = .notRunning
+            case .failure(let error):
+                pinnedAttach[id] = .failed(error.localizedDescription)
             }
         }
     }
@@ -176,8 +192,11 @@ final class TerminalSurfaceModel {
             controllers.removeValue(forKey: id)?.stop()
             pinnedAttach[id] = nil
         }
-        for tab in pinned where pinnedAttach[tab.sessionId] == .notRunning {
-            pinnedAttach[tab.sessionId] = nil
+        for tab in pinned {
+            switch pinnedAttach[tab.sessionId] {
+            case .notRunning, .failed: pinnedAttach[tab.sessionId] = nil
+            case .checking, nil: break
+            }
         }
         if let active = activePinned { attach(active) }
     }
@@ -186,6 +205,10 @@ final class TerminalSurfaceModel {
         if let existing = controllers[sessionId] { return existing }
         let controller = TerminalController(app: app, client: client, sessionId: sessionId, cwd: cwd)
         controllers[sessionId] = controller
+        controller.onShellTitle = { [weak self] title in self?.shellTitles[sessionId] = title }
+        if let ref = parseTerminalPaneSessionId(sessionId) {
+            controller.menuEntries = { [weak self] in self?.paneMenu(ref.pane, in: ref.tab) ?? [] }
+        }
         return controller
     }
 
@@ -211,12 +234,32 @@ final class TerminalSurfaceModel {
         state.dropTab(dragId, onto: targetId)
     }
 
+    /// Asks for a name. A blank one goes back to the automatic title.
+    func rename(_ tab: TerminalTab) {
+        let field = NSTextField(string: title(of: tab))
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        let alert = NSAlert()
+        alert.messageText = "Rename tab"
+        alert.informativeText = "Leave the name blank to use the automatic title."
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        if alert.runModal() == .alertFirstButtonReturn { setName(field.stringValue, of: tab) }
+        focusActivePane()
+    }
+
+    func setName(_ name: String, of tab: TerminalTab) {
+        state.renameTab(tab.id, to: name)
+    }
+
     /// Asks first when a pane runs something, then kills every pane's session.
     func close(_ tab: TerminalTab) {
         let ids = state.sessionIds(of: tab.id, surface: storageKey)
+        let name = title(of: tab)
         Task {
             if await anyBusy(ids),
-               !confirm("“\(tab.title)” has a running process. Close it and kill the process?") { return }
+               !confirm("“\(name)” has a running process. Close it and kill the process?") { return }
             await kill(ids)
             removeTab(tab.id)
         }
@@ -255,6 +298,30 @@ final class TerminalSurfaceModel {
                 removeTab(tabId)
             }
         }
+    }
+
+    /// A pane's context menu entries. Each acts on the pane it was opened on,
+    /// which a right click doesn't focus by itself.
+    func paneMenu(_ paneId: String, in tabId: String) -> [TerminalMenuEntry] {
+        [
+            .action("Split Right") { [weak self] in
+                self?.focus(pane: paneId, in: tabId)
+                self?.split(.vertical)
+            },
+            .action("Split Below") { [weak self] in
+                self?.focus(pane: paneId, in: tabId)
+                self?.split(.horizontal)
+            },
+            .action("Rename Tab…") { [weak self] in
+                if let tab = self?.state.tab(tabId) { self?.rename(tab) }
+            },
+            .separator,
+            .action("Close Pane") { [weak self] in self?.closePane(paneId, in: tabId) },
+        ]
+    }
+
+    func stepFontSize(_ step: Int?) {
+        TerminalAppearance.shared.step(step, app: app, client: client)
     }
 
     /// Records the pane the user clicked into.
@@ -307,7 +374,10 @@ final class TerminalSurfaceModel {
 
     /// Errors are ignored: a session already gone is the outcome the close wants.
     private func kill(_ ids: [String]) async {
-        for id in ids { controllers.removeValue(forKey: id)?.stop() }
+        for id in ids {
+            controllers.removeValue(forKey: id)?.stop()
+            shellTitles[id] = nil
+        }
         await withTaskGroup(of: Void.self) { group in
             for id in ids { group.addTask { [client] in try? await client.ptyKill(id) } }
         }
@@ -341,7 +411,7 @@ final class TerminalSurfaceModel {
         case .newTab: newTab()
         case .closeTab: if let tab = activeTab { close(tab) }
         case .split(let direction): split(direction)
-        case .fontSize(let step): TerminalAppearance.shared.step(step, app: app, client: client)
+        case .fontSize(let step): stepFontSize(step)
         case .ignore: break
         }
         return true
@@ -357,8 +427,19 @@ struct TerminalSurfaceView: View {
         VStack(spacing: 0) {
             TerminalTabStrip(model: model)
             Divider()
+            if let error = TerminalAppearance.shared.saveError {
+                HStack {
+                    Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    Spacer()
+                    Button("Dismiss") { TerminalAppearance.shared.saveError = nil }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                Divider()
+            }
             content
         }
+        .focusedSceneValue(\.terminalSurface, model)
     }
 
     @ViewBuilder private var content: some View {
@@ -369,6 +450,13 @@ struct TerminalSurfaceView: View {
             } else if model.pinnedAttach[pinned.sessionId] == .notRunning {
                 VStack(spacing: 10) {
                     Text("\(pinned.title) isn't running.").foregroundStyle(.secondary)
+                    Button("Check again") { model.attach(pinned) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if case .failed(let message) = model.pinnedAttach[pinned.sessionId] {
+                VStack(spacing: 10) {
+                    Text("Couldn't check whether \(pinned.title) is running.").foregroundStyle(.secondary)
+                    Text(message).foregroundStyle(.red).textSelection(.enabled)
                     Button("Check again") { model.attach(pinned) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -400,12 +488,27 @@ private struct TerminalTabStrip: View {
                         TerminalTabChip(title: tab.title, selected: model.isActive(tab), flagged: model.isFlagged(tab),
                                         pinned: true, closable: model.onClosePinned != nil,
                                         onSelect: { model.select(tab) }, onClose: { model.close(tab) })
+                            .contextMenu {
+                                Button("New Tab") { model.newTab() }
+                                if model.onClosePinned != nil {
+                                    Button("Close Tab") { model.close(tab) }
+                                }
+                            }
                     }
                     let flagged = model.flaggedTabIds
                     ForEach(model.state.tabs) { tab in
-                        TerminalTabChip(title: tab.title, selected: model.isActive(tab), flagged: flagged.contains(tab.id),
-                                        pinned: false, closable: true,
+                        TerminalTabChip(title: model.title(of: tab), selected: model.isActive(tab),
+                                        flagged: flagged.contains(tab.id), pinned: false, closable: true,
                                         onSelect: { model.select(tab) }, onClose: { model.close(tab) })
+                            .contextMenu {
+                                Button("New Tab") { model.newTab() }
+                                Button("Rename Tab…") { model.rename(tab) }
+                                if tab.customTitle != nil {
+                                    Button("Use Automatic Title") { model.setName("", of: tab) }
+                                }
+                                Divider()
+                                Button("Close Tab") { model.close(tab) }
+                            }
                             .draggable(tab.id)
                             .dropDestination(for: String.self) { ids, _ in
                                 guard let id = ids.first else { return false }
@@ -440,7 +543,7 @@ private struct TerminalTabChip: View {
             if pinned || flagged {
                 Circle().fill(flagged ? Color.orange : Color.green).frame(width: 6, height: 6)
             }
-            Text(title).lineLimit(1)
+            Text(title).lineLimit(1).frame(maxWidth: 220)
                 .foregroundStyle(flagged ? AnyShapeStyle(Color.orange) : selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
             if closable {
                 Button(action: onClose) { Image(systemName: "xmark").font(.caption2) }
