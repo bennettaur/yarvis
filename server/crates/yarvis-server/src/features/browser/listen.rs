@@ -46,7 +46,7 @@ use crate::features::voice::turn_detector::TurnDetectorState;
 /// What the turn detector takes: 16 kHz mono 16-bit samples.
 const SAMPLE_RATE: u32 = 16_000;
 
-/// About 20 s of audio as base64 JSON. The panel posts a fraction of a second
+/// About 24 s of audio as base64 JSON. The panel posts a fraction of a second
 /// at a time, more when it is catching up.
 const MAX_AUDIO_BODY_BYTES: usize = 1024 * 1024;
 
@@ -56,14 +56,18 @@ const DETECTOR_MESSAGE_BYTES: usize = 64 * 1024;
 const AUDIO_BUFFER: usize = 32;
 const EVENT_BUFFER: usize = 64;
 
-/// Finished turns waiting for speech to text. A turn can be 2 MB, so a
-/// provider that can't keep up loses turns rather than filling memory.
-const TURN_BUFFER: usize = 8;
+const DETECTOR_LOST: &str = "Lost the connection to turn detection.";
+
+/// Finished turns waiting for speech to text. Bounded, so a provider that
+/// can't keep up loses turns rather than filling memory: most are well under
+/// 1 MB, and the longest is 2 MB.
+const TURN_BUFFER: usize = 32;
 
 const DETECTOR_POLL: Duration = Duration::from_millis(250);
 
-/// How long the detector gets to hand over the last turn once asked.
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the detector gets to take a piece of audio, and to hand over the
+/// last turn once asked.
+const DETECTOR_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn router() -> axum::Router<AppState> {
     axum::Router::new()
@@ -118,14 +122,13 @@ impl Drop for OpenListener {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ListenEvent {
-    /// The turn detector is loading, which takes minutes the first time.
-    Starting,
     /// Ready for audio under this id.
     Listening {
         id: Uuid,
     },
     SpeechStart,
-    /// What was said in one finished turn.
+    /// What was said in one finished turn. Empty when it was only noise, so
+    /// the panel still learns that the speech it was told about is over.
     Turn {
         text: String,
     },
@@ -187,7 +190,7 @@ async fn listen(_: BrowserToken, State(state): State<AppState>) -> Result<Respon
     let cancelled = cancel.clone();
     tokio::spawn(async move {
         let outcome = tokio::select! {
-            outcome = follow(&state, &transcriber, &events) => outcome,
+            outcome = run_capture(&state, &transcriber, &events) => outcome,
             _ = cancelled.cancelled() => return,
         };
         let last = match outcome {
@@ -203,35 +206,29 @@ async fn listen(_: BrowserToken, State(state): State<AppState>) -> Result<Respon
 }
 
 /// Runs one capture until the panel finishes it or the detector goes away.
-async fn follow(
+async fn run_capture(
     state: &AppState,
     transcriber: &Transcriber,
     events: &mpsc::Sender<ListenEvent>,
 ) -> Result<(), String> {
-    let detector = start_detector(state, events).await?;
-    let (input, audio) = mpsc::channel(AUDIO_BUFFER);
-    let listener = state.browser.listeners.open(input);
+    let detector = start_detector(state).await?;
+    let (input_tx, input_rx) = mpsc::channel(AUDIO_BUFFER);
+    let listener = state.browser.listeners.open(input_tx);
     let _ = events
         .send(ListenEvent::Listening { id: listener.id })
         .await;
-    let (turns, finished) = mpsc::channel(TURN_BUFFER);
+    let (turns_tx, turns_rx) = mpsc::channel(TURN_BUFFER);
     // Side by side, so audio keeps flowing while a turn is transcribed.
     let (heard, ()) = tokio::join!(
-        hear(detector, audio, turns, events),
-        transcribe_turns(transcriber, finished, events),
+        hear(detector, input_rx, turns_tx, events),
+        transcribe_turns(transcriber, turns_rx, events),
     );
     heard
 }
 
-async fn start_detector(
-    state: &AppState,
-    events: &mpsc::Sender<ListenEvent>,
-) -> Result<UpstreamSocket, String> {
+async fn start_detector(state: &AppState) -> Result<UpstreamSocket, String> {
     let voice = processes(state);
     let mut status = voice.turn_detector.start();
-    if status.state == TurnDetectorState::Starting {
-        let _ = events.send(ListenEvent::Starting).await;
-    }
     while status.state == TurnDetectorState::Starting {
         tokio::time::sleep(DETECTOR_POLL).await;
         status = voice.turn_detector.status();
@@ -246,30 +243,39 @@ async fn start_detector(
     connect_turn_detector(state).await
 }
 
+/// Bounded, since a detector that stops reading would otherwise hold the
+/// capture open with nothing coming out of it.
+async fn send_to_detector(detector: &mut UpstreamSocket, message: Message) -> Result<(), String> {
+    match tokio::time::timeout(DETECTOR_TIMEOUT, detector.send(message)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(DETECTOR_LOST.into()),
+        Err(_) => Err("Turn detection stopped responding.".into()),
+    }
+}
+
 /// Passes audio to the detector and queues each turn it finishes. Returns
 /// once the panel has finished and the last turn is queued.
 async fn hear(
     mut detector: UpstreamSocket,
-    mut audio: mpsc::Receiver<Input>,
+    mut input: mpsc::Receiver<Input>,
     turns: mpsc::Sender<Bytes>,
     events: &mpsc::Sender<ListenEvent>,
 ) -> Result<(), String> {
-    let lost = || "Lost the connection to turn detection.".to_string();
     // A `turn` event is always followed by one binary message with its audio.
     let mut turn_announced = false;
     let mut flush_deadline: Option<Instant> = None;
     loop {
         tokio::select! {
-            input = audio.recv(), if flush_deadline.is_none() => match input {
+            received = input.recv(), if flush_deadline.is_none() => match received {
                 Some(Input::Audio(mut pcm)) => {
                     while !pcm.is_empty() {
                         let piece = pcm.split_to(pcm.len().min(DETECTOR_MESSAGE_BYTES));
-                        detector.send(Message::Binary(piece)).await.map_err(|_| lost())?;
+                        send_to_detector(&mut detector, Message::Binary(piece)).await?;
                     }
                 }
                 Some(Input::Finish) | None => {
-                    detector.send(Message::text("flush")).await.map_err(|_| lost())?;
-                    flush_deadline = Some(Instant::now() + FLUSH_TIMEOUT);
+                    send_to_detector(&mut detector, Message::text("flush")).await?;
+                    flush_deadline = Some(Instant::now() + DETECTOR_TIMEOUT);
                 }
             },
             message = detector.next() => match message {
@@ -290,11 +296,13 @@ async fn hear(
                         let _ = events.send(ListenEvent::Warning { message: message.into() }).await;
                     }
                 }
-                Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(lost()),
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(DETECTOR_LOST.into()),
                 Some(Ok(_)) => {}
             },
             _ = tokio::time::sleep_until(flush_deadline.unwrap_or_else(Instant::now)),
-                if flush_deadline.is_some() => return Err(lost()),
+                if flush_deadline.is_some() => {
+                    return Err("Turn detection didn't finish the last words in time.".into());
+                }
         }
     }
 }
@@ -302,12 +310,11 @@ async fn hear(
 /// One at a time, so the text arrives in the order it was said.
 async fn transcribe_turns(
     transcriber: &Transcriber,
-    mut finished: mpsc::Receiver<Bytes>,
+    mut turns: mpsc::Receiver<Bytes>,
     events: &mpsc::Sender<ListenEvent>,
 ) {
-    while let Some(pcm) = finished.recv().await {
+    while let Some(pcm) = turns.recv().await {
         let event = match transcriber.transcribe(&pcm).await {
-            Ok(text) if text.is_empty() => continue,
             Ok(text) => ListenEvent::Turn { text },
             Err(message) => ListenEvent::Warning { message },
         };

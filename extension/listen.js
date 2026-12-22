@@ -42,6 +42,7 @@ async function openCapture({ tabId, includeMicrophone, onSamples, onEnded }) {
     for (const stream of streams) for (const track of stream.getTracks()) track.stop();
     for (const context of contexts) context.close().catch(() => {});
   };
+  let microphone = null;
   try {
     if (includeMicrophone) await requireMicrophone();
     const tab = await openTab(tabId);
@@ -53,11 +54,10 @@ async function openCapture({ tabId, includeMicrophone, onSamples, onEnded }) {
     playback.createMediaStreamSource(tab).connect(playback.destination);
 
     if (includeMicrophone) {
-      streams.push(
-        await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        }),
-      );
+      microphone = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      streams.push(microphone);
     }
 
     // A context of its own, so Chrome does the resampling and playback keeps
@@ -78,9 +78,12 @@ async function openCapture({ tabId, includeMicrophone, onSamples, onEnded }) {
     tab
       .getAudioTracks()[0]
       ?.addEventListener("ended", () => onEnded("The tab stopped sharing its sound."));
-    streams[1]
+    microphone
       ?.getAudioTracks()[0]
       ?.addEventListener("ended", () => onEnded("The microphone stopped."));
+    // An `ended` event from before those listeners is gone.
+    if (streams.some((stream) => stream.getAudioTracks()[0]?.readyState === "ended"))
+      throw new Error("The sound stopped before Yarvis could listen. Try again.");
   } catch (error) {
     close();
     throw error;
@@ -93,14 +96,21 @@ async function openCapture({ tabId, includeMicrophone, onSamples, onEnded }) {
  * `onEnd` is called once, with a message when it wasn't the user who stopped.
  *
  * `ask(op, fields, onEvent)` and `cancel(id)` are the panel's requests to the
- * server. `onState` gets "starting", "listening", "hearing" or "finishing".
+ * server. `onState` gets "listening", "hearing" or "finishing", and `onTurn`
+ * the text of each turn. `onWarning` says that something was missed; the
+ * capture goes on unless its tab or microphone is what stopped.
  */
 export async function listenToTab(options) {
   const { tabId, includeMicrophone, ask, cancel, onState, onTurn, onWarning, onEnd } = options;
   let listenId = null;
   let finishing = false;
   let ended = false;
-  const sender = createAudioSender((pcm) => ask("audio", { listenId, pcm }).promise);
+  const sender = createAudioSender(
+    (pcm) => ask("audio", { listenId, pcm }).promise,
+    () => {
+      if (!ended) onWarning("Some of the sound didn't reach Yarvis, so part of it was missed.");
+    },
+  );
 
   const closeCapture = await openCapture({
     tabId,
@@ -121,15 +131,15 @@ export async function listenToTab(options) {
     onEnd(message);
   };
 
-  onState("starting");
   const request = ask("listen", {}, (event) => {
     if (event?.type === "listening") listenId = event.id;
-    if (event?.type === "turn") onTurn(event.text);
+    // A turn that was only noise comes back empty.
+    if (event?.type === "turn" && event.text) onTurn(event.text);
     else if (event?.type === "warning") onWarning(event.message);
     else if (event?.type === "error") end(event.message);
     if (finishing || ended) return;
     if (event?.type === "speech_start") onState("hearing");
-    else if (event?.type === "listening" || event?.type === "turn") onState("listening");
+    else if (["listening", "turn", "warning"].includes(event?.type)) onState("listening");
   });
   request.promise.then(
     () => end(null),

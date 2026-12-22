@@ -4,4 +4,7 @@ export interface AudioSender {
   push(samples: Float32Array): void;
   drain(): Promise<void>;
 }
-export function createAudioSender(post: (pcm: string) => Promise<unknown>): AudioSender;
+export function createAudioSender(
+  post: (pcm: string) => Promise<unknown>,
+  onLost: () => void,
+): AudioSender;

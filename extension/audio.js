@@ -7,6 +7,9 @@ export const SPEECH_SAMPLE_RATE = 16_000;
 /** A quarter second a post: quick enough for a pause to be noticed, few enough requests. */
 const MIN_POST_SAMPLES = SPEECH_SAMPLE_RATE / 4;
 
+/** Past this the server isn't keeping up, and the panel's memory would only grow. */
+const MAX_WAITING_SAMPLES = SPEECH_SAMPLE_RATE * 60;
+
 /** The server refuses a post over 1 MiB, which is about 24 s. */
 const MAX_POST_SAMPLES = SPEECH_SAMPLE_RATE * 10;
 
@@ -29,9 +32,10 @@ export function toPcmBase64(samples) {
 /**
  * Posts samples in order, one request at a time: the native host runs requests
  * side by side, so two in flight could arrive swapped. What comes in during a
- * post goes with the next one.
+ * post goes with the next one. `onLost` is called when audio is dropped,
+ * because a post failed or too much was waiting.
  */
-export function createAudioSender(post) {
+export function createAudioSender(post, onLost) {
   let waiting = [];
   let waitingSamples = 0;
   let running = null;
@@ -51,21 +55,24 @@ export function createAudioSender(post) {
     return chunk;
   }
 
+  function drop() {
+    waiting = [];
+    waitingSamples = 0;
+    onLost();
+  }
+
   async function postWhile(minimum) {
     while (waitingSamples >= minimum) await post(toPcmBase64(take()));
   }
 
   return {
     push(samples) {
+      if (waitingSamples > MAX_WAITING_SAMPLES) drop();
       waiting.push(samples);
       waitingSamples += samples.length;
       if (running || waitingSamples < MIN_POST_SAMPLES) return;
       running = postWhile(MIN_POST_SAMPLES)
-        // The capture's own event stream reports why it ended.
-        .catch(() => {
-          waiting = [];
-          waitingSamples = 0;
-        })
+        .catch(drop)
         .finally(() => {
           running = null;
         });

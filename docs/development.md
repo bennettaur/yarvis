@@ -687,8 +687,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
                      Claude Code hook ingest and the SSE stream
       channel/       the channel to a workspace's agent session, and its relay
                      (`yarvis-server channel-relay`)
-      browser/       the browser tools, the side panel's chat, and the
-                     native-messaging host (`yarvis-server browser-host`)
+      browser/       the browser tools, the side panel's chat and tab
+                     listening, and the native-messaging host (`yarvis-server browser-host`)
       logs/          the redacted in-memory log tail Settings → Diagnostics reads
     assets/voice/  the turn detector's Python script, embedded in the binary
   crates/yarvis-db/

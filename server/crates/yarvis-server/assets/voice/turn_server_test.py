@@ -15,6 +15,7 @@ scripted per test instead of computed from real audio.
 import asyncio
 import importlib.util
 import io
+import json
 import os
 import sys
 import threading
@@ -198,6 +199,43 @@ class TurnTrackerTest(unittest.TestCase):
 
         self.assertEqual(types(events), ["speech_start", "turn"])
         np.testing.assert_array_equal(events[-1][1], samples.astype(np.float32) / 32768.0)
+
+
+class FakeConnection:
+    """A client that sends `messages` and then closes."""
+
+    def __init__(self, messages: list[bytes | str]) -> None:
+        self.messages = messages
+        self.sent: list[bytes | str] = []
+
+    async def __aiter__(self):
+        for message in self.messages:
+            yield message
+
+    async def send(self, message: bytes | str) -> None:
+        self.sent.append(message)
+
+
+class ServeTurnsTest(unittest.TestCase):
+    def replies(self, messages: list[bytes | str], probabilities: list[float]) -> list[str]:
+        models = FakeModels()
+        models.silero.probabilities.extend(probabilities)
+        connection = FakeConnection(messages)
+        asyncio.run(ts.serve_turns(connection, ts.TurnTracker(models)))
+        return [
+            "audio" if isinstance(sent, bytes) else json.loads(sent)["type"]
+            for sent in connection.sent
+        ]
+
+    def test_flush_sends_the_open_turn_and_its_audio_before_saying_it_is_done(self):
+        spoken = frame_bytes(1000) * 20
+        self.assertEqual(
+            self.replies([spoken, "flush"], [SPEECH] * 20),
+            ["speech_start", "turn", "audio", "flushed"],
+        )
+
+    def test_flush_with_nobody_speaking_is_still_answered(self):
+        self.assertEqual(self.replies(["unknown", "flush"], []), ["flushed"])
 
 
 class TokenTest(unittest.TestCase):

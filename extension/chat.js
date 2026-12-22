@@ -4,7 +4,13 @@
 // which calls the server (see the server's features/browser/host/chat.rs). Every message can carry
 // the tab beside the panel, so "what is this page about?" means this page.
 
-import { joinHeldTurns, sessionLabel, tabContext, titleFor } from "./conversation.js";
+import {
+  joinHeldTurns,
+  MAX_MESSAGE_CHARS,
+  sessionLabel,
+  tabContext,
+  titleFor,
+} from "./conversation.js";
 import { listenToTab } from "./listen.js";
 import { loadProfile } from "./profile.js";
 
@@ -24,6 +30,7 @@ const listenButton = document.getElementById("listen");
 const listenMicrophone = document.getElementById("listen-microphone");
 const listenContinuous = document.getElementById("listen-continuous");
 const listenStatus = document.getElementById("listen-status");
+const listenNote = document.getElementById("listen-note");
 
 const NEW_CHAT = "";
 const STOPPED = Symbol("stopped");
@@ -39,6 +46,12 @@ let turnId = null;
 /** From Send until the turn settles, including the setup before it streams. */
 let busy = false;
 let stopRequested = false;
+
+/** Whether that turn is meeting speech, which starts without the user doing anything. */
+let meetingTurn = false;
+
+/** Chats being loaded. A turn sent meanwhile could land in the wrong one. */
+let loading = 0;
 
 /** A switch of Yarvis app during a turn waits for it, or it would clear the reply being written. */
 let refreshAfterTurn = false;
@@ -56,6 +69,9 @@ let listenTitle = "";
 
 /** What was said while a reply was running, sent when it ends. */
 let heldTurns = [];
+
+/** What the user sent while a meeting turn was running. */
+let queuedMessages = [];
 
 function worker() {
   if (port) return port;
@@ -142,15 +158,26 @@ async function openSession(id) {
   for (const message of messages) addBubble(message.role, message.content);
 }
 
-async function refresh() {
+/** Runs `load` with what is waiting to be sent held until it is done. */
+async function whileLoading(load) {
   showStatus("");
+  loading += 1;
   try {
+    await load();
+  } catch (error) {
+    showStatus(error.message);
+  } finally {
+    loading -= 1;
+    sendWaiting();
+  }
+}
+
+function refresh() {
+  return whileLoading(async () => {
     const key = sessionKey(instanceSelect.value);
     const remembered = (await chrome.storage.local.get(key))[key];
     await openSession(await loadSessions(remembered));
-  } catch (error) {
-    showStatus(error.message);
-  }
+  });
 }
 
 /** Whether the status line is showing a connection problem, which a reconnect clears. */
@@ -212,8 +239,10 @@ function renderApproval() {
   const where = next.server ? ` from ${next.server}` : "";
   approvalText.textContent = `Yarvis wants to run ${next.name}${where}${more}.`;
   approvalArgs.textContent = next.args ?? "";
-  // The composer is disabled during a turn, so focus goes where the answer is.
-  if (appearing) document.getElementById("approve").focus();
+  // The composer is disabled during a typed turn, so focus goes where the
+  // answer is. During a meeting turn the user may be typing, and their next
+  // key must not answer for them.
+  if (appearing && !meetingTurn) document.getElementById("approve").focus();
 }
 
 function answerApproval(approved) {
@@ -227,15 +256,24 @@ function answerApproval(approved) {
 
 function setBusy(next) {
   busy = next;
-  sendButton.textContent = next ? "Stop" : "Send";
-  input.disabled = next;
+  // Turns can follow each other for a whole meeting, so typing stays possible.
+  input.disabled = next && !meetingTurn;
   sessionSelect.disabled = next;
-  // A capture belongs to the app it started on.
-  instanceSelect.disabled = next || listenState !== null;
+  renderSendButton();
+  renderListening();
 }
 
-async function send(text, { spoken = false } = {}) {
-  const wasTyping = document.activeElement === input;
+/** Whether sending now queues the message rather than stopping the turn. */
+function canQueue() {
+  return busy && meetingTurn && input.value.trim() !== "";
+}
+
+function renderSendButton() {
+  sendButton.textContent = busy && !canQueue() ? "Stop" : "Send";
+}
+
+async function send(text, { meeting = false } = {}) {
+  meetingTurn = meeting;
   showStatus("");
   addBubble("user", text);
   const reply = addBubble("assistant", "");
@@ -257,12 +295,14 @@ async function send(text, { spoken = false } = {}) {
       sessionId = session.id;
       await chrome.storage.local.set({ [sessionKey(turnInstance)]: sessionId });
     }
-    const tab = await currentTabContext();
+    // Nobody chose to share the tab with a meeting's turn, and the one in front
+    // may not be the meeting.
+    const tab = meeting ? undefined : await currentTabContext();
     if (stopRequested) {
       reply.remove();
       return;
     }
-    const fields = { sessionId, message: text, tab, spoken, instance: turnInstance };
+    const fields = { sessionId, message: text, tab, meeting, instance: turnInstance };
     const turn = ask("send", fields, (event) => {
       if (event?.type === "delta") {
         body.textContent += event.text;
@@ -298,21 +338,30 @@ async function send(text, { spoken = false } = {}) {
     reply.classList.remove("streaming");
     if (!body.textContent) reply.remove();
     setBusy(false);
-    if (!spoken || wasTyping) input.focus();
+    if (!meeting) input.focus();
     if (refreshAfterTurn) {
       refreshAfterTurn = false;
+      // Both were meant for the app that is gone. What the user typed is
+      // theirs to send again.
       heldTurns = [];
+      for (const message of queuedMessages) addToDraft(message);
+      queuedMessages = [];
       refresh();
     }
-    sendHeldTurns();
+    sendWaiting();
   }
 }
 
-function sendHeldTurns() {
-  if (!busy && heldTurns.length > 0) {
-    const { message, rest } = joinHeldTurns(heldTurns);
-    heldTurns = rest;
-    send(message, { spoken: true });
+/** Sends what came in during a turn, the user's own messages first. */
+function sendWaiting() {
+  if (!busy && loading === 0) {
+    if (queuedMessages.length > 0) {
+      send(queuedMessages.shift());
+    } else if (heldTurns.length > 0) {
+      const { message, rest } = joinHeldTurns(heldTurns);
+      heldTurns = rest;
+      send(message, { meeting: true });
+    }
   }
   renderListening();
 }
@@ -320,6 +369,7 @@ function sendHeldTurns() {
 function addToDraft(text) {
   input.value = input.value.trim() ? `${input.value.trimEnd()}\n${text}` : text;
   input.scrollTop = input.scrollHeight;
+  renderSendButton();
 }
 
 function heard(text) {
@@ -328,7 +378,7 @@ function heard(text) {
     return;
   }
   heldTurns.push(text);
-  sendHeldTurns();
+  sendWaiting();
 }
 
 const LISTEN_LABELS = {
@@ -342,10 +392,12 @@ function renderListening() {
   listenButton.textContent = listenState ? "Stop listening" : "Listen to this tab";
   listenButton.disabled = listenState === "finishing" || (listenState !== null && !listener);
   listenMicrophone.disabled = listenState !== null;
+  // A capture belongs to the app it started on.
   instanceSelect.disabled = busy || listenState !== null;
+  const queued = heldTurns.length + queuedMessages.length;
   let text = LISTEN_LABELS[listenState] ?? "";
   if (listenState === "listening" || listenState === "hearing") text += ` · ${listenTitle}`;
-  if (heldTurns.length > 0) text += ` · ${heldTurns.length} queued`;
+  if (queued > 0) text += ` · ${queued} queued`;
   listenStatus.textContent = text;
   listenStatus.hidden = !text;
 }
@@ -355,8 +407,14 @@ function setListenState(next) {
   renderListening();
 }
 
+/** Kept apart from the chat's status line, which every turn clears. */
+function showListenNote(text) {
+  listenNote.textContent = text ?? "";
+  listenNote.hidden = !text;
+}
+
 async function startListening() {
-  showStatus("");
+  showListenNote(null);
   const instance = instanceSelect.value;
   setListenState("starting");
   try {
@@ -370,11 +428,11 @@ async function startListening() {
       cancel: cancelRequest,
       onState: setListenState,
       onTurn: heard,
-      onWarning: showStatus,
+      onWarning: showListenNote,
       onEnd: (message) => {
         listener = null;
         setListenState(null);
-        if (message) showStatus(message);
+        if (message) showListenNote(message);
       },
     });
     // It can end before this resumes, and then there is nothing to stop.
@@ -382,12 +440,13 @@ async function startListening() {
     renderListening();
   } catch (error) {
     setListenState(null);
-    showStatus(error.message);
+    showListenNote(error.message);
   }
 }
 
 function stop() {
   showStatus("Stopped.");
+  // Or the reply the user just stopped would be followed at once by another.
   heldTurns = [];
   if (!turnId) {
     // Still creating the chat or reading the tab; send() checks this before streaming.
@@ -399,15 +458,26 @@ function stop() {
 
 composer.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (busy) {
+  if (busy && !canQueue()) {
     stop();
     return;
   }
   const text = input.value.trim();
   if (!text) return;
+  // A long meeting's draft can pass it, and clearing the box would lose it.
+  if (text.length > MAX_MESSAGE_CHARS) {
+    showStatus(
+      `That's over the ${MAX_MESSAGE_CHARS.toLocaleString()} characters a message can hold.`,
+    );
+    return;
+  }
   input.value = "";
-  send(text);
+  queuedMessages.push(text);
+  renderSendButton();
+  sendWaiting();
 });
+
+input.addEventListener("input", renderSendButton);
 
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -440,8 +510,7 @@ listenContinuous.addEventListener("change", () => {
 });
 
 sessionSelect.addEventListener("change", () => {
-  showStatus("");
-  openSession(sessionSelect.value).catch((error) => showStatus(error.message));
+  whileLoading(() => openSession(sessionSelect.value));
 });
 instanceSelect.addEventListener("change", refresh);
 

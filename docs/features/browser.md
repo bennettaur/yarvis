@@ -78,7 +78,8 @@ through a design together while Yarvis draws the diagram.
   talking. Off, which is the default, it is added to the message box for you to
   edit and send. On, it is sent right away. Turns that finish while Yarvis is
   replying are queued and go together as the next message. **Stop** ends the
-  reply and drops the queue, but keeps listening.
+  reply and drops the queue, but keeps listening. You can keep typing
+  meanwhile: what you send goes next, ahead of the queue.
 - **Include my microphone** adds your side, which the tab doesn't play. It keeps
   hearing you when you mute yourself in the meeting, so untick it before you
   start if you don't want that.
@@ -88,7 +89,12 @@ through a design together while Yarvis draws the diagram.
 To watch a diagram take shape, open the same chat in the Yarvis app and click the
 diagram's link. The pane beside the chat redraws with each change.
 
-In continuous mode, Yarvis is told the words came from a meeting, not from you.
+In continuous mode, Yarvis is told the words came from a meeting, not from you,
+and the chat marks them "Meeting". The tab isn't shared with those turns. Once a
+chat holds meeting speech, Yarvis also asks before anything that can't be undone
+on the messages you type there. Text you send from the message box counts as
+your own words, even if someone else said it, so read it before you send it.
+
 Adding to a diagram doesn't ask, but changing or removing what is already drawn
 does, like everything else that asks on a spoken turn, so keep an eye on
 **Allow** in the panel. Yarvis isn't told who said what.
@@ -144,6 +150,8 @@ incognito, which is Chrome's default.
 - **"No browser is connected."** Check the extension's popup. If it says the
   helper isn't running, rerun `bun run browser:install` with the extension id
   and reload the extension.
+- **Listening does nothing after an update.** Restart Yarvis, then reload the
+  extension in `chrome://extensions`: both need the new version.
 - **"Click the Yarvis icon in the toolbar on this tab."** Chrome hasn't been told
   you want Yarvis on this tab, or the tab moved to another site since. Click the
   icon there once, then press Listen again.

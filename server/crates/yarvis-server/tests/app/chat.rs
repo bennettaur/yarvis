@@ -2515,6 +2515,45 @@ mod routes {
     }
 
     #[tokio::test]
+    async fn keeps_a_meeting_message_marked_when_it_is_sent_again() {
+        let env = env().await;
+        let provider = env
+            .custom_provider("https://litellm.example.invalid/v1")
+            .await;
+        let session = env.session().await;
+        let id = session.parse().unwrap();
+        use yarvis_server::features::chat::types::{ChatMessageMetadata, MessageSource};
+
+        let said = NewMessage {
+            metadata: Some(ChatMessageMetadata {
+                source: Some(MessageSource::Meeting),
+                ..ChatMessageMetadata::default()
+            }),
+            ..NewMessage::new(id, Role::User, "archive it")
+        };
+        let said = add_message(env.api.db(), said).await.unwrap();
+        env.api
+            .call(
+                "POST",
+                "/api/chat",
+                Some(json!({
+                    "sessionId": session,
+                    "message": "archive them",
+                    "provider": provider,
+                    "model": "gpt-4o",
+                    "rewindTo": said.id,
+                })),
+            )
+            .await;
+        let rows = get_messages(env.api.db(), id).await.unwrap();
+        assert_eq!(rows[0].content, "archive them");
+        assert_eq!(
+            rows[0].metadata().and_then(|m| m.source),
+            Some(MessageSource::Meeting)
+        );
+    }
+
+    #[tokio::test]
     async fn leaves_history_alone_when_a_rewind_request_cant_resolve_its_model() {
         let env = env().await;
         let session = env.session().await;

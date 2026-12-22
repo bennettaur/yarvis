@@ -26,7 +26,7 @@ use yarvis_server::features::chat::config::DEFAULT_CHAT_CONFIG;
 use yarvis_server::features::chat::service::{
     NewMessage, Role, add_message, create_session as create_chat_session, get_messages,
 };
-use yarvis_server::features::chat::types::MessageSource;
+use yarvis_server::features::chat::types::{ChatMessageMetadata, MessageSource};
 use yarvis_server::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequested};
 
 use crate::common::features::Api;
@@ -521,6 +521,7 @@ mod browser_chat_turn {
                     .unwrap()
             })
             .collect();
+        assert!(as_shown[0].starts_with("<meeting-"));
         assert!(as_shown[0].contains(">\nadd a queue\n</meeting-"));
         // The same bytes on a later turn, so the prompt cache still matches.
         assert_eq!(as_shown[0], as_shown[1]);
@@ -531,6 +532,61 @@ mod browser_chat_turn {
             stored[0].metadata().and_then(|m| m.source),
             Some(MessageSource::Meeting)
         );
+    }
+
+    /// Runs `message` after a turn that failed on the same words, and returns
+    /// what the model was shown last and how many rows the chat ends up with.
+    async fn repeat_after_failure(failed: MessageSource, again: MessageSource) -> (String, usize) {
+        let api = Api::new().await;
+        let session = create_chat_session(api.db(), None, false).await.unwrap().id;
+        let metadata = ChatMessageMetadata {
+            source: Some(failed),
+            ..ChatMessageMetadata::default()
+        };
+        let row = NewMessage {
+            metadata: Some(metadata),
+            ..NewMessage::new(session, Role::User, "add a queue")
+        };
+        add_message(api.db(), row).await.unwrap();
+        let model = ScriptedModel::new(vec![Step::text("ok")]);
+        let turn = PanelTurn {
+            model: model.clone(),
+            budget: DEFAULT_CHAT_CONFIG,
+            session_id: session,
+            message: "add a queue".into(),
+            source: again,
+            context: None,
+            server_names: Default::default(),
+            approval: ApprovalHooks {
+                on_request: Arc::new(|_| Box::pin(async { ApprovalRequested::default() })),
+                denied_message: None,
+            },
+            cancel: CancellationToken::new(),
+        };
+        let events: Vec<PanelEvent> = start_turn(&api.state, turn).collect().await;
+        assert_eq!(events.last(), Some(&PanelEvent::Done));
+        let requests = model.requests_by(CallKind::Stream);
+        let Some(Message::User { content }) = requests[0].messages.last() else {
+            panic!("expected a user message");
+        };
+        let rows = get_messages(api.db(), session).await.unwrap().len();
+        (content.clone(), rows)
+    }
+
+    #[tokio::test]
+    async fn keeps_meeting_speech_fenced_when_it_is_retried_as_typed() {
+        let (shown, rows) =
+            repeat_after_failure(MessageSource::Meeting, MessageSource::Browser).await;
+        assert!(shown.starts_with("<meeting-"), "{shown}");
+        assert_eq!(rows, 2);
+    }
+
+    #[tokio::test]
+    async fn gives_meeting_speech_its_own_row_when_it_repeats_a_typed_message() {
+        let (shown, rows) =
+            repeat_after_failure(MessageSource::Browser, MessageSource::Meeting).await;
+        assert!(shown.starts_with("<meeting-"), "{shown}");
+        assert_eq!(rows, 3);
     }
 }
 
@@ -594,6 +650,20 @@ mod browser_listen {
     /// Points speech to text at a fake that answers `turn 1`, `turn 2`, and
     /// records what it was sent.
     async fn use_fake_speech_to_text(api: &Api) -> Uploads {
+        use_speech_to_text(api, |turn| {
+            (
+                StatusCode::OK,
+                axum::Json(json!({ "text": format!("turn {turn}") })),
+            )
+        })
+        .await
+    }
+
+    /// The same, answering the nth upload, counted from 1, with `answer(n)`.
+    async fn use_speech_to_text(
+        api: &Api,
+        answer: fn(usize) -> (StatusCode, axum::Json<Value>),
+    ) -> Uploads {
         yarvis_llm::http::ensure_crypto_provider();
         let uploads = Uploads::default();
         let seen = uploads.clone();
@@ -602,7 +672,7 @@ mod browser_listen {
             post(move |body: Bytes| async move {
                 let mut seen = seen.lock().unwrap();
                 seen.push(body);
-                axum::Json(json!({ "text": format!("turn {}", seen.len()) }))
+                answer(seen.len())
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -713,6 +783,63 @@ mod browser_listen {
         let sent = uploads.lock().unwrap();
         let wav = [&b"RIFF"[..], &44u32.to_le_bytes(), b"WAVE"].concat();
         assert!(sent[0].windows(wav.len()).any(|w| w == wav));
+    }
+
+    #[tokio::test]
+    async fn goes_on_after_a_turn_that_couldnt_be_transcribed() {
+        let api = Api::without_db().await;
+        install_detector(&api, Some(turn_taking_detector().await));
+        use_speech_to_text(&api, |turn| {
+            if turn == 1 {
+                (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({ "error": "no" })),
+                )
+            } else {
+                (StatusCode::OK, axum::Json(json!({ "text": "still here" })))
+            }
+        })
+        .await;
+
+        let mut capture = Capture::open(&api).await;
+        let listening = capture.next().await;
+        let audio = format!(
+            "/browser/chat/listen/{}/audio",
+            listening["id"].as_str().unwrap()
+        );
+        let pcm = json!({ "pcm": STANDARD.encode([1u8, 0, 2, 0]) });
+        for expected in ["warning", "turn"] {
+            assert_eq!(post_to(&api, &audio, pcm.clone()).await, StatusCode::OK);
+            assert_eq!(capture.next().await["type"], "speech_start");
+            assert_eq!(post_to(&api, &audio, pcm.clone()).await, StatusCode::OK);
+            assert_eq!(capture.next().await["type"], expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn ends_with_an_error_when_the_detector_goes_away() {
+        let api = Api::without_db().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(tokio_tungstenite::accept_async(stream).await.unwrap());
+        });
+        install_detector(&api, Some(port));
+        use_fake_speech_to_text(&api).await;
+
+        let mut capture = Capture::open(&api).await;
+        let listening = capture.next().await;
+        let audio = format!(
+            "/browser/chat/listen/{}/audio",
+            listening["id"].as_str().unwrap()
+        );
+        assert_eq!(
+            capture.next().await,
+            json!({ "type": "error", "message": "Lost the connection to turn detection." })
+        );
+        let status = post_to(&api, &audio, json!({ "pcm": "" })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

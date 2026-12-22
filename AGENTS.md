@@ -1448,7 +1448,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   as it is heard has the source `meeting`, since anyone on the call may have said
   it: it reaches the model fenced on its own turn and every later one
   (`chat/meeting.rs`), asks like a `browser` turn, and never counts as something
-  the user typed (auto mode's request, the URLs a turn may fetch unasked).
+  the user typed (auto mode's request, the URLs a turn may fetch unasked). A retry or resend
+  keeps the source, decided by the server from the stored row, and later typed
+  turns in that chat still ask before the destructive tools.
   Anything new that reads user rows as the user's own words owes the same check.
 - `read_web_page` (`features/web/`) reads a public page as an anonymous
   visitor: no cookies, the SSRF guard on every redirect hop, and the deadline

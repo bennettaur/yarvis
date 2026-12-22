@@ -29,7 +29,8 @@ yarvis-server   <--HTTP long poll-->  native host                  <--stdio-->  
   can be left out.
 - The token reaches only the `/browser` routes — never the full-access bearer.
   Those include the side panel's chat (`/browser/chat`), so the token can run
-  agent turns, list and create chats, and read their messages. The host maps each panel
+  agent turns, list and create chats, read their messages, and send audio to the
+  speech-to-text provider. The host maps each panel
   request onto one of those fixed routes; the panel can't name any other.
 - Chrome only starts the host for extension ids listed in the host manifest.
 

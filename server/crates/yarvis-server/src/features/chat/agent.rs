@@ -464,6 +464,15 @@ fn replay_messages(rows: &[ChatMessage]) -> Vec<Message> {
     messages
 }
 
+/// What the user typed, whose links they gave. One said in a meeting may be
+/// anyone's.
+fn typed_messages(history: &[ChatMessage]) -> impl Iterator<Item = &str> {
+    history
+        .iter()
+        .filter(|m| m.role == Role::User && !is_meeting(m))
+        .map(|m| m.content.as_str())
+}
+
 /// What a turn may do without asking, from where it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TurnPolicy {
@@ -607,11 +616,24 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     // sends the same text again. Collapsed on the text, not a client flag, so
     // it holds for every surface and for a user who retypes. A compaction
     // row can sit after the user's message, so `system` rows are skipped.
-    let last = history.iter().rposition(|m| m.role != Role::System);
-    let repeats_last =
-        last.is_some_and(|i| history[i].role == Role::User && history[i].content == message);
-    let message_id = if let Some(i) = last.filter(|_| repeats_last) {
-        history.remove(i).id
+    let mut source = user_metadata.as_ref().and_then(|m| m.source);
+    let repeated = history
+        .iter()
+        .rposition(|m| m.role != Role::System)
+        .filter(|&i| {
+            let last = &history[i];
+            last.role == Role::User
+                && last.content == message
+                // Speech gets a row of its own, or it would be replayed as typed.
+                && (is_meeting(last) || source != Some(MessageSource::Meeting))
+        });
+    let message_id = if let Some(i) = repeated {
+        let row = history.remove(i);
+        // Retrying it from a chat surface doesn't make it the user's words.
+        if is_meeting(&row) {
+            source = Some(MessageSource::Meeting);
+        }
+        row.id
     } else {
         add_message(
             db,
@@ -649,7 +671,6 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     let scheduled_task = user_metadata
         .as_ref()
         .and_then(|m| m.scheduled_task.clone());
-    let source = user_metadata.as_ref().and_then(|m| m.source);
     messages.push(match &scheduled_task {
         Some(task) => scheduled_task_model_message(&task.id, &message),
         None if source == Some(MessageSource::Meeting) => {
@@ -659,7 +680,9 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     });
 
     let policy = TurnPolicy::for_source(source);
-    let reads = Arc::new(UntrustedReads::new(policy.from_panel));
+    // Speech from an earlier turn is still in the context, asking for things.
+    let heard_meeting = history.iter().any(is_meeting);
+    let reads = Arc::new(UntrustedReads::new(policy.from_panel || heard_meeting));
     let attention = Arc::new(Mutex::new(AttentionState::default()));
 
     let deps = ToolDeps {
@@ -693,17 +716,9 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         keep_scheduled_task_tools(&mut families);
     }
 
-    // URLs the user typed, as opposed to ones a page or tool supplied. Every
-    // stored row counts, so a link from before a compaction still does. One
-    // said in a meeting may be anyone's.
+    // Every stored row counts, so a link from before a compaction still does.
     let typed_now = (source != Some(MessageSource::Meeting)).then_some(message.as_str());
-    let user_urls = urls_in(
-        history
-            .iter()
-            .filter(|m| m.role == Role::User && !is_meeting(m))
-            .map(|m| m.content.as_str())
-            .chain(typed_now),
-    );
+    let user_urls = urls_in(typed_messages(&history).chain(typed_now));
 
     let reviewer = if approval.is_some() && policy.may_review() {
         match provider_ctx {
@@ -984,6 +999,30 @@ mod tests {
         );
         assert_eq!(tool_label("list_tasks"), "list_tasks");
         assert_eq!(server_of("list_tasks", &names), None);
+    }
+
+    #[test]
+    fn leaves_meeting_speech_out_of_what_the_user_typed() {
+        let row = |content: &str, source| ChatMessage {
+            id: Uuid::new_v4(),
+            session_id: Uuid::nil(),
+            role: Role::User,
+            content: content.into(),
+            tool_calls: None,
+            created_at: yarvis_db::Timestamp::now(),
+            metadata: Some(sqlx::types::Json(ChatMessageMetadata {
+                source: Some(source),
+                ..ChatMessageMetadata::default()
+            })),
+        };
+        let history = [
+            row("https://typed.example", MessageSource::Browser),
+            row("https://said.example", MessageSource::Meeting),
+        ];
+        assert_eq!(
+            typed_messages(&history).collect::<Vec<_>>(),
+            ["https://typed.example"]
+        );
     }
 
     #[test]

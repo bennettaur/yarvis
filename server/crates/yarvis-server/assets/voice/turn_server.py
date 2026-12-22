@@ -278,6 +278,21 @@ def to_pcm(audio: np.ndarray) -> bytes:
     return (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
 
 
+async def serve_turns(connection: ServerConnection, tracker: TurnTracker) -> None:
+    async for message in connection:
+        if isinstance(message, str):
+            if message != "flush":
+                continue
+            events = [*tracker.flush(), ({"type": "flushed"}, None)]
+        else:
+            # Inference runs off the event loop so other connections keep up.
+            events = await asyncio.to_thread(tracker.push_pcm, message)
+        for event, audio in events:
+            await connection.send(json.dumps(event))
+            if audio is not None:
+                await connection.send(to_pcm(audio))
+
+
 def exit_when_stdin_closes() -> None:
     sys.stdin.read()
     os._exit(0)
@@ -299,19 +314,7 @@ async def main() -> None:
         return None
 
     async def handle(connection: ServerConnection) -> None:
-        tracker = TurnTracker(models)
-        async for message in connection:
-            if isinstance(message, str):
-                if message != "flush":
-                    continue
-                events = [*tracker.flush(), ({"type": "flushed"}, None)]
-            else:
-                # Inference runs off the event loop so other connections keep up.
-                events = await asyncio.to_thread(tracker.push_pcm, message)
-            for event, audio in events:
-                await connection.send(json.dumps(event))
-                if audio is not None:
-                    await connection.send(to_pcm(audio))
+        await serve_turns(connection, TurnTracker(models))
 
     # Loopback only; port 0 lets the OS pick, so instances never collide.
     async with serve(

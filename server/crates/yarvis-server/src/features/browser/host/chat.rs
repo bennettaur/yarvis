@@ -73,8 +73,8 @@ pub fn chat_request(message: &Value) -> Option<ChatRequest> {
             if let Some(tab) = message.get("tab") {
                 body["tab"] = tab.clone();
             }
-            if message.get("spoken") == Some(&Value::Bool(true)) {
-                body["spoken"] = json!(true);
+            if message.get("meeting") == Some(&Value::Bool(true)) {
+                body["meeting"] = json!(true);
             }
             Some(ChatRequest {
                 method: reqwest::Method::POST,
@@ -333,12 +333,12 @@ mod tests {
         }
 
         #[test]
-        fn marks_a_captured_message_as_spoken() {
+        fn marks_a_captured_message_as_meeting_speech() {
             let said =
-                json!({ "op": "send", "sessionId": SESSION, "message": "hi", "spoken": true });
+                json!({ "op": "send", "sessionId": SESSION, "message": "hi", "meeting": true });
             assert_eq!(
                 chat_request(&said).unwrap().body,
-                Some(json!({ "sessionId": SESSION, "message": "hi", "spoken": true }))
+                Some(json!({ "sessionId": SESSION, "message": "hi", "meeting": true }))
             );
         }
 

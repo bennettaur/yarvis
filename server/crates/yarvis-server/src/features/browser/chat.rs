@@ -104,7 +104,7 @@ struct SendBody {
     tab: Option<BrowserTab>,
     /// The message is speech captured from a tab, not something typed.
     #[serde(default)]
-    spoken: bool,
+    meeting: bool,
 }
 
 /// The newest messages that fit the panel's count and size limits, oldest first.
@@ -329,7 +329,7 @@ fn parse_send(body: &[u8]) -> Option<PanelMessage> {
         session_id,
         text: parsed.message,
         tab: parsed.tab,
-        source: if parsed.spoken {
+        source: if parsed.meeting {
             MessageSource::Meeting
         } else {
             MessageSource::Browser
@@ -470,6 +470,20 @@ mod tests {
     /// The JSON block after the one-line preamble.
     fn fields(text: &str) -> Value {
         serde_json::from_str(&text[text.find('\n').unwrap() + 1..]).unwrap()
+    }
+
+    #[test]
+    fn marks_only_captured_speech_as_from_a_meeting() {
+        let source = |extra: Value| {
+            let mut body = json!({ "sessionId": Uuid::nil(), "message": "hi" });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            parse_send(body.to_string().as_bytes()).unwrap().source
+        };
+        assert_eq!(source(json!({ "meeting": true })), MessageSource::Meeting);
+        assert_eq!(source(json!({ "meeting": false })), MessageSource::Browser);
+        assert_eq!(source(json!({})), MessageSource::Browser);
     }
 
     mod describe_tab {
