@@ -15,7 +15,7 @@ use super::access::{AccessDecision, decide_access};
 use super::client::{BotApi, TelegramApiError, TelegramClient, TelegramMessage};
 use super::commands::{ParsedCommand, handle_command, parse_command};
 use super::config::{TelegramConfig, read_config};
-use super::otp_gate::{OtpGate, OtpGateOptions, UnlockOutcome};
+use super::otp_gate::{CodeRefusal, OtpGate, OtpGateOptions};
 use super::security_log::SecurityEventType;
 use super::service::{get_chat_state, set_active_session};
 use crate::AppState;
@@ -24,6 +24,7 @@ use crate::features::chat::config::get_chat_budget;
 use crate::features::chat::service::create_session;
 use crate::features::chat::types::{ChatMessageMetadata, MessageSource};
 use crate::features::llm::provider_context;
+use crate::http_guard::host_allowed;
 
 /// How long Telegram holds a `getUpdates` request, in seconds.
 const POLL_TIMEOUT: u64 = 30;
@@ -271,6 +272,10 @@ async fn route_message(bot: &Bot, api: &dyn BotApi, msg: &TelegramMessage) -> Re
         }
         AccessDecision::Command => {
             let command = command.expect("a command decision has a command");
+            // Ahead of the lock check: it takes a code of its own every time.
+            if command.name == "tailscale" {
+                return handle_tailscale(bot, api, msg, &command).await;
+            }
             // The OTP commands work while locked; every other command waits
             // for an unlock.
             if let Some(gate) = &bot.otp_gate {
@@ -333,34 +338,100 @@ pub async fn handle_unlock(
     let outcome = gate.unlock(chat_id, code, now);
     // Whatever the outcome, the code leaves the history.
     let _ = api.delete_message(chat_id, msg.message_id).await;
-    match outcome {
-        UnlockOutcome::Unlocked { until } => {
-            bot.log_security(SecurityEventType::Unlock, chat_id, now);
-            let until = Local
-                .timestamp_millis_opt(until)
-                .single()
-                .map_or_else(String::new, |t| t.format("%I:%M %p").to_string());
-            api.send_message(chat_id, &format!("🔓 Unlocked until {until}."))
-                .await?;
-        }
-        UnlockOutcome::BadCode { remaining_attempts } => {
-            bot.log_security(SecurityEventType::Failed, chat_id, now);
-            api.send_message(
-                chat_id,
-                &format!("❌ Invalid code. {remaining_attempts} attempt(s) left before lockout."),
-            )
-            .await?;
-        }
-        UnlockOutcome::LockedOut { retry_after_ms } => {
-            bot.log_security(SecurityEventType::Lockout, chat_id, now);
+    let until = match outcome {
+        Ok(until) => until,
+        Err(refusal) => return report_refusal(bot, api, chat_id, refusal, now).await,
+    };
+    bot.log_security(SecurityEventType::Unlock, chat_id, now);
+    let until = Local
+        .timestamp_millis_opt(until)
+        .single()
+        .map_or_else(String::new, |t| t.format("%I:%M %p").to_string());
+    api.send_message(chat_id, &format!("🔓 Unlocked until {until}."))
+        .await?;
+    Ok(())
+}
+
+async fn report_refusal(
+    bot: &Bot,
+    api: &dyn BotApi,
+    chat_id: i64,
+    refusal: CodeRefusal,
+    now: i64,
+) -> Result<(), BotError> {
+    let (kind, reply) = match refusal {
+        CodeRefusal::BadCode { remaining_attempts } => (
+            SecurityEventType::Failed,
+            format!("❌ Invalid code. {remaining_attempts} attempt(s) left before lockout."),
+        ),
+        CodeRefusal::LockedOut { retry_after_ms } => {
             let minutes = (retry_after_ms + 59_999) / 60_000;
-            api.send_message(
-                chat_id,
-                &format!("⛔ Too many attempts. Try again in {minutes} min."),
+            (
+                SecurityEventType::Lockout,
+                format!("⛔ Too many attempts. Try again in {minutes} min."),
             )
-            .await?;
         }
+    };
+    bot.log_security(kind, chat_id, now);
+    api.send_message(chat_id, &reply).await?;
+    Ok(())
+}
+
+/// Publishes the server on the user's tailnet. It makes the machine reachable
+/// from others, so it needs an unused code even while the chat is unlocked,
+/// and is refused when OTP is off.
+async fn handle_tailscale(
+    bot: &Bot,
+    api: &dyn BotApi,
+    msg: &TelegramMessage,
+    command: &ParsedCommand,
+) -> Result<(), BotError> {
+    let chat_id = msg.chat.id;
+    let Some(gate) = &bot.otp_gate else {
+        api.send_message(
+            chat_id,
+            "/tailscale needs a code every time. Turn on two-factor unlock under Settings → Telegram first.",
+        )
+        .await?;
+        return Ok(());
+    };
+    let code = command.args.trim();
+    if code.is_empty() {
+        api.send_message(
+            chat_id,
+            "Usage: /tailscale <code> with a new code from your authenticator app.",
+        )
+        .await?;
+        return Ok(());
     }
+    let now = now_ms();
+    let outcome = gate.authorize(chat_id, code, now);
+    // Whatever the outcome, the code leaves the history.
+    let _ = api.delete_message(chat_id, msg.message_id).await;
+    if let Err(refusal) = outcome {
+        return report_refusal(bot, api, chat_id, refusal, now).await;
+    }
+    bot.log_security(SecurityEventType::Tailscale, chat_id, now);
+    api.send_message(chat_id, "🌐 Connecting to Tailscale…")
+        .await?;
+
+    let port = bot.state.config.server.bind.port();
+    let reply = match bot.state.telegram.tailscale.publish(port).await {
+        Ok(host) => {
+            let mut reply = format!("✅ Yarvis is on your tailnet at https://{host}");
+            if !host_allowed(&bot.state, &host) {
+                reply.push_str(&format!(
+                    "\n\n⚠️ The server refuses that address until you add \"https://{host}\" to origins under [auth] in server.toml and restart it."
+                ));
+            }
+            reply
+        }
+        Err(e) => {
+            tracing::warn!("[telegram] couldn't publish on Tailscale: {e}");
+            format!("⚠️ {e}")
+        }
+    };
+    api.send_message(chat_id, &reply).await?;
     Ok(())
 }
 

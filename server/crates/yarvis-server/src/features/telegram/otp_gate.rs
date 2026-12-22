@@ -15,10 +15,12 @@ const DEFAULT_MAX_FAILURES: u32 = 5;
 const DEFAULT_LOCKOUT_MS: i64 = 5 * 60_000;
 /// Caps the doubling of successive lockouts at 32 times the base.
 const MAX_LOCKOUT_SHIFT: u32 = 5;
+/// How long an accepted code is remembered: past the 90 seconds or so that
+/// `verify_totp` accepts it for.
+const USED_CODE_MS: i64 = 2 * 60_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnlockOutcome {
-    Unlocked { until: i64 },
+pub enum CodeRefusal {
     BadCode { remaining_attempts: u32 },
     LockedOut { retry_after_ms: i64 },
 }
@@ -38,6 +40,8 @@ struct ChatState {
     /// Lockouts since the last successful unlock, so each one lasts longer.
     /// A flat lockout lets a persistent attacker grind at a constant rate.
     lockouts: u32,
+    /// Codes accepted lately and when, so `authorize` can refuse them.
+    used_codes: Vec<(String, i64)>,
 }
 
 pub struct OtpGate {
@@ -76,26 +80,53 @@ impl OtpGate {
             .filter(|&until| until > now)
     }
 
-    /// Tries to open a window with a submitted code. A lockout answers before
-    /// any crypto, so racing guesses doesn't make brute force cheaper. A
-    /// correct code clears the failure count and opens the window; a wrong one
-    /// counts towards the lockout.
-    pub fn unlock(&self, chat_id: i64, code: &str, now: i64) -> UnlockOutcome {
+    /// Opens a window for a correct code and returns when it closes (epoch
+    /// millis).
+    pub fn unlock(&self, chat_id: i64, code: &str, now: i64) -> Result<i64, CodeRefusal> {
         let mut chats = self.chats();
         let chat = chats.entry(chat_id).or_default();
+        self.check_code(chat, code, now, false)?;
+        let until = now + self.window_ms;
+        chat.unlocked_until = Some(until);
+        Ok(until)
+    }
+
+    /// Checks a code for one action, whether or not the chat is unlocked, and
+    /// leaves the window as it is. The code must not have been accepted
+    /// before, so one that unlocked the chat can't also approve the action.
+    pub fn authorize(&self, chat_id: i64, code: &str, now: i64) -> Result<(), CodeRefusal> {
+        let mut chats = self.chats();
+        self.check_code(chats.entry(chat_id).or_default(), code, now, true)
+    }
+
+    /// A lockout answers before any crypto, so racing guesses doesn't make
+    /// brute force cheaper. A correct code clears the failure count; a wrong
+    /// one counts towards the lockout.
+    fn check_code(
+        &self,
+        chat: &mut ChatState,
+        code: &str,
+        now: i64,
+        refuse_used: bool,
+    ) -> Result<(), CodeRefusal> {
         if let Some(locked_until) = chat.locked_until.filter(|&t| t > now) {
-            return UnlockOutcome::LockedOut {
+            return Err(CodeRefusal::LockedOut {
                 retry_after_ms: locked_until - now,
-            };
+            });
         }
 
-        if verify_totp(&self.secret, code, now) {
-            let until = now + self.window_ms;
+        let code = code.trim();
+        chat.used_codes.retain(|(_, at)| now - at < USED_CODE_MS);
+        let used = refuse_used && chat.used_codes.iter().any(|(c, _)| c == code);
+        if !used && verify_totp(&self.secret, code, now) {
+            let mut used_codes = std::mem::take(&mut chat.used_codes);
+            used_codes.push((code.to_string(), now));
             *chat = ChatState {
-                unlocked_until: Some(until),
+                unlocked_until: chat.unlocked_until,
+                used_codes,
                 ..ChatState::default()
             };
-            return UnlockOutcome::Unlocked { until };
+            return Ok(());
         }
 
         let failures = chat.failures + 1;
@@ -104,12 +135,12 @@ impl OtpGate {
             let retry_after_ms = self.lockout_ms * (1i64 << chat.lockouts.min(MAX_LOCKOUT_SHIFT));
             chat.locked_until = Some(now + retry_after_ms);
             chat.lockouts += 1;
-            return UnlockOutcome::LockedOut { retry_after_ms };
+            return Err(CodeRefusal::LockedOut { retry_after_ms });
         }
         chat.failures = failures;
-        UnlockOutcome::BadCode {
+        Err(CodeRefusal::BadCode {
             remaining_attempts: self.max_failures - failures,
-        }
+        })
     }
 
     /// Closes the chat's window now (`/lock`).
@@ -152,12 +183,7 @@ mod tests {
     fn opens_a_window_for_the_correct_code_and_reports_the_expiry() {
         let g = gate();
         let outcome = g.unlock(CHAT, &code(NOW), NOW);
-        assert_eq!(
-            outcome,
-            UnlockOutcome::Unlocked {
-                until: NOW + WINDOW_MS
-            }
-        );
+        assert_eq!(outcome, Ok(NOW + WINDOW_MS));
         assert!(g.is_unlocked(CHAT, NOW));
         assert!(!g.is_unlocked(CHAT, NOW + WINDOW_MS + 1));
     }
@@ -167,9 +193,9 @@ mod tests {
         let g = gate();
         assert_eq!(
             g.unlock(CHAT, "000000", NOW),
-            UnlockOutcome::BadCode {
+            Err(CodeRefusal::BadCode {
                 remaining_attempts: 2
-            }
+            })
         );
         assert!(!g.is_unlocked(CHAT, NOW));
     }
@@ -177,21 +203,18 @@ mod tests {
     #[test]
     fn locks_out_after_the_failure_threshold_refusing_even_correct_codes() {
         let g = gate();
-        g.unlock(CHAT, "000000", NOW);
-        g.unlock(CHAT, "000000", NOW);
+        g.unlock(CHAT, "000000", NOW).unwrap_err();
+        g.unlock(CHAT, "000000", NOW).unwrap_err();
         let tripped = g.unlock(CHAT, "000000", NOW);
-        assert!(matches!(tripped, UnlockOutcome::LockedOut { .. }));
+        assert!(matches!(tripped, Err(CodeRefusal::LockedOut { .. })));
         // A correct code during the lockout is still refused.
         assert!(matches!(
             g.unlock(CHAT, &code(NOW), NOW),
-            UnlockOutcome::LockedOut { .. }
+            Err(CodeRefusal::LockedOut { .. })
         ));
         // After the cooldown, the correct code works again.
         let later = NOW + 61_000;
-        assert!(matches!(
-            g.unlock(CHAT, &code(later), later),
-            UnlockOutcome::Unlocked { .. }
-        ));
+        assert!(g.unlock(CHAT, &code(later), later).is_ok());
     }
 
     #[test]
@@ -199,25 +222,25 @@ mod tests {
         let g = gate();
         // First lockout: 3 wrong codes, then the base lockout (60s).
         for _ in 0..3 {
-            g.unlock(CHAT, "000000", NOW);
+            g.unlock(CHAT, "000000", NOW).unwrap_err();
         }
         assert_eq!(
             g.unlock(CHAT, "000000", NOW),
-            UnlockOutcome::LockedOut {
+            Err(CodeRefusal::LockedOut {
                 retry_after_ms: 60_000
-            }
+            })
         );
 
         // After the cooldown, three more failures lock out for twice as long.
         let later = NOW + 60_001;
         for _ in 0..2 {
-            g.unlock(CHAT, "000000", later);
+            g.unlock(CHAT, "000000", later).unwrap_err();
         }
         assert_eq!(
             g.unlock(CHAT, "000000", later),
-            UnlockOutcome::LockedOut {
+            Err(CodeRefusal::LockedOut {
                 retry_after_ms: 120_000
-            }
+            })
         );
     }
 
@@ -225,36 +248,81 @@ mod tests {
     fn resets_the_lockout_escalation_after_a_successful_unlock() {
         let g = gate();
         for _ in 0..3 {
-            g.unlock(CHAT, "000000", NOW);
+            g.unlock(CHAT, "000000", NOW).unwrap_err();
         }
         let after = NOW + 60_001;
-        g.unlock(CHAT, &code(after), after); // success resets
+        g.unlock(CHAT, &code(after), after).unwrap(); // success resets
         // A later lockout starts from the base duration again.
         let later = after + 1000;
         for _ in 0..2 {
-            g.unlock(CHAT, "000000", later);
+            g.unlock(CHAT, "000000", later).unwrap_err();
         }
         assert_eq!(
             g.unlock(CHAT, "000000", later),
-            UnlockOutcome::LockedOut {
+            Err(CodeRefusal::LockedOut {
                 retry_after_ms: 60_000
-            }
+            })
         );
     }
 
     #[test]
     fn relocks_on_lock() {
         let g = gate();
-        g.unlock(CHAT, &code(NOW), NOW);
+        g.unlock(CHAT, &code(NOW), NOW).unwrap();
         assert!(g.is_unlocked(CHAT, NOW));
         g.lock(CHAT);
         assert!(!g.is_unlocked(CHAT, NOW));
     }
 
     #[test]
+    fn authorizes_one_action_without_opening_or_closing_the_window() {
+        let g = gate();
+        assert_eq!(g.authorize(CHAT, &code(NOW), NOW), Ok(()));
+        assert!(!g.is_unlocked(CHAT, NOW));
+
+        let later = NOW + 60_000;
+        g.unlock(CHAT, &code(later), later).unwrap();
+        let after = later + 60_000;
+        assert_eq!(g.authorize(CHAT, &code(after), after), Ok(()));
+        assert!(g.is_unlocked(CHAT, after));
+    }
+
+    #[test]
+    fn refuses_to_authorize_with_a_code_already_used() {
+        let g = gate();
+        g.unlock(CHAT, &code(NOW), NOW).unwrap();
+        assert_eq!(
+            g.authorize(CHAT, &code(NOW), NOW),
+            Err(CodeRefusal::BadCode {
+                remaining_attempts: 2
+            })
+        );
+        let later = NOW + 60_000;
+        assert_eq!(g.authorize(CHAT, &code(later), later), Ok(()));
+        assert!(g.authorize(CHAT, &code(later), later).is_err());
+
+        // Using a newer code doesn't make the older one good again.
+        let next = later + 30_000;
+        assert_eq!(g.authorize(CHAT, &code(next), next), Ok(()));
+        assert!(g.authorize(CHAT, &code(later), next).is_err());
+    }
+
+    #[test]
+    fn counts_failed_authorizations_towards_the_lockout() {
+        let g = gate();
+        for _ in 0..3 {
+            assert!(g.authorize(CHAT, "000000", NOW).is_err());
+        }
+        assert!(matches!(
+            g.unlock(CHAT, &code(NOW), NOW),
+            Err(CodeRefusal::LockedOut { .. })
+        ));
+    }
+
+    #[test]
     fn keeps_windows_independent_per_chat() {
         let g = gate();
-        g.unlock(CHAT, &code(NOW), NOW);
+        g.unlock(CHAT, &code(NOW), NOW).unwrap();
         assert!(g.is_unlocked(CHAT, NOW));
         assert!(!g.is_unlocked(99, NOW));
     }
