@@ -1,6 +1,7 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import { renderToHtml, textOf } from "../../test/render";
+import { quickRange, rangeBounds } from "../../lib/eventRange";
+import { mountForInteraction, renderToHtml, textOf, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 
 const EVENTS = [
@@ -89,6 +90,55 @@ describe("EventsTab", () => {
     requested.length = 0;
     await renderToHtml(createElement(EventsTab));
     expect(requested.some((path) => path.includes("limit=50&offset=0"))).toBe(true);
+  });
+});
+
+describe("EventsTab date range", () => {
+  let unmount = () => {};
+  afterEach(() => unmount());
+
+  async function mount() {
+    const mounted = await mountForInteraction(createElement(EventsTab));
+    unmount = mounted.unmount;
+    const { host } = mounted;
+    const button = (label: string) => {
+      const found = [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+      if (!found) throw new Error(`no ${label} button`);
+      return found;
+    };
+    const [from, to] = host.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]');
+    return { host, button, from, to };
+  }
+
+  const lastQuery = () => new URLSearchParams(requested[requested.length - 1]?.split("?")[1]);
+
+  it("applies a quick range from the first page, and clears it", async () => {
+    const { button, from } = await mount();
+    button("Older").click();
+    await waitFor(() => lastQuery().get("offset") === "50", "the second page");
+
+    button("Yesterday").click();
+    const bounds = rangeBounds(quickRange("yesterday"));
+    await waitFor(() => lastQuery().get("since") === bounds.since, "yesterday's events");
+    expect(lastQuery().get("before")).toBe(bounds.before ?? null);
+    expect(lastQuery().get("offset")).toBe("0");
+    expect(from.value).toBe(quickRange("yesterday").from);
+
+    button("Clear").click();
+    await waitFor(() => from.value === "", "the range to clear");
+  });
+
+  it("explains a reversed range instead of asking for it", async () => {
+    const { host, from, to } = await mount();
+    typeInto(from, "2026-03-03T10:00");
+    await waitFor(() => lastQuery().has("since"), "the start to apply");
+    requested.length = 0;
+
+    typeInto(to, "2026-03-03T09:00");
+    await waitFor(() => host.querySelector('[role="alert"]') !== null, "the message");
+    expect(host.textContent).toContain("The end of the range is before its start.");
+    expect(host.textContent).not.toContain("gh:me/app/12");
+    expect(requested).toEqual([]);
   });
 });
 

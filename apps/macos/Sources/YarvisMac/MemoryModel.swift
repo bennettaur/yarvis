@@ -265,6 +265,13 @@ final class MemoryEventsModel {
     }
     var query = ""
     private(set) var applied = ""
+    var range = EventRange() {
+        didSet {
+            guard range != oldValue else { return }
+            page = nil
+            if offset == 0 { load() } else { offset = 0 }
+        }
+    }
     var offset = 0 {
         didSet { if offset != oldValue { load() } }
     }
@@ -304,11 +311,17 @@ final class MemoryEventsModel {
         if let selected, selected.isEmpty { return }
         generation += 1
         let generation = generation
-        let (search, offset) = (applied, offset)
+        // The generation has moved, so an answer in flight for the old range is dropped.
+        if range.isReversed {
+            refreshing = false
+            error = nil
+            return
+        }
+        let (search, range, offset) = (applied, range, offset)
         refreshing = true
         Task {
             do {
-                let page = try await client.events(types: selected, search: search,
+                let page = try await client.events(types: selected, search: search, range: range,
                                                    limit: Self.pageSize, offset: offset)
                 guard generation == self.generation else { return }
                 self.page = page

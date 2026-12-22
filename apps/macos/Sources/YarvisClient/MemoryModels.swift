@@ -254,6 +254,55 @@ public func eventDomains(_ types: [String]) -> [String] {
     Array(Set(types.map(eventDomain))).sorted()
 }
 
+/// The activity log's date and time filter, as the web's `eventRange.ts`. A nil
+/// end is no bound, and both ends include the whole of the minute they name.
+public struct EventRange: Equatable, Sendable {
+    public var from: Date?
+    public var to: Date?
+
+    public init(from: Date? = nil, to: Date? = nil) {
+        self.from = from
+        self.to = to
+    }
+
+    public static let reversedMessage = "The end of the range is before its start."
+
+    public var isReversed: Bool {
+        guard let from, let to else { return false }
+        return Self.minute(to) < Self.minute(from)
+    }
+
+    /// The server takes `since` inclusive.
+    public var since: String? { from.map { Self.minute($0).ISO8601Format() } }
+
+    /// The server leaves `before` itself out, so it is the minute after `to`.
+    public var before: String? { to.map { Self.minute($0).addingTimeInterval(60).ISO8601Format() } }
+
+    private static func minute(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: (date.timeIntervalSince1970 / 60).rounded(.down) * 60)
+    }
+}
+
+public enum EventQuickRange: String, CaseIterable, Sendable {
+    case today = "Today"
+    case yesterday = "Yesterday"
+    case week = "Last 7 days"
+
+    /// Whole days, ending today or yesterday. "Last 7 days" counts today as one.
+    public func range(now: Date = Date(), calendar: Calendar = .current) -> EventRange {
+        let today = calendar.startOfDay(for: now)
+        // Calendar days, not 24-hour steps, so a clock change doesn't move an edge.
+        func day(_ offset: Int) -> Date { calendar.date(byAdding: .day, value: offset, to: today) ?? today }
+        let first = switch self {
+        case .today: 0
+        case .yesterday: -1
+        case .week: -6
+        }
+        let end = day(self == .yesterday ? 0 : 1)
+        return EventRange(from: day(first), to: end.addingTimeInterval(-60))
+    }
+}
+
 /// The pager's `1–50 of 120`, or `no events`.
 public func eventRangeLabel(offset: Int, pageSize: Int, total: Int) -> String {
     total == 0 ? "no events" : "\(offset + 1)–\(min(offset + pageSize, total)) of \(total)"

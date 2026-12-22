@@ -441,7 +441,12 @@ one exception is review verdicts: approvals and change requests you give on
 github.com are copied in every hour by the GitHub review sync (source
 `github-sync`). Comments you leave on github.com still don't show up.
 
-Browse and search it under **Memory → Activity**.
+Browse and search it under **Memory → Activity**. Besides the search box and
+the type filter, you can limit it to a date and time range with **From** and
+**To**, in your own time zone. Each end includes the whole minute you pick, and
+either one can be left empty. **Today**, **Yesterday** and **Last 7 days** (today
+and the six days before it) fill in both, and **Clear** drops the range. The
+assistant can search an exact date range too.
 
 ## What it can see
 

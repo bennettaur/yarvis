@@ -53,9 +53,12 @@ extension YarvisClient {
 
     /// A page of the activity log. `types` filters by exact type; nil asks
     /// for every type. `search` matches the type, source and payload.
-    public func events(types: [String]?, search: String?, limit: Int, offset: Int) async throws -> ListPage<EventRecord> {
+    public func events(types: [String]?, search: String?, range: EventRange = EventRange(),
+                       limit: Int, offset: Int) async throws -> ListPage<EventRecord> {
         var params = (types ?? []).map { "type=\(encodeQueryValue($0))" }
         if let search, !search.isEmpty { params.append("q=\(encodeQueryValue(search))") }
+        if let since = range.since { params.append("since=\(encodeQueryValue(since))") }
+        if let before = range.before { params.append("before=\(encodeQueryValue(before))") }
         params += ["limit=\(limit)", "offset=\(offset)"]
         return try await get(ListPage<EventRecord>.self, Self.sidecar("/api/events?\(params.joined(separator: "&"))"))
     }

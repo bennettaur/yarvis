@@ -12,14 +12,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use yarvis_db::Timestamp;
 use yarvis_llm::generate::{Tool, ToolError};
-use yarvis_llm::schema::typed_tool;
+use yarvis_llm::schema::{DATETIME_PATTERN, typed_tool};
 
 use super::{
     EVENT_TYPES, EventType, ListEvents, REVIEW_EVENT_TYPES, count_events_by_type, list_events,
 };
 use crate::AppState;
 use crate::features::chat::tool_family::{FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
-use crate::features::tasks::tool_input::{failed, pool};
+use crate::features::tasks::tool_input::{failed, offset_datetime, pool};
 
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let scheduled_ok = |tool| FamilyTool {
@@ -39,6 +39,24 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
 fn window_from(since_hours: Option<i64>, since_days: Option<i64>) -> Timestamp {
     let hours = since_hours.unwrap_or(since_days.unwrap_or(1) * 24);
     Timestamp(Timestamp::now().0 - Duration::hours(hours))
+}
+
+/// The window to search. An exact range wins over a relative one, and with
+/// only an end there is no start, so older days can be read.
+fn search_window(input: &SearchInput) -> Result<(Option<Timestamp>, Option<Timestamp>), ToolError> {
+    let parse = |raw: &Option<String>, field| {
+        raw.as_deref()
+            .map(|raw| offset_datetime(raw, field))
+            .transpose()
+    };
+    let (from, to) = (parse(&input.from, "from")?, parse(&input.to, "to")?);
+    match (from, to) {
+        (None, None) => Ok((Some(window_from(input.since_hours, input.since_days)), None)),
+        (Some(from), Some(to)) if to < from => {
+            Err(ToolError::InvalidInput("to is before from".into()))
+        }
+        range => Ok(range),
+    }
 }
 
 fn types_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -62,6 +80,13 @@ struct SearchInput {
     since_hours: Option<i64>,
     #[schemars(range(min = 1, max = 90))]
     since_days: Option<i64>,
+    /// Start of an exact date range, inclusive, with the user's UTC offset.
+    /// Replaces sinceHours and sinceDays.
+    #[schemars(extend("format" = "date-time"), regex(pattern = DATETIME_PATTERN))]
+    from: Option<String>,
+    /// End of an exact date range, inclusive, with the user's UTC offset
+    #[schemars(extend("format" = "date-time"), regex(pattern = DATETIME_PATTERN))]
+    to: Option<String>,
     // Capped so a busy day can't fill the context.
     #[schemars(range(min = 1, max = 100))]
     limit: Option<i64>,
@@ -74,6 +99,7 @@ fn search(state: AppState) -> Arc<dyn Tool> {
         move |input, _| {
             let state = state.clone();
             async move {
+                let (since, until) = search_window(&input)?;
                 let types = input
                     .types
                     .unwrap_or_default()
@@ -89,7 +115,8 @@ fn search(state: AppState) -> Arc<dyn Tool> {
                     &ListEvents {
                         types,
                         search: input.query,
-                        since: Some(window_from(input.since_hours, input.since_days)),
+                        since,
+                        until,
                         limit: Some(input.limit.unwrap_or(50)),
                         ..ListEvents::default()
                     },

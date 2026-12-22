@@ -316,7 +316,8 @@ Native:
   recaps (summarized with the chat's last model pick), quick notes,
   ingesting a URL or pasted text, and the list with a kind filter,
   search, paging and delete (which asks first). Activity pages through the event log with
-  a domain filter and search, and marks events not yet summarized.
+  a domain filter, search and a From and To date range (with Today,
+  Yesterday and Last 7 days), and marks events not yet summarized.
   Agent todos can be marked done or deleted (with a confirm), Artifacts
   can be read, deleted one at a time or several at once (each with a
   confirm), and opened

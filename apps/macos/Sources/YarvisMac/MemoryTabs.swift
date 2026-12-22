@@ -22,13 +22,26 @@ struct MemoryEventsView: View {
                 Spacer()
                 Button("Search") { model.apply() }
                 MemoryRefreshing(active: model.refreshing && model.page != nil)
-                Text(eventRangeLabel(offset: model.offset, pageSize: MemoryEventsModel.pageSize, total: model.total))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !model.range.isReversed {
+                    Text(eventRangeLabel(offset: model.offset, pageSize: MemoryEventsModel.pageSize, total: model.total))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 12) {
+                RangeEnd(label: "From", date: $model.range.from, initial: EventQuickRange.today.range().from)
+                RangeEnd(label: "To", date: $model.range.to, initial: EventQuickRange.today.range().to)
+                ForEach(EventQuickRange.allCases, id: \.self) { quick in
+                    Button(quick.rawValue) { model.range = quick.range() }
+                }
+                Button("Clear") { model.range = EventRange() }
+                    .disabled(model.range == EventRange())
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if model.loading {
+                    if model.range.isReversed {
+                        Text(EventRange.reversedMessage).foregroundStyle(.red)
+                    } else if model.loading {
                         MemoryLoading(label: "Loading events…")
                     } else if let page = model.page, !page.items.isEmpty {
                         VStack(spacing: 0) {
@@ -50,6 +63,28 @@ struct MemoryEventsView: View {
                     MemoryError(text: model.typesError ?? model.error)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+/// One end of the date range. `DatePicker` can't be empty, so an unset end is
+/// a button that fills it in.
+private struct RangeEnd: View {
+    let label: String
+    @Binding var date: Date?
+    let initial: Date?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            if let value = date {
+                DatePicker(label, selection: Binding(get: { value }, set: { date = $0 }),
+                           displayedComponents: [.date, .hourAndMinute])
+                    .labelsHidden()
+            } else {
+                Button("Any time") { date = initial }
+                    .help("Set the \(label.lowercased()) date and time")
             }
         }
     }

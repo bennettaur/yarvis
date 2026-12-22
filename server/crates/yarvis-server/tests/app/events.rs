@@ -505,6 +505,41 @@ async fn route_filters_by_a_time_window() {
 }
 
 #[tokio::test]
+async fn route_leaves_out_the_before_bound_and_combines_it_with_filters() {
+    let api = Api::new().await;
+    for (kind, at) in [
+        ("pr.viewed", "2026-01-01T09:00:00Z"),
+        ("pr.viewed", "2026-01-01T09:00:59.999Z"),
+        ("pr.viewed", "2026-01-01T09:01:00Z"),
+        ("alarm.created", "2026-01-01T09:00:30Z"),
+    ] {
+        post_event(&api, json!({ "type": kind, "occurredAt": at })).await;
+    }
+    let (_, page) = api
+        .get("/api/events?since=2026-01-01T09:00:00Z&before=2026-01-01T09:01:00Z&type=pr.viewed&limit=1&offset=1")
+        .await;
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"][0]["occurredAt"], "2026-01-01T09:00:00.000Z");
+}
+
+#[tokio::test]
+async fn route_refuses_a_range_that_ends_before_it_starts() {
+    let api = Api::new().await;
+    for query in [
+        "since=2026-01-02T00:00:00Z&until=2026-01-01T00:00:00Z",
+        "since=2026-01-02T00:00:00Z&before=2026-01-02T00:00:00Z",
+    ] {
+        let (status, body) = api.get(&format!("/api/events?{query}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(body["error"], "The end of the range is before its start.");
+    }
+    let (status, _) = api
+        .get("/api/events?since=2026-01-02T00:00:00Z&until=2026-01-02T00:00:00Z")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn route_caps_the_page_size() {
     let api = Api::new().await;
     let (status, page) = api.get("/api/events?limit=5000").await;

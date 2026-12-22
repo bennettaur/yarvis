@@ -143,7 +143,8 @@ Native:
   `PROVIDER_FRESHNESS`.
 - Memory: the web's Memories, Activity, Agent todos, Artifacts and
   Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
-  model pick. An activity row's payload line lists its keys sorted,
+  model pick. The activity date range is `EventRange`, sent as `since`
+  (inclusive) and `before` (exclusive) on `/api/events`. An activity row's payload line lists its keys sorted,
   since `JSONDecoder` doesn't keep the server's order. Deleting a
   memory, an agent todo or one artifact asks first; the web deletes
   those on the first click.
