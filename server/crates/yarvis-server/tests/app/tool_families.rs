@@ -253,6 +253,25 @@ mod memory {
         tools::tools(&deps(api, "session-1"))
     }
 
+    #[tokio::test]
+    async fn asks_before_saving_only_what_was_said_in_a_meeting() {
+        use yarvis_server::features::chat::destructive_tools::always_confirm;
+
+        let api = Api::new().await;
+        assert!(always_confirm(&[new_turn(&api)]).is_empty());
+        let meeting = ToolDeps {
+            untrusted_reads: Arc::new(UntrustedReads {
+                message_is_meeting: true,
+                ..UntrustedReads::new(true)
+            }),
+            ..deps(&api, "session-1")
+        };
+        let asks: Vec<String> = always_confirm(&[tools::tools(&meeting)])
+            .into_iter()
+            .collect();
+        assert_eq!(asks, ["correct_memory", "remember", "take_note"]);
+    }
+
     async fn add(api: &Api, content: &str, write: MemoryWrite) -> uuid::Uuid {
         store(api)
             .add(&Embedder::Hash, content, write)

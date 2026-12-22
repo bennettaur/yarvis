@@ -5,6 +5,7 @@ pub mod builtin_tools;
 pub mod compaction;
 pub mod config;
 pub mod destructive_tools;
+pub mod meeting;
 pub mod routes;
 pub mod service;
 pub mod system_prompt;
