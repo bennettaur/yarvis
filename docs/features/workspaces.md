@@ -1284,14 +1284,15 @@ first question. See
 
 When a workspace has several prompts or questions waiting, from different
 sessions, answering the last one in a window opens the next one in its place,
-oldest first. Like a window that opens on its own, it ignores clicks for just
-over a second. Closing a window with ✕ or Escape stops there; the rest wait on
+oldest first. Like a window that opens on its own, it ignores clicks and Escape
+for just over a second. Closing a window with ✕ or Escape stops there; the rest wait on
 the bell.
 
 When the prompt or question comes from a session in the workspace you have
 open, its window opens on its own, so you don't have to reach for the bell. Its
-buttons ignore clicks for just over a second, so a click you'd already started
-doesn't answer it. It doesn't open while Yarvis is in the background, or while
+buttons and Escape do nothing for just over a second, and it takes keyboard focus
+without putting it on a button, so a click or keypress you'd already started
+doesn't answer or close it. It doesn't open while Yarvis is in the background, or while
 another window is up, such as another prompt, Omni Chat or the attention panel
 itself; the item waits on the bell instead.
 

@@ -226,6 +226,27 @@ describe("MergeAlert", () => {
     expect(host.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
+  it("ignores a key and a click that land before it arms", async () => {
+    pending = [MERGE];
+    const host = await mount(300);
+    const button = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Got it");
+    await waitFor(() => button() !== undefined, "the alert");
+    // Focus is on the dialog, so Return has no button to press.
+    expect(document.activeElement).toBe(host.querySelector('[role="alertdialog"]'));
+    expect(button()?.disabled).toBe(true);
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    button()?.click();
+    await waitFor(() => button()?.disabled === false, "arming");
+    expect(patches).toEqual([]);
+    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    button()?.click();
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dismissal");
+    expect(patches).toEqual([{ path: "/api/attention/a1", body: { status: "dismissed" } }]);
+  });
+
   it("opens the PR the merge is for", async () => {
     pending = [MERGE];
     const host = await mount();
@@ -385,11 +406,11 @@ describe("MergeAlert with a merge held for review feedback", () => {
     expect(posts).toEqual([]);
   });
 
-  it("arms after a moment with focus on Review", async () => {
+  it("arms after a moment, with focus on the dialog rather than a button", async () => {
     pending = [HELD];
     const host = await mount(50);
     await waitFor(() => button(host, "Approve merge")?.disabled === false, "the buttons to arm");
-    expect(document.activeElement).toBe(button(host, "Review, don't merge") ?? null);
+    expect(document.activeElement?.getAttribute("role")).toBe("alertdialog");
     button(host, "Approve merge")?.click();
     await waitFor(() => posts.length === 1, "the answer");
   });

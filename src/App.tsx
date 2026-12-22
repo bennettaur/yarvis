@@ -4,7 +4,9 @@ import AlarmsPanel from "./components/AlarmsPanel";
 import AlarmTakeover from "./components/AlarmTakeover";
 import AttentionAutoClear from "./components/attention/AttentionAutoClear";
 import AttentionPanel from "./components/attention/AttentionPanel";
-import PermissionRequestModal from "./components/attention/PermissionRequestModal";
+import PermissionRequestModal, {
+  AUTO_OPEN_ARMING_MS,
+} from "./components/attention/PermissionRequestModal";
 import QuestionDialog from "./components/attention/QuestionDialog";
 import { type OpenedBy, useAnswerDialogs } from "./components/attention/useAnswerDialogs";
 import ChatTabs from "./components/ChatTabs";
@@ -185,6 +187,9 @@ export default function App() {
     setTourOpen(true);
   }, []);
 
+  // Set while the guide is up because Yarvis opened it, not the user.
+  const [setupAutoOpened, setSetupAutoOpened] = useState(false);
+
   const openSetupGuide = useCallback(() => {
     setOmniChatOpen(false);
     setSetupGuideOpen(true);
@@ -218,7 +223,9 @@ export default function App() {
   useEffect(() => {
     shouldAutoOpenSetupGuide()
       .then((open) => {
-        if (open) setSetupGuideOpen(true);
+        if (!open) return;
+        setSetupAutoOpened(true);
+        setSetupGuideOpen(true);
       })
       .catch((e) => console.error("[onboarding] setup check failed:", e));
   }, []);
@@ -613,6 +620,7 @@ export default function App() {
       <HeadsDownQuestionDialog
         item={headsDownItem}
         onClose={dialogs.closeHeadsDown}
+        armingMs={dialogs.armingMs}
         onOpenPage={() => {
           dialogs.closeHeadsDown();
           navigateTo({ type: "heads-down" });
@@ -647,7 +655,11 @@ export default function App() {
 
       <SetupGuide
         open={setupGuideOpen}
-        onClose={() => setSetupGuideOpen(false)}
+        onClose={() => {
+          setSetupGuideOpen(false);
+          setSetupAutoOpened(false);
+        }}
+        armingMs={setupAutoOpened ? AUTO_OPEN_ARMING_MS : 0}
         onNavigate={handleOpenPlace}
         onStartTour={startTour}
       />

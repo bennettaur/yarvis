@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AttentionItem, AttentionNavTarget } from "../../lib/attention";
 import { markAttention, useAttentionItems } from "../../lib/attentionStore";
 import { type MergeRisk, mergeAnnouncementOf, mergeReviewOf } from "../../lib/headsDown";
+import { useArmed, useFocusOnShow } from "../../lib/useArmed";
+import { AUTO_OPEN_ARMING_MS } from "../attention/PermissionRequestModal";
 import MergeReviewDialog from "./MergeReviewDialog";
 
 const RISK_STYLE: Record<MergeRisk, string> = {
@@ -36,7 +38,7 @@ export default function MergeAlert({
   onOpen: (item: AttentionItem) => void;
   /** Goes to a held merge's PR once the user has answered it. */
   onNavigate: (target: AttentionNavTarget, title: string) => void;
-  /** How long a held merge's buttons stay disabled; see `MergeReviewDialog`. */
+  /** How long the alert, or a held merge's question, ignores input after it pops up. */
   armingMs?: number;
 }) {
   const items = useAttentionItems();
@@ -65,24 +67,28 @@ export default function MergeAlert({
   );
   const current = merges[0];
   const currentId = current?.item.id;
-  const dismissRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   // While a review is up, it owns focus and Escape.
   const announcementId = currentReview ? undefined : currentId;
+  // It pops up over whatever the user is doing, so a keypress or click already
+  // on its way mustn't dismiss it before it's been seen.
+  const armed = useArmed(announcementId ?? null, armingMs ?? AUTO_OPEN_ARMING_MS);
   // Keyed on the id, so an unrelated bell update doesn't move focus.
+  useFocusOnShow(dialogRef, announcementId ?? null);
+
   useEffect(() => {
     if (!announcementId) return;
-    dismissRef.current?.focus();
     // Captured and stopped here, so Escape doesn't also close a dialog underneath.
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      void markAttention(announcementId, "dismissed");
+      if (armed) void markAttention(announcementId, "dismissed");
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
-  }, [announcementId]);
+  }, [announcementId, armed]);
 
   if (currentReview) {
     return (
@@ -110,10 +116,12 @@ export default function MergeAlert({
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60" />
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="alertdialog"
         aria-modal="true"
         aria-label={`Heads down is merging ${pr}`}
-        className="relative w-[520px] max-w-full rounded-lg border-2 border-amber-500/70 bg-zinc-900 shadow-2xl"
+        className="relative w-[520px] max-w-full rounded-lg border-2 border-amber-500/70 bg-zinc-900 shadow-2xl outline-none"
       >
         <div className="space-y-3 px-5 py-4">
           <div className="flex items-start justify-between gap-3">
@@ -146,7 +154,8 @@ export default function MergeAlert({
           <button
             type="button"
             onClick={() => onOpen(item)}
-            className="rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800"
+            disabled={!armed}
+            className="rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
           >
             {item.navTarget?.type === "pr"
               ? "Open PR"
@@ -155,10 +164,10 @@ export default function MergeAlert({
                 : "Open Heads down"}
           </button>
           <button
-            ref={dismissRef}
             type="button"
             onClick={() => void markAttention(item.id, "dismissed")}
-            className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-500"
+            disabled={!armed}
+            className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
           >
             Got it
           </button>

@@ -808,8 +808,8 @@ buttons read **Approve sending it** and **Review, don't send**.
   your working hours, or the session couldn't be reached:** the merge waits
   for you. A modal pops up over whatever page you have open, with the PR and
   each open thread: who left it, where, and what it says. Its buttons wake up
-  a moment after it appears, so a click meant for the page underneath can't
-  answer it. Press **Approve merge** to let a later pass merge it, or
+  a moment after it appears, and Escape waits too, so a click or keypress
+  meant for the page underneath can't answer it. Press **Approve merge** to let a later pass merge it, or
   **Review, don't merge** to stop the merge and open the PR. Anything you
   type in the box first goes to the next pass as your directions, such as
   "ask the session to fix the null check, then try again". Escape puts the
@@ -826,8 +826,8 @@ Every merge pops up an alert over whatever page you have open, with the PR,
 the PR's title, how risky heads-down mode judged it and why it is merging.
 The merge doesn't wait on the alert. Press **Got it** (or Escape) to put it
 away, or **Open PR** to look at the PR. Like a window that opens on its own,
-it ignores clicks for about a second, so a click meant for the page under it
-can't answer it. The alert is also in the attention
+it ignores clicks and Escape for about a second, and no button has keyboard
+focus, so a click or keypress meant for the page under it can't answer it. The alert is also in the attention
 bell. If it merges through an MCP tool, or tells a workspace's session to
 merge, without announcing the merge first, you still get the alert, marked
 **Risk not assessed**.

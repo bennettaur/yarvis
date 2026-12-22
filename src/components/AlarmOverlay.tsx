@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { acknowledgeAlarm, snoozeAlarm } from "../lib/alarmStore";
 import type { Alarm } from "../lib/alarms";
 import { openExternal } from "../lib/url";
+import { useArmed, useFocusOnShow } from "../lib/useArmed";
+import { AUTO_OPEN_ARMING_MS } from "./attention/PermissionRequestModal";
 
 /**
  * Full-screen takeover shown when an alarm fires. Only one alarm is shown at a
@@ -12,7 +14,22 @@ import { openExternal } from "../lib/url";
  * this alarm from the takeover queue — that is what unmounts the overlay, so
  * there is no "done" left for the parent to act on.
  */
-export default function AlarmOverlay({ alarm, remaining }: { alarm: Alarm; remaining: number }) {
+export default function AlarmOverlay({
+  alarm,
+  remaining,
+  armingMs = AUTO_OPEN_ARMING_MS,
+}: {
+  alarm: Alarm;
+  remaining: number;
+  /** How long the buttons stay disabled after the takeover appears. */
+  armingMs?: number;
+}) {
+  // It covers whatever the user is doing, so a click or keypress already on its
+  // way mustn't silence an alarm they haven't seen.
+  const armed = useArmed(alarm.id, armingMs);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusOnShow(dialogRef, alarm.id);
+
   const [secondsPast, setSecondsPast] = useState(
     Math.max(0, Math.floor((Date.now() - alarm.fireAtMs) / 1000)),
   );
@@ -42,7 +59,12 @@ export default function AlarmOverlay({ alarm, remaining }: { alarm: Alarm; remai
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex flex-col items-center justify-center gap-8 ${
+      ref={dialogRef}
+      tabIndex={-1}
+      role="alertdialog"
+      aria-modal="true"
+      aria-label={`Alarm: ${alarm.label}`}
+      className={`fixed inset-0 z-50 flex flex-col items-center justify-center gap-8 outline-none ${
         escalated ? "animate-pulse bg-red-950" : "bg-zinc-950"
       }`}
     >
@@ -66,24 +88,30 @@ export default function AlarmOverlay({ alarm, remaining }: { alarm: Alarm; remai
       <div className="flex gap-4">
         {alarm.meetLink && (
           <button
+            type="button"
+            disabled={!armed}
             onClick={() => {
               openExternal(alarm.meetLink);
               void act(() => acknowledgeAlarm(alarm.id));
             }}
-            className="rounded-lg bg-emerald-600 px-8 py-3 text-lg font-medium hover:bg-emerald-700"
+            className="rounded-lg bg-emerald-600 px-8 py-3 text-lg font-medium hover:bg-emerald-700 disabled:opacity-50"
           >
             Join meeting
           </button>
         )}
         <button
+          type="button"
+          disabled={!armed}
           onClick={() => void act(() => acknowledgeAlarm(alarm.id))}
-          className="rounded-lg bg-indigo-600 px-8 py-3 text-lg font-medium hover:bg-indigo-500"
+          className="rounded-lg bg-indigo-600 px-8 py-3 text-lg font-medium hover:bg-indigo-500 disabled:opacity-50"
         >
           Acknowledge
         </button>
         <button
+          type="button"
+          disabled={!armed}
           onClick={() => void act(() => snoozeAlarm(alarm.id, 5))}
-          className="rounded-lg border border-zinc-600 px-8 py-3 text-lg text-zinc-200 hover:bg-zinc-800"
+          className="rounded-lg border border-zinc-600 px-8 py-3 text-lg text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
         >
           Snooze 5 min
         </button>

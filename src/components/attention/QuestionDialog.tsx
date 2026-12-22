@@ -8,6 +8,7 @@ import {
   type QuestionAnswer,
   questionsForItem,
 } from "../../lib/questions";
+import { useArmed, useFocusOnShow } from "../../lib/useArmed";
 import ErrorNotice from "../ErrorNotice";
 import LoadingIndicator from "../LoadingIndicator";
 import { type Draft, EMPTY_DRAFT, emptyDrafts, isAnswered, QuestionField } from "./QuestionField";
@@ -41,9 +42,9 @@ export default function QuestionDialog({
   /** Jumps to the asking session, for a question that needs more than a reply. */
   onOpenSession: (item: AttentionItem) => void;
   /**
-   * How long each question set ignores clicks after it is shown. Set when the
-   * dialog opens without a click on it, while the pointer may still be over
-   * whatever answered the last prompt.
+   * How long each question set ignores clicks after it is shown, and the
+   * dialog ignores being closed. Set when it opens without a click on it,
+   * while the user's input may still be meant for something else.
    */
   armingMs?: number;
 }) {
@@ -51,8 +52,9 @@ export default function QuestionDialog({
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [error, setError] = useState<DisplayError | null>(null);
   const [sending, setSending] = useState(false);
-  // Keyed by question set, so a set is never armed on its first render.
-  const [armedId, setArmedId] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const canDismiss = useArmed(item?.id ?? null, armingMs);
+  useFocusOnShow(dialogRef, armingMs > 0 ? (item?.id ?? null) : null);
 
   /**
    * Shows what the session has waiting now. Drafts reset only when the set on
@@ -71,8 +73,6 @@ export default function QuestionDialog({
     if (!item) return;
     let cancelled = false;
     setQuestionSets(null);
-    // A set seen before gets armed again, since the pointer may be over it now.
-    setArmedId(null);
     setError(null);
     shownId.current = undefined;
     questionsForItem(item)
@@ -88,28 +88,25 @@ export default function QuestionDialog({
   }, [item, show]);
 
   const currentId = questionSets?.[0]?.id ?? null;
-  useEffect(() => {
-    if (!currentId) return;
-    const timer = setTimeout(() => setArmedId(currentId), armingMs);
-    return () => clearTimeout(timer);
-  }, [currentId, armingMs]);
+  // Nothing counts as shown while closed, so reopening on the same set waits again.
+  const questionArmed = useArmed(item ? currentId : null, armingMs);
 
   useEffect(() => {
     if (!item) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        if (canDismiss) onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [item, onClose]);
+  }, [item, onClose, canDismiss]);
 
   if (!item) return null;
 
   const current = questionSets?.[0];
-  const armed = !current || armedId === current.id;
+  const armed = !current || questionArmed;
 
   /**
    * Sends the reply, then reloads the session's questions: that picks up a set
@@ -149,13 +146,16 @@ export default function QuestionDialog({
         type="button"
         aria-label="Close question"
         onClick={onClose}
+        disabled={!canDismiss}
         className="absolute inset-0 h-full w-full cursor-default bg-black/50"
       />
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={`Question from ${item.title}`}
-        className="relative flex max-h-[85vh] w-[560px] max-w-full flex-col rounded-lg border border-zinc-800 bg-zinc-900 shadow-2xl"
+        className="relative flex max-h-[85vh] w-[560px] max-w-full flex-col rounded-lg border border-zinc-800 bg-zinc-900 shadow-2xl outline-none"
       >
         <header className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-800 px-4 py-3">
           <div className="min-w-0">
@@ -169,6 +169,7 @@ export default function QuestionDialog({
             <button
               type="button"
               onClick={onClose}
+              disabled={!canDismiss}
               aria-label="Close"
               className="text-zinc-500 hover:text-zinc-200"
             >
@@ -209,6 +210,7 @@ export default function QuestionDialog({
           <button
             type="button"
             onClick={() => onOpenSession(item)}
+            disabled={!canDismiss}
             className="text-xs text-zinc-400 hover:text-zinc-100"
           >
             Go to session

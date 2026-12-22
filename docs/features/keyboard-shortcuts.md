@@ -144,4 +144,4 @@ another device has its own.
 | Keys | Does |
 | --- | --- |
 | → / ← | Next / previous step of the tour |
-| Esc | End the tour, or close the setup guide (it won't open by itself again) |
+| Esc | End the tour, or close the setup guide (it won't open by itself again). When the guide opens by itself, it ignores input for about a second |

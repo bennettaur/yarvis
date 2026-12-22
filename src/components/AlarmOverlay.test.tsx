@@ -53,6 +53,7 @@ describe("AlarmOverlay", () => {
       createElement(AlarmOverlay, {
         alarm: { ...baseAlarm, meetLink: "https://meet.google.com/abc" },
         remaining: 0,
+        armingMs: 0,
       }),
     );
     expect(html).toContain("Join meeting");
@@ -86,6 +87,7 @@ describe("AlarmOverlay", () => {
       createElement(AlarmOverlay, {
         alarm: { ...baseAlarm, meetLink: "https://meet.google.com/abc" },
         remaining: 0,
+        armingMs: 0,
       }),
       50,
     );
@@ -106,7 +108,7 @@ describe("AlarmOverlay", () => {
   it("says so when the choice couldn't be recorded", async () => {
     sidecarDown = true;
     const { host, unmount } = await mountForInteraction(
-      createElement(AlarmOverlay, { alarm: baseAlarm, remaining: 0 }),
+      createElement(AlarmOverlay, { alarm: baseAlarm, remaining: 0, armingMs: 0 }),
       50,
     );
 
