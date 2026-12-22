@@ -46,7 +46,8 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
         TerminalAppearance.shared.attach(view)
         let terminal = view.terminalDimensions
         var mayReconnect: (@Sendable () async -> Bool)?
-        // The check is built before `self` can be captured, and outlives no one.
+        // `pty` needs the check before `super.init`, when `self` can't be captured
+        // yet, so the check reaches the controller through this box, set below.
         let owner = WeakController()
         if isServerStartedSession(sessionId) {
             mayReconnect = {
@@ -111,10 +112,9 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let view = self.view
-        var entries: [TerminalMenuEntry] = [
-            .action("Copy") { view.copy(view) },
-            .action("Paste") { view.paste(view) },
-        ]
+        var entries: [TerminalMenuEntry] = [.action("Paste") { view.paste(view) }]
+        // SwiftTerm's copy empties the clipboard when nothing is selected.
+        if view.selectionActive { entries.insert(.action("Copy") { view.copy(view) }, at: 0) }
         if let own = menuEntries?(), !own.isEmpty { entries += [.separator] + own }
         for entry in entries { menu.addItem(entry.item()) }
     }
@@ -136,7 +136,7 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
         case .exit(let code):
             view.feed(text: "\r\n[process exited\(code.map { " with code \($0)" } ?? "")]\r\n")
         case .error(let message):
-            view.feed(text: "\r\n[\(message)]\r\n")
+            note(message)
         case .refused(let code):
             view.feed(text: "\r\n[the server closed the terminal (\(code))]\r\n")
         case .signedOut:

@@ -35,6 +35,7 @@ final class TerminalAppearance {
         let id = ObjectIdentifier(client)
         guard loadedFrom != id else { return }
         loadedFrom = id
+        saveError = nil
         Task {
             guard let saved = try? await client.terminalAppearance() else { return }
             apply(saved.fontSize)

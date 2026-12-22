@@ -136,8 +136,7 @@ final class TerminalSurfaceModel {
 
     /// The tab's name, following its focused pane when the user hasn't set one.
     func title(of tab: TerminalTab) -> String {
-        let shell = state.focusedPane(in: tab.id).flatMap { shellTitles[sessionId(tab: tab.id, pane: $0)] }
-        return tab.displayTitle(shell)
+        state.title(of: tab.id, surface: storageKey, shellTitles: shellTitles) ?? tab.title
     }
 
     func sessionId(tab: String, pane: String) -> String {
@@ -205,8 +204,8 @@ final class TerminalSurfaceModel {
         if let existing = controllers[sessionId] { return existing }
         let controller = TerminalController(app: app, client: client, sessionId: sessionId, cwd: cwd)
         controllers[sessionId] = controller
-        controller.onShellTitle = { [weak self] title in self?.shellTitles[sessionId] = title }
         if let ref = parseTerminalPaneSessionId(sessionId) {
+            controller.onShellTitle = { [weak self] title in self?.shellTitles[sessionId] = title }
             controller.menuEntries = { [weak self] in self?.paneMenu(ref.pane, in: ref.tab) ?? [] }
         }
         return controller
@@ -236,7 +235,10 @@ final class TerminalSurfaceModel {
 
     /// Asks for a name. A blank one goes back to the automatic title.
     func rename(_ tab: TerminalTab) {
-        let field = NSTextField(string: title(of: tab))
+        // Only the user's own name is filled in, so pressing Rename without
+        // typing doesn't freeze the automatic one.
+        let field = NSTextField(string: tab.customTitle ?? "")
+        field.placeholderString = title(of: tab)
         field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
         let alert = NSAlert()
         alert.messageText = "Rename tab"
@@ -256,7 +258,8 @@ final class TerminalSurfaceModel {
     /// Asks first when a pane runs something, then kills every pane's session.
     func close(_ tab: TerminalTab) {
         let ids = state.sessionIds(of: tab.id, surface: storageKey)
-        let name = title(of: tab)
+        // Not the program's title, which could make the question read as anything.
+        let name = tab.customTitle ?? tab.title
         Task {
             if await anyBusy(ids),
                !confirm("“\(name)” has a running process. Close it and kill the process?") { return }
@@ -302,7 +305,7 @@ final class TerminalSurfaceModel {
 
     /// A pane's context menu entries. Each acts on the pane it was opened on,
     /// which a right click doesn't focus by itself.
-    func paneMenu(_ paneId: String, in tabId: String) -> [TerminalMenuEntry] {
+    private func paneMenu(_ paneId: String, in tabId: String) -> [TerminalMenuEntry] {
         [
             .action("Split Right") { [weak self] in
                 self?.focus(pane: paneId, in: tabId)

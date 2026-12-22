@@ -251,6 +251,15 @@ public struct TerminalSurfaceState: Codable, Equatable, Sendable {
         tabs.first { $0.id == id }
     }
 
+    /// What tab `tabId` is called, following its focused pane. `shellTitles` is
+    /// keyed by PTY id.
+    public func title(of tabId: String, surface: String, shellTitles: [String: TerminalShellTitle]) -> String? {
+        let shell = focusedPane(in: tabId).flatMap {
+            shellTitles[terminalPaneSessionId(surface: surface, tab: tabId, pane: $0)]
+        }
+        return tab(tabId)?.displayTitle(shell)
+    }
+
     /// The focused pane of a tab: the one saved, or the first when that's gone.
     public func focusedPane(in tabId: String) -> String? {
         guard let tab = tab(tabId) else { return nil }
@@ -404,10 +413,15 @@ private func terminalDirectoryName(_ raw: String) -> String? {
 /// Nil when nothing is left to show.
 public func sanitizedTerminalTitle(_ raw: String) -> String? {
     let kept = raw.unicodeScalars.filter { scalar in
-        scalar.properties.generalCategory != .control && !scalar.properties.isBidiControl
+        switch scalar.properties.generalCategory {
+        case .control, .lineSeparator, .paragraphSeparator: false
+        default: !scalar.properties.isBidiControl
+        }
     }
-    let title = String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespaces)
-    return title.isEmpty ? nil : String(title.prefix(80))
+    // Capped by scalar: one character can carry any number of combining marks.
+    let title = String(String.UnicodeScalarView(kept.prefix(80))).trimmingCharacters(in: .whitespaces)
+    // Format characters alone would leave a tab that looks unnamed.
+    return title.unicodeScalars.allSatisfy { $0.properties.generalCategory == .format } ? nil : title
 }
 
 // MARK: - Dropped files
@@ -417,7 +431,17 @@ public func sanitizedTerminalTitle(_ raw: String) -> String? {
 public func shellQuotedPath(_ path: String) -> String {
     let isControl = { (s: Unicode.Scalar) in s.properties.generalCategory == .control }
     guard path.unicodeScalars.contains(where: isControl) else {
-        return "'" + path.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+        // Quotes and backslashes go outside the quotes: fish reads `\` as an
+        // escape inside them, where bash and zsh don't.
+        var quoted = "'"
+        for char in path.unicodeScalars {
+            if char == "'" || char == "\\" {
+                quoted += "'\\\(char)'"
+            } else {
+                quoted.unicodeScalars.append(char)
+            }
+        }
+        return quoted + "'"
     }
     var out = "$'"
     for scalar in path.unicodeScalars {

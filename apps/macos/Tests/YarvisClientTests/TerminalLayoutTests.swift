@@ -267,6 +267,23 @@ private func minter() -> TerminalUidMinter {
         #expect(sanitizedTerminalTitle("a\u{1b}b\nc\u{202E}d") == "abcd")
         #expect(sanitizedTerminalTitle(String(repeating: "x", count: 200))?.count == 80)
         #expect(sanitizedTerminalTitle("\u{7}") == nil)
+        #expect(sanitizedTerminalTitle("\u{200B}\u{2028}") == nil)
+        #expect(sanitizedTerminalTitle("e" + String(repeating: "\u{301}", count: 500))?.unicodeScalars.count == 80)
+    }
+
+    @Test func aSplitTabIsNamedByItsFocusedPane() {
+        var state = TerminalSurfaceState(tabs: [TerminalTab(id: "t", title: "Terminal", root:
+            .split(.vertical, first: .leaf("a"), second: .leaf("b"), ratio: nil))], activeTabId: "t", focused: ["t": "a"])
+        var first = TerminalShellTitle()
+        first.setTitle("vim")
+        var second = TerminalShellTitle()
+        second.setTitle("top")
+        let titles = ["s/t/a": first, "s/t/b": second]
+        #expect(state.title(of: "t", surface: "s", shellTitles: titles) == "vim")
+        state.focus("b", in: "t")
+        #expect(state.title(of: "t", surface: "s", shellTitles: titles) == "top")
+        state.renameTab("t", to: "mine")
+        #expect(state.title(of: "t", surface: "s", shellTitles: titles) == "mine")
     }
 }
 
@@ -290,6 +307,7 @@ private func minter() -> TerminalUidMinter {
         "/tmp/$(echo no) `echo no`; & | * ~ \\ \"q\"",
         "/tmp/new\nline\ttab\u{1b}[201~ it's \\ here",
         "/tmp/ünï/日本.txt",
+        "/tmp/ends with a backslash\\",
     ])
     func quotedPathsReadBackExactly(path: String) throws {
         #expect(try shellReads(shellQuotedPath(path)) == path)
@@ -332,6 +350,12 @@ private func minter() -> TerminalUidMinter {
         #expect(running)
         #expect(await calls.checks == 3)
         #expect(await calls.failures == ["unreachable"])
+    }
+
+    @Test func aCancelledCheckAllowsNothing() async {
+        let running = await checkSessionStillRuns(exists: { throw Unreachable() }, onFailure: { _ in },
+                                                  sleep: { _ in throw CancellationError() })
+        #expect(!running)
     }
 
     @Test func anEndedSessionIsNotAttachedAgain() async {
