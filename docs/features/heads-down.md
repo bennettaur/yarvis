@@ -85,8 +85,8 @@ both keep it running.
 
 Work streams carry over from one run to the next, so over days the page can
 fill up with work you no longer care about. **Clear old work** drops every open
-work stream except [watches](#watches), deletes the messages and stream comments
-you left it, and dismisses its open questions, so the next pass starts with
+work stream except [watches](#watches), deletes the messages you left it and
+the comments on the dropped streams, and dismisses its open questions, so the next pass starts with
 nothing. Streams you paused yourself are dropped too. It asks you to confirm first. Dropped streams leave the page,
 and the messages are gone for good.
 
@@ -904,16 +904,18 @@ PR is ready, send him the link". The next pass acts on it, and later passes
 keep it in mind for the rest of this run.
 
 To say something about one work stream only, use **Add a comment** on that
-stream. The next pass sees it together with the stream, and later passes keep
-it in mind for as long as the stream is open, including in later runs. Each
-comment says whether a pass has read it. You can delete one until then; after
-that it stays, since the pass has already acted on it. A comment on a paused
+stream. The next pass sees it together with the stream. Later passes, in later
+runs too, keep seeing the latest five on each open stream. Each comment says
+whether a pass has read it. You can delete one until then; after that it stays,
+since a pass already has it. Marking a stream **Done** or dropping it deletes
+the comments no pass has read. A comment on a [watch](#watches) only guides
+what its checks look for. A comment on a paused
 stream waits, and the first pass after you resume the stream reads it.
 
 A comment is direction, not an approval. A merge or any other call that needs
 your approval still asks you under **Needs you**, and a comment doesn't
-mark a PR safe to ship. Comments also aren't shown to the decision model when
-it decides whether to [approve a call on its own](#when-it-needs-you), so to
+mark a PR safe to ship. Comments also aren't given to the decision model as
+your instructions when it decides whether to [approve a call on its own](#when-it-needs-you), so to
 rule something out for those calls too, use **Tell it something** or the
 standing guidance.
 

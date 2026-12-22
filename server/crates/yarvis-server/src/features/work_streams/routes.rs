@@ -26,12 +26,14 @@ use super::ship::{ShipUpdateError, clear_safe_to_ship, github_pr_state_check, ma
 use super::types::{WorkStreamLinkRef, WorkStreamStatus};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::features::heads_down::service::{HeadsDownMessage, comments_by_stream};
+use crate::features::heads_down::service::{
+    HeadsDownMessage, comments_by_stream, delete_unread_comments_on,
+};
 use crate::features::todos::Priority;
 use crate::features::workspaces::service::get_workspace;
 use crate::features::{QueryPairs, json_body, parse_uuid};
 
-/// How many of a stream's comments the page gets, on top of any unread ones.
+/// The page gets a stream's latest this many comments, and any older unread ones.
 const COMMENTS_SHOWN: i64 = 10;
 
 pub fn router() -> Router<AppState> {
@@ -170,10 +172,14 @@ async fn patch_route(
         paused: body.paused,
         ..UpdateStreamInput::default()
     };
-    update_stream(state.db.pool()?, id, patch, UpdateOptions::default())
+    let db = state.db.pool()?;
+    let stream = update_stream(db, id, patch, UpdateOptions::default())
         .await?
-        .map(Json)
-        .ok_or_else(ApiError::not_found)
+        .ok_or_else(ApiError::not_found)?;
+    if stream.status.is_closed() {
+        delete_unread_comments_on(db, id).await?;
+    }
+    Ok(Json(stream))
 }
 
 fn ship_error(e: ShipUpdateError) -> ApiError {

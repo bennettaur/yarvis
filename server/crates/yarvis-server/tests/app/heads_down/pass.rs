@@ -386,6 +386,10 @@ mod a_heads_down_pass {
         let shown = comments_by_stream(db, &[stream], 10).await.unwrap();
         assert!(shown[&stream][0].seen_at.is_some());
 
+        stop_run(db).await.unwrap();
+        let run = start_run(db, Some("a later run"), StopAtChange::Keep)
+            .await
+            .unwrap();
         let later = PassModel::new(vec![finish(), stop()]);
         pass(&api, &run, &later).await;
         assert!(!later.prompt(0).contains("New comments the user left"));
@@ -417,6 +421,11 @@ mod a_heads_down_pass {
         let resumed = PassModel::new(vec![finish(), stop()]);
         pass(&api, &run, &resumed).await;
         assert!(resumed.prompt(0).contains("Ask Sam to review"));
+
+        set_paused(db, stream, true).await;
+        let paused_again = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &paused_again).await;
+        assert!(!paused_again.prompt(0).contains("Ask Sam to review"));
     }
 
     #[tokio::test]

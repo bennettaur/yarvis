@@ -20,7 +20,7 @@ use crate::features::memory::embedder::Embedder;
 use crate::features::memory::store::{MemoryStore, MemoryWrite};
 use crate::features::memory::{MemoryError, MemoryKind};
 use crate::features::work_streams::service::OPEN_STREAM_STATUSES;
-use crate::features::work_streams::types::WorkStreamStatus;
+use crate::features::work_streams::types::{WorkStreamKind, WorkStreamStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -61,6 +61,7 @@ pub struct StreamComment {
     pub message: HeadsDownMessage,
     pub stream_title: String,
     pub stream_status: WorkStreamStatus,
+    pub stream_kind: WorkStreamKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
@@ -274,12 +275,17 @@ pub async fn list_messages(db: &PgPool, limit: i64) -> sqlx::Result<Vec<HeadsDow
     .await
 }
 
-/// Deletes every message, read or not. Returns how many there were.
-pub async fn delete_all_messages(db: &PgPool) -> sqlx::Result<u64> {
-    Ok(sqlx::query("DELETE FROM heads_down_messages")
-        .execute(db)
-        .await?
-        .rows_affected())
+/// Deletes the messages for the run, read or not, and the comments on closed
+/// streams. Returns how many there were. A stream still open keeps its comments.
+pub async fn clear_messages(db: &PgPool) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        "DELETE FROM heads_down_messages m WHERE NOT EXISTS (
+             SELECT 1 FROM work_streams s WHERE s.id = m.stream_id AND s.status = ANY($1))",
+    )
+    .bind(OPEN_STREAM_STATUSES.to_vec())
+    .execute(db)
+    .await?
+    .rows_affected())
 }
 
 /// The oldest messages a pass hasn't read, so a backlog reaches it in order
@@ -368,14 +374,16 @@ pub async fn comments_by_stream(
 /// Reading and marking are one statement, so a comment the user deletes
 /// reaches a pass or is gone, never both. A paused stream's comments wait for
 /// it to resume. A closed stream's still go out, since the pass that closed it
-/// may have started before the comment was left.
+/// may have started before the comment was left. When the user closes one, its
+/// unread comments are deleted instead.
 pub async fn claim_stream_comments(db: &PgPool, limit: i64) -> sqlx::Result<Vec<StreamComment>> {
     let mut claimed: Vec<StreamComment> = sqlx::query_as(
         "UPDATE heads_down_messages m SET seen_at = now() FROM work_streams s
          WHERE s.id = m.stream_id AND m.seen_at IS NULL AND m.id IN (
              SELECT c.id FROM heads_down_messages c JOIN work_streams w ON w.id = c.stream_id
              WHERE c.seen_at IS NULL AND w.paused_at IS NULL ORDER BY c.created_at LIMIT $1)
-         RETURNING m.*, s.title AS stream_title, s.status AS stream_status",
+         RETURNING m.*, s.title AS stream_title, s.status AS stream_status,
+             s.kind AS stream_kind",
     )
     .bind(limit)
     .fetch_all(db)
@@ -384,18 +392,26 @@ pub async fn claim_stream_comments(db: &PgPool, limit: i64) -> sqlx::Result<Vec<
     Ok(claimed)
 }
 
-/// Comments passes already read on streams that are still open and not
-/// paused, newest first. Unlike a message for the run, one on a stream holds
-/// for as long as the stream does.
-pub async fn earlier_stream_comments(db: &PgPool, limit: i64) -> sqlx::Result<Vec<StreamComment>> {
+/// The latest `per_stream` comments passes already read on each stream that is
+/// still open and not paused, newest first. They carry over from one run to
+/// the next, as the stream does. The limit is per stream so a busy one can't
+/// push out another's standing instructions.
+pub async fn earlier_stream_comments(
+    db: &PgPool,
+    per_stream: i64,
+) -> sqlx::Result<Vec<StreamComment>> {
     sqlx::query_as(
-        "SELECT m.*, s.title AS stream_title, s.status AS stream_status
-         FROM heads_down_messages m JOIN work_streams s ON s.id = m.stream_id
-         WHERE m.seen_at IS NOT NULL AND s.paused_at IS NULL AND s.status = ANY($1)
-         ORDER BY m.created_at DESC LIMIT $2",
+        "SELECT * FROM (
+             SELECT m.*, s.title AS stream_title, s.status AS stream_status,
+                 s.kind AS stream_kind,
+                 row_number() OVER (PARTITION BY m.stream_id ORDER BY m.created_at DESC) AS nth
+             FROM heads_down_messages m JOIN work_streams s ON s.id = m.stream_id
+             WHERE m.seen_at IS NOT NULL AND s.paused_at IS NULL AND s.status = ANY($1)
+         ) comments
+         WHERE nth <= $2 ORDER BY created_at DESC",
     )
     .bind(OPEN_STREAM_STATUSES.to_vec())
-    .bind(limit)
+    .bind(per_stream)
     .fetch_all(db)
     .await
 }
@@ -431,6 +447,16 @@ pub async fn delete_unread_comment(db: &PgPool, id: Uuid) -> sqlx::Result<Delete
     } else {
         DeleteComment::NotFound
     })
+}
+
+/// Deletes what no pass has read on a stream the user closed, so a pass isn't
+/// told to act on work they put away.
+pub async fn delete_unread_comments_on(db: &PgPool, stream_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM heads_down_messages WHERE stream_id = $1 AND seen_at IS NULL")
+        .bind(stream_id)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// A stable hash of a tool call's arguments, so an approved call can be

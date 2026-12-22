@@ -103,6 +103,8 @@ const PASS_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(30), Duration::fro
 /// A question from an earlier run is stale; a long list would crowd out the work.
 const OPEN_QUESTIONS_SHOWN: i64 = 20;
 const MESSAGES_SHOWN: i64 = 20;
+/// Already read comments shown for each stream.
+const EARLIER_COMMENTS_PER_STREAM: i64 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PassResult {
@@ -537,7 +539,8 @@ pub async fn run_pass(
         mounted.extend(routine_tools.ids.iter().cloned());
         state.mounted_tools.mount(&session_key, &mounted);
 
-        let earlier_comments = earlier_stream_comments(db, MESSAGES_SHOWN)
+        // Before the claim, so a new comment isn't listed as an earlier one too.
+        let earlier_comments = earlier_stream_comments(db, EARLIER_COMMENTS_PER_STREAM)
             .await
             .map_err(|e| e.to_string())?;
         // Marked read as the prompt is built, not after the pass: once a pass

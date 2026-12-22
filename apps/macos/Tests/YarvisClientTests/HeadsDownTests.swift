@@ -801,6 +801,14 @@ private var utc: Calendar {
         ])
     }
 
+    @Test func aCommentNamesItsStream() async throws {
+        let (c, id) = client()
+        try await c.addWorkStreamComment(streamId: "s", "Ask Sam")
+        let body = try #require(StubProtocol.recorded(id).first?.1)
+        #expect(try JSONDecoder().decode(JSONValue.self, from: body)
+            == .object(["body": .string("Ask Sam"), "streamId": .string("s")]))
+    }
+
     @Test func aLoadKeepsWhatItReadWhenOneListFails() async throws {
         let fixtures = fixtures
         let (session, _) = StubProtocol.session { req, _ in

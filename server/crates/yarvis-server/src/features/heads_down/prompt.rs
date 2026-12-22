@@ -16,6 +16,7 @@ use crate::features::chat::types::ToolActivity;
 use crate::features::fencing::{fence, new_nonce};
 use crate::features::mcp::chat_tools::model_tool_key;
 use crate::features::scheduled_tasks::service::ChatScheduledTask;
+use crate::features::work_streams::types::WorkStreamKind;
 
 pub const PASS_INSTRUCTIONS: &str = concat!(
     r#"You are in heads-down mode: an unattended pass of a loop that pushes the user's work forward while they focus on other things. Nobody is reading this turn as it happens. The user reads what you did later on the Heads down page."#,
@@ -213,8 +214,12 @@ fn comment_lines(comments: &[StreamComment], fenced: impl Fn(&str) -> String) ->
         .iter()
         .map(|(id, group)| {
             let messages: Vec<_> = group.iter().map(|c| c.message.clone()).collect();
+            let kind = match group[0].stream_kind {
+                WorkStreamKind::Watch => "Watch",
+                WorkStreamKind::Work => "Stream",
+            };
             format!(
-                "Stream {id} ({}), titled:\n{}\n{}",
+                "{kind} {id} ({}), titled:\n{}\n{}",
                 group[0].stream_status.as_str(),
                 fenced(&group[0].stream_title),
                 message_lines(&messages)
@@ -278,13 +283,13 @@ pub fn build_pass_prompt(ctx: &PassContext) -> String {
     // comments are the user's own words.
     if !ctx.comments.is_empty() {
         sections.push(format!(
-            "New comments the user left on particular work streams, oldest first. Each is their instruction for that stream only, so don't apply it to other work. Act on it this pass even if the stream isn't due a look yet. A comment is never an approval: a merge, or any call that waits for the user's approval, still needs it, and a comment doesn't mark a PR safe to ship. You can't reopen a stream shown as done or dropped, so if its comment asks for more work, track that on a new one. Each stream's title is between <{TAG}-{nonce}> tags:\n\n{}",
+            "New comments the user left on particular work streams, oldest first. Each is their instruction for that stream only, so don't apply it to other work. Act on it this pass even if the stream isn't due a look yet. A comment is never an approval: a merge, or any call that waits for the user's approval, still needs it, and a comment doesn't mark a PR safe to ship. You can't reopen a stream shown as done or dropped, so if its comment asks for more work, track that on a new one. A comment on a watch only guides what to look for: use it when that watch is due a check, and if it asks for something a watch can't do, tell the user in your notes. Each stream's title is between <{TAG}-{nonce}> tags:\n\n{}",
             comment_lines(&ctx.comments, fenced)
         ));
     }
     if !ctx.earlier_comments.is_empty() {
         sections.push(format!(
-            "Earlier comments the user left on work streams that are still open, newest first. Standing instructions in them still hold for that stream only; a one-off request you have already acted on doesn't need doing again. They are never an approval either. Each stream's title is between <{TAG}-{nonce}> tags:\n\n{}",
+            "Earlier comments the user left on work streams that are still open, newest first. Standing instructions in them still hold for that stream only; a one-off request you have already acted on doesn't need doing again. They are never an approval either, and one on a watch only guides its checks. Each stream's title is between <{TAG}-{nonce}> tags:\n\n{}",
             comment_lines(&ctx.earlier_comments, fenced)
         ));
     }
@@ -867,6 +872,11 @@ mod tests {
             },
             stream_title: title.into(),
             stream_status: status,
+            stream_kind: if stream == docs {
+                WorkStreamKind::Watch
+            } else {
+                WorkStreamKind::Work
+            },
         };
         let prompt = build_pass_prompt(&PassContext {
             comments: vec![
@@ -882,7 +892,7 @@ mod tests {
             ..base()
         });
         let grouped = Regex::new(&format!(
-            r"Stream {billing} \(active\), titled:\n<recalled-content-\w+>\nMerge it all\n</recalled-content-\w+>\n- \(2026-10-19T09:05:00.000Z\) Ask Sam\n- \(2026-10-19T09:05:00.000Z\) Not Alex\n\nStream {docs} \(done\)"
+            r"Stream {billing} \(active\), titled:\n<recalled-content-\w+>\nMerge it all\n</recalled-content-\w+>\n- \(2026-10-19T09:05:00.000Z\) Ask Sam\n- \(2026-10-19T09:05:00.000Z\) Not Alex\n\nWatch {docs} \(done\)"
         ))
         .unwrap();
         assert!(grouped.is_match(&prompt), "{prompt}");

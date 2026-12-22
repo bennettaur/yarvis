@@ -729,17 +729,17 @@ async fn add_message_route(
         )));
     }
     let db = state.db.pool()?;
-    let (message, waits) = match body.stream_id {
+    let (message, on_paused_stream) = match body.stream_id {
         None => (add_message(db, text).await?, false),
         Some(id) => {
             let stream = get_stream(db, id).await?.ok_or_else(ApiError::not_found)?;
-            let paused = stream.paused_at.is_some();
-            (add_stream_comment(db, id, text).await?, paused)
+            let comment = add_stream_comment(db, id, text).await?;
+            (comment, stream.paused_at.is_some())
         }
     };
     changed(&state);
     // No pass reads a paused stream's comment, so there is nothing to wake for.
-    if !waits {
+    if !on_paused_stream {
         state.heads_down.wake();
     }
     Ok((StatusCode::CREATED, Json(json!(message))))

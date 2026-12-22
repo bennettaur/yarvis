@@ -174,6 +174,7 @@ private struct HeadsDownStreamComments: View {
     private func close() {
         writing = false
         draft = ""
+        error = nil
     }
 
     private func send() {

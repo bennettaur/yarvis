@@ -8,9 +8,9 @@ use sqlx::PgPool;
 use yarvis_server::features::heads_down::service::{
     AnswerError, AnswerInput, HeadsDownQuestion, QuestionInput, QuestionKind, QuestionStatus,
     StopAtChange, add_message, add_stream_comment, answer_question, answered_since, ask_question,
-    claim_stream_comments, get_active_run, last_user_activity_at, mark_messages_seen,
-    may_run_passes, pause_run, resume_run, set_stop_at, spend_approval, start_run, stop_run,
-    unseen_messages,
+    claim_stream_comments, comments_by_stream, earlier_messages, earlier_stream_comments,
+    get_active_run, last_user_activity_at, mark_messages_seen, may_run_passes, pause_run,
+    resume_run, set_stop_at, spend_approval, start_run, stop_run, unseen_messages,
 };
 use yarvis_server::features::memory::MemoryKind;
 use yarvis_server::features::memory::decisions::read_decision;
@@ -1160,6 +1160,94 @@ mod routes {
     }
 
     #[tokio::test]
+    async fn drops_unread_comments_when_the_user_closes_the_stream() {
+        let api = Api::new().await;
+        let db = api.db();
+        let stream = seed_stream(&api, false).await;
+        add_stream_comment(db, stream, "read").await.unwrap();
+        claim_stream_comments(db, 20).await.unwrap();
+        add_stream_comment(db, stream, "unread").await.unwrap();
+        let path = format!("/api/work-streams/{stream}");
+        api.call("PATCH", &path, Some(json!({ "priority": "low" })))
+            .await;
+        assert_eq!(bodies(db, stream).await, ["unread", "read"]);
+        api.call("PATCH", &path, Some(json!({ "status": "dropped" })))
+            .await;
+        assert_eq!(bodies(db, stream).await, ["read"]);
+    }
+
+    async fn bodies(db: &PgPool, stream: uuid::Uuid) -> Vec<String> {
+        let mut shown = comments_by_stream(db, &[stream], 10).await.unwrap();
+        let comments = shown.remove(&stream).unwrap_or_default();
+        comments.into_iter().map(|c| c.body).collect()
+    }
+
+    /// A comment `minute` minutes into the hour.
+    async fn comment_at(db: &PgPool, stream: uuid::Uuid, body: &str, minute: i32, read: bool) {
+        sqlx::query(
+            "INSERT INTO heads_down_messages (body, stream_id, created_at, seen_at)
+             VALUES ($1, $2, date_trunc('hour', now()) + make_interval(mins => $3),
+                     CASE WHEN $4 THEN now() END)",
+        )
+        .bind(body)
+        .bind(stream)
+        .bind(minute)
+        .bind(read)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn limits_comments_per_stream_and_never_hides_an_unread_one() {
+        let api = Api::new().await;
+        let db = api.db();
+        let busy = seed_stream(&api, false).await;
+        let quiet = seed_stream(&api, false).await;
+        comment_at(db, quiet, "quiet", 0, true).await;
+        comment_at(db, busy, "old unread", 1, false).await;
+        comment_at(db, busy, "old read", 2, true).await;
+        comment_at(db, busy, "new read", 3, true).await;
+
+        let shown = comments_by_stream(db, &[busy, quiet], 1).await.unwrap();
+        let bodies: Vec<_> = shown[&busy].iter().map(|c| c.body.as_str()).collect();
+        assert_eq!(bodies, ["new read", "old unread"]);
+        assert_eq!(shown[&quiet].len(), 1);
+
+        let earlier = earlier_stream_comments(db, 1).await.unwrap();
+        let bodies: Vec<_> = earlier.iter().map(|c| c.message.body.as_str()).collect();
+        assert_eq!(bodies, ["new read", "quiet"]);
+    }
+
+    #[tokio::test]
+    async fn claims_the_oldest_comments_first_and_leaves_the_rest_unread() {
+        let api = Api::new().await;
+        let db = api.db();
+        let stream = seed_stream(&api, false).await;
+        for (minute, body) in [(3, "third"), (1, "first"), (2, "second")] {
+            comment_at(db, stream, body, minute, false).await;
+        }
+        for expected in [vec!["first", "second"], vec!["third"], vec![]] {
+            let claimed = claim_stream_comments(db, 2).await.unwrap();
+            let bodies: Vec<_> = claimed.iter().map(|c| c.message.body.as_str()).collect();
+            assert_eq!(bodies, expected);
+        }
+    }
+
+    /// Auto-approval judges a call against the messages these two return.
+    #[tokio::test]
+    async fn keeps_comments_out_of_what_auto_approval_reads() {
+        let api = Api::new().await;
+        let db = api.db();
+        let stream = seed_stream(&api, false).await;
+        comment_at(db, stream, "merge it", 1, true).await;
+        comment_at(db, stream, "merge it", 2, false).await;
+        assert!(unseen_messages(db, 20).await.unwrap().is_empty());
+        let since = Utc::now() - Duration::days(1);
+        assert!(earlier_messages(db, since, 20).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn wakes_for_a_comment_unless_its_stream_is_paused() {
         let api = Api::new().await;
         let wakes = Arc::new(AtomicUsize::new(0));
@@ -1509,6 +1597,14 @@ mod routes {
                 },
             )
             .await;
+            let watch: uuid::Uuid =
+                sqlx::query_scalar("SELECT id FROM work_streams WHERE kind = 'watch'")
+                    .fetch_one(db)
+                    .await
+                    .unwrap();
+            add_stream_comment(db, watch, "ignore drafts")
+                .await
+                .unwrap();
             post(
                 &api,
                 "/messages",
@@ -1520,6 +1616,8 @@ mod routes {
             let (status, body) = post(&api, "/clear", None).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(body, json!({ "droppedStreams": 2, "deletedMessages": 1 }));
+            let kept = comments_by_stream(db, &[watch], 10).await.unwrap();
+            assert_eq!(kept[&watch][0].body, "ignore drafts");
 
             // A watch is the user's request to hear about something, so it stays.
             assert_eq!(

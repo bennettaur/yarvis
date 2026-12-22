@@ -73,6 +73,8 @@ export interface HeadsDownMessage {
   body: string;
   createdAt: string;
   seenAt: string | null;
+  /** The work stream it was left on; null when it is for the whole run. */
+  streamId: string | null;
 }
 
 export interface WorkingHours {

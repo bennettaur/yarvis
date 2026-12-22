@@ -40,6 +40,7 @@ export default function StreamComments({
   const close = () => {
     setWriting(false);
     setBody("");
+    setError(null);
   };
   const send = () =>
     runWrite(async () => {

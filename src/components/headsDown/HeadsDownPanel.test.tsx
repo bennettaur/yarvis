@@ -259,6 +259,8 @@ let passCounts = { passesToday: 4, maxPassesPerDay: null as number | null };
 /** Writes the page made, in order, with their bodies. */
 const writes: { method: string; path: string; body: unknown }[] = [];
 let streamsAnswer: unknown[] = [STREAM, WATCH];
+/** Why sending a message or comment fails; null lets it through. */
+let messageError: string | null = null;
 
 /** What the live stream sends when the page connects; empty means no stream. */
 let streamFrames: unknown[] = [];
@@ -301,6 +303,9 @@ stubSidecarApi({
       }
       if (path === "/api/heads-down/config") return json(body);
       if (path.startsWith("/api/heads-down/allowed-tools/")) return json({ ok: true });
+      if (path === "/api/heads-down/messages" && messageError) {
+        return json({ error: messageError }, 400);
+      }
       return json({ ...QUESTION, status: "answered" });
     }
     if (path === "/api/heads-down") {
@@ -368,6 +373,7 @@ afterEach(() => {
   for (const unmount of mounted.splice(0)) unmount();
   clearResourceCache();
   writes.length = 0;
+  messageError = null;
   streamsAnswer = [STREAM, WATCH];
   streamFrames = [];
   savedConfig = CONFIG;
@@ -942,9 +948,19 @@ describe("HeadsDownPanel pausing", () => {
     if (!box) throw new Error("no comment box");
     typeInto(box, " Ask Sam ");
     await waitFor(() => !buttonNamed(host, "Send comment").disabled, "Send comment enabled");
+    messageError = "too long";
     buttonNamed(host, "Send comment").click();
-    await waitForWrite("POST", "/api/heads-down/messages");
-    expect(writes[0]?.body).toEqual({ body: "Ask Sam", streamId: "s1" });
+    await waitFor(() => host.textContent?.includes("too long") === true, "the error");
+    expect(box.value).toBe(" Ask Sam ");
+    messageError = null;
+    await waitFor(() => !buttonNamed(host, "Send comment").disabled, "Send comment enabled again");
+    buttonNamed(host, "Send comment").click();
+    await waitFor(() => writes.length === 2, "the second try");
+    expect(writes[1]).toEqual({
+      method: "POST",
+      path: "/api/heads-down/messages",
+      body: { body: "Ask Sam", streamId: "s1" },
+    });
     await waitFor(() => host.querySelector("form textarea") === null, "the box to close");
   });
 
