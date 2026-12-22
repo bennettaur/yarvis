@@ -671,7 +671,8 @@ skipped. If the repo isn't registered in Yarvis, nothing is skipped for you,
 and a pass marks one of those stages skipped only once you've said to. Whether a stage passed
 is the pass's judgement, apart from the merge. The Heads down page shows each
 ship stream's stages, which one it is at, which were skipped or failed, what it is waiting
-on, and the last thing it logged.
+on, and the last thing it logged. Once the review gate is checked, the page also
+shows whether it was met or you overrode it, for which commit, and what the pass saw.
 
 Anything that reaches production or other people waits for your approval, as
 elsewhere in heads-down mode. On top of that:
