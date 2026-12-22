@@ -166,9 +166,10 @@ or text changed, it goes back to undecided, so you never post words you
 didn't see. A finding it no longer reports is removed if you hadn't touched
 it. If you had edited or accepted it, it stays in the bar as **Stale**, with
 your text, and can only be dropped, since its line may point at different
-code now. Click its title to read the whole comment. After a push, every draft is stale or removed until its check has
-run on the new head, and comes back when the check reports it again. A draft
-you dropped or posted isn't offered again.
+code now. Click its title to read the whole comment. After a push, every
+draft is stale or removed until its check has run on the new head, and comes
+back when the check reports it again. A draft you dropped or posted isn't
+offered again.
 
 Yarvis records what you did with each draft: accepted, edited (with your
 text) or dropped.

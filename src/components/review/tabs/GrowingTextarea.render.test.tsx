@@ -41,6 +41,29 @@ async function mount(value: string) {
 }
 
 describe("GrowingTextarea", () => {
+  it("measures again once it is shown or its width changes", async () => {
+    const real = globalThis.ResizeObserver;
+    let resized = () => {};
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        resized = () => callback([], this);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    try {
+      laidOut = false;
+      const { field } = await mount("a\nb\nc");
+      laidOut = true;
+      Object.defineProperty(field, "offsetWidth", { configurable: true, value: 300 });
+      resized();
+      expect(field.style.height).toBe(`${3 * LINE}px`);
+    } finally {
+      globalThis.ResizeObserver = real;
+    }
+  });
+
   it("is as tall as its text, and follows it as it changes", async () => {
     const { field, rerender } = await mount("a\nb\nc\nd\ne\nf\ng\nh");
     expect(field.style.height).toBe(`${8 * LINE}px`);
