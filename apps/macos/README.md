@@ -402,8 +402,9 @@ Native:
   can't. Voices:
   add, activate, test and delete saved voices, and give one a clip to
   clone. Record clip records up to 15 seconds from the microphone with
-  `AVAudioEngine` (the wrapped app asks for the microphone; a recording
-  the cap ends with no speech in it is dropped). Upload clip takes any
+  `AVAudioEngine` (the wrapped app asks for the microphone; a silent
+  recording, or one the cap ends with no speech in it, is dropped and says
+  so). Play clip and Test turn into Stop while they play. Upload clip takes any
   audio file the system can decode. Both are converted to 16 kHz mono WAV
   here before upload, as the web does. Studio: Generate takes in several
   voices, with translation, and play, save or show each take. Show in
@@ -444,7 +445,8 @@ Native:
     questions, the verification report's budget, harness, per-tier
     OpenCode or Pi models and per-check model and effort, and the
     "What's changed" summary), and mutation testing.
-  - Voice: the speech-to-text and text-to-speech backends, models,
+  - Voice: the microphone, kept on this Mac, with Test microphone; the
+    speech-to-text and text-to-speech backends, models,
     language and voice, the reference clip, extra request fields, the
     defaults, and Test voice.
   - Embeddings: the endpoint, model, dimension and extra headers, the

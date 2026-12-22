@@ -208,9 +208,10 @@ Native:
   the last status for the port but labels it Unknown and holds back Use
   for voice (`SpeechServerCheck`), so a server that died doesn't stay
   Running. The web page keeps showing the last status.
-  Voice in chat (the mic,
-  Speak replies, Continuous and the turn detector socket) is still web
-  only.
+  The microphone picked in Settings → Voice is kept in `UserDefaults`
+  (`Microphones.swift`), not on the server.
+  Voice in chat (the mic, Speak replies, Continuous and the turn detector
+  socket) is still web only.
 - Agent Field: the visualizer and its chiptune, from the
   `/api/activity/stream` SSE. `AgentField` in `YarvisClient` is
   `components/field/engine.ts` ported: the simulation, the step

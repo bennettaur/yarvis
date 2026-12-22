@@ -353,22 +353,32 @@ private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String)
 @Suite struct ClipRecordingTests {
     @Test func aRecordingTheUserStopsIsKeptEvenIfQuiet() throws {
         var rec = ClipRecording(sampleRate: 16_000)
-        rec.append([Float](repeating: 0.001, count: 1600))
+        rec.append([Float](repeating: 0.002, count: 1600))
         #expect(!rec.heardSpeech)
-        let wav = try #require(rec.finish(.user))
-        #expect(wav.count == 44 + 1600 * 2)
+        #expect(rec.finish(.user) == .clip(wavFromSamples(rec.samples, sampleRate: 16_000)))
+    }
+
+    @Test func aRecordingWithNothingInItIsReportedAsSilent() {
+        var rec = ClipRecording(sampleRate: 16_000)
+        #expect(rec.finish(.user) == .silent)
+        rec.append([Float](repeating: 0.0005, count: 1600))
+        #expect(rec.finish(.user) == .silent)
+        // One loud buffer is enough, however quiet the rest is.
+        rec.append([Float](repeating: 0.1, count: 800))
+        rec.append([Float](repeating: 0, count: 16_000))
+        #expect(rec.finish(.user) != .silent)
     }
 
     @Test func theCapEndsARecordingAndDropsItWhenNobodySpoke() {
         var quiet = ClipRecording(sampleRate: 1000, maxSeconds: 1)
         quiet.append([Float](repeating: 0, count: 1500))
         #expect(quiet.reachedCap && quiet.samples.count == 1000)
-        #expect(quiet.finish(.cap) == nil)
+        #expect(quiet.finish(.cap) == .silent)
 
         var spoken = ClipRecording(sampleRate: 1000, maxSeconds: 1)
         spoken.append([Float](repeating: 0.5, count: 1000))
-        #expect(spoken.heardSpeech && spoken.finish(.cap) != nil)
-        #expect(spoken.finish(.discard) == nil)
+        #expect(spoken.heardSpeech && spoken.finish(.cap) != .silent)
+        #expect(spoken.finish(.discard) == .discarded)
     }
 }
 

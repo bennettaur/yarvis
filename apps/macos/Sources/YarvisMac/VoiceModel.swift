@@ -66,7 +66,7 @@ final class VoiceModel {
     private(set) var takeErrors: [String: String] = [:]
 
     let player = ClipPlayer()
-    @ObservationIgnored private let recorder = ClipRecorder()
+    let recorder = ClipRecorder()
     private var stopped = false
 
     init(app: AppModel, client: YarvisClient) {
@@ -240,11 +240,17 @@ final class VoiceModel {
             return
         }
         recorderError = nil
+        // A clip still playing would be recorded too.
+        player.stop()
         recordingFor = id
-        let refusal = await recorder.start { [weak self] wav in
+        let refusal = await recorder.start { [weak self] outcome in
             guard let self, self.recordingFor == id else { return }
             self.recordingFor = nil
-            if let wav { Task { await self.storeClip(id) { wav } } }
+            switch outcome {
+            case .clip(let wav): Task { await self.storeClip(id) { wav } }
+            case .silent: self.recorderError = noSpeechMessage
+            case .discarded: break
+            }
         }
         if let refusal {
             recorderError = refusal
@@ -262,20 +268,43 @@ final class VoiceModel {
         await storeClip(id) { try await Task.detached { try speechWav(fromFile: file) }.value }
     }
 
-    func playClip(_ voice: VoiceProfile) async {
-        await withVoiceStatus(voice.id) {
-            try await self.player.play(try await self.client.voiceClip(id: voice.id), key: "clip:\(voice.id)")
+    func clipKey(_ voice: VoiceProfile) -> String { "clip:\(voice.id)" }
+    func testKey(_ voice: VoiceProfile) -> String { "test:\(voice.id)" }
+
+    /// Plays what `load` answers, or stops it when it is already playing. The
+    /// row is busy only while loading, so its Stop button works.
+    private func togglePlayback(_ voice: VoiceProfile, key: String, _ load: () async throws -> Data) async {
+        if player.playing == key {
+            player.stop()
+            return
+        }
+        var audio: Data?
+        await withVoiceStatus(voice.id) { audio = try await load() }
+        guard let audio, recordingFor == nil, !stopped else { return }
+        do {
+            try await player.play(audio, key: key)
+        } catch {
+            voicesNotice = VoiceNotice(ok: false, text: error.localizedDescription)
         }
     }
 
+    func toggleClip(_ voice: VoiceProfile) async {
+        await togglePlayback(voice, key: clipKey(voice)) { try await self.client.voiceClip(id: voice.id) }
+    }
+
+    /// For a clip about to lose the button that stops it.
+    private func stopIfPlaying(_ keys: String...) {
+        if let playing = player.playing, keys.contains(playing) { player.stop() }
+    }
+
     func removeClip(_ voice: VoiceProfile) async {
+        stopIfPlaying(clipKey(voice))
         await withVoiceStatus(voice.id) { self.replace(try await self.client.deleteVoiceClip(id: voice.id)) }
     }
 
-    func test(_ voice: VoiceProfile) async {
-        await withVoiceStatus(voice.id) {
-            try await self.player.play(try await self.client.speak(voiceId: voice.id, text: voiceTestPhrase),
-                                       key: "test:\(voice.id)")
+    func toggleTest(_ voice: VoiceProfile) async {
+        await togglePlayback(voice, key: testKey(voice)) {
+            try await self.client.speak(voiceId: voice.id, text: voiceTestPhrase)
         }
     }
 
@@ -284,6 +313,7 @@ final class VoiceModel {
     }
 
     func delete(_ voice: VoiceProfile) async {
+        stopIfPlaying(clipKey(voice), testKey(voice))
         await withVoiceStatus(voice.id) {
             try await self.client.deleteVoiceProfile(id: voice.id)
             self.voices.removeAll { $0.id == voice.id }
