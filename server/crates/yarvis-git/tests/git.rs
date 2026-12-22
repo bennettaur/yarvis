@@ -1607,7 +1607,7 @@ fn clean_worktree(args: &[String]) -> GitRunResult {
 async fn reports_modified_tracked_files_and_the_branch_they_are_on() {
     let runner = FakeGitRunner::new(|args| {
         // `-z` output: NUL-separated entries, no trailing newline.
-        if args[0] == "status" {
+        if args.iter().any(|a| a == "status") {
             return stdout(" M src/app.ts\0A  src/new.ts\0");
         }
         clean_worktree(args)
@@ -1621,16 +1621,15 @@ async fn reports_modified_tracked_files_and_the_branch_they_are_on() {
         }
     );
     // Untracked files never block a merge, so git is asked not to walk them.
-    calls_eq(
-        &runner.calls(),
-        0,
-        &[
+    assert_eq!(
+        runner.calls()[0],
+        hardened(&[
             "status",
             "--porcelain",
             "-z",
             "--untracked-files=no",
             "--ignore-submodules=all",
-        ],
+        ])
     );
 }
 
@@ -1640,7 +1639,7 @@ async fn keeps_paths_git_would_have_quoted_and_takes_the_new_path_of_a_rename() 
     // and nothing is quoted, so a path with a space or a non-ASCII character
     // arrives intact.
     let runner = FakeGitRunner::new(|args| {
-        if args[0] == "status" {
+        if args.iter().any(|a| a == "status") {
             return stdout("R  src/new name.ts\0src/old.ts\0 M src/café.ts\0");
         }
         clean_worktree(args)
@@ -1735,8 +1734,8 @@ async fn distinguishes_an_already_merged_base_from_a_real_merge() {
 #[tokio::test]
 async fn reports_the_conflicted_files_and_leaves_the_merge_in_the_worktree() {
     let runner = FakeGitRunner::new(|args| match args[0].as_str() {
-        "-c" => exit(1, "Automatic merge failed"),
-        "diff" => stdout("src/app.ts\nREADME.md\n"),
+        _ if args.iter().any(|a| a == "merge") => exit(1, "Automatic merge failed"),
+        _ if args.iter().any(|a| a == "diff") => stdout("src/app.ts\nREADME.md\n"),
         _ => GitRunResult::default(),
     });
     assert_eq!(
@@ -1856,6 +1855,8 @@ async fn merging_and_pushing_run_none_of_the_repos_hooks() {
         "post-merge",
         "reference-transaction",
         "pre-push",
+        // `git status` fires it when it rewrites the index.
+        "post-index-change",
     ] {
         write_script(
             &hooks.join(hook),
@@ -1863,6 +1864,14 @@ async fn merging_and_pushing_run_none_of_the_repos_hooks() {
         );
     }
     git(&clone, &["config", "core.hooksPath", ".husky"]);
+    // A newer mtime makes `status` refresh the index.
+    std::fs::File::options()
+        .write(true)
+        .open(clone.join("a.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+        .unwrap();
+    worktree_status(&LocalGit, &clone).await.unwrap();
 
     assert_eq!(
         merge_base_into_worktree(&LocalGit, &clone, "main")
@@ -1887,10 +1896,11 @@ async fn merging_doesnt_run_the_lfs_filter() {
     let ran = root.path().join("ran");
     let filter = root.path().join("filter");
     write_script(&filter, &format!("echo ran >> '{}'; cat", ran.display()));
-    git(
-        &clone,
-        &["config", "filter.lfs.smudge", filter.to_str().unwrap()],
-    );
+    // As `git lfs install` leaves it: `process` wins over `smudge`.
+    for key in ["filter.lfs.smudge", "filter.lfs.process"] {
+        git(&clone, &["config", key, filter.to_str().unwrap()]);
+    }
+    git(&clone, &["config", "filter.lfs.required", "true"]);
     // Untracked, so it's in force without being in either commit.
     std::fs::write(clone.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
 
@@ -1916,6 +1926,14 @@ async fn sees_lfs_turned_on_by_the_base_or_the_branch() {
         &["switch", "-qc", "other", "refs/remotes/origin/main~1"],
     );
     assert!(uses_lfs(&LocalGit, &clone, "plain").await.unwrap());
+}
+
+#[tokio::test]
+async fn sees_lfs_turned_on_by_the_branch_alone() {
+    let root = tempdir();
+    let clone = diverged_clone(root.path(), ("c.txt", "c"));
+    commit_file(&clone, ".gitattributes", "*.bin filter=lfs\n");
+    assert!(uses_lfs(&LocalGit, &clone, "main").await.unwrap());
 }
 
 #[tokio::test]

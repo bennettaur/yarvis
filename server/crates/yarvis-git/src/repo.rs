@@ -237,13 +237,13 @@ pub async fn worktree_status(
     // "XY <path>\0", and a rename or copy adds "<original>\0" after the new path.
     let porcelain = git(
         runner,
-        &[
+        &without_hooks_or_lfs(&[
             "status",
             "--porcelain",
             "-z",
             "--untracked-files=no",
             "--ignore-submodules=all",
-        ],
+        ]),
         Some(worktree_path),
         None,
         None,
@@ -352,7 +352,7 @@ pub async fn uses_lfs(
         "grep",
         "-q",
         "-E",
-        "^[^#]*filter=lfs",
+        "^[[:space:]]*[^#[:space:]].*filter=lfs",
         "HEAD",
         &base,
         "--",
@@ -402,12 +402,12 @@ pub async fn merge_base_into_worktree(
 
     let conflicted = git(
         runner,
-        &[
+        &without_hooks_or_lfs(&[
             "diff",
             "--name-only",
             "--diff-filter=U",
             "--ignore-submodules=all",
-        ],
+        ]),
         Some(worktree_path),
         None,
         None,
