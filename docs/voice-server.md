@@ -233,6 +233,10 @@ shows the backend's own error message.
   that text-to-speech model. Use the local server.
 - **A cloned voice rambles for a minute.** The reference clip is probably
   44.1 kHz. Resample it to 16 kHz.
+- **"Didn't hear anything", or transcripts of things you never said.** Yarvis is
+  probably recording from the wrong microphone. Pick yours under **Settings →
+  Voice** and press **Test microphone**. Some models make up text when they're
+  given near-silence.
 - **No microphone permission prompt.** Under `bun run tauri dev` the app isn't
   bundled, so macOS attributes the prompt to the terminal that launched it.
   Check **System Settings → Privacy & Security → Microphone** for your terminal,

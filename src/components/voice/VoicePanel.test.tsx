@@ -4,6 +4,7 @@ import { clearResourceCache } from "../../lib/resourceCache";
 import type { LocalModelStatus, SpeechServerStatus } from "../../lib/speechServer";
 import { DEFAULT_VOICE_CONFIG, type VoiceConfig } from "../../lib/voiceConfig";
 import type { VoiceProfile } from "../../lib/voiceProfiles";
+import { installFakeMicrophone } from "../../test/fakeMicrophone";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import SpeechServerSection from "./SpeechServerSection";
@@ -211,6 +212,65 @@ describe("Voices section", () => {
       expect(played[0]).toStartWith("blob:");
     } finally {
       globalThis.Audio = realAudio;
+    }
+  });
+
+  it("stops a clip that is playing", async () => {
+    voices = [{ ...NARRATOR, hasClip: true }];
+    let paused = 0;
+    const realAudio = globalThis.Audio;
+    // Never ends on its own, so only the button can stop it.
+    globalThis.Audio = class {
+      play() {
+        return Promise.resolve();
+      }
+      pause() {
+        paused++;
+      }
+    } as unknown as typeof Audio;
+    try {
+      const mounted = await mountForInteraction(createElement(VoicePanel));
+      unmount = mounted.unmount;
+
+      button(mounted.host, "Play clip", "Narrator").click();
+      await waitFor(
+        () => mounted.host.textContent?.includes("Stop clip") ?? false,
+        "the Stop clip button",
+      );
+      await waitFor(() => requests.some((r) => r.path.endsWith("/clip")), "the clip to be fetched");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      button(mounted.host, "Stop clip", "Narrator").click();
+      await waitFor(
+        () => mounted.host.textContent?.includes("Play clip") ?? false,
+        "the Play clip button",
+      );
+      expect(paused).toBe(1);
+    } finally {
+      globalThis.Audio = realAudio;
+    }
+  });
+
+  it("offers Record clip again when a recording ends without a clip", async () => {
+    const mic = installFakeMicrophone();
+    try {
+      const mounted = await mountForInteraction(createElement(VoicePanel));
+      unmount = mounted.unmount;
+
+      button(mounted.host, "Record clip", "Narrator").click();
+      await waitFor(
+        () => mounted.host.textContent?.includes("Stop recording") ?? false,
+        "the Stop recording button",
+      );
+
+      mic.fail();
+      await waitFor(
+        () => mounted.host.textContent?.includes("Record clip") ?? false,
+        "the Record clip button",
+      );
+      expect(mounted.host.textContent).toContain("recording failed");
+      expect(button(mounted.host, "Record clip", "Narrator").disabled).toBe(false);
+    } finally {
+      mic.restore();
     }
   });
 

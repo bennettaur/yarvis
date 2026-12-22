@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { saveMicrophoneId } from "./microphone";
 import { MAX_UTTERANCE_MS, useVoiceRecorder } from "./useVoiceRecorder";
 
 /**
@@ -20,7 +21,13 @@ let amplitude = 0;
 let grantPermission: (() => void) | null = null;
 let permissionMode: "grant" | "deny" | "hold" = "grant";
 
+/** The audio constraints of the last getUserMedia call. */
+let askedFor: MediaTrackConstraints | null = null;
+/** The picked microphone isn't connected, so asking for it by id fails. */
+let unplugged = false;
+
 class FakeTrack {
+  label = "Desk mic";
   stopped = false;
   stop() {
     this.stopped = true;
@@ -89,6 +96,7 @@ function installFakes(): void {
   amplitude = 0;
   grantPermission = null;
   permissionMode = "grant";
+  unplugged = false;
 
   const g = globalThis as Record<string, unknown>;
   g.MediaRecorder = FakeMediaRecorder;
@@ -96,7 +104,11 @@ function installFakes(): void {
   Object.defineProperty(navigator, "mediaDevices", {
     configurable: true,
     value: {
-      getUserMedia: async () => {
+      getUserMedia: async (constraints: { audio: MediaTrackConstraints }) => {
+        askedFor = constraints.audio;
+        if (unplugged && constraints.audio.deviceId) {
+          throw Object.assign(new Error("no such device"), { name: "OverconstrainedError" });
+        }
         if (permissionMode === "deny") throw new Error("Permission denied");
         if (permissionMode === "hold") {
           await new Promise<void>((resolve) => {
@@ -113,6 +125,8 @@ function installFakes(): void {
 interface Harness {
   recorder: ReturnType<typeof useVoiceRecorder>;
   utterances: Blob[];
+  /** How many recordings have ended, kept or not. */
+  ended: number;
   unmount: () => void;
 }
 
@@ -127,11 +141,12 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 async function mountRecorder(options: { maxUtteranceMs?: number } = {}): Promise<Harness> {
   installFakes();
   const utterances: Blob[] = [];
-  const harness = { utterances } as Harness;
+  const harness = { utterances, ended: 0 } as Harness;
 
   function Probe() {
     harness.recorder = useVoiceRecorder({
       onUtterance: (audio) => utterances.push(audio),
+      onEnd: () => harness.ended++,
       ...options,
     });
     return null;
@@ -163,6 +178,7 @@ let active: Harness | null = null;
 afterEach(() => {
   active?.unmount();
   active = null;
+  saveMicrophoneId("");
 });
 
 describe("useVoiceRecorder", () => {
@@ -205,6 +221,9 @@ describe("useVoiceRecorder", () => {
     expect(currentRecorder?.state).toBe("inactive");
     // A minute of ambient audio must not be uploaded to a third party.
     expect(active.utterances).toHaveLength(0);
+    // The surface still hears that it ended, and the user hears why.
+    expect(active.ended).toBe(1);
+    expect(active.recorder.error).toMatch(/Didn't hear anything/);
   });
 
   it("still delivers a capped recording that did hear speech", async () => {
@@ -246,6 +265,31 @@ describe("useVoiceRecorder", () => {
     expect(await starting).toBe(false);
     // The mic must not stay live with no component left to stop it.
     expect(openStreams).toBe(0);
+  });
+
+  it("records from the picked microphone, and says which one it is using", async () => {
+    saveMicrophoneId("desk-mic-id");
+    active = await mountRecorder();
+    await active.recorder.start();
+    await settle();
+
+    expect(askedFor?.deviceId).toEqual({ exact: "desk-mic-id" });
+    expect(active.recorder.microphone).toBe("Desk mic");
+  });
+
+  it("falls back to the browser's microphone when the picked one isn't connected", async () => {
+    saveMicrophoneId("desk-mic-id");
+    active = await mountRecorder();
+    unplugged = true;
+
+    expect(await active.recorder.start()).toBe(true);
+    expect(askedFor).not.toHaveProperty("deviceId");
+  });
+
+  it("leaves the choice to the browser when no microphone is picked", async () => {
+    active = await mountRecorder();
+    await active.recorder.start();
+    expect(askedFor).not.toHaveProperty("deviceId");
   });
 
   it("reports a refused microphone and stays stopped", async () => {

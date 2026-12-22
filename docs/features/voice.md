@@ -17,7 +17,8 @@ text-to-speech backend.
   Hugging Face token covers speech to text only.
 
 Then set **Speech to text** and **Text to speech** under **Settings → Voice**
-and press **Test voice**.
+and press **Test voice**. Press **Test microphone** there too, to check Yarvis
+can hear you.
 
 ## Use it
 
@@ -40,7 +41,10 @@ The controls beside the microphone:
 
 A push-to-talk recording is capped at 60 seconds. When the cap ends a
 recording and no speech was heard, it is thrown away rather than sent. A
-recording you stop yourself is always sent.
+recording you stop yourself is sent unless it is silent. Either way, a dropped
+recording says **Didn't hear anything**, which usually means the browser is
+using the wrong microphone. Pick another under
+[Settings → Voice](#settings).
 
 ## Continuous mode
 
@@ -122,9 +126,11 @@ A saved voice is a name, a text-to-speech provider and model, an optional voice
 id, and an optional clip to clone from. You can keep up to 100 saved voices.
 
 - **Record clip** records up to 15 seconds from the microphone. Press it again
-  to stop. **Upload clip** takes any audio file. Either way, Yarvis converts
+  to stop; the bar beside it shows how loud you are. A silent recording isn't
+  saved. **Upload clip** takes any audio file. Either way, Yarvis converts
   the clip to 16 kHz mono WAV and stores it in `~/.yarvis/voices/`. **Play
   clip** plays the stored clip back, so you can check it before cloning from it.
+  Press it again to stop.
 - **Clip sent as** decides how the clip reaches the server. **File path** is for
   mlx-audio, which reads the file itself. **Inline audio** sends the audio in
   the request, which is what vLLM-Omni expects. A file path is only sent to a
@@ -132,7 +138,7 @@ id, and an optional clip to clone from. You can keep up to 100 saved voices.
   path would name your home folder.
 - **Activate** makes replies speak in that voice on every surface. With no voice
   active, replies use the text-to-speech settings in **Settings → Voice**.
-- **Test** plays a short phrase in the voice.
+- **Test** plays a short phrase in the voice. Press it again to stop.
 
 ### Studio
 
@@ -170,6 +176,11 @@ without asking.
 
 Settings → Voice:
 
+- **Microphone:** which microphone to record from, for every voice feature.
+  **Test microphone** shows a level bar while you talk, then plays the recording
+  back. In a browser, the microphones' names appear once you've allowed
+  Yarvis to use one. If the picked microphone isn't connected, the default one
+  is used.
 - **Speech to text:** provider, model, and an optional language.
 - **Text to speech:** provider, model and voice.
 - **Speak replies** and **Continuous** defaults.
@@ -178,7 +189,8 @@ Settings → Voice:
   `ref_audio`, which come from the request itself. See
   [Cloning a voice](../voice-server.md#cloning-a-voice-with-moss-tts-nano).
 
-These are stored in `voiceConfig` in `~/.yarvis/settings.json`, so every
+The microphone is kept in the browser or Mac app you picked it in. The rest are
+stored in `voiceConfig` in `~/.yarvis/settings.json`, so every
 surface shares one setup. Saved voices are under `voiceProfiles` in the same
 file, and the server's port under `speechServer`.
 

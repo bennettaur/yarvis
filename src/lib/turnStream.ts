@@ -1,4 +1,5 @@
 import { encodeWav, SPEECH_SAMPLE_RATE } from "./audioEncoding";
+import { openMicrophone } from "./microphone";
 import { deviceToken, serverSocketUrl } from "./server";
 
 /**
@@ -155,11 +156,9 @@ export async function openTurnStream(
 
   let stream: MediaStream;
   try {
-    // Echo cancellation matters more here than for push-to-talk: the mic stays
+    // `openMicrophone`'s echo cancellation matters more here than for push-to-talk: the mic stays
     // open while replies play, and without it the reply hears itself.
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
+    stream = await openMicrophone();
   } catch (e) {
     close();
     throw new Error(

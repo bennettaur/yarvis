@@ -242,18 +242,23 @@ private struct VoiceRow: View {
             Text(voice.model).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
             Text(voice.hasClip ? "Clip saved" : "No clip").font(.caption).foregroundStyle(.secondary)
             Spacer()
+            if recording { LevelBar(recorder: model.recorder) }
             Group {
                 Button(recording ? "Stop recording" : "Record clip") { Task { await model.toggleRecording(voice.id) } }
                     .disabled(busy || (model.recordingFor != nil && !recording))
                 Button("Upload clip") { pickClip() }
                 if voice.hasClip {
-                    Button("Play clip") { Task { await model.playClip(voice) } }
-                        .disabled(busy)
+                    Button(model.player.playing == model.clipKey(voice) ? "Stop clip" : "Play clip") {
+                        Task { await model.toggleClip(voice) }
+                    }
+                    .disabled(busy || model.recordingFor != nil)
                     Button("Remove clip") { Task { await model.removeClip(voice) } }
                         .disabled(busy)
                 }
-                Button("Test") { Task { await model.test(voice) } }
-                    .disabled(busy)
+                Button(model.player.playing == model.testKey(voice) ? "Stop test" : "Test") {
+                    Task { await model.toggleTest(voice) }
+                }
+                .disabled(busy || model.recordingFor != nil)
                 Button(active ? "Deactivate" : "Activate") { Task { await model.toggleActive(voice) } }
                 Button("Delete", role: .destructive) { Task { await model.delete(voice) } }
                     .disabled(busy)

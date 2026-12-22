@@ -196,8 +196,9 @@ Native:
   web's `HeadsDownSettings.tsx`). The header's `passesToday` and
   `maxPassesPerDay` come from the state. The Overview's review stream
   reads `/api/review-prep/stream` with the lists.
-- Voice: the web's Voice page (the local speech server, saved voices
-  and the studio) over the server's `/api/voice/server*`,
+- Voice: the microphone picked in Settings → Voice is kept in
+  `UserDefaults` (`Microphones.swift`), not on the server. The web's Voice
+  page (the local speech server, saved voices and the studio) runs over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
   `/api/voice/providers`. Audio bodies are raw bytes, not JSON: a clip
   goes up as `PUT /voices/:id/clip` with `Content-Type: audio/wav`, and

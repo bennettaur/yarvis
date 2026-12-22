@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
-import { toSpeechWav } from "../../lib/audioEncoding";
-import { playAudioBlob } from "../../lib/audioPlayback";
+import { recordingToSpeechWav, toSpeechWav } from "../../lib/audioEncoding";
 import { primeCache } from "../../lib/resourceCache";
+import { usePlayback } from "../../lib/usePlayback";
 import { useVoiceRecorder } from "../../lib/useVoiceRecorder";
 import { speak, type VoiceProviderInfo } from "../../lib/voice";
 import type { VoiceConfig } from "../../lib/voiceConfig";
@@ -14,6 +14,7 @@ import {
   uploadVoiceClip,
   type VoiceProfile,
 } from "../../lib/voiceProfiles";
+import LevelBar from "./LevelBar";
 import { BUTTON, CARD, errorText, FIELD, Field } from "./voiceUi";
 
 export const VOICE_PROFILES_KEY = "voice:profiles";
@@ -56,6 +57,7 @@ export default function VoicesSection({
   // The recorder keeps the `onUtterance` it started with, so it reads which
   // voice the clip is for from a ref rather than from stale state.
   const recordingForRef = useRef<string | null>(null);
+  const playback = usePlayback();
 
   const ttsProviders = providers.filter((p) => p.capabilities.includes("tts"));
   const modelSuggestions = providers.find((p) => p.id === form.provider)?.ttsModels ?? [];
@@ -77,9 +79,9 @@ export default function VoicesSection({
     }
   }
 
-  async function storeClip(id: string, audio: Blob): Promise<void> {
+  async function storeClip(id: string, toWav: () => Promise<Blob>): Promise<void> {
     await withStatus(id, async () => {
-      replaceVoice(await uploadVoiceClip(id, await toSpeechWav(audio)));
+      replaceVoice(await uploadVoiceClip(id, await toWav()));
       setStatus({ ok: true, text: "Saved the clip." });
     });
   }
@@ -87,9 +89,11 @@ export default function VoicesSection({
   const recorder = useVoiceRecorder({
     onUtterance: (audio) => {
       const id = recordingForRef.current;
+      if (id) void storeClip(id, () => recordingToSpeechWav(audio));
+    },
+    onEnd: () => {
       recordingForRef.current = null;
       setRecordingFor(null);
-      if (id) void storeClip(id, audio);
     },
     maxUtteranceMs: MAX_CLIP_MS,
   });
@@ -99,6 +103,9 @@ export default function VoicesSection({
       recorder.stop();
       return;
     }
+    // A clip still playing would be recorded too.
+    playback.stop();
+    setStatus(null);
     recordingForRef.current = id;
     setRecordingFor(id);
     if (!(await recorder.start())) {
@@ -125,10 +132,17 @@ export default function VoicesSection({
     });
   }
 
-  async function test(voice: VoiceProfile): Promise<void> {
-    await withStatus(voice.id, async () => {
-      await playAudioBlob(await speak({ voiceId: voice.id, text: TEST_PHRASE }));
-    });
+  async function togglePlayback(key: string, load: () => Promise<Blob>): Promise<void> {
+    if (playback.playing === key) {
+      playback.stop();
+      return;
+    }
+    setStatus(null);
+    try {
+      await playback.play(key, load);
+    } catch (e) {
+      setStatus({ ok: false, text: errorText(e) });
+    }
   }
 
   return (
@@ -146,6 +160,9 @@ export default function VoicesSection({
         {voices.map((voice) => {
           const active = config.activeVoiceId === voice.id;
           const busy = busyId === voice.id;
+          const recording = recorder.recording && recordingFor === voice.id;
+          const clipKey = `clip:${voice.id}`;
+          const testKey = `test:${voice.id}`;
           return (
             <li
               key={voice.id}
@@ -161,14 +178,15 @@ export default function VoicesSection({
               <span className="text-xs text-zinc-500">
                 {voice.hasClip ? "Clip saved" : "No clip"}
               </span>
-              <span className="ml-auto flex flex-wrap gap-2">
+              <span className="ml-auto flex flex-wrap items-center gap-2">
+                {recording && <LevelBar level={recorder.level} />}
                 <button
                   type="button"
                   onClick={() => void toggleRecording(voice.id)}
                   disabled={busy || (recordingFor !== null && recordingFor !== voice.id)}
-                  className={BUTTON}
+                  className={recording ? `${BUTTON} border-red-500 text-red-300` : BUTTON}
                 >
-                  {recordingFor === voice.id ? "Stop recording" : "Record clip"}
+                  {recording ? "Stop recording" : "Record clip"}
                 </button>
                 <label className={`${BUTTON} cursor-pointer`}>
                   Upload clip
@@ -184,22 +202,18 @@ export default function VoicesSection({
                         setStatus({ ok: false, text: "That file is too large for a short clip." });
                         return;
                       }
-                      void storeClip(voice.id, file);
+                      void storeClip(voice.id, () => toSpeechWav(file));
                     }}
                   />
                 </label>
                 {voice.hasClip && (
                   <button
                     type="button"
-                    onClick={() =>
-                      void withStatus(voice.id, async () =>
-                        playAudioBlob(await fetchVoiceClip(voice.id)),
-                      )
-                    }
-                    disabled={busy}
+                    onClick={() => void togglePlayback(clipKey, () => fetchVoiceClip(voice.id))}
+                    disabled={busy || recordingFor !== null}
                     className={BUTTON}
                   >
-                    Play clip
+                    {playback.playing === clipKey ? "Stop clip" : "Play clip"}
                   </button>
                 )}
                 {voice.hasClip && (
@@ -218,11 +232,15 @@ export default function VoicesSection({
                 )}
                 <button
                   type="button"
-                  onClick={() => void test(voice)}
-                  disabled={busy}
+                  onClick={() =>
+                    void togglePlayback(testKey, () =>
+                      speak({ voiceId: voice.id, text: TEST_PHRASE }),
+                    )
+                  }
+                  disabled={busy || recordingFor !== null}
                   className={BUTTON}
                 >
-                  Test
+                  {playback.playing === testKey ? "Stop test" : "Test"}
                 </button>
                 <button
                   type="button"

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "bun:test";
-import { encodeWav, SPEECH_SAMPLE_RATE } from "./audioEncoding";
+import { afterEach, describe, expect, it } from "bun:test";
+import { encodeWav, isSilent, recordingToSpeechWav, SPEECH_SAMPLE_RATE } from "./audioEncoding";
 
 /**
  * The WAV header is the part a backend's decoder actually reads, and a wrong
@@ -66,5 +66,51 @@ describe("encodeWav", () => {
     const view = await headerOf(blob);
     expect(blob.size).toBe(44);
     expect(view.getUint32(40, true)).toBe(0);
+  });
+});
+
+describe("isSilent", () => {
+  it("is true for a mic delivering nothing, or only a trace of noise", () => {
+    expect(isSilent(new Float32Array(SPEECH_SAMPLE_RATE), SPEECH_SAMPLE_RATE)).toBe(true);
+    expect(isSilent(new Float32Array(1600).fill(0.0005), SPEECH_SAMPLE_RATE)).toBe(true);
+  });
+
+  it("is false when one short word sits in a long silence", () => {
+    const samples = new Float32Array(SPEECH_SAMPLE_RATE * 30);
+    samples.fill(0.01, SPEECH_SAMPLE_RATE * 10, SPEECH_SAMPLE_RATE * 10.2);
+    expect(isSilent(samples, SPEECH_SAMPLE_RATE)).toBe(false);
+  });
+});
+
+describe("recordingToSpeechWav", () => {
+  const g = globalThis as Record<string, unknown>;
+  const realAudioContext = g.AudioContext;
+  afterEach(() => {
+    g.AudioContext = realAudioContext;
+  });
+
+  /** Makes every decode answer these samples, at the speech rate. */
+  function decodeAs(samples: Float32Array): void {
+    g.AudioContext = class {
+      async decodeAudioData() {
+        return {
+          numberOfChannels: 1,
+          length: samples.length,
+          sampleRate: SPEECH_SAMPLE_RATE,
+          getChannelData: () => samples,
+        };
+      }
+      async close() {}
+    };
+  }
+
+  it("refuses a silent recording and points at the microphone setting", async () => {
+    decodeAs(new Float32Array(1600));
+    await expect(recordingToSpeechWav(new Blob(["x"]))).rejects.toThrow(/Check your microphone/);
+  });
+
+  it("converts one with speech in it", async () => {
+    decodeAs(new Float32Array(1600).fill(0.1));
+    expect((await recordingToSpeechWav(new Blob(["x"]))).size).toBe(44 + 1600 * 2);
   });
 });

@@ -1,38 +1,51 @@
 import AVFoundation
 import Foundation
 import Observation
+import SwiftUI
 import YarvisClient
 
-/// Records one cloning clip from the default microphone. `ClipRecording`
+/// Records one clip from the microphone picked in Settings → Voice. `ClipRecording`
 /// keeps the samples and decides whether the clip is worth keeping; this only
 /// feeds it buffers and stops at the cap.
-@MainActor
+@MainActor @Observable
 final class ClipRecorder {
-    private let engine = AVAudioEngine()
-    private var recording: ClipRecording?
-    private var onFinish: ((Data?) -> Void)?
+    /// Replaced for every recording: an engine keeps the input format of the
+    /// microphone it first opened.
+    @ObservationIgnored private var engine = AVAudioEngine()
+    @ObservationIgnored private var recording: ClipRecording?
+    @ObservationIgnored private var onFinish: ((ClipRecording.Outcome) -> Void)?
+    /// Recent loudness, 0..1, for a level bar.
+    private(set) var level: Float = 0
     /// Bumped by every start and stop. A start still waiting on the
     /// permission prompt, or a buffer from an earlier tap, carries an older
     /// value and is dropped.
-    private var generation = 0
+    @ObservationIgnored private var generation = 0
 
     var isRecording: Bool { recording != nil }
 
     /// Starts recording. Answers the web's wording for why it couldn't, or
-    /// nil once the microphone is open. `onFinish` gets the clip as 16 kHz
-    /// mono WAV, or nil when there was nothing to keep. A `stop` while the
-    /// permission prompt is up cancels the start and calls `onFinish(nil)`.
-    func start(onFinish: @escaping (Data?) -> Void) async -> String? {
+    /// nil once the microphone is open. `onFinish` gets how the recording ended.
+    /// A `stop` while the permission prompt is up cancels the start and calls
+    /// `onFinish(.discarded)`.
+    func start(onFinish: @escaping (ClipRecording.Outcome) -> Void) async -> String? {
         guard recording == nil else { return nil }
         generation += 1
         let mine = generation
         let allowed = await Self.microphoneAllowed()
         guard mine == generation else {
-            onFinish(nil)
+            onFinish(.discarded)
             return nil
         }
         guard allowed else { return "microphone unavailable: Permission denied" }
+        engine = AVAudioEngine()
         let input = engine.inputNode
+        if let device = Microphones.pickedDevice() {
+            do {
+                try input.auAudioUnit.setDeviceID(device)
+            } catch {
+                return "microphone unavailable: \(error.localizedDescription)"
+            }
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return "microphone unavailable" }
         recording = ClipRecording(sampleRate: format.sampleRate)
@@ -57,6 +70,7 @@ final class ClipRecorder {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         self.recording = nil
+        level = 0
         let finish = onFinish
         onFinish = nil
         finish?(recording.finish(reason))
@@ -65,6 +79,7 @@ final class ClipRecorder {
     private func append(_ samples: [Float], generation: Int) {
         guard recording != nil, generation == self.generation else { return }
         recording?.append(samples)
+        level = recording?.level ?? 0
         if recording?.reachedCap == true { stop(.cap) }
     }
 
@@ -79,6 +94,18 @@ final class ClipRecorder {
         case .notDetermined: return await AVCaptureDevice.requestAccess(for: .audio)
         default: return false
         }
+    }
+}
+
+/// A bar that follows the microphone's loudness, so a dead mic shows as a flat one.
+struct LevelBar: View {
+    let recorder: ClipRecorder
+
+    var body: some View {
+        // Normal speech rarely passes ~0.3, so scale it up or the bar barely moves.
+        ProgressView(value: Double(min(1, recorder.level * 3)))
+            .frame(width: 96)
+            .accessibilityLabel("Microphone level")
     }
 }
 

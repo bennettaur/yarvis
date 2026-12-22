@@ -14,6 +14,8 @@
  * in recognition.
  */
 
+import { NO_SPEECH_MESSAGE } from "./microphone";
+
 /** Sample rate every speech model here works in. */
 export const SPEECH_SAMPLE_RATE = 16_000;
 
@@ -95,16 +97,49 @@ function resample(samples: Float32Array, from: number, to: number): Float32Array
 }
 
 /**
- * Decodes a recorded blob and re-encodes it as 16 kHz mono WAV. Decoding is the
- * platform's job — it already understands whatever the recorder produced.
+ * RMS (0..1) a recording has to reach somewhere to count as having sound in it.
+ * Far below quiet speech, so it only catches a muted, unrouted or wrong mic.
  */
-export async function toSpeechWav(recording: Blob): Promise<Blob> {
+const SILENCE_LEVEL = 0.001;
+
+/** Short enough that one word in a long recording isn't averaged away. */
+const LOUDNESS_WINDOW_SECONDS = 0.05;
+
+/** Whether no part of the samples is loud enough to be a working microphone. */
+export function isSilent(samples: Float32Array, sampleRate: number): boolean {
+  const size = Math.max(1, Math.round(sampleRate * LOUDNESS_WINDOW_SECONDS));
+  for (let start = 0; start < samples.length; start += size) {
+    const window = samples.subarray(start, start + size);
+    let sumSquares = 0;
+    for (const sample of window) sumSquares += sample * sample;
+    if (Math.sqrt(sumSquares / window.length) >= SILENCE_LEVEL) return false;
+  }
+  return true;
+}
+
+/** Decodes to 16 kHz mono. The platform already understands whatever was recorded. */
+async function decodeSpeech(audio: Blob): Promise<Float32Array> {
   const context = new AudioContext();
   try {
-    const decoded = await context.decodeAudioData(await recording.arrayBuffer());
-    const mono = toMono(decoded);
-    return encodeWav(resample(mono, decoded.sampleRate, SPEECH_SAMPLE_RATE), SPEECH_SAMPLE_RATE);
+    const decoded = await context.decodeAudioData(await audio.arrayBuffer());
+    return resample(toMono(decoded), decoded.sampleRate, SPEECH_SAMPLE_RATE);
   } finally {
     await context.close().catch(() => {});
   }
+}
+
+/** Re-encodes an audio file as 16 kHz mono WAV. */
+export async function toSpeechWav(audio: Blob): Promise<Blob> {
+  return encodeWav(await decodeSpeech(audio), SPEECH_SAMPLE_RATE);
+}
+
+/**
+ * `toSpeechWav` for a microphone recording. Rejects a silent one with a message
+ * for the user: some speech models make up text when given silence, and that
+ * would be sent as the user's own words.
+ */
+export async function recordingToSpeechWav(recording: Blob): Promise<Blob> {
+  const samples = await decodeSpeech(recording);
+  if (isSilent(samples, SPEECH_SAMPLE_RATE)) throw new Error(NO_SPEECH_MESSAGE);
+  return encodeWav(samples, SPEECH_SAMPLE_RATE);
 }
