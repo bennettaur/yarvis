@@ -5,6 +5,7 @@ mod agent_send;
 mod agent_sessions;
 mod claude_assets;
 mod claude_settings;
+mod env_files;
 mod files;
 mod git_fixture;
 mod hook_server;

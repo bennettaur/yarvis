@@ -179,6 +179,21 @@ extension YarvisClient {
         try await post(RepoActionResult.self, Self.repoPath(id, workspaceRepoId, "/\(action.rawValue)"))
     }
 
+    /// Fills the repo's env template from 1Password into its worktree. Waits
+    /// while the user answers 1Password's prompt.
+    public func fillWorkspaceEnv(id: String, repo workspaceRepoId: String) async throws -> WorkspaceEnvFile {
+        var req = try request("POST", Self.repoPath(id, workspaceRepoId, "/env"), body: .object([:]))
+        // Past the server's own 60 seconds for the prompt, so its reason is what shows.
+        req.timeoutInterval = 90
+        let (data, res) = try await session.data(for: req, delegate: SameOriginRedirects(origin: baseURL))
+        try checkAuthed(data, res)
+        return try Self.decode(WorkspaceEnvFile.self, data)
+    }
+
+    public func removeWorkspaceEnv(id: String, repo workspaceRepoId: String) async throws {
+        try await send("DELETE", Self.repoPath(id, workspaceRepoId, "/env"))
+    }
+
     // MARK: PRs
 
     public func detectWorkspacePrs(id: String) async throws -> DetectedPrs {

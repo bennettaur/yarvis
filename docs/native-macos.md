@@ -65,7 +65,8 @@ Native:
 - Workspaces: the list, the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
   with review comments, the editor, and each repo's Pull, Merge base and
-  Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`). A diff tab reads the file
+  Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`) and its
+  env file filled in from 1Password (`POST` and `DELETE …/repos/{id}/env`). A diff tab reads the file
   (`GET .../file`) beside its patch (`GET .../diff`) and rebuilds the old
   version by applying the patch in reverse (`reverseApplyPatch`), so it
   shows in the review's `ReviewCodeView`. When the file can't be read as

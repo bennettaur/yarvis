@@ -68,6 +68,17 @@ private struct RepoEditor: View {
             }
             script("Setup script", "Runs in each new worktree (e.g. install deps).", "bun install", field(\.setupScript, ""))
             script("Run script", "Command to start the service for testing.", "bun run dev", field(\.runScript, ""))
+            script("Env template",
+                   "One KEY=op://vault/item/field per line. Yarvis fills it in from 1Password when you press Fill in a workspace. Only references are saved, never values.",
+                   "API_KEY=op://Dev/my-service/api-key", field(\.envTemplate, ""))
+            HStack(alignment: .top) {
+                LabeledField(label: "Env file path") {
+                    TextField("", text: field(\.envPath, ""), prompt: Text(".env")).textFieldStyle(.roundedBorder)
+                }
+                LabeledField(label: "Remove env file after (minutes)") {
+                    TextField("", text: field(\.envTtlMinutes, ""), prompt: Text("blank keeps it until archive")).textFieldStyle(.roundedBorder)
+                }
+            }
             Toggle(isOn: field(\.pullIssues, false)) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Pull issues")
@@ -182,6 +193,7 @@ private struct RepoCard: View {
             HStack(spacing: 12) {
                 Text(repo.setupScript == nil ? "no setup" : "setup ✓")
                 Text(repo.runScript == nil ? "no run" : "run ✓")
+                if repo.envTemplate != nil { Text("env ✓") }
                 if repo.pullIssues == true { Text("issues ✓").foregroundStyle(.indigo) }
                 if let tracker = repo.tracker { Text("tickets: \(ReposRules.trackerLabel(tracker))") }
                 if let count = repo.playbooks?.count, count > 0 { Text("playbooks: \(count)") }

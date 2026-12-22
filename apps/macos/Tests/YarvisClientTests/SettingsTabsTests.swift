@@ -456,6 +456,20 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(try ReposRules.input(d).get().tracker == RepoTracker(provider: "github"))
     }
 
+    @Test func sendsTheEnvTemplateAndRefusesABadTimeLimit() throws {
+        var repo = Repo(id: "r", name: "n", owner: "o", repo: "r", cloneUrl: "u")
+        repo.envTemplate = "A=op://v/i/f"
+        repo.envTtlMinutes = 30
+        var d = ReposRules.Draft(repo)
+        let json = try ReposRules.input(d).get().json
+        #expect(json["envTemplate"] == .string("A=op://v/i/f"))
+        #expect(json["envPath"] == .null && json["envTtlMinutes"] == .number(30))
+        d.envTtlMinutes = "0"
+        #expect(throws: SettingsFormError("The env file's time limit must be a whole number of minutes, or blank.")) {
+            try ReposRules.input(d).get()
+        }
+    }
+
     @Test func togglingAVerificationCheckStartsFromTheDefaults() {
         #expect(!ReposRules.defaultSections.contains("flow") && !ReposRules.defaultSections.contains("repoVerify"))
         let picked = ReposRules.toggled(nil, "repoVerify")

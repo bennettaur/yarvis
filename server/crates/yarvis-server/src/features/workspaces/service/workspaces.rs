@@ -14,9 +14,9 @@ use super::remote::{
     RepoRemote, assert_safe_branch_name, parse_repo_remote, slugify, workspace_repo_folder,
 };
 use super::{
-    Repo, Workspace, WorkspaceDetail, WorkspaceError, WorkspaceExtraWorktree, WorkspaceForPr,
-    WorkspaceRepo, WorkspaceRepoDetail, WorkspaceRepoPr, WorkspaceRepoStatus, WorkspaceResult,
-    WorkspaceStatus, WorkspaceSummary, WorkspaceSummaryPr, is_unique_violation,
+    Repo, Workspace, WorkspaceDetail, WorkspaceEnvFile, WorkspaceError, WorkspaceExtraWorktree,
+    WorkspaceForPr, WorkspaceRepo, WorkspaceRepoDetail, WorkspaceRepoPr, WorkspaceRepoStatus,
+    WorkspaceResult, WorkspaceStatus, WorkspaceSummary, WorkspaceSummaryPr, is_unique_violation,
 };
 use crate::AppState;
 use crate::features::cc::{cc_project_dir_for, latest_session_file};
@@ -507,8 +507,9 @@ pub async fn get_workspace(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Workspa
     let wr_ids: Vec<Uuid> = wr_rows.iter().map(|r| r.id).collect();
     let repo_ids: Vec<Uuid> = wr_rows.iter().map(|r| r.repo_id).collect();
 
-    let (repos, prs, extras, tasks, issues) = if wr_rows.is_empty() {
+    let (repos, prs, extras, env_files, tasks, issues) = if wr_rows.is_empty() {
         (
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -528,6 +529,11 @@ pub async fn get_workspace(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Workspa
             sqlx::query_as::<_, WorkspaceExtraWorktree>(
                 "SELECT * FROM workspace_extra_worktrees WHERE workspace_repo_id = ANY($1)
                  ORDER BY created_at",
+            )
+            .bind(&wr_ids)
+            .fetch_all(db),
+            sqlx::query_as::<_, WorkspaceEnvFile>(
+                "SELECT * FROM workspace_env_files WHERE workspace_repo_id = ANY($1)",
             )
             .bind(&wr_ids)
             .fetch_all(db),
@@ -554,6 +560,10 @@ pub async fn get_workspace(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Workspa
                 .filter(|e| e.workspace_repo_id == wr.id)
                 .cloned()
                 .collect(),
+            env_file: env_files
+                .iter()
+                .find(|f| f.workspace_repo_id == wr.id)
+                .cloned(),
             repo,
             row: wr,
         });

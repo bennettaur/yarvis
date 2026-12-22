@@ -18,9 +18,10 @@ use yarvis_git::{GitError, file_diff, list_changed_files, list_files};
 
 use super::agent_sessions::{STOPPED_END_REASON, end_workspace_agent_sessions};
 use super::claude_session::agent_tab_session_key;
+use super::env_file::is_filled_env_file;
 use super::files::{
-    MAX_FILE_BYTES, WorktreeFile, WriteResult, has_control_characters, read_worktree_file,
-    write_worktree_file,
+    FILLED_SECRETS, MAX_FILE_BYTES, WorktreeFile, WriteResult, has_control_characters,
+    read_worktree_file, write_worktree_file,
 };
 use super::review_comments::check_worktree_path;
 use super::worktrees::{
@@ -160,6 +161,11 @@ async fn diff_route(
         .to_string();
     let target = target(&state, &wr_id, query.get("worktree")).await?;
     let git = state.workspaces.git();
+    // A filled env file is ignored by git when it is written, but the ignore
+    // rule can go away afterwards.
+    if is_filled_env_file(&target.path, &path) {
+        return Err(ApiError::bad_request(FILLED_SECRETS));
+    }
     let base = worktree_diff_base(git, &target).await.map_err(git_error)?;
     let patch = file_diff(git, &target.path, &base, &path)
         .await

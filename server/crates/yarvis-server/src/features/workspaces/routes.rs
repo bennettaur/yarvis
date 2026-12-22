@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::brief::{ResolveBriefInput, resolve_workspace_brief};
+use super::env_file::{fill_env_file, remove_env_file};
+use super::env_template::{EnvTemplate, check_env_path, check_ttl};
 use super::harnesses::{harness_user_launchable, is_valid_harness_id};
 use super::playbooks::{PlaybookInput, normalize_playbooks};
 use super::service::{
@@ -164,6 +166,38 @@ struct CreateRepoBody {
     tracker: Option<RepoTracker>,
     playbooks: Option<PlaybookInput>,
     verification_checks: Option<Vec<String>>,
+    /// `KEY=op://vault/item/field` lines; null clears it.
+    #[serde(default)]
+    env_template: Patch<String>,
+    /// Where the filled file goes; null is `.env`.
+    #[serde(default)]
+    env_path: Patch<String>,
+    /// Null keeps a filled file until archive.
+    #[serde(default)]
+    env_ttl_minutes: Patch<i32>,
+}
+
+/// Checks a repo's env settings. A template holding anything but references
+/// is refused here, before it can be stored.
+fn env_settings(
+    template: Patch<String>,
+    path: Patch<String>,
+    ttl_minutes: Patch<i32>,
+) -> ApiResult<service::EnvSettings> {
+    if let Patch::Value(text) = &template {
+        EnvTemplate::parse(text).map_err(ApiError::bad_request)?;
+    }
+    if let Patch::Value(path) = &path {
+        check_env_path(path).map_err(ApiError::bad_request)?;
+    }
+    if let Patch::Value(minutes) = &ttl_minutes {
+        check_ttl(*minutes).map_err(ApiError::bad_request)?;
+    }
+    Ok(service::EnvSettings {
+        template: template.into_option(),
+        path: path.into_option(),
+        ttl_minutes: ttl_minutes.into_option(),
+    })
 }
 
 fn validated_tracker(tracker: Option<RepoTracker>) -> ApiResult<Option<RepoTracker>> {
@@ -198,6 +232,7 @@ async fn create_repo(State(state): State<AppState>, body: Bytes) -> ApiResult<Re
             .verification_checks
             .map(verification_checks)
             .transpose()?,
+        env: env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
     };
     let repo = service::create_repo(db(&state)?, state.workspaces.root(), input)
         .await
@@ -259,6 +294,15 @@ struct UpdateRepoBody {
     min_builder_isolation: Patch<BuilderIsolation>,
     /// Whether the repo builds and tests on Linux.
     container_builds: Option<bool>,
+    /// `KEY=op://vault/item/field` lines; null clears it.
+    #[serde(default)]
+    env_template: Patch<String>,
+    /// Where the filled file goes; null is `.env`.
+    #[serde(default)]
+    env_path: Patch<String>,
+    /// Null keeps a filled file until archive.
+    #[serde(default)]
+    env_ttl_minutes: Patch<i32>,
 }
 
 async fn update_repo(
@@ -287,6 +331,7 @@ async fn update_repo(
         github_identity: body.github_identity,
         min_builder_isolation: body.min_builder_isolation.into_option(),
         container_builds: body.container_builds,
+        env: env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
     };
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());
@@ -369,6 +414,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/repos/{wr_id}/pull", post(repo_pull))
         .route("/{id}/repos/{wr_id}/merge-base", post(repo_merge_base))
         .route("/{id}/repos/{wr_id}/push", post(repo_push))
+        .route("/{id}/repos/{wr_id}/env", post(fill_env).delete(remove_env))
         .route("/{id}/tasks", post(link_task))
         .route("/{id}/tasks/{task_id}", delete(unlink_task))
         .route("/{id}/issues", post(link_issue).delete(unlink_issue))
@@ -671,6 +717,25 @@ async fn repo_push(
     let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
     let result = service::push_workspace_repo(&state, id, wr_id).await?;
     Ok(Json(json!(result)))
+}
+
+/// Fills the repo's env template from 1Password into its worktree. Answers
+/// with where the file is and when it goes, never what is in it.
+async fn fill_env(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
+    Ok(Json(json!(fill_env_file(&state, id, wr_id).await?)))
+}
+
+async fn remove_env(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
+    remove_env_file(&state, id, wr_id).await?;
+    Ok(Json(json!({"ok": true})))
 }
 
 #[derive(Deserialize)]

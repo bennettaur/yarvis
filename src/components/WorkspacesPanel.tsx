@@ -62,6 +62,7 @@ import BranchCombobox from "./workspaces/BranchCombobox";
 import LinkWorkModal from "./workspaces/LinkWorkModal";
 import { provisionActions, setupLogToAutoOpen } from "./workspaces/provisionActions";
 import { consumeProvision } from "./workspaces/provisionStream";
+import WorkspaceEnvControl from "./workspaces/WorkspaceEnvControl";
 import WorkspaceFileDiff from "./workspaces/WorkspaceFileDiff";
 import WorkspaceNameHeading from "./workspaces/WorkspaceNameHeading";
 import WorkspacePrBadges from "./workspaces/WorkspacePrBadges";
@@ -1380,6 +1381,9 @@ function WorkspaceDetailView({
                 >
                   Run
                 </button>
+              )}
+              {!detail.codeInContainer && provisioned && wr.status === "ready" && (
+                <WorkspaceEnvControl workspaceId={detail.id} repo={wr} onChanged={load} />
               )}
               {wr.status === "error" && (
                 <button

@@ -105,6 +105,9 @@ describe("repoPrRef", () => {
     githubIdentity: "user",
     minBuilderIsolation: null,
     containerBuilds: false,
+    envTemplate: null,
+    envPath: null,
+    envTtlMinutes: null,
     createdAt: "",
     updatedAt: "",
   };

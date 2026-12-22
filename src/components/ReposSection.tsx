@@ -47,6 +47,10 @@ interface Draft {
   /** "" means no floor. */
   minBuilderIsolation: "" | BuilderIsolation;
   containerBuilds: boolean;
+  envTemplate: string;
+  envPath: string;
+  /** As typed; "" keeps the file until archive. */
+  envTtlMinutes: string;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -72,6 +76,9 @@ function blankDraft(): Draft {
     githubIdentity: "user",
     minBuilderIsolation: "",
     containerBuilds: false,
+    envTemplate: "",
+    envPath: "",
+    envTtlMinutes: "",
   };
 }
 
@@ -93,6 +100,9 @@ function draftFromRepo(r: Repo): Draft {
     githubIdentity: r.githubIdentity ?? "user",
     minBuilderIsolation: r.minBuilderIsolation ?? "",
     containerBuilds: r.containerBuilds ?? false,
+    envTemplate: r.envTemplate ?? "",
+    envPath: r.envPath ?? "",
+    envTtlMinutes: r.envTtlMinutes?.toString() ?? "",
   };
 }
 
@@ -184,6 +194,11 @@ export default function ReposSection() {
         setError("Pick at least one verification check, or use Yarvis's defaults");
         return;
       }
+      const envTtl = draft.envTtlMinutes.trim();
+      if (envTtl && !/^[1-9]\d*$/.test(envTtl)) {
+        setError("The env file's time limit must be a whole number of minutes, or blank.");
+        return;
+      }
       const payload: CreateRepoInput = {
         cloneUrl: draft.cloneUrl.trim(),
         name: draft.name.trim() || undefined,
@@ -193,6 +208,9 @@ export default function ReposSection() {
         tracker: tracker.tracker,
         playbooks: draft.playbooks,
         verificationChecks: draft.verificationChecks,
+        envTemplate: draft.envTemplate.trim() || null,
+        envPath: draft.envPath.trim() || null,
+        envTtlMinutes: envTtl ? Number(envTtl) : null,
       };
       if (draft.id) {
         await updateRepo(draft.id, {
@@ -330,6 +348,32 @@ function DraftEditor({
         value={draft.runScript}
         setValue={(v) => setDraft((d) => ({ ...d, runScript: v }))}
       />
+      <ScriptEditor
+        label="Env template"
+        helper="One KEY=op://vault/item/field per line. Yarvis fills it in from 1Password when you press Fill in a workspace. Only references are saved, never values."
+        placeholder="API_KEY=op://Dev/my-service/api-key"
+        value={draft.envTemplate}
+        setValue={(v) => setDraft((d) => ({ ...d, envTemplate: v }))}
+      />
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <Labeled label="Env file path">
+          <input
+            value={draft.envPath}
+            placeholder=".env"
+            onChange={(e) => setDraft((d) => ({ ...d, envPath: e.target.value }))}
+            className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
+          />
+        </Labeled>
+        <Labeled label="Remove env file after (minutes)">
+          <input
+            value={draft.envTtlMinutes}
+            inputMode="numeric"
+            placeholder="blank keeps it until archive"
+            onChange={(e) => setDraft((d) => ({ ...d, envTtlMinutes: e.target.value }))}
+            className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
+          />
+        </Labeled>
+      </div>
 
       <label className="mt-4 flex items-start gap-2 text-sm text-zinc-300">
         <input
@@ -658,6 +702,7 @@ function RepoCard({
       <div className="mt-2 flex gap-3 text-xs text-zinc-500">
         <span>{repo.setupScript ? "setup ✓" : "no setup"}</span>
         <span>{repo.runScript ? "run ✓" : "no run"}</span>
+        {repo.envTemplate && <span>env ✓</span>}
         {repo.pullIssues && <span className="text-indigo-400">issues ✓</span>}
         {repo.tracker && <span>tickets: {trackerLabel(repo.tracker)}</span>}
         {playbookCount > 0 && <span>playbooks: {playbookCount}</span>}

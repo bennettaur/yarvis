@@ -127,3 +127,38 @@ describe("ReposSection container setup", () => {
     await waitFor(() => host.textContent?.includes("Container setup") ?? false, "the field");
   });
 });
+
+describe("ReposSection env template", () => {
+  it("saves the template, and blanks as null", async () => {
+    listed = {
+      ...REPO,
+      envTemplate: "A=op://v/i/f",
+      envPath: "app/.env",
+      envTtlMinutes: 30,
+    } as unknown as Repo;
+    const { host } = await mountWithRepo();
+    expect(host.textContent).toContain("env ✓");
+    button(host, "Edit")?.click();
+    await waitFor(() => button(host, "Save") !== undefined, "the edit form");
+    button(host, "Save")?.click();
+    await waitFor(() => updates.length === 1, "the update call");
+    expect(updates[0]?.input).toMatchObject({
+      envTemplate: "A=op://v/i/f",
+      envPath: "app/.env",
+      envTtlMinutes: 30,
+    });
+    unmount();
+
+    listed = REPO;
+    const blank = await mountWithRepo();
+    button(blank.host, "Edit")?.click();
+    await waitFor(() => button(blank.host, "Save") !== undefined, "the edit form");
+    button(blank.host, "Save")?.click();
+    await waitFor(() => updates.length === 2, "the second update");
+    expect(updates[1]?.input).toMatchObject({
+      envTemplate: null,
+      envPath: null,
+      envTtlMinutes: null,
+    });
+  });
+});

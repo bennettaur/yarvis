@@ -536,7 +536,7 @@ copy of the app, or for debugging.
 | `YARVIS_WORKSPACES_ROOT` | Where workspace clones and worktrees go. Default `~/dev/yarvis-workspaces`. |
 | `YARVIS_DATABASE_URL` | The Postgres database the server uses. Wins over `[database] url` in `server.toml`. |
 | `YARVIS_CLAUDE_COMMAND` | Overrides `agentCommand` |
-| `YARVIS_OP_BIN` | Path to the 1Password `op` binary |
+| `YARVIS_OP_BIN` | Path to the 1Password `op` binary, for the secret store and for [env templates](features/workspaces.md#secrets-from-1password) |
 | `YARVIS_INSTANCE` | Names this process as a secondary instance. Use `bun run dev:instance` instead of setting this by hand. |
 | `YARVIS_BACKGROUND_WORKERS` | `1` or `0`: whether this instance runs the pollers, jobs and Telegram bot |
 | `YARVIS_GITHUB_CLIENT_ID` | The OAuth App that **Sign in with GitHub** uses, in place of the built-in one. The app needs **Enable Device Flow** ticked. |

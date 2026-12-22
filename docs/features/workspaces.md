@@ -10,6 +10,7 @@ waiting on you.
 On this page:
 
 - [Set up](#set-up)
+- [Secrets from 1Password](#secrets-from-1password)
 - [Create a workspace](#create-a-workspace) and [what provisioning does](#what-provisioning-does)
 - [Add a repo to a workspace](#add-a-repo-to-a-workspace)
 - [The agent tab](#the-agent-tab)
@@ -30,6 +31,9 @@ On this page:
      `bun install`.
    - **Run script** (optional). It adds a **Run** button that starts the app,
      for example `bun run dev`.
+   - **Env template** (optional). It adds a button that fills an env file with
+     secrets from 1Password. See
+     [Secrets from 1Password](#secrets-from-1password).
    - **Pull issues**. Tick it to show the repo's issues on the Issues tab.
    - **Playbooks** (optional). See [Repo playbooks](#repo-playbooks).
    - **Verification checks** (optional). The verification report checks its
@@ -48,6 +52,61 @@ On this page:
 
 Workspaces keep their clones and worktrees under `~/dev/yarvis-workspaces`.
 Set the `YARVIS_WORKSPACES_ROOT` environment variable to use another folder.
+
+### Secrets from 1Password
+
+A repo can have an env template, so its workspaces don't need a hand-made
+`.env`. Under **Settings → Repositories**, write one line per variable:
+
+```
+API_KEY=op://Dev/my-service/api-key
+export DATABASE_URL="{{ op://Dev/my-service/database/url }}"
+```
+
+- Each value has to be one 1Password
+  [secret reference](https://www.1password.dev/cli/secret-reference-syntax/).
+  Yarvis refuses to save anything else, such as a plain value or a reference
+  inside a longer string, so a secret can't end up in the template. Plain
+  settings like a port belong in the run script or a committed file. A `$VAR`
+  in a reference is refused too.
+- **Env file path** is where the file goes in the worktree. The default is
+  `.env`.
+- **Remove env file after (minutes)** is an optional time limit, up to a week.
+
+You need the 1Password CLI, set up as in
+[Configuration](../configuration.md#1password-instead-of-the-keychain).
+Where Yarvis keeps its own secrets doesn't matter.
+
+In the workspace, press **Fill .env** beside the repo. 1Password asks you to
+approve, then Yarvis writes the file. Nothing is read from 1Password until
+you press it, and the assistant has no tool that does it. **Refill** reads the
+values again, and **Remove secrets** deletes the file.
+
+**The filled file holds the secrets in plain text.** Anything that can read
+the worktree can read it, which includes the workspace's coding agent and
+whatever you run there. Fill it only when you need it, and use a time limit.
+What Yarvis does about it:
+
+- The file is readable only by you (mode 0600). Values are never logged, saved
+  in the database or shown in the app: the editor and the diff view refuse
+  the file. A terminal still prints it if you ask it to.
+- Git has to ignore the path. If it doesn't, or the file is tracked, Yarvis
+  refuses and asks you to add it to `.gitignore`.
+- A file that is already there and that Yarvis didn't write is never
+  overwritten. Yarvis knows its own file by the first line. Don't add your own
+  lines to that file: a refill replaces it.
+- Archiving removes the file first, even when the archive then stops on
+  uncommitted work. A file past its time limit is removed within about a
+  minute, or when Yarvis next starts if it wasn't running.
+
+Values are quoted so dotenv libraries and `source .env` read them back
+unchanged. A value that holds a single quote together with a double quote,
+backslash, `$` or backtick can't be written safely, and Yarvis says which
+variable it was. `docker run --env-file` doesn't strip quotes, so it sees them
+as part of the value.
+
+Only the repo's own worktree is filled, not worktrees an agent added beside
+it. A workspace whose code runs in a container has no worktree to fill.
 
 ### Repo playbooks
 

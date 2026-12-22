@@ -21,6 +21,12 @@ public struct Repo: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var playbooks: [String: String]?
     /// The verification sections its PRs run when none are picked; nil for Yarvis's defaults.
     public var verificationChecks: [String]?
+    /// `KEY=op://vault/item/field` lines, filled in from 1Password on request.
+    public var envTemplate: String?
+    /// Where the filled file goes in a worktree; nil for `.env`.
+    public var envPath: String?
+    /// Minutes until a filled file is removed; nil keeps it until archive.
+    public var envTtlMinutes: Int?
 
     /// `owner/repo`, as the repo checklist shows it.
     public var fullName: String { "\(owner)/\(repo)" }
@@ -86,6 +92,17 @@ public struct WorkspaceRepoDetail: Codable, Sendable, Identifiable, Equatable, H
     public var prs: [WorkspaceRepoPr]?
     public var prsPolledAt: String?
     public var prsPollError: String?
+    /// The env file Yarvis filled in from 1Password, if any.
+    public var envFile: WorkspaceEnvFile?
+}
+
+/// An env file filled in from 1Password. Its values never reach the app.
+public struct WorkspaceEnvFile: Codable, Sendable, Equatable, Hashable {
+    /// Relative to the worktree.
+    public var path: String
+    public var writtenAt: String
+    /// When Yarvis removes it; nil keeps it until archive.
+    public var expiresAt: String?
 }
 
 /// One of the user's tasks (`/api/tasks`).

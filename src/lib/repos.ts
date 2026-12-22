@@ -106,6 +106,12 @@ export interface Repo {
   minBuilderIsolation: BuilderIsolation | null;
   /** Whether the repo builds and tests on Linux, which container builds need. */
   containerBuilds: boolean;
+  /** `KEY=op://vault/item/field` lines, filled in from 1Password on request; null for none. */
+  envTemplate: string | null;
+  /** Where the filled file goes in a worktree; null for `.env`. */
+  envPath: string | null;
+  /** Minutes until a filled file is removed; null keeps it until archive. */
+  envTtlMinutes: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -126,6 +132,9 @@ export interface CreateRepoInput {
   tracker?: RepoTracker | null;
   playbooks?: RepoPlaybooks;
   verificationChecks?: ReportSection[] | null;
+  envTemplate?: string | null;
+  envPath?: string | null;
+  envTtlMinutes?: number | null;
 }
 
 export interface UpdateRepoInput {
@@ -140,6 +149,9 @@ export interface UpdateRepoInput {
   githubIdentity?: GithubIdentity;
   minBuilderIsolation?: BuilderIsolation | null;
   containerBuilds?: boolean;
+  envTemplate?: string | null;
+  envPath?: string | null;
+  envTtlMinutes?: number | null;
 }
 
 /**

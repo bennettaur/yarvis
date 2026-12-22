@@ -77,6 +77,17 @@ export interface WorkspaceRepoDetail {
   /** When the poller last searched the repo's branches for PRs; null if never. */
   prsPolledAt?: string | null;
   prsPollError?: string | null;
+  /** The env file Yarvis filled in from 1Password; null when there is none. */
+  envFile?: WorkspaceEnvFile | null;
+}
+
+/** An env file filled in from 1Password. Its values never reach the UI. */
+export interface WorkspaceEnvFile {
+  /** Relative to the worktree. */
+  path: string;
+  writtenAt: string;
+  /** When Yarvis removes it; null keeps it until archive. */
+  expiresAt: string | null;
 }
 
 export interface WorkspaceDetail extends Workspace {
@@ -446,6 +457,32 @@ export async function workspaceRepoSync(
   const res = await sidecarFetch(`/api/workspaces/${workspaceId}/repos/${workspaceRepoId}/sync`);
   if (!res.ok) return readError(res, "load sync status");
   return res.json();
+}
+
+/**
+ * Fills the repo's env template from 1Password into its worktree. Waits while
+ * the user answers 1Password's prompt.
+ */
+export async function fillWorkspaceEnv(
+  workspaceId: string,
+  workspaceRepoId: string,
+): Promise<WorkspaceEnvFile> {
+  const res = await sidecarFetch(`/api/workspaces/${workspaceId}/repos/${workspaceRepoId}/env`, {
+    method: "POST",
+  });
+  if (!res.ok) return readError(res, "fill env file");
+  return res.json();
+}
+
+/** Removes the env file Yarvis filled in. */
+export async function removeWorkspaceEnv(
+  workspaceId: string,
+  workspaceRepoId: string,
+): Promise<void> {
+  const res = await sidecarFetch(`/api/workspaces/${workspaceId}/repos/${workspaceRepoId}/env`, {
+    method: "DELETE",
+  });
+  if (!res.ok) return readError(res, "remove env file");
 }
 
 /** A button beside a workspace repo's push/pull counts. */

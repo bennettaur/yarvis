@@ -877,6 +877,12 @@ public func runScript(_ repo: WorkspaceRepoDetail) -> String? {
     return script
 }
 
+/// The label of a ready repo's env button, or nil when it has no template.
+public func envFillLabel(_ repo: WorkspaceRepoDetail) -> String? {
+    guard repo.isReady, let template = repo.repo.envTemplate, !template.isEmpty else { return nil }
+    return repo.envFile == nil ? "Fill \(repo.repo.envPath ?? ".env")" : "Refill"
+}
+
 /// What a run terminal types once its shell is up: the script, only when
 /// `pty_exists` said no session was running. A running one, or no answer,
 /// types nothing, since running the script twice is worse than the user typing it.

@@ -1068,6 +1068,18 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
         #expect(runSessionId("wr1") == "ws-run:wr1")
     }
 
+    @Test func onlyAReadyRepoWithATemplateOffersToFillItsEnv() {
+        var repo = repoDetail("wr1")
+        repo.status = "ready"
+        #expect(envFillLabel(repo) == nil)
+        repo.repo.envTemplate = "A=op://v/i/f"
+        #expect(envFillLabel(repo) == "Fill .env")
+        repo.envFile = WorkspaceEnvFile(path: ".env", writtenAt: "2026-01-01T00:00:00Z")
+        #expect(envFillLabel(repo) == "Refill")
+        repo.status = "removed"
+        #expect(envFillLabel(repo) == nil)
+    }
+
     @Test func theScriptIsTypedOnlyIntoAShellKnownToBeNew() {
         #expect(runInitialCommand(script: "bun run dev", sessionExists: false) == "bun run dev")
         #expect(runInitialCommand(script: "bun run dev", sessionExists: true) == nil)

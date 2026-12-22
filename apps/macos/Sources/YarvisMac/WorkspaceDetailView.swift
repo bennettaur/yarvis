@@ -198,6 +198,7 @@ private struct RepoChip: View {
                         .controlSize(.small)
                         .help(script)
                 }
+                if model.detail?.status == "active" { EnvControl(model: model, repo: repo) }
             }
             if repo.status == "error" {
                 Button("Setup log") { model.openTab(.setupLog(repo: repo.id)) }
@@ -209,6 +210,47 @@ private struct RepoChip: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// Fills a repo's env template from 1Password into its worktree, and removes
+/// the file again. Shows where the file is, never what is in it.
+private struct EnvControl: View {
+    let model: WorkspaceDetailModel
+    let repo: WorkspaceRepoDetail
+    @State private var filling: Bool?
+    @State private var error: String?
+
+    var body: some View {
+        if let file = repo.envFile {
+            Text("\(file.path) filled\(expiry(file))").font(.caption).foregroundStyle(.secondary)
+        }
+        if let label = envFillLabel(repo) {
+            Button(filling == true ? "Waiting for 1Password…" : label) { run(fill: true) }
+                .buttonStyle(.borderless).controlSize(.small)
+                .disabled(filling != nil)
+                .help("Reads this repo's env template from 1Password and writes it into the worktree. Anything running there, coding agents included, can read the file.")
+        }
+        if repo.isReady && repo.envFile != nil {
+            Button(filling == false ? "Removing…" : "Remove secrets") { run(fill: false) }
+                .buttonStyle(.borderless).controlSize(.small)
+                .disabled(filling != nil)
+        }
+        if let error { Text(error).font(.caption).foregroundStyle(.red) }
+    }
+
+    private func expiry(_ file: WorkspaceEnvFile) -> String {
+        guard let at = file.expiresAt.flatMap(parseISODate) else { return "" }
+        return ", removed " + at.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+    }
+
+    private func run(fill: Bool) {
+        filling = fill
+        error = nil
+        Task {
+            defer { filling = nil }
+            error = await model.changeEnv(repo: repo.id, fill: fill)
+        }
     }
 }
 

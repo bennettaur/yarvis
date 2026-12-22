@@ -327,6 +327,9 @@ public struct RepoInput: Sendable, Equatable {
     public var playbooks: [String: String]
     /// Nil keeps Yarvis's default checks.
     public var verificationChecks: [String]?
+    public var envTemplate: String?
+    public var envPath: String?
+    public var envTtlMinutes: Int?
 
     var json: JSONValue {
         var o: [String: JSONValue] = [
@@ -337,6 +340,9 @@ public struct RepoInput: Sendable, Equatable {
             "tracker": tracker?.json ?? .null,
             "playbooks": .object(playbooks.mapValues(JSONValue.string)),
             "verificationChecks": verificationChecks.map { .array($0.map(JSONValue.string)) } ?? .null,
+            "envTemplate": optionalString(envTemplate),
+            "envPath": optionalString(envPath),
+            "envTtlMinutes": envTtlMinutes.map { .number(Double($0)) } ?? .null,
         ]
         if let name { o["name"] = .string(name) }
         return .object(o)

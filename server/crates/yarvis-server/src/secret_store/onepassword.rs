@@ -31,8 +31,8 @@
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{SecretBackend, SecretError};
@@ -241,7 +241,31 @@ enum Detail {
 /// With no template to send, stdin is closed rather than left open, so `op`
 /// fails instead of waiting on a prompt when it cannot reach the desktop app.
 fn run_op(args: &[String], stdin_data: Option<&str>, detail: Detail) -> Result<Outcome, String> {
-    let mut child = Command::new(op_bin())
+    let (status, stdout, stderr) = run_op_raw(op_bin(), args, stdin_data)?;
+    if status.success() {
+        return Ok(Outcome::Ok(stdout));
+    }
+    if vault_not_found(&stderr) {
+        return Ok(Outcome::MissingVault);
+    }
+    if item_not_found(&stderr) {
+        return Ok(Outcome::MissingItem);
+    }
+    let message = stderr.trim();
+    Err(match (detail, message.is_empty()) {
+        (Detail::Show, false) => format!("1Password: {message}"),
+        _ => format!("the 1Password CLI failed ({status})"),
+    })
+}
+
+/// [`run_op`] without the reading of its outcome: the exit status, stdout
+/// and stderr.
+fn run_op_raw(
+    bin: OsString,
+    args: &[String],
+    stdin_data: Option<&str>,
+) -> Result<(ExitStatus, String, String), String> {
+    let mut child = Command::new(bin)
         .args(args)
         .stdin(if stdin_data.is_some() {
             Stdio::piped()
@@ -295,21 +319,44 @@ fn run_op(args: &[String], stdin_data: Option<&str>, detail: Detail) -> Result<O
     if let Some(mut pipe) = child.stderr.take() {
         let _ = pipe.read_to_string(&mut stderr);
     }
+    Ok((status, stdout, stderr))
+}
 
-    if status.success() {
-        return Ok(Outcome::Ok(stdout));
+/// Reads the value of each `op://` reference, in order, with one `op inject`
+/// call and so one authorization prompt. The values come back over a pipe;
+/// `op` writes no file. `bin` replaces the usual `op` in tests.
+///
+/// A random separator goes around each value, so a value with line breaks or
+/// quotes in it is still read whole. The references must be checked already
+/// (`env_template`): anything else in them would become part of the template.
+///
+/// No error carries `op`'s stdout. Its stderr is shown, since `op` was handed
+/// only references, but not when stdout already held values.
+pub fn read_references(bin: Option<PathBuf>, references: &[&str]) -> Result<Vec<String>, String> {
+    let separator = format!("--{}--", uuid::Uuid::new_v4().simple());
+    let mut template = separator.clone();
+    for reference in references {
+        template.push_str(&format!("{{{{ {reference} }}}}{separator}"));
     }
-    if vault_not_found(&stderr) {
-        return Ok(Outcome::MissingVault);
+    let bin = bin.map_or_else(op_bin, OsString::from);
+    let (status, stdout, stderr) = run_op_raw(bin, &["inject".to_string()], Some(&template))?;
+    if !status.success() {
+        let message = stderr.trim();
+        return Err(if message.is_empty() || !stdout.is_empty() {
+            format!("the 1Password CLI failed ({status})")
+        } else {
+            format!("1Password: {message}")
+        });
     }
-    if item_not_found(&stderr) {
-        return Ok(Outcome::MissingItem);
+    let parts: Vec<&str> = stdout.split(separator.as_str()).collect();
+    // The text before the first separator and after the last isn't a value.
+    if parts.len() != references.len() + 2 {
+        return Err("the 1Password CLI answered in a form Yarvis can't read".into());
     }
-    let message = stderr.trim();
-    Err(match (detail, message.is_empty()) {
-        (Detail::Show, false) => format!("1Password: {message}"),
-        _ => format!("the 1Password CLI failed ({status})"),
-    })
+    Ok(parts[1..=references.len()]
+        .iter()
+        .map(|value| value.to_string())
+        .collect())
 }
 
 fn no_such_vault(item: &ItemRef) -> String {
