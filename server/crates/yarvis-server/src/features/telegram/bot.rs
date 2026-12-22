@@ -362,7 +362,9 @@ async fn report_refusal(
     let (kind, reply) = match refusal {
         CodeRefusal::BadCode { remaining_attempts } => (
             SecurityEventType::Failed,
-            format!("❌ Invalid code. {remaining_attempts} attempt(s) left before lockout."),
+            format!(
+                "❌ Invalid or already used code. {remaining_attempts} attempt(s) left before lockout."
+            ),
         ),
         CodeRefusal::LockedOut { retry_after_ms } => {
             let minutes = (retry_after_ms + 59_999) / 60_000;
@@ -378,7 +380,7 @@ async fn report_refusal(
 }
 
 /// Publishes the server on the user's tailnet. It makes the machine reachable
-/// from others, so it needs an unused code even while the chat is unlocked,
+/// from others, so it needs a code of its own even while the chat is unlocked,
 /// and is refused when OTP is off.
 async fn handle_tailscale(
     bot: &Bot,
@@ -412,11 +414,13 @@ async fn handle_tailscale(
         return report_refusal(bot, api, chat_id, refusal, now).await;
     }
     bot.log_security(SecurityEventType::Tailscale, chat_id, now);
-    api.send_message(chat_id, "🌐 Connecting to Tailscale…")
-        .await?;
+    // Best effort: the code is spent, so carry on even if this isn't sent.
+    let _ = api
+        .send_message(chat_id, "🌐 Connecting to Tailscale…")
+        .await;
 
-    let port = bot.state.config.server.bind.port();
-    let reply = match bot.state.telegram.tailscale.publish(port).await {
+    let bind = bot.state.config.server.bind;
+    let reply = match bot.state.telegram.tailscale.publish(bind).await {
         Ok(host) => {
             let mut reply = format!("✅ Yarvis is on your tailnet at https://{host}");
             if !host_allowed(&bot.state, &host) {

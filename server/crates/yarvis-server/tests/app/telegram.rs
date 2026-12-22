@@ -237,7 +237,7 @@ mod handle_unlock {
         .await
         .unwrap();
         assert_eq!(client.deleted(), [(CHAT, 7)]);
-        assert!(client.last().contains("Invalid code"));
+        assert!(client.last().contains("Invalid or already used code"));
     }
 
     #[tokio::test]
@@ -265,6 +265,8 @@ mod tailscale {
     use yarvis_server::features::telegram::tailscale::Tailscale;
 
     /// A CLI that starts disconnected, connects on `up`, and records its calls.
+    /// Files in `dir` change it: `up` starts it connected, `needs_login` signed
+    /// out, and `serve_fails` makes publishing fail.
     fn fake_cli(dir: &Path, serve_status: &str) -> Tailscale {
         let dir_path = dir.display();
         let temp = dir.join("tailscale.tmp");
@@ -275,11 +277,15 @@ mod tailscale {
 echo "$*" >> '{dir_path}/calls'
 case "$*" in
   "status --json")
-    if [ -e '{dir_path}/up' ]; then state=Running; else state=Stopped; fi
+    state=Stopped
+    [ -e '{dir_path}/up' ] && state=Running
+    [ -e '{dir_path}/needs_login' ] && state=NeedsLogin
     echo "{{\"BackendState\":\"$state\",\"Self\":{{\"DNSName\":\"mac.tail1.ts.net.\"}}}}" ;;
   up) touch '{dir_path}/up' ;;
   "serve status --json") echo '{serve_status}' ;;
+  "serve --bg "*) [ -e '{dir_path}/serve_fails' ] && {{ echo 'no HTTPS here' >&2; exit 1; }} ;;
 esac
+exit 0
 "#
             ),
         )
@@ -312,17 +318,20 @@ esac
     async fn connects_and_serves_the_servers_port_with_a_code_while_locked() {
         let dir = tempfile::tempdir().unwrap();
         let client = FakeClient::default();
-        let bot = bot_with_cli(Some(gate()), dir.path(), "{}").await;
+        let mut bot = bot_with_cli(Some(gate()), dir.path(), "{}").await;
+        let mut config = Config::default();
+        config.server.bind.set_port(7421);
+        bot.state.config = config.into();
         handle_message(&bot, &client, &msg_with_id(&command(now()), 42)).await;
 
         assert_eq!(
             calls(dir.path()),
             [
+                "serve status --json",
                 "status --json",
                 "up",
                 "status --json",
-                "serve status --json",
-                "serve --bg 7878"
+                "serve --bg 7421"
             ]
         );
         assert!(client.last().contains("https://mac.tail1.ts.net"));
@@ -333,6 +342,54 @@ esac
         let events = bot.state.telegram.security_events_since(0.0);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, SecurityEventType::Tailscale);
+    }
+
+    #[tokio::test]
+    async fn doesnt_reconnect_a_connected_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("up"), "").unwrap();
+        let client = FakeClient::default();
+        let bot = bot_with_cli(Some(gate()), dir.path(), "{}").await;
+        handle_message(&bot, &client, &msg(&command(now()))).await;
+        assert_eq!(
+            calls(dir.path()),
+            ["serve status --json", "status --json", "serve --bg 7878"]
+        );
+    }
+
+    #[tokio::test]
+    async fn asks_the_user_to_sign_in_rather_than_waiting_on_up() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("needs_login"), "").unwrap();
+        let client = FakeClient::default();
+        let bot = bot_with_cli(Some(gate()), dir.path(), "{}").await;
+        handle_message(&bot, &client, &msg(&command(now()))).await;
+        assert!(client.last().contains("sign in"));
+        assert_eq!(calls(dir.path()), ["serve status --json", "status --json"]);
+    }
+
+    #[tokio::test]
+    async fn reports_the_clis_error_when_serving_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("serve_fails"), "").unwrap();
+        let client = FakeClient::default();
+        let bot = bot_with_cli(Some(gate()), dir.path(), "{}").await;
+        handle_message(&bot, &client, &msg(&command(now()))).await;
+        assert_eq!(
+            client.last(),
+            "⚠️ `tailscale serve --bg 7878` failed: no HTTPS here"
+        );
+    }
+
+    #[tokio::test]
+    async fn doesnt_connect_while_a_saved_funnel_would_go_public() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = FakeClient::default();
+        let funnel = r#"{"AllowFunnel":{"mac.tail1.ts.net:8443":true}}"#;
+        let bot = bot_with_cli(Some(gate()), dir.path(), funnel).await;
+        handle_message(&bot, &client, &msg(&command(now()))).await;
+        assert!(client.last().contains("Funnel"));
+        assert_eq!(calls(dir.path()), ["serve status --json"]);
     }
 
     #[tokio::test]
@@ -361,7 +418,7 @@ esac
         handle_message(&bot, &client, &msg("/tailscale")).await;
         assert!(client.last().contains("Usage: /tailscale"));
         handle_message(&bot, &client, &msg(&format!("/tailscale {code}"))).await;
-        assert!(client.last().contains("Invalid code"));
+        assert!(client.last().contains("Invalid or already used code"));
         assert!(calls(dir.path()).is_empty());
     }
 
@@ -382,7 +439,11 @@ esac
         let taken = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"mac.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}"#;
         let bot = bot_with_cli(Some(gate()), dir.path(), taken).await;
         handle_message(&bot, &client, &msg(&command(now()))).await;
-        assert!(client.last().contains("already serves something else"));
+        assert!(
+            client
+                .last()
+                .contains("already serves http://127.0.0.1:3000")
+        );
         assert!(
             !calls(dir.path())
                 .iter()

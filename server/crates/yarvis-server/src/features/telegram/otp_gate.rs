@@ -37,11 +37,9 @@ struct ChatState {
     unlocked_until: Option<i64>,
     failures: u32,
     locked_until: Option<i64>,
-    /// Lockouts since the last successful unlock, so each one lasts longer.
+    /// Lockouts since the last accepted code, so each one lasts longer.
     /// A flat lockout lets a persistent attacker grind at a constant rate.
     lockouts: u32,
-    /// Codes accepted lately and when, so `authorize` can refuse them.
-    used_codes: Vec<(String, i64)>,
 }
 
 pub struct OtpGate {
@@ -50,6 +48,10 @@ pub struct OtpGate {
     max_failures: u32,
     lockout_ms: i64,
     chats: Mutex<HashMap<i64, ChatState>>,
+    /// Codes accepted lately and when. A code works once, so one seen in a
+    /// `/tailscale` message can't then unlock the chat. Kept for the gate, not
+    /// per chat, because every chat shares the secret.
+    used_codes: Mutex<Vec<(String, i64)>>,
 }
 
 impl OtpGate {
@@ -60,6 +62,7 @@ impl OtpGate {
             max_failures: options.max_failures.unwrap_or(DEFAULT_MAX_FAILURES),
             lockout_ms: options.lockout_ms.unwrap_or(DEFAULT_LOCKOUT_MS),
             chats: Mutex::default(),
+            used_codes: Mutex::default(),
         }
     }
 
@@ -85,30 +88,23 @@ impl OtpGate {
     pub fn unlock(&self, chat_id: i64, code: &str, now: i64) -> Result<i64, CodeRefusal> {
         let mut chats = self.chats();
         let chat = chats.entry(chat_id).or_default();
-        self.check_code(chat, code, now, false)?;
+        self.check_code(chat, code, now)?;
         let until = now + self.window_ms;
         chat.unlocked_until = Some(until);
         Ok(until)
     }
 
     /// Checks a code for one action, whether or not the chat is unlocked, and
-    /// leaves the window as it is. The code must not have been accepted
-    /// before, so one that unlocked the chat can't also approve the action.
+    /// leaves the window as it is.
     pub fn authorize(&self, chat_id: i64, code: &str, now: i64) -> Result<(), CodeRefusal> {
         let mut chats = self.chats();
-        self.check_code(chats.entry(chat_id).or_default(), code, now, true)
+        self.check_code(chats.entry(chat_id).or_default(), code, now)
     }
 
     /// A lockout answers before any crypto, so racing guesses doesn't make
     /// brute force cheaper. A correct code clears the failure count; a wrong
     /// one counts towards the lockout.
-    fn check_code(
-        &self,
-        chat: &mut ChatState,
-        code: &str,
-        now: i64,
-        refuse_used: bool,
-    ) -> Result<(), CodeRefusal> {
+    fn check_code(&self, chat: &mut ChatState, code: &str, now: i64) -> Result<(), CodeRefusal> {
         if let Some(locked_until) = chat.locked_until.filter(|&t| t > now) {
             return Err(CodeRefusal::LockedOut {
                 retry_after_ms: locked_until - now,
@@ -116,14 +112,13 @@ impl OtpGate {
         }
 
         let code = code.trim();
-        chat.used_codes.retain(|(_, at)| now - at < USED_CODE_MS);
-        let used = refuse_used && chat.used_codes.iter().any(|(c, _)| c == code);
+        let mut used_codes = self.used_codes.lock().unwrap_or_else(|e| e.into_inner());
+        used_codes.retain(|(_, at)| now - at < USED_CODE_MS);
+        let used = used_codes.iter().any(|(c, _)| c == code);
         if !used && verify_totp(&self.secret, code, now) {
-            let mut used_codes = std::mem::take(&mut chat.used_codes);
             used_codes.push((code.to_string(), now));
             *chat = ChatState {
                 unlocked_until: chat.unlocked_until,
-                used_codes,
                 ..ChatState::default()
             };
             return Ok(());
@@ -288,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_to_authorize_with_a_code_already_used() {
+    fn accepts_a_code_only_once() {
         let g = gate();
         g.unlock(CHAT, &code(NOW), NOW).unwrap();
         assert_eq!(
@@ -305,6 +300,20 @@ mod tests {
         let next = later + 30_000;
         assert_eq!(g.authorize(CHAT, &code(next), next), Ok(()));
         assert!(g.authorize(CHAT, &code(later), next).is_err());
+        // Nor does it unlock this chat, or work in another.
+        assert!(g.unlock(CHAT, &code(next), next).is_err());
+        assert!(g.authorize(99, &code(next), next).is_err());
+    }
+
+    #[test]
+    fn remembers_a_used_code_for_as_long_as_it_would_verify() {
+        let g = gate();
+        let step = NOW - NOW.rem_euclid(30_000);
+        // The authenticator is a step ahead, so the code lasts longest.
+        let early = code(step + 30_000);
+        assert_eq!(g.authorize(CHAT, &early, step), Ok(()));
+        assert!(verify_totp(SECRET, &early, step + 89_000));
+        assert!(g.authorize(CHAT, &early, step + 89_000).is_err());
     }
 
     #[test]

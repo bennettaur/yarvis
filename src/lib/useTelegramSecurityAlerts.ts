@@ -15,12 +15,12 @@ export function describeSecurityEvent(
     case "lockout":
       return {
         title: "Telegram locked out",
-        body: "Too many failed unlock attempts on Telegram.",
+        body: "Too many wrong codes on Telegram.",
       };
     case "failed":
       return {
-        title: "Telegram unlock failed",
-        body: "An invalid unlock code was submitted on Telegram.",
+        title: "Telegram code refused",
+        body: "A wrong or already used code was sent on Telegram.",
       };
     case "tailscale":
       return {

@@ -45,25 +45,27 @@ bot:
 ### Reach Yarvis over Tailscale
 
 `/tailscale <code>` connects the server's machine to Tailscale if it is
-disconnected, runs `tailscale serve` for the port Yarvis listens on (7878 by
-default), and replies with the address to open.
+disconnected, runs `tailscale serve` for the port Yarvis listens on (7878 for a
+server you run yourself, unless you changed `bind`), and replies with the
+address to open.
 
 It needs the [second factor](#optional-second-factor-otp) turned on. It asks
-for a code every time, even while the chat is unlocked, and refuses a code you
-already used. It works while the chat is locked and doesn't unlock it.
+for a new code every time, even while the chat is unlocked. It works while the chat is locked and doesn't unlock it.
 
 Do this once, while you're at the machine:
 
 1. Install Tailscale, sign in, and turn on MagicDNS and HTTPS Certificates.
 2. Add the machine's `https://` address to `origins` in `server.toml` and
-   restart the server. Until then the server refuses the address, and the bot's
+   restart the server, or the desktop app if it runs the server. Until then the server refuses the address, and the bot's
    reply says so.
 
 [Reach it over Tailscale](../server.md#reach-it-over-tailscale) has the details.
 
 Yarvis stays published until you run `tailscale serve --https=443 off` on the
 machine. The bot won't replace something else you already serve at that address,
-and won't publish while Tailscale Funnel makes it public.
+so if Yarvis has moved to another port, run that command first. It also won't
+connect while Tailscale Funnel is on for the machine, since Funnel publishes to
+the whole internet.
 
 ### Workspace sessions started from Telegram
 
@@ -105,6 +107,7 @@ How it behaves:
   the same screen.
 - `/lock` ends the window early.
 - The window locks again whenever the app restarts.
+- Each code works once, for `/unlock` or `/tailscale`.
 - Codes are rate-limited, with a lockout after repeated failures.
 - Your `/unlock` or `/tailscale` message is deleted so the code doesn't linger in the chat.
 - The app raises a desktop notification on each unlock, failed attempt,
