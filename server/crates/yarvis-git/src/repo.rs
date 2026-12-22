@@ -125,9 +125,13 @@ pub async fn fetch_remote(
     runner: &dyn GitRunner,
     primary_clone_path: &Path,
 ) -> Result<(), GitError> {
+    // Hooks off: a sync, pull or push fetches right before it writes, and the
+    // fetch fires `reference-transaction` like any other ref update.
+    let mut args = HOOKS_OFF.to_vec();
+    args.extend(["fetch", "origin", "--prune"]);
     git(
         runner,
-        &["fetch", "origin", "--prune"],
+        &args,
         Some(primary_clone_path),
         Some(NETWORK_TIMEOUT),
         None,
@@ -235,20 +239,19 @@ pub async fn worktree_status(
     // `-z` turns off the quoting `--porcelain` applies to names with spaces or
     // non-ASCII characters. It also reverses the rename fields: entries are
     // "XY <path>\0", and a rename or copy adds "<original>\0" after the new path.
-    let porcelain = git(
-        runner,
-        &[
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=no",
-            "--ignore-submodules=all",
-        ],
-        Some(worktree_path),
-        None,
-        None,
-    )
-    .await?;
+    // Hooks and the LFS filter are off: status rewrites the index when it
+    // refreshes it, which fires `post-index-change`, and runs the clean filter
+    // on files whose stat data changed.
+    let mut args = HOOKS_OFF.to_vec();
+    args.extend(LFS_FILTER_OFF);
+    args.extend([
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=no",
+        "--ignore-submodules=all",
+    ]);
+    let porcelain = git(runner, &args, Some(worktree_path), None, None).await?;
     let fields: Vec<&str> = porcelain.split('\0').filter(|f| !f.is_empty()).collect();
     let mut dirty_files = Vec::new();
     let mut i = 0;
@@ -315,11 +318,13 @@ pub async fn worktree_status(
 /// access.
 const HOOKS_OFF: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 
-/// Turns the LFS filter off for one command that checks files out. A
-/// `.gitattributes` in the worktree picks the filters, untracked ones
-/// included, and git-lfs would fetch from whatever host a `.lfsconfig` there
-/// names, past the session's network allowlist. Blank commands turn it off;
-/// `required=false` keeps the checkout from failing without it.
+/// Turns the LFS filter off for one command that checks files out, or reads
+/// them the way `status` and `diff` do. A `.gitattributes` in the worktree
+/// picks the filters, untracked ones included, and git-lfs would fetch from
+/// whatever host a `.lfsconfig` there names, past the session's network
+/// allowlist. Blank commands turn it off (a blank `process` keeps git from
+/// falling back to `clean` too); `required=false` keeps the checkout from
+/// failing without it.
 const LFS_FILTER_OFF: [&str; 6] = [
     "-c",
     "filter.lfs.process=",
@@ -370,19 +375,16 @@ pub async fn merge_base_into_worktree(
         );
     }
 
-    let conflicted = git(
-        runner,
-        &[
-            "diff",
-            "--name-only",
-            "--diff-filter=U",
-            "--ignore-submodules=all",
-        ],
-        Some(worktree_path),
-        None,
-        None,
-    )
-    .await?;
+    // Like status, this can refresh the index, which fires `post-index-change`.
+    let mut args = HOOKS_OFF.to_vec();
+    args.extend(LFS_FILTER_OFF);
+    args.extend([
+        "diff",
+        "--name-only",
+        "--diff-filter=U",
+        "--ignore-submodules=all",
+    ]);
+    let conflicted = git(runner, &args, Some(worktree_path), None, None).await?;
     let files: Vec<String> = conflicted
         .split('\n')
         .filter(|l| !l.is_empty())
