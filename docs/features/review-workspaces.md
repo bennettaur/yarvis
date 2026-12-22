@@ -145,7 +145,8 @@ markdown, the same way comments do.
 For each draft:
 
 - **Accept** keeps it to post as written.
-- **Edit** opens its text. **Save and accept** keeps your version.
+- **Edit** opens its text, in a box that grows to fit it. **Save and accept**
+  keeps your version.
 - **Drop** removes it from the diff.
 - **Undo** on an accepted draft puts it back to undecided.
 
@@ -165,7 +166,7 @@ or text changed, it goes back to undecided, so you never post words you
 didn't see. A finding it no longer reports is removed if you hadn't touched
 it. If you had edited or accepted it, it stays in the bar as **Stale**, with
 your text, and can only be dropped, since its line may point at different
-code now. After a push, every draft is stale or removed until its check has
+code now. Click its title to read the whole comment. After a push, every draft is stale or removed until its check has
 run on the new head, and comes back when the check reports it again. A draft
 you dropped or posted isn't offered again.
 
@@ -302,7 +303,8 @@ suggests:
   outlier questions, high and medium findings, unfinished work, risk concerns
   (with their suggested fix) and failing CI. The ones a reviewer almost
   always raises start ticked, high risk concerns among them. Tick or untick
-  each one, and edit its text. Those with a line in a result for the
+  each one, and edit its text. The comment and summary boxes grow to show all
+  of their text. Those with a line in a result for the
   current commit are posted on that line. The rest go into the review's
   summary in full, which you can edit too. Mentions in text the report or a
   check wrote are defused, so nothing it says pings anyone. The line comments go first. If one

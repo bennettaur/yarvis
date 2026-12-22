@@ -11,6 +11,7 @@ import {
 } from "../../../lib/reviewWorkspaces/drafts";
 import { invalidateLastReview, seenAt } from "../../../lib/reviewWorkspaces/sinceReview";
 import Markdown from "../../Markdown";
+import GrowingTextarea from "./GrowingTextarea";
 import type { TabContext } from "./types";
 
 const BUTTON =
@@ -110,11 +111,12 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
       </div>
       {editing !== null ? (
         <>
-          <textarea
+          <GrowingTextarea
             aria-label="Draft comment"
             value={editing}
             onChange={(e) => setEditing(e.target.value)}
-            className="h-28 w-full rounded-md border border-zinc-700 bg-zinc-800 p-2 text-sm text-zinc-100"
+            rows={5}
+            className="w-full rounded-md border border-zinc-700 bg-zinc-800 p-2 text-sm text-zinc-100"
           />
           <div className="mt-1 flex gap-2">
             <button
@@ -232,6 +234,61 @@ export function DraftLine({
 }
 
 /**
+ * A draft whose finding has moved on. It has no line to hang a card under, so
+ * the bar is the one place its whole text can be read.
+ */
+function StaleDraft({
+  draft,
+  actions,
+  onJump,
+}: {
+  draft: ReviewDraft;
+  actions: DraftActions;
+  onJump: (draft: ReviewDraft) => void;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <li className="flex flex-wrap items-center gap-2 text-zinc-400">
+      <span className="text-amber-400">Stale</span>
+      <button
+        type="button"
+        onClick={() => onJump(draft)}
+        className="font-mono text-sky-400 hover:text-sky-300"
+      >
+        {draft.path}:{draft.line}
+      </button>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="flex min-w-0 items-center gap-1 text-left hover:text-zinc-200"
+      >
+        <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+        <span className={open ? "min-w-0" : "min-w-0 truncate"}>
+          {draft.title}
+          {draft.editedBody !== null ? " (edited)" : ""}
+        </span>
+      </button>
+      <button
+        type="button"
+        disabled={actions.busy}
+        onClick={() => void actions.answer(draft, { action: "drop" })}
+        className={BUTTON}
+      >
+        Drop
+      </button>
+      {open && (
+        // Capped so a long finding doesn't push the diff off screen.
+        <div className="max-h-[40vh] basis-full overflow-y-auto text-zinc-300">
+          <Markdown>{draftText(draft)}</Markdown>
+        </div>
+      )}
+    </li>
+  );
+}
+
+/**
  * The PR's drafts at a glance: how many are left to answer, posting the
  * accepted ones as one review, and the stale ones, whose finding the latest
  * verification no longer reports.
@@ -293,28 +350,7 @@ export function DraftsBar({
       {stale.length > 0 && (
         <ul className="space-y-0.5">
           {stale.map((d) => (
-            <li key={d.id} className="flex flex-wrap items-center gap-2 text-zinc-400">
-              <span className="text-amber-400">Stale</span>
-              <button
-                type="button"
-                onClick={() => onJump(d)}
-                className="font-mono text-sky-400 hover:text-sky-300"
-              >
-                {d.path}:{d.line}
-              </button>
-              <span className="min-w-0 truncate" title={draftText(d)}>
-                {d.title}
-                {d.editedBody !== null ? " (edited)" : ""}
-              </span>
-              <button
-                type="button"
-                disabled={actions.busy}
-                onClick={() => void actions.answer(d, { action: "drop" })}
-                className={BUTTON}
-              >
-                Drop
-              </button>
-            </li>
+            <StaleDraft key={d.id} draft={d} actions={actions} onJump={onJump} />
           ))}
         </ul>
       )}

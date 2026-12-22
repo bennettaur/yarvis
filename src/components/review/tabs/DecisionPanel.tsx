@@ -21,6 +21,7 @@ import type {
   VerificationReport,
   VerificationUpstack,
 } from "../../../lib/reviewWorkspaces/verification";
+import GrowingTextarea from "./GrowingTextarea";
 import { Location, type OpenLocation } from "./VerificationReportView";
 
 const SUGGESTION_CLASS: Record<Suggestion, string> = {
@@ -170,7 +171,7 @@ function RequestChangesForm({
               {posted.has(d.id) && <span className="text-emerald-400">posted</span>}
             </label>
             {isPicked(d) && !posted.has(d.id) && (
-              <textarea
+              <GrowingTextarea
                 aria-label={`Comment on ${d.title}`}
                 value={edits[d.id] ?? d.body}
                 onChange={(e) => setEdits((prev) => ({ ...prev, [d.id]: e.target.value }))}
@@ -181,7 +182,7 @@ function RequestChangesForm({
           </li>
         ))}
       </ul>
-      <textarea
+      <GrowingTextarea
         aria-label="Review summary"
         value={summary}
         onChange={(e) => setTypedSummary(e.target.value)}
