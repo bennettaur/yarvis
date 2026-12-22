@@ -24,7 +24,6 @@ use super::refine::{question_rounds_allowed, question_rounds_asked, report_refin
 use super::requests::{
     BodySource, MAX_REQUEST_BODY_CHARS, NewRequest, RequestKind, RequestOption, RequestPurpose,
     check_options, escalation_options, insert_request, open_request_for_step, ring_for,
-    ticket_label,
 };
 use super::steps::{
     BoundStep, MAX_SUMMARY_CHARS, RefineData, Report, StepKind, StepOutcome, StepStatus, lock_run,
@@ -83,7 +82,7 @@ pub(super) async fn lock_live(conn: &mut PgConnection, step: BoundStep) -> Resul
 }
 
 pub(super) fn ticket(run: &FactoryRun) -> String {
-    ticket_label(&run.repo_owner, &run.repo_name, run.source_number)
+    run.ticket_label()
 }
 
 /// Whose words a step's session writes, for labelling them.
@@ -146,6 +145,7 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
             "repo": format!("{}/{}", run.repo_owner, run.repo_name),
             "line": run.line_name,
             "ticket": {
+                "kind": run.source_kind,
                 "number": run.source_number,
                 "url": run.source_url,
                 "warning": fence.warning(),

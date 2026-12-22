@@ -683,11 +683,14 @@ pub(super) async fn requeue_fed(
         .await
         .map_err(QueueError::Internal)?
         .ok_or_else(|| QueueError::Refused("GitHub token not configured".into()))?;
+    let (Some(number), Some(url)) = (ended.source_number, ended.source_url.as_deref()) else {
+        return Err(QueueError::Internal("a fed run has no issue".into()));
+    };
     let copy = IssueCopy {
-        number: ended.source_number,
+        number,
         title: &ended.source_title,
         body: &ended.source_body,
-        url: &ended.source_url,
+        url,
     };
     let fed = FedSource {
         author: ended.source_author.as_deref().unwrap_or(""),

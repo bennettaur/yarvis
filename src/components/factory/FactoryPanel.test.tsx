@@ -55,6 +55,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     sourceNumber: 7,
     sourceTitle: "Fix the thing",
     sourceUrl: "https://github.com/acme/widget/issues/7",
+    sourceKey: null,
     lineId: "main",
     lineName: "Main",
     status: "queued",
@@ -407,6 +408,145 @@ describe("FactoryPanel", () => {
       body: { lineId: "gadgets", repoId: "r2", number: 12 },
     });
     await waitFor(() => runsReads > readsBefore, "the list re-read after queueing");
+    unmount();
+  });
+
+  it("queues a description when the ticket has no issue", async () => {
+    runs = [];
+    lines = [line({})];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const selects = () => [...host.querySelectorAll("select")];
+    await waitFor(() => (selects()[1]?.options.length ?? 0) > 0, "the repo list");
+    const kindPicker = selects()[2];
+    if (!kindPicker) throw new Error("no ticket kind picker");
+    kindPicker.value = "description";
+    kindPicker.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => host.querySelector("textarea") !== null, "the description box");
+    const title = host.querySelector<HTMLInputElement>("input[placeholder='What to build']");
+    const text = host.querySelector("textarea");
+    if (!title || !text) throw new Error("no description fields");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      title,
+      "Add a dark theme",
+    );
+    title.dispatchEvent(new Event("input", { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+      text,
+      "People read at night.",
+    );
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => title.value === "Add a dark theme", "the typed title");
+    host
+      .querySelector("form")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(() => posts.length === 1, "the queue request");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/runs",
+      body: {
+        lineId: "main",
+        repoId: "r1",
+        title: "Add a dark theme",
+        description: "People read at night.",
+      },
+    });
+    await waitFor(() => title.value === "", "the cleared form");
+    unmount();
+  });
+
+  it("names a description run by its repo and short id, with no issue number", async () => {
+    runs = [
+      run({
+        id: "1a2b3c4d-5e6f",
+        sourceKind: "description",
+        sourceNumber: null,
+        sourceUrl: null,
+      }),
+      run({ id: "f2", sourceNumber: 7 }),
+    ];
+    lines = [line({})];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("widget description 1a2b3c4d") ?? false,
+      "the card",
+    );
+    expect(host.textContent).not.toContain("#null");
+    expect(host.textContent).not.toContain("1a2b3c4d-5e6f");
+    expect(host.textContent).toContain("widget#7");
+    unmount();
+  });
+
+  it("links an issue run's page to its issue, and names a description run without a link", async () => {
+    runs = [
+      run({}),
+      run({
+        id: "1a2b3c4d-5e6f",
+        sourceKind: "description",
+        sourceNumber: null,
+        sourceUrl: null,
+      }),
+    ];
+    lines = [line({})];
+    const issuePage = await mountForInteraction(runPage("f1"));
+    await waitFor(
+      () => issuePage.host.textContent?.includes("acme/widget#7") ?? false,
+      "the issue link",
+    );
+    const link = issuePage.host.querySelector<HTMLAnchorElement>(
+      "a[href='https://github.com/acme/widget/issues/7']",
+    );
+    expect(link?.textContent).toBe("acme/widget#7");
+    issuePage.unmount();
+
+    const descriptionPage = await mountForInteraction(runPage("1a2b3c4d-5e6f"));
+    await waitFor(
+      () => descriptionPage.host.textContent?.includes("acme/widget description 1a2b3c4d") ?? false,
+      "the description's name",
+    );
+    expect(descriptionPage.host.querySelector("a[href*='github.com']")).toBeNull();
+    descriptionPage.unmount();
+  });
+
+  it("keeps Queue off until the ticket has an issue number or a title", async () => {
+    runs = [];
+    lines = [line({})];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const selects = () => [...host.querySelectorAll("select")];
+    const submit = () => host.querySelector<HTMLButtonElement>("button[type='submit']");
+    await waitFor(() => (selects()[1]?.options.length ?? 0) > 0, "the repo list");
+    expect(submit()?.disabled).toBe(true);
+    expect(host.querySelector("textarea")).toBeNull();
+
+    const number = host.querySelector<HTMLInputElement>("input[placeholder='123']");
+    if (!number) throw new Error("no issue input");
+    await typeInto(number, "12");
+    await waitFor(() => submit()?.disabled === false, "Queue on with a number");
+
+    const kindPicker = selects()[2];
+    if (!kindPicker) throw new Error("no ticket kind picker");
+    kindPicker.value = "description";
+    kindPicker.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => host.querySelector("textarea") !== null, "the description box");
+    expect(submit()?.disabled).toBe(true);
+
+    const title = host.querySelector<HTMLInputElement>("input[placeholder='What to build']");
+    if (!title) throw new Error("no title input");
+    await typeInto(title, "   ");
+    expect(submit()?.disabled).toBe(true);
+    await typeInto(title, "Add a dark theme");
+    await waitFor(() => submit()?.disabled === false, "Queue on with a title");
+
+    const picker = selects()[2];
+    if (!picker) throw new Error("no ticket kind picker");
+    picker.value = "issue";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => host.querySelector("textarea") === null, "the issue form again");
+    expect(submit()?.disabled).toBe(false);
     unmount();
   });
 
