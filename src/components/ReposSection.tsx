@@ -21,6 +21,7 @@ import {
   type ReportSection,
   SECTION_LABEL,
 } from "../lib/reviewWorkspaces/verification";
+import { setRequireSignedApproval } from "../lib/securityKeys";
 import {
   AVAILABLE_BUILDER_ISOLATION,
   BUILDER_ISOLATION_LABEL,
@@ -47,6 +48,7 @@ interface Draft {
   /** "" means no floor. */
   minBuilderIsolation: "" | BuilderIsolation;
   containerBuilds: boolean;
+  requireSignedApproval: boolean;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -72,6 +74,7 @@ function blankDraft(): Draft {
     githubIdentity: "user",
     minBuilderIsolation: "",
     containerBuilds: false,
+    requireSignedApproval: false,
   };
 }
 
@@ -93,6 +96,7 @@ function draftFromRepo(r: Repo): Draft {
     githubIdentity: r.githubIdentity ?? "user",
     minBuilderIsolation: r.minBuilderIsolation ?? "",
     containerBuilds: r.containerBuilds ?? false,
+    requireSignedApproval: r.requireSignedApproval ?? false,
   };
 }
 
@@ -195,12 +199,21 @@ export default function ReposSection() {
         verificationChecks: draft.verificationChecks,
       };
       if (draft.id) {
-        await updateRepo(draft.id, {
+        const id = draft.id;
+        const { requireSignedApproval } = draft;
+        const signingChanged =
+          (repos.find((r) => r.id === id)?.requireSignedApproval ?? false) !==
+          requireSignedApproval;
+        // The server keeps a repo that requires signatures on the app identity,
+        // so the requirement goes off before other changes and on after them.
+        if (signingChanged && !requireSignedApproval) await setRequireSignedApproval(id, false);
+        await updateRepo(id, {
           ...payload,
           githubIdentity: draft.githubIdentity,
           minBuilderIsolation: draft.minBuilderIsolation || null,
           containerBuilds: draft.containerBuilds,
         });
+        if (signingChanged && requireSignedApproval) await setRequireSignedApproval(id, true);
       } else {
         await createRepo(payload);
       }
@@ -216,7 +229,7 @@ export default function ReposSection() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [draft, refresh]);
+  }, [draft, refresh, repos]);
 
   const remove = useCallback(
     async (id: string) => {
@@ -372,7 +385,12 @@ function DraftEditor({
             <select
               value={draft.githubIdentity}
               onChange={(e) =>
-                setDraft((d) => ({ ...d, githubIdentity: e.target.value as GithubIdentity }))
+                setDraft((d) => ({
+                  ...d,
+                  githubIdentity: e.target.value as GithubIdentity,
+                  // Only a repo on the app identity can require signatures.
+                  requireSignedApproval: e.target.value === "app" && d.requireSignedApproval,
+                }))
               }
               className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
             >
@@ -389,6 +407,23 @@ function DraftEditor({
               the app installed on this repo.
             </span>
           </Labeled>
+        )}
+        {draft.id && draft.githubIdentity === "app" && (
+          <label className="flex items-start gap-2 text-sm text-zinc-300 sm:col-span-2">
+            <input
+              type="checkbox"
+              checked={draft.requireSignedApproval}
+              onChange={(e) => setDraft((d) => ({ ...d, requireSignedApproval: e.target.checked }))}
+              className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-800 accent-indigo-600"
+            />
+            <span>
+              Require a signed approval
+              <span className="mt-0.5 block text-xs text-zinc-500">
+                Factory PRs on this repo are approved only with a security key. Add your keys in
+                Settings → Devices first. Changing this asks for a code from your authenticator app.
+              </span>
+            </span>
+          </label>
         )}
         {draft.id && (
           <Labeled label="Least builder isolation" full>

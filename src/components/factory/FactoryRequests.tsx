@@ -1,15 +1,20 @@
 import { useEffect, useState } from "react";
 import {
+  APPROVE_OPTION,
   answerFactoryRequest,
   FACTORY_CACHE_KEYS,
   type FactoryRequest,
   type FactoryRequestPurpose,
   FIX_AGAIN_OPTION,
+  getFactoryRunDetail,
   listFactoryRequests,
   REFINE_AGAIN_OPTION,
   SEND_BACK_OPTION,
 } from "../../lib/factory";
+import { listRepos } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
+import type { ApprovalSignature } from "../../lib/securityKeys";
+import SignApprovalDialog from "../SignApprovalDialog";
 import { errorText, NO_REQUESTS } from "./board";
 
 /** The option the server refuses without the user's own words, by the app's
@@ -75,6 +80,24 @@ function notePlaceholder(request: FactoryRequest): string {
   }
 }
 
+/**
+ * The PR a security key has to sign before this request can be approved, or
+ * null when the repo doesn't require signatures. Read when the user approves,
+ * since the setting covers requests that were already waiting.
+ */
+async function prToSign(request: FactoryRequest): Promise<number | null> {
+  const required = (await listRepos()).some(
+    (r) =>
+      r.requireSignedApproval &&
+      r.owner.toLowerCase() === request.repoOwner.toLowerCase() &&
+      r.repo.toLowerCase() === request.repoName.toLowerCase(),
+  );
+  if (!required) return null;
+  const { run } = await getFactoryRunDetail(request.runId);
+  if (run.prNumber === null) throw new Error("The factory hasn't published this run's PR.");
+  return run.prNumber;
+}
+
 /** Builders ask in the background, so the list re-reads on its own. */
 const POLL_MS = 10_000;
 
@@ -88,20 +111,33 @@ export function RequestCard({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [signingPr, setSigningPr] = useState<number | null>(null);
   const isQuestion = request.kind === "question";
   const label = bodyLabel(request);
+
+  const submit = async (choice?: string, signature?: ApprovalSignature) => {
+    const answer = text.trim();
+    await answerFactoryRequest(request.id, {
+      ...(choice ? { choice } : {}),
+      ...(answer ? { answer } : {}),
+      ...(signature ? { signature } : {}),
+    });
+    setText("");
+    await onAnswered();
+  };
 
   const send = async (choice?: string) => {
     setBusy(true);
     setError(null);
     try {
-      const answer = text.trim();
-      await answerFactoryRequest(request.id, {
-        ...(choice ? { choice } : {}),
-        ...(answer ? { answer } : {}),
-      });
-      setText("");
-      await onAnswered();
+      if (choice === APPROVE_OPTION && request.purpose === "approve_pr") {
+        const prNumber = await prToSign(request);
+        if (prNumber !== null) {
+          setSigningPr(prNumber);
+          return;
+        }
+      }
+      await submit(choice);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -174,6 +210,18 @@ export function RequestCard({
         ) : null}
       </form>
       {error ? <p className="text-xs text-red-400">{error}</p> : null}
+      {signingPr !== null ? (
+        <SignApprovalDialog
+          owner={request.repoOwner}
+          repo={request.repoName}
+          number={signingPr}
+          onSigned={async (signature) => {
+            await submit(APPROVE_OPTION, signature);
+            setSigningPr(null);
+          }}
+          onClose={() => setSigningPr(null)}
+        />
+      ) : null}
     </li>
   );
 }

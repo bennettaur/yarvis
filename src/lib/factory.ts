@@ -1,5 +1,6 @@
 import { ensureOk, sidecarFetch } from "./api";
 import type { ShipStage } from "./headsDown";
+import type { ApprovalSignature } from "./securityKeys";
 import type { BuilderIsolation } from "./settings";
 
 /**
@@ -144,6 +145,8 @@ export const REFINE_AGAIN_OPTION = "Answer and refine again";
 /** The PR review's option the server refuses without the user's words, on a
  *  `pr_review_unresolved` request. */
 export const FIX_AGAIN_OPTION = "Fix again";
+/** Approves the bot's PR on an `approve_pr` request. */
+export const APPROVE_OPTION = "Approve";
 
 /** Why the app made a request. Set only by the app, never by a session, so
  *  it is what to key behaviour on, not an option's label. */
@@ -427,7 +430,7 @@ export interface FactoryAnswerResult {
 /** Answers a request with one of its options, the user's own words, or both. */
 export async function answerFactoryRequest(
   id: string,
-  answer: { choice?: string; answer?: string },
+  answer: { choice?: string; answer?: string; signature?: ApprovalSignature },
 ): Promise<FactoryAnswerResult> {
   return request(`/api/factory/requests/${encodeURIComponent(id)}/answer`, "POST", answer);
 }

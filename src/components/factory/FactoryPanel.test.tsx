@@ -16,6 +16,7 @@ import type { FactoryLine } from "../../lib/settings";
 import { resetCore, stubCore } from "../../test/coreApi";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetReposApi, stubReposApi } from "../../test/reposApi";
+import { STUB_ASSERTION, stubSecurityKey } from "../../test/securityKey";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import FactoryPanel from "./FactoryPanel";
 import FactoryRunPage from "./FactoryRunPage";
@@ -135,6 +136,13 @@ let metrics: FactoryRunMetrics | null = null;
 /** How the server answers a note: delivered or not, or a refusal. */
 let noteReply: { delivered: boolean } | { error: string } = { delivered: false };
 
+const SIGNED_STATEMENT = JSON.stringify({
+  repo: "acme/widget",
+  pr: 41,
+  head: "abc123",
+  base: "main",
+});
+
 const json = (value: unknown) =>
   new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 
@@ -150,6 +158,14 @@ stubSidecarApi({
     const method = init?.method ?? "GET";
     if (method === "POST") {
       posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (path === "/api/signed-approvals/challenge") {
+        return json({
+          challengeId: "c1",
+          publicKey: { challenge: "abc" },
+          statement: SIGNED_STATEMENT,
+          pullRequest: { title: "Fix the thing", author: "yarvis[bot]", url: "", draft: true },
+        });
+      }
       if (path.startsWith("/api/factory/requests/")) {
         if (answerStatus !== null) {
           return new Response(JSON.stringify({ error: "the run already ended" }), {
@@ -553,6 +569,76 @@ describe("FactoryPanel", () => {
       path: "/api/factory/requests/q1/answer",
       body: { choice: "Keep it" },
     });
+    await waitFor(
+      () => !(host.textContent?.includes("Waiting on you") ?? true),
+      "the request gone after answering",
+    );
+    unmount();
+  });
+
+  it("approves a PR with a security key's signature when the repo requires one", async () => {
+    const key = stubSecurityKey();
+    stubReposApi({ listRepos: async () => [{ ...REPO, requireSignedApproval: true }] });
+    runs = [run({ status: "pr_open", githubIdentity: "app", prNumber: 41 })];
+    requests = [
+      request({
+        kind: "escalation",
+        purpose: "approve_pr",
+        options: [
+          { label: "Approve", recommended: true },
+          { label: "Fail the run", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const button = (text: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(text));
+    try {
+      await waitFor(() => button("Approve") !== undefined, "the request");
+      button("Approve")?.click();
+      await waitFor(() => button("Sign and approve") !== undefined, "the signing dialog");
+      expect(host.textContent).toContain("acme/widget #41");
+      expect(posts.map((p) => p.path)).toEqual(["/api/signed-approvals/challenge"]);
+
+      button("Sign and approve")?.click();
+      await waitFor(() => posts.length === 2, "the answer");
+      expect(posts[1]).toEqual({
+        path: "/api/factory/requests/q1/answer",
+        body: {
+          choice: "Approve",
+          signature: {
+            challengeId: "c1",
+            statement: SIGNED_STATEMENT,
+            assertion: STUB_ASSERTION,
+          },
+        },
+      });
+      await waitFor(() => host.querySelector('[role="dialog"]') === null, "the dialog closed");
+    } finally {
+      unmount();
+      key.restore();
+      stubReposApi({ listRepos: async () => [REPO, OTHER_REPO] });
+    }
+  });
+
+  it("approves a PR without a key when the repo doesn't require one", async () => {
+    runs = [run({ status: "pr_open", githubIdentity: "app", prNumber: 41 })];
+    requests = [
+      request({
+        kind: "escalation",
+        purpose: "approve_pr",
+        options: [{ label: "Approve", recommended: true }],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Waiting on you (1)") ?? false, "the request");
+    [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Approve"))?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]?.body).toEqual({ choice: "Approve" });
     await waitFor(
       () => !(host.textContent?.includes("Waiting on you") ?? true),
       "the request gone after answering",

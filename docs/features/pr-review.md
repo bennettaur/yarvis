@@ -111,6 +111,26 @@ it can merge.
 - The section reads your 50 newest open PRs, and says so when you have more.
   Azure DevOps PRs aren't covered.
 
+### Approve with a security key
+
+On a GitHub repo with the yarvis GitHub App installed, you can approve a PR,
+your own included, by signing it with a hardware key. Add the key in
+[Settings → Devices](devices.md#security-keys) first. The PR's header then has
+an **Approve with key** button in the browser you added it in.
+
+- The dialog shows the PR, the commit and the branch it merges into. Check
+  them, click **Sign and approve**, enter the key's PIN and touch it. If the PR
+  has moved past the commit on your screen, the dialog refuses.
+- Yarvis posts the signature on the PR as a comment. The app's bot then takes
+  the PR out of draft, approves it and turns on squash auto-merge. Afterwards
+  the header says whether the PR merged, will merge once its checks pass, or
+  wasn't set to merge (hover for why).
+- Auto-merge stays off unless a ruleset on the base branch requires a review
+  and dismisses it on a new push. Without one, a later push could merge on
+  your signature.
+- A PR the factory opened is approved from its request on the Factory page
+  instead.
+
 ### Read a diff
 
 - Files open as you scroll toward them. **Collapse all** and **Expand all**
