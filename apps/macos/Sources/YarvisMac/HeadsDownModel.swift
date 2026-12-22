@@ -4,13 +4,14 @@ import YarvisClient
 
 /// The Heads down page's tabs.
 enum HeadsDownTab: String, CaseIterable, Identifiable {
-    case overview, routines, history, settings
+    case overview, conversation, routines, history, settings
 
     var id: Self { self }
 
     var label: String {
         switch self {
         case .overview: return "Overview"
+        case .conversation: return "Conversation"
         case .routines: return "Routines"
         case .history: return "History"
         case .settings: return "Settings"
@@ -32,6 +33,9 @@ final class HeadsDownModel {
     private(set) var streams: [WorkStream]?
     private(set) var passes: [HeadsDownPass]?
     private(set) var messages: [HeadsDownMessage]?
+    /// Read only while its tab is open: it holds the text of every pass in the run.
+    private(set) var conversation: HeadsDownConversation?
+    private(set) var conversationError: String?
     private(set) var autoApprovals: [HeadsDownQuestion]?
     private(set) var routines: HeadsDownRoutines?
     /// Review prep's PRs, for the Overview.
@@ -102,6 +106,7 @@ final class HeadsDownModel {
                 // Only a read that starts after the reconnect can tell whether the pass finished.
                 let reconcile = reconcileLive
                 reconcileLive = false
+                if tab == .conversation { await loadConversation() }
                 apply(await HeadsDownLoad.read(client), reconcilingLive: reconcile)
             } while reloadAgain
             refreshing = false
@@ -129,6 +134,17 @@ final class HeadsDownModel {
     /// showing it don't redraw for an identical read.
     private func update<T: Equatable>(_ key: ReferenceWritableKeyPath<HeadsDownModel, T?>, _ fresh: T?) {
         if let fresh, self[keyPath: key] != fresh { self[keyPath: key] = fresh }
+    }
+
+    /// Read when its tab opens, and with the lists while it stays open.
+    func loadConversation() async {
+        do {
+            update(\.conversation, try await client.headsDownConversation())
+            conversationError = nil
+        } catch {
+            // A tab closed while it loads cancels the read, which isn't a failure.
+            if !Task.isCancelled { conversationError = error.localizedDescription }
+        }
     }
 
     /// The settings panel's data: the config, the allowed tools and the chat

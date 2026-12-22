@@ -569,6 +569,73 @@ public struct HeadsDownPassMessage: Codable, Sendable, Identifiable, Equatable {
     public var createdAt: String
 }
 
+// MARK: - The conversation
+
+/// What Yarvis said in a pass. Its tool calls are only counted: the pass's
+/// transcript has them, under the message with this id.
+public struct HeadsDownReply: Codable, Sendable, Identifiable, Equatable {
+    public var id: String
+    public var passId: String
+    /// Empty when the pass only called tools.
+    public var content: String
+    public var createdAt: String
+    public var callCount: Int
+    /// Calls that failed or weren't allowed.
+    public var failedCallCount: Int
+}
+
+public enum HeadsDownConversationEntry: Decodable, Sendable, Identifiable, Equatable {
+    case userMessage(HeadsDownMessage)
+    case reply(HeadsDownReply)
+    case question(HeadsDownQuestion)
+    case passEnd(HeadsDownPass)
+    /// A kind this build doesn't know.
+    case unknown(id: String)
+
+    private enum CodingKeys: String, CodingKey { case type, message, reply, question, pass }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .type) {
+        case "user-message": self = .userMessage(try c.decode(HeadsDownMessage.self, forKey: .message))
+        case "reply": self = .reply(try c.decode(HeadsDownReply.self, forKey: .reply))
+        case "question": self = .question(try c.decode(HeadsDownQuestion.self, forKey: .question))
+        case "pass-end": self = .passEnd(try c.decode(HeadsDownPass.self, forKey: .pass))
+        default: self = .unknown(id: decoder.codingPath.map(\.stringValue).joined(separator: "."))
+        }
+    }
+
+    public var id: String {
+        switch self {
+        case .userMessage(let m): return m.id
+        case .reply(let r): return r.id
+        case .question(let q): return q.id
+        case .passEnd(let p): return p.id
+        case .unknown(let id): return id
+        }
+    }
+}
+
+/// What was said across a run's passes.
+public struct HeadsDownConversation: Decodable, Sendable, Equatable {
+    /// The run going now, or the last one. Nil before the first run.
+    public var run: HeadsDownRun?
+    /// Oldest first.
+    public var entries: [HeadsDownConversationEntry]
+    /// The run has more passes than are listed, so its start is left out.
+    public var truncated: Bool
+
+    /// The entries to show beside the live pass. A pass that is retrying has
+    /// already saved its first try, which the live card shows too.
+    public func entries(besideLivePass passId: String?) -> [HeadsDownConversationEntry] {
+        guard let passId else { return entries }
+        return entries.filter {
+            if case .reply(let reply) = $0 { return reply.passId != passId }
+            return true
+        }
+    }
+}
+
 // MARK: - The live stream
 
 /// One message on `/api/heads-down/stream`.

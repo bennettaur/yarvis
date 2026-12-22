@@ -297,6 +297,10 @@ impl Emitter {
     }
 }
 
+/// How the message for a turn that just stopped starts. A heads-down pass
+/// usually ends that way, so its conversation leaves the message out.
+pub const NO_REPLY: &str = "The model ended the turn without a reply";
+
 /// Why a turn ended with nothing to say. Naming it is the difference
 /// between "it broke" and "raise the step budget".
 fn empty_turn_message(
@@ -319,11 +323,8 @@ fn empty_turn_message(
         Some(FinishReason::ContentFilter) => {
             "The provider's content filter blocked the reply.".to_string()
         }
-        Some(other) => format!(
-            "The model ended the turn without a reply{used} (finish reason: {}).",
-            other.as_str()
-        ),
-        None => format!("The model ended the turn without a reply{used}."),
+        Some(other) => format!("{NO_REPLY}{used} (finish reason: {}).", other.as_str()),
+        None => format!("{NO_REPLY}{used}."),
     }
 }
 

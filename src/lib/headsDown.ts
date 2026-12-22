@@ -317,6 +317,37 @@ export interface PassMessage {
   createdAt: string;
 }
 
+/**
+ * What Yarvis said in a pass. Its tool calls are only counted: `getPass` has
+ * them, under the message with this id.
+ */
+export interface PassReply {
+  id: string;
+  passId: string;
+  /** Empty when the pass only called tools. */
+  content: string;
+  createdAt: string;
+  callCount: number;
+  /** Calls that failed or weren't allowed. */
+  failedCallCount: number;
+}
+
+export type ConversationEntry =
+  | { type: "user-message"; message: HeadsDownMessage }
+  | { type: "reply"; reply: PassReply }
+  | { type: "question"; question: HeadsDownQuestion }
+  | { type: "pass-end"; pass: HeadsDownPass };
+
+/** What was said across a run's passes; mirrors the server's `heads_down/conversation.rs`. */
+export interface HeadsDownConversation {
+  /** The run going now, or the last one. Null before the first run. */
+  run: HeadsDownRun | null;
+  /** Oldest first. */
+  entries: ConversationEntry[];
+  /** The run has more passes than are listed, so its start is left out. */
+  truncated: boolean;
+}
+
 /** One live update from a pass in flight; mirrors the chat stream's events. */
 export type PassEvent =
   | { type: "delta"; text: string }
@@ -361,6 +392,7 @@ export const HEADS_DOWN_CACHE_KEYS = {
   questions: `${HEADS_DOWN_CACHE_PREFIX}questions`,
   streams: `${HEADS_DOWN_CACHE_PREFIX}streams`,
   passes: `${HEADS_DOWN_CACHE_PREFIX}passes`,
+  conversation: `${HEADS_DOWN_CACHE_PREFIX}conversation`,
   messages: `${HEADS_DOWN_CACHE_PREFIX}messages`,
   config: `${HEADS_DOWN_CACHE_PREFIX}config`,
   allowedTools: `${HEADS_DOWN_CACHE_PREFIX}allowed-tools`,
@@ -517,6 +549,9 @@ export const listPasses = () => request<HeadsDownPass[]>("/api/heads-down/passes
 
 export const getPass = (id: string) =>
   request<{ pass: HeadsDownPass; messages: PassMessage[] }>(`/api/heads-down/passes/${id}`);
+
+export const getHeadsDownConversation = () =>
+  request<HeadsDownConversation>("/api/heads-down/conversation");
 
 export const listHeadsDownMessages = () => request<HeadsDownMessage[]>("/api/heads-down/messages");
 

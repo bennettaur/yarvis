@@ -264,6 +264,32 @@ public func describeFailedCall(_ call: HeadsDownFailedCall) -> String {
     return call.error.map { "\(name): \($0)" } ?? name
 }
 
+/// A reply's folded tool calls.
+public func describeReplyCalls(_ reply: HeadsDownReply) -> String {
+    let count = "Used \(reply.callCount) tool call\(reply.callCount == 1 ? "" : "s")"
+    return reply.failedCallCount > 0 ? "\(count) · \(reply.failedCallCount) failed" : count
+}
+
+/// How a question in the conversation was settled, or where to answer it.
+public func describeQuestionAnswer(_ q: HeadsDownQuestion) -> String {
+    switch q.status {
+    case "open": return "Waiting for your answer under Needs you"
+    case "dismissed": return "Dismissed"
+    default:
+        if let choice = q.choice, let answer = q.answer, !answer.isEmpty, answer != choice {
+            return "You answered: \(choice) (\(answer))"
+        }
+        return "You answered: \(q.choice ?? q.answer ?? "")"
+    }
+}
+
+/// What happens to a reply once it is sent, shown under the reply box.
+public func headsDownReplyHint(_ conversation: HeadsDownConversation?) -> String {
+    let off = conversation.map { $0.run?.status != "active" } ?? false
+    let when = off ? "Heads-down mode is off, so this waits for the next run." : "The next pass reads this."
+    return "\(when) A reply never approves anything: answer questions and approvals under Needs you."
+}
+
 /// The passes that have finished; the one in flight shows live instead.
 public func finishedPasses(_ passes: [HeadsDownPass]) -> [HeadsDownPass] {
     passes.filter { $0.finishedAt != nil }

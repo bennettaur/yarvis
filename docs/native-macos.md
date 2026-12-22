@@ -176,8 +176,10 @@ Native:
   (`ccSessionRows`, which also does the client-side search), so a reload
   that adds a session doesn't shift the rows below it.
 - Heads-down mode: the run and the model it uses, questions and
-  approvals, then the web's Overview, Routines, History and Settings
-  tabs, and the merge pop-ups. The live pass comes from
+  approvals, then the web's Overview, Conversation, Routines, History and
+  Settings tabs, and the merge pop-ups. The Conversation tab reads
+  `/api/heads-down/conversation`, only while it is open; a reply's tool
+  calls come from `/passes/:id` when it is opened. The live pass comes from
   `/api/heads-down/stream`, which only sends what happens after it
   connects, so the lists are read again on each connect. A drop keeps
   the live pass; the read after the reconnect drops it once the pass

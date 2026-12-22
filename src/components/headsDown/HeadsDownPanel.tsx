@@ -5,9 +5,11 @@ import {
   createRoutine,
   deleteRoutine,
   getHeadsDownConfig,
+  getHeadsDownConversation,
   getHeadsDownState,
   HEADS_DOWN_CACHE_KEYS,
   type HeadsDownConfig,
+  type HeadsDownConversation,
   type HeadsDownMessage,
   type HeadsDownPass,
   type HeadsDownQuestion,
@@ -25,7 +27,6 @@ import {
   type RoutinesResponse,
   reloadRoutines,
   resumeHeadsDown,
-  sendHeadsDownMessage,
   setHeadsDownStopAt,
   setRoutineEnabled,
   setToolAllowed,
@@ -34,7 +35,12 @@ import {
   type WorkStream,
   wakeHeadsDown,
 } from "../../lib/headsDown";
-import { combineResources, primeCache, useCachedResource } from "../../lib/resourceCache";
+import {
+  combineResources,
+  invalidate,
+  primeCache,
+  useCachedResource,
+} from "../../lib/resourceCache";
 import {
   getReviewStream,
   REVIEW_STREAM_CACHE_KEY,
@@ -44,7 +50,9 @@ import KeepAwakeSettings from "../KeepAwakeSettings";
 import RefreshingIndicator from "../RefreshingIndicator";
 import AgentMark, { type AgentState } from "./AgentMark";
 import AutoApprovals from "./AutoApprovals";
+import Conversation from "./Conversation";
 import HeadsDownSettings from "./HeadsDownSettings";
+import MessageBox from "./MessageBox";
 import PassList from "./PassList";
 import QuestionCard from "./QuestionCard";
 import ReviewStream from "./ReviewStream";
@@ -360,66 +368,9 @@ function RunHeader({
   );
 }
 
-/** A message the next pass reads: direction, new work, a standing instruction. */
-function MessageBox({ messages, onSent }: { messages: HeadsDownMessage[]; onSent: () => void }) {
-  const [body, setBody] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const send = async () => {
-    if (!body.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await sendHeadsDownMessage(body.trim());
-      setBody("");
-      onSent();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="space-y-2">
-      <textarea
-        value={body}
-        onChange={(e) => setBody(e.target.value)}
-        rows={3}
-        placeholder="e.g. When Alex asks if the billing PR is ready, send him the link"
-        aria-label="Message for heads-down mode"
-        className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm"
-      />
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          disabled={busy || !body.trim()}
-          onClick={() => void send()}
-          className="rounded-md bg-indigo-600 px-3 py-1 text-sm font-medium hover:bg-indigo-500 disabled:opacity-50"
-        >
-          Send
-        </button>
-        {error && <span className="text-xs text-red-400">{error}</span>}
-      </div>
-      {messages.length > 0 && (
-        <ul className="space-y-1">
-          {messages.slice(0, 10).map((m) => (
-            <li key={m.id} className="text-xs text-zinc-400">
-              <span className="text-zinc-500">
-                {new Date(m.createdAt).toLocaleString()} · {m.seenAt ? "read" : "not read yet"}
-              </span>
-              <p className="whitespace-pre-wrap text-zinc-300">{m.body}</p>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
 const TABS = [
   { id: "overview", label: "Overview" },
+  { id: "conversation", label: "Conversation" },
   { id: "routines", label: "Routines" },
   { id: "history", label: "History" },
   { id: "settings", label: "Settings" },
@@ -505,6 +456,11 @@ export default function HeadsDownPanel() {
     getReviewStream,
   );
   const [tab, setTab] = useState<TabId>("overview");
+  // Read only while its tab is open: it holds the text of every pass in the run.
+  const conversation = useCachedResource<HeadsDownConversation>(
+    tab === "conversation" ? HEADS_DOWN_CACHE_KEYS.conversation : null,
+    getHeadsDownConversation,
+  );
 
   const refreshState = state.refresh;
   const refreshQuestions = questions.refresh;
@@ -524,6 +480,8 @@ export default function HeadsDownPanel() {
     void refreshAutoApprovals();
     void refreshRoutines();
     void refreshReviewStream();
+    // Dropped rather than refreshed, so opening its tab later doesn't show an old copy.
+    invalidate(HEADS_DOWN_CACHE_KEYS.conversation);
   }, [
     refreshState,
     refreshQuestions,
@@ -623,6 +581,23 @@ export default function HeadsDownPanel() {
                 )}
             </aside>
           </div>
+        </div>
+      )}
+
+      {tab === "conversation" && (
+        <div
+          role="tabpanel"
+          id="heads-down-panel-conversation"
+          aria-labelledby="heads-down-tab-conversation"
+        >
+          <Section title="Conversation">
+            <Conversation
+              data={conversation.data}
+              loadError={conversation.error}
+              live={live}
+              onSent={refreshAll}
+            />
+          </Section>
         </div>
       )}
 
