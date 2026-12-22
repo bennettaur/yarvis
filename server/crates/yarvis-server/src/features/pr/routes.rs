@@ -517,7 +517,8 @@ async fn list_insights_route(
 
 /// An insight as the author reads it: without the question, the answer has
 /// nothing to be an answer to. The question is quoted with its mentions broken,
-/// so posting it notifies no one and addresses no bot.
+/// so quoting it back notifies no one and addresses no bot. The answer is
+/// posted as written.
 fn insight_comment_body(question: &str, answer: &str) -> String {
     format!(
         "> **Q:**\n{}\n\n{answer}",

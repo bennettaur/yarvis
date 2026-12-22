@@ -413,7 +413,7 @@ async fn anchors_the_answer_to_the_head_it_was_asked_on_and_says_when_it_went_on
             start_line: 3,
             end_line: 4,
             head_sha: head_sha.clone(),
-            question: "why?\r\n@bot /approve\nreally?".into(),
+            question: "  why?\r\n@bot /approve\nreally?\n".into(),
             answer: "because".into(),
         },
     )

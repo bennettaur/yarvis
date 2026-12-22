@@ -230,8 +230,8 @@ fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Someone else's text as a Markdown quote that can't mention anyone, for a
-/// comment posted under the user's account.
+/// Text as a Markdown quote that can't mention anyone, for a comment posted
+/// under the user's account.
 pub(crate) fn quote_unmentioned(text: &str) -> String {
     one_kind_of_break(&unmention(text))
         .split('\n')
