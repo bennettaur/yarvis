@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { ShapingDoc, ShapingRun } from "../../lib/factoryShaping";
-import { clearResourceCache } from "../../lib/resourceCache";
+import { SHAPING_CACHE_KEYS, type ShapingDoc, type ShapingRun } from "../../lib/factoryShaping";
+import { clearResourceCache, invalidate } from "../../lib/resourceCache";
 import { resetPtyApi, stubPtyApi } from "../../test/ptyApi";
 import { mountForInteraction, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
@@ -27,7 +27,18 @@ let saveRefusal: string | null = null;
 let calls: { method: string; path: string; body: unknown }[] = [];
 let unmount = () => {};
 
+/** xterm needs one, and happy-dom has none. */
+class NoopIntersectionObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+const globalWithObserver = globalThis as { IntersectionObserver?: unknown };
+const hadObserver = "IntersectionObserver" in globalWithObserver;
+const realObserver = globalWithObserver.IntersectionObserver;
+
 beforeEach(() => {
+  globalWithObserver.IntersectionObserver = NoopIntersectionObserver;
   clearResourceCache();
   run = RUN;
   doc = { content: "# Problem", hash: "h1", problem: null };
@@ -58,6 +69,8 @@ beforeEach(() => {
 });
 afterEach(() => unmount());
 afterAll(() => {
+  if (hadObserver) globalWithObserver.IntersectionObserver = realObserver;
+  else delete globalWithObserver.IntersectionObserver;
   resetSidecarApi();
   resetPtyApi();
 });
@@ -81,8 +94,10 @@ describe("ShapingRunPage", () => {
     const host = await mountPage();
     button(host, "Edit")?.click();
     await waitFor(() => host.querySelector("textarea") !== null, "the editor");
+    expect(button(host, "Finish")?.disabled).toBe(true);
     typeInto(host.querySelector("textarea") as HTMLTextAreaElement, "# Better problem");
     button(host, "Save")?.click();
+    await waitFor(() => host.querySelector("textarea") === null, "the editor closed");
     await shows(host, "Better problem");
     expect(calls).toEqual([
       {
@@ -91,6 +106,19 @@ describe("ShapingRunPage", () => {
         body: { content: "# Better problem", hash: "h1" },
       },
     ]);
+  });
+
+  it("won't save an edit once the page has read a newer version", async () => {
+    const host = await mountPage();
+    button(host, "Edit")?.click();
+    await waitFor(() => host.querySelector("textarea") !== null, "the editor");
+    typeInto(host.querySelector("textarea") as HTMLTextAreaElement, "mine");
+    doc = { content: "the session's", hash: "h3", problem: null };
+    invalidate(SHAPING_CACHE_KEYS.run("s1"));
+    await shows(host, "The session has changed the doc");
+    expect(button(host, "Save")?.disabled).toBe(true);
+    expect(host.querySelector("textarea")?.value).toBe("mine");
+    expect(calls).toEqual([]);
   });
 
   it("keeps the edit on screen when the session changed the doc first", async () => {
@@ -119,6 +147,24 @@ describe("ShapingRunPage", () => {
   it("says why the doc can't be shown", async () => {
     doc = { content: null, hash: null, problem: "the doc isn't plain text" };
     await shows(await mountPage(), "the doc isn't plain text");
+  });
+
+  it("attaches to the workspace's agent session once it exists", async () => {
+    const attached: string[] = [];
+    stubPtyApi({
+      ptyExists: async (id: string) => id === "ws-claude:w1",
+      onPtyOutput: async () => () => {},
+      onPtyExit: async () => () => {},
+      killPty: async () => {},
+      resizePty: async () => {},
+      attachPty: async (id: string) => {
+        attached.push(id);
+        return { scrollback: [], endOffset: 0 };
+      },
+    });
+    await mountPage();
+    await waitFor(() => attached.length > 0, "the terminal to attach");
+    expect(attached[0]).toBe("ws-claude:w1");
   });
 
   it("doesn't attach a terminal while there is no session", async () => {

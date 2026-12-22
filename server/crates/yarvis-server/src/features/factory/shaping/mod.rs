@@ -30,6 +30,11 @@ use crate::features::workspaces::service::{
 };
 use crate::harness::HarnessKind;
 
+/// What the session is told first. The usual kick-off line asks for a first
+/// pass at the work, which here would skip the interview.
+pub const SHAPING_KICKOFF_INSTRUCTION: &str =
+    "Read .yarvis/brief.md and follow it, starting with the first step it names.";
+
 /// Where the session keeps the requirements doc, in its workspace.
 pub const DOC_PATH: &str = "docs/requirements.md";
 
@@ -124,7 +129,7 @@ pub async fn get_shaping_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Shapi
 /// The harness a shaping session starts with: the default when it is Claude
 /// Code, or another Claude Code one, since the web fetch hooks are Claude
 /// Code's. `Some(None)` is the default.
-fn shaping_harness(listed: &[HarnessListing]) -> Option<Option<String>> {
+pub fn shaping_harness(listed: &[HarnessListing]) -> Option<Option<String>> {
     let claude = |h: &&HarnessListing| h.kind == HarnessKind::ClaudeCode;
     if listed.iter().filter(claude).any(|h| h.is_default) {
         return Some(None);
@@ -191,7 +196,8 @@ pub async fn start_shaping_run(
         .ok_or_else(ApiError::not_found)
 }
 
-/// The doc: the workspace's file while the run is live, the copy after.
+/// The doc: the workspace's file while the run is live, the copy after, or
+/// once a half-finished archive has removed the file.
 pub async fn read_doc(run: &ShapingRun) -> ShapingDoc {
     if run.status == ShapingStatus::Done {
         return ShapingDoc {
@@ -199,10 +205,17 @@ pub async fn read_doc(run: &ShapingRun) -> ShapingDoc {
             ..ShapingDoc::default()
         };
     }
-    match &run.root_path {
+    let read = match &run.root_path {
         Some(root) => read_doc_file(root).await,
         None => ShapingDoc::default(),
+    };
+    if read.content.is_none() && read.problem.is_none() {
+        return ShapingDoc {
+            content: run.doc.clone(),
+            ..read
+        };
     }
+    read
 }
 
 async fn read_doc_file(root: &str) -> ShapingDoc {
@@ -210,11 +223,16 @@ async fn read_doc_file(root: &str) -> ShapingDoc {
         problem: Some(why.to_string()),
         ..ShapingDoc::default()
     };
+    let path = Path::new(root).join(DOC_PATH);
     let root = root.to_string();
     let read =
         tokio::task::spawn_blocking(move || read_worktree_file(Path::new(&root), DOC_PATH)).await;
     match read {
         Ok(Ok(file)) => match file.unreadable {
+            // Postgres can't store a NUL.
+            None if file.content.as_ref().is_some_and(|c| c.contains('\0')) => {
+                problem("the doc isn't plain text")
+            }
             None => ShapingDoc {
                 content: file.content,
                 hash: file.hash,
@@ -226,8 +244,13 @@ async fn read_doc_file(root: &str) -> ShapingDoc {
             }
         },
         // The session hasn't written it yet, or the workspace is still being
-        // set up.
-        Ok(Err(e)) if e.status == StatusCode::NOT_FOUND => ShapingDoc::default(),
+        // set up. The read also answers "not found" for a file it can't open.
+        Ok(Err(e)) if e.status == StatusCode::NOT_FOUND => {
+            match tokio::fs::symlink_metadata(&path).await {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => ShapingDoc::default(),
+                _ => problem("the doc can't be opened"),
+            }
+        }
         Ok(Err(e)) => problem(&e.message),
         Err(e) => problem(&e.to_string()),
     }
@@ -243,6 +266,11 @@ pub async fn write_doc(
         (Some(root), ShapingStatus::Active) => root.clone(),
         _ => return Err(ApiError::conflict("the run is finished")),
     };
+    // The archive may have copied the doc already. One that failed leaves an
+    // error, and then an edit may be what fixes it.
+    if run.workspace_status == Some(WorkspaceStatus::Archiving) && run.workspace_error.is_none() {
+        return Err(ApiError::conflict("the run is being finished"));
+    }
     let written: Result<WriteResult, WorktreeFileError> = tokio::task::spawn_blocking(move || {
         write_worktree_file(Path::new(&root), DOC_PATH, &content, &hash)
     })
@@ -258,9 +286,20 @@ pub async fn finish_shaping_run(state: &AppState, run: &ShapingRun) -> Result<()
         return Err(ApiError::conflict("the run is already finished"));
     }
     let Some(workspace_id) = run.workspace_id else {
-        mark_done(state.db.pool()?, run.id, None).await?;
+        sqlx::query(
+            "UPDATE factory_shaping_runs
+             SET status = 'done', finished_at = now(), updated_at = now() WHERE id = $1",
+        )
+        .bind(run.id)
+        .execute(state.db.pool()?)
+        .await?;
         return Ok(());
     };
+    if state.workspaces.is_provisioning(workspace_id) {
+        return Err(ApiError::conflict(
+            "the workspace is still being set up; try again in a moment",
+        ));
+    }
     start_archive_workspace(
         state,
         workspace_id,
@@ -275,44 +314,47 @@ pub async fn finish_shaping_run(state: &AppState, run: &ShapingRun) -> Result<()
 }
 
 /// Called while a workspace is archived, once its session has stopped and
-/// before its folder goes: copies a shaping run's doc to the run and ends it.
-/// An error stops the archive, so the doc isn't deleted unsaved.
+/// before its folder goes: copies a shaping run's doc to the run. An error
+/// stops the archive, so the doc isn't deleted unsaved.
 pub async fn keep_doc(db: &PgPool, workspace: &WorkspaceDetail) -> Result<(), String> {
     if !workspace.shaping {
         return Ok(());
     }
-    let run: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM factory_shaping_runs WHERE workspace_id = $1")
-            .bind(workspace.id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| e.to_string())?;
-    let Some(run) = run else {
-        return Ok(());
-    };
     let doc = read_doc_file(&workspace.root_path).await;
     if let Some(problem) = doc.problem {
-        return Err(format!("couldn't keep {DOC_PATH}: {problem}"));
+        return Err(format!(
+            "couldn't keep the requirements: {problem}. Fix or delete {}, then try again",
+            Path::new(&workspace.root_path).join(DOC_PATH).display()
+        ));
     }
-    mark_done(db, run, doc.content)
-        .await
-        .map_err(|e| e.to_string())
+    // A retried archive can find the file already gone, so a missing doc
+    // never replaces a kept one.
+    sqlx::query(
+        "UPDATE factory_shaping_runs SET doc = COALESCE($2, doc), updated_at = now()
+         WHERE workspace_id = $1",
+    )
+    .bind(workspace.id)
+    .bind(doc.content)
+    .execute(db)
+    .await
+    .map(drop)
+    .map_err(|e| e.to_string())
 }
 
-/// A retried archive can find the file already gone, so a missing doc never
-/// replaces a kept one.
-async fn mark_done(db: &PgPool, id: Uuid, doc: Option<String>) -> sqlx::Result<()> {
+/// Ends the run of a workspace whose folder is gone.
+pub async fn end_run(db: &PgPool, workspace: &WorkspaceDetail) -> sqlx::Result<()> {
+    if !workspace.shaping {
+        return Ok(());
+    }
     sqlx::query(
         "UPDATE factory_shaping_runs
-         SET status = 'done', doc = COALESCE($2, doc),
-             finished_at = COALESCE(finished_at, now()), updated_at = now()
-         WHERE id = $1",
+         SET status = 'done', finished_at = COALESCE(finished_at, now()), updated_at = now()
+         WHERE workspace_id = $1",
     )
-    .bind(id)
-    .bind(doc)
+    .bind(workspace.id)
     .execute(db)
-    .await?;
-    Ok(())
+    .await
+    .map(drop)
 }
 
 fn brief(kind: ShapingKind, title: &str, pitch: &str) -> String {
@@ -361,13 +403,14 @@ edits. Give it these sections:
 
 - **Problem**: what is wrong today, and for whom.
 - **Requirements**
-- **Acceptance criteria**: a numbered list. Each one can be checked by looking
-  at the finished work.
+- **Acceptance criteria**: a numbered list of 1 to 20, each one line that can
+  be checked by looking at the finished work.
 - **Out of scope**
 - **Open questions**: with who could answer each.
 - **Findings**: each with its source, such as a ticket, a doc, a file in a repo
   or a URL.
-- **Repos and services**: what the work touches, and the clone URL of each repo.
+- **Repos and services**: what the work touches. For each repo, its clone URL
+  and whether you cloned it here.
 
 When the user is happy with it, tell them they can finish the run on the
 Factory page. That deletes this workspace and keeps the doc.

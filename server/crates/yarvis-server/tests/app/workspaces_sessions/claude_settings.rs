@@ -11,7 +11,7 @@ use yarvis_server::features::workspaces::claude_settings::*;
 use yarvis_server::features::workspaces::mcp_config::build_mcp_config;
 use yarvis_server::features::workspaces::sandbox_paths::SandboxRepo;
 
-use super::hook_server::{HookServer, run_shell};
+use super::hook_server::{Captured, HookServer, run_shell};
 
 const WORKSPACE_ID: &str = "11111111-1111-1111-1111-111111111111";
 
@@ -993,6 +993,46 @@ fn a_denied_read_of_a_home_path_also_goes_in_the_sandbox_deny_read_once() {
 
 // ---- shaping ----
 
+/// The server refuses a hook without these.
+fn assert_carries_its_session(request: &Captured) {
+    assert_eq!(request.header("authorization"), Some("Bearer tok"));
+    assert_eq!(request.header("x-yarvis-workspace-id"), Some(WORKSPACE_ID));
+    assert_eq!(
+        request.header("x-yarvis-session-key"),
+        Some(fallback().as_str())
+    );
+    assert_eq!(request.header("x-yarvis-session-token"), Some("sig"));
+}
+
+fn shaping_env(port: u16) -> HashMap<&'static str, String> {
+    HashMap::from([
+        ("YARVIS_SERVER_PORT", port.to_string()),
+        ("YARVIS_ATTENTION_TOKEN", "tok".into()),
+        ("YARVIS_SESSION_KEY", fallback()),
+        ("YARVIS_SESSION_TOKEN", "sig".into()),
+    ])
+}
+
+#[tokio::test]
+async fn the_shaping_prompt_hook_sends_the_prompt_and_never_prints() {
+    let command = shaping_prompt_hook_command(WORKSPACE_ID).unwrap();
+    let input = r#"{"prompt":"it's at https://a.test/x"}"#;
+    let server = HookServer::start(StatusCode::OK, Some(json!({ "noise": true }))).await;
+    let run = run_shell(&command, &shaping_env(server.port), input).await;
+    assert_eq!((run.stdout.as_str(), run.status), ("", 0));
+    let [request] = server.requests().try_into().unwrap();
+    assert_eq!(request.uri.path(), "/ingest/shaping/prompt");
+    assert_carries_its_session(&request);
+    assert_eq!(request.body["prompt"], "it's at https://a.test/x");
+
+    // Printed text or a failure here would get in the way of the prompt.
+    let refusing = HookServer::start(StatusCode::FORBIDDEN, Some(json!({}))).await;
+    for env in [shaping_env(refusing.port), HashMap::new()] {
+        let run = run_shell(&command, &env, input).await;
+        assert_eq!((run.stdout.as_str(), run.status), ("", 0));
+    }
+}
+
 fn web_fetch_hooks(settings: &Value) -> Vec<Value> {
     settings["hooks"]["PreToolUse"]
         .as_array()
@@ -1034,14 +1074,6 @@ fn only_a_shaping_workspace_gets_the_web_fetch_hooks_and_only_once() {
 #[tokio::test]
 async fn the_web_fetch_hook_prints_the_servers_answer_and_asks_without_one() {
     let command = web_fetch_hook_command(WORKSPACE_ID).unwrap();
-    let env = |port: u16| {
-        HashMap::from([
-            ("YARVIS_SERVER_PORT", port.to_string()),
-            ("YARVIS_ATTENTION_TOKEN", "tok".into()),
-            ("YARVIS_SESSION_KEY", fallback()),
-            ("YARVIS_SESSION_TOKEN", "sig".into()),
-        ])
-    };
     let decision = |stdout: &str| -> Value {
         let output: Value = serde_json::from_str(stdout).unwrap();
         output["hookSpecificOutput"]["permissionDecision"].clone()
@@ -1050,17 +1082,21 @@ async fn the_web_fetch_hook_prints_the_servers_answer_and_asks_without_one() {
 
     let answer = json!({ "hookSpecificOutput": { "permissionDecision": "deny" } });
     let server = HookServer::start(StatusCode::OK, Some(answer)).await;
-    let run = run_shell(&command, &env(server.port), input).await;
+    let run = run_shell(&command, &shaping_env(server.port), input).await;
     assert_eq!(decision(&run.stdout), "deny");
     let [request] = server.requests().try_into().unwrap();
     assert_eq!(request.uri.path(), "/ingest/shaping/web-fetch");
-    assert_eq!(request.header("x-yarvis-workspace-id"), Some(WORKSPACE_ID));
+    assert_carries_its_session(&request);
     assert_eq!(request.body["tool_input"]["url"], "https://a.test/it's");
 
     // Refused, answered with nothing, and outside a Yarvis terminal.
     let refusing = HookServer::start(StatusCode::FORBIDDEN, Some(json!({}))).await;
     let silent = HookServer::start(StatusCode::NO_CONTENT, None).await;
-    for env in [env(refusing.port), env(silent.port), HashMap::new()] {
+    for env in [
+        shaping_env(refusing.port),
+        shaping_env(silent.port),
+        HashMap::new(),
+    ] {
         let run = run_shell(&command, &env, input).await;
         assert_eq!((decision(&run.stdout), run.status), (json!("ask"), 0));
     }

@@ -37,17 +37,24 @@ markdown** copies the whole doc.
 
 Yarvis checks the session's web fetches:
 
-- A URL you typed goes ahead, if it matches exactly. One in the pitch counts.
-- A private address, such as `localhost` or a host on your work network, is
-  always refused.
-- Any other URL asks you first. A link can carry what the session has read.
+- A URL in the pitch or in any prompt you send goes ahead, if it matches
+  exactly. Links inside text you paste count too.
+- A host with a private address, such as `localhost` or a server only your
+  work network can reach, is always refused.
+- Any other URL asks you first, since a link can carry what the session has
+  read. To check the address, Yarvis looks up the host's name before you are
+  asked.
 
 If Yarvis can't be reached to check, you are asked. This covers Claude Code's
-WebFetch tool only. Commands like `curl` and your MCP servers go through your
-own approvals. Yarvis keeps the URLs you typed, not the rest of the prompt.
+WebFetch tool only, so another agent you start in the workspace isn't checked.
+Commands like `curl` and your MCP servers go through your own approvals.
+Yarvis keeps the URLs you typed, not the rest of the prompt.
 
 **Finish** ends the session and deletes its workspace, clones included. The
-doc stays on the run's page. Archiving the workspace yourself does the same.
+doc stays on the run's page. You can also archive the workspace yourself, but
+then you confirm deleting the files in it as a second step. If the doc can't
+be read as plain text or is too large, nothing is deleted and the page says
+why.
 
 ## Lines
 

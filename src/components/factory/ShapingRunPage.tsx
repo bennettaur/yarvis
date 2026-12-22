@@ -29,11 +29,12 @@ function Session({ run }: { run: ShapingRun }) {
   const [live, setLive] = useState(false);
   const sessionId = run.workspaceId ? agentSessionId(run.workspaceId) : null;
   useEffect(() => {
-    if (!sessionId || live) return;
+    if (!sessionId) return;
     let gone = false;
     const check = async () => {
-      const exists = await ptyExists(sessionId).catch(() => false);
-      if (exists && !gone) setLive(true);
+      // A failed check says nothing about the session, so keep what's shown.
+      const exists = await ptyExists(sessionId).catch(() => null);
+      if (exists !== null && !gone) setLive(exists);
     };
     void check();
     const timer = setInterval(() => void check(), POLL_MS);
@@ -41,14 +42,16 @@ function Session({ run }: { run: ShapingRun }) {
       gone = true;
       clearInterval(timer);
     };
-  }, [sessionId, live]);
+  }, [sessionId]);
 
   if (live && sessionId) return <TerminalPanel sessionId={sessionId} embedded />;
   return (
     <p className="p-4 text-sm text-zinc-500">
       {run.workspaceStatus === "active"
         ? "No session is running. Open the workspace to start one."
-        : "Starting the session…"}
+        : run.workspaceStatus === "creating"
+          ? "Starting the session…"
+          : "The session isn't running."}
     </p>
   );
 }
@@ -56,19 +59,23 @@ function Session({ run }: { run: ShapingRun }) {
 function Doc({
   run,
   doc,
+  onEditing,
   onSaved,
 }: {
   run: ShapingRun;
   doc: ShapingDoc;
+  onEditing: (editing: boolean) => void;
   onSaved: () => Promise<unknown>;
 }) {
   // The hash is of the version being edited, so a save is refused when the
   // session has written a newer one since.
   const [edit, setEdit] = useState<{ text: string; hash: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { content, hash } = doc;
+  const editing = edit !== null;
+  useEffect(() => onEditing(editing), [onEditing, editing]);
 
   const act = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -103,11 +110,11 @@ function Doc({
               onClick={() =>
                 void act(async () => {
                   await navigator.clipboard.writeText(content);
-                  setCopied(true);
+                  setCopied(content);
                 })
               }
             >
-              {copied ? "Copied" : "Copy markdown"}
+              {copied === content ? "Copied" : "Copy markdown"}
             </button>
             {hash !== null ? (
               <button
@@ -180,6 +187,7 @@ export default function ShapingRunPage({
 }) {
   const res = useCachedResource(SHAPING_CACHE_KEYS.run(runId), () => getShapingRun(runId));
   const [finishing, setFinishing] = useState(false);
+  const [editing, setEditing] = useState(false);
   const { refresh } = res;
   const run = res.data?.run;
   const active = run?.status === "active";
@@ -211,7 +219,8 @@ export default function ShapingRunPage({
           <button
             type="button"
             className={BUTTON}
-            disabled={ending && !run.workspaceError}
+            disabled={editing || (ending && !run.workspaceError)}
+            title={editing ? "Save or cancel your edit first" : undefined}
             onClick={() => setFinishing(true)}
           >
             {ending && !run.workspaceError ? "Finishing…" : "Finish"}
@@ -236,7 +245,7 @@ export default function ShapingRunPage({
               <p className="mt-2 whitespace-pre-wrap text-sm text-zinc-300">{run.pitch}</p>
             </section>
           )}
-          <Doc run={run} doc={res.data.doc} onSaved={refresh} />
+          <Doc run={run} doc={res.data.doc} onEditing={setEditing} onSaved={refresh} />
         </div>
       ) : null}
       {finishing ? (
@@ -252,7 +261,10 @@ export default function ShapingRunPage({
           onClose={() => setFinishing(false)}
         >
           This ends the session and deletes its workspace, with any repos it cloned and any other
-          files in it. The requirements doc stays here.
+          files in it.{" "}
+          {res.data?.doc.content == null
+            ? "There is no requirements doc to keep yet."
+            : "The requirements doc stays here."}
         </ConfirmDialog>
       ) : null}
     </div>

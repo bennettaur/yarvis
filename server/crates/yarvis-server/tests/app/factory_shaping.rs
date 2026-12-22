@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 use yarvis_git::FakeGitRunner;
+use yarvis_server::features::factory::shaping::SHAPING_KICKOFF_INSTRUCTION;
 use yarvis_server::features::session_router;
 use yarvis_server::features::workspaces::State;
 
@@ -27,7 +28,8 @@ struct Shaping {
     id: String,
     workspace_id: Uuid,
     root: PathBuf,
-    started: Arc<Mutex<usize>>,
+    /// What each session was told first.
+    started: Arc<Mutex<Vec<Option<String>>>>,
     _workspaces: tempfile::TempDir,
 }
 
@@ -35,12 +37,12 @@ struct Shaping {
 async fn shaping(pitch: &str) -> Shaping {
     let mut api = Api::new().await;
     let workspaces = tempfile::tempdir().unwrap();
-    let started = Arc::new(Mutex::new(0));
-    let count = started.clone();
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let seen = started.clone();
     api.state.workspaces = State::with_root(workspaces.path())
         .with_git(Arc::new(FakeGitRunner::new(|_| exit(1, "offline"))))
-        .with_starter(move |_| {
-            *count.lock().unwrap() += 1;
+        .with_starter(move |request| {
+            seen.lock().unwrap().push(request.instruction);
             Box::pin(async { Ok(()) })
         });
     let (status, body) = api
@@ -62,6 +64,10 @@ async fn shaping(pitch: &str) -> Shaping {
         .fetch_optional(api.db())
         .await
         .unwrap()
+    })
+    .await;
+    until("the set-up to end", async || {
+        (!api.state.workspaces.is_provisioning(workspace_id)).then_some(())
     })
     .await;
     Shaping {
@@ -149,7 +155,10 @@ impl Shaping {
 #[tokio::test]
 async fn starts_one_session_in_a_workspace_with_no_repos_on_the_users_words() {
     let run = shaping("Refunds take days. See https://a.test/refunds.").await;
-    assert_eq!(*run.started.lock().unwrap(), 1);
+    assert_eq!(
+        *run.started.lock().unwrap(),
+        [Some(SHAPING_KICKOFF_INSTRUCTION.to_string())]
+    );
     let brief = std::fs::read_to_string(run.root.join(".yarvis/brief.md")).unwrap();
     assert!(brief.contains("Refunds take days."));
     let settings = std::fs::read_to_string(run.root.join(".claude/settings.json")).unwrap();
@@ -241,6 +250,55 @@ async fn finishing_deletes_the_workspace_and_keeps_the_doc() {
 }
 
 #[tokio::test]
+async fn a_refused_archive_leaves_the_run_open() {
+    let run = shaping("x").await;
+    run.write_doc("# Requirements");
+    let archive = format!("/api/workspaces/{}/archive", run.workspace_id);
+    let (_, body) = run
+        .api
+        .call("POST", &archive, Some(json!({ "force": false })))
+        .await;
+    let detail = until("the archive to be refused", async || {
+        let detail = run.detail().await;
+        detail["run"]["workspaceError"]
+            .is_string()
+            .then_some(detail)
+    })
+    .await;
+    assert_eq!(detail["run"]["status"], "active", "{body}");
+    assert!(run.root.join("docs/requirements.md").exists());
+
+    // The folder can go without the archive finishing. The copy still shows.
+    std::fs::remove_dir_all(&run.root).unwrap();
+    assert_eq!(run.detail().await["doc"]["content"], "# Requirements");
+    let finish = format!("{}/finish", run.path());
+    assert_eq!(run.api.call("POST", &finish, None).await.0, StatusCode::OK);
+    until("the run to finish", async || {
+        (run.detail().await["run"]["status"] == "done").then_some(())
+    })
+    .await;
+    assert_eq!(run.detail().await["doc"]["content"], "# Requirements");
+}
+
+#[tokio::test]
+async fn an_unreadable_doc_is_never_taken_for_a_missing_one() {
+    let run = shaping("x").await;
+    std::fs::create_dir_all(run.root.join("docs")).unwrap();
+    // The link's target is missing, so opening it fails as "not found".
+    std::os::unix::fs::symlink("gone.md", run.root.join("docs/requirements.md")).unwrap();
+    assert!(run.detail().await["doc"]["problem"].is_string());
+    let finish = format!("{}/finish", run.path());
+    assert_eq!(run.api.call("POST", &finish, None).await.0, StatusCode::OK);
+    until("the archive to fail", async || {
+        run.detail().await["run"]["workspaceError"]
+            .is_string()
+            .then_some(())
+    })
+    .await;
+    assert_eq!(run.detail().await["run"]["status"], "active");
+}
+
+#[tokio::test]
 async fn a_doc_that_cant_be_kept_stops_the_archive() {
     let run = shaping("x").await;
     run.write_doc("binary\0");
@@ -279,6 +337,15 @@ async fn fetches_only_the_exact_urls_the_user_typed_without_asking() {
 }
 
 #[tokio::test]
+async fn asks_about_a_typed_url_it_cant_look_up() {
+    let run = shaping("x").await;
+    // A name this long is refused before any DNS query.
+    let url = format!("http://{}.test/", "a".repeat(64));
+    run.types(&url).await;
+    assert_eq!(run.fetch(&url).await, "ask");
+}
+
+#[tokio::test]
 async fn refuses_a_private_address_even_when_typed() {
     let run = shaping("x").await;
     for url in [
@@ -302,6 +369,9 @@ async fn another_workspaces_terminal_cant_add_urls_or_ask() {
     let (status, _) = run
         .hook_as(&other, "prompt", json!({ "prompt": url }))
         .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let input = json!({ "tool_input": { "url": url } });
+    let (status, _) = run.hook_as(&other, "web-fetch", input).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(run.fetch(&url).await, "ask");
 }

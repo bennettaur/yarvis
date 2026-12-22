@@ -12,8 +12,8 @@ CREATE TABLE factory_shaping_runs (
     -- URLs the user typed, normalized. The session may fetch these without
     -- asking.
     typed_urls text[] NOT NULL DEFAULT '{}',
-    -- The requirements doc as it was when the run ended. Until then it lives
-    -- in the workspace.
+    -- The requirements doc, copied when the workspace is archived. Until then
+    -- it lives in the workspace.
     doc text,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -21,5 +21,5 @@ CREATE TABLE factory_shaping_runs (
 );
 
 -- Set when the factory creates a shaping run's workspace, before a session
--- can start in it, so the session always gets the web fetch hooks.
+-- can start in it, so its settings are written with the web fetch hooks.
 ALTER TABLE workspaces ADD COLUMN shaping boolean NOT NULL DEFAULT false;

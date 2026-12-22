@@ -613,8 +613,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   one keeps the URLs the user typed, the other lets WebFetch open those,
   refuses private addresses and asks about the rest. Claude Code runs a tool
   whose hook failed, so that command prints "ask" itself when the server
-  doesn't answer. Archiving the workspace ends the run, after `keep_doc`
-  copied the requirements to it; an error there stops the archive.
+  doesn't answer. Archiving the workspace copies the requirements to the
+  run first (`keep_doc`), and an error there stops the archive. The run ends
+  once the folder is gone.
   The container runtime (`factory/containers/`) starts every program,
   `container` included, through `ContainerRunner`, as argv and never a
   shell line. It builds the base image (`base.Containerfile`, embedded,

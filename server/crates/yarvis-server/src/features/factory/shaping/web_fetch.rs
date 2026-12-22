@@ -6,6 +6,10 @@
 //! - a private address is refused, typed or not;
 //! - any other URL asks the user.
 //!
+//! Looking up an untyped host to check it tells that name to its DNS server
+//! before the user is asked. "Typed" means submitted in a prompt, so it takes
+//! in pastes and what the Yarvis assistant types into the terminal.
+//!
 //! This narrows one way out for a model that isn't working against it. It is
 //! not a sandbox: Bash and MCP tools can reach the network too, under the
 //! user's own approvals.
@@ -188,4 +192,17 @@ async fn resolves_privately(url: &Url) -> Option<bool> {
             .into_iter()
             .any(|a| is_refused_address(a.ip(), OutboundUrlOptions::default())),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn looks_up_a_name_to_see_whether_it_is_private() {
+        let check = async |url: &str| resolves_privately(&Url::parse(url).unwrap()).await;
+        assert_eq!(check("http://localhost/").await, Some(true));
+        let unresolvable = format!("http://{}.test/", "a".repeat(64));
+        assert_eq!(check(&unresolvable).await, None);
+    }
 }

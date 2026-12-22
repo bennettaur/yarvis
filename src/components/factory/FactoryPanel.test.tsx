@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { createElement } from "react";
+import { createElement, useState } from "react";
 import {
   type FactoryEvent,
   type FactoryFeedSkip,
@@ -10,6 +10,7 @@ import {
   NOTE_SAVED,
   type PrReview,
 } from "../../lib/factory";
+import type { ShapingRun } from "../../lib/factoryShaping";
 import type { Repo } from "../../lib/repos";
 import { clearResourceCache } from "../../lib/resourceCache";
 import type { FactoryLine } from "../../lib/settings";
@@ -145,6 +146,8 @@ stubCore({
     return { factoryLines: lines.length ? lines : null, factoryInFlightWarning: warningAt };
   }) as never,
 });
+let shapingRuns: ShapingRun[] = [];
+
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -187,6 +190,10 @@ stubSidecarApi({
         metrics,
       });
     }
+    if (path === "/api/factory/shaping") return json({ runs: shapingRuns });
+    if (path === "/api/factory/shaping/s1") {
+      return json({ run: shapingRuns[0], doc: { content: null, hash: null, problem: null } });
+    }
     runsReads += 1;
     return json({ runs });
   },
@@ -200,6 +207,7 @@ afterAll(() => {
 
 beforeEach(() => {
   clearResourceCache();
+  shapingRuns = [];
   posts.length = 0;
   lines = [line({})];
   warningAt = null;
@@ -353,6 +361,40 @@ describe("FactoryPanel", () => {
     expect(host.querySelector("h1")?.textContent).toBe("Being built");
     [...host.querySelectorAll("button")].find((b) => b.textContent === "← Factory")?.click();
     await waitFor(() => host.textContent?.includes("Issue number") ?? false, "the board again");
+    unmount();
+  });
+
+  it("opens a shaping run, and leaves it for the run a bell item asks for", async () => {
+    runs = [run({ status: "building", stage: "build", sourceTitle: "From the bell" })];
+    shapingRuns = [
+      {
+        id: "s1",
+        kind: "pitch",
+        title: "Faster refunds",
+        pitch: "Refunds take days.",
+        status: "done",
+        workspaceId: null,
+        workspaceStatus: null,
+        workspaceError: null,
+        createdAt: "2026-12-21T10:00:00Z",
+        finishedAt: "2026-12-21T11:00:00Z",
+      },
+    ];
+    const props = { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} };
+    let ask: (id: string) => void = () => {};
+    const Host = () => {
+      const [requestedRunId, setRequested] = useState<string | null>(null);
+      ask = setRequested;
+      return createElement(FactoryPanel, { ...props, requestedRunId });
+    };
+    const { host, unmount } = await mountForInteraction(createElement(Host));
+    const listed = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Faster refunds"));
+    await waitFor(() => listed() !== undefined, "the shaping run in the list");
+    listed()?.click();
+    await waitFor(() => host.textContent?.includes("Refunds take days.") ?? false, "its page");
+    ask("f1");
+    await waitFor(() => host.querySelector("h1")?.textContent === "From the bell", "the run page");
     unmount();
   });
 
