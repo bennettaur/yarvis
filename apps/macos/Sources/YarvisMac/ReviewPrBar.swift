@@ -25,6 +25,13 @@ struct ReviewPrBarView: View {
                 tabButton("Guided review", .guide)
                 tabButton("Story", .story)
                 tabButton("Ask Claude", .claude)
+                if let linked = bar.linkedWorkspace {
+                    Button("Workspace session") {
+                        workspace.openTab(.session(prId: pr.prId, workspaceId: linked.id, workspaceName: linked.name))
+                    }
+                    .controlSize(.small)
+                    .help("Open the agent session of the “\(linked.name)” workspace beside the diff")
+                }
                 moreMenu
             }
             ReviewPrActionsRow(pr: pr, bar: bar, status: status)

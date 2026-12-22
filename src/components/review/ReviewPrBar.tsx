@@ -14,6 +14,7 @@ import {
   seenAt,
 } from "../../lib/reviewWorkspaces/sinceReview";
 import { userIsLooking } from "../../lib/userIsLooking";
+import type { WorkspaceForPr } from "../../lib/workspaces";
 import PrConflictBanner from "../pr/PrConflictBanner";
 import {
   derivePrUiStatus,
@@ -26,6 +27,7 @@ import NewCommitsBanner from "./NewCommitsBanner";
 import { prLabel } from "./ReviewNav";
 import type { PrColor, StaticTabKind } from "./tabs/types";
 import { useDismiss } from "./useDismiss";
+import { useLinkedWorkspace } from "./useLinkedWorkspace";
 
 /** What the classic review's actions need of a PR, built from the workspace row and its detail. */
 export function summaryFor(pr: ReviewWorkspacePr, detail: ReturnType<typeof usePrDetail>["data"]) {
@@ -161,6 +163,7 @@ export default function ReviewPrBar({
   color,
   readOnly,
   openTab,
+  openSession,
   onChanged,
 }: {
   workspaceId: string;
@@ -168,12 +171,15 @@ export default function ReviewPrBar({
   color: PrColor;
   readOnly: boolean;
   openTab: (kind: StaticTabKind) => void;
+  /** Opens the agent session of the workspace the PR is connected to. */
+  openSession: (workspace: WorkspaceForPr) => void;
   /** Something about the PR's row changed: re-read the workspace. */
   onChanged: () => void;
 }) {
   const { data: detail, loading, refreshing } = usePrDetail(pr.ref);
   const { data: prStatus, refresh: refreshStatus } = usePrStatus(pr.ref);
   const actions = usePrActions(pr.ref, seenAt(pr));
+  const linked = useLinkedWorkspace(pr.ref);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [marked, setMarked] = useState<string | null>(null);
@@ -242,6 +248,16 @@ export default function ReviewPrBar({
             {t.label}
           </button>
         ))}
+        {linked && (
+          <button
+            type="button"
+            onClick={() => openSession(linked)}
+            title={`Open the agent session of the “${linked.name}” workspace beside the diff`}
+            className="shrink-0 whitespace-nowrap rounded-md border border-emerald-800 px-2 py-1.5 text-xs text-emerald-200 hover:bg-emerald-950"
+          >
+            Workspace session
+          </button>
+        )}
         <PrActionButtons
           pr={summary}
           detail={detail}

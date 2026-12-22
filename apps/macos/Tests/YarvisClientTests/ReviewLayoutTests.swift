@@ -58,6 +58,16 @@ private func open(_ specs: ReviewTabSpec...) -> ReviewTabLayout {
         #expect(layout.groups[0].activeId == "claude")
     }
 
+    @Test func keepsOneSessionTabPerYarvisWorkspaceOwnedByThePrItWasLastOpenedFrom() {
+        let session = { (prId: String, workspaceId: String) in
+            ReviewTabSpec.session(prId: prId, workspaceId: workspaceId, workspaceName: "Parser tabs")
+        }
+        let layout = open(session("a", "w1"), desc("b"), session("b", "w1"))
+        #expect(ids(layout) == ["description:b", "session:w1"])
+        #expect(layout.activeTab?.prId == "b")
+        #expect(ids(layout.opening(session("b", "w2"))) == ["description:b", "session:w1", "session:w2"])
+    }
+
     @Test func createsTheSecondGroupWhenAskedForOne() {
         let layout = open(desc()).opening(diff("x.ts"), group: 1)
         #expect(layout.groups.map(\.key) == ["a", "b"])
@@ -215,6 +225,17 @@ private func open(_ specs: ReviewTabSpec...) -> ReviewTabLayout {
           {"kind":"commit","prId":"a","sha":"HEAD"},{"kind":"commit","prId":"a","sha":"\#(sha)"}]}]}
         """#
         #expect(ids(ReviewTabLayout.parse(Data(damaged.utf8))) == ["commit:a:\(sha)"])
+    }
+
+    @Test func bringsASessionTabBackAndDropsOneThatNamesNoWorkspace() {
+        let session = ReviewTabSpec.session(prId: "a", workspaceId: "w1", workspaceName: "Parser tabs")
+        let loaded = ReviewTabLayout.parse(open(desc(), session).serialized())
+        #expect(loaded.groups[0].tabs == [desc(), session])
+        let damaged = #"""
+        {"groups":[{"tabs":[{"kind":"session","prId":"a"},
+          {"kind":"session","prId":"a","sessionWorkspaceId":"w1"},{"kind":"description","prId":"a"}]}]}
+        """#
+        #expect(ids(ReviewTabLayout.parse(Data(damaged.utf8))) == ["description:a"])
     }
 
     @Test func startsEmptyOnAnythingUnreadable() {

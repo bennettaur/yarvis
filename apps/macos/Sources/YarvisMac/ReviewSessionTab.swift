@@ -1,0 +1,181 @@
+import SwiftUI
+import YarvisClient
+
+/// The agent session of the Yarvis workspace a PR is connected to: the same
+/// PTY the Workspaces page shows, unlike the read-only Ask Claude. It follows
+/// the session only while its tab is on screen, since the attached client
+/// that typed last sets the terminal's size for everyone.
+@MainActor @Observable
+final class ReviewSessionModel: ReviewTabModel {
+    private let client: YarvisClient
+    private unowned let app: AppModel
+    let workspaceId: String
+
+    enum Phase {
+        case checking
+        case live(TerminalController)
+        case stopped(WorkspaceDetail)
+        case failed(String)
+    }
+
+    private(set) var phase = Phase.checking
+    private(set) var starting = false
+    var startError: String?
+    /// Only the latest check may set the phase, so one sent before a start
+    /// can't answer "stopped" after it.
+    private var attempt = 0
+    /// Which `follow` is current, so one that ends late can't detach the next.
+    private var turn = 0
+
+    init(client: YarvisClient, app: AppModel, workspaceId: String) {
+        self.client = client
+        self.app = app
+        self.workspaceId = workspaceId
+    }
+
+    private var sessionId: String { WorkspaceSummary.agentSessionId(workspaceId: workspaceId) }
+
+    /// Attaches while the session runs and says when it doesn't, until the
+    /// calling task is cancelled.
+    func follow() async {
+        turn += 1
+        let mine = turn
+        while !Task.isCancelled {
+            await check()
+            // As often as the workspace page checks the same session.
+            try? await Task.sleep(for: .seconds(4))
+        }
+        if mine == turn { stop() }
+    }
+
+    /// Lets go of the terminal. The session keeps running on the server.
+    func stop() {
+        turn += 1
+        attempt += 1
+        detach()
+        phase = .checking
+    }
+
+    private func detach() {
+        if case .live(let controller) = phase { controller.stop() }
+    }
+
+    func check() async {
+        attempt += 1
+        let mine = attempt
+        do {
+            if try await client.ptyExists(sessionId) {
+                guard mine == attempt else { return }
+                // A controller whose session ended never attaches again, so a
+                // session started since needs its own.
+                if case .live(let controller) = phase, !controller.ended { return }
+                detach()
+                phase = .live(TerminalController(app: app, client: client, sessionId: sessionId))
+            } else {
+                let workspace = try await client.workspace(id: workspaceId, viewing: false)
+                guard mine == attempt else { return }
+                detach()
+                phase = .stopped(workspace)
+            }
+        } catch {
+            guard mine == attempt else { return }
+            // A failed check says nothing about a session already on screen.
+            if case .live = phase { return }
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    func start(_ workspace: WorkspaceDetail) {
+        guard !starting else { return }
+        starting = true
+        startError = nil
+        let turnAtStart = turn
+        Task { [client, app] in
+            defer { starting = false }
+            do {
+                try await app.withFreshCode {
+                    try await client.startAgentSession(workspace: workspace.summaryRow, harness: nil)
+                }
+                // The tab may have gone off screen meanwhile; it checks when it returns.
+                if turnAtStart == turn { await check() }
+            } catch {
+                startError = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct ReviewSessionTab: View {
+    let context: ReviewTabContext
+    let workspaceId: String
+    let workspaceName: String
+
+    private var model: ReviewSessionModel {
+        context.workspace.tabModels.get(workspaceId) {
+            ReviewSessionModel(client: context.client, app: context.app, workspaceId: workspaceId)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch model.phase {
+            case .checking:
+                Text("Looking for the workspace's session…")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .failed(let message):
+                VStack(spacing: 8) {
+                    Text(message).foregroundStyle(.red).textSelection(.enabled)
+                    Button("Retry") { Task { await model.check() } }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .stopped(let workspace):
+                stopped(workspace)
+            case .live(let controller):
+                header
+                Divider()
+                TerminalHost(controller: controller).id(ObjectIdentifier(controller))
+            }
+        }
+        .task(id: context.isActive) {
+            if context.isActive { await model.follow() }
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("The “\(workspaceName)” workspace's own session: it can edit that workspace's files and run "
+                + "commands there. Closing this tab leaves it running.")
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            openWorkspace.controlSize(.small)
+        }
+        .padding(8)
+        .background(Color.green.opacity(0.12))
+    }
+
+    private var openWorkspace: some View {
+        Button("Open workspace") { context.app.openWorkspace(id: workspaceId) }
+            .help("Jump to the “\(workspaceName)” workspace")
+    }
+
+    private func stopped(_ workspace: WorkspaceDetail) -> some View {
+        VStack(spacing: 8) {
+            Text(workspace.isActive
+                ? "No agent session is running in the “\(workspace.name)” workspace."
+                : "The “\(workspace.name)” workspace can't run a session now. Its status is “\(workspace.status)”.")
+                .foregroundStyle(.secondary)
+            HStack {
+                if workspace.isActive {
+                    Button(model.starting ? "Starting…" : "Start session") { model.start(workspace) }
+                        .disabled(model.starting)
+                        .help("Start your default agent in the workspace's folder")
+                }
+                openWorkspace
+            }
+            if let error = model.startError { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}

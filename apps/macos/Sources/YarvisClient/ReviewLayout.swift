@@ -75,7 +75,7 @@ public struct ReviewTabLayout: Sendable, Equatable {
     /// Opens `spec`, or focuses it where it is open already. An open file
     /// given a `revealLine` takes it with a bumped `revealNonce`, so the
     /// same line scrolls into view again; a since-file tab takes the new
-    /// `from`. A new tab goes into `group` (the focused one by default),
+    /// `from`, and a session tab the PR it was opened from last. A new tab goes into `group` (the focused one by default),
     /// creating the second group when that one is asked for.
     public func opening(_ spec: ReviewTabSpec, group: Int? = nil) -> ReviewTabLayout {
         var next = self
@@ -85,7 +85,7 @@ public struct ReviewTabLayout: Sendable, Equatable {
             if spec.revealLine != nil {
                 replacement = spec
                 replacement.revealNonce = (old.revealNonce ?? 0) + 1
-            } else if spec.kind == .sinceFile {
+            } else if spec.kind == .sinceFile || spec.kind == .session {
                 replacement = spec
             }
             next.groups[found.group].tabs[found.index] = replacement
@@ -298,6 +298,10 @@ public struct ReviewTabLayout: Sendable, Equatable {
         case .commit:
             guard let sha = r["sha"] as? String, isFullSha(sha) else { return nil }
             return .commit(prId: prId, sha: sha, subject: (r["subject"] as? String).map { String($0.prefix(200)) })
+        case .session:
+            guard let workspaceId = r["sessionWorkspaceId"] as? String, !workspaceId.isEmpty,
+                  let name = r["workspaceName"] as? String else { return nil }
+            return .session(prId: prId, workspaceId: workspaceId, workspaceName: String(name.prefix(200)))
         default:
             return ReviewTabSpec(kind: kind, prId: prId)
         }

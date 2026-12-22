@@ -55,6 +55,7 @@ const DYNAMIC_KINDS: ReadonlySet<string> = new Set<DynamicTabKind>([
   "file",
   "since-file",
   "commit",
+  "session",
 ]);
 
 export const isStaticTab = (t: TabSpec): boolean => !DYNAMIC_KINDS.has(t.kind);
@@ -94,7 +95,7 @@ function withGroup(layout: TabLayout, index: number, group: TabGroup): TabLayout
  * Opens `spec`, or focuses it where it is already open. A file or diff that is
  * open already takes a new `revealLine` with a bumped `revealNonce`, so asking
  * for the same line again scrolls there again; an interdiff takes the new
- * spec's `from`. A new tab goes into `group`
+ * spec's `from`, and a session tab the PR it was opened from last. A new tab goes into `group`
  * (the focused one by default); a second group is created when asked for and
  * missing.
  */
@@ -109,6 +110,8 @@ export function openTab(layout: TabLayout, spec: TabSpec, group?: number): TabLa
       next = { ...spec, revealNonce: ("revealNonce" in old ? (old.revealNonce ?? 0) : 0) + 1 };
     } else if (spec.kind === "since-file") {
       // Reopened from a newer review: the tab compares from that one now.
+      next = spec;
+    } else if (spec.kind === "session") {
       next = spec;
     }
     const tabs = g.tabs.map((t, i) => (i === found.index ? next : t));
@@ -297,6 +300,16 @@ function parseSpec(raw: unknown): TabSpec | null {
       prId: r.prId,
       sha: r.sha,
       ...(typeof r.subject === "string" ? { subject: r.subject.slice(0, 200) } : {}),
+    };
+  }
+  if (r.kind === "session") {
+    if (typeof r.sessionWorkspaceId !== "string" || !r.sessionWorkspaceId) return null;
+    if (typeof r.workspaceName !== "string") return null;
+    return {
+      kind: "session",
+      prId: r.prId,
+      sessionWorkspaceId: r.sessionWorkspaceId,
+      workspaceName: r.workspaceName.slice(0, 200),
     };
   }
   return { kind: r.kind as StaticTabKind, prId: r.prId };

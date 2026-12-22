@@ -380,6 +380,14 @@ export default function ReviewWorkspaceView({
           color={prColor(frontPr.colorIndex)}
           readOnly={readOnly}
           openTab={(kind) => open({ kind, prId: frontPr.id })}
+          openSession={(workspace) =>
+            open({
+              kind: "session",
+              prId: frontPr.id,
+              sessionWorkspaceId: workspace.id,
+              workspaceName: workspace.name,
+            })
+          }
           onChanged={() => void refresh()}
         />
       )}
