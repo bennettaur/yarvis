@@ -128,7 +128,8 @@ It sleeps at least the idle time
 outside your working hours, when there is nothing to push or every stream is
 waiting on you or someone else, when you haven't replied for a while, and after
 a pass that failed. A message from you, an answer, a wake-up a pass
-scheduled, or a workspace that needs attention wakes it early.
+scheduled, a workspace that needs attention, or a ship stream's PR merging
+wakes it early.
 
 ## Coming back later
 
@@ -565,6 +566,8 @@ ready, and its `config`.
   revert still asks, and so does anything once a ship stream has merged its
   PR (see [Shipping a PR](#shipping-a-pr)), or telling it to merge outside
   your working hours.
+- Shipping a PR you [marked safe to ship](#mark-a-pr-safe-to-ship): merging
+  it and telling its workspace's session what to do, deploys included.
 - In a pass given the review-prep routine only: asking the `review-scout`
   specialist for PRs to review (unless your own definition of it grants tools
   that act unattended), and [preparing](review-workspaces.md#review-prep) up
@@ -639,7 +642,14 @@ time:
    the same rules as any other merge (see [Merging PRs](#merging-prs)):
    working hours, risk and open feedback. Turning on auto-merge or adding the
    PR to a merge queue counts as merging. The stage only finishes once GitHub
-   shows the PR merged, so it needs a GitHub token.
+   shows the PR merged, so it needs a GitHub token. When someone else merges
+   the PR (you, a teammate, a merge queue or auto-merge) and it is in one of
+   your workspaces, heads-down mode wakes once Yarvis sees the merge, so the
+   deploy starts without waiting out the sleep. Seeing it can take up to 15
+   minutes, how often the PRs of a workspace you don't have open are read
+   (see [The workspace list](workspaces.md#the-workspace-list)). Merges and workspaces that need attention
+   share one early wake per shortest sleep; a merge that comes sooner than
+   that wakes it once the shortest sleep has passed.
 6. **Deploy**: runs the repo's **Deploy** step.
 7. **Watch deploy**: follows the **Monitor the deploy** step until the deploy
    finishes.
@@ -676,6 +686,9 @@ elsewhere in heads-down mode. On top of that:
 - Once a ship stream has merged its PR, every instruction to that PR's
   workspace session asks you, whatever it says.
 
+Marking a PR [safe to ship](#mark-a-pr-safe-to-ship) lifts the last two for
+that PR, never the first.
+
 It spots reverts and deploys by the tool's name and the instruction's wording
 ("revert PR #12", "git revert 3f2a9c1", "deploy the api", "roll back the
 release"). It can miss one phrased some other way, and it asks about some
@@ -693,19 +706,70 @@ without proposing a revert, and the action clears once the stage passes.
 What it ran and saw at each stage is logged on the stream, up to the latest
 50 entries.
 
+### Mark a PR safe to ship
+
+When you already know a PR is fine to go out, press **Mark safe to ship** on
+its ship stream on the Heads down page. Yarvis reads the PR's head commit from
+GitHub and pins the mark to it, and from then on heads-down mode ships that
+commit without asking you:
+
+- It doesn't ask about the merge's risk, and the stream moves into the merge
+  stage without the **Review before merge** check.
+- At the merge stage, merging that PR, through an MCP merge tool or by
+  telling its workspace's session, runs without asking.
+- From the merge stage on, telling the PR's workspace's session what to do
+  runs without asking: merging at the merge stage, then deploying and the
+  rest after it. That is the workspace the PR was opened from, while it has
+  no other PR of its own, and only for instructions that name no other PR
+  and don't ask the session to commit or push, since that would ship a
+  commit you didn't mark. Before the merge stage, the usual rules apply.
+
+A push to the PR ends the mark, since you marked the commit you saw: the next
+check that reads the PR clears it, and you can mark the new commit again.
+**Unmark** takes it back at any time. Only you can mark a PR: the assistant
+and heads-down passes have no tool for it.
+
+The rest still holds: a revert always asks you, and a merge still waits for
+your working hours and for open review feedback to be addressed. Deploying
+through an MCP tool still needs the tool allowed for heads-down mode, since
+the mark is for the PR's own workspace. A paused stream isn't shipped at all.
+A [factory](factory.md) PR still asks you even when marked, until you link it
+to an open work stream in a chat yourself.
+
 ## Merging PRs
 
-It doesn't merge outside your working hours. A merge it tries then, through
-an MCP tool or by telling a workspace's session to merge, waits for your
-approval, even with a tool you allowed for heads-down mode and even with auto
-mode on. It only tries one when your standing guidance, focus or messages say
-it may.
+It merges PRs itself, with a merge tool such as the GitHub MCP server's, or
+with the auto-merge, merge queue, label or comment your playbook's merge step
+names. It doesn't ask a workspace's session to merge, turn on auto-merge or
+queue a PR, even the session's own PR. When a PR needs more work first, it
+tells the session to do that work and push, and makes the merge itself on a
+later pass. If it has no tool that can merge the PR, it asks you to merge it.
+
+It doesn't merge outside your working hours. A merge it tries then, through an
+MCP tool or, against its instructions, by telling a workspace's session to
+merge, waits for your approval, even with a tool you allowed for heads-down
+mode and even with auto mode on. It only tries one when your standing
+guidance, focus or messages say it may.
 
 Before a merge it judges how risky it is from the files the PR changes.
 Infrastructure and config changes, database migrations, auth, and backend
 changes that deploy on merge count as risky, and so does anything it can't
 judge. For those it asks you first and waits for a yes. Mobile changes are
 lower risk, since nothing ships until a release.
+
+### Stacked PRs
+
+A stack of PRs is merged from the bottom up, one layer at a time. A layer is a
+PR from one of the workspace's own branches; a PR only linked to the workspace
+by number isn't one. It only merges the layer whose base is the repo's default
+branch, since merging a higher layer would land it in the branch below rather
+than the default branch. Each layer is its own merge, with its own risk check,
+feedback check and alert. Once a layer merges, GitHub usually retargets the
+next one to the default branch. If it hasn't, the workspace's session is told
+to rebase that branch onto the default branch, retarget its PR and push. Then
+a later pass waits for that layer's CI and review and merges it. A layer that
+isn't ready stops the climb there, and the stream notes which layer it stopped
+at.
 
 ### Open review feedback
 
@@ -752,8 +816,8 @@ buttons read **Approve sending it** and **Review, don't send**.
   your working hours, or the session couldn't be reached:** the merge waits
   for you. A modal pops up over whatever page you have open, with the PR and
   each open thread: who left it, where, and what it says. Its buttons wake up
-  a moment after it appears, so a click meant for the page underneath can't
-  answer it. Press **Approve merge** to let a later pass merge it, or
+  a moment after it appears, and Escape waits too, so a click or keypress
+  meant for the page underneath can't answer it. Press **Approve merge** to let a later pass merge it, or
   **Review, don't merge** to stop the merge and open the PR. Anything you
   type in the box first goes to the next pass as your directions, such as
   "ask the session to fix the null check, then try again". Escape puts the
@@ -770,8 +834,8 @@ Every merge pops up an alert over whatever page you have open, with the PR,
 the PR's title, how risky heads-down mode judged it and why it is merging.
 The merge doesn't wait on the alert. Press **Got it** (or Escape) to put it
 away, or **Open PR** to look at the PR. Like a window that opens on its own,
-it ignores clicks for about a second, so a click meant for the page under it
-can't answer it. The alert is also in the attention
+it ignores clicks and Escape for about a second, and no button has keyboard
+focus, so a click or keypress meant for the page under it can't answer it. The alert is also in the attention
 bell. If it merges through an MCP tool, or tells a workspace's session to
 merge, without announcing the merge first, you still get the alert, marked
 **Risk not assessed**.

@@ -10,6 +10,7 @@ import CustomProviderSection from "./CustomProviderSection";
 import DecisionModelSection from "./DecisionModelSection";
 import DevicesSection from "./DevicesSection";
 import DiagnosticsSection from "./DiagnosticsSection";
+import DiskSection from "./DiskSection";
 import EmbeddingsSection from "./EmbeddingsSection";
 import FactoryContainersSection from "./FactoryContainersSection";
 import FactoryLinesSection from "./FactoryLinesSection";
@@ -97,6 +98,7 @@ export default function SettingsPanel({
           <FactoryLinesSection />
           <FactoryContainersSection />
           <TerminalSection />
+          <DiskSection />
         </div>
       )}
       {active === "assistant" && (

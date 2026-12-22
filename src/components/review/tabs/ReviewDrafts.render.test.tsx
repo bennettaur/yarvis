@@ -208,6 +208,21 @@ describe("review drafts", () => {
     expect(button(host, "Accept")).toBeUndefined();
     expect(button(host, "Post 1 as one review")).toBeUndefined();
   });
+
+  it("opens a stale draft to its whole text", async () => {
+    stored = [
+      draft({ stale: true, status: "accepted", editedBody: "First line\n\n**The last line**" }),
+    ];
+    const host = await mount();
+    await waitFor(() => host.textContent?.includes("Stale") ?? false, "the stale draft");
+    expect(host.textContent).not.toContain("The last line");
+
+    const title = host.querySelector("button[aria-expanded]") as HTMLButtonElement;
+    title.click();
+    await waitFor(() => host.querySelector("strong") !== null, "the whole text");
+    expect(host.querySelector("strong")?.textContent).toBe("The last line");
+    expect(title.getAttribute("aria-expanded")).toBe("true");
+  });
 });
 
 function LineHarness() {

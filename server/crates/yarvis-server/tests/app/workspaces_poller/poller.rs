@@ -3,6 +3,7 @@
 //! local `Views` per test rather than the process's, so tests running in
 //! parallel don't share them.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -18,15 +19,20 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_forge::azure::{AzureDevOpsClient, ClientError, Request, Response, Transport};
 use yarvis_forge::github::{GithubClient, GithubConfig, GithubEndpoints, create_github_client};
+use yarvis_server::features::work_streams::service::{
+    CreateStreamInput, UpdateOptions, UpdateStreamInput, create_stream, get_stream, update_stream,
+};
+use yarvis_server::features::work_streams::ship::{ShipPr, initial_ship};
+use yarvis_server::features::work_streams::types::{ShipStage, WorkStreamShip, WorkStreamStatus};
 use yarvis_server::features::workspaces::poller::{
     MAX_AGENT_LINKED_PRS, PollCandidate, PollerClients, PrLinkError, RefreshMode, Views,
     detect_workspace_prs_with, due_refresh_in, link_workspace_pr_with, poll_due_repos_in,
     poll_once, reconcile_orphans, refresh_workspace_prs_with, seed_workspace_pr,
-    unlink_workspace_pr,
+    unlink_workspace_pr, wake_for_ship_merges,
 };
 use yarvis_server::features::workspaces::service::{PrLocator, find_workspace_for_pr};
 
-use crate::common::features::Api;
+use crate::common::features::{Api, clone_path};
 
 // --- Fakes -------------------------------------------------------------------
 
@@ -323,7 +329,7 @@ async fn seed_ready_repo_at(db: &PgPool, suffix: &str, clone_url: &str) -> Uuid 
     .bind(format!("r{suffix}"))
     .bind(format!("o{suffix}"))
     .bind(clone_url)
-    .bind(format!("/tmp/primary-{suffix}"))
+    .bind(clone_path(db, &format!("primary-{suffix}")))
     .fetch_one(db)
     .await
     .unwrap();
@@ -2426,4 +2432,114 @@ async fn is_no_workspaces_once_the_user_unlinked_it() {
     .await
     .unwrap();
     assert!(found.is_none());
+}
+
+// --- Ship merges -------------------------------------------------------------
+
+/// A ship stream for `repo#number` at `stage`.
+async fn ship_stream(db: &PgPool, repo: &str, number: i64, stage: ShipStage) -> Uuid {
+    let ship = WorkStreamShip {
+        stage,
+        ..initial_ship(ShipPr {
+            repo: repo.into(),
+            number,
+            url: format!("https://github.com/{repo}/pull/{number}"),
+        })
+    };
+    create_stream(
+        db,
+        CreateStreamInput {
+            ship: Some(ship),
+            ..CreateStreamInput::new(format!("Ship {repo}#{number}"))
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+fn merged() -> Seed {
+    Seed {
+        pr_state: Some("merged"),
+        ..Seed::default()
+    }
+}
+
+#[tokio::test]
+async fn wakes_heads_down_once_for_each_ship_stream_whose_pr_merged_while_it_waited() {
+    let api = Api::new().await;
+    let db = api.db();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count = wakes.clone();
+    api.state
+        .heads_down
+        .set_merge_wake_handler(Some(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        })));
+    let wr = seed_ready_repo(db, "a").await;
+    insert_pr(db, wr, 7, merged()).await;
+    insert_pr(db, wr, 8, open()).await;
+    insert_pr(db, wr, 9, merged()).await;
+    let other = seed_ready_repo(db, "b").await;
+    insert_pr(db, other, 7, open()).await;
+    let first = ship_stream(db, "oa/ra", 7, ShipStage::Merge).await;
+    let second = ship_stream(db, "OA/RA", 9, ShipStage::Merge).await;
+    // Not merged yet, the same number in another repo, past the merge stage,
+    // paused or closed: none of these wake it.
+    ship_stream(db, "oa/ra", 8, ShipStage::Merge).await;
+    ship_stream(db, "ob/rb", 7, ShipStage::Merge).await;
+    ship_stream(db, "oa/ra", 9, ShipStage::Deploy).await;
+    for patch in [
+        UpdateStreamInput {
+            paused: Some(true),
+            ..Default::default()
+        },
+        UpdateStreamInput {
+            status: Some(WorkStreamStatus::Done),
+            ..Default::default()
+        },
+    ] {
+        let id = ship_stream(db, "oa/ra", 7, ShipStage::Merge).await;
+        update_stream(db, id, patch, UpdateOptions::default())
+            .await
+            .unwrap();
+    }
+
+    // Two found in one tick wake it once, since one pass sees both; the repo
+    // is matched without case.
+    let mut woken_for = HashSet::new();
+    wake_for_ship_merges(&api.state, db, &mut woken_for)
+        .await
+        .unwrap();
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(woken_for, HashSet::from([first, second]));
+
+    // Each merge counts once: the next tick doesn't wake for them again.
+    wake_for_ship_merges(&api.state, db, &mut woken_for)
+        .await
+        .unwrap();
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+    // A stream that moved on drops out; a new one wakes it again.
+    let mut deploy = get_stream(db, first).await.unwrap().unwrap().stream.ship;
+    if let Some(ship) = deploy.as_mut() {
+        ship.stage = ShipStage::Deploy;
+    }
+    update_stream(
+        db,
+        first,
+        UpdateStreamInput {
+            ship: Some(deploy),
+            ..Default::default()
+        },
+        UpdateOptions::default(),
+    )
+    .await
+    .unwrap();
+    let third = ship_stream(db, "oa/ra", 9, ShipStage::Merge).await;
+    wake_for_ship_merges(&api.state, db, &mut woken_for)
+        .await
+        .unwrap();
+    assert_eq!(wakes.load(Ordering::SeqCst), 2);
+    assert_eq!(woken_for, HashSet::from([second, third]));
 }

@@ -290,7 +290,7 @@ writes these files into the root:
 | File | What it's for |
 | --- | --- |
 | `AGENTS.md` and `CLAUDE.md` | Tells the agent which repos are present and on what branch, and to record a PR it opens with `link_pull_request`. `CLAUDE.md` just includes `AGENTS.md`. |
-| `.claude/settings.json` | The hooks that tell Yarvis when the session needs you, let you answer its permission prompts from the app (and clear them once you answer in the terminal), register each Claude Code session with the workspace, and let the session's sandbox write to each repo's clone |
+| `.claude/settings.json` | The hooks that tell Yarvis when the session needs you, let you answer its permission prompts from the app (and clear them once you answer in the terminal), register each Claude Code session with the workspace, approve the `yarvis` MCP server, and let the session's sandbox write to each repo's clone |
 | `.claude/skills/`, `.claude/agents/` | Copies of each repo's own skills and agents |
 | `.claude/.yarvis-copied.json` | A list of the copies above, so they can be cleaned up |
 | `.mcp.json` | Points the session at Yarvis's MCP endpoint, so it can read and write Yarvis memory, work through this workspace's review comments, and add worktrees. See [MCP](mcp.md). |
@@ -311,6 +311,9 @@ Some details:
   left alone.
 - **`.claude/settings.json` and `.mcp.json` are merged, not overwritten.**
   Other keys and other MCP servers you have there stay.
+- **A session can't edit the root's `.mcp.json`.** The `yarvis` server in it is
+  approved by name, so Yarvis denies those edits in `.claude/settings.json`.
+  See [MCP](mcp.md#sessions-yarvis-launches-need-no-setup) for the limits.
 - **The sandbox can commit.** A worktree's git data lives in the repo's clone
   under `.repos/`, outside the workspace folder, which Claude Code's sandbox
   doesn't let a session write to by default. Yarvis adds what this workspace's
@@ -538,9 +541,16 @@ A workspace with something waiting on you is also marked in the list. See
 ### Linking a pull request
 
 A workspace keeps every pull request it finds or is given, for each repo. The
-status line under the workspace's header lists them all, with state, checks
-and merge conflicts. A PR from a branch other than the worktree's own, such as
+status line under the workspace's header shows them, with state, checks,
+merge conflicts, and "approved" or "changes requested" once a review has
+decided. A PR from a branch other than the worktree's own, such as
 a stack layer, is labelled with its branch. A closed PR is dimmed.
+
+A repo with more than three PRs shows only its main PR, with a **Show N more
+PRs** button for the rest. Beside the button is how many of them are in each
+state, with the same icons as [the workspace list](#the-workspace-list), so you
+can see a failing PR without opening the list. On the web and the Mac a long
+list scrolls in place once opened; on Android it opens to its full length.
 
 When the repo's branch is part of a [stack](#stacked-pull-requests), the status
 line also says which layer you're on, as **PR n of m**, for the branch checked
@@ -574,6 +584,37 @@ PR merged from that branch.
 The agent in the workspace can link a PR too, with the MCP tool
 `link_pull_request` ([MCP](mcp.md#linking-a-pull-request)). Its `AGENTS.md`
 tells it to link each PR it opens.
+
+### Pulling, merging the base and pushing
+
+The status line also says how each repo's branch stands, about every 30
+seconds, after a fetch: `↓ 2 to pull` when the remote branch has commits the
+worktree lacks, `base moved +3` when the base branch has moved on, and
+`↑ 1 to push` when the worktree has commits the remote lacks. Beside them is a
+button for each:
+
+- **Pull** fast-forwards the branch to its remote branch. It never merges: if
+  the branch has commits of its own as well, it says how far each side has
+  moved and leaves the branch alone, for you or the agent to merge or rebase.
+- **Merge `<base>`** merges the remote base branch into the branch, without
+  pushing. A merge that conflicts is left in the worktree with its conflict
+  markers, and the status line lists how many files. Resolve them yourself, or
+  ask the agent to.
+- **Push** pushes the branch and sets it as upstream. A rejected push shows
+  git's reason.
+
+Pull and **Merge** are refused while the worktree has uncommitted changes or
+is part-way through a merge, rebase, cherry-pick or revert. All three are
+refused when the worktree isn't on the workspace's own branch, or when the
+clone's git data looks tampered with (see
+[What provisioning does](#what-provisioning-does)).
+
+Yarvis runs these with the repo's git hooks off, because the agent can write a
+hook manager's config in the worktree and these commands run outside its
+sandbox. That includes your own hooks, such as a secret scanner on
+`pre-push`: run those from a terminal if you rely on them. Git LFS needs the
+hooks too, so for a repo that stores files in LFS all three are refused. Use a
+terminal there.
 
 ### Tracking a new branch
 
@@ -819,6 +860,64 @@ loaded the stack: reload it, look at what changed, and merge again.
 It runs `gh stack merge`. Without the CLI, the button is replaced by a line
 saying so. `gh pr merge` doesn't work on a stack.
 
+## Disk space
+
+Each workspace builds in its own worktrees, so a Rust repo grows a `target/`
+and a Swift package a `.build/` in every workspace. Many agents at once can
+fill the disk overnight. Yarvis watches the free space on the disks holding
+the workspaces folder and the temp folder:
+
+- **Below the warning line** (100 GB free by default), the attention bell gets a
+  "Disk space is running low" item. It rings once per drop in level, not on
+  every check, and resolves itself once space is back. The
+  `disk-watchdog` job checks every five minutes.
+- **Below the pause line** (25 GB by default), new agent sessions don't start,
+  whether you start them or the assistant, an issue's **Start work** or the
+  factory does. The refusal says how much is free and where. Sessions already running
+  keep running, a session a restart cut off is still resumed, and terminals
+  always open, since a terminal is how you free space.
+
+Set both under **Settings → Repositories → Disk space**, in whole GB. Blank
+uses the default and 0 turns that check off. The pause line can't be above the
+warning line. They are stored as `diskWarningFreeGb` and `diskCriticalFreeGb`
+in `~/.yarvis/settings.json`.
+
+### Cleaning build folders
+
+**Scan build folders** on the same page lists the largest Cargo `target/`
+folders (beside a `Cargo.toml`) and SwiftPM `.build/` folders (beside a
+`Package.swift`) in every workspace folder, largest first. Those of a
+workspace that is archived, or whose every repo's PR has merged, are marked,
+and **Clean** deletes those, after you confirm. They are build caches: the
+next build in that workspace makes them again.
+
+Nothing else is ever deleted, and nothing is deleted on its own. The cleanup
+finds each folder again itself rather than taking a path from the page,
+skips a folder that is (or leads through) a symlink when it checks just
+before deleting, leaves the shared Cargo folder below alone, and skips a
+workspace whose folder isn't inside the workspaces folder or that is no
+longer archived or merged by the time you click. A workspace whose PRs have
+merged may still have an agent running; if it builds again, it rebuilds what
+was removed.
+
+### A shared Cargo build folder
+
+**Shared Cargo build folder** takes an absolute path, such as
+`~/dev/yarvis-workspaces/.cargo-target` written out in full. Workspace
+terminals and agent sessions started after the save get it as
+`CARGO_TARGET_DIR`, so every Rust worktree builds into one folder instead of
+one each, and a crate built for one workspace is reused by the next. It is
+off by default, because sharing has costs: two workspaces building at once
+wait on each other's lock, and a binary at a fixed path such as
+`target/debug/yarvis-server` is overwritten by whichever workspace built last.
+A harness that sets its own `CARGO_TARGET_DIR` keeps it, and the Terminal tab
+is left alone. Yarvis doesn't add the folder to a workspace agent's Claude
+Code sandbox, since a folder every workspace writes lets one workspace's build
+leave artifacts another reuses. An agent whose sandbox limits writes to its
+workspace folder can't build into a folder outside it, so either put the path
+in your sandbox's `allowWrite` yourself or leave the setting off. The scan shows the shared folder's size but never cleans it;
+run `cargo clean` with `CARGO_TARGET_DIR` set to it when you want it gone.
+
 ## Working across workspaces with the assistant
 
 ### Merging main into many workspaces
@@ -832,8 +931,16 @@ A repo is skipped, with the reason reported, when its worktree:
 
 - has uncommitted changes,
 - is part-way through a merge, rebase, cherry-pick or revert,
-- isn't on the workspace's own branch, or
+- isn't on the workspace's own branch,
+- stores files in Git LFS (the merge and push run with the repo's hooks off,
+  which LFS needs), or
 - hasn't finished provisioning.
+
+**No git hooks run** while it fetches, reads the worktree's status, merges or
+pushes. The agent can edit hook
+config in the worktree (for example `lefthook.yml`), and the sync runs outside
+its sandbox. CI is what checks a synced branch. Without hooks and the LFS
+filter a push can't upload LFS files, which is why LFS repos are skipped.
 
 **A branch you never pushed gets published by this.** It counts as ahead of a
 remote branch that doesn't exist yet.
@@ -903,8 +1010,8 @@ How it works:
   in its `.mcp.json`. That server is the Yarvis server binary running as a
   small relay (`yarvis-server channel-relay`). It collects messages for its own terminal and gives the session a
   `reply` tool. Claude Code asks you to
-  approve this server once, the same way it asks for the `yarvis` server. That
-  approval is separate from the channel dialog, which comes back every startup.
+  approve this server once. That approval is separate from the channel dialog,
+  which comes back every startup.
 - The assistant sends over the channel only when the session was launched with
   the flag, and its relay belongs to the Claude Code that registered itself in
   the agent tab. Otherwise it types the instruction as before. The relay
@@ -1183,14 +1290,15 @@ first question. See
 
 When a workspace has several prompts or questions waiting, from different
 sessions, answering the last one in a window opens the next one in its place,
-oldest first. Like a window that opens on its own, it ignores clicks for just
-over a second. Closing a window with ✕ or Escape stops there; the rest wait on
+oldest first. Like a window that opens on its own, it ignores clicks and Escape
+for just over a second. Closing a window with ✕ or Escape stops there; the rest wait on
 the bell.
 
 When the prompt or question comes from a session in the workspace you have
 open, its window opens on its own, so you don't have to reach for the bell. Its
-buttons ignore clicks for just over a second, so a click you'd already started
-doesn't answer it. It doesn't open while Yarvis is in the background, or while
+buttons and Escape do nothing for just over a second, and it takes keyboard focus
+without putting it on a button, so a click or keypress you'd already started
+doesn't answer or close it. It doesn't open while Yarvis is in the background, or while
 another window is up, such as another prompt, Omni Chat or the attention panel
 itself; the item waits on the bell instead.
 

@@ -136,6 +136,9 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/specialists", Methods::Writes, Scope::Admin),
     // Repo playbooks reach unattended factory builders unfenced, so writes stay admin.
     ("/api/repos", Methods::Writes, Scope::Admin),
+    // Deletes build folders. Only caches of finished workspaces, but still
+    // the one route that removes files in bulk.
+    ("/api/workspaces/disk", Methods::Writes, Scope::Admin),
 ];
 
 /// The scope a request to `path` (no query) needs.

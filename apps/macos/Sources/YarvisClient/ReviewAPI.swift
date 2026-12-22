@@ -381,6 +381,12 @@ extension YarvisClient {
         try await send("DELETE", Self.prPath(ref, "/auto-merge"))
     }
 
+    /// GitHub only, like merge. Closes without merging; a blank comment posts nothing.
+    public func closePr(_ ref: PrRef, comment: String?) async throws {
+        let body: JSONValue = comment.map { .object(["comment": .string($0)]) } ?? .object([:])
+        try await send("POST", Self.prPath(ref, "/close"), body: body)
+    }
+
     /// The paths the user marked viewed on GitHub. Azure has no such store;
     /// the app keeps that set itself.
     public func viewedFiles(_ ref: PrRef) async throws -> [String] {

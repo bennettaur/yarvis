@@ -49,6 +49,12 @@ const HIGH_RISK_PATHS: PathRule[] = [
   // workflows are high whatever the change, unlike the rest of `.github/`.
   { pattern: /^\.github\/workflows\/verify[^/]*\.ya?ml$/, reason: "the verification layer itself" },
   { pattern: /^scripts\/verify\//, reason: "the verification layer itself" },
+  // The keys that can approve a merge, and what checks their signatures.
+  {
+    pattern:
+      /^(\.github\/(approval-keys\.json|workflows\/signed-approval\.yml)$|scripts\/approvals\/)/,
+    reason: "the signed approval check",
+  },
   // The merge reviewer's half: its prompt, its tools and signer, the grant that
   // lets it post, the fencing it reads through, and how its key reaches it.
   // An agent review can approve standard-risk changes, so these must be high.

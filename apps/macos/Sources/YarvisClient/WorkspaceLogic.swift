@@ -153,6 +153,37 @@ public func prGlance(_ pr: WorkspaceSummaryPr) -> PrGlance {
     return .open
 }
 
+public func prGlance(_ pr: WorkspaceRepoPr) -> PrGlance {
+    prGlance(WorkspaceSummaryPr(repoName: "", prNumber: pr.prNumber ?? 0, prState: pr.prState, isDraft: pr.isDraft,
+                                mergeable: pr.mergeable, checkRollup: pr.checkRollup,
+                                reviewDecision: pr.reviewDecision))
+}
+
+public struct PrGlanceCount: Sendable, Equatable {
+    public var glance: PrGlance
+    public var count: Int
+}
+
+/// How many PRs are in each state, most pressing first, leaving out empty states.
+public func prGlanceCounts(_ prs: [WorkspaceRepoPr]) -> [PrGlanceCount] {
+    let mostPressingFirst: [PrGlance] = [.conflicts, .checksFailing, .changesRequested, .readyToMerge,
+                                         .checksRunning, .approved, .open, .draft, .merged, .closed]
+    let glances = prs.map { prGlance($0) }
+    return mostPressingFirst.compactMap { glance in
+        let count = glances.filter { $0 == glance }.count
+        return count > 0 ? PrGlanceCount(glance: glance, count: count) : nil
+    }
+}
+
+/// A repo with more PRs than this shows only its main one until asked for the rest.
+let maxPrsShown = 3
+
+/// A repo's PRs split into those always shown and those folded behind a
+/// button. Past `maxPrsShown`, only the main PR, which the server lists first, stays.
+public func foldPrs(_ prs: [WorkspaceRepoPr]) -> (shown: [WorkspaceRepoPr], folded: [WorkspaceRepoPr]) {
+    prs.count <= maxPrsShown ? (prs, []) : (Array(prs.prefix(1)), Array(prs.dropFirst()))
+}
+
 /// The badge's tooltip, such as `api #12 checks failing`.
 public func prGlanceTooltip(_ pr: WorkspaceSummaryPr) -> String {
     "\(pr.repoName) #\(pr.prNumber) \(prGlance(pr).label)"
@@ -218,6 +249,41 @@ public func syncChips(_ s: SyncStatus) -> [SyncChip] {
     return chips
 }
 
+public struct SyncAction: Sendable, Equatable {
+    public var action: WorkspaceRepoAction
+    public var label: String
+    public var help: String
+}
+
+/// What a pull, merge or push left to show beside its buttons.
+public struct SyncActionNote: Sendable, Equatable {
+    public enum Tone: Sendable { case ok, warning, error }
+    public var text: String
+    /// `warning` for a merge that left conflicts in the worktree.
+    public var tone: Tone
+
+    public init(text: String, tone: Tone) {
+        self.text = text
+        self.tone = tone
+    }
+}
+
+/// The pull, merge-base and push buttons for whichever directions have work.
+public func syncActions(_ s: SyncStatus, branch: String, base: String) -> [SyncAction] {
+    var actions: [SyncAction] = []
+    if s.behind > 0 {
+        actions.append(SyncAction(action: .pull, label: "Pull", help: "Fast-forward \(branch) to origin/\(branch)"))
+    }
+    if s.baseBehind > 0 {
+        actions.append(SyncAction(action: .mergeBase, label: "Merge \(base)",
+                                  help: "Merge origin/\(base) into \(branch). Conflicts are left in the worktree."))
+    }
+    if s.ahead > 0 {
+        actions.append(SyncAction(action: .push, label: "Push", help: "Push \(branch) to origin"))
+    }
+    return actions
+}
+
 // MARK: - Provisioning and the agent
 
 public struct ProvisionActions: Sendable, Equatable {
@@ -272,6 +338,104 @@ public func chosenHarness(_ config: AgentConfig, picked: String?) -> AgentHarnes
 public func startHarness(_ config: AgentConfig, picked: String?) -> String? {
     if config.harnesses.isEmpty { return picked }
     return config.harnesses.count > 1 ? chosenHarness(config, picked: picked)?.id : nil
+}
+
+// MARK: - Linking work
+
+/// A GitHub or JIRA issue to link to a workspace, keyed as the issue tables
+/// key it (`LinkIssueInput` in the web's `src/lib/workspaces.ts`).
+public struct LinkIssueInput: Sendable, Equatable {
+    public var provider: String
+    public var sourceKey: String
+    public var externalId: String
+    public var title: String?
+    public var url: String?
+
+    public init(provider: String, sourceKey: String, externalId: String, title: String? = nil, url: String? = nil) {
+        self.provider = provider
+        self.sourceKey = sourceKey
+        self.externalId = externalId
+        self.title = title
+        self.url = url
+    }
+
+    /// A GitHub issue from the issue list.
+    public init(github issue: IssueSummary) {
+        self.init(provider: "github", sourceKey: issue.sourceKey, externalId: issue.externalId,
+                  title: issue.title, url: issue.url.isEmpty ? nil : issue.url)
+    }
+}
+
+/// A JIRA key out of what was typed: a bare `PROJ-123` or a browse URL
+/// ending in one. The project (before the number) is the issue's source key.
+/// The web's `parseJiraKey` in `LinkWorkModal.tsx`.
+public func parseJiraKey(_ raw: String) -> (project: String, key: String)? {
+    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let match = jiraKeyPattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+          let projectRange = Range(match.range(at: 1), in: text),
+          let numberRange = Range(match.range(at: 2), in: text) else { return nil }
+    let project = text[projectRange].uppercased()
+    return (project, "\(project)-\(text[numberRange])")
+}
+
+private let jiraKeyPattern = try! NSRegularExpression(pattern: #"([A-Za-z][A-Za-z0-9]+)-(\d+)\s*$"#)
+
+/// What the JIRA form links: nil until the key parses. Blank title and URL are left out.
+public func jiraLinkInput(key: String, title: String, url: String) -> LinkIssueInput? {
+    guard let parsed = parseJiraKey(key) else { return nil }
+    func trimmed(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
+    }
+    return LinkIssueInput(provider: "jira", sourceKey: parsed.project, externalId: parsed.key,
+                          title: trimmed(title), url: trimmed(url))
+}
+
+/// Open tasks not yet linked to the workspace, matching `query` by title.
+public func linkableTasks(_ tasks: [WorkspaceTask], linked: [WorkspaceTask], query: String) -> [WorkspaceTask] {
+    let linkedIds = Set(linked.map(\.id))
+    let q = query.trimmingCharacters(in: .whitespaces)
+    return tasks.filter { !linkedIds.contains($0.id) && (q.isEmpty || $0.title.localizedCaseInsensitiveContains(q)) }
+}
+
+/// `owner/repo` of the workspace's repos with issues turned on, the only
+/// ones whose GitHub issues can be linked.
+public func githubIssueRepoKeys(_ detail: WorkspaceDetail) -> Set<String> {
+    Set(detail.repos.filter { $0.repo.pullIssues == true }.map { "\($0.repo.owner)/\($0.repo.repo)" })
+}
+
+/// The GitHub issues of the workspace's issue-enabled repos, linked or not.
+public func githubIssuesInRepos(_ issues: [IssueSummary], detail: WorkspaceDetail) -> [IssueSummary] {
+    let repos = githubIssueRepoKeys(detail)
+    return issues.filter { $0.provider == .github && repos.contains($0.sourceKey) }
+}
+
+/// The workspace repos' GitHub issues not yet linked, matching `query` by
+/// title or number.
+public func linkableIssues(_ issues: [IssueSummary], detail: WorkspaceDetail, query: String) -> [IssueSummary] {
+    let linked = Set(detail.issues.map { issueKey($0.provider, $0.sourceKey, $0.externalId) })
+    let q = query.trimmingCharacters(in: .whitespaces)
+    return githubIssuesInRepos(issues, detail: detail).filter { issue in
+        !linked.contains(issue.key)
+            && (q.isEmpty || issue.title.localizedCaseInsensitiveContains(q)
+                || issue.displayId.localizedCaseInsensitiveContains(q))
+    }
+}
+
+/// The review state a linked PR's row names, with the words the PR glyphs
+/// use; `approved` picks its colour.
+public func prReview(_ reviewDecision: String?) -> (label: String, approved: Bool)? {
+    switch reviewDecision {
+    case "approved": return ("approved", true)
+    case "changes_requested": return ("changes requested", false)
+    default: return nil
+    }
+}
+
+/// A list row's PR link, read from the workspace's detail: the row carries
+/// only the repo's name and the number.
+public func prUrl(in detail: WorkspaceDetail, for pr: WorkspaceSummaryPr) -> String? {
+    detail.repos.first { $0.repo.name == pr.repoName }?.prs?.first { $0.prNumber == pr.prNumber }?.prUrl
 }
 
 // MARK: - Archiving
@@ -798,10 +962,36 @@ public struct WorkspaceAgentState: Sendable, Equatable {
     /// The user closed the agent's tab during this visit.
     public private(set) var dismissed = false
     public private(set) var startedHere = false
+    /// Bumped per liveness read. Reads overlap (the poll, a PTY event, the
+    /// read after a start), and an older "not running" that lands last
+    /// would otherwise auto-start a second session over one the server
+    /// just launched.
+    private var latestProbe = 0
 
     public init() {}
 
-    public mutating func probed(active: Bool) {
+    /// Numbers a liveness read about to be sent, for `probed(active:probe:)`.
+    public mutating func beginProbe() -> Int {
+        latestProbe += 1
+        return latestProbe
+    }
+
+    /// Applies read `probe`'s answer. False, changing nothing, when a later
+    /// read has been sent since: only the newest read decides. A read that
+    /// failed never gets here, so it leaves the state as it was and the
+    /// auto-start waits for an answer.
+    @discardableResult
+    public mutating func probed(active: Bool, probe: Int) -> Bool {
+        guard probe == latestProbe else { return false }
+        probed(active: active)
+        return true
+    }
+
+    /// Whether `probe` is still the newest read sent.
+    public func isLatest(_ probe: Int) -> Bool { probe == latestProbe }
+
+    /// Unnumbered, for tests: the app goes through `probed(active:probe:)`.
+    mutating func probed(active: Bool) {
         self.active = active
         probed = true
     }

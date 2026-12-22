@@ -15,6 +15,7 @@ pub type StopTimeHandler = Arc<dyn Fn(Option<DateTime<Utc>>) + Send + Sync>;
 #[derive(Default)]
 pub(super) struct Handles {
     wake: Mutex<Option<Handler>>,
+    merge_wake: Mutex<Option<Handler>>,
     reschedule: Mutex<Option<Handler>>,
     abort_pass: Mutex<Option<Handler>>,
     pass_stop_time: Mutex<Option<StopTimeHandler>>,
@@ -33,6 +34,14 @@ impl State {
     /// user started a run, sent a message or answered.
     pub fn wake(&self) {
         if let Some(h) = take(&self.handles().wake) {
+            h();
+        }
+    }
+
+    /// Wakes the loop because a ship stream's PR merged; see
+    /// `HeadsDownLoop::wake_for_merge` for how often.
+    pub fn wake_for_merge(&self) {
+        if let Some(h) = take(&self.handles().merge_wake) {
             h();
         }
     }
@@ -65,6 +74,10 @@ impl State {
     /// Set by the loop when it starts, and cleared when it stops.
     pub fn set_wake_handler(&self, handler: Option<Handler>) {
         set(&self.handles().wake, handler);
+    }
+
+    pub fn set_merge_wake_handler(&self, handler: Option<Handler>) {
+        set(&self.handles().merge_wake, handler);
     }
 
     pub fn set_reschedule_handler(&self, handler: Option<Handler>) {

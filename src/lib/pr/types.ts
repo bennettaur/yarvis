@@ -249,6 +249,37 @@ export interface PostedCommentResult {
   placement?: CommentPlacement;
 }
 
+/** Why a PR in the ready-to-merge queue can't merge yet; `label` is the server's text. */
+export interface MergeBlocker {
+  kind: string;
+  label: string;
+}
+
+/** One of the user's open PRs, judged for the ready-to-merge queue. GitHub only. */
+export interface MergeQueueEntry {
+  summary: PrSummary;
+  /** The commit the verdict is about; a merge from the queue is pinned to it. */
+  headSha: string;
+  mergeMethod: MergeMethod | null;
+  ready: boolean;
+  blockers: MergeBlocker[];
+  /** The open PR this one is stacked on. */
+  stackedOn?: number;
+}
+
+export interface MergeQueue {
+  /** Ready PRs first, oldest first (the order "Merge all" takes), then the rest. */
+  entries: MergeQueueEntry[];
+  /** The user has more open PRs than the queue read. */
+  truncated: boolean;
+}
+
+/** What a "Merge all" did: the PRs it merged, and the one it stopped at, if any. */
+export interface QueueMergeResult {
+  merged: PrRef[];
+  stopped: { ref: PrRef; reason: string } | null;
+}
+
 /** A saved GitHub search (free-text query). */
 export interface GhFilter {
   id: string;

@@ -640,6 +640,7 @@ mod reverts_and_deploys {
             monitor_until: None,
             log: Vec::new(),
             review_gate: None,
+            safe_to_ship: None,
         };
         let stream = create_stream(
             api.db(),
@@ -763,9 +764,10 @@ mod factory_prs {
     async fn billing_repo(db: &PgPool) -> Uuid {
         sqlx::query_scalar(
             "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
-             VALUES ('billing', 'acme', 'billing', 'git@github.com:acme/billing.git', '/tmp/billing')
+             VALUES ('billing', 'acme', 'billing', 'git@github.com:acme/billing.git', $1)
              RETURNING id",
         )
+        .bind(crate::common::features::clone_path(db, "billing"))
         .fetch_one(db)
         .await
         .unwrap()

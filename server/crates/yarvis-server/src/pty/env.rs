@@ -60,6 +60,14 @@ pub(crate) fn attention_workspace_id(id: &str) -> Option<&str> {
     (!workspace_id.is_empty()).then_some(workspace_id)
 }
 
+/// The shared Cargo build folder (`sharedCargoTargetDir`) a session gets as
+/// `CARGO_TARGET_DIR`: only a workspace's own sessions, the agent and its
+/// terminals, since those are the worktrees that each grew a `target/`. The
+/// Terminal tab is the user's own shell and keeps whatever they set.
+pub(crate) fn shared_cargo_target_dir(id: &str, configured: Option<String>) -> Option<String> {
+    attention_workspace_id(id).and(configured)
+}
+
 /// Whether an item raised by this session could be shown to the user. Only the
 /// workspaces view and the standalone Terminal tab can bring a session into
 /// view, so a session hosted anywhere else (an Omni layout, a repo run script)
@@ -366,6 +374,16 @@ mod tests {
             session_token("bearer", "ws-claude:a"),
             session_token("bearer", "ws-claude:b")
         );
+    }
+
+    #[test]
+    fn only_workspace_sessions_get_the_shared_cargo_folder() {
+        let dir = || Some("/Users/me/dev/yarvis-workspaces/.cargo-target".to_string());
+        assert_eq!(shared_cargo_target_dir("ws-claude:w1", dir()), dir());
+        assert_eq!(shared_cargo_target_dir("ws:w1/t1/p1", dir()), dir());
+        assert_eq!(shared_cargo_target_dir("tab:terminal/t1/p1", dir()), None);
+        assert_eq!(shared_cargo_target_dir("ws-run:repo-1", dir()), None);
+        assert_eq!(shared_cargo_target_dir("ws-claude:w1", None), None);
     }
 
     #[test]

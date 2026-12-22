@@ -107,6 +107,12 @@ struct AnswerSheet: View {
                     .armedAfterAppearing(id: armingKey, delay: answerSheetArmingDelay)
             }
             HStack {
+                if let permission, askedQuestions == nil {
+                    // Deny sits at the left edge, apart from Approve.
+                    Button("Deny") { answer(permission, .deny(message: denyMessage)) }
+                        .disabled(busy)
+                        .armedAfterAppearing(id: armingKey, delay: answerSheetArmingDelay)
+                }
                 Button("Go to session") { model.goToSession(item) }
                     .help("Open the terminal this session runs in, without answering.")
                 Spacer()
@@ -129,7 +135,6 @@ struct AnswerSheet: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!QuestionDraft.allAnswered(drafts, count: asked.count))
             } else {
-                Button("Deny") { answer(permission, .deny(message: denyMessage)) }
                 Button("Approve") { answer(permission, .allow) }.buttonStyle(.borderedProminent)
             }
         } else if let current {

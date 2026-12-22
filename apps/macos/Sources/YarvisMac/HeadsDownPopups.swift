@@ -100,7 +100,7 @@ private struct HeadsDownQuestionDialog: View {
 
 // MARK: - Merges
 
-/// How long a merge pop-up ignores clicks and Return after it appears over
+/// How long a merge pop-up ignores clicks and Escape after it appears over
 /// whatever the user is doing, so input already on its way can't answer it.
 private let mergePopupArmingDelay: Duration = .milliseconds(1200)
 
@@ -141,18 +141,19 @@ private struct HeadsDownMergeAlertSheet: View {
             Divider()
             HStack {
                 Spacer()
-                // Clicks and Return answer only once armed: the alert pops up
-                // over whatever the user is clicking or typing in.
+                // Clicks answer only once armed: the alert pops up over
+                // whatever the user is clicking or typing in.
                 Group {
                     Button(openLabel) { model.openMerge(item) }
+                    // No default shortcut: typing that carries on mustn't dismiss it.
                     Button("Got it") { model.dismissMerge(item) }
-                        .keyboardShortcut(armed ? .defaultAction : nil)
                 }
                 .disabled(!armed)
             }
             .padding()
         }
-        .onExitCommand { model.dismissMerge(item) }
+        // Escape waits too, or a stray one would dismiss a merge never seen.
+        .onExitCommand { if armed { model.dismissMerge(item) } }
         .task {
             try? await Task.sleep(for: mergePopupArmingDelay)
             armed = true
@@ -205,7 +206,6 @@ private struct HeadsDownMergeReviewSheet: View {
     @State private var busy = false
     @State private var error: String?
     @State private var directions = ""
-    @FocusState private var reviewFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -241,12 +241,13 @@ private struct HeadsDownMergeReviewSheet: View {
             HStack {
                 Button("Later") { model.deferReview(item) }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(!armed)
                     .help("Put this away for now; it still waits under Needs you")
                 Spacer()
-                // Focus starts on Review, so Return can't approve a merge by accident.
+                // Neither gets focus or a default shortcut, so typing that carries on
+                // can't answer it once armed.
                 Group {
                     Button(review.denyLabel) { answer(approve: false) }
-                        .focused($reviewFocused)
                     Button(review.approveLabel) { answer(approve: true) }
                         .buttonStyle(.borderedProminent)
                         .tint(.orange)
@@ -261,7 +262,6 @@ private struct HeadsDownMergeReviewSheet: View {
         .task {
             try? await Task.sleep(for: mergePopupArmingDelay)
             armed = true
-            reviewFocused = true
         }
     }
 

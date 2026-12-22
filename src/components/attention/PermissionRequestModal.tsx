@@ -8,6 +8,7 @@ import {
 } from "../../lib/attention";
 import type { QuestionItem } from "../../lib/questions";
 import { formatRelativeTime } from "../../lib/time";
+import { useArmed, useFocusOnShow } from "../../lib/useArmed";
 import { type Draft, EMPTY_DRAFT, emptyDrafts, isAnswered, QuestionField } from "./QuestionField";
 
 /** How often the open modal re-reads the queue, so a prompt answered in the terminal drops out. */
@@ -15,12 +16,6 @@ const REFRESH_MS = 2_000;
 
 /** How long a newly promoted request ignores clicks, so a double click can't approve the next one. */
 const ARMING_MS = 400;
-
-/**
- * The arming delay for a modal that opened by itself. A click already on its way
- * to whatever was under the pointer takes longer to stop than a double click.
- */
-export const AUTO_OPEN_ARMING_MS = 1_200;
 
 /**
  * The reply Claude Code reads for each question, keyed by its text: the picked
@@ -54,7 +49,7 @@ export default function PermissionRequestModal({
   onClose,
   onDone = onClose,
   onGoToSession,
-  armingMs = ARMING_MS,
+  armingMs,
 }: {
   /** The session whose prompts to show; null keeps the modal closed. */
   sessionKey: string | null;
@@ -65,7 +60,11 @@ export default function PermissionRequestModal({
   onDone?: () => void;
   /** Opens the terminal the session runs in. */
   onGoToSession: () => void;
-  /** How long each request ignores clicks after it is shown. */
+  /**
+   * How long each request ignores clicks after it is shown, and the modal
+   * ignores being closed. Set when it opens without a click on it; otherwise
+   * only the answers wait, briefly, and closing works at once.
+   */
   armingMs?: number;
 }) {
   const [requests, setRequests] = useState<PermissionRequest[] | null>(null);
@@ -74,7 +73,6 @@ export default function PermissionRequestModal({
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [armed, setArmed] = useState(false);
   // Tagged with the request they belong to, so the next prompt never shows
   // the last one's answers, even for a single render.
   const [draftState, setDraftState] = useState<{ requestId: string; drafts: Draft[] } | null>(null);
@@ -88,6 +86,10 @@ export default function PermissionRequestModal({
   // put the answered request back in front.
   const loadSeq = useRef(0);
   const busyRef = useRef(false);
+  const armed = useArmed(current?.id ?? null, armingMs ?? ARMING_MS);
+  const canDismiss = useArmed(sessionKey, armingMs ?? 0);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusOnShow(dialogRef, armingMs ? sessionKey : null);
 
   const load = useCallback(async () => {
     if (!sessionKey) return null;
@@ -120,25 +122,20 @@ export default function PermissionRequestModal({
     };
   }, [sessionKey, load]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-arm per request
-  useEffect(() => {
-    setArmed(false);
-    setMessage("");
-    const timer = setTimeout(() => setArmed(true), armingMs);
-    return () => clearTimeout(timer);
-  }, [current?.id]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset per request
+  useEffect(() => setMessage(""), [current?.id]);
 
   useEffect(() => {
     if (!sessionKey) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        if (canDismiss) onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sessionKey, onClose]);
+  }, [sessionKey, onClose, canDismiss]);
 
   if (!sessionKey) return null;
 
@@ -172,13 +169,16 @@ export default function PermissionRequestModal({
         type="button"
         aria-label="Close permission request"
         onClick={onClose}
+        disabled={!canDismiss}
         className="absolute inset-0 h-full w-full cursor-default"
       />
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={questions ? "Question" : "Permission request"}
-        className="relative flex max-h-[85vh] w-[640px] max-w-full flex-col rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl"
+        className="relative flex max-h-[85vh] w-[640px] max-w-full flex-col rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl outline-none"
       >
         <header className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-800 px-4 py-3">
           <div className="min-w-0">
@@ -198,8 +198,9 @@ export default function PermissionRequestModal({
             <button
               type="button"
               onClick={onClose}
+              disabled={!canDismiss}
               aria-label="Close"
-              className="text-zinc-500 hover:text-zinc-200"
+              className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
             >
               ✕
             </button>
@@ -265,11 +266,22 @@ export default function PermissionRequestModal({
             </form>
           )}
           <div className="flex flex-wrap items-center gap-2">
+            {current && (
+              <button
+                type="button"
+                onClick={() => void answer({ behavior: "deny" })}
+                disabled={disabled}
+                className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                {questions ? "Skip" : "Deny"}
+              </button>
+            )}
             <button
               type="button"
               onClick={onGoToSession}
+              disabled={!canDismiss}
               title="Open the terminal this session runs in, without answering."
-              className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200"
+              className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-50"
             >
               Go to session
             </button>
@@ -283,14 +295,6 @@ export default function PermissionRequestModal({
                   className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-50"
                 >
                   Answer in terminal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void answer({ behavior: "deny" })}
-                  disabled={disabled}
-                  className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
-                >
-                  {questions ? "Skip" : "Deny"}
                 </button>
                 {questions ? (
                   <button

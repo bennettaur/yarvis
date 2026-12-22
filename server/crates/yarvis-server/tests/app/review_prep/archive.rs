@@ -30,6 +30,14 @@ fn set_done(env: &PrepEnv, refs: &[PrRef]) {
     *env.hooks.not_needing_review.lock().unwrap() = Some(keys);
 }
 
+/// The commit every checkout in [`workspace`] was made at.
+const HEAD_SHA: &str = "1111111111111111111111111111111111111111";
+
+/// The PRs the provider says are merged or closed.
+fn set_merged_or_closed(env: &PrepEnv, refs: &[PrRef]) {
+    *env.hooks.merged_or_closed.lock().unwrap() = Some(refs.iter().map(PrRef::key).collect());
+}
+
 /// A workspace holding `refs`, each prepared and its item raised.
 async fn workspace(
     env: &PrepEnv,
@@ -54,14 +62,15 @@ async fn workspace(
         let (pr,): (Uuid,) = sqlx::query_as(
             "INSERT INTO review_workspace_prs \
                (workspace_id, ref_key, ref, color_index, position, worktree_path, status, \
-                worktree_status) \
-             VALUES ($1, $2, $3, $4, $4, $5, 'ready', 'ready') RETURNING id",
+                worktree_status, head_sha) \
+             VALUES ($1, $2, $3, $4, $4, $5, 'ready', 'ready', $6) RETURNING id",
         )
         .bind(ws)
         .bind(&key)
         .bind(sqlx::types::Json(pr_ref))
         .bind(i as i32)
         .bind(worktree.to_string_lossy().as_ref())
+        .bind(HEAD_SHA)
         .fetch_one(env.db())
         .await
         .unwrap();
@@ -181,12 +190,150 @@ async fn waits_while_a_prep_of_one_of_its_prs_is_still_running() {
 }
 
 #[tokio::test]
-async fn never_archives_a_workspace_the_user_opened() {
+async fn leaves_a_workspace_the_user_opened_while_its_prs_are_only_approved() {
     let env = PrepEnv::new().await;
     let (ws, _) = workspace(&env, &[github(1)], "user", false).await;
     set_done(&env, &[github(1)]);
     let result = upkeep(&env).await;
     assert!(result.archived.is_empty() && result.asked.is_empty());
+    assert_eq!(status_of(&env, ws).await, "active");
+}
+
+#[tokio::test]
+async fn archives_a_workspace_the_user_opened_once_every_pr_in_it_merged_or_closed() {
+    let env = PrepEnv::new().await;
+    let (ws, _) = workspace(&env, &[github(1), github(2)], "user", false).await;
+    set_merged_or_closed(&env, &[github(1)]);
+    assert!(upkeep(&env).await.archived.is_empty());
+    assert_eq!(status_of(&env, ws).await, "active");
+
+    set_merged_or_closed(&env, &[github(1), github(2)]);
+    assert_eq!(upkeep(&env).await.archived, [ws]);
+    env.until("the archive", || async {
+        status_of(&env, ws).await == "archived"
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn asks_instead_when_a_merged_workspace_the_user_opened_had_an_ask_claude_session() {
+    let env = PrepEnv::new().await;
+    let (ws, _) = workspace(&env, &[github(1)], "user", false).await;
+    std::fs::create_dir_all(review_session_folder(env.root(), ws)).unwrap();
+    set_merged_or_closed(&env, &[github(1)]);
+
+    assert_eq!(upkeep(&env).await.asked, [ws]);
+    assert_eq!(status_of(&env, ws).await, "active");
+    let items = pending(&env).await;
+    assert_eq!(
+        asks(&items)[0]["body"],
+        "r#1: every PR in it is merged or closed, but an Ask Claude session was started in it. Archive it from the Review tab when you're done with it."
+    );
+}
+
+#[tokio::test]
+async fn asks_instead_when_a_checkout_has_commits_that_arent_on_the_pr() {
+    let env = PrepEnv::new().await;
+    let (ws, _) = workspace(&env, &[github(1)], "user", true).await;
+    *env.review.git_status.lock().unwrap() = Some(String::new());
+    *env.review.git_head.lock().unwrap() = Some(format!("{}\n", "2".repeat(40)));
+    set_merged_or_closed(&env, &[github(1)]);
+
+    assert_eq!(upkeep(&env).await.asked, [ws]);
+    assert_eq!(status_of(&env, ws).await, "active");
+    let items = pending(&env).await;
+    assert_eq!(
+        asks(&items)[0]["body"],
+        "r#1: every PR in it is merged or closed, but a checkout has commits that aren't on the PR. Archive it from the Review tab when you're done with it."
+    );
+}
+
+#[tokio::test]
+async fn archives_a_clean_checkout_still_at_the_prs_commit() {
+    let env = PrepEnv::new().await;
+    let (ws, _) = workspace(&env, &[github(1)], "user", true).await;
+    *env.review.git_status.lock().unwrap() = Some(String::new());
+    *env.review.git_head.lock().unwrap() = Some(format!("{HEAD_SHA}\n"));
+    set_merged_or_closed(&env, &[github(1)]);
+    assert_eq!(upkeep(&env).await.archived, [ws]);
+}
+
+#[tokio::test]
+async fn doesnt_ask_again_once_the_user_dismissed_the_ask() {
+    let env = PrepEnv::new().await;
+    let (ws, _) = workspace(&env, &[github(1)], "user", false).await;
+    std::fs::create_dir_all(review_session_folder(env.root(), ws)).unwrap();
+    set_merged_or_closed(&env, &[github(1)]);
+    assert_eq!(upkeep(&env).await.asked, [ws]);
+
+    let items = pending(&env).await;
+    let ask = asks(&items)[0];
+    let id = Uuid::parse_str(ask["id"].as_str().unwrap()).unwrap();
+    update_attention_status(env.db(), id, AttentionStatus::Dismissed)
+        .await
+        .unwrap();
+
+    assert!(upkeep(&env).await.asked.is_empty());
+    assert!(asks(&pending(&env).await).is_empty());
+    assert_eq!(status_of(&env, ws).await, "active");
+}
+
+#[tokio::test]
+async fn asks_github_about_each_kind_of_workspace_its_own_way_in_one_run() {
+    let env = PrepEnv::new().await;
+    let (prepped, _) = workspace(&env, &[github(1)], "review-prep", false).await;
+    let (opened, _) = workspace(&env, &[github(2)], "user", false).await;
+    // Both approved, neither merged: only the one review prep opened is done.
+    set_done(&env, &[github(1), github(2)]);
+
+    assert_eq!(upkeep(&env).await.archived, [prepped]);
+    assert_eq!(status_of(&env, opened).await, "active");
+    assert_eq!(
+        *env.hooks.done_asked.lock().unwrap(),
+        [vec![github(1).key()]]
+    );
+    assert_eq!(
+        *env.hooks.merged_or_closed_asked.lock().unwrap(),
+        [vec![github(2).key()]]
+    );
+}
+
+#[tokio::test]
+async fn leaves_a_merged_workspace_the_user_opened_in_the_last_few_minutes() {
+    let env = PrepEnv::new().await;
+    let (ws, _) = workspace(&env, &[github(1)], "user", false).await;
+    sqlx::query("UPDATE review_workspaces SET last_opened_at = now() WHERE id = $1")
+        .bind(ws)
+        .execute(env.db())
+        .await
+        .unwrap();
+    set_merged_or_closed(&env, &[github(1)]);
+    assert!(upkeep(&env).await.archived.is_empty());
+    assert_eq!(status_of(&env, ws).await, "active");
+}
+
+#[tokio::test]
+async fn leaves_a_workspace_holding_an_azure_pr_to_the_user() {
+    let env = PrepEnv::new().await;
+    let azure = PrRef::Azure {
+        org: "contoso".into(),
+        project: "Web App".into(),
+        repo: "site".into(),
+        pr_id: 9,
+    };
+    let (ws, _) = workspace(&env, &[github(1), azure.clone()], "user", false).await;
+    set_merged_or_closed(&env, &[github(1), azure]);
+    assert!(upkeep(&env).await.archived.is_empty());
+    assert_eq!(status_of(&env, ws).await, "active");
+    assert!(env.hooks.merged_or_closed_asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn leaves_a_workspace_the_user_opened_when_github_cant_be_asked() {
+    let env = PrepEnv::new().await;
+    let (ws, _) = workspace(&env, &[github(1)], "user", false).await;
+    *env.hooks.merged_or_closed.lock().unwrap() = None;
+    assert!(upkeep(&env).await.archived.is_empty());
     assert_eq!(status_of(&env, ws).await, "active");
 }
 
@@ -244,6 +391,7 @@ async fn asks_instead_when_a_checkout_has_uncommitted_changes() {
     let env = PrepEnv::new().await;
     let (ws, _) = workspace(&env, &[github(1)], "review-prep", true).await;
     *env.review.git_status.lock().unwrap() = Some(" M src/app.ts\n".into());
+    *env.review.git_head.lock().unwrap() = Some(HEAD_SHA.into());
     set_done(&env, &[github(1)]);
     assert_eq!(upkeep(&env).await.asked, [ws]);
     assert_eq!(status_of(&env, ws).await, "active");

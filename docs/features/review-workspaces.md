@@ -51,7 +51,8 @@ they work before the clone finishes. Changed files and the file tree fill in
 when it does.
 
 The Review tab remembers the workspace you had open. **←** goes back to the
-list, ordered by when each workspace was last opened.
+list, newest workspace first. Opening a workspace doesn't move it in the
+list; each row still shows when you last opened it.
 
 ### Find your way around
 
@@ -144,7 +145,8 @@ markdown, the same way comments do.
 For each draft:
 
 - **Accept** keeps it to post as written.
-- **Edit** opens its text. **Save and accept** keeps your version.
+- **Edit** opens its text, in a box that grows to fit it. **Save and accept**
+  keeps your version.
 - **Drop** removes it from the diff.
 - **Undo** on an accepted draft puts it back to undecided.
 
@@ -164,9 +166,10 @@ or text changed, it goes back to undecided, so you never post words you
 didn't see. A finding it no longer reports is removed if you hadn't touched
 it. If you had edited or accepted it, it stays in the bar as **Stale**, with
 your text, and can only be dropped, since its line may point at different
-code now. After a push, every draft is stale or removed until its check has
-run on the new head, and comes back when the check reports it again. A draft
-you dropped or posted isn't offered again.
+code now. Click its title to read the whole comment. After a push, every
+draft is stale or removed until its check has run on the new head, and comes
+back when the check reports it again. A draft you dropped or posted isn't
+offered again.
 
 Yarvis records what you did with each draft: accepted, edited (with your
 text) or dropped.
@@ -301,7 +304,8 @@ suggests:
   outlier questions, high and medium findings, unfinished work, risk concerns
   (with their suggested fix) and failing CI. The ones a reviewer almost
   always raises start ticked, high risk concerns among them. Tick or untick
-  each one, and edit its text. Those with a line in a result for the
+  each one, and edit its text. The comment and summary boxes grow to show all
+  of their text. Those with a line in a result for the
   current commit are posted on that line. The rest go into the review's
   summary in full, which you can edit too. Mentions in text the report or a
   check wrote are defused, so nothing it says pings anyone. The line comments go first. If one
@@ -1084,8 +1088,10 @@ mutation testing stays off.
 checkouts and moves it to **Show archived**. The clone each repo was fetched
 into is kept, so the next review of that repo starts faster.
 
-A workspace that [review prep](#review-prep) opened is the one exception: it
-archives itself, without asking, once you're done with it.
+A workspace of GitHub PRs archives itself, without asking, once every PR in
+it is merged or closed. One that [review prep](#review-prep) opened goes
+sooner, once you've approved its PRs. See **Archiving** under review prep
+for when it asks you instead.
 
 ### Review prep
 
@@ -1175,17 +1181,23 @@ PRs come first in the bell's Review category (see
 [the attention bell](workspaces.md#categories)). A re-run of the prep updates
 the badge.
 
-**Archiving.** A workspace that review prep opened archives itself once
-every PR in it is approved by you (your latest review on GitHub is an
-approval), merged or closed. Only workspaces holding GitHub PRs alone are
-archived this way, since GitHub is what says whether you approved. A background job checks every 15 minutes, and leaves alone
-a workspace you opened in the last 15 minutes or that still has checks
-running. If an Ask Claude session was ever started in it, or a checkout has
-uncommitted changes, it doesn't archive it: it adds a **Review workspace
-ready to archive** item instead, and you archive it yourself. Workspaces you
-opened, and ones review prep only reused, are never archived this way. Once
-the workspace is archived, by the job or by you, the PR's items are resolved
-on the job's next run.
+**Archiving.** A review workspace archives itself once every PR in it is
+merged or closed. One that review prep opened goes sooner: once every PR in
+it is approved by you (your latest review on GitHub is an approval), merged
+or closed. A workspace you or the assistant opened, or one review prep only
+reused, waits for merge or close, since you may still want to read a PR
+after approving it. Only workspaces holding GitHub PRs alone are archived
+this way, since GitHub is what's asked about each PR.
+
+A background job checks every 15 minutes, and leaves alone a workspace you
+opened in the last 15 minutes or that still has checks running. It doesn't
+archive a workspace where an Ask Claude session was ever started, or where
+a checkout has uncommitted changes or commits of its own (a commit you made
+in a checkout is on no branch, so archiving would lose it). It adds a
+**Review workspace ready to archive** item instead, once, and you archive it
+yourself. Files your `.gitignore` hides aren't checked and go with the
+checkout. Once the workspace is archived, by the job or by you, the PR's
+items are resolved on the job's next run.
 
 ## Reference
 

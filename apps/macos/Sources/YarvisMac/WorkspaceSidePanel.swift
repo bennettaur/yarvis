@@ -165,7 +165,7 @@ private struct ChangesView: View {
                 }
                 .listStyle(.plain)
             } else if let error = model.sideError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                SideLoadError(model: model, error: error)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -223,7 +223,7 @@ private struct FilesView: View {
                 }
                 .listStyle(.plain)
             } else if let error = model.sideError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                SideLoadError(model: model, error: error)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -402,8 +402,7 @@ struct ReviewCommentCard: View {
                 Spacer()
                 Button(comment.isResolved ? "Reopen" : "Resolve") { model.setResolved(comment, !comment.isResolved) }
                     .buttonStyle(.borderless).controlSize(.small)
-                Button("×") { model.deleteComment(comment) }
-                    .buttonStyle(.borderless).help("Delete this comment")
+                RemoveButton(label: "Delete this comment") { model.deleteComment(comment) }
             }
             Text(comment.body)
                 .font(.callout)
@@ -870,6 +869,19 @@ private struct StackLayers: View {
         Task {
             defer { opening = false }
             do { try await review.openPr(entry.ref) } catch { openError = error.localizedDescription }
+        }
+    }
+}
+
+/// A Changes or All files list that couldn't load, with a way to ask again.
+private struct SideLoadError: View {
+    let model: WorkspaceDetailModel
+    let error: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(error).font(.caption).foregroundStyle(.red)
+            Button("Retry", action: model.retrySide).controlSize(.small)
         }
     }
 }

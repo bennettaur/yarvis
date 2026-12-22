@@ -39,7 +39,8 @@ pub use repos::{
     set_require_signed_approval, update_repo,
 };
 pub use sync::{
-    RepoSyncOutcome, SyncMerge, SyncWorkspaceOptions, WorkspaceRepoSync, WorkspaceSyncResult,
+    RepoActionResult, RepoSyncOutcome, SyncMerge, SyncWorkspaceOptions, WorkspaceRepoSync,
+    WorkspaceSyncResult, merge_base_into_workspace_repo, pull_workspace_repo, push_workspace_repo,
     sync_workspace_with_base, workspace_repo_sync,
 };
 pub use track_branch::{TrackBranchError, TrackBranchResult, TrackRepo, track_current_branch};

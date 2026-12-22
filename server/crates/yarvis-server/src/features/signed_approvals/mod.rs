@@ -3,8 +3,8 @@
 //!
 //! The key signs a [`Statement`] naming the repo, the PR, its head commit and
 //! its base branch. The signed statement is posted on the PR as a comment, so
-//! that something other than this server can check it: the plan is a GitHub
-//! Action with the public keys committed in the repo.
+//! that something other than this server can check it. The yarvis repo's
+//! `Signed approval` workflow does, against public keys committed there.
 //!
 //! There are two ways to use one:
 //!

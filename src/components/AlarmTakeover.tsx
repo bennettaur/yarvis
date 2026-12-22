@@ -13,7 +13,7 @@ import AlarmOverlay from "./AlarmOverlay";
  * by a previous run is still worth listing on the alarms page, but must not
  * hijack the screen at launch.
  */
-export default function AlarmTakeover() {
+export default function AlarmTakeover({ armingMs }: { armingMs?: number }) {
   const queue = useAlarmTakeoverQueue();
   // The desktop apps ring natively when an alarm fires; a browser tab has to
   // ring itself.
@@ -33,5 +33,7 @@ export default function AlarmTakeover() {
 
   // Keyed so advancing to the next alarm remounts the overlay and its
   // "overdue by" timer restarts against that alarm's own fire time.
-  return <AlarmOverlay key={active.id} alarm={active} remaining={queue.length - 1} />;
+  return (
+    <AlarmOverlay key={active.id} alarm={active} remaining={queue.length - 1} armingMs={armingMs} />
+  );
 }

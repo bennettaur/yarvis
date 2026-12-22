@@ -126,6 +126,28 @@ private struct ReviewApproveForm: View {
     }
 }
 
+/// A TextEditor takes the height it is offered and scrolls inside it, which hides
+/// most of a drafted comment, so a hidden copy of the text sets the height.
+private struct GrowingTextEditor: View {
+    @Binding var text: String
+    let font: Font
+    let minHeight: CGFloat
+    let label: String
+
+    var body: some View {
+        // The space gives a trailing newline its line. The padding is the editor's
+        // own inset plus a scroller, so the copy never wraps later than the editor.
+        Text(text + " ")
+            .font(font)
+            .padding(.leading, 5)
+            .padding(.trailing, 20)
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
+            .hidden()
+            .overlay(TextEditor(text: $text).font(font).accessibilityLabel(label))
+    }
+}
+
 private struct ReviewRequestChangesForm: View {
     let drafts: [DraftComment]
     let posted: Set<String>
@@ -156,7 +178,7 @@ private struct ReviewRequestChangesForm: View {
                             .disabled(posted.contains(d.id))
                             .accessibilityLabel("Include \(d.title)")
                         Text(d.severity.uppercased()).font(.caption2).foregroundStyle(.secondary)
-                        Text(d.title).font(.callout).lineLimit(2)
+                        Text(d.title).font(.callout)
                         Text(d.source).font(.caption).foregroundStyle(.secondary)
                         if let path = d.path, let line = d.line {
                             Text("\(path):\(line)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
@@ -166,10 +188,9 @@ private struct ReviewRequestChangesForm: View {
                         if posted.contains(d.id) { Text("posted").font(.caption).foregroundStyle(.green) }
                     }
                     if isPicked(d) && !posted.contains(d.id) {
-                        TextEditor(text: Binding(get: { edits[d.id] ?? d.body }, set: { edits[d.id] = $0 }))
-                            .font(.caption.monospaced())
-                            .frame(minHeight: 60, maxHeight: 140)
-                            .accessibilityLabel("Comment on \(d.title)")
+                        GrowingTextEditor(
+                            text: Binding(get: { edits[d.id] ?? d.body }, set: { edits[d.id] = $0 }),
+                            font: .caption.monospaced(), minHeight: 60, label: "Comment on \(d.title)")
                     }
                 }
             }
@@ -180,10 +201,9 @@ private struct ReviewRequestChangesForm: View {
                     Button("Draft the summary again from what's ticked") { typedSummary = nil }.buttonStyle(.link).font(.caption)
                 }
             }
-            TextEditor(text: Binding(get: { summary }, set: { typedSummary = $0 }))
-                .font(.callout)
-                .frame(minHeight: 80, maxHeight: 200)
-                .accessibilityLabel("Review summary")
+            GrowingTextEditor(
+                text: Binding(get: { summary }, set: { typedSummary = $0 }),
+                font: .callout, minHeight: 80, label: "Review summary")
             Button(busy ? "Requesting changes…" : "Request changes\(chosen.isEmpty ? "" : " (\(chosen.count))")") {
                 submit(chosen, summary)
             }

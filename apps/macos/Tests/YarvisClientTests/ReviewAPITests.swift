@@ -186,6 +186,17 @@ private let workspaceJSON = #"""
         #expect(body == .object(["method": .string("MERGE"), "headSha": .string(sha)]))
     }
 
+    @Test func aCloseCarriesItsOptionalComment() async throws {
+        let (c, id) = client(200, #"{"ok":true}"#)
+        try await c.closePr(gh, comment: "Superseded")
+        var (req, body) = try only(id)
+        #expect(path(req) == "/api/sidecar/api/github/pr/o/api/12/close")
+        #expect(body == .object(["comment": .string("Superseded")]))
+        try await c.closePr(gh, comment: nil)
+        (req, body) = try only(id)
+        #expect(body == .object([:]))
+    }
+
     @Test func anAzureReplyNamesANumericParent() async throws {
         let (c, id) = client(200, #"{"ok":true}"#)
         let thread = PrThread(id: "9", path: nil, line: nil, comments: [PrComment(id: "3", author: "a", body: "b", createdAt: "")])

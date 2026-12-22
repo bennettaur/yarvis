@@ -185,10 +185,22 @@ Native:
   after a dropped connection; a session the server started (`ws-claude:`,
   `review-claude:`) isn't reattached after it ends, since that would start
   a plain shell under its id. Programs in a terminal can't write the
-  clipboard (OSC 52 is ignored), and only http(s) links open.
+  clipboard (OSC 52 is ignored), and only http(s) links open. A tab is
+  named by what its focused pane's program sets (OSC 0 or 2), else the
+  folder it reports (OSC 7), and can be renamed from its context menu; the
+  name is kept on this Mac. A Terminal menu has New Tab, Split Right and
+  Below, Close Tab and the text size, tabs and panes have context menus, and
+  files dropped on a pane paste their paths, shell-quoted. Shell titles and
+  tab rename are not on the web.
 - **Workspaces.** The list grouped by repo, with status, PR glyphs and the
-  attention dot. A workspace's page has rename, repos, linked PRs (link,
-  unlink, detect), Start session with a harness picker, and Archive. Its
+  attention dot. Right-clicking a row offers Open, Open PR, Copy path and
+  Archive (there is no unarchive, as on the web). A workspace's page has
+  rename, repos, linked PRs (link, unlink, detect, with their review state),
+  Start session with a harness picker, Link work… (an open task, a GitHub
+  issue from a repo with issues on, or a JIRA key or URL), and Archive. The
+  header wraps in a narrow window, and its chevron folds away the repos, PRs
+  and linked work. A page, Changes or All files list that fails to load has
+  Retry. Its
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.
   It shows the provisioning log, with retry and ignore. The side panel has
@@ -222,7 +234,7 @@ Native:
   opens it, and a row's context menu opens it, opens it externally,
   copies its link, stars it or opens it in a review workspace. A list
   that fails to load says why with a Retry. A PR opens in place: status,
-  review and merge actions, the PR's workspace, Open in review
+  review, merge and close actions, the PR's workspace, Open in review
   workspace, the conflict banner and a note when it moved since your
   last review, then the description and comments, reviewers, stack,
   checks and the changed files. Files have viewed boxes and comment
@@ -250,7 +262,7 @@ Native:
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all
   files, commits, stack layers to add), a PR bar (approve, request
-  changes, merge and auto-merge, start or open the PR's workspace,
+  changes, merge and auto-merge, close with an optional comment, start or open the PR's workspace,
   update the checkout, remove a PR, conflict and new-commits banners)
   and one or two tab groups you can drag tabs between. A changed file's
   context menu has Copy path, Mark viewed and Open on GitHub (or Azure
@@ -378,7 +390,9 @@ Native:
   The live pass reconnects on its own, backing off up to 30 seconds,
   and keeps what it showed across a drop unless the pass finished
   meanwhile. A held merge, a merge it made, and a heads-down question
-  from the bell pop up as a sheet over whatever page is open.
+  from the bell pop up as a sheet over whatever page is open. The merge
+  sheets ignore clicks and Escape for a moment, and Return answers
+  neither.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Use for voice, the models with Download, and the server output,
   read again every 2 seconds while it starts or a model downloads. When

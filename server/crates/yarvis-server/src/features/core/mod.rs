@@ -164,8 +164,10 @@ impl Core {
             AGENT_KICKOFF_INSTRUCTION,
         );
         let workspace_id = req.workspace_id.to_string();
-        self.blocking(move |pty, _| pty.spawn_container_claude_session(&workspace_id, argv))
-            .await
+        self.blocking(move |pty, _| {
+            pty.spawn_container_claude_session(&workspace_id, argv, req.resume)
+        })
+        .await
     }
 
     /// Refuses a host session in a container build's workspace: its code is

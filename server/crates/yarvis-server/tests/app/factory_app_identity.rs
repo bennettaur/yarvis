@@ -51,7 +51,7 @@ use crate::agent_runs::{fake_claude, lines, result_line};
 use crate::common::ORIGIN;
 use crate::common::features::Api;
 use crate::common::security_key::FakeKey;
-use crate::factory::{add_repo, no_background_ticks, queue, run, tick_to_build};
+use crate::factory::{add_repo, no_background_ticks, queue, run, tick_to_build, until_run};
 use crate::factory_steps::call_factory_tool;
 use crate::github::{Fake, Seen, json_reply, setup_with};
 use crate::issues::offline_workspaces;
@@ -3226,13 +3226,13 @@ cat "{dd}/answer-$n.jsonl""#
     /// Waits for the run's open request, which the review's hand-off files
     /// just after the run is shipping.
     async fn request_until(&self) -> (Uuid, String) {
-        crate::common::until("a request", || self.open_request()).await
+        until_run(&self.api, self.run_id, "a request", || self.open_request()).await
     }
 
     /// Ticks, which starts the reviewer, then waits until `done` holds.
     async fn tick_until(&self, what: &str, done: impl Fn(&FactoryRun) -> bool) {
         self.tick().await;
-        crate::common::until(what, || async {
+        until_run(&self.api, self.run_id, what, || async {
             let now = run(&self.api, self.run_id).await;
             done(&now).then_some(())
         })

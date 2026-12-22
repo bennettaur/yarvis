@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { type AttentionItem, hasAnswerDialog, headsDownQuestionId } from "../../lib/attention";
 import { nextAnswerable } from "../../lib/attentionGroups";
 import { getAttentionSnapshot } from "../../lib/attentionStore";
-import { AUTO_OPEN_ARMING_MS } from "./PermissionRequestModal";
+import { AUTO_OPEN_ARMING_MS } from "../../lib/useArmed";
 
 /** How a dialog came to open. A click aims at it; anything else may catch a stray click. */
 export type OpenedBy = "click" | "auto";
@@ -91,7 +91,7 @@ export function useAnswerDialogs({
     headsDownItem,
     permissionItem,
     anyOpen: questionItem !== null || headsDownItem !== null || permissionItem !== null,
-    /** For the question and permission dialogs; undefined keeps their own default. */
+    /** For the answer dialogs; undefined keeps each one's own default. */
     armingMs: openedBy === "auto" ? AUTO_OPEN_ARMING_MS : undefined,
     open,
     finishQuestion,

@@ -215,6 +215,155 @@ private func minter() -> TerminalUidMinter {
     }
 }
 
+@Suite struct TerminalTitleTests {
+    @Test func aRenameSurvivesSavingAndLoading() {
+        var state = TerminalSurfaceState.fresh()
+        let id = state.activeTabId
+        state.renameTab(id, to: "  build  ")
+        let loaded = TerminalSurfaceState.load(state.encoded(), opensShellTab: true)
+        #expect(loaded.tab(id)?.customTitle == "build")
+        #expect(loaded.tab(id)?.displayTitle(nil) == "build")
+    }
+
+    @Test func aBlankNameGoesBackToTheAutomaticTitle() {
+        var state = TerminalSurfaceState.fresh()
+        let id = state.activeTabId
+        state.renameTab(id, to: "build")
+        state.renameTab(id, to: "   ")
+        #expect(state.tab(id)?.customTitle == nil)
+        #expect(state.tab(id)?.displayTitle(nil) == "Terminal")
+    }
+
+    @Test func theUsersNameBeatsTheProgramsWhichBeatsTheFolder() {
+        var tab = TerminalTab(id: "t", title: "Terminal 2", root: .leaf("p"))
+        var shell = TerminalShellTitle()
+        #expect(tab.displayTitle(shell) == "Terminal 2")
+        shell.setDirectory("file://mac.local/Users/me/My%20Code")
+        #expect(tab.displayTitle(shell) == "My Code")
+        shell.setTitle("vim")
+        #expect(tab.displayTitle(shell) == "vim")
+        tab.customTitle = "editor"
+        #expect(tab.displayTitle(shell) == "editor")
+        tab.customTitle = nil
+        // A program clearing its title leaves the folder.
+        shell.setTitle("")
+        #expect(tab.displayTitle(shell) == "My Code")
+    }
+
+    @Test func readsFoldersFromURLsAndPaths() {
+        func folder(_ raw: String?) -> String? {
+            var shell = TerminalShellTitle()
+            shell.setDirectory(raw)
+            return shell.directory
+        }
+        #expect(folder("file:///") == "/")
+        #expect(folder("/srv/app/") == "app")
+        #expect(folder("https://example.com/x") == nil)
+        #expect(folder("") == nil)
+        #expect(folder(nil) == nil)
+    }
+
+    @Test func titlesLoseControlAndReorderingCharacters() {
+        #expect(sanitizedTerminalTitle("a\u{1b}b\nc\u{202E}d") == "abcd")
+        #expect(sanitizedTerminalTitle(String(repeating: "x", count: 200))?.count == 80)
+        #expect(sanitizedTerminalTitle("\u{7}") == nil)
+        #expect(sanitizedTerminalTitle("\u{200B}\u{2028}") == nil)
+        #expect(sanitizedTerminalTitle("e" + String(repeating: "\u{301}", count: 500))?.unicodeScalars.count == 80)
+    }
+
+    @Test func aSplitTabIsNamedByItsFocusedPane() {
+        var state = TerminalSurfaceState(tabs: [TerminalTab(id: "t", title: "Terminal", root:
+            .split(.vertical, first: .leaf("a"), second: .leaf("b"), ratio: nil))], activeTabId: "t", focused: ["t": "a"])
+        var first = TerminalShellTitle()
+        first.setTitle("vim")
+        var second = TerminalShellTitle()
+        second.setTitle("top")
+        let titles = ["s/t/a": first, "s/t/b": second]
+        #expect(state.title(of: "t", surface: "s", shellTitles: titles) == "vim")
+        state.focus("b", in: "t")
+        #expect(state.title(of: "t", surface: "s", shellTitles: titles) == "top")
+        state.renameTab("t", to: "mine")
+        #expect(state.title(of: "t", surface: "s", shellTitles: titles) == "mine")
+    }
+}
+
+@Suite struct DroppedFileTests {
+    /// What a shell makes of the quoted text, which is what has to be right.
+    private func shellReads(_ quoted: String) throws -> String {
+        let shell = Process()
+        let out = Pipe()
+        shell.executableURL = URL(fileURLWithPath: "/bin/bash")
+        shell.arguments = ["--norc", "--noprofile", "-c", "printf '%s' \(quoted)"]
+        shell.standardOutput = out
+        try shell.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        shell.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    @Test(arguments: [
+        "/tmp/plain.txt",
+        "/tmp/with space/and 'quote'.txt",
+        "/tmp/$(echo no) `echo no`; & | * ~ \\ \"q\"",
+        "/tmp/new\nline\ttab\u{1b}[201~ it's \\ here",
+        "/tmp/ünï/日本.txt",
+        "/tmp/ends with a backslash\\",
+    ])
+    func quotedPathsReadBackExactly(path: String) throws {
+        #expect(try shellReads(shellQuotedPath(path)) == path)
+    }
+
+    @Test func noControlCharacterIsTyped() {
+        let text = droppedFilesText(["/a\nb\u{1b}c\u{85}d"])
+        #expect(!text.unicodeScalars.contains { $0.properties.generalCategory == .control })
+    }
+
+    @Test func severalFilesAreSeparateWords() {
+        #expect(droppedFilesText(["/a", "/b c"]) == "'/a' '/b c' ")
+    }
+}
+
+@Suite struct SessionCheckTests {
+    private actor Calls {
+        var checks = 0
+        var failures: [String] = []
+        func check() -> Int {
+            checks += 1
+            return checks
+        }
+        func failed(_ message: String) { failures.append(message) }
+    }
+
+    private struct Unreachable: LocalizedError {
+        var errorDescription: String? { "unreachable" }
+    }
+
+    @Test func aFailedCheckIsReportedOnceAndAskedAgain() async {
+        let calls = Calls()
+        let running = await checkSessionStillRuns(
+            exists: {
+                if await calls.check() < 3 { throw Unreachable() }
+                return true
+            },
+            onFailure: { await calls.failed($0) },
+            sleep: { _ in })
+        #expect(running)
+        #expect(await calls.checks == 3)
+        #expect(await calls.failures == ["unreachable"])
+    }
+
+    @Test func aCancelledCheckAllowsNothing() async {
+        let running = await checkSessionStillRuns(exists: { throw Unreachable() }, onFailure: { _ in },
+                                                  sleep: { _ in throw CancellationError() })
+        #expect(!running)
+    }
+
+    @Test func anEndedSessionIsNotAttachedAgain() async {
+        let running = await checkSessionStillRuns(exists: { false }, onFailure: { _ in }, sleep: { _ in })
+        #expect(!running)
+    }
+}
+
 @Suite struct TerminalAPITests {
     @Test func clampsTheFontSize() {
         #expect(TerminalFontSize.from(nil) == 16)

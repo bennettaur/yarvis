@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { endSigningGrant } from "../../lib/auth";
 import { invalidate } from "../../lib/resourceCache";
+import { AUTO_OPEN_ARMING_MS, useArmed } from "../../lib/useArmed";
 import ApprovalsList, { formatClockTime, SIGNING_KEY, useApprovals } from "../ApprovalsList";
-import { AUTO_OPEN_ARMING_MS } from "../attention/PermissionRequestModal";
 import { Icon } from "./icons";
 
 /**
@@ -24,6 +24,9 @@ export default function ApprovalsLock() {
   // A server without the signing agent answers 404, which reads as null.
   const visible = Boolean(signing.data) || pending.length > 0;
   const popoverOpen = open && visible;
+
+  // A click already under way mustn't hide a popover that opened by itself.
+  const armed = useArmed(popoverOpen ? "approvals" : null, AUTO_OPEN_ARMING_MS);
 
   const previousPendingIds = useRef(new Set<string>());
   const openedForRequest = useRef(false);
@@ -54,7 +57,7 @@ export default function ApprovalsLock() {
     const inside = (target: EventTarget | null) =>
       [buttonRef.current, popoverRef.current].some((el) => el?.contains(target as Node));
     const onPointerDown = (e: MouseEvent) => {
-      if (!inside(e.target)) close();
+      if (!inside(e.target) && (armed || !openedForRequest.current)) close();
     };
     // Only from inside the popover: Escape typed in a terminal or editor
     // shouldn't hide a request a `git commit` is waiting on.
@@ -67,7 +70,7 @@ export default function ApprovalsLock() {
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [popoverOpen, close]);
+  }, [popoverOpen, close, armed]);
 
   if (!visible) return null;
 

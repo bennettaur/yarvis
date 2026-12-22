@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { requestOpenPr } from "../../lib/nav";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import type { PrSummary } from "../../lib/pr/types";
-import { hasConflicts } from "../../lib/prGlance";
+import { hasConflicts, prGlanceCounts } from "../../lib/prGlance";
 import { repoPrRef } from "../../lib/repos";
 import { openExternal } from "../../lib/url";
 import {
@@ -10,8 +10,10 @@ import {
   type DetectedPrs,
   detectWorkspacePrs,
   linkWorkspacePr,
+  runWorkspaceRepoAction,
   trackCurrentBranch,
   unlinkWorkspacePr,
+  type WorkspaceRepoAction,
   type WorkspaceRepoDetail,
   type WorkspaceRepoPr,
   type WorkspaceRepoSync,
@@ -58,8 +60,14 @@ function buildPrSummary(repo: WorkspaceRepoDetail, pr: WorkspaceRepoPr): PrSumma
  *  is deliberately slower than the file/changes polling. */
 const SYNC_REFRESH_INTERVAL_MS = 30_000;
 
-/** Polls a workspace repo's push/pull divergence, pausing while hidden. */
-function useRepoSync(workspaceId: string, workspaceRepoId: string): WorkspaceRepoSync | null {
+/**
+ * Polls a workspace repo's push/pull divergence, pausing while hidden. The
+ * setter takes the counts a pull, merge or push answers with.
+ */
+function useRepoSync(
+  workspaceId: string,
+  workspaceRepoId: string,
+): [WorkspaceRepoSync | null, (sync: WorkspaceRepoSync) => void] {
   const [sync, setSync] = useState<WorkspaceRepoSync | null>(null);
 
   useEffect(() => {
@@ -79,7 +87,7 @@ function useRepoSync(workspaceId: string, workspaceRepoId: string): WorkspaceRep
     };
   }, [workspaceId, workspaceRepoId]);
 
-  return sync;
+  return [sync, setSync];
 }
 
 /**
@@ -112,6 +120,101 @@ function SyncChips({ sync }: { sync: WorkspaceRepoSync }) {
   }
   if (chips.length === 0) return null;
   return <span className="flex items-center gap-1.5">{chips}</span>;
+}
+
+const ACTION_BUSY: Record<WorkspaceRepoAction, string> = {
+  pull: "Pulling…",
+  "merge-base": "Merging…",
+  push: "Pushing…",
+};
+
+/**
+ * Pull, merge-base and push buttons for whichever directions have work. Each
+ * runs once per click; a refusal or a conflicted merge is shown beside them,
+ * to fix by hand or hand to the agent.
+ */
+function SyncActions({
+  workspaceId,
+  repo,
+  sync,
+  onSynced,
+}: {
+  workspaceId: string;
+  repo: WorkspaceRepoDetail;
+  sync: WorkspaceRepoSync;
+  onSynced: (sync: WorkspaceRepoSync) => void;
+}) {
+  const [busy, setBusy] = useState<WorkspaceRepoAction | null>(null);
+  const [note, setNote] = useState<{ text: string; tone: "ok" | "warn" | "error" } | null>(null);
+
+  const run = async (action: WorkspaceRepoAction) => {
+    setBusy(action);
+    setNote(null);
+    try {
+      const result = await runWorkspaceRepoAction(workspaceId, repo.id, action);
+      onSynced(result.sync);
+      setNote({ text: result.message, tone: result.conflictCount > 0 ? "warn" : "ok" });
+    } catch (e) {
+      setNote({ text: e instanceof Error ? e.message : String(e), tone: "error" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const actions: { action: WorkspaceRepoAction; label: string; title: string }[] = [];
+  if (sync.behind > 0) {
+    actions.push({
+      action: "pull",
+      label: "Pull",
+      title: `Fast-forward ${repo.branch} to origin/${repo.branch}`,
+    });
+  }
+  if (sync.baseBehind > 0) {
+    actions.push({
+      action: "merge-base",
+      label: `Merge ${repo.baseBranch}`,
+      title: `Merge origin/${repo.baseBranch} into ${repo.branch}. Conflicts are left in the worktree.`,
+    });
+  }
+  if (sync.ahead > 0) {
+    actions.push({
+      action: "push",
+      label: "Push",
+      title: `Push ${repo.branch} to origin`,
+    });
+  }
+  if (actions.length === 0 && !note) return null;
+
+  return (
+    <span className="flex items-center gap-1.5">
+      {actions.map(({ action, label, title }) => (
+        <button
+          key={action}
+          type="button"
+          onClick={() => void run(action)}
+          disabled={busy !== null}
+          title={title}
+          className="rounded border border-zinc-700 px-1.5 py-0.5 text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+        >
+          {busy === action ? ACTION_BUSY[action] : label}
+        </button>
+      ))}
+      {note && (
+        <span
+          role={note.tone === "error" ? "alert" : "status"}
+          className={
+            note.tone === "error"
+              ? "text-red-400"
+              : note.tone === "warn"
+                ? "text-amber-300"
+                : "text-zinc-500"
+          }
+        >
+          {note.text}
+        </span>
+      )}
+    </span>
+  );
 }
 
 /**
@@ -373,6 +476,14 @@ function PrRow({
         {pr.isDraft && (
           <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">draft</span>
         )}
+        {pr.reviewDecision === "approved" && (
+          <span className="rounded bg-emerald-900/50 px-1.5 py-0.5 text-emerald-200">approved</span>
+        )}
+        {pr.reviewDecision === "changes_requested" && (
+          <span className="rounded bg-amber-900/50 px-1.5 py-0.5 text-amber-200">
+            changes requested
+          </span>
+        )}
         {otherBranch && <span className="font-mono text-zinc-500">{otherBranch}</span>}
       </span>
       <span className={ROLLUP_COLOR[pr.checkRollup]}>{ROLLUP_LABEL[pr.checkRollup]}</span>
@@ -422,9 +533,69 @@ function PrRow({
   );
 }
 
+/** A repo with more PRs than this shows only its main one until asked for the rest. */
+const MAX_PRS_SHOWN = 3;
+
+/**
+ * A repo's linked PRs. Past {@link MAX_PRS_SHOWN} the main PR stays and the
+ * rest fold behind a button with a count per state, so a failing PR still
+ * shows while the list is folded. Unfolded, the rest scroll in a fixed height
+ * to leave room for the terminal below.
+ */
+function PrRows({
+  workspaceId,
+  repo,
+  onChanged,
+}: {
+  workspaceId: string;
+  repo: WorkspaceRepoDetail;
+  onChanged: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const row = (pr: WorkspaceRepoPr) => (
+    <PrRow key={pr.prNumber} workspaceId={workspaceId} repo={repo} pr={pr} onChanged={onChanged} />
+  );
+  const prs = repo.prs.filter((pr) => pr.prNumber !== null);
+  if (prs.length <= MAX_PRS_SHOWN) return prs.map(row);
+
+  // The server lists the main PR first.
+  const rest = prs.slice(1);
+  return (
+    <>
+      {prs.slice(0, 1).map(row)}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+          className="rounded border border-zinc-700 px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800"
+        >
+          {expanded ? `▾ Hide ${rest.length} PRs` : `▸ Show ${rest.length} more PRs`}
+        </button>
+        {prGlanceCounts(rest).map(({ glance, icon, status, className, count }) => (
+          <span
+            key={glance}
+            role="img"
+            title={`${status}: ${count}`}
+            aria-label={`${status}: ${count}`}
+            className={className}
+          >
+            {icon} {count}
+          </span>
+        ))}
+      </div>
+      {expanded && (
+        <div data-testid="workspace-more-prs" className="max-h-40 space-y-1 overflow-y-auto">
+          {rest.map(row)}
+        </div>
+      )}
+    </>
+  );
+}
+
 /**
  * A prominent, always-visible PR + branch status block for one workspace repo:
- * every PR linked to it with its state, checks and merge conflicts, and the
+ * the PRs linked to it with their state, checks and merge conflicts, and the
  * branch's push/pull divergence — surfaced on the workspace page rather than
  * hidden inside the side-panel tab.
  */
@@ -444,7 +615,7 @@ export default function WorkspacePrStatus({
    */
   onPrsChanged: () => void;
 }) {
-  const sync = useRepoSync(workspaceId, repo.id);
+  const [sync, setSync] = useRepoSync(workspaceId, repo.id);
   const stackResource = useRepoStack(workspaceId, repo);
   const stack = multiLayerStack(stackResource);
 
@@ -465,6 +636,9 @@ export default function WorkspacePrStatus({
           </span>
         )}
         {sync && <SyncChips sync={sync} />}
+        {sync && (
+          <SyncActions workspaceId={workspaceId} repo={repo} sync={sync} onSynced={setSync} />
+        )}
         {sync?.checkedOutBranch && sync.checkedOutBranch !== repo.branch && (
           <BranchDrift
             workspaceId={workspaceId}
@@ -483,15 +657,7 @@ export default function WorkspacePrStatus({
           onRefresh={() => void stackResource.refresh()}
         />
       )}
-      {repo.prs.map((pr) => (
-        <PrRow
-          key={pr.prNumber}
-          workspaceId={workspaceId}
-          repo={repo}
-          pr={pr}
-          onChanged={onPrsChanged}
-        />
-      ))}
+      <PrRows workspaceId={workspaceId} repo={repo} onChanged={onPrsChanged} />
     </div>
   );
 }
