@@ -1,8 +1,8 @@
 import SwiftUI
 import YarvisClient
 
-/// The In progress list searches GitHub, so it isn't reloaded too often.
-private let wipRefreshInterval: Duration = .seconds(300)
+/// How often to see whether the In progress list is due a reload.
+private let wipCheckInterval: Duration = .seconds(60)
 
 /// The attention bar.
 struct AttentionView: View {
@@ -26,7 +26,7 @@ struct AttentionView: View {
             if !model.approvals.isEmpty {
                 SwiftUI.Section("Approvals") {
                     ForEach(model.approvals) { a in
-                        ApprovalRow(approval: a) { model.answer(a, approve: $0, allowForSecs: $1) }
+                        ApprovalRow(approval: a, listed: model.approvals) { model.answer(a, approve: $0, allowForSecs: $1) }
                     }
                 }
             }
@@ -70,9 +70,10 @@ struct AttentionView: View {
             AttentionWipSection(model: model)
         }
         .task {
+            model.reloadWip()
             while !Task.isCancelled {
-                model.reloadWip()
-                try? await Task.sleep(for: wipRefreshInterval)
+                do { try await Task.sleep(for: wipCheckInterval) } catch { return }
+                if NSApp.isActive { model.reloadWipIfStale() }
             }
         }
     }

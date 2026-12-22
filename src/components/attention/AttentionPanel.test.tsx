@@ -61,11 +61,15 @@ afterAll(() => {
   resetSidecarApi();
 });
 
-async function mountPanel(): Promise<HTMLElement> {
+let collapses = 0;
+
+async function mountPanel({ open = true } = {}): Promise<HTMLElement> {
   const mounted = await mountForInteraction(
     createElement(AttentionPanel, {
-      open: true,
-      onCollapse: () => {},
+      open,
+      onCollapse: () => {
+        collapses += 1;
+      },
       onOpenAttention: () => {},
       wip: [],
       wipLoading: false,
@@ -79,6 +83,20 @@ async function mountPanel(): Promise<HTMLElement> {
   unmount = mounted.unmount;
   return mounted.host;
 }
+
+describe("AttentionPanel as a sidebar", () => {
+  it("shows only while open, and asks to collapse from its header", async () => {
+    const host = await mountPanel();
+    const bar = host.querySelector("aside");
+    expect(bar?.classList.contains("hidden")).toBe(false);
+    host.querySelector<HTMLButtonElement>('[aria-label="Collapse attention bar"]')?.click();
+    expect(collapses).toBe(1);
+    unmount?.();
+
+    const collapsed = await mountPanel({ open: false });
+    expect(collapsed.querySelector("aside")?.classList.contains("hidden")).toBe(true);
+  });
+});
 
 describe("AttentionPanel ringing alarms", () => {
   it("lists every unhandled alarm and dismisses them one at a time", async () => {

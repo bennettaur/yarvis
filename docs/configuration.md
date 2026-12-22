@@ -596,7 +596,7 @@ The tabs in **Settings**, in order:
 7. **Embeddings.** The embeddings endpoint.
 8. **Telegram.** Bot token, allowed chats, and the optional second factor.
 9. **Work in progress.** Which sources feed the **In progress** list in the
-   attention panel: your open PRs, starred PRs, guided reviews you haven't
+   attention bar: your open PRs, starred PRs, guided reviews you haven't
    finished, issues, today's tasks and active workspaces.
 10. **Assistant.** Turn budget, complexity tiers, specialists, background
     jobs, and how [Keep awake](features/heads-down.md#keep-the-mac-awake)

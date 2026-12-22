@@ -1214,14 +1214,16 @@ The bar sits beside the page, so you can leave it open and watch items come in
 while you work. Press the bell again, or **»** in the bar, to collapse it when
 you need the room. Yarvis remembers which you chose, in this browser. The bar
 starts collapsed. In a window narrower than 768 pixels the bar covers the page
-instead, and collapses when you open something from it.
+instead, and collapses when something you open from it takes you to a page.
 
 While the bar is collapsed, each new item also pops up in the bottom right
 corner for 10 seconds. Click it to open the item, as clicking its row would.
 **✕** hides it early. Either way, an item you don't open stays in the bar. The
-countdown stops while your pointer is on the notification or Yarvis is in the
-background. At most three show at once. What you're already looking at, and
-heads-down approvals and merges, which have their own pop-ups, don't show here.
+countdown stops while your pointer is on the notification, a dialog covers it, or
+Yarvis is in the background. At most three show at once. Items you're already
+looking at don't show here, except a prompt or question whose window couldn't
+open on its own. Neither do heads-down merges, nor in the web UI heads-down
+approvals, since those have their own pop-ups.
 
 Items are tied to the exact terminal that raised them, so a Claude run you
 started by hand in one of a workspace's shell tabs flags *that tab*, not the
@@ -1314,6 +1316,6 @@ buttons and Escape do nothing for just over a second, and it takes keyboard focu
 without putting it on a button, so a click or keypress you'd already started
 doesn't answer or close it. It doesn't open while Yarvis is in the background, or while
 another window is up, such as another prompt or Omni Chat; the item waits on the
-bell instead.
+bell instead, with a notification if the bar is collapsed.
 
 The assistant doesn't read the bell. It is for you.

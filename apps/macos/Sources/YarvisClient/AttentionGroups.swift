@@ -243,9 +243,10 @@ public struct AttentionToasts: Sendable, Equatable {
     public mutating func clear() { shown = [] }
 }
 
-/// Whether a new item gets a toast, as the web's `wantsToast`: heads-down
-/// merges have their own pop-ups, and an item from the workspace on screen is
-/// about to be marked read.
+/// Whether a new item gets a toast. Heads-down merges have their own pop-ups,
+/// and an item from the workspace on screen is about to be marked read. Unlike
+/// the web's `wantsToast`, heads-down approvals get one, since this app has no
+/// other pop-up for them.
 public func wantsAttentionToast(_ item: AttentionItem, viewedWorkspaceId: String?) -> Bool {
     if mergeAnnouncement(of: item) != nil || mergeReview(of: item) != nil { return false }
     guard let viewedWorkspaceId else { return true }

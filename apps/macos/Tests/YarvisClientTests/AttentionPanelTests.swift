@@ -157,6 +157,16 @@ private func client(_ body: String) -> (YarvisClient, String) {
         #expect(toasts.shown.isEmpty)
     }
 
+    @Test func showsAServerApprovalOnce() {
+        let approval = Approval(id: "g", kind: "git.sign", summary: "Sign", data: .object([:]), createdAt: 1, expiresAt: 2)
+        var toasts = AttentionToasts()
+        toasts.show(AttentionToast(approval))
+        toasts.show(AttentionToast(approval))
+        #expect(toasts.shown.map(\.title) == ["Approval needed: git.sign"])
+        #expect(toasts.shown.first?.body == "Sign")
+        #expect(toasts.shown.first?.subject == .approval)
+    }
+
     @Test func skipsWhatViewingTheWorkspaceClears() {
         let idle = item("i", seq: 1, kind: "idle", workspace: "w")
         #expect(wantsAttentionToast(idle, viewedWorkspaceId: nil))

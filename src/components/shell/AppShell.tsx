@@ -12,8 +12,7 @@ import { useShortcutHints } from "./useShortcutHints";
 /**
  * Full-viewport desktop shell: a slim left icon rail, a thin top bar, a
  * full-bleed content region that owns its own scroll, and the attention bar on
- * the right. Replaces the old
- * centered, max-width card column.
+ * the right. Replaces the old centered, max-width card column.
  *
  * The shell also hosts find-on-page (Cmd+F), scoped to the content region so a
  * search runs over the view the user is looking at rather than the nav chrome,

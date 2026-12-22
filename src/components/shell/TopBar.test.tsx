@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import type { AttentionItem } from "../../lib/attention";
-import { mountForInteraction, renderToHtml } from "../../test/render";
+import { mountForInteraction, renderToHtml, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 
 let pending: AttentionItem[] = [];
@@ -116,6 +116,21 @@ describe("TopBar attention animation", () => {
     pushFrame(JSON.stringify({ type: "item", item: { ...item("c", 5), status: "dismissed" } }));
     await settle();
     expect(sweep()).toBe(afterArrival);
+  });
+
+  it("toggles the attention bar and says whether it is open", async () => {
+    let toggles = 0;
+    const bar = (open: boolean) => (
+      <TopBar title="Chat" attentionBarOpen={open} onToggleAttentionBar={() => toggles++} />
+    );
+    const mounted = await mountForInteraction(bar(false));
+    unmount = mounted.unmount;
+    const bell = mounted.host.querySelector<HTMLButtonElement>('[aria-label^="Attention"]');
+    expect(bell?.getAttribute("aria-expanded")).toBe("false");
+    bell?.click();
+    expect(toggles).toBe(1);
+    mounted.rerender(bar(true));
+    await waitFor(() => bell?.getAttribute("aria-expanded") === "true", "the open state");
   });
 
   it("keeps the count but neither sweeps nor rings when the animation is turned off", async () => {

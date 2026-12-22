@@ -3,7 +3,6 @@ import { type AttentionItem, hasAnswerDialog, headsDownQuestionId } from "../../
 import {
   getViewedScope,
   isInView,
-  shouldAutoOpen,
   useViewedScope,
   type ViewedScope,
 } from "../../lib/attentionScope";
@@ -25,13 +24,12 @@ const MAX_TOASTS = 3;
 
 /**
  * Whether a new item gets a toast. Heads-down approvals and merges have their
- * own pop-ups, an answer dialog may open by itself, and an item the user is
- * already looking at is about to be marked read.
+ * own pop-ups, and an item the user is already looking at is about to be marked
+ * read, unless it is a prompt or question, which stays until it is answered.
  */
 export function wantsToast(scope: ViewedScope, item: AttentionItem): boolean {
   if (item.kind === "permission" && headsDownQuestionId(item)) return false;
   if (mergeAnnouncementOf(item)) return false;
-  if (shouldAutoOpen(scope, item)) return false;
   return !isInView(scope, item) || hasAnswerDialog(item);
 }
 
@@ -42,12 +40,18 @@ export function wantsToast(scope: ViewedScope, item: AttentionItem): boolean {
  */
 export default function AttentionToasts({
   barOpen,
+  covered,
+  opensItself,
   onOpen,
   durationMs = TOAST_MS,
   armingMs = AUTO_OPEN_ARMING_MS,
 }: {
   /** The open bar already shows new items, so no toasts appear. */
   barOpen: boolean;
+  /** True while a dialog or overlay hides the toasts, which holds their countdown. */
+  covered: boolean;
+  /** Whether the item's answer dialog opens without a click, so a toast would repeat it. */
+  opensItself: (item: AttentionItem) => boolean;
   onOpen: (item: AttentionItem) => void;
   durationMs?: number;
   /** How long a toast ignores clicks after it appears. */
@@ -62,11 +66,13 @@ export default function AttentionToasts({
       return;
     }
     return onAttentionArrived((item) => {
-      if (!wantsToast(getViewedScope(), item)) return;
+      if (opensItself(item) || !wantsToast(getViewedScope(), item)) return;
       const pending = new Set(getAttentionSnapshot().map((i) => i.id));
-      setIds((prev) => [...prev.filter((id) => pending.has(id)), item.id].slice(-MAX_TOASTS));
+      setIds((prev) =>
+        [...prev.filter((id) => id !== item.id && pending.has(id)), item.id].slice(-MAX_TOASTS),
+      );
     });
-  }, [barOpen]);
+  }, [barOpen, opensItself]);
 
   // Stable, so a re-render doesn't restart a toast's countdown.
   const hide = useCallback(
@@ -79,6 +85,10 @@ export default function AttentionToasts({
         .map((id) => items.find((item) => item.id === id))
         .filter((item): item is AttentionItem => item !== undefined);
 
+  // Removing or adding a toast moves the others, so all of them ignore clicks
+  // again: the second half of a double click must not land on the next one.
+  const armed = useArmed(shown.map((item) => item.id).join(" ") || null, armingMs);
+
   // The live region stays mounted while empty: screen readers only announce
   // what is added to a region they already know about.
   return (
@@ -88,7 +98,8 @@ export default function AttentionToasts({
           key={item.id}
           item={item}
           durationMs={durationMs}
-          armingMs={armingMs}
+          covered={covered}
+          armed={armed}
           onHide={hide}
           onOpen={() => {
             hide(item.id);
@@ -103,23 +114,26 @@ export default function AttentionToasts({
 function Toast({
   item,
   durationMs,
-  armingMs,
+  covered,
+  armed,
   onHide,
   onOpen,
 }: {
   item: AttentionItem;
   durationMs: number;
-  armingMs: number;
+  covered: boolean;
+  /** False while clicks are ignored. */
+  armed: boolean;
   onHide: (id: string) => void;
   onOpen: () => void;
 }) {
   const { focused } = useViewedScope();
-  const [held, setHeld] = useState(false);
-  const armed = useArmed(item.id, armingMs);
+  const [hovered, setHovered] = useState(false);
+  const [hasFocus, setHasFocus] = useState(false);
 
   // The countdown only runs while the user could be reading: not with the
   // window in the background, nor with the pointer or keyboard on the toast.
-  const counting = focused && !held;
+  const counting = focused && !covered && !hovered && !hasFocus;
   useEffect(() => {
     if (!counting) return;
     const timer = setTimeout(() => onHide(item.id), durationMs);
@@ -133,10 +147,10 @@ function Toast({
   return (
     <section
       aria-label={item.title}
-      onMouseEnter={() => setHeld(true)}
-      onMouseLeave={() => setHeld(false)}
-      onFocus={() => setHeld(true)}
-      onBlur={() => setHeld(false)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setHasFocus(true)}
+      onBlur={() => setHasFocus(false)}
       className="flex items-start gap-3 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm shadow-lg"
     >
       <span

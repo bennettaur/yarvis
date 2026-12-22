@@ -311,7 +311,7 @@ Native:
   ticket or work item opens the repo and status picker, which
   remembers the last repos per project on this Mac. Not here: the
   Omni chat context the web page reports, and opening an issue from
-  the attention panel's In progress list.
+  the attention bar's In progress list.
 - **Memory.** The web's five tabs. Memories has the Today and This week
   recaps (summarized with the chat's last model pick), quick notes,
   ingesting a URL or pasted text, and the list with a kind filter,
@@ -470,8 +470,8 @@ Native:
   call, and chat, workspaces and the bell reload. While the server's
   vault is locked or not set up, an unlock screen replaces the app.
 - **Attention.** The toolbar bell (Shift-Cmd-A) opens and collapses the
-  attention bar beside the page, which stays as you left it, also between
-  launches. It lists pending
+  attention bar beside the page. The bar stays open or collapsed as you left
+  it, also between launches. It lists pending
   attention items and server approvals (such as git signatures), live from
   the attention stream, reloaded every 30 seconds in case it missed
   something. The bell counts rows, as on the web. Needs you now
@@ -493,8 +493,9 @@ Native:
   when the click launched the app; an approval's has Approve (which needs
   the Mac unlocked) and Deny, which answer only while it's still pending.
   While the bar is collapsed, a new item or approval also shows
-  over the page's bottom right corner for 10 seconds, at most three at once,
-  as on the web; opening an approval's opens the bar.
+  over the page's bottom right corner for 10 seconds, at most three at once.
+  The web does this for items but not for server approvals. Clicking an
+  approval's opens the bar to answer it.
   Sign-out takes them all back; a notification is taken back once its item is answered
   anywhere, and a reconnect doesn't repeat one. Telegram unlocks, failed
   codes and lockouts post one too, as on the web.

@@ -75,13 +75,8 @@ import type { SettingsTabKey } from "./lib/settingsTabs";
 import { AUTO_OPEN_ARMING_MS } from "./lib/useArmed";
 import { useAttentionBarOpen } from "./lib/useAttentionBarOpen";
 import { useTelegramSecurityAlerts } from "./lib/useTelegramSecurityAlerts";
-import { getWip, type WipItem } from "./lib/wip";
-
-/** How often the In progress list reloads while the attention bar is open. It searches GitHub, so not too often. */
-const WIP_REFRESH_MS = 5 * 60_000;
-
-/** Whether the window is too narrow for the attention bar to sit beside the page (`max-md` in AttentionPanel). */
-const attentionBarCoversPage = () => window.matchMedia("(max-width: 767px)").matches;
+import { useWip } from "./lib/useWip";
+import type { WipItem } from "./lib/wip";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>(() => {
@@ -99,14 +94,14 @@ export default function App() {
   const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const closeQuickSwitch = useCallback(() => setQuickSwitchOpen(false), []);
   const [attention, setAttention] = useState<string | null>(null);
-  const [attentionBarOpen, setAttentionBarOpen] = useAttentionBarOpen();
-  const uncoverPage = useCallback(() => {
-    if (attentionBarCoversPage()) setAttentionBarOpen(false);
-  }, [setAttentionBarOpen]);
+  const {
+    open: attentionBarOpen,
+    setOpen: setAttentionBarOpen,
+    collapseIfCoveringPage,
+  } = useAttentionBarOpen();
   const dialogs = useAnswerDialogs();
   const { questionItem, headsDownItem, permissionItem } = dialogs;
-  const [wip, setWip] = useState<WipItem[]>([]);
-  const [wipLoading, setWipLoading] = useState(false);
+  const { wip, loading: wipLoading } = useWip(attentionBarOpen);
   // A PR another view (workspaces, omni) has asked us to open. PrsPanel reads
   // this on mount/change, selects the PR, and we clear it. One-shot, not
   // persisted — refreshing the app drops it.
@@ -261,24 +256,6 @@ export default function App() {
     setOmniChatOpen(true);
   }, []);
 
-  // The work-in-progress roll-up has no live stream, unlike the attention
-  // items, so it reloads on opening the bar and on a timer while it is open.
-  useEffect(() => {
-    if (!attentionBarOpen) return;
-    const load = () => {
-      setWipLoading(true);
-      getWip()
-        .then(setWip)
-        .catch((e) => console.error("[wip] failed to load the work-in-progress list:", e))
-        .finally(() => setWipLoading(false));
-    };
-    load();
-    const timer = setInterval(() => {
-      if (document.visibilityState !== "hidden") load();
-    }, WIP_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [attentionBarOpen]);
-
   // Routes a nav target to the right tab/overlay, selecting the exact item where
   // the destination supports it. `title` (when known) seeds the detail view's
   // header until it re-fetches. Shared by both panel streams.
@@ -290,7 +267,7 @@ export default function App() {
           console.error("[app] focus_main_window failed:", e);
         });
       }
-      uncoverPage();
+      collapseIfCoveringPage();
       switch (target.type) {
         case "workspace-claude":
         case "workspace":
@@ -395,7 +372,7 @@ export default function App() {
           break;
       }
     },
-    [openOmniChat, handleOpenReview, handleOpenArtifact, uncoverPage],
+    [openOmniChat, handleOpenReview, handleOpenArtifact, collapseIfCoveringPage],
   );
 
   const openDialog = dialogs.open;
@@ -413,27 +390,38 @@ export default function App() {
   // A prompt or question from the workspace on screen opens straight away,
   // unless an overlay is already open. Opening would replace or close it while
   // the user is in it; the item still waits on the bell.
+  const overlayOpen =
+    dialogs.anyOpen ||
+    omniChatOpen ||
+    clipboardOpen ||
+    quickSwitchOpen ||
+    setupGuideOpen ||
+    tourOpen;
   const overlayOpenRef = useRef(false);
   useEffect(() => {
-    overlayOpenRef.current =
-      dialogs.anyOpen ||
-      omniChatOpen ||
-      clipboardOpen ||
-      quickSwitchOpen ||
-      setupGuideOpen ||
-      tourOpen;
-  }, [dialogs.anyOpen, omniChatOpen, clipboardOpen, quickSwitchOpen, setupGuideOpen, tourOpen]);
+    overlayOpenRef.current = overlayOpen;
+  }, [overlayOpen]);
+  const autoOpenedId = useRef<string | null>(null);
+
+  // The toasts ask this about the same arrival, before or after the effect
+  // below has opened its dialog, so an item already opened still counts.
+  const opensItself = useCallback(
+    (item: AttentionItem) =>
+      autoOpenedId.current === item.id ||
+      (!overlayOpenRef.current && shouldAutoOpen(getViewedScope(), item)),
+    [],
+  );
 
   useEffect(
     () =>
       onAttentionArrived((item) => {
-        if (overlayOpenRef.current) return;
-        if (!shouldAutoOpen(getViewedScope(), item)) return;
+        if (!opensItself(item)) return;
         // Claimed now: a second item can arrive before the state change commits.
         overlayOpenRef.current = true;
+        autoOpenedId.current = item.id;
         openAttentionItem(item, "auto");
       }),
-    [openAttentionItem],
+    [openAttentionItem, opensItself],
   );
 
   // Clicking an item's OS notification opens it as clicking its row in the
@@ -512,13 +500,18 @@ export default function App() {
             onOpenWip={openWipItem}
             onOpenAlarms={() => {
               setTab("alarms");
-              uncoverPage();
+              collapseIfCoveringPage();
             }}
           />
         }
         floating={
           <>
-            <AttentionToasts barOpen={attentionBarOpen} onOpen={openAttentionItem} />
+            <AttentionToasts
+              barOpen={attentionBarOpen}
+              covered={overlayOpen}
+              opensItself={opensItself}
+              onOpen={openAttentionItem}
+            />
             {/* Shown only while something waits on an answer, from whichever tab is open. */}
             <FloatingApprovals
               hideHeadsDown={tab === "heads-down"}

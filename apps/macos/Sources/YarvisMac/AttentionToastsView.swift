@@ -23,6 +23,10 @@ private struct AttentionPopups: ViewModifier {
                     VStack(spacing: 8) {
                         ForEach(model.toasts.shown) { toast in
                             AttentionToastView(model: model, toast: toast)
+                                // Every toast ignores clicks again when one comes or goes, since
+                                // the others move: a double click must not land on the next one.
+                                .armedAfterAppearing(id: model.toasts.shown.map(\.id).joined(separator: " "),
+                                                     delay: toastArmingDelay)
                         }
                     }
                     .frame(width: 360)
@@ -67,7 +71,6 @@ private struct AttentionToastView: View {
                 .accessibilityLabel("Hide notification")
                 .help("Hide; it stays in the attention bar")
         }
-        .armedAfterAppearing(id: toast.id, delay: toastArmingDelay)
         .padding(12)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))

@@ -1,6 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import type { ComponentProps } from "react";
 import type { AttentionItem } from "../../lib/attention";
 import type { ViewedScope } from "../../lib/attentionScope";
+import { getAttentionSnapshot } from "../../lib/attentionStore";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 
@@ -62,11 +64,14 @@ const send = (raised: AttentionItem) => pushFrame?.(JSON.stringify({ type: "item
 const focus = spyOn(document, "hasFocus");
 let mounted: Awaited<ReturnType<typeof mountForInteraction>> | undefined;
 let opened: string[] = [];
+const neverOpensItself = () => false;
 
-function toasts(props: { barOpen?: boolean; durationMs?: number; armingMs?: number } = {}) {
+function toasts(props: Partial<ComponentProps<typeof AttentionToasts>> = {}) {
   return (
     <AttentionToasts
       barOpen={false}
+      covered={false}
+      opensItself={neverOpensItself}
       armingMs={0}
       onOpen={(clicked) => opened.push(clicked.id)}
       {...props}
@@ -87,6 +92,8 @@ const click = (host: HTMLElement, label: string) => {
   if (!found) throw new Error(`no "${label}" button`);
   found.click();
 };
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
 
 beforeEach(() => {
   focus.mockReturnValue(true);
@@ -139,12 +146,71 @@ describe("AttentionToasts", () => {
   it("shows nothing while the bar is open, nor for what arrived meanwhile", async () => {
     const host = await mount({ barOpen: true });
     send(item("a"));
+    await waitFor(() => getAttentionSnapshot().length === 1, "the item to arrive");
     mounted?.rerender(toasts());
+    await settle();
     send(item("b"));
-    // Only b once collapsed; a was on screen in the bar.
     await waitFor(() => host.textContent?.includes("Item b") === true, "the second toast");
+    expect(host.textContent).not.toContain("Item a");
+
     mounted?.rerender(toasts({ barOpen: true }));
     await waitFor(() => host.querySelector("section") === null, "the toasts to go");
+    mounted?.rerender(toasts());
+    await settle();
+    expect(host.querySelector("section")).toBeNull();
+  });
+
+  it("holds the countdown under an overlay and under the pointer", async () => {
+    const host = await mount({ durationMs: 20, covered: true });
+    send(item("a"));
+    await waitFor(() => host.textContent?.includes("Item a") === true, "the toast");
+    await settle();
+    expect(host.textContent).toContain("Item a");
+
+    const over = (type: string) =>
+      host.querySelector("section")?.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+    over("mouseover");
+    mounted?.rerender(toasts({ durationMs: 20 }));
+    await settle();
+    expect(host.textContent).toContain("Item a");
+    over("mouseout");
+    await waitFor(() => host.querySelector("section") === null, "the toast to time out");
+  });
+
+  it("leaves out an item whose dialog opens by itself", async () => {
+    const opensA = (arrived: AttentionItem) => arrived.id === "a";
+    const host = await mount({ opensItself: opensA });
+    send(item("a"));
+    send(item("b"));
+    await waitFor(() => host.textContent?.includes("Item b") === true, "the other toast");
+    expect(host.textContent).not.toContain("Item a");
+  });
+
+  it("shows an item raised again once", async () => {
+    const host = await mount();
+    send(item("a"));
+    send(item("a", { status: "resolved" }));
+    send(item("a"));
+    await waitFor(() => host.textContent?.includes("Item a") === true, "the toast");
+    await settle();
+    expect(host.querySelectorAll("section")).toHaveLength(1);
+  });
+
+  it("ignores the second click when the next toast moves under it", async () => {
+    const host = await mount({ armingMs: 50 });
+    send(item("a", { kind: "message" }));
+    send(item("b", { kind: "message" }));
+    await waitFor(() => host.querySelectorAll("section").length === 2, "both notes");
+    await waitFor(() => {
+      Array.from(host.querySelectorAll("button"))
+        .filter((b) => b.textContent === "Mark read")
+        .pop()
+        ?.click();
+      return patched.length > 0;
+    }, "the first note to be marked read");
+    await waitFor(() => host.querySelectorAll("section").length === 1, "one note to go");
+    click(host, "Mark read");
+    expect(patched.map((p) => p.path)).toEqual(["/api/attention/b"]);
   });
 
   it("keeps to the three newest", async () => {
@@ -223,16 +289,5 @@ describe("wantsToast", () => {
     const from = { source: "claude-hook", sessionKey: session, workspaceId: "w1" } as const;
     expect(wantsToast(viewing, item("i", { ...from, kind: "idle" }))).toBe(false);
     expect(wantsToast(viewing, item("p", { ...from, kind: "permission" }))).toBe(true);
-  });
-
-  it("skips a prompt whose dialog opens by itself", () => {
-    const viewing = scope({ workspaceId: "w1", sessionKeys: new Set([session]) });
-    const prompt = item("p", {
-      source: "claude-hook",
-      sessionKey: session,
-      workspaceId: "w1",
-      kind: "permission",
-    });
-    expect(wantsToast(viewing, prompt)).toBe(false);
   });
 });

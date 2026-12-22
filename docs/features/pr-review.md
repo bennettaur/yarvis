@@ -257,7 +257,7 @@ the background, and the attention bell tells you when they're done.
   **Guided review**, with the model set for guided reviews under **Settings →
   PR review**. Open the bell item to read it in the PRs tab. The bell item
   clears when you move to another step. Until you reach the last step, the
-  review also shows under **In progress** in the attention panel. If the PR already
+  review also shows under **In progress** in the attention bar. If the PR already
   has a guide, the assistant tells you how far you got and whether the PR has
   moved on since. It writes a new one only if you ask, and asks you to approve
   that, because a new guide replaces the old one and your place in it.

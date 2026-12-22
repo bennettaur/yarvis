@@ -31,6 +31,7 @@ final class AttentionModel {
     /// The In progress list, read when the bar opens and every few minutes while it stays open, as on the web.
     private(set) var wip: [WipItem] = []
     private(set) var wipLoading = false
+    private var wipLoadedAt = ContinuousClock.now
     private(set) var wipError: String?
     /// The item whose answer sheet is open.
     var answering: AttentionItem?
@@ -49,6 +50,9 @@ final class AttentionModel {
     private static let pollInterval: Duration = .seconds(30)
     /// How often Telegram unlock attempts are checked, as on the web.
     private static let telegramPollInterval: Duration = .seconds(15)
+
+    /// The In progress list searches GitHub, so it isn't reloaded too often.
+    private static let wipRefreshInterval: Duration = .seconds(300)
 
     init(app: AppModel, client: YarvisClient) {
         self.app = app
@@ -159,13 +163,13 @@ final class AttentionModel {
 
     private func announce(_ item: AttentionItem) {
         if wantsAttentionToast(item, viewedWorkspaceId: NSApp.isActive ? viewedWorkspaceId : nil) {
-            toast(AttentionToast(item))
+            showToastIfCollapsed(AttentionToast(item))
         }
         Notifier.post(id: item.id, title: item.title, body: item.body ?? "", subject: .item,
                       thread: attentionNotificationThread(item))
     }
 
-    private func toast(_ toast: AttentionToast) {
+    private func showToastIfCollapsed(_ toast: AttentionToast) {
         guard !app.attentionOpen else { return }
         toasts.show(toast)
     }
@@ -190,7 +194,7 @@ final class AttentionModel {
     private func loadApprovals() async {
         do {
             for a in inbox.loadApprovals(try await client.approvals()) {
-                toast(AttentionToast(a))
+                showToastIfCollapsed(AttentionToast(a))
                 // The kind in the title, so Approve is never pressed blind.
                 Notifier.post(id: a.id, title: "Approval needed: \(a.kind)", body: a.summary, subject: .approval,
                               thread: "approvals", category: Notifier.approvalCategory)
@@ -271,7 +275,12 @@ final class AttentionModel {
 
     // MARK: In progress
 
+    func reloadWipIfStale() {
+        if ContinuousClock.now - wipLoadedAt >= Self.wipRefreshInterval { reloadWip() }
+    }
+
     func reloadWip() {
+        wipLoadedAt = .now
         wipLoading = true
         Task {
             defer { wipLoading = false }

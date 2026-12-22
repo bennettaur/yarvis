@@ -313,7 +313,7 @@ export default function AttentionPanel({
   return (
     <aside
       aria-label="Attention"
-      className={`w-[360px] max-w-full shrink-0 flex-col border-l border-zinc-800 bg-zinc-900 max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 ${open ? "flex" : "hidden"}`}
+      className={`w-[360px] max-w-full shrink-0 flex-col border-l border-zinc-800 bg-zinc-900 max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-45 ${open ? "flex" : "hidden"}`}
     >
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
         <span className="text-sm font-medium text-zinc-200">Attention</span>
@@ -330,7 +330,7 @@ export default function AttentionPanel({
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* Only shown when something is actually ringing — an empty alarm
-              section would push the two permanent streams down for nothing. */}
+            section would push the two permanent streams down for nothing. */}
         {ringing.length > 0 && (
           <>
             <SectionHeader label="Ringing" count={ringing.length} />
