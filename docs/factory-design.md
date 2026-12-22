@@ -18,6 +18,7 @@ This doc covers:
 - [Goals](#goals)
 - [Yarvis pieces this builds on](#yarvis-pieces-this-builds-on)
 - [Concepts](#concepts)
+- [Shaping](#shaping)
 - [How a run flows](#how-a-run-flows)
 - [Who drives what](#who-drives-what)
 - [Sessions and workspaces](#sessions-and-workspaces)
@@ -38,6 +39,12 @@ This doc covers:
 
 ## Goals
 
+- Shape work before anything is built: research a pitch, talk it through with
+  you, and write requirements and acceptance criteria. Explore anything your
+  tools can reach, not only the repos Yarvis already knows. See
+  [Shaping](#shaping).
+- From shaping, work with whatever is configured. A missing line, repo or
+  playbook is a gap the hand-off fills in with you, not a reason to stop.
 - Start a run from a description, a tracker ticket (GitHub issue, Azure Boards
   work item, JIRA issue) or existing PRs.
 - Run each step with a coding agent picked per line: Claude Code, a Claude Code
@@ -102,6 +109,7 @@ lists what carries over and what doesn't.
 
 | Concept | What it is | Built on |
 | --- | --- | --- |
+| **Shaping run** | A pitch or a feature you want to talk through, turned into a requirements doc by research and an interview. It is not a queue item, and needs no line or repo. | `factory_shaping_runs`, scratch workspace |
 | **Line** | A named workflow profile: which stages run, which gates need you, the coding harness, the orchestrator model, the tracker, merge policy, priority and limits. | New, core-owned settings |
 | **Queue item** | One piece of work waiting to enter a line: a description, a source ticket or PRs. | New table |
 | **Run** | One queue item going through the factory. It is also a work stream of kind `factory`. | New table + `work_streams` |
@@ -115,6 +123,211 @@ lists what carries over and what doesn't.
 | **Repo gate** | A rule a PR must meet before merge, such as `ci_green`. | `repos.gates` |
 | **Conductor turn** | A short LLM turn on the line's orchestrator model, scoped to one run, that makes a judgement call and returns a decision. | Hidden chat, like a heads-down pass |
 | **Retro** | A checker run at the end of a run that reviews what needed correcting and proposes playbook or skill changes. | Headless run |
+
+## Shaping
+
+Shaping turns an idea into requirements you agree with. It comes before the
+build pipeline, and it is useful on its own: plenty of shaped work is never
+built, or is built by someone else. A shaping run is separate from a build
+run. It is not a queue item and belongs to no line.
+
+How much the factory trusts work follows where the work came from:
+
+- **Fed issues**, such as the self-improve line's yarvis issues, are mostly
+  automatic. Others can write them, so the controls sit on the source: the
+  feeder's trust rules and the `fed_confirm` request (see
+  [Feeder trust](#feeder-trust)).
+- **Shaped work** comes from a discussion you led, with your direction. Once
+  you accept the plan, the build stops only where you asked to check in, and
+  otherwise goes on after its automatic checks.
+
+It starts in one of two ways:
+
+- **A pitch.** A few lines on an idea. The session researches first, then
+  interviews you with what it found.
+- **A feature to talk through.** You already know roughly what you want. The
+  session interviews you first, then does discovery to check the plan against
+  what exists.
+
+Discovery means finding which repos, services, docs and teams the work
+touches. Either way, the session does the same four things, in the order that
+fits, and goes back to an earlier one when it learns something that changes
+the plan:
+
+```
+ Pitch | feature to talk through
+        ▼
+ Research ...... the problem, prior art, docs, tickets, related systems
+ Interview ..... you and the session, as many rounds as it takes
+ Requirements .. write and edit requirements and acceptance criteria with you
+ Discovery ..... which repos, services and teams the work touches
+        ▼
+ Requirements doc ─► done, or accept the plan and hand off to a build run
+```
+
+### Nothing has to be configured first
+
+A shaping run names no line and no repo. Shaping finds the repos the work
+needs, and you approve any that are missing when you accept the plan (see
+[Hand-off](#hand-off)).
+
+A build run today must have one `repo_id`, and that repo must be on the
+line's `repos` (`factory/queue.rs`). The planning workspace is also built only
+from registered repos. Shaping has neither limit.
+
+### The shaping session
+
+Shaping is one Claude Code session in a scratch workspace (a workspace with no
+repos, which Yarvis already supports). You talk to it directly, in its
+terminal on the run page. The build pipeline's refine step caps how many
+rounds of questions it sends you (`maxQuestionRounds`). The interview has no
+cap: it is a conversation, and it ends when you accept the plan. The run page
+shows the requirements doc as it grows. When you're away, the session's
+questions and permission prompts reach the attention bell.
+
+You drive it, so it is trusted like any Claude Code session you start
+yourself. It loads your own settings: MCP servers, skills, plugins, permission
+mode and allow rules. You approve its tool calls the way you already do. That
+is what makes research and discovery work without factory config: the MCP
+servers you use every day (docs, tickets, dashboards, Slack, code search) are
+there, and no repo's `tooling` playbook has to name them. It is the one
+factory session that doesn't start with `--strict-mcp-config` (see
+[Credentials and tools per role](#credentials-and-tools-per-role)).
+
+Yarvis adds one thing: a hook on web fetch. A session that has read private
+code or MCP results could send them out in a URL, or reach `localhost` and
+hosts on a work VPN, since Claude Code's WebFetch has no private-address
+guard. The hook:
+
+- lets through a URL you typed in the session (a `UserPromptSubmit` hook
+  sends each prompt you type to the server, which keeps its URLs for the run);
+- refuses a host that resolves to a private address, always;
+- asks you about any other URL, a search result's included, since an
+  injected page can steer what gets searched for.
+
+A typed URL matches only exactly, after normalizing, so typing a site's home
+page doesn't let through the same site with data in the query. A private
+address means loopback, RFC 1918, link-local (cloud metadata at
+`169.254.169.254` included), CGNAT `100.64.0.0/10` (Tailscale), IPv6 unique
+local and IPv4-mapped forms, and `0.0.0.0`, and the check applies to typed
+URLs too. The server keeps only the URLs from each prompt, never the prompt
+text.
+
+Claude Code's permission rules match domains, not where a URL came from, so
+this needs a `PreToolUse` hook backed by the server's list.
+
+The hook narrows one way out, for a model that isn't working against it. It is
+not a sandbox. Bash (`curl`, `gh api`), MCP tools and search queries can carry
+data out too, and the session runs as you, so it could change its own settings
+or reach the server's list. Those are trusted the way your own sessions are,
+through your approvals.
+
+Your own sessions can also act outside the hand-off: write memories, edit your
+`~/.claude` skills and settings, push with your login. A shaping session can do
+the same, and the factory doesn't stop it, since it is your session. The
+hand-off is the one intended way from shaping into unattended work.
+
+### Pulling in repos
+
+Discovery will often find code that matters but has no repo row in Yarvis. The
+session clones it into the workspace's `repos/` folder with `git` or `gh`, as
+you would, using your login and your approvals. Nothing is registered in
+Yarvis yet. The doc's list of repos says which ones it cloned and which are
+registered.
+
+Registering happens when you accept the plan. A clone the session made is
+only for reading. Registering clones the repo fresh, from the accepted URL and
+base branch, into a folder that must not exist yet, and records the commit. It
+never adopts a folder the session wrote. A build always works in a registered
+repo's own workspace.
+
+The session's clones are deleted when its workspace is archived, and neither
+they nor the typed URLs go into a config export.
+
+### The requirements doc
+
+The session writes one markdown file in its `docs/` folder, shown on the run
+page. You can edit it there, and the session reads your edits on its next
+turn. It holds:
+
+- the problem, and who has it;
+- requirements;
+- acceptance criteria, in the same form refine writes;
+- what is out of scope;
+- open questions, with who could answer each;
+- findings, each with its source (a ticket, a doc, a file in a repo, a URL),
+  so you can check it;
+- the repos and services the work touches, and which are registered.
+
+You can export it as markdown.
+
+### Hand-off
+
+**Accept the plan** is one review of everything the build will use:
+
+- the requirements doc, shown as raw text with HTML comments, collapsed
+  sections, invisible and direction-changing characters, and links whose
+  target differs from their text called out, since the rendered page can hide
+  those;
+- each repo to register, drafted by the session (clone URL with its owner or
+  organization shown plainly, clone path, base branch, and playbook text such
+  as `buildAndTest` and `tooling`, shown the same raw way), which you can edit
+  or drop;
+- the line to build on;
+- where the build checks in with you. For run gate B (tickets and checks), run
+  gate C (sign-off once everything merges) and merging, you pick **check in**
+  (`ask`) or **automatic** (`auto`), starting from the line's settings. An
+  automatic gate still goes through its checks: breakdown review, PR review,
+  CI and the repo's gates. Repo gates and protected paths can't be turned off
+  here, as a line can't turn them off, and on yarvis merging is always a
+  check-in (see [GitHub identity and merging](#github-identity-and-merging)).
+
+Then you choose:
+
+- **Stop here.** The run is done, and the doc stays on the run page.
+- **Build it.** A build run starts from what you accepted.
+
+This is the boundary between a session you watch and work that runs
+unattended, so a few rules apply to what crosses it:
+
+- **The exact version.** The session keeps running while you review, so the
+  page sends back a hash of the exact plan it showed: the doc, the repo drafts
+  and the line. The server refuses the accept if any of it changed since, and
+  the build run starts from a copy of that version, as the feeder copies a
+  ticket's text. A later edit needs a new accept.
+- **Findings stay fenced.** The requirements and criteria reach the build run
+  as your words. The findings quote web pages, other people's tickets and
+  code, so they reach it fenced with a per-request nonce, like ticket text.
+- **Repo settings are yours once accepted.** Yarvis follows playbook text as
+  your own words (see [Per-repo configuration](#per-repo-configuration)), which
+  is why it is part of what you review. A draft setup script is shown but
+  never saved for you, since it runs unsandboxed in every build workspace: you
+  type it yourself, or leave it empty. Once registered, a repo's skills,
+  agents and `CLAUDE.md` load in the build sessions that work on it, and the
+  review says so.
+
+Accepting the plan is run gate A for the build run, so the build doesn't ask
+you about the same criteria twice. A shaped doc is refine's third kind of
+source, beside a description and a source ticket (see [Refine](#refine)):
+refine asks no more questions and carries the criteria over unchanged. It
+still says when the work is too big for one PR, and criteria review still runs
+if the line says so. A criteria review that flags something asks you before
+the run goes on, since you haven't seen its verdict.
+
+Building needs a line and registered repos, and the hand-off fills in what's
+missing instead of failing:
+
+- A repo the doc names that isn't registered is in the plan you accept.
+- With no line to pick, the run goes on the built-in **default** line (see
+  [Lines](#lines)). The session can suggest a line in the plan, and you pick
+  it when you accept.
+- A registered repo with empty playbook keys still builds. The builder gets
+  the doc's findings for that repo, fenced, and asks you when it is stuck.
+
+Work across several repos needs build runs that span repos, which the
+[Wealthsimple line](#wealthsimple-work-environment) needs too. Until those
+exist, the hand-off makes one build run per repo, each with the doc and its
+share of the criteria.
 
 ## How a run flows
 
@@ -175,6 +388,10 @@ From a source ticket, it first judges how complete the ticket is:
   whether the run stops (`stop`) or waits for your answer (`ask`).
 - **Too big for one PR:** it says so. The run goes on to breakdown, even on a
   line that normally skips it.
+
+From a shaped requirements doc, it asks no questions and carries the accepted
+criteria over unchanged. It still says when the work is too big for one PR.
+See [Hand-off](#hand-off).
 
 A run that starts from existing PRs writes criteria from the PRs, plans their
 checks and goes to the PR tail. That is slack-intake's "ship existing PRs" mode,
@@ -328,6 +545,8 @@ Rules for these tools:
   `forget`). Heads-down passes don't get them either, for the same reason: a
   fact planted from ticket text would outlive the run. `recall` is off on lines
   whose repos are public, so private memories can't end up in a public PR.
+  Shaping sessions are the exception: they are yours, and keep your own
+  tools, as in [The shaping session](#the-shaping-session).
 
 As `AGENTS.md` says, the session token is not a boundary against a process
 running as the same user. [Safety](#safety) covers what that means here.
@@ -465,6 +684,12 @@ them.
 ```
 
 Refine always runs. A line can't skip it, because every run needs criteria.
+
+There is also a built-in **default** line, used when a shaped doc is handed
+off and you have no line to pick. It takes any registered repo and
+`source: any`. Every run gate is `ask`, `merge` is `ask`, and it uses the
+default harness and limits. You can't edit it, but you can copy it into a line
+of your own.
 
 `auto` run gates still go through their reviews. They just don't wait for you.
 A line can't turn off a repo gate such as `human_pr_approval`.
@@ -1650,10 +1875,14 @@ repo's, and should include:
 | Builder | the Yarvis endpoint only | on `app` repos, a read-only app token and no push rights (the engine publishes); on `user` repos, your login. No Slack or mail servers |
 | Environment checker | the Yarvis endpoint, plus servers named in `testEnvironment` | no push rights to the ticket branch |
 | Headless checkers | none | locked-down `start_claude_run` |
+| Shaping | your own, from your Claude Code settings | your own settings and approvals, as in a session you start; a hook on web fetch |
 
 Factory sessions start with `--strict-mcp-config`, so only the servers above
-load, not everything in your user config. The permission mode is always set,
-and never one that approves everything on its own.
+load, not everything in your user config. Shaping is the exception: you drive
+it, and its research needs your servers. See
+[The shaping session](#the-shaping-session). Other factory sessions always
+have their permission mode set, and never one that approves everything on its
+own. A shaping session uses yours.
 
 `hardened_git_env`, the symlink refusal and the integrity checks protect
 Yarvis's own git from a session. They don't limit what a session can do with
@@ -1703,6 +1932,10 @@ New tables in the `public` schema:
   answered_by, answered_via, status, attention_item_id, step_id, created_at,
   answered_at`.
 - `factory_evidence`: `step_id, check_id, result, summary, artifacts jsonb`.
+- `factory_shaping_runs`: `id, stream_id, title, pitch, status (active,
+  accepted, done, abandoned), workspace_id, doc_versions jsonb (each accepted
+  version's text and hash), typed_urls jsonb (for the web fetch hook),
+  build_run_ids, created_at, updated_at`.
 - `factory_events`: append-only. `run_id, kind, entity, entity_id, before,
   after, at`.
 
@@ -1851,7 +2084,11 @@ Each phase is usable on its own.
      [Retiring the verify gate](#retiring-the-verify-gate).
    - Update `AGENTS.md`, the `verify-pr` skill and the docs that describe the
      gate.
-3. **Descriptions and multi-ticket runs.**
+3. **Shaping, descriptions and multi-ticket runs.**
+   - Shaping runs in a scratch workspace: the session, the web fetch hook, the
+     requirements doc on the run page, and accepting the plan, with repo
+     registration and the built-in default line. See [Shaping](#shaping).
+   - Build runs that span repos, so a shaped feature can be built as one run.
    - Refine with questions, criteria review and run gate A.
    - Breakdown and its review, the check plan and run gate B.
    - Parallel tickets with path overlap, the integration check and run gate C.
@@ -1870,6 +2107,9 @@ Each phase is usable on its own.
    - Export and import, and the daily note.
 
 Export and import could move earlier if you want the Wealthsimple setup soon.
+
+Shaping doesn't depend on phase 2, so it can start before the verify gate is
+retired.
 
 ## Open questions
 
@@ -1903,3 +2143,13 @@ Export and import could move earlier if you want the Wealthsimple setup soon.
 - **Scripted deploys.** The factory follows the repo's deploy playbook through
   the ship stream, as heads-down does today. Scripted deploys (an Azure release,
   a GitHub Actions dispatch) would be a new playbook kind.
+- **Gaps in the web fetch hook.** The hook checks a host's address before
+  WebFetch runs, and WebFetch then resolves the name again, so a host that
+  answers differently the second time gets past the private-address check.
+  Two things I haven't checked:
+  - Whether a hook's "ask" still reaches you under a permission mode that
+    approves on its own, or in auto mode. If not, the hook should refuse
+    instead of asking in those modes.
+  - Whether WebFetch follows a redirect to another host on its own. I believe
+    it hands the new URL back to the model, so the next fetch goes through the
+    hook, but I haven't confirmed it.
