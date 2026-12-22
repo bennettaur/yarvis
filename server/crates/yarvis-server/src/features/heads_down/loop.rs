@@ -107,6 +107,19 @@ struct Flags {
     /// last woke it, or will: such wakes come at most once per shortest
     /// sleep, so a busy workspace can't run a pass every minute.
     event_wake_at: Option<tokio::time::Instant>,
+    /// A merge wake put off to the end of that window, until a pass starts
+    /// after it. A cycle's own sleep replaces the timer set for it, so a
+    /// cycle that ends before a pass has seen the merge sleeps no later.
+    deferred_wake: Option<tokio::time::Instant>,
+}
+
+/// What an outside event does when one already woke the loop within the
+/// shortest sleep.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WhenThrottled {
+    Drop,
+    /// Wake at the end of that window instead.
+    Defer,
 }
 
 struct Inner {
@@ -153,7 +166,7 @@ impl HeadsDownLoop {
     /// outside the loop already woke it within the shortest sleep. Nothing
     /// without a run.
     pub async fn wake_for_attention(&self) {
-        self.inner.wake_for_event(false).await;
+        self.inner.wake_for_event(WhenThrottled::Drop).await;
     }
 
     /// Wakes the loop for a ship stream's PR merging, so its deploy stages
@@ -162,7 +175,7 @@ impl HeadsDownLoop {
     /// ends instead of being dropped: no later event would bring it back.
     /// Nothing without a run.
     pub async fn wake_for_merge(&self) {
-        self.inner.wake_for_event(true).await;
+        self.inner.wake_for_event(WhenThrottled::Defer).await;
     }
 
     /// Runs one cycle now and returns when it is done, for tests.
@@ -177,11 +190,12 @@ impl Inner {
     }
 
     fn set_timer(&self, delay: Duration) {
-        self.set_timer_until(delay, tokio::time::Instant::now() + delay);
+        self.set_timer_firing_at(delay, tokio::time::Instant::now() + delay);
     }
 
-    /// Sets the timer for `delay`, recording `at` as when it fires.
-    fn set_timer_until(&self, delay: Duration, at: tokio::time::Instant) {
+    /// Sets the timer for `delay`, recording `fires_at` as when that is, so
+    /// a wake for the same moment can see it is already set.
+    fn set_timer_firing_at(&self, delay: Duration, fires_at: tokio::time::Instant) {
         let mut flags = self.flags();
         if let Some(timer) = flags.timer.take() {
             timer.abort();
@@ -189,7 +203,7 @@ impl Inner {
         if flags.stopped {
             return;
         }
-        flags.timer_at = Some(at);
+        flags.timer_at = Some(fires_at);
         match &self.deps.timer {
             Timer::Recorded(delays) => delays.lock().unwrap().push(delay),
             Timer::Real => {
@@ -226,51 +240,51 @@ impl Inner {
     }
 
     /// Wakes the loop at `at`, unless its timer fires as soon. A cycle in
-    /// flight looks again after its pass, as for [`Self::wake`].
+    /// flight sets its own timer when it ends, no later than
+    /// [`Flags::deferred_wake`].
     fn wake_at(&self, at: tokio::time::Instant) {
         let mut flags = self.flags();
-        if flags.running {
-            flags.wake_requested = true;
+        if flags.running || flags.timer_at.is_some_and(|timer_at| timer_at <= at) {
             return;
         }
-        if flags.timer_at.is_some_and(|timer_at| timer_at <= at) {
-            return;
-        }
-        // Lowered too, so a reschedule for a stop time keeps this wake.
+        // Also brings `sleep_until` forward, so a reschedule for a stop time
+        // keeps this wake.
         let left = at.saturating_duration_since(tokio::time::Instant::now());
         if let Ok(offset) = chrono::Duration::from_std(left) {
             let wall = Utc::now() + offset;
             flags.sleep_until = Some(flags.sleep_until.map_or(wall, |until| until.min(wall)));
         }
         drop(flags);
-        self.set_timer_until(left, at);
+        self.set_timer_firing_at(left, at);
     }
 
     /// When an outside event may wake the loop, recording that wake: now
-    /// when the last one was a shortest sleep ago or more, and inside that
-    /// window its end, or `None` unless `delay_throttled`.
+    /// when the last one was a shortest sleep ago or more. Inside that
+    /// window it is the window's end, or `None` for [`WhenThrottled::Drop`].
     fn claim_event_wake(
         &self,
         min_sleep: Duration,
-        delay_throttled: bool,
+        when_throttled: WhenThrottled,
     ) -> Option<tokio::time::Instant> {
         let now = tokio::time::Instant::now();
         let mut flags = self.flags();
         let at = match flags.event_wake_at {
-            // Already set for then, but asked again in case a cycle has
-            // since replaced that timer, before this event came.
+            // A wake already put off to then covers this event too.
             Some(pending) if pending > now => pending,
             Some(last) if now < last + min_sleep => last + min_sleep,
             _ => now,
         };
-        if at > now && !delay_throttled {
-            return None;
+        if at > now {
+            if when_throttled == WhenThrottled::Drop {
+                return None;
+            }
+            flags.deferred_wake = Some(at);
         }
         flags.event_wake_at = Some(at);
         Some(at)
     }
 
-    async fn wake_for_event(&self, delay_throttled: bool) {
+    async fn wake_for_event(&self, when_throttled: WhenThrottled) {
         match get_active_run(&self.deps.db).await {
             Ok(Some(_)) => {}
             Ok(None) => return,
@@ -280,7 +294,7 @@ impl Inner {
             }
         }
         let min_sleep = self.deps.min_sleep().await;
-        match self.claim_event_wake(min_sleep, delay_throttled) {
+        match self.claim_event_wake(min_sleep, when_throttled) {
             Some(at) if at <= tokio::time::Instant::now() => self.wake(),
             Some(at) => self.wake_at(at),
             None => {}
@@ -386,6 +400,8 @@ impl Inner {
                         .map_err(|e| e.to_string())?;
                     if claimed.is_some() {
                         ran_pass = true;
+                        // The pass sees every merge so far.
+                        self.flags().deferred_wake = None;
                         let outcome = (deps.run_pass)(run, timeout).await;
                         let status = match &outcome {
                             Ok(result) => {
@@ -416,6 +432,19 @@ impl Inner {
         // have seen.
         if self.flags().wake_requested {
             next = next.min(deps.min_sleep().await);
+        }
+        // A merge put off while this cycle ran, or before a cycle that ran no
+        // pass. One whose time came during a pass that started before it
+        // wakes the loop now; one that came while no pass could run is
+        // dropped rather than spinning the loop.
+        let deferred = self.flags().deferred_wake;
+        if let Some(at) = deferred {
+            let left = at.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() && !ran_pass {
+                self.flags().deferred_wake = None;
+            } else {
+                next = next.min(left);
+            }
         }
         // A wake-up a pass scheduled ends the sleep early. Only after a pass,
         // so one that is due but can't run yet (another instance holds the
@@ -464,7 +493,7 @@ pub fn start(state: &AppState) {
     });
     let heads_down = HeadsDownLoop::new(LoopDeps {
         state: state.clone(),
-        db: db.clone(),
+        db,
         run_pass,
         timer: Timer::Real,
         config: None,

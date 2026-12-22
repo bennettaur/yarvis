@@ -35,6 +35,7 @@ use yarvis_llm::error::redact_secrets;
 use super::service::{CheckRollup, Repo, RepoRemote, WorkspaceRepo, get_repo, parse_repo_remote};
 use crate::AppState;
 use crate::features::work_streams::service::OPEN_STREAM_STATUSES;
+use crate::features::work_streams::types::ShipStage;
 
 /// How often the poller checks which repos are due a refresh.
 const TICK: StdDuration = StdDuration::from_secs(30);
@@ -1228,37 +1229,40 @@ pub async fn poll_due_repos(db: &PgPool, clients: &PollerClients, now: i64) -> s
 // --- Ship merges -------------------------------------------------------------
 
 /// Open, unpaused ship streams still in their merge stage whose PR the cache
-/// shows merged: merged by someone else since the stream last looked.
-pub async fn merged_ship_streams(db: &PgPool) -> sqlx::Result<Vec<Uuid>> {
+/// shows merged: merged by someone else since the stream last looked. The
+/// same repo name and number are the same PR in any workspace's cache.
+async fn merged_ship_streams(db: &PgPool) -> sqlx::Result<Vec<Uuid>> {
     sqlx::query_scalar(
         "SELECT DISTINCT s.id FROM work_streams s
          JOIN repos r ON lower(r.owner || '/' || r.repo) = lower(s.ship->>'repo')
          JOIN workspace_repos wr ON wr.repo_id = r.id
          JOIN workspace_repo_pr p ON p.workspace_repo_id = wr.id
-         WHERE s.ship->>'stage' = 'merge' AND s.paused_at IS NULL
-           AND s.status = ANY($1)
+         WHERE s.ship->>'stage' = $1 AND s.paused_at IS NULL
+           AND s.status = ANY($2)
            AND p.pr_state = 'merged'
-           AND p.pr_number::bigint = (s.ship->>'number')::bigint",
+           AND p.pr_number = (s.ship->>'number')::bigint",
     )
+    .bind(ShipStage::Merge.as_str())
     .bind(OPEN_STREAM_STATUSES.to_vec())
     .fetch_all(db)
     .await
 }
 
-/// Wakes heads-down once for each ship stream newly found waiting on a merge
-/// that already happened, so its deploy stages start without waiting out the
-/// loop's sleep. `seen` holds the streams already woken for; one that has
-/// left the merge stage drops out of it.
+/// Wakes heads-down when a ship stream is newly found waiting on a merge that
+/// already happened, so its deploy stages start without waiting out the
+/// loop's sleep. Once per tick however many are new, since one pass sees
+/// them all. `woken_for` holds the streams already woken for, so each merge
+/// counts once; one that has left the merge stage drops out of it.
 pub async fn wake_for_ship_merges(
     state: &AppState,
     db: &PgPool,
-    seen: &mut HashSet<Uuid>,
+    woken_for: &mut HashSet<Uuid>,
 ) -> sqlx::Result<()> {
-    let waiting: HashSet<Uuid> = merged_ship_streams(db).await?.into_iter().collect();
-    for _ in waiting.difference(seen) {
+    let merged: HashSet<Uuid> = merged_ship_streams(db).await?.into_iter().collect();
+    if !merged.is_subset(woken_for) {
         state.heads_down.wake_for_merge();
     }
-    *seen = waiting;
+    *woken_for = merged;
     Ok(())
 }
 

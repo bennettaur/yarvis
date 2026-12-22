@@ -38,9 +38,8 @@ impl State {
         }
     }
 
-    /// Wakes the loop because a ship stream's PR merged, at most once per
-    /// shortest sleep like a workspace's attention, but delayed to the end of
-    /// that window rather than dropped.
+    /// Wakes the loop because a ship stream's PR merged; see
+    /// `HeadsDownLoop::wake_for_merge` for how often.
     pub fn wake_for_merge(&self) {
         if let Some(h) = take(&self.handles().merge_wake) {
             h();

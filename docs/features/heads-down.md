@@ -642,11 +642,14 @@ time:
    the same rules as any other merge (see [Merging PRs](#merging-prs)):
    working hours, risk and open feedback. Turning on auto-merge or adding the
    PR to a merge queue counts as merging. The stage only finishes once GitHub
-   shows the PR merged, so it needs a GitHub token. When you or a merge queue
-   merge the PR and it is in one of your workspaces, the merge wakes
-   heads-down mode so the deploy starts without waiting out the sleep. Like a
-   workspace's attention, that wakes it at most once per shortest sleep; a
-   merge that comes sooner wakes it when that sleep is up.
+   shows the PR merged, so it needs a GitHub token. When someone else merges
+   the PR (you, a teammate, a merge queue or auto-merge) and it is in one of
+   your workspaces, heads-down mode wakes once Yarvis sees the merge, so the
+   deploy starts without waiting out the sleep. Seeing it can take up to 15
+   minutes, how often the PRs of a workspace you don't have open are read
+   (see [The workspace list](workspaces.md#the-workspace-list)). Merges and workspaces that need attention
+   share one early wake per shortest sleep; a merge that comes sooner than
+   that wakes it once the shortest sleep has passed.
 6. **Deploy**: runs the repo's **Deploy** step.
 7. **Watch deploy**: follows the **Monitor the deploy** step until the deploy
    finishes.

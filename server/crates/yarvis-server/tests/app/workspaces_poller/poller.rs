@@ -20,10 +20,10 @@ use uuid::Uuid;
 use yarvis_forge::azure::{AzureDevOpsClient, ClientError, Request, Response, Transport};
 use yarvis_forge::github::{GithubClient, GithubConfig, GithubEndpoints, create_github_client};
 use yarvis_server::features::work_streams::service::{
-    CreateStreamInput, UpdateOptions, UpdateStreamInput, create_stream, update_stream,
+    CreateStreamInput, UpdateOptions, UpdateStreamInput, create_stream, get_stream, update_stream,
 };
 use yarvis_server::features::work_streams::ship::{ShipPr, initial_ship};
-use yarvis_server::features::work_streams::types::{ShipStage, WorkStreamShip};
+use yarvis_server::features::work_streams::types::{ShipStage, WorkStreamShip, WorkStreamStatus};
 use yarvis_server::features::workspaces::poller::{
     MAX_AGENT_LINKED_PRS, PollCandidate, PollerClients, PrLinkError, RefreshMode, Views,
     detect_workspace_prs_with, due_refresh_in, link_workspace_pr_with, poll_due_repos_in,
@@ -2480,44 +2480,66 @@ async fn wakes_heads_down_once_for_each_ship_stream_whose_pr_merged_while_it_wai
     insert_pr(db, wr, 7, merged()).await;
     insert_pr(db, wr, 8, open()).await;
     insert_pr(db, wr, 9, merged()).await;
-    let waiting = ship_stream(db, "oa/ra", 7, ShipStage::Merge).await;
-    // Not merged yet, past the merge stage, or paused: none of these wake it.
+    let other = seed_ready_repo(db, "b").await;
+    insert_pr(db, other, 7, open()).await;
+    let first = ship_stream(db, "oa/ra", 7, ShipStage::Merge).await;
+    let second = ship_stream(db, "OA/RA", 9, ShipStage::Merge).await;
+    // Not merged yet, the same number in another repo, past the merge stage,
+    // paused or closed: none of these wake it.
     ship_stream(db, "oa/ra", 8, ShipStage::Merge).await;
+    ship_stream(db, "ob/rb", 7, ShipStage::Merge).await;
     ship_stream(db, "oa/ra", 9, ShipStage::Deploy).await;
-    let paused = ship_stream(db, "oa/ra", 9, ShipStage::Merge).await;
-    update_stream(
-        db,
-        paused,
+    for patch in [
         UpdateStreamInput {
             paused: Some(true),
+            ..Default::default()
+        },
+        UpdateStreamInput {
+            status: Some(WorkStreamStatus::Done),
+            ..Default::default()
+        },
+    ] {
+        let id = ship_stream(db, "oa/ra", 7, ShipStage::Merge).await;
+        update_stream(db, id, patch, UpdateOptions::default())
+            .await
+            .unwrap();
+    }
+
+    // Two found in one tick wake it once, since one pass sees both; the repo
+    // is matched without case.
+    let mut woken_for = HashSet::new();
+    wake_for_ship_merges(&api.state, db, &mut woken_for)
+        .await
+        .unwrap();
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(woken_for, HashSet::from([first, second]));
+
+    // Each merge counts once: the next tick doesn't wake for them again.
+    wake_for_ship_merges(&api.state, db, &mut woken_for)
+        .await
+        .unwrap();
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+    // A stream that moved on drops out; a new one wakes it again.
+    let mut deploy = get_stream(db, first).await.unwrap().unwrap().stream.ship;
+    if let Some(ship) = deploy.as_mut() {
+        ship.stage = ShipStage::Deploy;
+    }
+    update_stream(
+        db,
+        first,
+        UpdateStreamInput {
+            ship: Some(deploy),
             ..Default::default()
         },
         UpdateOptions::default(),
     )
     .await
     .unwrap();
-
-    let mut seen = HashSet::new();
-    wake_for_ship_merges(&api.state, db, &mut seen)
-        .await
-        .unwrap();
-    assert_eq!(wakes.load(Ordering::SeqCst), 1);
-    assert_eq!(seen, HashSet::from([waiting]));
-
-    // Seen already: the next tick doesn't wake for it again.
-    wake_for_ship_merges(&api.state, db, &mut seen)
-        .await
-        .unwrap();
-    assert_eq!(wakes.load(Ordering::SeqCst), 1);
-
-    // A second stream counts once too; the repo is matched without case.
-    let second = ship_stream(db, "OA/RA", 9, ShipStage::Merge).await;
-    wake_for_ship_merges(&api.state, db, &mut seen)
-        .await
-        .unwrap();
-    wake_for_ship_merges(&api.state, db, &mut seen)
+    let third = ship_stream(db, "oa/ra", 9, ShipStage::Merge).await;
+    wake_for_ship_merges(&api.state, db, &mut woken_for)
         .await
         .unwrap();
     assert_eq!(wakes.load(Ordering::SeqCst), 2);
-    assert_eq!(seen, HashSet::from([waiting, second]));
+    assert_eq!(woken_for, HashSet::from([second, third]));
 }
