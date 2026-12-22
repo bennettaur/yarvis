@@ -879,6 +879,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the page writes, not from decision memory: a chat turn and a pass's own
   `ask_user` question can both add decision memories, and neither is the user
   approving a tool.
+- A pop-up that opens on its own ignores clicks and Escape until armed, and
+  focuses the dialog, never a button (`src/lib/useArmed.ts`), so input already
+  on its way can't answer it.
 - A list a tab shows is read through `lib/resourceCache`, not fetched into local
   state on mount. `App` renders one panel at a time (the Chat tab aside, kept
   mounted so a turn outlives the switch), so a tab switch unmounts a page

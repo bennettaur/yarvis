@@ -7,7 +7,7 @@ import {
   type MergeReview,
   type PrFeedback,
 } from "../../lib/headsDown";
-import { AUTO_OPEN_ARMING_MS } from "../attention/PermissionRequestModal";
+import { AUTO_OPEN_ARMING_MS, useArmed, useFocusOnShow } from "../../lib/useArmed";
 
 /**
  * Asks the user about a merge heads-down mode held back because the PR has
@@ -33,41 +33,32 @@ export default function MergeReviewDialog({
   onNavigate: (target: AttentionNavTarget, title: string) => void;
   onDefer: () => void;
   /**
-   * How long both buttons stay disabled after the dialog appears. It pops up
-   * over whatever the user is doing, so a click already on its way mustn't
-   * approve a merge.
+   * How long both buttons stay disabled, and Escape ignored, after the dialog
+   * appears. It pops up over whatever the user is doing, so input already on
+   * its way mustn't answer it or put it away.
    */
   armingMs?: number;
 }) {
   const [busy, setBusy] = useState(false);
-  const [armed, setArmed] = useState(armingMs <= 0);
+  const armed = useArmed(item.id, armingMs);
   const [error, setError] = useState<string | null>(null);
   const [directions, setDirections] = useState("");
-  const reviewRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const firstPr = review.prs[0];
   const label = firstPr ? `${firstPr.repo}#${firstPr.number}` : "a PR";
 
-  useEffect(() => {
-    if (armingMs <= 0) return;
-    const timer = setTimeout(() => setArmed(true), armingMs);
-    return () => clearTimeout(timer);
-  }, [armingMs]);
-
-  // Focus starts on Review, so Enter can't approve a merge by accident.
-  useEffect(() => {
-    if (armed) reviewRef.current?.focus();
-  }, [armed]);
+  useFocusOnShow(dialogRef, item.id);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      onDefer();
+      if (armed) onDefer();
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
-  }, [onDefer]);
+  }, [armed, onDefer]);
 
   const answer = async (choice: "approve" | "deny") => {
     setBusy(true);
@@ -105,6 +96,8 @@ export default function MergeReviewDialog({
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60" />
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="alertdialog"
         aria-modal="true"
         aria-label={
@@ -112,7 +105,7 @@ export default function MergeReviewDialog({
             ? `Heads down wants to send an instruction about ${label}`
             : `Heads down wants to merge ${label}`
         }
-        className="relative flex max-h-[85vh] w-[600px] max-w-full flex-col rounded-lg border-2 border-amber-500/70 bg-zinc-900 shadow-2xl"
+        className="relative flex max-h-[85vh] w-[600px] max-w-full flex-col rounded-lg border-2 border-amber-500/70 bg-zinc-900 shadow-2xl outline-none"
       >
         <div className="space-y-3 overflow-y-auto px-5 py-4">
           <div className="text-xs font-semibold uppercase tracking-wide text-amber-300">
@@ -155,7 +148,6 @@ export default function MergeReviewDialog({
         </div>
         <footer className="flex items-center justify-end gap-2 border-t border-zinc-800 px-5 py-3">
           <button
-            ref={reviewRef}
             type="button"
             disabled={disabled}
             onClick={() => void answer("deny")}

@@ -384,7 +384,9 @@ Native:
   The live pass reconnects on its own, backing off up to 30 seconds,
   and keeps what it showed across a drop unless the pass finished
   meanwhile. A held merge, a merge it made, and a heads-down question
-  from the bell pop up as a sheet over whatever page is open.
+  from the bell pop up as a sheet over whatever page is open. The merge
+  sheets ignore clicks and Escape for a moment, and Return answers
+  neither.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Use for voice, the models with Download, and the server output,
   read again every 2 seconds while it starts or a model downloads. When

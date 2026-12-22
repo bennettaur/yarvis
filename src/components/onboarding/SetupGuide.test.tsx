@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createRoot } from "react-dom/client";
 import type { AppPlace } from "../../lib/appPlace";
 import { SETUP_GUIDE_SEEN_KEY, shouldAutoOpenSetupGuide } from "../../lib/onboarding";
-import { mountForInteraction } from "../../test/render";
+import { mountForInteraction, waitFor } from "../../test/render";
 import SetupGuide from "./SetupGuide";
 
 let cleanup: (() => void) | null = null;
@@ -48,6 +48,33 @@ describe("SetupGuide", () => {
     button(host, "Skip setup").click();
     expect(closed).toBe(true);
     expect(await shouldAutoOpenSetupGuide()).toBe(false);
+  });
+
+  it("ignores input until armed when it opened on its own", async () => {
+    let closes = 0;
+    const { host, unmount } = await mountForInteraction(
+      <SetupGuide
+        open
+        armingMs={1_000}
+        onClose={() => closes++}
+        onNavigate={() => {}}
+        onStartTour={() => {}}
+      />,
+      0,
+    );
+    cleanup = unmount;
+    await waitFor(() => host.querySelector("[inert]") !== null, "the guide");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(closes).toBe(0);
+    expect(localStorage.getItem(SETUP_GUIDE_SEEN_KEY)).toBeNull();
+
+    await waitFor(() => host.querySelector("[inert]") === null, "arming");
+    // The key listener is swapped in an effect, just after the guide arms.
+    await waitFor(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      return closes > 0;
+    }, "Escape to close it");
   });
 
   it("counts Esc and Done as closing it too", async () => {
