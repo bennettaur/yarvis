@@ -35,9 +35,10 @@ use super::routines::{
 };
 use super::service::{
     FinishPassInput, HeadsDownMessage, HeadsDownRun, ListQuestionsOptions, QuestionStatus,
-    answered_since, earlier_messages, finish_pass, get_active_run, last_finished_pass,
-    last_user_activity_at, list_questions, mark_messages_seen, may_run_passes, ms_until_stop,
-    pass_tool_calls, routine_history, start_pass, unseen_messages, unspent_approvals,
+    answered_since, claim_stream_comments, earlier_messages, earlier_stream_comments, finish_pass,
+    get_active_run, last_finished_pass, last_user_activity_at, list_questions, mark_messages_seen,
+    may_run_passes, ms_until_stop, pass_tool_calls, routine_history, start_pass, unseen_messages,
+    unspent_approvals,
 };
 use crate::AppState;
 use crate::features::agent_tools::store::list_registry_tools_in;
@@ -536,6 +537,18 @@ pub async fn run_pass(
         mounted.extend(routine_tools.ids.iter().cloned());
         state.mounted_tools.mount(&session_key, &mounted);
 
+        let earlier_comments = earlier_stream_comments(db, MESSAGES_SHOWN)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Marked read as the prompt is built, not after the pass: once a pass
+        // has a comment, deleting it wouldn't take it back.
+        let comments = claim_stream_comments(db, MESSAGES_SHOWN)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !comments.is_empty() {
+            changed();
+        }
+
         let tool_deps = PassToolDeps {
             state: state.clone(),
             db: db.clone(),
@@ -611,6 +624,8 @@ pub async fn run_pass(
             minutes_since_user_replied,
             messages: messages.clone(),
             earlier_messages: earlier.clone(),
+            comments,
+            earlier_comments,
             answers,
             approved_calls,
             open_questions,
@@ -994,6 +1009,7 @@ mod tests {
             body: body.into(),
             created_at: Timestamp(DateTime::<Utc>::UNIX_EPOCH + chrono::Duration::minutes(minute)),
             seen_at: None,
+            stream_id: None,
         }
     }
 

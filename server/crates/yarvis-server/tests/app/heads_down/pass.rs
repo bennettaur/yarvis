@@ -27,13 +27,15 @@ use yarvis_server::features::heads_down::routines::{
     reload_routines, routine_catalog, set_routine_enabled,
 };
 use yarvis_server::features::heads_down::service::{
-    HeadsDownPass, HeadsDownRun, list_passes, pass_call_summaries, routine_history,
+    HeadsDownPass, HeadsDownRun, comments_by_stream, list_passes, pass_call_summaries,
+    routine_history,
 };
 use yarvis_server::features::scheduled_tasks::service::{
     ScheduleTaskInput, list_pending_wakes, schedule_task,
 };
 use yarvis_server::features::work_streams::service::{
-    CreateStreamInput, WatchFields, create_stream, get_stream,
+    CreateStreamInput, UpdateOptions, UpdateStreamInput, WatchFields, create_stream, get_stream,
+    update_stream,
 };
 use yarvis_server::features::work_streams::types::WorkStreamStatus;
 
@@ -187,6 +189,15 @@ fn stop() -> Turn {
     Turn::Parts(vec![])
 }
 
+/// A turn that ends the pass.
+fn finish() -> Turn {
+    parts(vec![call_part(
+        "f1",
+        "finish_pass",
+        json!({ "sleepMinutes": 30, "reason": "done" }),
+    )])
+}
+
 fn hanging() -> Turn {
     Turn::Hang(Some(StdDuration::from_secs(5)))
 }
@@ -298,6 +309,29 @@ fn ask_which_channel(stream: Uuid) -> AssistantPart {
     )
 }
 
+async fn patch(db: &PgPool, stream: Uuid, patch: UpdateStreamInput) {
+    update_stream(db, stream, patch, UpdateOptions::default())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn set_paused(db: &PgPool, stream: Uuid, paused: bool) {
+    let input = UpdateStreamInput {
+        paused: Some(paused),
+        ..UpdateStreamInput::default()
+    };
+    patch(db, stream, input).await;
+}
+
+async fn close(db: &PgPool, stream: Uuid) {
+    let input = UpdateStreamInput {
+        status: Some(WorkStreamStatus::Done),
+        ..UpdateStreamInput::default()
+    };
+    patch(db, stream, input).await;
+}
+
 /// The routines folder this test's state reads, made ready for files.
 fn routines_dir(api: &Api) -> std::path::PathBuf {
     let dir = api.state.heads_down.routines.dir.clone();
@@ -331,6 +365,76 @@ const PASS_WORKSPACE_ID: &str = "11111111-1111-4111-8111-111111111111";
 
 mod a_heads_down_pass {
     use super::*;
+
+    #[tokio::test]
+    async fn reads_a_comment_with_its_stream_and_keeps_it_while_the_stream_is_open() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let run = run(&api, Some("ship billing")).await;
+        let stream = stream(&api, "Invoice export").await;
+        add_stream_comment(db, stream, "Ask Sam to review")
+            .await
+            .unwrap();
+        let model = PassModel::new(vec![finish(), stop()]);
+
+        pass(&api, &run, &model).await;
+        let first = model.prompt(0);
+        assert!(first.contains("New comments the user left on particular work streams"));
+        assert!(first.contains(&format!("Stream {stream} (active)")));
+        assert!(first.contains("Ask Sam to review"));
+        assert!(!first.contains("New messages from the user"));
+        let shown = comments_by_stream(db, &[stream], 10).await.unwrap();
+        assert!(shown[&stream][0].seen_at.is_some());
+
+        let later = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &later).await;
+        assert!(!later.prompt(0).contains("New comments the user left"));
+        assert!(later.prompt(0).contains("Earlier comments the user left"));
+
+        close(db, stream).await;
+        let after_close = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &after_close).await;
+        assert!(!after_close.prompt(0).contains("Ask Sam to review"));
+    }
+
+    #[tokio::test]
+    async fn holds_a_paused_streams_comments_until_it_resumes() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let run = run(&api, Some("ship billing")).await;
+        let stream = stream(&api, "Invoice export").await;
+        set_paused(db, stream, true).await;
+        add_stream_comment(db, stream, "Ask Sam to review")
+            .await
+            .unwrap();
+        let model = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &model).await;
+        assert!(!model.prompt(0).contains("Ask Sam to review"));
+        let shown = comments_by_stream(db, &[stream], 10).await.unwrap();
+        assert!(shown[&stream][0].seen_at.is_none());
+
+        set_paused(db, stream, false).await;
+        let resumed = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &resumed).await;
+        assert!(resumed.prompt(0).contains("Ask Sam to review"));
+    }
+
+    #[tokio::test]
+    async fn still_reads_a_comment_left_as_its_stream_closed() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let run = run(&api, Some("ship billing")).await;
+        let stream = stream(&api, "Invoice export").await;
+        add_stream_comment(db, stream, "Also update the docs")
+            .await
+            .unwrap();
+        close(db, stream).await;
+        let model = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &model).await;
+        let prompt = model.prompt(0);
+        assert!(prompt.contains(&format!("Stream {stream} (done)")));
+        assert!(prompt.contains("Also update the docs"));
+    }
 
     #[tokio::test]
     async fn asks_without_waiting_queues_what_needs_approval_and_ends_with_notes_and_a_sleep() {

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  type ListedWorkStream,
   markSafeToShip,
   SHIP_STAGE_LABEL,
   SHIP_STAGES,
@@ -14,6 +15,7 @@ import { requestOpenWorkspace } from "../../lib/nav";
 import { openExternal } from "../../lib/url";
 import { useWorkspaceNames, type WorkspaceNames } from "../../lib/workspaceMentions";
 import WorkspaceMentionText from "../WorkspaceMentionText";
+import StreamComments from "./StreamComments";
 
 const STATUS_LABEL: Record<WorkStream["status"], string> = {
   active: "Moving",
@@ -123,7 +125,7 @@ function linkAction(link: WorkStreamLink): (() => void) | null {
   return url ? () => openExternal(url) : null;
 }
 
-function StreamCard({ stream, onChanged }: { stream: WorkStream; onChanged: () => void }) {
+function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const workspaceNames = useWorkspaceNames();
@@ -274,6 +276,7 @@ function StreamCard({ stream, onChanged }: { stream: WorkStream; onChanged: () =
           })}
         </ul>
       )}
+      <StreamComments stream={stream} onChanged={onChanged} />
     </li>
   );
 }
@@ -284,7 +287,7 @@ export default function StreamList({
   loading,
   onChanged,
 }: {
-  streams: WorkStream[];
+  streams: ListedWorkStream[];
   /** Nothing to show yet, so the empty state would be wrong. */
   loading: boolean;
   onChanged: () => void;

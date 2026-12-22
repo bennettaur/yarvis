@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { clearResourceCache } from "../../lib/resourceCache";
-import { mountForInteraction, renderToHtml, textOf, waitFor } from "../../test/render";
+import { mountForInteraction, renderToHtml, textOf, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import type { LivePass } from "./useLivePass";
 
@@ -77,6 +77,7 @@ const STREAM = {
       observedAt: "2026-10-19T10:00:00.000Z",
     },
   ],
+  comments: [] as unknown[],
 };
 
 const WATCH = {
@@ -905,6 +906,46 @@ describe("HeadsDownPanel pausing", () => {
       path: "/api/work-streams/s1",
       body: { paused: true },
     });
+  });
+
+  it("shows a stream's comments, and deletes one no pass has read", async () => {
+    const comment = {
+      id: "m1",
+      body: "Ask Sam",
+      createdAt: "2026-10-19T10:00:00.000Z",
+      seenAt: null as string | null,
+    };
+    const read = { ...comment, id: "m2", body: "Not Alex", seenAt: "2026-10-19T10:01:00.000Z" };
+    streamsAnswer = [
+      { ...STREAM, comments: [comment, read] },
+      { ...WATCH, pausedAt: "2026-10-19T09:00:00.000Z", comments: [{ ...comment, id: "m3" }] },
+    ];
+    const host = await mount();
+    await waitForText(host, "Not Alex");
+    const [first, second] = [...host.querySelectorAll('ul[aria-label^="Comments on"]')];
+    const lines = [...(first?.querySelectorAll("li") ?? [])].map((li) => li.textContent ?? "");
+    expect(lines[0]).toContain("not read yet");
+    expect(lines[1]).toContain("· read");
+    expect(lines[1]).not.toContain("Delete");
+    expect(second?.textContent).toContain("waits until you resume this");
+
+    first?.querySelector("button")?.click();
+    await waitForWrite("DELETE", "/api/heads-down/messages/m1");
+  });
+
+  it("leaves a comment on one stream", async () => {
+    const host = await mount();
+    await waitForText(host, "Add a comment");
+    buttonNamed(host, "Add a comment").click();
+    await waitFor(() => host.querySelector("form textarea") !== null, "the comment box");
+    const box = host.querySelector<HTMLTextAreaElement>("form textarea");
+    if (!box) throw new Error("no comment box");
+    typeInto(box, " Ask Sam ");
+    await waitFor(() => !buttonNamed(host, "Send comment").disabled, "Send comment enabled");
+    buttonNamed(host, "Send comment").click();
+    await waitForWrite("POST", "/api/heads-down/messages");
+    expect(writes[0]?.body).toEqual({ body: "Ask Sam", streamId: "s1" });
+    await waitFor(() => host.querySelector("form textarea") === null, "the box to close");
   });
 
   it("marks a ship stream's PR safe to ship, and takes the mark back", async () => {

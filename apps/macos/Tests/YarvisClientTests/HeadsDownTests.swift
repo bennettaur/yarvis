@@ -67,6 +67,19 @@ private var utc: Calendar {
                          .pr(url: "https://gh/pr/1"), .other(kind: "slack")])
     }
 
+    @Test func streamCommentsDecodeAndSayWhetherTheyWereRead() throws {
+        let streams = try JSONDecoder().decode([WorkStream].self, from: json(#"""
+        [{"id":"s","title":"t","status":"active","priority":"high","updatedAt":"x","links":[],
+          "comments":[{"id":"a","body":"Ask Sam","createdAt":"x","seenAt":null,"streamId":"s"},
+                      {"id":"b","body":"Not Alex","createdAt":"x","seenAt":"y","streamId":"s"}]},
+         {"id":"old","title":"t","status":"active","priority":"high","updatedAt":"x","links":[]}]
+        """#))
+        let comments = try #require(streams[0].comments)
+        #expect(comments.map { commentReadState($0, streamPaused: false) } == ["not read yet", "read"])
+        #expect(comments.map { commentReadState($0, streamPaused: true) } == ["waits until you resume this", "read"])
+        #expect(streams[1].comments == nil)
+    }
+
     @Test func streamEventsDecodeTheirInnerPassEvent() throws {
         let e = try HeadsDownStreamEvent.decode(json(
             #"{"type":"pass-event","passId":"p","event":{"type":"tool_call","id":"t","name":"read","args":{"a":1}}}"#))
@@ -765,6 +778,8 @@ private var utc: Calendar {
         _ = try await c.headsDownPassMessages(id: "p")
         _ = try await c.headsDownMessages()
         try await c.sendHeadsDownMessage("hi")
+        try await c.addWorkStreamComment(streamId: "s", "Ask Sam")
+        try await c.deleteWorkStreamComment(id: "m")
         _ = try await c.headsDownQuestions()
         _ = try await c.headsDownAutoApprovals()
         try await c.answerHeadsDownQuestion(id: "q", choice: "approve")
@@ -780,6 +795,7 @@ private var utc: Calendar {
             "GET \(hd)/allowed-tools", "PUT \(hd)/allowed-tools/t", "GET \(hd)/routines", "POST \(hd)/routines/reload",
             "POST \(hd)/routines", "PUT \(hd)/routines/a/enabled", "DELETE \(hd)/routines/a",
             "GET \(hd)/passes", "GET \(hd)/passes/p", "GET \(hd)/messages", "POST \(hd)/messages",
+            "POST \(hd)/messages", "DELETE \(hd)/messages/m",
             "GET \(hd)/questions", "GET \(hd)/auto-approvals", "POST \(hd)/questions/q/answer",
             "POST \(hd)/questions/q/dismiss", "GET /api/sidecar/api/work-streams", "PATCH /api/sidecar/api/work-streams/s",
         ])

@@ -308,6 +308,11 @@ export interface WorkStream {
   links: WorkStreamLink[];
 }
 
+/** A stream as the page lists it, with what the user said about it, newest first. */
+export interface ListedWorkStream extends WorkStream {
+  comments: HeadsDownMessage[];
+}
+
 /** A pass's transcript row: the prompt it started from, or what it did and said. */
 export interface PassMessage {
   id: string;
@@ -523,6 +528,14 @@ export const listHeadsDownMessages = () => request<HeadsDownMessage[]>("/api/hea
 export const sendHeadsDownMessage = (body: string) =>
   request<HeadsDownMessage>("/api/heads-down/messages", "POST", { body });
 
+/** Tells heads-down mode something about one work stream only. */
+export const addStreamComment = (streamId: string, body: string) =>
+  request<HeadsDownMessage>("/api/heads-down/messages", "POST", { body, streamId });
+
+/** The server refuses it once a pass has read the comment. */
+export const deleteStreamComment = (id: string) =>
+  request<{ deleted: boolean }>(`/api/heads-down/messages/${id}`, "DELETE");
+
 export const listOpenQuestions = () => request<HeadsDownQuestion[]>("/api/heads-down/questions");
 
 /** Mirrors the answer limit in the server's heads-down `routes.rs`. */
@@ -540,7 +553,7 @@ export const answerQuestion = (id: string, input: { choice?: string; answer?: st
 export const dismissQuestion = (id: string) =>
   request<{ dismissed: boolean }>(`/api/heads-down/questions/${id}/dismiss`, "POST");
 
-export const listWorkStreams = () => request<WorkStream[]>("/api/work-streams");
+export const listWorkStreams = () => request<ListedWorkStream[]>("/api/work-streams");
 
 export type QuickTaskKind = "general" | "ship" | "watch";
 

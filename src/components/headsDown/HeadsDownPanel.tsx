@@ -13,6 +13,7 @@ import {
   type HeadsDownQuestion,
   type HeadsDownRun,
   type HeadsDownState,
+  type ListedWorkStream,
   listAllowedTools,
   listAutoApprovals,
   listHeadsDownMessages,
@@ -31,7 +32,6 @@ import {
   setToolAllowed,
   startHeadsDown,
   stopHeadsDown,
-  type WorkStream,
   wakeHeadsDown,
 } from "../../lib/headsDown";
 import { combineResources, primeCache, useCachedResource } from "../../lib/resourceCache";
@@ -53,7 +53,7 @@ import StreamList from "./StreamList";
 import { useLivePass } from "./useLivePass";
 
 const NO_QUESTIONS: HeadsDownQuestion[] = [];
-const NO_STREAMS: WorkStream[] = [];
+const NO_STREAMS: ListedWorkStream[] = [];
 const NO_PASSES: HeadsDownPass[] = [];
 const NO_MESSAGES: HeadsDownMessage[] = [];
 const NO_TOOLS: AllowedTool[] = [];
@@ -478,7 +478,10 @@ export default function HeadsDownPanel() {
     HEADS_DOWN_CACHE_KEYS.questions,
     listOpenQuestions,
   );
-  const streams = useCachedResource<WorkStream[]>(HEADS_DOWN_CACHE_KEYS.streams, listWorkStreams);
+  const streams = useCachedResource<ListedWorkStream[]>(
+    HEADS_DOWN_CACHE_KEYS.streams,
+    listWorkStreams,
+  );
   const passes = useCachedResource<HeadsDownPass[]>(HEADS_DOWN_CACHE_KEYS.passes, listPasses);
   const messages = useCachedResource<HeadsDownMessage[]>(
     HEADS_DOWN_CACHE_KEYS.messages,

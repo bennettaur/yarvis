@@ -374,7 +374,7 @@ Native:
   (approve, deny, or always allow an MCP tool in heads-down mode), above
   four tabs, as on the web:
   - Overview: what was approved on its own, the work streams (pause,
-    done, drop), the live pass and the latest three passes (Show N
+    done, drop, comment on one), the live pass and the latest three passes (Show N
     earlier passes opens History), messages to the agent, and the review
     stream: the PRs review prep holds a slot for, with their state and
     risk, and the backlog behind them.

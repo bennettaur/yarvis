@@ -19,6 +19,8 @@ use crate::features::memory::decisions::{DecisionDetail, decision_content, decis
 use crate::features::memory::embedder::Embedder;
 use crate::features::memory::store::{MemoryStore, MemoryWrite};
 use crate::features::memory::{MemoryError, MemoryKind};
+use crate::features::work_streams::service::OPEN_STREAM_STATUSES;
+use crate::features::work_streams::types::WorkStreamStatus;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -46,7 +48,19 @@ pub struct HeadsDownMessage {
     pub id: Uuid,
     pub body: String,
     pub created_at: Timestamp,
+    /// When a pass read it.
     pub seen_at: Option<Timestamp>,
+    /// The work stream it was left on, or `None` when it is for the whole run.
+    pub stream_id: Option<Uuid>,
+}
+
+/// A message left on one work stream, with what a pass is told about that stream.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct StreamComment {
+    #[sqlx(flatten)]
+    pub message: HeadsDownMessage,
+    pub stream_title: String,
+    pub stream_status: WorkStreamStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
@@ -248,11 +262,16 @@ pub async fn add_message(db: &PgPool, body: &str) -> sqlx::Result<HeadsDownMessa
         .await
 }
 
+/// The messages for the whole run, newest first. Comments on a stream show on
+/// that stream instead.
 pub async fn list_messages(db: &PgPool, limit: i64) -> sqlx::Result<Vec<HeadsDownMessage>> {
-    sqlx::query_as("SELECT * FROM heads_down_messages ORDER BY created_at DESC LIMIT $1")
-        .bind(limit)
-        .fetch_all(db)
-        .await
+    sqlx::query_as(
+        "SELECT * FROM heads_down_messages WHERE stream_id IS NULL
+         ORDER BY created_at DESC LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(db)
+    .await
 }
 
 /// Deletes every message, read or not. Returns how many there were.
@@ -267,7 +286,8 @@ pub async fn delete_all_messages(db: &PgPool) -> sqlx::Result<u64> {
 /// rather than all at once.
 pub async fn unseen_messages(db: &PgPool, limit: i64) -> sqlx::Result<Vec<HeadsDownMessage>> {
     sqlx::query_as(
-        "SELECT * FROM heads_down_messages WHERE seen_at IS NULL ORDER BY created_at LIMIT $1",
+        "SELECT * FROM heads_down_messages WHERE seen_at IS NULL AND stream_id IS NULL
+         ORDER BY created_at LIMIT $1",
     )
     .bind(limit)
     .fetch_all(db)
@@ -283,7 +303,8 @@ pub async fn earlier_messages(
     limit: i64,
 ) -> sqlx::Result<Vec<HeadsDownMessage>> {
     sqlx::query_as(
-        "SELECT * FROM heads_down_messages WHERE seen_at IS NOT NULL AND created_at >= $1
+        "SELECT * FROM heads_down_messages
+         WHERE seen_at IS NOT NULL AND stream_id IS NULL AND created_at >= $1
          ORDER BY created_at DESC LIMIT $2",
     )
     .bind(since)
@@ -301,6 +322,115 @@ pub async fn mark_messages_seen(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<()> {
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// Leaves a message on one work stream.
+pub async fn add_stream_comment(
+    db: &PgPool,
+    stream_id: Uuid,
+    body: &str,
+) -> sqlx::Result<HeadsDownMessage> {
+    sqlx::query_as("INSERT INTO heads_down_messages (body, stream_id) VALUES ($1, $2) RETURNING *")
+        .bind(body.trim())
+        .bind(stream_id)
+        .fetch_one(db)
+        .await
+}
+
+/// The comments to show on each of `stream_ids`, newest first: every unread
+/// one, and any others among a stream's latest `latest`.
+pub async fn comments_by_stream(
+    db: &PgPool,
+    stream_ids: &[Uuid],
+    latest: i64,
+) -> sqlx::Result<HashMap<Uuid, Vec<HeadsDownMessage>>> {
+    let rows: Vec<HeadsDownMessage> = sqlx::query_as(
+        "SELECT id, body, created_at, seen_at, stream_id FROM (
+             SELECT *, row_number() OVER (PARTITION BY stream_id ORDER BY created_at DESC) AS nth
+             FROM heads_down_messages WHERE stream_id = ANY($1)
+         ) comments
+         WHERE nth <= $2 OR seen_at IS NULL ORDER BY created_at DESC",
+    )
+    .bind(stream_ids)
+    .bind(latest)
+    .fetch_all(db)
+    .await?;
+    let mut by_stream: HashMap<Uuid, Vec<HeadsDownMessage>> = HashMap::new();
+    for row in rows {
+        if let Some(stream_id) = row.stream_id {
+            by_stream.entry(stream_id).or_default().push(row);
+        }
+    }
+    Ok(by_stream)
+}
+
+/// Marks the oldest unread comments read and returns them, oldest first.
+/// Reading and marking are one statement, so a comment the user deletes
+/// reaches a pass or is gone, never both. A paused stream's comments wait for
+/// it to resume. A closed stream's still go out, since the pass that closed it
+/// may have started before the comment was left.
+pub async fn claim_stream_comments(db: &PgPool, limit: i64) -> sqlx::Result<Vec<StreamComment>> {
+    let mut claimed: Vec<StreamComment> = sqlx::query_as(
+        "UPDATE heads_down_messages m SET seen_at = now() FROM work_streams s
+         WHERE s.id = m.stream_id AND m.seen_at IS NULL AND m.id IN (
+             SELECT c.id FROM heads_down_messages c JOIN work_streams w ON w.id = c.stream_id
+             WHERE c.seen_at IS NULL AND w.paused_at IS NULL ORDER BY c.created_at LIMIT $1)
+         RETURNING m.*, s.title AS stream_title, s.status AS stream_status",
+    )
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+    claimed.sort_by_key(|c| c.message.created_at.0);
+    Ok(claimed)
+}
+
+/// Comments passes already read on streams that are still open and not
+/// paused, newest first. Unlike a message for the run, one on a stream holds
+/// for as long as the stream does.
+pub async fn earlier_stream_comments(db: &PgPool, limit: i64) -> sqlx::Result<Vec<StreamComment>> {
+    sqlx::query_as(
+        "SELECT m.*, s.title AS stream_title, s.status AS stream_status
+         FROM heads_down_messages m JOIN work_streams s ON s.id = m.stream_id
+         WHERE m.seen_at IS NOT NULL AND s.paused_at IS NULL AND s.status = ANY($1)
+         ORDER BY m.created_at DESC LIMIT $2",
+    )
+    .bind(OPEN_STREAM_STATUSES.to_vec())
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteComment {
+    Deleted,
+    /// A pass has read it, so deleting it would hide what the pass acted on.
+    AlreadyRead,
+    NotFound,
+}
+
+/// Deletes a comment on a stream that no pass has read.
+pub async fn delete_unread_comment(db: &PgPool, id: Uuid) -> sqlx::Result<DeleteComment> {
+    let deleted = sqlx::query(
+        "DELETE FROM heads_down_messages
+         WHERE id = $1 AND stream_id IS NOT NULL AND seen_at IS NULL",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    if deleted.rows_affected() > 0 {
+        return Ok(DeleteComment::Deleted);
+    }
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM heads_down_messages WHERE id = $1 AND stream_id IS NOT NULL)",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    Ok(if exists {
+        DeleteComment::AlreadyRead
+    } else {
+        DeleteComment::NotFound
+    })
 }
 
 /// A stable hash of a tool call's arguments, so an approved call can be

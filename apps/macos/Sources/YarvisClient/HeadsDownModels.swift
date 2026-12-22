@@ -557,6 +557,9 @@ public struct WorkStream: Decodable, Sendable, Identifiable, Equatable {
     public var pausedAt: String?
     public var updatedAt: String
     public var links: [WorkStreamLink]
+    /// What the user said about this stream, newest first. Nil from a server
+    /// that has no comments.
+    public var comments: [HeadsDownMessage]?
 }
 
 /// A pass's transcript row: the prompt it started from, or what it did and said.

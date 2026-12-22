@@ -7,9 +7,10 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use yarvis_server::features::heads_down::service::{
     AnswerError, AnswerInput, HeadsDownQuestion, QuestionInput, QuestionKind, QuestionStatus,
-    StopAtChange, add_message, answer_question, answered_since, ask_question, get_active_run,
-    last_user_activity_at, mark_messages_seen, may_run_passes, pause_run, resume_run, set_stop_at,
-    spend_approval, start_run, stop_run, unseen_messages,
+    StopAtChange, add_message, add_stream_comment, answer_question, answered_since, ask_question,
+    claim_stream_comments, get_active_run, last_user_activity_at, mark_messages_seen,
+    may_run_passes, pause_run, resume_run, set_stop_at, spend_approval, start_run, stop_run,
+    unseen_messages,
 };
 use yarvis_server::features::memory::MemoryKind;
 use yarvis_server::features::memory::decisions::read_decision;
@@ -1120,6 +1121,90 @@ mod routes {
         assert_eq!(messages.as_array().unwrap().len(), 1);
         assert_eq!(messages[0]["body"], "Send Alex the PR link");
         assert_eq!(messages[0]["seenAt"], Value::Null);
+    }
+
+    async fn seed_stream(api: &Api, paused: bool) -> uuid::Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO work_streams (title, paused_at)
+             VALUES ('Ship billing', CASE WHEN $1 THEN now() END) RETURNING id",
+        )
+        .bind(paused)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn shows_a_comment_on_its_stream_and_not_among_the_runs_messages() {
+        let api = Api::new().await;
+        let stream = seed_stream(&api, false).await;
+        let (status, comment) = post(
+            &api,
+            "/messages",
+            Some(json!({ "body": " Ask Sam ", "streamId": stream })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(comment["body"], "Ask Sam");
+        assert_eq!(get(&api, "/messages").await, json!([]));
+        let streams = api.get("/api/work-streams").await.1;
+        assert_eq!(streams[0]["comments"], json!([comment]));
+
+        for (stream, expected) in [
+            (json!(uuid::Uuid::new_v4()), StatusCode::NOT_FOUND),
+            (json!("nope"), StatusCode::BAD_REQUEST),
+        ] {
+            let body = json!({ "body": "hi", "streamId": stream });
+            assert_eq!(post(&api, "/messages", Some(body)).await.0, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn wakes_for_a_comment_unless_its_stream_is_paused() {
+        let api = Api::new().await;
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = wakes.clone();
+        api.state
+            .heads_down
+            .set_wake_handler(Some(Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            })));
+        for (paused, expected) in [(true, 0), (false, 1)] {
+            let stream = seed_stream(&api, paused).await;
+            let body = json!({ "body": "Ask Sam", "streamId": stream });
+            post(&api, "/messages", Some(body)).await;
+            assert_eq!(wakes.load(Ordering::SeqCst), expected, "paused: {paused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn deletes_a_comment_only_until_a_pass_reads_it() {
+        let api = Api::new().await;
+        let db = api.db();
+        let stream = seed_stream(&api, false).await;
+        let unread = add_stream_comment(db, stream, "one").await.unwrap();
+        let path = format!("{BASE}/messages/{}", unread.id);
+        assert_eq!(api.call("DELETE", &path, None).await.0, StatusCode::OK);
+        assert_eq!(
+            api.call("DELETE", &path, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        let read = add_stream_comment(db, stream, "two").await.unwrap();
+        claim_stream_comments(db, 20).await.unwrap();
+        let path = format!("{BASE}/messages/{}", read.id);
+        assert_eq!(
+            api.call("DELETE", &path, None).await.0,
+            StatusCode::CONFLICT
+        );
+
+        let for_the_run = add_message(db, "keep going").await.unwrap();
+        let path = format!("{BASE}/messages/{}", for_the_run.id);
+        assert_eq!(
+            api.call("DELETE", &path, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(get(&api, "/messages").await.as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]
