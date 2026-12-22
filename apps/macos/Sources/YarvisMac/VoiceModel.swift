@@ -292,7 +292,13 @@ final class VoiceModel {
         await togglePlayback(voice, key: clipKey(voice)) { try await self.client.voiceClip(id: voice.id) }
     }
 
+    /// For a clip about to lose the button that stops it.
+    private func stopIfPlaying(_ keys: String...) {
+        if let playing = player.playing, keys.contains(playing) { player.stop() }
+    }
+
     func removeClip(_ voice: VoiceProfile) async {
+        stopIfPlaying(clipKey(voice))
         await withVoiceStatus(voice.id) { self.replace(try await self.client.deleteVoiceClip(id: voice.id)) }
     }
 
@@ -307,6 +313,7 @@ final class VoiceModel {
     }
 
     func delete(_ voice: VoiceProfile) async {
+        stopIfPlaying(clipKey(voice), testKey(voice))
         await withVoiceStatus(voice.id) {
             try await self.client.deleteVoiceProfile(id: voice.id)
             self.voices.removeAll { $0.id == voice.id }

@@ -99,6 +99,13 @@ export function useVoiceRecorder({
     }
     audioContextRef.current?.close().catch(() => {});
     audioContextRef.current = null;
+    // Stopping the tracks below makes the browser end the recorder by itself,
+    // which would deliver a recording this teardown is meant to drop.
+    if (recorderRef.current) {
+      recorderRef.current.ondataavailable = null;
+      recorderRef.current.onstop = null;
+      recorderRef.current.onerror = null;
+    }
     for (const track of streamRef.current?.getTracks() ?? []) track.stop();
     streamRef.current = null;
     recorderRef.current = null;

@@ -82,7 +82,10 @@ export default function MicrophoneSettings() {
             >
               <option value="">Browser default</option>
               {picked && !microphones.some((m) => m.id === picked) && (
-                <option value={picked}>Saved microphone (not found)</option>
+                // An empty list means the browser is hiding the microphones, not that this one is gone.
+                <option value={picked}>
+                  {microphones.length ? "Saved microphone (not found)" : "Saved microphone"}
+                </option>
               )}
               {microphones.map((m, i) => (
                 <option key={m.id} value={m.id}>

@@ -196,9 +196,8 @@ Native:
   web's `HeadsDownSettings.tsx`). The header's `passesToday` and
   `maxPassesPerDay` come from the state. The Overview's review stream
   reads `/api/review-prep/stream` with the lists.
-- Voice: the microphone picked in Settings → Voice is kept in
-  `UserDefaults` (`Microphones.swift`), not on the server. The web's Voice
-  page (the local speech server, saved voices and the studio) runs over the server's `/api/voice/server*`,
+- Voice: the web's Voice page (the local speech server, saved voices
+  and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
   `/api/voice/providers`. Audio bodies are raw bytes, not JSON: a clip
   goes up as `PUT /voices/:id/clip` with `Content-Type: audio/wav`, and
@@ -209,9 +208,10 @@ Native:
   the last status for the port but labels it Unknown and holds back Use
   for voice (`SpeechServerCheck`), so a server that died doesn't stay
   Running. The web page keeps showing the last status.
-  Voice in chat (the mic,
-  Speak replies, Continuous and the turn detector socket) is still web
-  only.
+  The microphone picked in Settings → Voice is kept in `UserDefaults`
+  (`Microphones.swift`), not on the server.
+  Voice in chat (the mic, Speak replies, Continuous and the turn detector
+  socket) is still web only.
 - Agent Field: the visualizer and its chiptune, from the
   `/api/activity/stream` SSE. `AgentField` in `YarvisClient` is
   `components/field/engine.ts` ported: the simulation, the step

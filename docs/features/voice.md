@@ -127,7 +127,7 @@ id, and an optional clip to clone from. You can keep up to 100 saved voices.
 
 - **Record clip** records up to 15 seconds from the microphone. Press it again
   to stop; the bar beside it shows how loud you are. A silent recording isn't
-  saved. **Upload clip** takes any audio file. Either way, Yarvis converts
+  saved, and neither is one that reaches the limit with no speech heard. **Upload clip** takes any audio file. Either way, Yarvis converts
   the clip to 16 kHz mono WAV and stores it in `~/.yarvis/voices/`. **Play
   clip** plays the stored clip back, so you can check it before cloning from it.
   Press it again to stop.

@@ -156,8 +156,9 @@ export async function openTurnStream(
 
   let stream: MediaStream;
   try {
-    // `openMicrophone`'s echo cancellation matters more here than for push-to-talk: the mic stays
-    // open while replies play, and without it the reply hears itself.
+    // `openMicrophone`'s echo cancellation matters more here than for
+    // push-to-talk: the mic stays open while replies play, and without it the
+    // reply hears itself.
     stream = await openMicrophone();
   } catch (e) {
     close();

@@ -109,10 +109,10 @@ const LOUDNESS_WINDOW_SECONDS = 0.05;
 export function isSilent(samples: Float32Array, sampleRate: number): boolean {
   const size = Math.max(1, Math.round(sampleRate * LOUDNESS_WINDOW_SECONDS));
   for (let start = 0; start < samples.length; start += size) {
-    const window = samples.subarray(start, start + size);
+    const chunk = samples.subarray(start, start + size);
     let sumSquares = 0;
-    for (const sample of window) sumSquares += sample * sample;
-    if (Math.sqrt(sumSquares / window.length) >= SILENCE_LEVEL) return false;
+    for (const sample of chunk) sumSquares += sample * sample;
+    if (Math.sqrt(sumSquares / chunk.length) >= SILENCE_LEVEL) return false;
   }
   return true;
 }

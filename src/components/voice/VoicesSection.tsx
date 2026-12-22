@@ -114,6 +114,11 @@ export default function VoicesSection({
     }
   }
 
+  /** For a clip about to lose the button that stops it. */
+  function stopIfPlaying(...keys: string[]): void {
+    if (playback.playing && keys.includes(playback.playing)) playback.stop();
+  }
+
   async function create(): Promise<void> {
     await withStatus(null, async () => {
       const row = await createVoiceProfile({ ...form, extras: {} });
@@ -123,6 +128,7 @@ export default function VoicesSection({
   }
 
   async function remove(voice: VoiceProfile): Promise<void> {
+    stopIfPlaying(`clip:${voice.id}`, `test:${voice.id}`);
     await withStatus(voice.id, async () => {
       await deleteVoiceProfile(voice.id);
       primeCache<VoiceProfile[]>(VOICE_PROFILES_KEY, (current) =>
@@ -219,11 +225,12 @@ export default function VoicesSection({
                 {voice.hasClip && (
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      stopIfPlaying(clipKey);
                       void withStatus(voice.id, async () =>
                         replaceVoice(await deleteVoiceClip(voice.id)),
-                      )
-                    }
+                      );
+                    }}
                     disabled={busy}
                     className={BUTTON}
                   >

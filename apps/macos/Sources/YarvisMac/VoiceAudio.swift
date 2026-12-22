@@ -46,7 +46,9 @@ final class ClipRecorder {
                 return "microphone unavailable: \(error.localizedDescription)"
             }
         }
-        let format = input.outputFormat(forBus: 0)
+        // The input side: `outputFormat` keeps the default microphone's format after
+        // a switch, and a tap whose rate doesn't match the hardware crashes.
+        let format = input.inputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return "microphone unavailable" }
         recording = ClipRecording(sampleRate: format.sampleRate)
         self.onFinish = onFinish

@@ -312,6 +312,8 @@ describe("useVoiceRecorder", () => {
 
     active.unmount();
     active.unmount = () => {};
+    // A browser ends a recorder on its own once its tracks have stopped.
+    currentRecorder?.onstop?.();
 
     expect(openStreams).toBe(0);
     // Releasing the mic matters more than delivering a half-utterance.
