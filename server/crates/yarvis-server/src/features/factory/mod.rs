@@ -23,6 +23,7 @@ pub mod report;
 pub mod requests;
 mod review_run;
 pub mod routes;
+pub mod shaping;
 pub mod ship;
 pub mod steps;
 pub mod store;
@@ -41,7 +42,9 @@ use crate::features::jobs::scheduler::{JobDefinition, JobResult};
 
 /// `/api/sidecar/api/factory`.
 pub fn router() -> Router<AppState> {
-    routes::router().nest("/containers", containers::router())
+    routes::router()
+        .nest("/containers", containers::router())
+        .nest("/shaping", shaping::routes::router())
 }
 
 /// Every minute, on every instance: this instance's factory heartbeat. Its

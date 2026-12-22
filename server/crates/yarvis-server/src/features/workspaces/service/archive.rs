@@ -690,6 +690,10 @@ async fn remove_worktrees_and_finish(
     // So the agent isn't holding the worktree while it is removed.
     stop_claude_session(state, id).await;
 
+    crate::features::factory::shaping::keep_doc(db, detail)
+        .await
+        .map_err(WorkspaceError::Invalid)?;
+
     // While the worktrees still exist: removing them clears what was planted
     // in them, but not what was planted in the shared clone. A container
     // build's workspace has neither on the host.

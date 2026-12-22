@@ -792,6 +792,7 @@ fn writes_the_settings_at_the_workspace_root_keeping_the_users_keys() {
         repos: vec![],
         denied_tools: Vec::new(),
         code_in_container: false,
+        shaping: false,
     });
     let written: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
@@ -823,6 +824,7 @@ fn writes_the_denies_on_editing_the_mcp_config_once_beside_the_users_rules() {
         repos: vec![],
         denied_tools: Vec::new(),
         code_in_container: false,
+        shaping: false,
     };
     // Written twice, as a re-provision does.
     write_claude_settings(&settings);
@@ -852,6 +854,7 @@ fn write_settings_at(root: &std::path::Path) -> Value {
         repos: vec![],
         denied_tools: Vec::new(),
         code_in_container: false,
+        shaping: false,
     });
     settings_at(root)
 }
@@ -928,6 +931,7 @@ fn a_workspaces_denied_tools_join_the_users_deny_rules_once() {
         repos: vec![],
         denied_tools: vec!["Bash".into(), "WebFetch".into()],
         code_in_container: false,
+        shaping: false,
     };
     // Written twice, as a re-provision does.
     write_claude_settings(&settings);
@@ -953,6 +957,7 @@ fn a_denied_read_of_a_home_path_also_goes_in_the_sandbox_deny_read_once() {
             .map(String::from)
             .into(),
         code_in_container: false,
+        shaping: false,
     };
     write_claude_settings(&settings);
     write_claude_settings(&settings);
@@ -984,4 +989,79 @@ fn a_denied_read_of_a_home_path_also_goes_in_the_sandbox_deny_read_once() {
         deny_read.iter().all(|p| !p.contains('*')),
         "globs stay with the Read rules: {deny_read:?}"
     );
+}
+
+// ---- shaping ----
+
+fn web_fetch_hooks(settings: &Value) -> Vec<Value> {
+    settings["hooks"]["PreToolUse"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["matcher"] == "WebFetch")
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn only_a_shaping_workspace_gets_the_web_fetch_hooks_and_only_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = WorkspaceForSettings {
+        id: WORKSPACE_ID.into(),
+        root_path: dir.path().to_path_buf(),
+        repos: vec![],
+        denied_tools: Vec::new(),
+        code_in_container: false,
+        shaping: true,
+    };
+    let write = |settings: &WorkspaceForSettings| -> Value {
+        write_claude_settings(settings);
+        let file = dir.path().join(".claude/settings.json");
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    };
+    write(&settings);
+    let written = write(&settings);
+    assert_eq!(web_fetch_hooks(&written).len(), 1);
+    let prompts = written["hooks"]["UserPromptSubmit"].to_string();
+    assert_eq!(prompts.matches("/ingest/shaping/prompt").count(), 1);
+
+    settings.shaping = false;
+    let written = write(&settings);
+    assert!(web_fetch_hooks(&written).is_empty());
+    assert!(!written.to_string().contains("/ingest/shaping"));
+}
+
+#[tokio::test]
+async fn the_web_fetch_hook_prints_the_servers_answer_and_asks_without_one() {
+    let command = web_fetch_hook_command(WORKSPACE_ID).unwrap();
+    let env = |port: u16| {
+        HashMap::from([
+            ("YARVIS_SERVER_PORT", port.to_string()),
+            ("YARVIS_ATTENTION_TOKEN", "tok".into()),
+            ("YARVIS_SESSION_KEY", fallback()),
+            ("YARVIS_SESSION_TOKEN", "sig".into()),
+        ])
+    };
+    let decision = |stdout: &str| -> Value {
+        let output: Value = serde_json::from_str(stdout).unwrap();
+        output["hookSpecificOutput"]["permissionDecision"].clone()
+    };
+    let input = r#"{"tool_input":{"url":"https://a.test/it's"}}"#;
+
+    let answer = json!({ "hookSpecificOutput": { "permissionDecision": "deny" } });
+    let server = HookServer::start(StatusCode::OK, Some(answer)).await;
+    let run = run_shell(&command, &env(server.port), input).await;
+    assert_eq!(decision(&run.stdout), "deny");
+    let [request] = server.requests().try_into().unwrap();
+    assert_eq!(request.uri.path(), "/ingest/shaping/web-fetch");
+    assert_eq!(request.header("x-yarvis-workspace-id"), Some(WORKSPACE_ID));
+    assert_eq!(request.body["tool_input"]["url"], "https://a.test/it's");
+
+    // Refused, answered with nothing, and outside a Yarvis terminal.
+    let refusing = HookServer::start(StatusCode::FORBIDDEN, Some(json!({}))).await;
+    let silent = HookServer::start(StatusCode::NO_CONTENT, None).await;
+    for env in [env(refusing.port), env(silent.port), HashMap::new()] {
+        let run = run_shell(&command, &env, input).await;
+        assert_eq!((decision(&run.stdout), run.status), (json!("ask"), 0));
+    }
 }

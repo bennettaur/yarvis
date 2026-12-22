@@ -398,9 +398,7 @@ describe("FactoryPanel", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await waitFor(() => input.value === "12", "the typed number");
     const readsBefore = runsReads;
-    host
-      .querySelector("form")
-      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    input.closest("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await waitFor(() => posts.length === 1, "the queue request");
     expect(posts[0]).toEqual({
       path: "/api/factory/runs",
