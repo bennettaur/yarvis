@@ -250,17 +250,20 @@ struct ToolApprovalBar: View {
                 Text(request.name).font(.body.monospaced())
                 if let server = request.server, !server.isEmpty { Text("on \(server)").foregroundStyle(.secondary) }
                 if waitingCount > 0 { Text("+\(waitingCount) waiting").font(.caption).foregroundStyle(.secondary) }
+            }
+            // Deny sits across the bar from the approving buttons, so neither is hit by mistake.
+            HStack {
+                Button("Deny") { answer(false) }.help("Deny (D)")
                 Spacer()
                 Group {
-                    Button("Deny") { answer(false) }.help("Deny (D)")
                     if isMcp {
                         Button("Always allow") { alwaysAllow() }
                             .help("Approve this call and stop asking about \(request.toolId ?? request.name)")
                     }
                     Button("Approve") { answer(true) }.buttonStyle(.borderedProminent).help("Approve (A)")
                 }
-                .armedAfterAppearing(id: request.id)
             }
+            .armedAfterAppearing(id: request.id)
             // A URL is shown in full, since where a call goes is what matters most.
             if let url = request.args?["url"]?.stringValue {
                 Text(url).font(.caption.monospaced()).textSelection(.enabled)

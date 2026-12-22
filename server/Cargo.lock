@@ -4383,6 +4383,7 @@ dependencies = [
  "yarvis-forge",
  "yarvis-git",
  "yarvis-llm",
+ "yarvis-server",
  "zeroize",
 ]
 

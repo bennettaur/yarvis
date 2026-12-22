@@ -21,6 +21,7 @@ import {
 } from "./azure";
 import {
   ghAddStar,
+  ghClosePr,
   ghDisableAutoMerge,
   ghEnableAutoMerge,
   ghFileContent,
@@ -176,9 +177,9 @@ export async function applyReviewAction(
  * wired up, and its PR detail reports no merge methods, so the UI never offers
  * these on an Azure PR. The dispatch guards the boundary regardless.
  */
-function requireGithub(ref: PrRef): void {
+function requireGithub(ref: PrRef, action = "merge"): void {
   if (ref.provider !== "github") {
-    throw new Error("merge is only supported for GitHub pull requests");
+    throw new Error(`${action} is only supported for GitHub pull requests`);
   }
 }
 
@@ -203,4 +204,10 @@ export function enableAutoMerge(
 export function disableAutoMerge(ref: PrRef): Promise<{ ok: boolean }> {
   requireGithub(ref);
   return ghDisableAutoMerge(ref);
+}
+
+/** Closes the PR without merging. GitHub-only, like merge; a blank comment posts nothing. */
+export function closePr(ref: PrRef, comment?: string): Promise<{ ok: boolean }> {
+  requireGithub(ref, "closing");
+  return ghClosePr(ref, comment);
 }

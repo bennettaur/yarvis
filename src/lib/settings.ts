@@ -78,6 +78,17 @@ export interface Settings {
   /** Experimental: whether the assistant may message workspace sessions over a
    *  Claude Code channel and read their replies; null means off. */
   channelMessaging: boolean | null;
+  /** Free space, in GB, below which the attention bell warns; null means the
+   *  default, 0 turns the warning off. */
+  diskWarningFreeGb: number | null;
+  /** Free space, in GB, below which no new agent session starts; null means
+   *  the default, 0 turns the check off. */
+  diskCriticalFreeGb: number | null;
+  defaultDiskWarningFreeGb: number;
+  defaultDiskCriticalFreeGb: number;
+  /** Folder workspace terminals and agent sessions get as `CARGO_TARGET_DIR`;
+   *  null leaves each worktree its own `target/`. */
+  sharedCargoTargetDir: string | null;
   /** The factory's lines; null means none yet. Only `setFactoryLines` writes
    *  them, never a feature route, so the assistant can't change what the
    *  factory runs unattended. */
@@ -287,6 +298,17 @@ export const setAllowedSlashCommands = (commands: string[]) =>
  * needed. */
 export const setChannelMessaging = (enabled: boolean) =>
   core<Settings>("set_channel_messaging", { enabled });
+
+/** Sets the free-space thresholds in GB; `null` clears one back to its default.
+ * Rejects a critical threshold above the warning one. Read on each launch and
+ * each watchdog run, so no restart is needed. */
+export const setDiskThresholds = (warningGb: number | null, criticalGb: number | null) =>
+  core<Settings>("set_disk_thresholds", { warningGb, criticalGb });
+
+/** Sets the shared Cargo build folder, or clears it with `null`. Applies to
+ * terminals and agent sessions started after the save. */
+export const setSharedCargoTargetDir = (value: string | null) =>
+  core<Settings>("set_shared_cargo_target_dir", { value });
 
 /** Replaces the factory's lines; an empty list clears them. Rejected as a
  * whole when any line is invalid, including one naming a repo that isn't

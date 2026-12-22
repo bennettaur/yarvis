@@ -183,7 +183,8 @@ async fn migrate_like_drizzle(pool: &PgPool, through: usize) {
 
 #[tokio::test]
 async fn a_new_schema_gets_the_baseline_and_migrating_again_is_a_no_op() {
-    let db = testing::db().await;
+    // Not `testing::db`, whose template may have been migrated earlier.
+    let db = testing::db_migrated_through(i64::MAX).await;
     let pool = db.pool().unwrap();
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM information_schema.tables \

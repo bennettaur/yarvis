@@ -79,6 +79,38 @@ counts as stacked on another when it targets that PR's head branch. Only PRs in
 the same list are linked, so a stack whose middle layer isn't in the list shows
 as two. If the branch lookup fails or is slow, the list loads without nesting.
 
+### Merge what's ready
+
+On GitHub, **My PRs** starts with a **Ready to merge** section: your open PRs
+that could merge right now, and a **Merge all** button that merges them one at
+a time, oldest first. A PR counts as ready when it isn't a draft, has no merge
+conflicts, its checks have passed (or it has none), it has no unresolved review
+threads, no review is still owed or asking for changes, and GitHub itself says
+it can merge.
+
+- Each merge uses the repo's merge method: your default on that repo when the
+  repo allows it, otherwise the first one it allows. It is pinned to the commit
+  the section showed, so a PR pushed to since doesn't merge.
+- Before merging, the server checks every PR again, and asks GitHub again
+  before each one after the first, since landing one PR can leave the next
+  behind its base. It stops at the first that is no longer ready, or that
+  GitHub refuses. The section says what merged
+  and where it stopped. This holds even where your account could merge past the
+  repo's rules.
+- **Not ready** lists the rest with what holds each one up: a draft, conflicts,
+  failing or running checks, unresolved threads, changes requested, a review
+  still owed (or a code owner's, where the branch requires one), unsigned
+  commits on a branch that requires signed commits, a PR it is stacked on that
+  hasn't merged, a branch that is behind, or a branch rule GitHub doesn't name.
+- Yarvis can't sign commits for you. Sign them and push again, and the PR joins
+  the queue.
+- A stacked PR waits for the PR below it. Once that one merges and GitHub
+  retargets the PR onto the default branch, it can join the queue. A PR that
+  targets any branch other than the default is held, since merging it would
+  land it on that branch rather than the default.
+- The section reads your 50 newest open PRs, and says so when you have more.
+  Azure DevOps PRs aren't covered.
+
 ### Read a diff
 
 - Files open as you scroll toward them. **Collapse all** and **Expand all**
@@ -110,6 +142,13 @@ refuses the merge; reload the PR and look again. While the diff is still
 loading, or a push landed as it loaded, merging is refused until it reloads.
 GitHub lists at most 3,000 changed files. A bigger PR shows those and says
 the rest aren't shown, and you merge it on GitHub instead.
+
+**Close** in the header closes an open GitHub PR without merging it. It
+opens a box for an optional comment, and nothing happens until you press
+**Close pull request**. The comment is posted first, so if GitHub refuses
+it the PR stays open. If the comment posts but the close fails, the comment
+stays on the PR, and pressing Close again posts it a second time. Azure
+DevOps PRs don't offer it yet.
 
 Yarvis's own assistant and agent runs see the whole file list too, and are
 told when a provider cut it short.
@@ -314,10 +353,12 @@ Some limits:
    line you picked in step 1 to the one you shift-click.
 3. Type your question. The answer appears inline, under those lines.
 4. To share an answer with the author, press **Post**. That turns it into a
-   real line comment on the PR. On GitHub, an answer about a line outside the
-   diff goes on the whole file instead, opening with the line it is about, and
-   the answer says so until its list next reloads. An answer can't be posted once
-   a force-push has removed the commit it was asked on.
+   real line comment on the PR: your question quoted, then the answer. Any
+   `@mention` in the quoted question is broken, so it notifies nobody. On
+   GitHub, an answer about a line outside the diff goes on the whole file
+   instead, opening with the line it is about, and the answer says so until its
+   list next reloads. An answer can't be posted once a force-push has removed
+   the commit it was asked on.
 
 Until you press **Post**, answers are your own notes. Nothing reaches the
 author. They are stored against those lines and kept indefinitely.

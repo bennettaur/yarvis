@@ -126,13 +126,21 @@ impl Store {
     /// so a server can start listening before Postgres is up; run
     /// [`Store::migrate`] (or [`Store::migrate_with_retry`]) before using it.
     pub fn connect_lazy(url: &str, schema: &str) -> Result<Self, StoreError> {
+        Self::connect_lazy_up_to(url, schema, MAX_CONNECTIONS)
+    }
+
+    fn connect_lazy_up_to(
+        url: &str,
+        schema: &str,
+        max_connections: u32,
+    ) -> Result<Self, StoreError> {
         check_schema_name(schema)?;
         let options: PgConnectOptions = url.parse().map_err(|_| {
             StoreError::Config("the database URL isn't a valid postgres:// URL".into())
         })?;
         let set_path = format!("SET search_path TO \"{schema}\"");
         let pool = PgPoolOptions::new()
-            .max_connections(MAX_CONNECTIONS)
+            .max_connections(max_connections)
             .acquire_timeout(ACQUIRE_TIMEOUT)
             .after_connect(move |conn, _| {
                 let set_path = set_path.clone();
@@ -254,10 +262,18 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Stores on a schema of their own in `TEST_DATABASE_URL`, for tests.
-#[doc(hidden)]
+/// Stores for tests: most get a migrated clone of a template database, and a
+/// test that migrates or opens several stores a schema of its own in
+/// `TEST_DATABASE_URL`. Behind the `testing` feature so none of it ships.
+#[cfg(any(test, feature = "testing"))]
 pub mod testing {
+    use yarvis_db::Db;
+    use yarvis_db::testing::{cloned_database, db_on_clone, migrate_template, template_contents};
+
     use super::*;
+
+    /// The store's schema in a clone.
+    const CLONE_SCHEMA: &str = "yarvis_test";
 
     /// Schemas older than this are dropped when a test starts, so the ones a
     /// finished run left behind don't pile up.
@@ -267,17 +283,54 @@ pub mod testing {
         std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| {
             panic!(
                 "set TEST_DATABASE_URL to a Postgres database the tests may create schemas in, \
-                 such as postgres://localhost:5432/yarvis_test"
+                 with a role that may create databases, such as postgres://localhost:5432/yarvis_test"
             )
         })
     }
 
-    /// A migrated store on a new, empty schema.
+    /// A migrated, empty store of the calling test's own.
     pub async fn store() -> Store {
-        let schema = new_schema().await;
-        Store::connect(&test_database_url(), &schema)
-            .await
-            .expect("couldn't open the test database")
+        store_on_clone(&clone().await)
+    }
+
+    /// A store and the app's data in one database, as in production, for the
+    /// price of one clone.
+    pub async fn store_and_db() -> (Store, Db) {
+        let url = clone().await;
+        (store_on_clone(&url), db_on_clone(&url))
+    }
+
+    /// The URL of a clone holding both the store's tables and the app's.
+    async fn clone() -> String {
+        let mut contents = template_contents();
+        contents.push(CLONE_SCHEMA.as_bytes().to_vec());
+        for (version, description, sql) in MIGRATIONS {
+            contents.push(version.to_le_bytes().to_vec());
+            contents.push(description.as_bytes().to_vec());
+            contents.push(sql.as_bytes().to_vec());
+        }
+        cloned_database(&contents, async |url| {
+            migrate_template(&url).await;
+            let store = Store::connect(&url, CLONE_SCHEMA)
+                .await
+                .expect("couldn't migrate the template database");
+            store.pool.close().await;
+        })
+        .await
+    }
+
+    fn store_on_clone(url: &str) -> Store {
+        let store = Store::connect_lazy(url, CLONE_SCHEMA).unwrap();
+        store.ready.store(true, Ordering::Release);
+        store
+    }
+
+    /// A migrated store on `schema` whose pool never opens a second
+    /// connection, for tests that rely on what an earlier query left on it.
+    pub async fn one_connection_store(schema: &str) -> Store {
+        let store = Store::connect_lazy_up_to(&test_database_url(), schema, 1).unwrap();
+        store.migrate().await.unwrap();
+        store
     }
 
     /// A fresh schema's name, for tests that open several stores on one
@@ -360,7 +413,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_migrations_table_and_tables_stay_in_the_schema() {
-        let store = testing::store().await;
+        let schema = testing::new_schema().await;
+        let store = Store::connect(&testing::test_database_url(), &schema)
+            .await
+            .unwrap();
         let inside: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM information_schema.tables
              WHERE table_name IN ('_sqlx_migrations', 'devices', 'events', 'account')

@@ -12,7 +12,7 @@ use yarvis_git::FakeGitRunner;
 use yarvis_git::runner::exit;
 use yarvis_server::features::workspaces::State;
 
-use crate::common::features::Api;
+use crate::common::features::{Api, clone_path};
 
 /// Puts the app's workspaces in a fresh temp folder, with a git that fails
 /// every command and a session starter that always refuses. A start-work's
@@ -43,7 +43,7 @@ async fn add_repo(api: &Api, owner: &str, repo: &str, pull_issues: bool) {
     .bind(repo)
     .bind(owner)
     .bind(format!("git@github.com:{owner}/{repo}.git"))
-    .bind(format!("/tmp/{repo}"))
+    .bind(clone_path(api.db(), repo))
     .bind(pull_issues)
     .execute(api.db())
     .await
@@ -1143,12 +1143,13 @@ mod tools {
         ] {
             let (id,): (uuid::Uuid,) = sqlx::query_as(
                 "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path, tracker)
-                 VALUES ($2, $1, $2, $3, '/tmp/' || $2, $4) RETURNING id",
+                 VALUES ($2, $1, $2, $3, $5, $4) RETURNING id",
             )
             .bind(owner)
             .bind(repo)
             .bind(clone_url)
             .bind(tracker)
+            .bind(clone_path(api.db(), repo))
             .fetch_one(api.db())
             .await
             .unwrap();

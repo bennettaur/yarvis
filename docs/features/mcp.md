@@ -105,9 +105,11 @@ Whether it needs approval:
 - **Ask** (the default). Each call raises the approval bar above the chat's
   message box. It shows the call at the front of the queue and how many are
   waiting. **Approve** (`A`) and **Deny** (`D`) answer it, and **Arguments**
-  shows what the tool was called with. If you leave the chat while a call
-  waits, the bar floats in the bottom right of every page until you answer it
-  (with the buttons; the keys only work in the chat itself).
+  shows what the tool was called with. **Deny** is on the left and the buttons
+  that approve are on the right, so one isn't clicked by mistake for the other.
+  If you leave the chat while a call waits, the bar floats in the bottom right of
+  every page until you answer it (with the buttons; the keys only work in the
+  chat itself).
 - **Auto.** Runs without asking. **Always allow** on the approval bar sets
   this for that tool. A button at the top of each open MCP server group
   auto-approves, or asks for, every tool on that server.
@@ -514,13 +516,32 @@ A Claude Code session you start in the workspace from some other terminal
 has neither variable, so the `yarvis` server shows as failed to connect. See
 [Other clients](#other-clients) to connect it.
 
-Claude Code asks you to approve the project's MCP server the first time it sees
-it.
+Claude Code doesn't ask you to approve the `yarvis` server: Yarvis lists it under
+`enabledMcpjsonServers` in the workspace's `.claude/settings.json`. Claude Code
+honors that once you accept its trust prompt for the folder. Other servers in
+`.mcp.json` still need your approval.
+
+The approval goes by name, so a changed `yarvis` entry would run without asking.
+Yarvis therefore denies a session's edits to the workspace root's `.mcp.json`,
+both by Claude Code's file tools (an `Edit` rule in `permissions.deny`) and by
+commands in its sandbox (`sandbox.filesystem.denyWrite`). To add a server of
+your own, edit the file yourself. A command that runs outside the sandbox can
+still change the file: one you approve, one auto mode lets out, or any command
+when sandboxing is off. OpenCode and Pi sessions don't apply these denies at all.
+
+So changes to the `yarvis` entry, yours included, are overwritten: Yarvis puts
+its own back when the server starts, when it writes the workspace's settings and
+before it starts an agent. A `claude` you type into a terminal yourself gets no
+such check. If Yarvis can't fix the file, it takes the approval back and Claude
+Code asks. A `.mcp.json` that is a symlink is replaced with a file holding only
+Yarvis's entry, and what it pointed at isn't touched. One that isn't valid JSON
+is kept as `.mcp.json.invalid-<time>`, so you can copy your own servers back.
 
 Two caveats:
 
-- A workspace created by an older version of Yarvis gets the file the next
-  time it is provisioned. An out-of-date `yarvis` entry is rewritten when the
+- A workspace created by an older version of Yarvis gets `.mcp.json` the next
+  time it is provisioned, and the approval the next time Yarvis writes its
+  `.claude/settings.json`. An out-of-date `yarvis` entry is rewritten when the
   server starts.
 - Terminals also get `YARVIS_SIDECAR_PORT`, the same port under an older name,
   for hooks that still use it.

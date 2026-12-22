@@ -216,6 +216,12 @@ public func mergeControlsFor(_ detail: PrDetail?, status: PrUiStatus) -> MergeCo
     return MergeControls(merge: merge, enableAuto: !merge && detail.canEnableAutoMerge)
 }
 
+/// "Close" is GitHub only, like merge, and only while the PR is still open.
+public func canClosePr(_ ref: PrRef, status: PrUiStatus) -> Bool {
+    guard case .github = ref else { return false }
+    return status != .merged && status != .closed
+}
+
 extension MergeMethod {
     public var menuLabel: String {
         switch self {
@@ -476,9 +482,10 @@ public func shortAgo(_ iso: String?, now: Date = Date()) -> String {
     return "\(Int((Double(hours) / 24).rounded()))d ago"
 }
 
-/// The list's order: most recently opened (or made) first.
+/// The list's order: newest workspace first. Opening one doesn't move it,
+/// so a workspace stays where the user last saw it.
 public func sortedReviewWorkspaces(_ list: [ReviewWorkspace]) -> [ReviewWorkspace] {
-    list.sorted { ($0.lastOpenedAt ?? $0.createdAt) > ($1.lastOpenedAt ?? $1.createdAt) }
+    list.sorted { $0.createdAt > $1.createdAt }
 }
 
 /// Paths matching every space-separated word of `query`, in any case, so

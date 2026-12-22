@@ -159,6 +159,20 @@ describe("WorkspacePrStatus", () => {
     expect(host.textContent).not.toContain("No PR yet");
   });
 
+  it("names a PR's review state when it was approved or sent back", async () => {
+    const host = await mountStatus([
+      linkedPr(5, { reviewDecision: "approved" }),
+      linkedPr(9, { reviewDecision: "changes_requested" }),
+      linkedPr(3, { reviewDecision: "review_required" }),
+    ]);
+
+    const rows = [...host.querySelectorAll("[data-testid=workspace-pr]")].map((r) => r.textContent);
+    expect(rows[0]).toContain("approved");
+    expect(rows[1]).toContain("changes requested");
+    expect(rows[2]).not.toContain("approved");
+    expect(rows[2]).not.toContain("changes requested");
+  });
+
   it("offers to track the checked-out branch when it isn't the tracked one", async () => {
     replies = {
       "/sync": {
@@ -344,6 +358,45 @@ function pick(select: HTMLSelectElement, value: string): void {
   select.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+describe("WorkspacePrStatus with many PRs", () => {
+  const rows = (host: HTMLElement) =>
+    [...host.querySelectorAll("[data-testid=workspace-pr]")].map(
+      (row) => row.querySelector("span.font-mono")?.textContent,
+    );
+
+  it("lists up to three PRs with nothing to unfold", async () => {
+    const host = await mountStatus([linkedPr(3), linkedPr(2), linkedPr(1)]);
+
+    expect(rows(host)).toEqual(["#3", "#2", "#1"]);
+    expect(host.querySelector("[aria-expanded]")).toBeNull();
+  });
+
+  it("keeps the main PR and folds the rest behind a count per state", async () => {
+    const host = await mountStatus([
+      linkedPr(9),
+      linkedPr(8, { prState: "merged" }),
+      linkedPr(7, { prState: "merged" }),
+      linkedPr(6, { checkRollup: "failure" }),
+    ]);
+
+    expect(rows(host)).toEqual(["#9"]);
+    const counts = [...host.querySelectorAll("[role=img]")].map((c) =>
+      c.getAttribute("aria-label"),
+    );
+    expect(counts).toEqual(["checks failing: 1", "merged: 2"]);
+
+    button(host, "▸ Show 3 more PRs")?.click();
+    await waitFor(() => rows(host).length === 4, "the folded PRs");
+    expect(rows(host)).toEqual(["#9", "#8", "#7", "#6"]);
+    expect(
+      host.querySelectorAll("[data-testid=workspace-more-prs] [data-testid=workspace-pr]"),
+    ).toHaveLength(3);
+
+    button(host, "▾ Hide 3 PRs")?.click();
+    await waitFor(() => rows(host).length === 1, "the PRs to fold again");
+  });
+});
+
 describe("WorkspacePrStatus in a stack", () => {
   it("names the checked-out layer of a stack the poller found no PR for", async () => {
     // `gh stack add` checked out stack-2 in the workspace's own worktree, so
@@ -523,5 +576,79 @@ describe("DetectPrsButton", () => {
     expect(host.querySelector("[role=status]")?.textContent).toContain(
       "No GitHub or Azure DevOps token",
     );
+  });
+});
+
+describe("WorkspacePrStatus sync buttons", () => {
+  const inSync = { ahead: 0, behind: 0, baseBehind: 0, hasRemote: true, fetchError: null };
+  const result = (message: string, over: Record<string, unknown> = {}) => ({
+    status: 200,
+    body: { message, conflicts: [], conflictCount: 0, sync: inSync, ...over },
+  });
+
+  it("offers only the actions that have work, naming the base", async () => {
+    replies = { "/sync": { status: 200, body: { ...inSync, baseBehind: 3 } } };
+    const host = await mountStatus();
+
+    await waitFor(() => button(host, "Merge main") !== undefined, "the merge button");
+    expect(button(host, "Pull")).toBeUndefined();
+    expect(button(host, "Push")).toBeUndefined();
+  });
+
+  it("pulls, says what it did and takes the counts it answers with", async () => {
+    replies = {
+      "/sync": { status: 200, body: { ...inSync, behind: 2 } },
+      "/pull": result("Pulled 2 commits from origin/topic"),
+    };
+    const host = await mountStatus();
+    await waitFor(() => button(host, "Pull") !== undefined, "the pull button");
+
+    button(host, "Pull")?.click();
+
+    await waitFor(() => host.querySelector("[role=status]") !== null, "the result");
+    expect(host.querySelector("[role=status]")?.textContent).toBe(
+      "Pulled 2 commits from origin/topic",
+    );
+    expect(sent.filter((r) => r.method === "POST")).toEqual([
+      { path: "/api/workspaces/ws-1/repos/wr-1/pull", method: "POST", body: null },
+    ]);
+    expect(button(host, "Pull")).toBeUndefined();
+    expect(host.textContent).not.toContain("to pull");
+  });
+
+  it("shows a merge's conflicts as a warning", async () => {
+    replies = {
+      "/sync": { status: 200, body: { ...inSync, baseBehind: 1 } },
+      "/merge-base": result("Merging origin/main left conflicts in 1 file", {
+        conflicts: ["src/app.ts"],
+        conflictCount: 1,
+      }),
+    };
+    const host = await mountStatus();
+    await waitFor(() => button(host, "Merge main") !== undefined, "the merge button");
+
+    button(host, "Merge main")?.click();
+
+    await waitFor(() => host.querySelector("[role=status]") !== null, "the result");
+    const note = host.querySelector("[role=status]");
+    expect(note?.textContent).toContain("left conflicts");
+    expect(note?.className).toContain("text-amber-300");
+  });
+
+  it("shows why a push was refused and keeps the button", async () => {
+    replies = {
+      "/sync": { status: 200, body: { ...inSync, ahead: 1 } },
+      "/push": { status: 400, body: { error: "! [rejected] topic -> topic (fetch first)" } },
+    };
+    const host = await mountStatus();
+    await waitFor(() => button(host, "Push") !== undefined, "the push button");
+
+    button(host, "Push")?.click();
+
+    await waitFor(() => host.querySelector("[role=alert]") !== null, "the refusal");
+    expect(host.querySelector("[role=alert]")?.textContent).toBe(
+      "push failed: ! [rejected] topic -> topic (fetch first)",
+    );
+    expect(button(host, "Push")?.disabled).toBe(false);
   });
 });

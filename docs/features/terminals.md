@@ -45,6 +45,26 @@ so `Ctrl+D` to exit and similar work as usual.
   (Ctrl+Option+T, Ctrl+Option+=, and so on), so Cmd+T, Cmd+W and Cmd+= keep
   doing what Chrome does with them.
 
+### In the Mac app
+
+The [native Mac app](../native-macos.md) has these on top of the above. The web
+and desktop UI don't.
+
+- **Tab names follow the shell.** A tab shows the title the program in its
+  focused pane sets, or else the name of the folder the shell reports. A shell
+  that reports neither keeps "Terminal N". macOS's own zsh setup reports
+  neither unless your shell configuration does. A workspace's agent tab and
+  other pinned tabs keep their own names.
+- **Rename a tab** from its context menu or a pane's. The name stays on this
+  Mac. Leave it blank to go back to the automatic name.
+- **Terminal menu:** New Tab, Split Right, Split Below, Close Tab and the text
+  size. Its shortcuts also work while the terminal is on screen without
+  keyboard focus, except Cmd+W, which then closes the window.
+- **Drop files** onto a pane to paste their paths, quoted for the shell. The
+  paths are this Mac's, so they don't help if the server is on another machine.
+  The quoting is for bash, zsh and fish; a name with control characters needs
+  bash or zsh.
+
 ## What persists
 
 - **Across tab switches:** everything. The shell keeps running in the Rust

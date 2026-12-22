@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { AttentionItem } from "../../lib/attention";
 import type { AgentQuestion, QuestionAnswer } from "../../lib/questions";
-import { mountForInteraction } from "../../test/render";
+import { mountForInteraction, waitFor } from "../../test/render";
 
 const QUESTION: AgentQuestion = {
   id: "q1",
@@ -223,6 +223,37 @@ describe("QuestionDialog", () => {
     await settle();
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(skip.parentElement?.hasAttribute("inert")).toBe(false);
+  });
+
+  it("ignores Escape and close clicks until armed when it opened on its own", async () => {
+    waiting = [QUESTION];
+    const mounted = await mountForInteraction(
+      createElement(QuestionDialog, {
+        item: ITEM,
+        onClose: () => {
+          closed++;
+        },
+        onOpenSession: () => {},
+        armingMs: 1_000,
+      }),
+      0,
+    );
+    unmount = mounted.unmount;
+    const close = () => mounted.host.querySelector<HTMLButtonElement>('[aria-label="Close"]');
+    await waitFor(() => close() !== null, "the dialog");
+    await waitFor(() => document.activeElement?.getAttribute("role") === "dialog", "focus");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    close()?.click();
+    mounted.host.querySelector<HTMLButtonElement>('[aria-label="Close question"]')?.click();
+    expect(closed).toBe(0);
+
+    await waitFor(() => close()?.disabled === false, "arming");
+    // The key listener is swapped in an effect, just after the buttons enable.
+    await waitFor(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      return closed > 0;
+    }, "Escape to close it");
   });
 
   it("arms a question set again when the dialog reopens on it", async () => {

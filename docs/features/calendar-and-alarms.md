@@ -107,6 +107,9 @@ Then choose one:
 - **Acknowledge** stops it.
 - **Snooze 5 min** fires it again in five minutes.
 
+The buttons wake up about a second after the alarm appears, so a click or
+keypress meant for what was there can't answer it.
+
 The native macOS app covers every screen instead, over other apps and
 full-screen spaces. It catches your keystrokes, so typing meant for another
 app doesn't land somewhere you can't see, and its buttons only work after a

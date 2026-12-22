@@ -103,29 +103,31 @@ export default function QuestionCard({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void send({ choice: "approve" })}
-              className="rounded-md bg-indigo-600 px-3 py-1 text-sm font-medium hover:bg-indigo-500 disabled:opacity-50"
-            >
-              Approve this call
-            </button>
-            <button
-              type="button"
-              disabled={busy}
               onClick={() => void send(denialAnswer(directions))}
               className="rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
             >
               {directions.trim() ? "Deny with directions" : "Deny"}
             </button>
-            {mcpTool && onAllowTool && (
+            <div className="ml-auto flex flex-wrap justify-end gap-2">
+              {mcpTool && onAllowTool && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void allowTool()}
+                  className="rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  Always allow this tool in heads-down mode
+                </button>
+              )}
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void allowTool()}
-                className="rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                onClick={() => void send({ choice: "approve" })}
+                className="rounded-md bg-indigo-600 px-3 py-1 text-sm font-medium hover:bg-indigo-500 disabled:opacity-50"
               >
-                Always allow this tool in heads-down mode
+                Approve this call
               </button>
-            )}
+            </div>
           </>
         ) : (
           question.options.map((option) => (

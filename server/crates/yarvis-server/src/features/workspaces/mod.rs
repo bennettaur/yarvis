@@ -8,6 +8,7 @@ pub mod brief;
 pub mod claude_assets;
 pub mod claude_session;
 pub mod claude_settings;
+pub mod disk;
 pub mod extra_worktree;
 pub mod files;
 pub mod harnesses;

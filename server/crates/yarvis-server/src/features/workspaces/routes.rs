@@ -360,11 +360,15 @@ pub fn router() -> Router<AppState> {
         .merge(views::router())
         .route("/", get(list_workspaces).post(create_workspace))
         .route("/for-pr", get(workspace_for_pr))
+        .merge(super::disk::router())
         .route("/agent-activity", get(agent_activity))
         .route("/{id}", get(get_workspace).patch(rename_workspace))
         .route("/{id}/provision", post(provision))
         .route("/{id}/ignore-error", post(ignore_error))
         .route("/{id}/repos/{wr_id}/sync", get(repo_sync))
+        .route("/{id}/repos/{wr_id}/pull", post(repo_pull))
+        .route("/{id}/repos/{wr_id}/merge-base", post(repo_merge_base))
+        .route("/{id}/repos/{wr_id}/push", post(repo_push))
         .route("/{id}/tasks", post(link_task))
         .route("/{id}/tasks/{task_id}", delete(unlink_task))
         .route("/{id}/issues", post(link_issue).delete(unlink_issue))
@@ -627,6 +631,46 @@ async fn repo_sync(
         .await
         .map_err(error_status)?;
     Ok(Json(json!(sync)))
+}
+
+/// A workspace's and one of its repos' ids from the path. The action routes
+/// map their errors by kind rather than through [`error_status`], whose match
+/// on the message would turn git's own "not found" into a 404.
+fn workspace_repo_ids(id: &str, wr_id: &str) -> ApiResult<(Uuid, Uuid)> {
+    let id = parse_uuid(id).ok_or_else(ApiError::not_found)?;
+    let wr_id = parse_uuid(wr_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace repo not found"))?;
+    Ok((id, wr_id))
+}
+
+/// Fast-forwards a workspace repo's branch to its remote branch.
+async fn repo_pull(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
+    let result = service::pull_workspace_repo(&state, id, wr_id).await?;
+    Ok(Json(json!(result)))
+}
+
+/// Merges the base branch into a workspace repo's branch, without pushing.
+async fn repo_merge_base(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
+    let result = service::merge_base_into_workspace_repo(&state, id, wr_id).await?;
+    Ok(Json(json!(result)))
+}
+
+/// Pushes a workspace repo's branch.
+async fn repo_push(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
+    let result = service::push_workspace_repo(&state, id, wr_id).await?;
+    Ok(Json(json!(result)))
 }
 
 #[derive(Deserialize)]

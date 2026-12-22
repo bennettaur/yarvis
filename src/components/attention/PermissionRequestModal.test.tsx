@@ -2,7 +2,7 @@ import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createElement } from "react";
 import type { PermissionDecision, PermissionRequest } from "../../lib/attention";
 import * as attention from "../../lib/attention";
-import { mountForInteraction } from "../../test/render";
+import { mountForInteraction, waitFor } from "../../test/render";
 import PermissionRequestModal from "./PermissionRequestModal";
 
 const REQUEST: PermissionRequest = {
@@ -83,6 +83,13 @@ describe("PermissionRequestModal", () => {
     expect(text).toContain("Clean the build output");
     expect(text).toContain("The build folder is stale");
     expect(text).toContain("/Users/me/ws/fix-the-api");
+  });
+
+  it("puts Deny first, apart from Approve", async () => {
+    queue = [REQUEST];
+    const host = await mount();
+    expect(button(host, "Deny").parentElement?.firstElementChild?.textContent).toBe("Deny");
+    expect(button(host, "Approve").parentElement?.textContent).not.toContain("Deny");
   });
 
   it("shows the purpose a call to a Yarvis tool gives", async () => {
@@ -202,6 +209,38 @@ describe("PermissionRequestModal", () => {
     expect(text).toContain("Runs outside the sandbox");
     expect(text).toContain('"dangerouslyDisableSandbox": true');
     expect(text).toContain('"timeout": 600000');
+  });
+
+  it("ignores Escape and close clicks until armed when it opened on its own", async () => {
+    queue = [REQUEST];
+    const mounted = await mountForInteraction(
+      createElement(PermissionRequestModal, {
+        sessionKey: REQUEST.sessionKey,
+        title: "Fix the API",
+        onClose: () => closed++,
+        onGoToSession: () => wentToSession++,
+        armingMs: 1_000,
+      }),
+      0,
+    );
+    unmount = mounted.unmount;
+    const close = () => mounted.host.querySelector<HTMLButtonElement>('[aria-label="Close"]');
+    await waitFor(() => close() !== null, "the dialog");
+    await waitFor(() => document.activeElement?.getAttribute("role") === "dialog", "focus");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    close()?.click();
+    mounted.host
+      .querySelector<HTMLButtonElement>('[aria-label="Close permission request"]')
+      ?.click();
+    expect(closed).toBe(0);
+
+    await waitFor(() => close()?.disabled === false, "arming");
+    // The key listener is swapped in an effect, just after the buttons enable.
+    await waitFor(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      return closed > 0;
+    }, "Escape to close it");
   });
 
   describe("an AskUserQuestion prompt", () => {

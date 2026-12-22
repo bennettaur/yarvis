@@ -51,6 +51,10 @@ final class WorkspaceDetailModel {
     /// False while the header shows only what the list row knew.
     private(set) var detailLoaded = false
     var showArchive = false
+    var showLinkWork = false
+    /// Archive was picked from the list before the detail loaded: the sheet
+    /// waits for it, so it offers the linked issues to close.
+    private var archiveWhenLoaded = false
 
     // Agent: see WorkspaceDetailModel+Agent.swift.
     var agent = WorkspaceAgentState()
@@ -224,10 +228,16 @@ final class WorkspaceDetailModel {
             loadError = nil
             ensureSurface()
             afterDetailLoad()
+            if archiveWhenLoaded {
+                archiveWhenLoaded = false
+                if !fresh.isArchived { showArchive = true }
+            }
             if changedStatus { await page?.refresh(background: true) }
         } catch {
             guard !stopped, generation == detailGeneration else { return }
             if !background || !detailLoaded { loadError = error.localizedDescription }
+            // An archive asked for from the list shouldn't pop up on a much later Retry.
+            if !detailLoaded { archiveWhenLoaded = false }
         }
     }
 
@@ -287,6 +297,12 @@ final class WorkspaceDetailModel {
         } catch {
             if !stopped { worktreeListingFailed = true }
         }
+    }
+
+    /// The Retry beside a failed Changes or All files list.
+    func retrySide() {
+        sideError = nil
+        spawn { await self.refreshSide() }
     }
 
     private func refreshSide() async {
@@ -527,6 +543,15 @@ final class WorkspaceDetailModel {
         }
     }
 
+    /// Opens the archive sheet, once the detail has loaded.
+    func requestArchive() {
+        if detailLoaded {
+            if let detail, !detail.isArchived { showArchive = true }
+        } else {
+            archiveWhenLoaded = true
+        }
+    }
+
     /// Starts the archive. Returns the failure, or nil.
     func archive(_ request: ArchiveRequest) async -> String? {
         var failure: String?
@@ -553,6 +578,20 @@ final class WorkspaceDetailModel {
         }
     }
 
+    /// Runs a pull, base merge or push and takes the counts it answers with.
+    /// Returns what to show beside the buttons: the result, or why it failed.
+    func runRepoAction(repo workspaceRepoId: String, _ action: WorkspaceRepoAction) async -> SyncActionNote {
+        do {
+            let result = try await app.withFreshCode { [client = self.client, id = self.id] in
+                try await client.runWorkspaceRepoAction(id: id, repo: workspaceRepoId, action)
+            }
+            if !stopped { sync[workspaceRepoId] = result.sync }
+            return SyncActionNote(text: result.message, tone: result.conflictCount > 0 ? .warning : .ok)
+        } catch {
+            return SyncActionNote(text: error.localizedDescription, tone: .error)
+        }
+    }
+
     /// Links a PR by number. Returns the failure, or nil.
     func linkPr(repo workspaceRepoId: String, input: String) async -> String? {
         guard let number = parsePrNumberInput(input) else { return "Enter a PR number, such as 123." }
@@ -573,6 +612,28 @@ final class WorkspaceDetailModel {
                 await self.reloadAfterChange(list: false)
             }
         }
+    }
+
+    /// Links a task. Returns the failure, or nil.
+    func linkTask(_ taskId: String) async -> String? {
+        var failure: String?
+        if await perform({ failure = $0 }, { [client = self.client, id = self.id] in
+            try await client.linkWorkspaceTask(id: id, taskId: taskId)
+        }) {
+            await reloadAfterChange(list: false)
+        }
+        return failure
+    }
+
+    /// Links a GitHub or JIRA issue. Returns the failure, or nil.
+    func linkIssue(_ input: LinkIssueInput) async -> String? {
+        var failure: String?
+        if await perform({ failure = $0 }, { [client = self.client, id = self.id] in
+            try await client.linkWorkspaceIssue(id: id, input)
+        }) {
+            await reloadAfterChange(list: false)
+        }
+        return failure
     }
 
     func trackCurrentBranch(repo workspaceRepoId: String) {

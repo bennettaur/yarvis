@@ -60,6 +60,8 @@ export const SUITES: Record<string, Suite> = {
       "./src/lib/repos.test.ts",
       // Reads the server's copy of the omni prompt.
       "./src/omni/prompt.test.ts",
+      // Reads the approval key file and the workflow that uses it.
+      "./scripts/approvals/approval.test.ts",
     ],
   },
 };

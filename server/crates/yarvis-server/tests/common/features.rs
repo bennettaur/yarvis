@@ -1,4 +1,4 @@
-//! For tests of the routes: an app with the app data on a fresh schema and a
+//! For tests of the routes: an app on a fresh, migrated database and a
 //! device holding every scope, and requests by the route's own path
 //! (`/api/events`), sent where clients send them (`/api/sidecar/api/events`).
 
@@ -13,6 +13,20 @@ use yarvis_server::auth::{Scope, create_device};
 use yarvis_server::config::Config;
 use yarvis_server::{AppState, app};
 
+/// Where a test's repo `name` would be cloned: in a temp folder named after
+/// the test's own database, so no two tests share a clone. The server reads
+/// and writes this path, and a folder left at a fixed one makes every later
+/// test's clone look tampered with. Nothing is created here.
+pub fn clone_path(db: &PgPool, name: &str) -> String {
+    let options = db.connect_options();
+    let database = options.get_database().expect("a database of its own");
+    std::env::temp_dir()
+        .join(format!("yarvis-test-clones-{database}"))
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
 pub struct Api {
     pub state: AppState,
     /// A device with every scope.
@@ -21,7 +35,7 @@ pub struct Api {
 
 impl Api {
     pub async fn new() -> Self {
-        let (store, db) = tokio::join!(super::test_store(), yarvis_db::testing::db());
+        let (store, db) = yarvis_server::store::testing::store_and_db().await;
         Self::on(store, db).await
     }
 

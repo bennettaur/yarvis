@@ -50,9 +50,10 @@ fn open_at(head_sha: &str) -> PrStateCheck {
 async fn register_repo(api: &Api, playbooks: serde_json::Value) {
     sqlx::query(
         "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path, playbooks)
-         VALUES ('api', 'acme', 'api', 'git@github.com:acme/api.git', '/tmp/acme-api', $1)",
+         VALUES ('api', 'acme', 'api', 'git@github.com:acme/api.git', $2, $1)",
     )
     .bind(playbooks)
+    .bind(crate::common::features::clone_path(api.db(), "api"))
     .execute(api.db())
     .await
     .unwrap();
@@ -1025,4 +1026,118 @@ async fn shows_the_ship_state_with_the_log_fenced() {
             .unwrap()
             .starts_with("<recalled-content-")
     );
+}
+
+// marking a PR safe to ship
+
+#[tokio::test]
+async fn marks_the_pr_safe_to_ship_at_its_current_head_and_clears_it() {
+    let api = Api::new().await;
+    let s = ship_at(&api, ShipStage::Ci).await;
+    let marked = mark_safe_to_ship(
+        api.db(),
+        s.id,
+        &open_at("abc123"),
+        ts("2026-11-23T10:00:00.000Z"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let safe = marked.ship.unwrap().safe_to_ship.unwrap();
+    assert_eq!(safe.head_sha, "abc123");
+    assert_eq!(safe.at, "2026-11-23T10:00:00.000Z");
+
+    let cleared = clear_safe_to_ship(api.db(), s.id).await.unwrap().unwrap();
+    assert_eq!(cleared.ship.unwrap().safe_to_ship, None);
+}
+
+#[tokio::test]
+async fn wont_mark_a_stream_that_isnt_shipping_has_shipped_or_cant_read_the_pr() {
+    let api = Api::new().await;
+    let refusal = |r: Result<Option<WorkStream>, ShipUpdateError>| match r {
+        Err(ShipUpdateError::Refused(m)) => m,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    let plain = create_stream(api.db(), CreateStreamInput::new("not shipping"))
+        .await
+        .unwrap();
+    let now = ts("2026-11-23T10:00:00.000Z");
+    assert!(
+        refusal(mark_safe_to_ship(api.db(), plain.id, &open_at("abc123"), now).await)
+            .contains("isn't shipping")
+    );
+    let shipped = ship_at(&api, ShipStage::Done).await;
+    assert!(
+        refusal(mark_safe_to_ship(api.db(), shipped.id, &open_at("abc123"), now).await)
+            .contains("finished")
+    );
+    let s = ship_at(&api, ShipStage::Ci).await;
+    let unreadable = check(Err("no token".into()));
+    assert!(
+        refusal(mark_safe_to_ship(api.db(), s.id, &unreadable, now).await)
+            .contains("couldn't read")
+    );
+    assert_eq!(reread(&api, s.id).await.ship.unwrap().safe_to_ship, None);
+    assert!(
+        mark_safe_to_ship(api.db(), Uuid::new_v4(), &open_at("abc123"), now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn takes_a_safe_to_ship_mark_at_the_current_head_in_place_of_the_review_gate() {
+    let api = Api::new().await;
+    register_repo(&api, json!({ "reviewBeforeMerge": "Two approvals" })).await;
+    let s = ship_at(&api, ShipStage::StagingTest).await;
+    let now = ts("2026-11-23T10:00:00.000Z");
+    mark_safe_to_ship(api.db(), s.id, &open_at("abc123"), now)
+        .await
+        .unwrap();
+    let marked = reread(&api, s.id).await;
+
+    let pushed = run(
+        &api,
+        &marked,
+        done(ShipStage::StagingTest),
+        opts(Some(open_at("def456")), None),
+    )
+    .await;
+    assert!(pushed.unwrap_err().contains("hasn't been checked"));
+
+    let moved = run(
+        &api,
+        &marked,
+        done(ShipStage::StagingTest),
+        opts(Some(open_at("abc123")), None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved.stage, ShipStage::Merge);
+}
+
+#[tokio::test]
+async fn drops_a_safe_to_ship_mark_once_it_sees_a_push() {
+    let api = Api::new().await;
+    let s = ship_at(&api, ShipStage::StagingTest).await;
+    let now = ts("2026-11-23T10:00:00.000Z");
+    mark_safe_to_ship(api.db(), s.id, &open_at("abc123"), now)
+        .await
+        .unwrap();
+    let marked = reread(&api, s.id).await;
+
+    // A gate check reads the PR's head on a log-only report.
+    run(
+        &api,
+        &marked,
+        ShipUpdateInput {
+            review_gate: Some(met()),
+            ..ShipUpdateInput::new(ShipStage::StagingTest)
+        },
+        opts(Some(open_at("def456")), None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reread(&api, s.id).await.ship.unwrap().safe_to_ship, None);
 }

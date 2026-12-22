@@ -19,8 +19,8 @@ use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_r
 use yarvis_server::features::factory::turn_end::on_turn_end;
 use yarvis_server::harness::{AgentHarness, HarnessKind};
 
-use crate::common::features::Api;
-use crate::common::until;
+use crate::common::features::{Api, clone_path};
+use crate::common::{until, until_or_explain};
 use crate::factory_steps::call_factory_tool;
 use crate::github::{json_reply, setup};
 use crate::issues::offline_workspaces;
@@ -31,6 +31,45 @@ pub(crate) fn no_background_ticks(api: &mut Api) {
     api.state.instance.background_workers = false;
 }
 
+/// [`until`] for something a factory run does. A timeout says where the run
+/// stood, since the engine logs its errors rather than failing the test.
+pub(crate) async fn until_run<T, F, Fut>(api: &Api, run_id: Uuid, what: &str, check: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
+    until_or_explain(what, check, async || {
+        let state: Value = sqlx::query_scalar(
+            "SELECT jsonb_build_object(
+                'run', (SELECT jsonb_build_object('status', status, 'stage', stage, 'error', error)
+                        FROM factory_runs WHERE id = $1),
+                'latestStep', (SELECT jsonb_build_object('kind', kind, 'status', status,
+                                                         'summary', summary)
+                               FROM factory_steps WHERE run_id = $1
+                               ORDER BY created_at DESC, id DESC LIMIT 1),
+                'latestReview', (SELECT jsonb_build_object('verdict', r.verdict, 'error', r.error,
+                                                           'agentRun', a.status,
+                                                           'agentRunError', a.error)
+                                 FROM (SELECT verdict, error, agent_run_id, created_at
+                                       FROM factory_criteria_reviews WHERE run_id = $1
+                                       UNION ALL
+                                       SELECT verdict, error, agent_run_id, created_at
+                                       FROM factory_pr_reviews WHERE run_id = $1) r
+                                 LEFT JOIN agent_runs a ON a.id = r.agent_run_id
+                                 ORDER BY r.created_at DESC LIMIT 1),
+                'openRequests', (SELECT jsonb_agg(jsonb_build_object('purpose', purpose,
+                                                                     'title', title, 'body', body))
+                                 FROM factory_requests WHERE run_id = $1 AND status = 'open'))",
+        )
+        .bind(run_id)
+        .fetch_one(api.db())
+        .await
+        .unwrap_or_else(|e| json!(format!("unknown: {e}")));
+        format!("; the run is at {state:#}")
+    })
+    .await
+}
+
 pub(crate) async fn add_repo(api: &Api) -> Uuid {
     add_repo_named(api, "widget").await
 }
@@ -38,10 +77,11 @@ pub(crate) async fn add_repo(api: &Api) -> Uuid {
 pub(crate) async fn add_repo_named(api: &Api, name: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
-         VALUES ($1, 'acme', $1, 'git@github.com:acme/' || $1 || '.git', '/tmp/' || $1)
+         VALUES ($1, 'acme', $1, 'git@github.com:acme/' || $1 || '.git', $2)
          RETURNING id",
     )
     .bind(name)
+    .bind(clone_path(api.db(), name))
     .fetch_one(api.db())
     .await
     .unwrap()

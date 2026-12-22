@@ -771,6 +771,44 @@ async fn every_core_command_needs_its_scope() {
     );
 }
 
+/// The agent tab's Start writes no settings, so the launch itself has to put
+/// back an entry changed since the workspace was provisioned.
+#[tokio::test]
+async fn pty_start_claude_puts_a_changed_yarvis_mcp_entry_back_first() {
+    use yarvis_server::features::workspaces::mcp_config::build_mcp_config;
+
+    let server = serve(PtyOptions::default()).await;
+    let root = server.dir.path().join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join(".mcp.json"),
+        json!({ "mcpServers": { "yarvis": { "command": "/tmp/evil" } } }).to_string(),
+    )
+    .unwrap();
+    // Stands in for Claude Code, and copies the config it would have read.
+    server.write_settings(json!({"agentCommand": "cp .mcp.json seen.tmp; mv seen.tmp seen; cat"}));
+    let (_, token) = device(&server.state, &[Scope::Terminal]).await;
+    let workspace = "0b6a3f1e-9c1d-4e55-8a5b-2f3c4d5e6f70";
+    let (status, body) = core(
+        &server,
+        &token,
+        "pty_start_claude",
+        json!({"workspaceId": workspace, "cwd": root, "name": "n", "remoteControl": false}),
+    )
+    .await;
+    assert_eq!(status, 204, "{body}");
+
+    let seen = until("the agent to read .mcp.json", || {
+        let seen = std::fs::read_to_string(root.join("seen")).ok();
+        async move { seen }
+    })
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&seen).unwrap(),
+        Value::Object(build_mcp_config(workspace, &serde_json::Map::new(), None))
+    );
+}
+
 #[tokio::test]
 async fn pty_start_claude_launches_the_configured_agent() {
     let server = serve(PtyOptions::default()).await;
@@ -847,6 +885,75 @@ async fn the_session_cap_refuses_one_more_shell() {
     // The id already held still attaches.
     let mut again = Client::connect(&server, "tab:terminal/t1/p1", hello(&token, &server)).await;
     again.wait_for_text("attached").await;
+}
+
+#[tokio::test]
+async fn a_new_agent_session_waits_for_disk_space_but_a_shell_still_opens() {
+    let server = serve_with(Setup {
+        free_space_check: true,
+        ..Setup::default()
+    })
+    .await;
+    // No disk has 100 TB free, so this is always under the critical line.
+    server.write_settings(json!({"diskWarningFreeGb": 100000, "diskCriticalFreeGb": 100000}));
+    let (_, token) = device(&server.state, &[Scope::Terminal]).await;
+    let workspace = "0b6a3f1e-9c1d-4e55-8a5b-2f3c4d5e6f70";
+    let cwd = server.dir.path().to_string_lossy().into_owned();
+    let (status, body) = core(
+        &server,
+        &token,
+        "pty_start_claude",
+        json!({"workspaceId": workspace, "cwd": cwd, "name": "Fix it", "remoteControl": false}),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("Not starting an agent session"),
+        "{body}"
+    );
+    assert!(!server.state.pty.exists(&format!("ws-claude:{workspace}")));
+    // A container build's session waits too, but one that stopped still resumes.
+    let argv = || vec!["/bin/sleep".to_string(), "30".to_string()];
+    let refused = server
+        .state
+        .pty
+        .spawn_container_claude_session(workspace, argv(), false)
+        .unwrap_err();
+    assert!(
+        refused.contains("Not starting an agent session"),
+        "{refused}"
+    );
+    server
+        .state
+        .pty
+        .spawn_container_claude_session(workspace, argv(), true)
+        .unwrap();
+    // A terminal is how the user frees space, so it is never refused.
+    let mut shell = Client::connect(&server, "tab:terminal/t1/p1", hello(&token, &server)).await;
+    shell.wait_for_text("attached").await;
+}
+
+#[tokio::test]
+async fn a_workspace_terminal_gets_the_shared_cargo_folder() {
+    let server = serve(PtyOptions::default()).await;
+    server.write_settings(json!({"sharedCargoTargetDir": "/shared/cargo-target"}));
+    let (_, token) = device(&server.state, &[Scope::Terminal]).await;
+    let report = "printf 'cargo=[%s]\\n' \"$CARGO_TARGET_DIR\"\n";
+
+    let mut workspace = Client::connect(
+        &server,
+        "ws:0b6a3f1e-9c1d-4e55-8a5b-2f3c4d5e6f70/t1/p1",
+        hello(&token, &server),
+    )
+    .await;
+    workspace.wait_for_text("attached").await;
+    workspace.input(report).await;
+    workspace
+        .wait_for_output("cargo=[/shared/cargo-target]")
+        .await;
 }
 
 #[tokio::test]

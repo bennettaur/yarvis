@@ -152,11 +152,13 @@ say so in its own `permissions:` block, where review can see it — and its
 actions are pinned to commit SHAs, with the ref they were resolved from in a
 trailing comment. `nightly.yml`
 and `codeql.yml` follow neither convention yet. `verify.yml` is the one
-workflow that writes: it runs on PR comments, as the default branch's copy,
+workflow that merges: it runs on PR comments, as the default branch's copy,
 checks out no PR code, and acts through the yarvis GitHub App to set the
 verification status, approve and turn on auto-merge. Keep it that way, since
 it holds write access on a public repo; see `docs/development.md` ("Verifying a
-PR for merge"). A pre-commit
+PR for merge"). `signed-approval.yml` checks approvals signed with a hardware
+key. It also runs the default branch's copy and no PR code, and it may only set
+a commit status; see "Signed approvals" there. A pre-commit
 hook (lefthook, installed via the `prepare` script) mirrors the biome and Rust
 checks on staged files — `cargo clippy` blocks the commit if it fails since it
 has no safe autofix.
@@ -272,10 +274,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `src/test/render.tsx`'s `renderToHtml`.
 - Server tests that touch storage hit a real Postgres. `Api::new()` in
   `server/crates/yarvis-server/tests/common/features.rs` is the pattern: each
-  test gets a fresh, migrated schema in `TEST_DATABASE_URL`
-  (`yarvis_db::testing::db`) and a device holding every scope, and sends
-  requests where clients send them (`/api/sidecar/api/...`). Anything stored in
-  `settings.json` is not in Postgres, so a fresh schema doesn't reset it:
+  test gets a fresh, migrated database, cloned from a template and dropped
+  when the test ends (`yarvis_db::testing::cloned_database`), and a device
+  holding every scope, and sends requests where clients send them
+  (`/api/sidecar/api/...`). The clone isn't the database
+  `TEST_DATABASE_URL` names, so a second connection to it takes the pool's own
+  `connect_options()`. A test that runs migrations, or opens several stores or
+  the binary on one schema, uses `new_schema()`, which is in
+  `TEST_DATABASE_URL`. Anything stored in
+  `settings.json` is not in Postgres, so a fresh database doesn't reset it:
   `yarvis_server::testing::state` gives each test its own `settings.json` in
   a temp folder, so a test never writes the user's real one.
 - Tests wait on the thing they assert, never on a fixed delay. CI runners are
@@ -882,6 +889,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the page writes, not from decision memory: a chat turn and a pass's own
   `ask_user` question can both add decision memories, and neither is the user
   approving a tool.
+- A pop-up that opens on its own ignores clicks and Escape until armed, and
+  focuses the dialog, never a button (`src/lib/useArmed.ts`), so input already
+  on its way can't answer it.
 - A list a tab shows is read through `lib/resourceCache`, not fetched into local
   state on mount. `App` renders one panel at a time (the Chat tab aside, kept
   mounted so a turn outlives the switch), so a tab switch unmounts a page

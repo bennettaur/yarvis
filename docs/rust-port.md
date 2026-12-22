@@ -36,7 +36,7 @@ this file.
 
 | What | Where |
 | --- | --- |
-| App data (the old Drizzle schema): pool, migrations, test schemas, `Timestamp` | `server/crates/yarvis-db` |
+| App data (the old Drizzle schema): pool, migrations, test databases, `Timestamp` | `server/crates/yarvis-db` |
 | LLM providers, tool loop, streaming, embeddings (replaces the AI SDK) | `server/crates/yarvis-llm` |
 | A feature's service and routes (the old `sidecar/src/<module>/`) | `server/crates/yarvis-server/src/features/<module>.rs`, or a folder for a big one |
 | Its tests | `server/crates/yarvis-server/tests/app/<module>.rs`, added to `tests/app/main.rs` |
@@ -269,10 +269,10 @@ TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test mise exec -- cargo test 
 TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test mise exec -- cargo test --all-targets --no-fail-fast
 ```
 
-The test role must be able to create databases (the migration tests need a
-`public` schema of their own). In Claude Code's sandbox, the tests that bind a
-Unix socket or open a PTY fail with "Operation not permitted"; that is the
-sandbox, not the code.
+The test role must be able to create databases, since each test gets a clone
+of a migrated template ("Test database" in `docs/development.md`). In Claude
+Code's sandbox, the tests that bind a Unix socket or open a PTY fail with
+"Operation not permitted"; that is the sandbox, not the code.
 
 ## Status
 
@@ -307,9 +307,6 @@ moved it. The workstreams' differences are in `docs/rust-port/notes/`.
 
 ## Optimizations noticed, not taken
 
-- Each test creates a schema and runs the 1,500-line baseline (~100 ms).
-  Cloning a migrated template database (`CREATE DATABASE ... TEMPLATE`) per
-  test binary and handing out schemas from a pool would cut that.
 - `features` lives in the `yarvis-server` crate. If incremental builds get
   slow as modules land, split the big modules (workspaces, review workspaces,
   PR) into crates of their own.

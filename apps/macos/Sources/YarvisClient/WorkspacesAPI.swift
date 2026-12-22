@@ -78,6 +78,20 @@ extension YarvisClient {
         try await send("POST", Self.workspacePath(id, "/agent/stop"))
     }
 
+    public func linkWorkspaceTask(id: String, taskId: String) async throws {
+        try await send("POST", Self.workspacePath(id, "/tasks"), body: .object(["taskId": .string(taskId)]))
+    }
+
+    public func linkWorkspaceIssue(id: String, _ input: LinkIssueInput) async throws {
+        try await send("POST", Self.workspacePath(id, "/issues"), body: .object([
+            "provider": .string(input.provider),
+            "sourceKey": .string(input.sourceKey),
+            "externalId": .string(input.externalId),
+            "title": input.title.map(JSONValue.string) ?? .null,
+            "url": input.url.map(JSONValue.string) ?? .null,
+        ]))
+    }
+
     public func unlinkWorkspaceTask(id: String, taskId: String) async throws {
         try await send("DELETE", Self.workspacePath(id, "/tasks/\(encodePathSegment(taskId))"))
     }
@@ -156,6 +170,13 @@ extension YarvisClient {
     /// Runs a git fetch on the server, so it is slow; poll it gently.
     public func workspaceSync(id: String, repo workspaceRepoId: String) async throws -> SyncStatus {
         try await get(SyncStatus.self, Self.repoPath(id, workspaceRepoId, "/sync"))
+    }
+
+    /// Pulls (fast-forward only), merges the base into, or pushes a repo's
+    /// branch. A refusal throws with the server's reason; a conflicted merge
+    /// returns, with the conflicts listed.
+    public func runWorkspaceRepoAction(id: String, repo workspaceRepoId: String, _ action: WorkspaceRepoAction) async throws -> RepoActionResult {
+        try await post(RepoActionResult.self, Self.repoPath(id, workspaceRepoId, "/\(action.rawValue)"))
     }
 
     // MARK: PRs

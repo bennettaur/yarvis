@@ -1,7 +1,7 @@
 //! Shared by the integration tests: an app on a store of its own (a fresh
-//! schema in `TEST_DATABASE_URL`), requests
-//! through `oneshot`, and the account's setup and sign-in, with TOTP codes
-//! computed from the secret setup returns.
+//! database beside `TEST_DATABASE_URL`'s), requests through `oneshot`, and the
+//! account's setup and sign-in, with TOTP codes computed from the secret setup
+//! returns.
 
 #![allow(dead_code)]
 
@@ -33,7 +33,7 @@ pub const ORIGIN: &str = "http://localhost:7878";
 /// The passphrase [`Harness::setup`] signs up with.
 pub const PASSPHRASE: &str = "correct horse battery staple";
 
-/// A migrated store on a fresh schema.
+/// A migrated store on a fresh database.
 pub async fn test_store() -> Store {
     testing::store().await
 }
@@ -329,7 +329,20 @@ pub fn base32_decode(text: &str) -> Vec<u8> {
 pub const WAIT: Duration = Duration::from_secs(15);
 
 /// Polls `check` until it returns `Some`, failing the test after [`WAIT`].
-pub async fn until<T, F, Fut>(what: &str, mut check: F) -> T
+pub async fn until<T, F, Fut>(what: &str, check: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
+    until_or_explain(what, check, async || String::new()).await
+}
+
+/// [`until`], adding what `explain` returns to a timeout's message.
+pub async fn until_or_explain<T, F, Fut>(
+    what: &str,
+    mut check: F,
+    explain: impl AsyncFnOnce() -> String,
+) -> T
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Option<T>>,
@@ -339,10 +352,9 @@ where
         if let Some(value) = check().await {
             return value;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for {what}{}", explain().await);
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }

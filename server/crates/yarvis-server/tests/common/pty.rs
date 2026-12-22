@@ -28,6 +28,9 @@ pub struct Setup {
     pub ssh_agent: SshAgentConfig,
     /// What the secrets store holds at the start. Empty when unset.
     pub secrets: Option<Arc<MemoryBackend>>,
+    /// Turns on the free-space gate on new agent sessions, which tests
+    /// otherwise skip so a full runner disk can't fail them.
+    pub free_space_check: bool,
     /// A folder inside the temp dir to hold the data dir and `settings.json`,
     /// so a test can put a space in the settings file's path.
     pub data_dir_name: Option<&'static str>,
@@ -57,10 +60,7 @@ pub async fn serve_with(setup: Setup) -> Server {
     };
     config.ssh_agent = setup.ssh_agent;
     let secrets = setup.secrets.unwrap_or_else(MemoryBackend::empty);
-    let (store, db) = tokio::join!(
-        yarvis_server::store::testing::store(),
-        yarvis_db::testing::db()
-    );
+    let (store, db) = yarvis_server::store::testing::store_and_db().await;
     let mut state = yarvis_server::testing::state_with_secrets(config, store, secrets.clone());
     if setup.data_dir_name.is_some() {
         state.settings = yarvis_server::settings::SettingsStore::new(
@@ -91,6 +91,7 @@ pub async fn serve_with(setup: Setup) -> Server {
     state
         .pty
         .set_server_ssh_agent(yarvis_server::ssh_agent::socket_path(&state));
+    state.pty.set_free_space_check(setup.free_space_check);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = app(state.clone());

@@ -1,0 +1,152 @@
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { createElement } from "react";
+import type { PrSummary } from "../../lib/pr/types";
+import { clearResourceCache } from "../../lib/resourceCache";
+import { mountForInteraction, waitFor } from "../../test/render";
+import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
+import MergeQueueSection from "./MergeQueueSection";
+
+interface SentRequest {
+  path: string;
+  body: Record<string, unknown> | null;
+}
+
+const sent: SentRequest[] = [];
+let mergeReply: unknown = null;
+
+const HEAD_1 = "1".repeat(40);
+const HEAD_2 = "2".repeat(40);
+
+const entry = (number: number, headSha: string, over: Record<string, unknown> = {}) => ({
+  number,
+  title: `pr ${number}`,
+  url: `https://github.com/o/r/pull/${number}`,
+  owner: "o",
+  repo: "r",
+  author: "me",
+  draft: false,
+  state: "open",
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: "2026-01-01T00:00:00Z",
+  baseRef: "main",
+  headSha,
+  mergeMethod: "SQUASH",
+  ready: true,
+  blockers: [],
+  ...over,
+});
+
+const queue = {
+  truncated: false,
+  entries: [
+    entry(1, HEAD_1),
+    entry(2, HEAD_2),
+    entry(3, "3".repeat(40), {
+      ready: false,
+      blockers: [
+        {
+          kind: "unsigned_commits",
+          label: "2 unsigned commits on a branch that requires signed commits",
+        },
+        { kind: "stacked", label: "Stacked on #1, which hasn't merged" },
+      ],
+      stackedOn: 1,
+    }),
+  ],
+};
+
+// The transport is stubbed rather than lib/pr/github, so the paths and bodies
+// the client builds stay under test.
+stubSidecarApi({
+  sidecarFetch: async (path: string, init: RequestInit = {}) => {
+    sent.push({ path, body: init.body ? JSON.parse(String(init.body)) : null });
+    const body = path === "/api/github/merge-queue/merge" ? mergeReply : queue;
+    return new Response(JSON.stringify(body), { status: 200 });
+  },
+});
+
+let unmount = () => {};
+const opened: PrSummary[] = [];
+let mergedCalls = 0;
+
+beforeEach(() => {
+  sent.length = 0;
+  opened.length = 0;
+  mergedCalls = 0;
+  clearResourceCache();
+});
+
+afterEach(() => unmount());
+afterAll(() => {
+  clearResourceCache();
+  resetSidecarApi();
+});
+
+async function mount() {
+  const mounted = await mountForInteraction(
+    createElement(MergeQueueSection, {
+      onReview: (pr: PrSummary) => opened.push(pr),
+      onMerged: () => {
+        mergedCalls++;
+      },
+    }),
+  );
+  unmount = mounted.unmount;
+  await waitFor(() => (mounted.host.textContent ?? "").includes("pr 1"), "the queue");
+  return mounted.host;
+}
+
+const button = (host: HTMLElement, label: string) =>
+  [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+
+describe("MergeQueueSection", () => {
+  it("lists the ready PRs and says what holds up the rest", async () => {
+    const host = await mount();
+    const text = host.textContent ?? "";
+    expect(text).toContain("Ready to merge 2");
+    expect(text).toContain("Not ready 1");
+    expect(text).toContain("2 unsigned commits on a branch that requires signed commits");
+    expect(text).toContain("Stacked on #1, which hasn't merged");
+    expect(button(host, "Merge all 2")).toBeDefined();
+  });
+
+  it("merges the ready PRs in order, pinned to their heads, once confirmed", async () => {
+    mergeReply = {
+      merged: [{ owner: "o", repo: "r", number: 1 }],
+      stopped: { owner: "o", repo: "r", number: 2, reason: "Checks failing" },
+    };
+    const host = await mount();
+
+    button(host, "Merge all 2")?.click();
+    await waitFor(() => button(host, "Merge") !== undefined, "the confirmation");
+    expect(sent.some((s) => s.path === "/api/github/merge-queue/merge")).toBe(false);
+
+    button(host, "Merge")?.click();
+    await waitFor(() => (host.textContent ?? "").includes("Stopped at #2"), "the result");
+    // The queue is read again after the run.
+    await waitFor(
+      () => sent.filter((s) => s.path === "/api/github/merge-queue").length >= 2,
+      "the refresh",
+    );
+
+    expect(sent.find((s) => s.path === "/api/github/merge-queue/merge")?.body).toEqual({
+      prs: [
+        { owner: "o", repo: "r", number: 1, headSha: HEAD_1 },
+        { owner: "o", repo: "r", number: 2, headSha: HEAD_2 },
+      ],
+    });
+    expect(host.textContent).toContain("Merged #1. Stopped at #2: Checks failing");
+    expect(mergedCalls).toBe(1);
+  });
+
+  it("opens a PR from its row", async () => {
+    const host = await mount();
+    const row = [...host.querySelectorAll("button")].find((b) =>
+      (b.textContent ?? "").includes("pr 3"),
+    );
+    row?.click();
+    expect(opened.map((p) => p.ref)).toEqual([
+      { provider: "github", owner: "o", repo: "r", number: 3 },
+    ]);
+  });
+});

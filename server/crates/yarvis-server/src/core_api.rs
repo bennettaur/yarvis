@@ -75,6 +75,8 @@ pub const COMMANDS: &[(&str, Scope)] = &[
     ("set_factory_in_flight_warning", Scope::Admin),
     ("set_factory_github_app_client_id", Scope::Admin),
     ("set_attention_animation", Scope::Admin),
+    ("set_disk_thresholds", Scope::Admin),
+    ("set_shared_cargo_target_dir", Scope::Admin),
     ("set_secret_backend", Scope::Admin),
     // A read, but admin-only: it names the database host and role.
     ("get_database_info", Scope::Admin),
@@ -315,6 +317,13 @@ struct Optional<T> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskThresholds {
+    warning_gb: Option<u64>,
+    critical_gb: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct Agent {
     name: Option<String>,
     command: Option<String>,
@@ -522,6 +531,21 @@ fn run(state: &AppState, command: &str, args: Value) -> Result<Option<Value>, Ap
         "set_channel_messaging" => {
             let Enabled { enabled } = parse(args)?;
             settings.set_channel_messaging(enabled).map_err(failed)?;
+            value(view())
+        }
+        "set_disk_thresholds" => {
+            let DiskThresholds {
+                warning_gb,
+                critical_gb,
+            } = parse(args)?;
+            settings
+                .set_disk_thresholds(warning_gb, critical_gb)
+                .map_err(failed)?;
+            value(view())
+        }
+        "set_shared_cargo_target_dir" => {
+            let Optional::<String> { value: v } = parse(args)?;
+            settings.set_shared_cargo_target_dir(v).map_err(failed)?;
             value(view())
         }
         "set_factory_lines" => {

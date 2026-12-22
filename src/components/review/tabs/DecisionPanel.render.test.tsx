@@ -176,6 +176,21 @@ describe("DecisionPanel", () => {
     await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
   });
 
+  it("sizes the drafted comments and the summary to their text", async () => {
+    const proto = HTMLTextAreaElement.prototype;
+    const original = Object.getOwnPropertyDescriptor(proto, "scrollHeight");
+    Object.defineProperty(proto, "scrollHeight", { configurable: true, get: () => 420 });
+    try {
+      const { host } = await mount();
+      await openRequestChanges(host);
+      expect(field(host, "Comment on Bump timeout").style.height).toBe("420px");
+      expect(field(host, "Review summary").style.height).toBe("420px");
+    } finally {
+      if (original) Object.defineProperty(proto, "scrollHeight", original);
+      else Reflect.deleteProperty(proto, "scrollHeight");
+    }
+  });
+
   it("posts the reviewer's own words, for a comment and for the summary", async () => {
     stubReview();
     const { host } = await mount();

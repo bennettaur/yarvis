@@ -20,8 +20,15 @@ struct WorkspaceDetailView: View {
             .sheet(isPresented: $model.showArchive) {
                 ArchiveSheet(model: model, detail: detail)
             }
+            .sheet(isPresented: $model.showLinkWork) {
+                LinkWorkSheet(model: model, detail: detail)
+            }
         } else if let error = model.loadError {
-            Text(error).foregroundStyle(.red).frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 8) {
+                Text(error).foregroundStyle(.red)
+                Button("Retry", action: model.reload)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -30,30 +37,42 @@ struct WorkspaceDetailView: View {
 
 // MARK: - Header
 
+/// The name, status and path, the agent and archive actions, then the repos,
+/// PRs and linked work. Rows wrap in a narrow window, and the lower half
+/// folds away for more room to work.
 private struct WorkspaceHeader: View {
     @Bindable var model: WorkspaceDetailModel
     let detail: WorkspaceDetail
+    @AppStorage("workspaces.headerCollapsed") private var collapsed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                WorkspaceNameHeading(name: detail.name, prNumber: detail.mainPrNumber, rename: model.rename)
-                WorkspaceStatusChip(status: detail.status)
-                AgentActivityIndicator(activity: model.page?.agentActivity[detail.id])
-                if detail.codeInContainer { InContainerChip() }
-                Spacer(minLength: 8)
-                Text(detail.rootPath)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                CopyButton(text: detail.rootPath, help: "Copy the workspace's path")
-            }
-            HStack(spacing: 8) {
-                if let error = model.agentError {
-                    Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Button { collapsed.toggle() } label: {
+                    Image(systemName: collapsed ? "chevron.right" : "chevron.down").frame(width: 12)
                 }
-                Spacer()
+                .buttonStyle(.borderless)
+                .help(collapsed ? "Show repos, PRs and linked work" : "Hide repos, PRs and linked work")
+                .accessibilityLabel(collapsed ? "Show details" : "Hide details")
+                FlowLayout(spacing: 8) {
+                    WorkspaceNameHeading(name: detail.name, prNumber: detail.mainPrNumber, rename: model.rename)
+                    WorkspaceStatusChip(status: detail.status)
+                    AgentActivityIndicator(activity: model.page?.agentActivity[detail.id])
+                    if detail.codeInContainer { InContainerChip() }
+                    HStack(spacing: 4) {
+                        Text(detail.rootPath)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                        CopyButton(text: detail.rootPath, help: "Copy the workspace's path")
+                    }
+                }
+            }
+            if let error = model.agentError {
+                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            FlowLayout(spacing: 8) {
                 if model.showsHarnessPicker {
                     Picker("Agent harness", selection: Binding(
                         get: { chosenHarness(model.agentConfig, picked: model.pickedHarness)?.id ?? "" },
@@ -68,25 +87,26 @@ private struct WorkspaceHeader: View {
                         .disabled(model.startingAgent)
                 }
                 if !detail.isArchived {
+                    Button("Link work…") { model.showLinkWork = true }
                     let label = archiveButtonLabel(detail)
                     Button(label) { model.showArchive = true }
                         .disabled(label == "Archiving…")
                 }
             }
-            if let note = model.agentConfigError {
-                Text(note).font(.caption).foregroundStyle(.secondary)
-            }
-            if !detail.repos.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+            if !collapsed {
+                if let note = model.agentConfigError {
+                    Text(note).font(.caption).foregroundStyle(.secondary)
+                }
+                if !detail.repos.isEmpty {
+                    FlowLayout(spacing: 6) {
                         ForEach(detail.repos) { RepoChip(model: model, repo: $0, hasCheckout: !detail.codeInContainer) }
                     }
                 }
+                if detail.isActive, !detail.readyRepos.isEmpty {
+                    PrBlock(model: model, detail: detail)
+                }
+                LinkedWorkRows(model: model, detail: detail)
             }
-            if detail.isActive, !detail.readyRepos.isEmpty {
-                PrBlock(model: model, detail: detail)
-            }
-            LinkedWorkRows(model: model, detail: detail)
             if let error = model.actionError {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
@@ -219,11 +239,16 @@ private struct RepoPrStatus: View {
     let model: WorkspaceDetailModel
     let repo: WorkspaceRepoDetail
     let showName: Bool
+    @State private var expanded = false
+
+    /// More folded PRs than this scroll, so the header leaves room for the tabs below.
+    private static let maxUnscrolledPrs = 6
 
     var body: some View {
         let prs = (repo.prs ?? []).filter { $0.prNumber != nil }
+        let (shown, folded) = foldPrs(prs)
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
+            FlowLayout(spacing: 6) {
                 if showName { Text(repo.repo.name).font(.caption.weight(.medium)) }
                 if prs.isEmpty {
                     Text(repo.prsPolledAt != nil ? "No PR yet" : "PR not polled yet")
@@ -237,6 +262,9 @@ private struct RepoPrStatus: View {
                         Chip(text: chip.text, color: chip.isPull ? .orange : .secondary)
                     }
                 }
+                if let sync = model.sync[repo.id] {
+                    SyncActionsControl(model: model, repo: repo, sync: sync)
+                }
                 if let checkedOut = branchDrift(model.sync[repo.id], tracked: repo.branch) {
                     Chip(text: "On \(checkedOut), tracking \(repo.branch)", color: .orange)
                     Button("Track current branch") { model.trackCurrentBranch(repo: repo.id) }
@@ -248,6 +276,35 @@ private struct RepoPrStatus: View {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
             }
+            rows(shown)
+            if !folded.isEmpty {
+                FlowLayout(spacing: 6) {
+                    Button(expanded ? "▾ Hide \(folded.count) PRs" : "▸ Show \(folded.count) more PRs") {
+                        expanded.toggle()
+                    }
+                    .controlSize(.small)
+                    ForEach(prGlanceCounts(folded), id: \.glance) { state in
+                        Text("\(state.glance.icon) \(state.count)")
+                            .font(.caption)
+                            .foregroundStyle(prGlanceColor(state.glance))
+                            .help("\(state.glance.label): \(state.count)")
+                            .accessibilityLabel("\(state.glance.label): \(state.count)")
+                    }
+                }
+                if expanded {
+                    if folded.count > Self.maxUnscrolledPrs {
+                        ScrollView { rows(folded).frame(maxWidth: .infinity, alignment: .leading) }
+                            .frame(height: 160)
+                    } else {
+                        rows(folded)
+                    }
+                }
+            }
+        }
+    }
+
+    private func rows(_ prs: [WorkspaceRepoPr]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             ForEach(prs, id: \.prNumber) { pr in
                 PrRow(model: model, repo: repo, pr: pr)
             }
@@ -276,10 +333,13 @@ private struct PrRow: View {
     var body: some View {
         let number = pr.prNumber ?? 0
         let state = pr.prState ?? "open"
-        HStack(spacing: 6) {
+        FlowLayout(spacing: 6) {
             Text("#\(number)").font(.caption.monospaced())
             Chip(text: state, color: prStateColor(state))
             if pr.isDraft == true { Chip(text: "draft") }
+            if let review = prReview(pr.reviewDecision) {
+                Chip(text: review.label, color: review.approved ? .green : .orange)
+            }
             if let head = pr.headBranch, head != repo.branch {
                 Text(head).font(.caption.monospaced()).foregroundStyle(.secondary)
             }
@@ -298,6 +358,55 @@ private struct PrRow: View {
                 .buttonStyle(.borderless).controlSize(.small)
         }
         .opacity(state.lowercased() == "closed" ? 0.6 : 1)
+    }
+}
+
+/// Pull, merge-base and push buttons for whichever directions have work, and
+/// what the last one did.
+private struct SyncActionsControl: View {
+    let model: WorkspaceDetailModel
+    let repo: WorkspaceRepoDetail
+    let sync: SyncStatus
+    @State private var busy: WorkspaceRepoAction?
+    @State private var note: SyncActionNote?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(syncActions(sync, branch: repo.branch, base: repo.baseBranch ?? "base"), id: \.label) { item in
+                Button(busy == item.action ? busyLabel(item.action) : item.label) { run(item.action) }
+                    .controlSize(.small)
+                    .disabled(busy != nil)
+                    .help(item.help)
+            }
+            if let note {
+                Text(note.text).font(.caption).foregroundStyle(color(note.tone))
+            }
+        }
+    }
+
+    private func busyLabel(_ action: WorkspaceRepoAction) -> String {
+        switch action {
+        case .pull: "Pulling…"
+        case .mergeBase: "Merging…"
+        case .push: "Pushing…"
+        }
+    }
+
+    private func color(_ tone: SyncActionNote.Tone) -> Color {
+        switch tone {
+        case .ok: .secondary
+        case .warning: .orange
+        case .error: .red
+        }
+    }
+
+    private func run(_ action: WorkspaceRepoAction) {
+        busy = action
+        note = nil
+        Task {
+            defer { busy = nil }
+            note = await model.runRepoAction(repo: repo.id, action)
+        }
     }
 }
 
@@ -353,21 +462,21 @@ private struct LinkedWorkRows: View {
     var body: some View {
         let archived = detail.isArchived
         if !detail.tasks.isEmpty {
-            HStack(spacing: 8) {
+            FlowLayout(spacing: 10) {
                 ForEach(detail.tasks) { task in
                     HStack(spacing: 2) {
                         Text("\(task.status == "done" ? "✓" : "○") \(task.title)")
                             .font(.caption)
                             .foregroundStyle(task.status == "done" ? .green : .primary)
                         if !archived {
-                            Button("×") { model.unlinkTask(task) }.buttonStyle(.borderless).help("Unlink this task")
+                            RemoveButton(label: "Unlink \(task.title)") { model.unlinkTask(task) }
                         }
                     }
                 }
             }
         }
         if !detail.issues.isEmpty {
-            HStack(spacing: 8) {
+            FlowLayout(spacing: 10) {
                 ForEach(detail.issues) { issue in
                     HStack(spacing: 3) {
                         Chip(text: issue.provider)
@@ -378,7 +487,7 @@ private struct LinkedWorkRows: View {
                             Text(title).font(.caption)
                         }
                         if !archived {
-                            Button("×") { model.unlinkIssue(issue) }.buttonStyle(.borderless).help("Unlink this issue")
+                            RemoveButton(label: "Unlink \(title)") { model.unlinkIssue(issue) }
                         }
                     }
                 }
@@ -508,12 +617,7 @@ private struct WorkspaceMainTabs: View {
                                 .buttonStyle(.borderless)
                                 .fontWeight(model.selectedTab == tab ? .semibold : .regular)
                             if tab != .terminals {
-                                Button {
-                                    model.closeTab(tab)
-                                } label: {
-                                    Image(systemName: "xmark").font(.caption2)
-                                }
-                                .buttonStyle(.borderless)
+                                RemoveButton(label: "Close \(model.tabTitle(tab))") { model.closeTab(tab) }
                             }
                         }
                         .padding(.horizontal, 8)

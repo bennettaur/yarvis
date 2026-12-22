@@ -23,15 +23,17 @@ extension WorkspaceDetailModel {
     }
 
     /// Reads the agent's liveness, then starts it on a first visit with none
-    /// running. The start waits for that first answer, or it would start a
-    /// second session over one the server launched (an issue's Start work).
+    /// running. The start waits for an answer, or it would start a second
+    /// session over one the server launched (an issue's Start work): a failed
+    /// read, or one a later read overtook, changes nothing.
     func refreshAgent() async {
+        let probe = agent.beginProbe()
         guard let active = try? await client.ptyExists(agentSessionId), !stopped else { return }
         let changed = active != agent.active || !agent.probed
-        agent.probed(active: active)
+        guard agent.probed(active: active, probe: probe) else { return }
         if changed {
             let harness = active ? (try? await client.ptySessionHarness(agentSessionId)) ?? nil : nil
-            guard !stopped else { return }
+            guard !stopped, agent.isLatest(probe) else { return }
             liveHarness = harness
         }
         updatePinned()

@@ -7,6 +7,7 @@ import {
   setToolAllowed,
 } from "../../lib/headsDown";
 import { invalidatePrefix } from "../../lib/resourceCache";
+import { useArmed, useFocusOnShow } from "../../lib/useArmed";
 import LoadingIndicator from "../LoadingIndicator";
 import QuestionCard from "./QuestionCard";
 
@@ -26,19 +27,22 @@ export default function HeadsDownQuestionDialog({
   item,
   onClose,
   onOpenPage,
-  armingMs = ARMING_MS,
+  armingMs,
 }: {
   /** The attention row that was opened; null keeps the dialog closed. */
   item: AttentionItem | null;
   onClose: () => void;
   /** Opens the Heads down page, for a question that needs more context. */
   onOpenPage: () => void;
+  /**
+   * How long each question ignores clicks after it is shown, and the dialog
+   * ignores being closed. Set when it opens without a click on it; otherwise
+   * only the answers wait, briefly, and closing works at once.
+   */
   armingMs?: number;
 }) {
   const [questions, setQuestions] = useState<HeadsDownQuestion[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Keyed by question, so a question is never armed on its first render.
-  const [armedId, setArmedId] = useState<string | null>(null);
   // While the list reloads after an answer, the answered card is still on screen.
   const [reloading, setReloading] = useState(false);
   const firstId = item ? headsDownQuestionId(item) : null;
@@ -70,7 +74,6 @@ export default function HeadsDownQuestionDialog({
     setQuestions(null);
     setError(null);
     setReloading(false);
-    setArmedId(null);
     if (item) void load();
     return () => {
       loadSeq.current++;
@@ -78,28 +81,27 @@ export default function HeadsDownQuestionDialog({
   }, [item, load]);
 
   const currentId = questions?.[0]?.id ?? null;
-  useEffect(() => {
-    if (!currentId) return;
-    const timer = setTimeout(() => setArmedId(currentId), armingMs);
-    return () => clearTimeout(timer);
-  }, [currentId, armingMs]);
+  const questionArmed = useArmed(currentId, armingMs ?? ARMING_MS);
+  const canDismiss = useArmed(item?.id ?? null, armingMs ?? 0);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusOnShow(dialogRef, armingMs ? (item?.id ?? null) : null);
 
   useEffect(() => {
     if (!item) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        if (canDismiss) onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [item, onClose]);
+  }, [item, onClose, canDismiss]);
 
   if (!item) return null;
 
   const current = questions?.[0];
-  const armed = current !== undefined && armedId === current.id && !reloading;
+  const armed = questionArmed && !reloading;
 
   const showNextQuestion = async () => {
     setReloading(true);
@@ -121,13 +123,16 @@ export default function HeadsDownQuestionDialog({
         type="button"
         aria-label="Close heads-down question"
         onClick={onClose}
+        disabled={!canDismiss}
         className="absolute inset-0 h-full w-full cursor-default bg-black/50"
       />
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={item.title}
-        className="relative flex max-h-[85vh] w-[560px] max-w-full flex-col rounded-lg border border-zinc-800 bg-zinc-900 shadow-2xl"
+        className="relative flex max-h-[85vh] w-[560px] max-w-full flex-col rounded-lg border border-zinc-800 bg-zinc-900 shadow-2xl outline-none"
       >
         <header className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-800 px-4 py-3">
           <div className="truncate text-sm font-medium text-zinc-200">Heads down</div>
@@ -138,8 +143,9 @@ export default function HeadsDownQuestionDialog({
             <button
               type="button"
               onClick={onClose}
+              disabled={!canDismiss}
               aria-label="Close"
-              className="text-zinc-500 hover:text-zinc-200"
+              className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
             >
               ✕
             </button>
@@ -176,7 +182,8 @@ export default function HeadsDownQuestionDialog({
           <button
             type="button"
             onClick={onOpenPage}
-            className="text-xs text-zinc-400 hover:text-zinc-100"
+            disabled={!canDismiss}
+            className="text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-50"
           >
             Open Heads down
           </button>
