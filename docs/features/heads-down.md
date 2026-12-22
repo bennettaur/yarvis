@@ -128,7 +128,8 @@ It sleeps at least the idle time
 outside your working hours, when there is nothing to push or every stream is
 waiting on you or someone else, when you haven't replied for a while, and after
 a pass that failed. A message from you, an answer, a wake-up a pass
-scheduled, or a workspace that needs attention wakes it early.
+scheduled, a workspace that needs attention, or a ship stream's PR merging
+wakes it early.
 
 ## Coming back later
 
@@ -641,7 +642,11 @@ time:
    the same rules as any other merge (see [Merging PRs](#merging-prs)):
    working hours, risk and open feedback. Turning on auto-merge or adding the
    PR to a merge queue counts as merging. The stage only finishes once GitHub
-   shows the PR merged, so it needs a GitHub token.
+   shows the PR merged, so it needs a GitHub token. When you or a merge queue
+   merge the PR and it is in one of your workspaces, the merge wakes
+   heads-down mode so the deploy starts without waiting out the sleep. Like a
+   workspace's attention, that wakes it at most once per shortest sleep; a
+   merge that comes sooner wakes it when that sleep is up.
 6. **Deploy**: runs the repo's **Deploy** step.
 7. **Watch deploy**: follows the **Monitor the deploy** step until the deploy
    finishes.

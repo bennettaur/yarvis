@@ -34,6 +34,7 @@ use yarvis_llm::error::redact_secrets;
 
 use super::service::{CheckRollup, Repo, RepoRemote, WorkspaceRepo, get_repo, parse_repo_remote};
 use crate::AppState;
+use crate::features::work_streams::service::OPEN_STREAM_STATUSES;
 
 /// How often the poller checks which repos are due a refresh.
 const TICK: StdDuration = StdDuration::from_secs(30);
@@ -1224,6 +1225,43 @@ pub async fn poll_due_repos(db: &PgPool, clients: &PollerClients, now: i64) -> s
     poll_due_repos_in(db, clients, &snapshot, now).await
 }
 
+// --- Ship merges -------------------------------------------------------------
+
+/// Open, unpaused ship streams still in their merge stage whose PR the cache
+/// shows merged: merged by someone else since the stream last looked.
+pub async fn merged_ship_streams(db: &PgPool) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT s.id FROM work_streams s
+         JOIN repos r ON lower(r.owner || '/' || r.repo) = lower(s.ship->>'repo')
+         JOIN workspace_repos wr ON wr.repo_id = r.id
+         JOIN workspace_repo_pr p ON p.workspace_repo_id = wr.id
+         WHERE s.ship->>'stage' = 'merge' AND s.paused_at IS NULL
+           AND s.status = ANY($1)
+           AND p.pr_state = 'merged'
+           AND p.pr_number::bigint = (s.ship->>'number')::bigint",
+    )
+    .bind(OPEN_STREAM_STATUSES.to_vec())
+    .fetch_all(db)
+    .await
+}
+
+/// Wakes heads-down once for each ship stream newly found waiting on a merge
+/// that already happened, so its deploy stages start without waiting out the
+/// loop's sleep. `seen` holds the streams already woken for; one that has
+/// left the merge stage drops out of it.
+pub async fn wake_for_ship_merges(
+    state: &AppState,
+    db: &PgPool,
+    seen: &mut HashSet<Uuid>,
+) -> sqlx::Result<()> {
+    let waiting: HashSet<Uuid> = merged_ship_streams(db).await?.into_iter().collect();
+    for _ in waiting.difference(seen) {
+        state.heads_down.wake_for_merge();
+    }
+    *seen = waiting;
+    Ok(())
+}
+
 // --- Linking -----------------------------------------------------------------
 
 /// A workspace repo and its registered repo, checked to belong to `workspace_id`.
@@ -1511,6 +1549,7 @@ pub fn start(state: &AppState) {
         }
         let mut ticks = tokio::time::interval(TICK);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut merges_seen = HashSet::new();
         loop {
             ticks.tick().await;
             let clients = poller_clients(&state).await;
@@ -1519,6 +1558,9 @@ pub fn start(state: &AppState) {
             }
             if let Err(e) = poll_due_repos(&db, &clients, now_ms()).await {
                 tracing::error!("[workspace poller] cycle failed: {e}");
+            }
+            if let Err(e) = wake_for_ship_merges(&state, &db, &mut merges_seen).await {
+                tracing::error!("[workspace poller] ship merge check failed: {e}");
             }
         }
     });

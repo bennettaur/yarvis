@@ -465,6 +465,59 @@ mod the_loop {
     }
 
     #[tokio::test]
+    async fn does_nothing_on_a_merge_or_attention_while_heads_down_mode_is_off() {
+        let api = Api::new().await;
+        let (run, _) = counting(10);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.wake_for_merge().await;
+        l.wake_for_attention().await;
+        assert!(delays(&scheduled).is_empty());
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn wakes_for_a_merge_at_once_then_delays_one_inside_the_shortest_sleep() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let (run, _) = counting(60);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.wake_for_merge().await;
+        assert_eq!(delays(&scheduled), vec![StdDuration::ZERO]);
+        // The woken pass sleeps an hour; a second merge cuts that to the end
+        // of the first wake's window rather than waking now or being dropped.
+        l.cycle().await;
+        l.wake_for_merge().await;
+        let after = delays(&scheduled);
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[1], mins(60));
+        assert!(after[2] > MIN_SLEEP - mins(1) && after[2] <= MIN_SLEEP);
+        // A third joins the wake already set for then.
+        l.wake_for_merge().await;
+        assert_eq!(delays(&scheduled).len(), 3);
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn shares_the_shortest_sleep_between_attention_and_merge_wakes() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let (run, _) = counting(60);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.wake_for_attention().await;
+        assert_eq!(delays(&scheduled), vec![StdDuration::ZERO]);
+        l.cycle().await;
+        // Attention inside the window is dropped.
+        l.wake_for_attention().await;
+        assert_eq!(delays(&scheduled), vec![StdDuration::ZERO, mins(60)]);
+        // A merge inside it waits for the window to end.
+        l.wake_for_merge().await;
+        let after = delays(&scheduled);
+        assert_eq!(after.len(), 3);
+        assert!(after[2] > MIN_SLEEP - mins(1) && after[2] <= MIN_SLEEP);
+        l.stop();
+    }
+
+    #[tokio::test]
     async fn keeps_going_after_a_pass_throws_and_records_the_failure_on_the_lease() {
         let api = Api::new().await;
         start(api.db()).await;
