@@ -265,6 +265,18 @@ public struct EventRange: Equatable, Sendable {
         self.to = to
     }
 
+    /// What an unset end starts as: today's edge, unless the other end is on a
+    /// day that would make that a reversed range.
+    public func starting(now: Date = Date(), calendar: Calendar = .current) -> Date {
+        calendar.startOfDay(for: min(now, to ?? now))
+    }
+
+    public func ending(now: Date = Date(), calendar: Calendar = .current) -> Date {
+        let day = calendar.startOfDay(for: max(now, from ?? now))
+        let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day
+        return next.addingTimeInterval(-60)
+    }
+
     public static let reversedMessage = "The end of the range is before its start."
 
     public var isReversed: Bool {
@@ -298,8 +310,8 @@ public enum EventQuickRange: String, CaseIterable, Sendable {
         case .yesterday: -1
         case .week: -6
         }
-        let end = day(self == .yesterday ? 0 : 1)
-        return EventRange(from: day(first), to: end.addingTimeInterval(-60))
+        let midnightAfterLast = day(self == .yesterday ? 0 : 1)
+        return EventRange(from: day(first), to: midnightAfterLast.addingTimeInterval(-60))
     }
 }
 

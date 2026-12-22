@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use yarvis_llm::generate::{Tool, ToolContext};
+use yarvis_llm::generate::{Tool, ToolContext, ToolError};
 use yarvis_server::features::chat::tool_family::{
     AttentionState, ToolDeps, ToolFamily, UntrustedReads,
 };
@@ -879,14 +879,19 @@ mod events {
         // The default one-day window would hide all of these.
         for (input, want) in [
             (
-                json!({ "from": "2026-01-02T12:00:00Z", "to": "2026-01-02T12:00:00Z" }),
+                json!({ "from": "2026-01-02T12:00:00Z", "to": "2026-01-03T12:00:00Z" }),
                 1,
             ),
             (
                 json!({ "from": "2026-01-02T00:00:00Z", "sinceHours": 1 }),
                 2,
             ),
-            (json!({ "to": "2026-01-02T13:00:00+01:00" }), 2),
+            (json!({ "to": "2026-01-02T13:00:00+01:00" }), 1),
+            // No offset: read in this machine's time, at most a day from UTC.
+            (
+                json!({ "from": "2025-12-31T00:00", "to": "2026-01-05T00:00" }),
+                3,
+            ),
         ] {
             let found = call(&family, "search_events", input.clone()).await;
             assert_eq!(found["events"].as_array().unwrap().len(), want, "{input}");
@@ -898,13 +903,13 @@ mod events {
         let api = Api::new().await;
         let family = tools::tools(&deps(&api, ""));
         for input in [
-            json!({ "from": "2026-01-02T00:00:00Z", "to": "2026-01-01T00:00:00Z" }),
-            json!({ "from": "2026-01-02T00:00:00" }),
+            json!({ "from": "2026-01-02T00:00", "to": "2026-01-02T00:00" }),
+            json!({ "from": "last Tuesday" }),
         ] {
             let result = named(&family, "search_events")
                 .execute(input.clone(), context())
                 .await;
-            assert!(result.is_err(), "{input}");
+            assert!(matches!(result, Err(ToolError::InvalidInput(_))), "{input}");
         }
     }
 

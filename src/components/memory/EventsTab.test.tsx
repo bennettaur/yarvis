@@ -113,7 +113,7 @@ describe("EventsTab date range", () => {
   const lastQuery = () => new URLSearchParams(requested[requested.length - 1]?.split("?")[1]);
 
   it("applies a quick range from the first page, and clears it", async () => {
-    const { button, from } = await mount();
+    const { button, from, to } = await mount();
     button("Older").click();
     await waitFor(() => lastQuery().get("offset") === "50", "the second page");
 
@@ -125,7 +125,8 @@ describe("EventsTab date range", () => {
     expect(from.value).toBe(quickRange("yesterday").from);
 
     button("Clear").click();
-    await waitFor(() => from.value === "", "the range to clear");
+    await waitFor(() => button("Clear").disabled, "the range to clear");
+    expect([from.value, to.value]).toEqual(["", ""]);
   });
 
   it("explains a reversed range instead of asking for it", async () => {

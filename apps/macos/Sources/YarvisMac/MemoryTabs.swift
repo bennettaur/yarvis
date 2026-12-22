@@ -29,8 +29,8 @@ struct MemoryEventsView: View {
                 }
             }
             HStack(spacing: 12) {
-                RangeEnd(label: "From", date: $model.range.from, initial: EventQuickRange.today.range().from)
-                RangeEnd(label: "To", date: $model.range.to, initial: EventQuickRange.today.range().to)
+                RangeEnd(label: "From", date: $model.range.from, initial: model.range.starting())
+                RangeEnd(label: "To", date: $model.range.to, initial: model.range.ending())
                 ForEach(EventQuickRange.allCases, id: \.self) { quick in
                     Button(quick.rawValue) { model.range = quick.range() }
                 }
@@ -73,7 +73,7 @@ struct MemoryEventsView: View {
 private struct RangeEnd: View {
     let label: String
     @Binding var date: Date?
-    let initial: Date?
+    let initial: Date
 
     var body: some View {
         HStack(spacing: 4) {
@@ -82,6 +82,10 @@ private struct RangeEnd: View {
                 DatePicker(label, selection: Binding(get: { value }, set: { date = $0 }),
                            displayedComponents: [.date, .hourAndMinute])
                     .labelsHidden()
+                Button { date = nil } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.borderless)
+                    .help("Clear the \(label.lowercased()) date and time")
+                    .accessibilityLabel("Clear \(label)")
             } else {
                 Button("Any time") { date = initial }
                     .help("Set the \(label.lowercased()) date and time")

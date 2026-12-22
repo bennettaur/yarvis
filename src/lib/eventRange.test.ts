@@ -21,12 +21,24 @@ describe("quickRange", () => {
   });
 });
 
+// The tests run in America/Toronto, where the clocks go forward on 8 March 2026.
+it("counts calendar days across a clock change", () => {
+  expect(quickRange("week", new Date(2026, 2, 10, 0, 30)).from).toBe("2026-03-04T00:00");
+});
+
 describe("rangeBounds", () => {
   it("reads the input as local time and includes the whole of the end minute", () => {
     expect(rangeBounds({ from: "2026-03-03T09:15", to: "2026-03-03T23:59" })).toEqual({
       since: local(2026, 3, 3, 9, 15),
       before: local(2026, 3, 4),
     });
+  });
+
+  it("ignores a year that is half typed or too long", () => {
+    for (const from of ["0202-03-03T09:00", "20266-03-03T09:00"]) {
+      expect(rangeBounds({ from, to: "" }).since).toBeUndefined();
+      expect(isReversed({ from: "2026-03-03T09:00", to: from })).toBe(false);
+    }
   });
 
   it("leaves an empty end open", () => {

@@ -245,6 +245,15 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         #expect(range(.week) == EventRange(from: at(3, 4), to: at(3, 10, 23, 59)))
     }
 
+    @Test func fillsAnUnsetEndWithoutReversingTheRange() {
+        let now = Date(timeIntervalSince1970: 1_772_529_330)
+        let week = 7 * 86_400.0
+        let past = EventRange(to: now.addingTimeInterval(-week))
+        #expect(!EventRange(from: past.starting(now: now), to: past.to).isReversed)
+        let future = EventRange(from: now.addingTimeInterval(week))
+        #expect(!EventRange(from: future.from, to: future.ending(now: now)).isReversed)
+    }
+
     @Test func refusesOnlyAnEndBeforeTheStart() {
         let start = Date(timeIntervalSince1970: 600)
         #expect(!EventRange(from: start, to: start.addingTimeInterval(30)).isReversed)

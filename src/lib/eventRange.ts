@@ -39,14 +39,27 @@ export function quickRange(id: QuickRange, now = new Date()): EventRange {
   return { from: `${localDay(now, first)}T00:00`, to: `${localDay(now, last)}T23:59` };
 }
 
+/**
+ * The instant an end names, or null for no bound. A year still being typed
+ * (`0202`) is not a bound yet. One of five or more digits, which the input
+ * allows, would make `toISOString` throw.
+ */
+function instant(value: string): Date | null {
+  return /^[1-9]\d{3}-/.test(value) ? new Date(value) : null;
+}
+
 /** The bounds to ask the server for: `since` is inclusive, `before` is not. */
 export function rangeBounds({ from, to }: EventRange): { since?: string; before?: string } {
+  const start = instant(from);
+  const end = instant(to);
   return {
-    since: from ? new Date(from).toISOString() : undefined,
-    before: to ? new Date(new Date(to).getTime() + 60_000).toISOString() : undefined,
+    since: start?.toISOString(),
+    before: end ? new Date(end.getTime() + 60_000).toISOString() : undefined,
   };
 }
 
 export function isReversed({ from, to }: EventRange): boolean {
-  return from !== "" && to !== "" && new Date(to) < new Date(from);
+  const start = instant(from);
+  const end = instant(to);
+  return start !== null && end !== null && end < start;
 }

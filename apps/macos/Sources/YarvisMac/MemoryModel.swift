@@ -256,20 +256,14 @@ final class MemoryEventsModel {
     /// The domain filter, or "" for all activity.
     var domain = "" {
         didSet {
-            guard domain != oldValue else { return }
-            // The old domain's rows would sit under the new filter until the answer lands.
-            page = nil
-            // Resetting the offset loads on its own.
-            if offset == 0 { load() } else { offset = 0 }
+            if domain != oldValue { reloadFromFirstPage() }
         }
     }
     var query = ""
     private(set) var applied = ""
     var range = EventRange() {
         didSet {
-            guard range != oldValue else { return }
-            page = nil
-            if offset == 0 { load() } else { offset = 0 }
+            if range != oldValue { reloadFromFirstPage() }
         }
     }
     var offset = 0 {
@@ -294,6 +288,13 @@ final class MemoryEventsModel {
         if page != nil { load() }
     }
 
+    private func reloadFromFirstPage() {
+        // The old filter's rows would sit under the new one until the answer lands.
+        page = nil
+        // Resetting the offset loads on its own.
+        if offset == 0 { load() } else { offset = 0 }
+    }
+
     func apply() {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let changed = q != applied
@@ -311,7 +312,8 @@ final class MemoryEventsModel {
         if let selected, selected.isEmpty { return }
         generation += 1
         let generation = generation
-        // The generation has moved, so an answer in flight for the old range is dropped.
+        // Nothing to ask for. The generation has moved, so an answer in flight
+        // for the old range is dropped.
         if range.isReversed {
             refreshing = false
             error = nil

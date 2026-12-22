@@ -234,7 +234,7 @@ pub struct ListEvents {
     pub types: Vec<EventType>,
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
-    /// Like `until`, but leaves out the bound itself. A browser asking for
+    /// Like `until`, but leaves out the bound itself. A client asking for
     /// whole minutes passes the minute after the last one it wants.
     pub before: Option<Timestamp>,
     /// Substring match against the type, source and serialized payload.
