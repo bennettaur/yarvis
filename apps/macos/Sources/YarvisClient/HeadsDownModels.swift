@@ -509,7 +509,8 @@ public enum WorkStreamLinkRef: Sendable, Equatable {
     case pr(url: String)
     case message(conversation: String)
     case reviewRequest(conversation: String, sentAt: String)
-    /// A kind this build doesn't know.
+    /// A kind this build doesn't know. Its id is its place in the list, so
+    /// each one stays distinct.
     case other(kind: String)
 }
 
@@ -573,32 +574,34 @@ public struct HeadsDownPassMessage: Codable, Sendable, Identifiable, Equatable {
 
 /// What Yarvis said in a pass. Its tool calls are only counted: the pass's
 /// transcript has them, under the message with this id.
-public struct HeadsDownReply: Codable, Sendable, Identifiable, Equatable {
+public struct HeadsDownYarvisMessage: Codable, Sendable, Identifiable, Equatable {
     public var id: String
     public var passId: String
     /// Empty when the pass only called tools.
     public var content: String
     public var createdAt: String
     public var callCount: Int
-    /// Calls that failed or weren't allowed.
     public var failedCallCount: Int
+    /// Calls whose result never came back, so they may have gone through.
+    public var noResultCallCount: Int
 }
 
 public enum HeadsDownConversationEntry: Decodable, Sendable, Identifiable, Equatable {
     case userMessage(HeadsDownMessage)
-    case reply(HeadsDownReply)
+    case yarvisMessage(HeadsDownYarvisMessage)
     case question(HeadsDownQuestion)
     case passEnd(HeadsDownPass)
-    /// A kind this build doesn't know.
+    /// A kind this build doesn't know. Its id is its place in the list, so
+    /// each one stays distinct.
     case unknown(id: String)
 
-    private enum CodingKeys: String, CodingKey { case type, message, reply, question, pass }
+    private enum CodingKeys: String, CodingKey { case type, message, question, pass }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(String.self, forKey: .type) {
         case "user-message": self = .userMessage(try c.decode(HeadsDownMessage.self, forKey: .message))
-        case "reply": self = .reply(try c.decode(HeadsDownReply.self, forKey: .reply))
+        case "yarvis-message": self = .yarvisMessage(try c.decode(HeadsDownYarvisMessage.self, forKey: .message))
         case "question": self = .question(try c.decode(HeadsDownQuestion.self, forKey: .question))
         case "pass-end": self = .passEnd(try c.decode(HeadsDownPass.self, forKey: .pass))
         default: self = .unknown(id: decoder.codingPath.map(\.stringValue).joined(separator: "."))
@@ -608,7 +611,7 @@ public enum HeadsDownConversationEntry: Decodable, Sendable, Identifiable, Equat
     public var id: String {
         switch self {
         case .userMessage(let m): return m.id
-        case .reply(let r): return r.id
+        case .yarvisMessage(let m): return m.id
         case .question(let q): return q.id
         case .passEnd(let p): return p.id
         case .unknown(let id): return id
@@ -630,7 +633,7 @@ public struct HeadsDownConversation: Decodable, Sendable, Equatable {
     public func entries(besideLivePass passId: String?) -> [HeadsDownConversationEntry] {
         guard let passId else { return entries }
         return entries.filter {
-            if case .reply(let reply) = $0 { return reply.passId != passId }
+            if case .yarvisMessage(let message) = $0 { return message.passId != passId }
             return true
         }
     }

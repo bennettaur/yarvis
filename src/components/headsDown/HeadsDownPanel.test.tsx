@@ -139,19 +139,20 @@ const CONVERSATION = {
       },
     },
     {
-      type: "reply",
-      reply: {
+      type: "question",
+      question: { ...QUESTION, status: "answered", choice: "#billing-reviews" },
+    },
+    {
+      type: "yarvis-message",
+      message: {
         id: "r1",
         passId: "p1",
         content: "PR 12 merged this morning.",
         createdAt: "2026-10-19T10:01:00.000Z",
         callCount: 2,
         failedCallCount: 1,
+        noResultCallCount: 0,
       },
-    },
-    {
-      type: "question",
-      question: { ...QUESTION, status: "answered", choice: "#billing-reviews" },
     },
     { type: "pass-end", pass: PASS },
     { type: "question", question: APPROVAL },
@@ -577,9 +578,9 @@ describe("HeadsDownPanel", () => {
     const text = log?.textContent ?? "";
     const order = [
       "Find out if PR 12 merged",
-      "Used 2 tool calls · 1 failed",
-      "PR 12 merged this morning.",
       "You answered: #billing-reviews",
+      "2 tool calls · 1 failed",
+      "PR 12 merged this morning.",
       "Then slept 60 min",
       "Waiting for your answer under Needs you",
     ].map((part) => text.indexOf(part));
@@ -591,7 +592,7 @@ describe("HeadsDownPanel", () => {
     );
     expect(text).not.toContain("get_pull_request");
 
-    buttonNamed(host, "Used 2 tool calls · 1 failed").click();
+    buttonNamed(host, "2 tool calls · 1 failed").click();
     await waitForText(host, "get_pull_request");
     expect(log?.textContent).toContain("get_pull_request");
   });
@@ -600,7 +601,7 @@ describe("HeadsDownPanel", () => {
     const host = await mount();
     await openTab(host, "Conversation");
     await waitForText(host, "PR 12 merged this morning.");
-    expect(host.textContent).toContain("A reply never approves anything");
+    expect(host.textContent).toContain("A reply doesn't approve anything waiting for you");
     const box = host.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="Message for heads-down mode"]',
     );
@@ -632,6 +633,8 @@ describe("HeadsDownPanel", () => {
     await openTab(host, "Conversation");
     await waitForText(host, "Trying once more.");
     await waitForText(host, "Find out if PR 12 merged");
+    expect(host.textContent).toContain("Trying once more.");
+    expect(host.textContent).toContain("Find out if PR 12 merged");
     expect(host.textContent).not.toContain("PR 12 merged this morning.");
   });
 

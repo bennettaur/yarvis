@@ -20,9 +20,12 @@ export function describeSleep(pass: HeadsDownPass): string | null {
 function describeCalls(pass: HeadsDownPass): string | null {
   if (!pass.callCount) return null;
   const failed = pass.failedCalls?.filter((c) => !c.noResult).length ?? 0;
-  const noResult = (pass.failedCalls?.length ?? 0) - failed;
+  return callTally(pass.callCount, failed, (pass.failedCalls?.length ?? 0) - failed);
+}
+
+export function callTally(count: number, failed: number, noResult: number): string {
   return [
-    `${pass.callCount} tool call${pass.callCount === 1 ? "" : "s"}`,
+    `${count} tool call${count === 1 ? "" : "s"}`,
     failed > 0 ? `${failed} failed` : null,
     noResult > 0 ? `${noResult} with no result` : null,
   ]

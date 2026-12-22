@@ -888,6 +888,9 @@ tool you haven't allowed, it goes ahead without asking if both of these hold:
 - The decision model, judging the call against your focus and messages for
   this run, says it fits and isn't risky or destructive.
 
+While a call to that tool is already waiting for you, every other call to it
+waits too, so a message saying "yes" can't stand in for your answer.
+
 Calls approved this way are listed under **Approved on its own**, with the
 decision model's reason and the exact arguments. They never count as your
 approval next time, so it can't talk itself into more. Built-in actions, like
@@ -904,8 +907,7 @@ PR is ready, send him the link". The next pass acts on it, and later passes
 keep it in mind for the rest of this run.
 
 A message is direction, not approval. Writing "yes, go ahead" here doesn't
-answer a question or let a call through that is waiting for you. Answer those
-under **Needs you**.
+let a call through that is waiting for you. Answer that under **Needs you**.
 
 You can also add a work stream from anywhere with one line. In Omni Chat,
 switch to **Send to heads down**, type something like "get this PR merged",
@@ -921,7 +923,8 @@ the passes of the current run, or of the last one when heads-down mode is off:
 - what Yarvis wrote in each pass, with its tool calls folded to a count. Open
   the count to see each call and what came back,
 - its questions and approvals, with what you answered. They are only shown
-  here; answer them under **Needs you**,
+  here; answer them under **Needs you**. Calls it approved on its own are
+  listed under **Approved on its own** instead,
 - where each pass ended, how long it slept, and its notes for the next pass.
 
 Ask it something, like "find out if PR 12 merged", and a later pass answers
@@ -929,11 +932,14 @@ here. When you're waiting on the answer it can also leave a note in the
 attention bell. What it writes shows live while a pass runs.
 
 The box under the conversation works like **Tell it something**: the next
-pass reads what you send, and it approves nothing. With heads-down mode off,
+pass reads what you send, and a reply doesn't approve anything waiting for
+you. A pass sees the last five things Yarvis told you in this run, so you can
+reply to them; for anything older, name the PR or ticket you mean. With heads-down mode off,
 your message waits for the next run.
 
 A long run shows its latest 50 passes. **Clear old work** deletes your
-messages, so they leave the conversation too.
+messages, so they leave the conversation too. What Yarvis wrote stays until
+the next run starts.
 
 ## What it has been doing
 

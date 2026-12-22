@@ -321,20 +321,21 @@ export interface PassMessage {
  * What Yarvis said in a pass. Its tool calls are only counted: `getPass` has
  * them, under the message with this id.
  */
-export interface PassReply {
+export interface YarvisMessage {
   id: string;
   passId: string;
   /** Empty when the pass only called tools. */
   content: string;
   createdAt: string;
   callCount: number;
-  /** Calls that failed or weren't allowed. */
   failedCallCount: number;
+  /** Calls whose result never came back, so they may have gone through. */
+  noResultCallCount: number;
 }
 
 export type ConversationEntry =
   | { type: "user-message"; message: HeadsDownMessage }
-  | { type: "reply"; reply: PassReply }
+  | { type: "yarvis-message"; message: YarvisMessage }
   | { type: "question"; question: HeadsDownQuestion }
   | { type: "pass-end"; pass: HeadsDownPass };
 

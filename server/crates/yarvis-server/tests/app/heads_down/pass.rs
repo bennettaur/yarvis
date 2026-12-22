@@ -1618,26 +1618,26 @@ mod the_conversation {
             types(&conversation),
             [
                 "user-message",
-                "reply",
+                "yarvis-message",
                 "pass-end",
                 "user-message",
-                "reply",
+                "yarvis-message",
                 "pass-end"
             ]
         );
         let entries = &conversation["entries"];
         assert_eq!(entries[0]["message"]["body"], "Find out if PR 12 merged");
         assert!(entries[0]["message"]["seenAt"].is_string());
-        let reply = &entries[1]["reply"];
-        assert_eq!(reply["content"], "PR 12 merged this morning.");
-        assert_eq!(reply["callCount"], 2);
-        assert_eq!(reply["failedCallCount"], 0);
+        let answer = &entries[1]["message"];
+        assert_eq!(answer["content"], "PR 12 merged this morning.");
+        assert_eq!(answer["callCount"], 2);
+        assert_eq!(answer["failedCallCount"], 0);
         // The calls themselves are read from the pass, so the list stays small.
-        assert_eq!(reply["toolCalls"], Value::Null);
-        assert_eq!(entries[2]["pass"]["id"], reply["passId"]);
+        assert_eq!(answer["toolCalls"], Value::Null);
+        assert_eq!(entries[2]["pass"]["id"], answer["passId"]);
         assert_eq!(entries[2]["pass"]["notes"], "PR 12 is merged.");
-        assert_eq!(entries[4]["reply"]["content"], "");
-        assert_eq!(entries[4]["reply"]["callCount"], 1);
+        assert_eq!(entries[4]["message"]["content"], "");
+        assert_eq!(entries[4]["message"]["callCount"], 1);
     }
 
     #[tokio::test]
@@ -1669,7 +1669,12 @@ mod the_conversation {
             .await;
         assert_eq!(status, 201);
         // The next pass has read the reply and tries the same call again.
-        pass(&api, &run, &archive()).await;
+        let second = archive();
+        pass(&api, &run, &second).await;
+        let prompt = second.prompt(0);
+        assert!(prompt.contains("Yes, approved, go ahead"));
+        // So the pass can tell what the user is replying to.
+        assert!(prompt.contains("I'd like to archive the billing workspace."));
 
         let approvals: Vec<(String, Option<String>)> =
             sqlx::query_as("SELECT status::text, choice FROM heads_down_questions")
@@ -1679,11 +1684,87 @@ mod the_conversation {
         assert_eq!(approvals, [("open".to_string(), None)]);
         let conversation = conversation(&api).await;
         let entries = conversation["entries"].as_array().unwrap();
-        let replies: Vec<&Value> = entries.iter().filter(|e| e["type"] == "reply").collect();
-        assert_eq!(replies.len(), 2);
-        assert_eq!(replies[1]["reply"]["failedCallCount"], 1);
+        let said: Vec<&Value> = entries
+            .iter()
+            .filter(|e| e["type"] == "yarvis-message")
+            .collect();
+        assert_eq!(said.len(), 2);
+        // Waiting for approval isn't a failure.
+        assert_eq!(said[1]["message"]["failedCallCount"], 0);
         let question = entries.iter().find(|e| e["type"] == "question").unwrap();
         assert_eq!(question["question"]["status"], "open");
+    }
+
+    #[tokio::test]
+    async fn shows_what_a_pass_said_before_a_failure_and_after_its_retry() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![
+            parts(vec![
+                text("Checking PR 12."),
+                call_part("c0", "list_work_streams", json!({})),
+            ]),
+            overloaded(),
+            parts(vec![text("PR 12 merged."), finish()]),
+            stop(),
+        ]);
+        pass_with(&api, &run, with_retries(&model, &[0, 0])).await;
+
+        let conversation = conversation(&api).await;
+        assert_eq!(
+            types(&conversation),
+            ["yarvis-message", "yarvis-message", "pass-end"]
+        );
+        let first = conversation["entries"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
+        assert!(first.contains("Checking PR 12."), "{first}");
+        assert!(first.contains("Failed here: Overloaded"), "{first}");
+        assert_eq!(
+            conversation["entries"][1]["message"]["content"],
+            "PR 12 merged."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pass_can_leave_the_user_a_bell_message_without_asking_anything() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![
+            parts(vec![
+                text("PR 12 merged."),
+                call_part(
+                    "a1",
+                    "raise_attention",
+                    json!({
+                        "category": "general",
+                        "kind": "message",
+                        "title": "PR 12 merged.",
+                        "navTarget": { "type": "heads-down" },
+                    }),
+                ),
+                finish(),
+            ]),
+            stop(),
+        ]);
+        pass(&api, &run, &model).await;
+
+        let items: Vec<(Option<String>, Option<Value>)> =
+            sqlx::query_as("SELECT body, nav_target FROM attention_items")
+                .fetch_all(api.db())
+                .await
+                .unwrap();
+        assert_eq!(
+            items,
+            [(
+                Some("PR 12 merged.".to_string()),
+                Some(json!({ "type": "heads-down" }))
+            )]
+        );
+        assert_eq!(
+            types(&conversation(&api).await),
+            ["yarvis-message", "pass-end"]
+        );
     }
 
     #[tokio::test]

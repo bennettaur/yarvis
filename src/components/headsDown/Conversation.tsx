@@ -1,5 +1,5 @@
 import { ChevronRightIcon } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { ToolActivity } from "../../lib/chat";
 import {
   type ConversationEntry,
@@ -8,7 +8,7 @@ import {
   type HeadsDownMessage,
   type HeadsDownPass,
   type HeadsDownQuestion,
-  type PassReply,
+  type YarvisMessage,
 } from "../../lib/headsDown";
 import { useWorkspaceNames, type WorkspaceNames } from "../../lib/workspaceMentions";
 import {
@@ -19,7 +19,7 @@ import {
 import Markdown from "../Markdown";
 import TurnActivity from "../TurnActivity";
 import MessageBox from "./MessageBox";
-import { describeSleep, LivePassCard } from "./PassList";
+import { callTally, describeSleep, LivePassCard } from "./PassList";
 import type { LivePass } from "./useLivePass";
 
 const time = (iso: string) => new Date(iso).toLocaleString();
@@ -35,13 +35,8 @@ function UserMessage({ message }: { message: HeadsDownMessage }) {
   );
 }
 
-function describeReplyCalls({ callCount, failedCallCount }: PassReply): string {
-  const count = `Used ${callCount} tool call${callCount === 1 ? "" : "s"}`;
-  return failedCallCount > 0 ? `${count} · ${failedCallCount} failed` : count;
-}
-
-/** A reply's tool calls, folded to a count and read from its pass when opened. */
-function ReplyCalls({ reply }: { reply: PassReply }) {
+/** The tool calls behind a message, folded to a count and read from its pass when opened. */
+function MessageCalls({ message }: { message: YarvisMessage }) {
   const [isOpen, setIsOpen] = useState(false);
   const [calls, setCalls] = useState<ToolActivity[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,8 +47,8 @@ function ReplyCalls({ reply }: { reply: PassReply }) {
     if (!next || calls !== null) return;
     setError(null);
     try {
-      const { messages } = await getPass(reply.passId);
-      setCalls(messages.find((m) => m.id === reply.id)?.toolCalls ?? []);
+      const { messages } = await getPass(message.passId);
+      setCalls(messages.find((m) => m.id === message.id)?.toolCalls ?? []);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -71,7 +66,7 @@ function ReplyCalls({ reply }: { reply: PassReply }) {
           aria-hidden="true"
           className={`size-3.5 transition-transform ${isOpen ? "rotate-90" : ""}`}
         />
-        {describeReplyCalls(reply)}
+        {callTally(message.callCount, message.failedCallCount, message.noResultCallCount)}
       </button>
       {isOpen && error && <p className="text-xs text-red-400">{error}</p>}
       {isOpen && !error && calls === null && <p className="text-xs text-zinc-500">Loading…</p>}
@@ -80,14 +75,20 @@ function ReplyCalls({ reply }: { reply: PassReply }) {
   );
 }
 
-function Reply({ reply, workspaceNames }: { reply: PassReply; workspaceNames: WorkspaceNames }) {
+function YarvisSaid({
+  message,
+  workspaceNames,
+}: {
+  message: YarvisMessage;
+  workspaceNames: WorkspaceNames;
+}) {
   return (
     <div className="max-w-[90%] space-y-1">
-      <p className="text-xs text-zinc-500">Yarvis · {time(reply.createdAt)}</p>
-      {reply.callCount > 0 && <ReplyCalls reply={reply} />}
-      {reply.content && (
+      <p className="text-xs text-zinc-500">Yarvis · {time(message.createdAt)}</p>
+      {message.callCount > 0 && <MessageCalls message={message} />}
+      {message.content && (
         <Markdown className="text-sm text-zinc-200" workspaceNames={workspaceNames}>
-          {reply.content}
+          {message.content}
         </Markdown>
       )}
     </div>
@@ -158,9 +159,8 @@ function PassEnd({
 function entryKey(entry: ConversationEntry): string {
   switch (entry.type) {
     case "user-message":
+    case "yarvis-message":
       return entry.message.id;
-    case "reply":
-      return entry.reply.id;
     case "question":
       return entry.question.id;
     case "pass-end":
@@ -168,7 +168,8 @@ function entryKey(entry: ConversationEntry): string {
   }
 }
 
-function Entry({
+/** Memoized, since a live pass redraws the list on every token and each entry parses markdown. */
+const Entry = memo(function Entry({
   entry,
   workspaceNames,
 }: {
@@ -178,16 +179,16 @@ function Entry({
   switch (entry.type) {
     case "user-message":
       return <UserMessage message={entry.message} />;
-    case "reply":
-      return <Reply reply={entry.reply} workspaceNames={workspaceNames} />;
+    case "yarvis-message":
+      return <YarvisSaid message={entry.message} workspaceNames={workspaceNames} />;
     case "question":
       return <Question question={entry.question} workspaceNames={workspaceNames} />;
     case "pass-end":
       return <PassEnd pass={entry.pass} workspaceNames={workspaceNames} />;
   }
-}
+});
 
-/** What the user and Yarvis said across the run's passes, with a box to reply. */
+/** What the user and Yarvis said across the run's passes, with a box to message. */
 export default function Conversation({
   data,
   loadError,
@@ -203,7 +204,8 @@ export default function Conversation({
   const workspaceNames = useWorkspaceNames();
   // A pass that is retrying has already saved its first try, which the live card shows too.
   const entries =
-    data?.entries.filter((e) => e.type !== "reply" || e.reply.passId !== live?.passId) ?? [];
+    data?.entries.filter((e) => e.type !== "yarvis-message" || e.message.passId !== live?.passId) ??
+    [];
 
   return (
     <div className="space-y-3">
@@ -232,7 +234,7 @@ export default function Conversation({
         {data && data.run?.status !== "active"
           ? "Heads-down mode is off, so this waits for the next run."
           : "The next pass reads this."}{" "}
-        A reply never approves anything: answer questions and approvals under Needs you.
+        A reply doesn't approve anything waiting for you: answer that under Needs you.
       </p>
     </div>
   );

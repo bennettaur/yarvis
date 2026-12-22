@@ -8,11 +8,15 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
-use super::service::{HeadsDownMessage, HeadsDownPass, HeadsDownQuestion, HeadsDownRun};
+use super::service::{
+    HeadsDownMessage, HeadsDownPass, HeadsDownQuestion, HeadsDownRun, ListQuestionsOptions,
+    QuestionStatus, list_questions,
+};
 use crate::features::chat::agent::NO_REPLY;
+use crate::features::chat::types::CUT_SHORT_RESULT;
 
-/// The same number the pass list shows.
 const MAX_PASSES: usize = 50;
+// Far more than 50 passes gather, so a cut here isn't reported as `truncated`.
 const MAX_USER_MESSAGES: i64 = 200;
 const MAX_QUESTIONS: i64 = 200;
 
@@ -21,7 +25,7 @@ const MAX_QUESTIONS: i64 = 200;
 /// the user opens them.
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
-pub struct PassReply {
+pub struct YarvisMessage {
     /// The message's id in the pass's transcript.
     pub id: Uuid,
     pub pass_id: Uuid,
@@ -29,15 +33,16 @@ pub struct PassReply {
     pub content: String,
     pub created_at: Timestamp,
     pub call_count: i64,
-    /// Calls that failed or weren't allowed.
     pub failed_call_count: i64,
+    /// Calls whose result never came back, so they may have gone through.
+    pub no_result_call_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ConversationEntry {
     UserMessage { message: HeadsDownMessage },
-    Reply { reply: PassReply },
+    YarvisMessage { message: YarvisMessage },
     Question { question: HeadsDownQuestion },
     PassEnd { pass: HeadsDownPass },
 }
@@ -46,7 +51,7 @@ impl ConversationEntry {
     fn at(&self) -> Timestamp {
         match self {
             Self::UserMessage { message } => message.created_at,
-            Self::Reply { reply } => reply.created_at,
+            Self::YarvisMessage { message } => message.created_at,
             Self::Question { question } => question.created_at,
             Self::PassEnd { pass } => pass.finished_at.unwrap_or(pass.started_at),
         }
@@ -85,6 +90,7 @@ pub async fn latest_run_conversation(db: &PgPool) -> sqlx::Result<RunConversatio
     };
     let truncated = passes.len() > MAX_PASSES;
     passes.truncate(MAX_PASSES);
+    // Where the listed part of the run starts. `None` before the first run.
     let since = match (&run, passes.last()) {
         (_, Some(oldest)) if truncated => Some(oldest.started_at),
         (Some(run), _) => Some(run.started_at),
@@ -92,9 +98,9 @@ pub async fn latest_run_conversation(db: &PgPool) -> sqlx::Result<RunConversatio
     };
     let pass_ids: Vec<Uuid> = passes.iter().map(|p| p.id).collect();
 
-    let (messages, replies, questions) = tokio::try_join!(
+    let (messages, said, questions) = tokio::try_join!(
         user_messages(db, since),
-        pass_replies(db, &pass_ids),
+        yarvis_messages(db, &pass_ids),
         questions_since(db, since),
     )?;
 
@@ -107,11 +113,10 @@ pub async fn latest_run_conversation(db: &PgPool) -> sqlx::Result<RunConversatio
                 .map(|question| ConversationEntry::Question { question }),
         )
         .chain(
-            replies
-                .into_iter()
+            said.into_iter()
                 .map(without_placeholder)
-                .filter(|reply| !reply.content.is_empty() || reply.call_count > 0)
-                .map(|reply| ConversationEntry::Reply { reply }),
+                .filter(|message| !message.content.is_empty() || message.call_count > 0)
+                .map(|message| ConversationEntry::YarvisMessage { message }),
         )
         .chain(
             passes
@@ -128,9 +133,28 @@ pub async fn latest_run_conversation(db: &PgPool) -> sqlx::Result<RunConversatio
     })
 }
 
+/// The last messages Yarvis wrote in a run, oldest first. A pass starts with
+/// no memory of earlier ones, and the user may be replying to what they said.
+pub async fn last_said(db: &PgPool, run_id: Uuid, limit: i64) -> sqlx::Result<Vec<String>> {
+    let mut said: Vec<String> = sqlx::query_scalar(
+        "SELECT m.content
+         FROM heads_down_passes p JOIN chat_messages m ON m.session_id = p.chat_session_id
+         WHERE p.run_id = $1 AND m.role = 'assistant' AND m.content <> ''
+           AND NOT starts_with(m.content, $2)
+         ORDER BY m.created_at DESC LIMIT $3",
+    )
+    .bind(run_id)
+    .bind(format!("({NO_REPLY}"))
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+    said.reverse();
+    Ok(said)
+}
+
 /// A message belongs to the run whose pass read it, so one sent before the
 /// run started still shows. One no pass has read yet is waiting for this run
-/// or the next.
+/// or the next, and is all that shows when `since` is `None`.
 async fn user_messages(
     db: &PgPool,
     since: Option<Timestamp>,
@@ -145,19 +169,28 @@ async fn user_messages(
     .await
 }
 
+/// Counts calls as `pass_call_summaries` does: one that waits for the user's
+/// approval is neither failed nor missing a result.
+///
 /// The prompt a pass started from is a `user` row the app wrote, so only
 /// assistant rows are read.
-async fn pass_replies(db: &PgPool, pass_ids: &[Uuid]) -> sqlx::Result<Vec<PassReply>> {
+async fn yarvis_messages(db: &PgPool, pass_ids: &[Uuid]) -> sqlx::Result<Vec<YarvisMessage>> {
     sqlx::query_as(
         "SELECT m.id, p.id AS pass_id, m.content, m.created_at,
              jsonb_array_length(coalesce(m.tool_calls, '[]'::jsonb))::bigint AS call_count,
-             (SELECT count(*) FROM jsonb_array_elements(coalesce(m.tool_calls, '[]'::jsonb)) AS c
-              WHERE c->>'status' IN ('error', 'denied')) AS failed_call_count
+             calls.failed AS failed_call_count, calls.no_result AS no_result_call_count
          FROM heads_down_passes p JOIN chat_messages m ON m.session_id = p.chat_session_id
+         CROSS JOIN LATERAL (
+             SELECT count(*) FILTER (WHERE c->>'status' = 'error'
+                        AND c->>'result' IS DISTINCT FROM $2) AS failed,
+                 count(*) FILTER (WHERE c->>'status' = 'pending'
+                        OR (c->>'status' = 'error' AND c->>'result' = $2)) AS no_result
+             FROM jsonb_array_elements(coalesce(m.tool_calls, '[]'::jsonb)) AS c) AS calls
          WHERE p.id = ANY($1) AND m.role = 'assistant'
          ORDER BY m.created_at",
     )
     .bind(pass_ids)
+    .bind(CUT_SHORT_RESULT)
     .fetch_all(db)
     .await
 }
@@ -168,22 +201,26 @@ async fn questions_since(
     db: &PgPool,
     since: Option<Timestamp>,
 ) -> sqlx::Result<Vec<HeadsDownQuestion>> {
-    sqlx::query_as(
-        "SELECT * FROM heads_down_questions
-         WHERE created_at >= $1 AND answered_by IS DISTINCT FROM 'decision-model'
-         ORDER BY created_at DESC LIMIT $2",
-    )
-    .bind(since)
-    .bind(MAX_QUESTIONS)
-    .fetch_all(db)
-    .await
+    let Some(since) = since else {
+        return Ok(Vec::new());
+    };
+    let options = ListQuestionsOptions {
+        statuses: vec![
+            QuestionStatus::Open,
+            QuestionStatus::Answered,
+            QuestionStatus::Dismissed,
+        ],
+        since: Some(since.0),
+        limit: MAX_QUESTIONS,
+    };
+    list_questions(db, &options).await
 }
 
 /// A turn that said nothing is saved with a note saying so. That is normal
 /// for a pass, which ends on a tool call, and isn't something Yarvis said.
-fn without_placeholder(mut reply: PassReply) -> PassReply {
-    if reply.content.starts_with(&format!("({NO_REPLY}")) {
-        reply.content.clear();
+fn without_placeholder(mut message: YarvisMessage) -> YarvisMessage {
+    if message.content.starts_with(&format!("({NO_REPLY}")) {
+        message.content.clear();
     }
-    reply
+    message
 }

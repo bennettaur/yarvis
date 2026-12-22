@@ -18,6 +18,7 @@ use super::config::{
     HeadsDownConfig, SleepInput, choose_sleep, get_heads_down_config, is_night_shift,
     is_within_working_hours,
 };
+use super::conversation::last_said;
 use super::hub::HeadsDownStreamEvent;
 use super::merge_feedback::{MergeFeedbackLoader, provider_loader};
 use super::pass_record::{AttemptRecord, clip};
@@ -101,6 +102,9 @@ const PASS_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(30), Duration::fro
 
 /// A question from an earlier run is stale; a long list would crowd out the work.
 const OPEN_QUESTIONS_SHOWN: i64 = 20;
+
+/// How many of Yarvis's own earlier messages a pass is shown.
+const LAST_SAID_SHOWN: i64 = 5;
 const MESSAGES_SHOWN: i64 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -519,6 +523,9 @@ pub async fn run_pass(
         // Claimed only once the pass is sure to run, so a paused run keeps them.
         let wakes = claim_due_wakes(db, now).await.map_err(|e| e.to_string())?;
         let pending_wakes = list_pending_wakes(db).await.map_err(|e| e.to_string())?;
+        let last_said = last_said(db, run.id, LAST_SAID_SHOWN)
+            .await
+            .map_err(|e| e.to_string())?;
         let said: Vec<HeadsDownMessage> = earlier.iter().chain(&messages).cloned().collect();
         // Guidance alone, with nothing said this run, mustn't turn on auto-approval.
         let user_said_something =
@@ -614,6 +621,7 @@ pub async fn run_pass(
             answers,
             approved_calls,
             open_questions,
+            last_said,
             last_notes: last.as_ref().and_then(|p| p.notes.clone()),
             last_failure,
             routines: routines

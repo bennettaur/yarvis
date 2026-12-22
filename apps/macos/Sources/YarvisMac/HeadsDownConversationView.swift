@@ -1,7 +1,7 @@
 import SwiftUI
 import YarvisClient
 
-/// What the user and Yarvis said across the run's passes, with a box to reply.
+/// What the user and Yarvis said across the run's passes, with a box to message.
 struct HeadsDownConversationView: View {
     let model: HeadsDownModel
 
@@ -14,7 +14,7 @@ struct HeadsDownConversationView: View {
                         Text("Only the run's latest passes are shown. Its start is left out.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    let entries = model.conversation?.entries(besideLivePass: model.livePass?.passId) ?? []
+                    let entries = model.conversation?.entries(besideLivePass: model.livePassId) ?? []
                     ForEach(entries) { HeadsDownConversationRow(model: model, entry: $0) }
                     if model.working {
                         HeadsDownLivePassView(model: model)
@@ -43,7 +43,7 @@ private struct HeadsDownConversationRow: View {
     var body: some View {
         switch entry {
         case .userMessage(let message): userMessage(message)
-        case .reply(let reply): HeadsDownReplyRow(model: model, reply: reply)
+        case .yarvisMessage(let message): HeadsDownYarvisMessageRow(model: model, message: message)
         case .question(let question): self.question(question)
         case .passEnd(let pass): HeadsDownPassEndRow(pass: pass)
         case .unknown: EmptyView()
@@ -78,21 +78,21 @@ private struct HeadsDownConversationRow: View {
 
 /// What Yarvis said in a pass, with its tool calls folded to a count and read
 /// from the pass when opened.
-private struct HeadsDownReplyRow: View {
+private struct HeadsDownYarvisMessageRow: View {
     let model: HeadsDownModel
-    let reply: HeadsDownReply
+    let message: HeadsDownYarvisMessage
     @State private var open = false
     @State private var calls: [ToolActivity]?
     @State private var error: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Yarvis · \(headsDownDateTime(reply.createdAt))").font(.caption).foregroundStyle(.secondary)
-            if reply.callCount > 0 {
+            Text("Yarvis · \(headsDownDateTime(message.createdAt))").font(.caption).foregroundStyle(.secondary)
+            if message.callCount > 0 {
                 Button(action: toggle) {
                     HStack(spacing: 6) {
                         Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2)
-                        Text(describeReplyCalls(reply))
+                        Text(describeCalls(message))
                     }
                     .contentShape(Rectangle())
                 }
@@ -109,7 +109,7 @@ private struct HeadsDownReplyRow: View {
                     }
                 }
             }
-            if !reply.content.isEmpty { MarkdownText(reply.content).textSelection(.enabled) }
+            if !message.content.isEmpty { MarkdownText(message.content).textSelection(.enabled) }
         }
     }
 
@@ -119,7 +119,7 @@ private struct HeadsDownReplyRow: View {
         error = nil
         Task {
             do {
-                calls = try await model.passMessages(reply.passId).first { $0.id == reply.id }?.toolCalls ?? []
+                calls = try await model.passMessages(message.passId).first { $0.id == message.id }?.toolCalls ?? []
             } catch {
                 self.error = error.localizedDescription
             }

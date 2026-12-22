@@ -297,8 +297,9 @@ impl Emitter {
     }
 }
 
-/// How the message for a turn that just stopped starts. A heads-down pass
-/// usually ends that way, so its conversation leaves the message out.
+/// Start of the message saved, in parentheses, when the model stops without
+/// writing anything. `heads_down/conversation.rs` matches on it to leave that
+/// message out.
 pub const NO_REPLY: &str = "The model ended the turn without a reply";
 
 /// Why a turn ended with nothing to say. Naming it is the difference
