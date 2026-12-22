@@ -682,7 +682,10 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     let policy = TurnPolicy::for_source(source);
     // Speech from an earlier turn is still in the context, asking for things.
     let heard_meeting = history.iter().any(is_meeting);
-    let reads = Arc::new(UntrustedReads::new(policy.from_panel || heard_meeting));
+    let reads = Arc::new(UntrustedReads {
+        message_is_meeting: source == Some(MessageSource::Meeting),
+        ..UntrustedReads::new(policy.from_panel || heard_meeting)
+    });
     let attention = Arc::new(Mutex::new(AttentionState::default()));
 
     let deps = ToolDeps {

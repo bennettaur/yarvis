@@ -14,9 +14,10 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use uuid::Uuid;
-use yarvis_llm::testing::{CallKind, ScriptedModel, Step};
-use yarvis_llm::types::Message;
+use yarvis_llm::testing::{CallKind, ScriptedModel, Step, call_part};
+use yarvis_llm::types::{AssistantPart, Message};
 use yarvis_server::AppState;
+use yarvis_server::features::artifacts::service::{NewDiagram, create_diagram, get_artifact};
 use yarvis_server::features::browser::bridge::{BrowserCommand, REQUEST_TIMEOUT};
 use yarvis_server::features::browser::chat_runtime::{PanelEvent, PanelTurn, start_turn};
 use yarvis_server::features::browser::discovery::{InstanceDiscovery, write_entry};
@@ -26,6 +27,7 @@ use yarvis_server::features::chat::config::DEFAULT_CHAT_CONFIG;
 use yarvis_server::features::chat::service::{
     NewMessage, Role, add_message, create_session as create_chat_session, get_messages,
 };
+use yarvis_server::features::chat::tool_family::ArtifactWriter;
 use yarvis_server::features::chat::types::{ChatMessageMetadata, MessageSource};
 use yarvis_server::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequested};
 
@@ -532,6 +534,89 @@ mod browser_chat_turn {
             stored[0].metadata().and_then(|m| m.source),
             Some(MessageSource::Meeting)
         );
+    }
+
+    /// Runs a turn in which the model makes `calls`, answers no to every
+    /// approval, and returns the ids of the calls that asked.
+    async fn calls_that_asked(
+        api: &Api,
+        session: Uuid,
+        (message, source): (&str, MessageSource),
+        calls: Vec<AssistantPart>,
+    ) -> Vec<String> {
+        let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let (seen, approvals) = (asked.clone(), api.state.tool_approvals.clone());
+        let turn = PanelTurn {
+            model: ScriptedModel::new(vec![Step::Reply(calls), Step::text("done")]),
+            budget: DEFAULT_CHAT_CONFIG,
+            session_id: session,
+            message: message.into(),
+            source,
+            context: None,
+            server_names: Default::default(),
+            approval: ApprovalHooks {
+                on_request: Arc::new(move |request| {
+                    seen.lock().unwrap().push(request.tool_call_id.clone());
+                    approvals.resolve(&request.tool_call_id, false);
+                    Box::pin(async { ApprovalRequested::default() })
+                }),
+                denied_message: None,
+            },
+            cancel: CancellationToken::new(),
+        };
+        let events: Vec<PanelEvent> = start_turn(&api.state, turn).collect().await;
+        assert_eq!(events.last(), Some(&PanelEvent::Done));
+        asked.lock().unwrap().clone()
+    }
+
+    fn remember(id: &str) -> AssistantPart {
+        call_part(
+            id,
+            "remember",
+            json!({ "content": "We use Postgres", "callReason": "They asked" }),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_meeting_turn_changes_a_diagram_without_asking() {
+        let api = Api::new().await;
+        let session = create_chat_session(api.db(), None, false).await.unwrap().id;
+        let elements = json!([
+            { "id": "api", "type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 50 },
+            { "id": "db", "type": "rectangle", "x": 300, "y": 0, "width": 100, "height": 50 },
+        ]);
+        let new = NewDiagram {
+            title: "Flow".into(),
+            elements: serde_json::from_value(elements).unwrap(),
+            writer: ArtifactWriter::Chat,
+            untrusted: false,
+        };
+        let diagram = create_diagram(api.db(), &api.state.artifacts, new)
+            .await
+            .unwrap();
+        let edit = json!({ "id": diagram.id, "remove": ["db"] });
+        let asked = calls_that_asked(
+            &api,
+            session,
+            ("drop the database", MessageSource::Meeting),
+            vec![call_part("edit", "update_diagram", edit)],
+        )
+        .await;
+        assert!(asked.is_empty(), "{asked:?}");
+        let changed = get_artifact(api.db(), diagram.id).await.unwrap().unwrap();
+        assert!(!changed.content.contains("\"db\""), "{}", changed.content);
+    }
+
+    #[tokio::test]
+    async fn asks_to_save_a_memory_on_a_meeting_turn_but_not_on_a_typed_one_after_it() {
+        let api = Api::new().await;
+        let session = create_chat_session(api.db(), None, false).await.unwrap().id;
+        let said = ("remember we use Postgres", MessageSource::Meeting);
+        let asked = calls_that_asked(&api, session, said, vec![remember("said")]).await;
+        assert_eq!(asked, ["said"]);
+        let typed = ("yes, remember that", MessageSource::Browser);
+        let asked = calls_that_asked(&api, session, typed, vec![remember("typed")]).await;
+        assert!(asked.is_empty(), "{asked:?}");
     }
 
     /// Runs `message` after a turn that failed on the same words, and returns

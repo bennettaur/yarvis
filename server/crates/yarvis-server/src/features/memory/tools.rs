@@ -75,16 +75,26 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         confirm: Confirm::Destructive,
         ..FamilyTool::plain(tool)
     };
+    // Anyone in a meeting can ask for something to be remembered, and later
+    // chats read a memory back as the user's.
+    let saves = |tool| FamilyTool {
+        confirm: if deps.untrusted_reads.message_is_meeting {
+            Confirm::Always
+        } else {
+            Confirm::Never
+        },
+        ..FamilyTool::plain(tool)
+    };
     ToolFamily {
         tools: vec![
-            FamilyTool::plain(remember(ctx.clone())),
+            saves(remember(ctx.clone())),
             scheduled_ok(recall(ctx.clone())),
             scheduled_ok(list_memories(ctx.clone())),
-            FamilyTool::plain(correct_memory(ctx.clone())),
+            saves(correct_memory(ctx.clone())),
             FamilyTool::plain(confirm_memory(ctx.clone())),
             // Deletes outright, where correcting keeps the trail.
             destructive(forget_memory(ctx.clone())),
-            FamilyTool::plain(take_note(ctx.clone())),
+            saves(take_note(ctx.clone())),
             FamilyTool::plain(consult_decisions(ctx.clone())),
             // Stores an answer later turns act on without asking, so a
             // misheard "yes" would outlive the turn it was heard in.

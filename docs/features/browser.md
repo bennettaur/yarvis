@@ -95,9 +95,11 @@ chat holds meeting speech, Yarvis also asks before anything that can't be undone
 on the messages you type there. Text you send from the message box counts as
 your own words, even if someone else said it, so read it before you send it.
 
-Adding to a diagram doesn't ask, but changing or removing what is already drawn
-does, like everything else that asks on a spoken turn, so keep an eye on
-**Allow** in the panel. Yarvis isn't told who said what.
+Changing a diagram never asks for approval, so people can talk it into shape.
+Other changes that can't be undone still ask, and so does saving a memory or a
+note, since anyone on the call can ask for one. Those wait for **Allow** in the
+panel.
+Yarvis isn't told who said what.
 
 Nobody else on the call is told that Yarvis is listening. Tell them, and check
 whether you need their consent.

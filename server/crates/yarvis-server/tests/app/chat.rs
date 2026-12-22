@@ -79,7 +79,6 @@ mod destructive_tools {
             "start_pr_verification_report",
             "start_pr_guided_review",
             "update_artifact",
-            "update_diagram",
             "read_web_page",
             // Ask before a chat call on a repo some line's feeder reads.
             "create_repo_issue",
