@@ -45,8 +45,14 @@ where it will land.
   side by side and top and bottom, fold the split and split again.
 
 Moving a tab doesn't restart its shell or lose unsaved edits. This works for any
-tab, including a workspace's files, diffs and agent session. The native Mac app
-doesn't have it yet.
+tab, including a workspace's files, diffs and agent session.
+
+In the native Mac app, this works on a workspace's main tabs: Terminals, and
+each file, diff, setup log and run script. So a file can sit beside the
+terminals, but the agent and a shell share the Terminals tab, where **Cmd+D**
+splits a shell's own panes. A **Side by side** button does what Cmd+\\ does.
+The Mac app doesn't reopen files when you come back to a workspace, so it
+doesn't bring the split back either.
 
 These shortcuts use Cmd only. Ctrl+D, Ctrl+T and Ctrl+W still go to the shell,
 so `Ctrl+D` to exit and similar work as usual.

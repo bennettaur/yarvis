@@ -293,6 +293,18 @@ export default function TerminalTabs({
   // clearing and re-adding this surface's entry.
   useEffect(() => () => setViewedSessions(storageKey, []), [storageKey]);
 
+  // What a tab that just came to the front should hand the keyboard to: a
+  // terminal's focused pane, else the surface, so its shortcuts keep working.
+  const frontHandleRef = useRef("");
+  frontHandleRef.current = focusedPane || frontId;
+  const focusFront = useCallback((handleId?: string) => {
+    requestAnimationFrame(() => {
+      const handle = handlesRef.current.get(handleId ?? frontHandleRef.current);
+      if (handle) handle.focus();
+      else rootRef.current?.focus();
+    });
+  }, []);
+
   // Reconcile pinned tabs: focus one that just appeared (e.g. a Claude session
   // that started), and fall back to a normal tab when the active pinned tab goes
   // away. Keyed on the set of keys, not the array identity.
@@ -307,7 +319,10 @@ export default function TerminalTabs({
       }
       return prev;
     });
-  }, [pinnedIds]);
+    // In a split it mounts on the side without the keyboard, before this selects
+    // it. Named, since the selection may not have rendered when focus moves.
+    if (appeared) focusFront(appeared);
+  }, [pinnedIds, focusFront]);
 
   const setFocusedPane = useCallback((tabId: string, paneId: PaneId) => {
     setState((prev) => {
@@ -324,18 +339,6 @@ export default function TerminalTabs({
     // handlesRef is stable
     [],
   );
-
-  // What a tab that just came to the front should hand the keyboard to: a
-  // terminal's focused pane, else the surface, so its shortcuts keep working.
-  const frontHandleRef = useRef("");
-  frontHandleRef.current = focusedPane || frontId;
-  const focusFront = useCallback(() => {
-    requestAnimationFrame(() => {
-      const handle = handlesRef.current.get(frontHandleRef.current);
-      if (handle) handle.focus();
-      else rootRef.current?.focus();
-    });
-  }, []);
 
   // Closing a tab can take the focused element with it. Focus elsewhere on the
   // page is left alone.

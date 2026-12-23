@@ -507,6 +507,32 @@ describe("showing two tabs at once", () => {
     const again = await mountSurface(saved(), [AGENT]);
     expect(strips(again)).toEqual([["Agent"], ["One", "Two", "notes.md"]]);
     expect(body(again, "pinned:agent")).toBeTruthy();
+    expect(body(again, "pinned:agent")?.contains(document.activeElement)).toBe(true);
+  });
+
+  it("gives the keyboard to an agent whose session comes back beside a file", async () => {
+    const surface = (pinned: (typeof AGENT)[]) =>
+      createElement(TerminalTabs, {
+        storageKey: SURFACE_KEY,
+        initialTab: "none",
+        pinnedTabs: pinned,
+        onClosePinned: () => {},
+      });
+    localStorage.setItem(
+      storageKeyFor(SURFACE_KEY),
+      JSON.stringify({
+        ...seeded,
+        split: { direction: "vertical", ratio: 0.5, second: ["pinned:agent"], otherActiveId: "" },
+      }),
+    );
+    const mounted = await mountForInteraction(surface([]));
+    unmount = mounted.unmount;
+    expect(strips(mounted.host)).toEqual([["One", "Two", "notes.md"]]);
+
+    mounted.rerender(surface([AGENT]));
+    await settle();
+    expect(strips(mounted.host)).toEqual([["One", "Two", "notes.md"], ["Agent"]]);
+    expect(body(mounted.host, "pinned:agent")?.contains(document.activeElement)).toBe(true);
   });
 
   it("offers no split for a surface's only tab", async () => {
