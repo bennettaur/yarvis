@@ -407,6 +407,39 @@ fn track_archive(
     handle
 }
 
+/// Starts a workspace's teardown, or joins the one running. Returns the
+/// workspace as it was before only when this call started it.
+///
+/// One that already saved why it was refused is waited out first, so a retry
+/// made on seeing that error starts instead of joining the refused attempt.
+async fn start_or_join_archive(
+    state: &AppState,
+    id: Uuid,
+    input: ArchiveWorkspaceInput,
+) -> WorkspaceResult<(ArchiveHandle, Option<WorkspaceDetail>)> {
+    let db = state.db.pool()?;
+    let _starting = state
+        .workspaces
+        .archive_starts()
+        .lock(&id.to_string())
+        .await;
+    let running = state.workspaces.archivals().get(&id).cloned();
+    if let Some(running) = running {
+        let refused: Option<bool> =
+            sqlx::query_scalar("SELECT error IS NOT NULL FROM workspaces WHERE id = $1")
+                .bind(id)
+                .fetch_optional(db)
+                .await?;
+        if refused != Some(true) {
+            return Ok((running, None));
+        }
+        let _ = running.await;
+    }
+    let detail = begin_archive(db, id, &input).await?;
+    let handle = track_archive(state, detail.clone(), input);
+    Ok((handle, Some(detail)))
+}
+
 /// Tears down a workspace's worktrees, its landed branches and its folder, and
 /// marks it archived. Idempotent and safe to retry after a partial failure: a
 /// repo whose worktree won't remove (uncommitted changes without `force`)
@@ -416,14 +449,7 @@ pub async fn archive_workspace(
     id: Uuid,
     input: ArchiveWorkspaceInput,
 ) -> WorkspaceResult<ArchiveResult> {
-    let in_flight = state.workspaces.archivals().get(&id).cloned();
-    let handle = match in_flight {
-        Some(handle) => handle,
-        None => {
-            let detail = begin_archive(state.db.pool()?, id, &input).await?;
-            track_archive(state, detail, input)
-        }
-    };
+    let (handle, _) = start_or_join_archive(state, id, input).await?;
     handle.await.map_err(WorkspaceError::Invalid)
 }
 
@@ -435,10 +461,7 @@ pub async fn start_archive_workspace(
     id: Uuid,
     input: ArchiveWorkspaceInput,
 ) -> WorkspaceResult<ArchiveResult> {
-    let running = state.workspaces.archivals().contains_key(&id);
-    if !running {
-        let detail = begin_archive(state.db.pool()?, id, &input).await?;
-        let handle = track_archive(state, detail.clone(), input);
+    if let (handle, Some(detail)) = start_or_join_archive(state, id, input).await? {
         let state = state.clone();
         tokio::spawn(async move {
             if let Err(message) = handle.await {

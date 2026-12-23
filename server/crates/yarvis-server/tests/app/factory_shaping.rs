@@ -297,6 +297,56 @@ async fn a_refused_archive_leaves_the_run_open() {
 }
 
 #[tokio::test]
+async fn finishing_twice_right_after_a_refused_archive_archives_once() {
+    let run = shaping("x").await;
+    run.write_doc("# Requirements");
+    // Holds the refused archive at raising its alert, after it saved why.
+    let mut held = run.api.db().begin().await.unwrap();
+    sqlx::query("LOCK TABLE attention_items IN EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let archive = format!("/api/workspaces/{}/archive", run.workspace_id);
+    let body = Some(json!({ "force": false }));
+    run.api.call("POST", &archive, body).await;
+    until("the archive to be refused", async || {
+        run.detail().await["run"]["workspaceError"]
+            .is_string()
+            .then_some(())
+    })
+    .await;
+
+    let finish = format!("{}/finish", run.path());
+    let release = async {
+        // Long enough for a finish that doesn't wait to have answered.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        held.rollback().await.unwrap();
+    };
+    let (first, second, ()) = tokio::join!(
+        run.api.call("POST", &finish, None),
+        run.api.call("POST", &finish, None),
+        release
+    );
+    for (status, body) in [first, second] {
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    until("the run to finish", async || {
+        (run.detail().await["run"]["status"] == "done").then_some(())
+    })
+    .await;
+    let archived = until("the archive to be logged", async || {
+        let events: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events WHERE type = 'workspace.archived'")
+                .fetch_one(run.api.db())
+                .await
+                .unwrap();
+        (events > 0).then_some(events)
+    })
+    .await;
+    assert_eq!(archived, 1);
+}
+
+#[tokio::test]
 async fn an_unreadable_doc_is_never_taken_for_a_missing_one() {
     let run = shaping("x").await;
     std::fs::create_dir_all(run.root.join("docs")).unwrap();
