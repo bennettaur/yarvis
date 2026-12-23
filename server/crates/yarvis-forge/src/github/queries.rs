@@ -538,7 +538,7 @@ pub(crate) fn build_merge_state_query(count: usize) -> String {
     let fields = (0..count)
         .map(|i| {
             format!(
-                "m{i}: repository(owner:$o{i},name:$r{i}){{ pullRequest(number:$n{i}){{ mergeStateStatus headRefOid }} }}"
+                "m{i}: repository(owner:$o{i},name:$r{i}){{ pullRequest(number:$n{i}){{ mergeStateStatus headRefOid isMergeQueueEnabled }} }}"
             )
         })
         .collect::<Vec<_>>()

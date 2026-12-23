@@ -162,9 +162,9 @@ until you press **Skip these rules and merge**.
   working out whether the PR can merge, or on a branch with a merge queue.
 - Only you can do this, and from a device with the approve scope. The
   assistant and heads-down mode have no tool for it.
-- **Merge** and **Merge all** refuse a PR its branch rules block, or one GitHub
-  is still working out. **Merge** also refuses one whose branch has a merge
-  queue. Auto-merge waits for the rules.
+- **Merge** and **Merge all** refuse a PR its branch rules block, one GitHub
+  is still working out, and one whose branch has a merge queue. Auto-merge
+  waits for the rules.
 - Azure DevOps PRs don't have it, since Yarvis doesn't merge those.
 
 **Close** in the header closes an open GitHub PR without merging it. It

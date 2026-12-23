@@ -157,6 +157,7 @@ async fn the_ordinary_merge_refuses_a_pr_its_branch_rules_block() {
         json!({ "mergeable": "UNKNOWN" }),
         json!({ "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN" }),
         json!({ "mergeStateStatus": null }),
+        json!({ "isMergeQueueEnabled": null, "mergeStateStatus": "CLEAN" }),
         json!({ "viewerCanMergeAsAdmin": null }),
     ] {
         blocked_github(&fake, extra.clone());

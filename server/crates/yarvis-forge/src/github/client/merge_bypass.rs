@@ -28,7 +28,8 @@ pub struct MergeBypass {
     pub allowed: bool,
     /// GitHub's `mergeStateStatus`, or `UNKNOWN` when it didn't say.
     pub merge_state: String,
-    pub merge_queue: bool,
+    /// Whether the base has a merge queue; `None` when GitHub didn't say.
+    pub merge_queue: Option<bool>,
     pub head_sha: String,
     pub base_ref: String,
     /// What both the repo and the base branch's rules allow.
@@ -194,7 +195,7 @@ fn to_merge_bypass(repo: &Value, checks_refused: bool, rules_refused: bool) -> M
     MergeBypass {
         allowed: can_bypass_rules(pr, repo) && !methods.is_empty(),
         merge_state: str_or(&pr["mergeStateStatus"], "UNKNOWN"),
-        merge_queue: truthy(&pr["isMergeQueueEnabled"]),
+        merge_queue: pr["isMergeQueueEnabled"].as_bool(),
         head_sha: str_or(&pr["headRefOid"], ""),
         base_ref: str_or(&pr["baseRefName"], ""),
         merge_methods: methods,

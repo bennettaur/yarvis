@@ -192,6 +192,8 @@ pub struct MergeState {
     /// GitHub's `MergeStateStatus`, upper case: `CLEAN`, `BLOCKED`, `BEHIND`...
     pub status: String,
     pub head_sha: String,
+    /// Whether the base has a merge queue; `None` when GitHub didn't say.
+    pub merge_queue: Option<bool>,
 }
 
 /// How many PRs one merge-state query asks about. GitHub computes each one's
@@ -1323,6 +1325,7 @@ impl GithubClient {
                 truthy(node).then(|| MergeState {
                     status: str_or(&node["mergeStateStatus"], "UNKNOWN").to_uppercase(),
                     head_sha: str_or(&node["headRefOid"], ""),
+                    merge_queue: node["isMergeQueueEnabled"].as_bool(),
                 })
             }));
         }

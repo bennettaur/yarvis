@@ -101,7 +101,8 @@ fn queue_github_with(
                 };
                 let sha = if number == 1 { HEAD_1 } else { HEAD_4 };
                 data[format!("m{i}")] = json!({ "pullRequest": {
-                    "mergeStateStatus": status, "headRefOid": sha
+                    "mergeStateStatus": status, "headRefOid": sha,
+                    "isMergeQueueEnabled": false
                 }});
             }
             data

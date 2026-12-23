@@ -24,20 +24,21 @@ pub(super) struct BypassOffer {
 /// way. GitHub skips the rules without saying so for a viewer who may, so
 /// this can't be left to it.
 pub(super) fn ordinary_merge_refusal(bypass: &MergeBypass) -> Option<String> {
-    if bypass.merge_queue {
+    if bypass.merge_queue == Some(true) {
         return Some(format!(
             "{} merges through a merge queue, which merging from here would skip. Add this pull request to the queue on GitHub.",
             base_name(bypass)
         ));
     }
     match bypass.merge_state.as_str() {
+        // Conflicts and drafts aren't rules, and GitHub refuses those itself.
+        "CLEAN" | "HAS_HOOKS" | "UNSTABLE" | "DIRTY" | "DRAFT" if bypass.merge_queue.is_some() => None,
         "BLOCKED" | "BEHIND" => Some(
             "Branch rules block this pull request. Reload it to see where it stands.".into(),
         ),
-        "UNKNOWN" => Some(
+        _ => Some(
             "GitHub hasn't worked out whether this pull request can merge yet. Try again in a moment.".into(),
         ),
-        _ => None,
     }
 }
 
@@ -207,7 +208,7 @@ mod tests {
         MergeBypass {
             allowed: true,
             merge_state: "BLOCKED".into(),
-            merge_queue: false,
+            merge_queue: Some(false),
             head_sha: "a".repeat(40),
             base_ref: "main".into(),
             merge_methods: vec![MergeMethod::Squash],
