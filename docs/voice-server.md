@@ -29,7 +29,9 @@ The repo pins the server's Python dependencies in `pyproject.toml` and
 Open the **Voice** tab, press **Start**, wait for **Running**, then press **Use
 for voice**. Yarvis runs the server with `uvx` from the same package versions
 this repo pins, adds it as a provider, and picks the starter models. Press
-**Test voice** under **Settings → Voice** to check it.
+**Test voice** under **Settings → Voice** to check it. To have the server
+start with Yarvis, see
+[Starting it automatically](features/voice.md#starting-it-automatically).
 
 The steps below do the same by hand. Follow them if you'd rather run the
 server yourself, or keep it running when Yarvis is closed.
@@ -75,8 +77,8 @@ These settings are saved to the `voiceConfig` section of
 
 ## 3. Keep it running (optional)
 
-The Voice page starts the server for you, but a server it started stops when
-Yarvis quits. To keep one running on its own, you have two options:
+The Voice page starts the server for you, and can start it whenever Yarvis
+starts, but a server it started stops when Yarvis quits. To keep one running on its own, you have two options:
 
 - **Start it by hand** when you want voice. A Yarvis Terminal tab works well for
   this.

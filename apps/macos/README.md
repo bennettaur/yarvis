@@ -394,7 +394,7 @@ Native:
   sheets ignore clicks and Escape for a moment, and Return answers
   neither.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
-  port, Use for voice, the models with Download, and the server output,
+  port, Start automatically with its notice, Use for voice, the models with Download, and the server output,
   read again every 2 seconds while it starts or a model downloads. When
   a status check fails, the server's state shows as Unknown with the
   error, not the last state read. The voices and studio show a spinner

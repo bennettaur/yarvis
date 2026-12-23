@@ -168,6 +168,23 @@ private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String)
         }
     }
 
+    @Test func turnsOnAutomaticStart() async throws {
+        let held = #"{"state":"stopped","owner":null,"port":8000,"baseUrl":"http://127.0.0.1:8000/v1","log":[],"error":null,"autoStart":true,"notice":"Not started automatically"}"#
+        let (c, id) = client(["PATCH /api/sidecar/api/voice/server": (200, held)])
+        let saved = try await c.setSpeechServerAutoStart(true)
+        #expect(saved.autoStart == true)
+        #expect(saved.notice == "Not started automatically")
+        let (req, body) = try #require(StubProtocol.recorded(id).first)
+        #expect(req.httpMethod == "PATCH")
+        #expect(bodyJSON(body) == .object(["autoStart": .bool(true)]))
+    }
+
+    /// A server without the setting sends neither field.
+    @Test func readsAStatusWithoutTheAutomaticStartFields() throws {
+        let old = try status("running")
+        #expect(old.autoStart == nil && old.notice == nil)
+    }
+
     @Test func startsAndStopsTheSpeechServer() async throws {
         let (c, id) = client([
             "POST /api/sidecar/api/voice/server/start": (200, serverJSON("starting")),

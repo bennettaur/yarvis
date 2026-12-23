@@ -207,7 +207,9 @@ Native:
   so they're tested without a microphone. A failed status read keeps
   the last status for the port but labels it Unknown and holds back Use
   for voice (`SpeechServerCheck`), so a server that died doesn't stay
-  Running. The web page keeps showing the last status.
+  Running. The web page keeps showing the last status. The status's
+  `autoStart` and `notice` are optional: a server without the setting
+  sends neither, and the checkbox is disabled.
   The microphone picked in Settings → Voice is kept in `UserDefaults`
   (`Microphones.swift`), not on the server.
   Voice in chat (the mic, Speak replies, Continuous and the turn detector

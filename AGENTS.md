@@ -406,7 +406,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   server owns the speech server process (`voice/server.rs`). Only one can
   listen on a port, so only the instance that started it may stop it; who
   started it is recorded per instance beside `settings.json`, with the
-  process's start time so a reused pid isn't adopted. Continuous mode's turn
+  process's start time so a reused pid isn't adopted. Starting it unasked and
+  restarting it after a crash is `voice/autostart.rs`'s supervisor, on the
+  instance with background workers, and it never undoes the user's Stop.
+  Continuous mode's turn
   detector (`voice/turn_detector.rs`) is different: Silero VAD plus smart-turn
   in a Python script embedded in the server
   (`server/crates/yarvis-server/assets/voice/turn_server.py`) and run with

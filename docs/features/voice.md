@@ -109,6 +109,8 @@ The **Voice** tab in the nav rail has three parts.
   shown (8000 by default). It needs [uv](https://docs.astral.sh/uv/)
   (`brew install uv`). The first start downloads the server's Python packages,
   so it takes a while.
+- **Start automatically with Yarvis, and restart after a crash** is off by
+  default. See [Starting it automatically](#starting-it-automatically).
 - If an mlx-audio server you started yourself already answers on that port,
   the page says **Running (started elsewhere)**. One another Yarvis instance
   started says which instance. Yarvis uses either but only the instance that
@@ -123,6 +125,26 @@ The **Voice** tab in the nav rail has three parts.
   the server's log.
 
 A server Yarvis started stops when Yarvis quits.
+
+#### Starting it automatically
+
+With **Start automatically with Yarvis, and restart after a crash** ticked,
+Yarvis starts the server when Yarvis starts. It also starts it, if it isn't
+running, when you turn voice on: when you tick **Speak replies** or
+**Continuous**, or pick a different speech provider, model or voice.
+
+- **After a crash**, Yarvis restarts it after 5 seconds, and waits twice as
+  long after each further crash. After 5 restarts in a row it stops trying and
+  shows the error. A server that ran for 10 minutes starts a new count. One
+  ended on purpose (a normal exit, or SIGTERM) isn't restarted.
+- **Stop** keeps it stopped until you press **Start** or restart Yarvis.
+- **Missing models** aren't downloaded for you. If voice is set to use a model
+  on this server that isn't downloaded, the page names it and the server isn't
+  started. It starts once you download the model there.
+- **A server started elsewhere** is used as it is. If it stops, Yarvis doesn't
+  replace it until Yarvis restarts or you turn voice on again.
+- Only the instance of Yarvis that runs the background work does this, which is
+  the main one unless `YARVIS_BACKGROUND_WORKERS` says otherwise.
 
 ### Voices
 
@@ -196,7 +218,7 @@ Settings → Voice:
 The microphone is kept in the browser or Mac app you picked it in. The rest are
 stored in `voiceConfig` in `~/.yarvis/settings.json`, so every
 surface shares one setup. Saved voices are under `voiceProfiles` in the same
-file, and the server's port under `speechServer`.
+file, and the server's port and automatic start under `speechServer`.
 
 Which models appear in each picker comes from the model catalog. Each model is
 tagged with what it can do (`chat`, `stt`, `tts`, `vision`, `embed`, `decision`,
