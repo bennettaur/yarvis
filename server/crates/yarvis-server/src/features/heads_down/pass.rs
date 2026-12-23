@@ -551,6 +551,7 @@ pub async fn run_pass(
         if !comments.is_empty() {
             changed();
         }
+        let has_comments = !comments.is_empty() || !earlier_comments.is_empty();
 
         let tool_deps = PassToolDeps {
             state: state.clone(),
@@ -579,45 +580,7 @@ pub async fn run_pass(
             .any(|r| r.name == REVIEW_PREP_ROUTINE)
             .then_some(pass_started_at);
 
-        let turn_params = |message: String| {
-            let mut params =
-                AgentTurnParams::new(state.clone(), model.clone(), session.id, message);
-            params.model_ref = model_ref.clone();
-            params.budget = budget;
-            params.user_metadata = Some(ChatMessageMetadata {
-                source: Some(MessageSource::HeadsDown),
-                ..ChatMessageMetadata::default()
-            });
-            params.cancel = stop.cancel.clone();
-            params.approval = Some(pass_approval_hooks(
-                state,
-                db.clone(),
-                run.clone(),
-                changed.clone(),
-                PassHookOptions {
-                    // With nothing the user said this run, no call can be shown to fit it.
-                    review: user_said_something.then(|| PassReviewContext {
-                        db: db.clone(),
-                        user_request: user_request.clone(),
-                        cancel: stop.cancel.clone(),
-                        deps: review_deps.clone(),
-                    }),
-                    announced_merges: announced_merges.clone(),
-                    within_working_hours,
-                    merge_feedback: Some(merge_feedback.clone()),
-                    send_instruction: None,
-                    review_prep_since,
-                    check_pr: Some(github_pr_state_check(state.clone())),
-                },
-            ));
-            params.confirm_builtins = Some(confirm_builtins.clone());
-            params.instructions = Some(instructions.clone());
-            params.extra_tools = build_pass_tools(&tool_deps);
-            params.max_retries = Some(PASS_MODEL_RETRIES);
-            params
-        };
-
-        let mut message = build_pass_prompt(&PassContext {
+        let mut prompt_context = PassContext {
             now: local_now.fixed_offset(),
             run: run.clone(),
             guidance: config.guidance.clone(),
@@ -672,7 +635,52 @@ pub async fn run_pass(
             slack_watcher_on,
             wakes,
             pending_wakes,
+        };
+        let mut message = build_pass_prompt(&prompt_context);
+        let prompt_without_comments = has_comments.then(|| {
+            prompt_context.comments.clear();
+            prompt_context.earlier_comments.clear();
+            build_pass_prompt(&prompt_context)
         });
+
+        let turn_params = |message: String| {
+            let mut params =
+                AgentTurnParams::new(state.clone(), model.clone(), session.id, message);
+            params.model_ref = model_ref.clone();
+            params.budget = budget;
+            params.user_metadata = Some(ChatMessageMetadata {
+                source: Some(MessageSource::HeadsDown),
+                ..ChatMessageMetadata::default()
+            });
+            params.cancel = stop.cancel.clone();
+            params.approval = Some(pass_approval_hooks(
+                state,
+                db.clone(),
+                run.clone(),
+                changed.clone(),
+                PassHookOptions {
+                    // With nothing the user said this run, no call can be shown to fit it.
+                    review: user_said_something.then(|| PassReviewContext {
+                        db: db.clone(),
+                        user_request: user_request.clone(),
+                        prompt_without_comments: prompt_without_comments.clone(),
+                        cancel: stop.cancel.clone(),
+                        deps: review_deps.clone(),
+                    }),
+                    announced_merges: announced_merges.clone(),
+                    within_working_hours,
+                    merge_feedback: Some(merge_feedback.clone()),
+                    send_instruction: None,
+                    review_prep_since,
+                    check_pr: Some(github_pr_state_check(state.clone())),
+                },
+            ));
+            params.confirm_builtins = Some(confirm_builtins.clone());
+            params.instructions = Some(instructions.clone());
+            params.extra_tools = build_pass_tools(&tool_deps);
+            params.max_retries = Some(PASS_MODEL_RETRIES);
+            params
+        };
         // Every call made this pass, across retries, for the retry prompt.
         let mut calls_this_pass: Vec<ToolActivity> = Vec::new();
         let retry_delays = options

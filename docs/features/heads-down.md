@@ -888,6 +888,9 @@ tool you haven't allowed, it goes ahead without asking if both of these hold:
 - The decision model, judging the call against your focus and messages for
   this run, says it fits and isn't risky or destructive.
 
+A [comment on a work stream](#tell-it-something) can still hold such a call
+for you.
+
 Calls approved this way are listed under **Approved on its own**, with the
 decision model's reason and the exact arguments. They never count as your
 approval next time, so it can't talk itself into more. Built-in actions, like
@@ -914,10 +917,18 @@ stream waits, and the first pass after you resume the stream reads it.
 
 A comment is direction, not an approval. A merge or any other call that needs
 your approval still asks you under **Needs you**, and a comment doesn't
-mark a PR safe to ship. Comments also aren't given to the decision model as
-your instructions when it decides whether to [approve a call on its own](#when-it-needs-you), so to
-rule something out for those calls too, use **Tell it something** or the
-standing guidance.
+mark a PR safe to ship. A comment can stop a call Yarvis would otherwise
+[approve on its own](#when-it-needs-you), never allow one. Once the decision
+model has approved a call, a separate check reads the comments on the call's
+stream. If one objects, as in "don't post about this", or they are too long
+or can't be checked, the call waits for you.
+
+Yarvis knows a call's stream only when a GitHub tool's call names one PR, and
+that PR is on just one stream, linked there by you in chat. For any other
+call, such as a Slack post, it doesn't guess. The call waits for you while
+there is a comment, read or not, on any stream that is open, closed in the
+last day, or linked to that PR. Calls you allowed unattended aren't checked
+against comments.
 
 You can also add a work stream from anywhere with one line. In Omni Chat,
 switch to **Send to heads down**, type something like "get this PR merged",
