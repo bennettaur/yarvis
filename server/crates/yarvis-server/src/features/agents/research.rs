@@ -69,14 +69,14 @@ pub struct SavedReport {
 /// An address in prose, `www.` ones included, since the artifact pane links
 /// those too.
 static BARE_LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(?:https?://|www\.[^\s.<>"'`\u{E000}])[^\s<>"'`\u{E000}]*"#)
+    Regex::new(r#"(?i)\\*<?((?:https?://|www\.[^\s.<\u{E000}])[^\s<>"'`\u{E000}]*)>?"#)
         .expect("valid regex")
 });
 
 /// Characters of an address written so the raw text doesn't look like one,
 /// though Markdown reads it as one: `https\://` or `https&#58;//`.
 static ESCAPED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\\([:/.])|&(colon|sol|period);|&#([0-9]{1,7});|&#x([0-9a-f]{1,6});")
+    Regex::new(r"(?i)\\+([:/.])|&(colon|sol|period);|&#([0-9]{1,7});|&#x([0-9a-f]{1,6});")
         .expect("valid regex")
 });
 
@@ -144,10 +144,10 @@ fn check_prose(text: &str, web: &WebUse) -> (String, usize) {
     for link in MARKDOWN_LINK.captures_iter(&text) {
         let whole = link.get(0).expect("the whole match");
         out.push_str(&check_loose(&text[end..whole.start()], web, &mut removed));
-        let (label, target) = (check_bare(&link[1], web, &mut removed), &link[2]);
+        let (label, target) = (check_label(&link[1], web, &mut removed), &link[2]);
         // `#section` points inside the report itself.
         let kept = if target.starts_with('#') {
-            Some(target)
+            Some(target.to_string())
         } else {
             web.citable(target)
         };
@@ -164,10 +164,12 @@ fn check_prose(text: &str, web: &WebUse) -> (String, usize) {
     (out, removed)
 }
 
-/// Repeated until nothing changes, since undoing one escape can form another.
+/// Repeated, since undoing one escape can form another. Text nested deeper
+/// than a report has reason to be loses the characters escapes are made of.
 fn unescape_addresses(text: &str) -> String {
+    const PASSES: usize = 8;
     let mut text = text.to_string();
-    loop {
+    for _ in 0..PASSES {
         let next = ESCAPED.replace_all(&text, |found: &Captures<'_>| {
             let by_number = |group: usize, radix: u32| {
                 found
@@ -195,6 +197,7 @@ fn unescape_addresses(text: &str) -> String {
         }
         text = next.into_owned();
     }
+    text.replace(['&', '\\'], "")
 }
 
 /// Text outside the links `MARKDOWN_LINK` finds. It misses links with
@@ -212,21 +215,38 @@ fn check_loose(text: &str, web: &WebUse, removed: &mut usize) -> String {
     check_bare(&text, web, removed)
 }
 
+/// Kept addresses go in `<…>`. Without it a renderer's idea of where the
+/// address ends can take in text that was never checked.
 fn check_bare(text: &str, web: &WebUse, removed: &mut usize) -> String {
+    replace_addresses(text, web, removed, |url| format!("<{url}>"))
+}
+
+/// A link's label can't hold a link, so an address in one loses the part that
+/// would make it clickable.
+fn check_label(text: &str, web: &WebUse, removed: &mut usize) -> String {
+    replace_addresses(text, web, removed, |url| {
+        let bare = url.split_once("://").map_or(url, |(_, rest)| rest);
+        bare.trim_start_matches("www.").to_string()
+    })
+}
+
+fn replace_addresses(
+    text: &str,
+    web: &WebUse,
+    removed: &mut usize,
+    show: impl Fn(&str) -> String,
+) -> String {
     BARE_LINK
         .replace_all(text, |found: &Captures<'_>| {
-            let written = &found[0];
+            let written = &found[1];
             let url = trim_prose(written);
             // Prose punctuation after the address stays.
             let rest = written.strip_prefix(url.as_str()).unwrap_or_default();
-            const SCHEME: &str = "https://";
-            let with_scheme = format!("{SCHEME}{url}");
-            let kept = web.citable(&url).or_else(|| {
-                web.citable(&with_scheme)
-                    .and_then(|u| u.strip_prefix(SCHEME))
-            });
+            let kept = web
+                .citable(&url)
+                .or_else(|| web.citable(&format!("https://{url}")));
             match kept {
-                Some(kept) => format!("{kept}{rest}"),
+                Some(kept) => format!("{}{rest}", show(&kept)),
                 None => {
                     *removed += 1;
                     format!("{REMOVED}{rest}")
@@ -329,7 +349,7 @@ mod tests {
         assert_eq!(
             checked("Yes ([paper](https://a.test/paper)), see https://a.test/paper."),
             (
-                "Yes ([paper](<https://a.test/paper>)), see https://a.test/paper.".into(),
+                "Yes ([paper](<https://a.test/paper>)), see <https://a.test/paper>.".into(),
                 0
             )
         );
@@ -345,7 +365,7 @@ mod tests {
     fn cuts_a_fragment_the_run_never_saw() {
         assert_eq!(
             checked("[p](https://a.test/paper#secret) https://a.test/paper#secret").0,
-            "[p](<https://a.test/paper>) https://a.test/paper"
+            "[p](<https://a.test/paper>) <https://a.test/paper>"
         );
         let web = web();
         web.learn_link("https://a.test/paper#s2");
@@ -371,6 +391,8 @@ mod tests {
             "[1]: https&#x3A;&sol;/evil.test/x",
             "[a [b] c](https&colon;//evil.test/x)",
             r"[a [b] c](https:\/\/evil.test/x)",
+            r"go to https\\\://evil.test/x",
+            "go to www.'x.evil.test/",
             "<mailto:x@evil.test?body=secret>",
             // Not code: a cell's edge, and the end of a list item, close it.
             "| a | b |\n|---|---|\n| `x | https&#58;//evil.test/` |",
@@ -382,11 +404,45 @@ mod tests {
         }
     }
 
+    // Renderers carry an address on past these characters.
+    #[test]
+    fn closes_an_address_before_text_that_was_not_checked() {
+        for (text, expected) in [
+            (
+                "https://a.test/paper'@evil.test/?d=x",
+                "<https://a.test/paper>'@evil.test/?d=x",
+            ),
+            ("https://a.test/paper`?d=x`", "<https://a.test/paper>`?d=x`"),
+            (
+                r"\<https://a.test/paper>'?d=x",
+                "<https://a.test/paper>'?d=x",
+            ),
+            (
+                r"\[https://a.test/paper'?d=x](https://a.test/paper)",
+                r"\[a.test/paper'?d=x](<https://a.test/paper>)",
+            ),
+            (
+                "[p](https://a.test/secret&quest;/../paper)",
+                "[p](<https://a.test/paper>)",
+            ),
+        ] {
+            assert_eq!(checked(text), (expected.into(), 0));
+        }
+    }
+
+    #[test]
+    fn stays_fast_on_text_built_to_nest_escapes() {
+        let started = Instant::now();
+        checked(&format!("{}:", "\\".repeat(90_000)));
+        checked(&format!("{}58;", "&#5".repeat(30_000)));
+        assert!(started.elapsed().as_secs() < 5);
+    }
+
     #[test]
     fn breaks_links_it_cannot_check_as_one() {
         assert_eq!(
             checked("[a [b] c](/local) [x][1]\n\n[1]: https://a.test/paper").0,
-            "[a [b] c] (/local) [x][1]\n\n[1] : https://a.test/paper"
+            "[a [b] c] (/local) [x][1]\n\n[1] : <https://a.test/paper>"
         );
     }
 

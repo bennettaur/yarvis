@@ -8,10 +8,11 @@
 //! rather than asked of the model.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
+use regex::Regex;
 use url::Url;
 
 use super::provenance::{links_in, url_key};
@@ -195,18 +196,23 @@ impl WebUse {
         }
     }
 
-    /// `url` as the report may show it, or `None` for one the run never saw.
-    /// A fragment it never saw is cut: it is not sent when a page is fetched,
-    /// but the page can read it once the user clicks.
-    pub fn citable<'a>(&self, url: &'a str) -> Option<&'a str> {
+    /// `url` as the report may link it, or `None` for one the run never saw.
+    /// Always the parsed form, since the text as written can hold more than
+    /// what was compared, such as a segment that `..` drops. A fragment the
+    /// run never saw is cut: it is not sent when a page is fetched, but the
+    /// page can read it once the user clicks.
+    pub fn citable(&self, url: &str) -> Option<String> {
         if !self.knows(url) {
             return None;
         }
-        let Some((page, _)) = url.split_once('#') else {
-            return Some(url);
-        };
-        let seen = in_full(url).is_some_and(|u| self.links().is_some_and(|l| l.contains(&u)));
-        Some(if seen { url } else { page })
+        let mut full = in_full(url)?;
+        if let Some(at) = full.find('#')
+            && !self.links()?.contains(&full)
+        {
+            full.truncate(at);
+        }
+        // Markdown would read these as something else than was checked.
+        (!full.contains('\\') && !CHARACTER_REFERENCE.is_match(&full)).then_some(full)
     }
 
     fn links(&self) -> Option<std::sync::MutexGuard<'_, HashSet<String>>> {
@@ -222,6 +228,9 @@ impl WebUse {
         }
     }
 }
+
+static CHARACTER_REFERENCE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("&#?[A-Za-z0-9]+;").expect("valid regex"));
 
 fn in_full(url: &str) -> Option<String> {
     Url::parse(url).ok().map(String::from)

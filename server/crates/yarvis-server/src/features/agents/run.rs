@@ -476,7 +476,8 @@ pub async fn run_specialist_definition(
                 }
                 let cut_off = result.finish_reason == FinishReason::Length;
                 let report = build_report(&text, &input.task, &web, &usage, cut_off);
-                research_done = Some(save_research(state, &report, usage).await);
+                research_done =
+                    Some(save_research(state, &report, usage, web.has_read_signed_in_page()).await);
                 text = report.content;
             }
             Ok(SpecialistRun {
@@ -583,7 +584,12 @@ fn failure(
 
 /// Saves the report as an artifact. A run that read nothing has no research to
 /// keep, only a note of what it was missing.
-async fn save_research(state: &AppState, report: &Report, usage: RunUsage) -> ResearchOutcome {
+async fn save_research(
+    state: &AppState,
+    report: &Report,
+    usage: RunUsage,
+    from_browser: bool,
+) -> ResearchOutcome {
     let counts = usage.counts;
     let mut outcome = ResearchOutcome {
         usage,
@@ -593,7 +599,7 @@ async fn save_research(state: &AppState, report: &Report, usage: RunUsage) -> Re
     if counts.searches + counts.pages_read + counts.browser_reads == 0 {
         return outcome;
     }
-    match save_report(state, report, counts.browser_reads > 0).await {
+    match save_report(state, report, from_browser).await {
         Ok(saved) => outcome.saved = Some(saved),
         Err(e) => {
             tracing::error!("[agents] couldn't save a research report: {e}");
