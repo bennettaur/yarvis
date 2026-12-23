@@ -29,6 +29,7 @@ use crate::features::attention::service::{
     NewAttention, clear_attention_scope, create_attention,
 };
 use crate::features::events::{EventType, NewEvent, emit_event};
+use crate::features::factory::shaping;
 use crate::features::issues::service::{
     IssueLink, IssueLocalStatus, mark_links_done, sanitize_issue_text,
 };
@@ -690,6 +691,10 @@ async fn remove_worktrees_and_finish(
     // So the agent isn't holding the worktree while it is removed.
     stop_claude_session(state, id).await;
 
+    shaping::keep_doc(db, detail)
+        .await
+        .map_err(WorkspaceError::Invalid)?;
+
     // While the worktrees still exist: removing them clears what was planted
     // in them, but not what was planted in the shared clone. A container
     // build's workspace has neither on the host.
@@ -747,6 +752,9 @@ async fn remove_worktrees_and_finish(
     }
 
     let fully_removed = errors.is_empty();
+    if fully_removed {
+        shaping::end_run(db, detail).await?;
+    }
     let status = if fully_removed {
         WorkspaceStatus::Archived
     } else {
@@ -782,7 +790,8 @@ async fn remove_worktrees_and_finish(
     // partial archive stays reopenable.
     let completed_tasks = if fully_removed {
         sqlx::query(
-            "UPDATE tasks SET status = 'done', completed_at = now()
+            "UPDATE tasks
+             SET status = 'done', stage = NULL, completed_at = now(), updated_at = now()
              WHERE workspace_id = $1 AND status = 'open'",
         )
         .bind(id)

@@ -12,8 +12,18 @@ public struct GhPrConfig: Codable, Sendable, Equatable {
     }
 }
 
+/// The part of review prep's settings the page can change.
+public struct ReviewPrepConfig: Codable, Sendable, Equatable {
+    /// How many PRs may be prepared or being prepared at once.
+    public var maxReady: Int
+
+    public init(maxReady: Int) {
+        self.maxReady = maxReady
+    }
+}
+
 /// The settings page's rules for the PR review tab, matching the web's
-/// `PrReviewSection`, `PrModelSection` and `MutationTestingSection`.
+/// `PrReviewSection`, `PrModelSection`, `ReviewPrepSection` and `MutationTestingSection`.
 public enum PrSettingsRules {
     public struct Preset: Sendable, Equatable {
         public var label: String
@@ -101,6 +111,20 @@ public enum PrSettingsRules {
     /// A number as JavaScript's `String()` prints it: `1`, not `1.0`.
     public static func format(_ n: Double) -> String {
         n.rounded() == n && abs(n) < 1e15 ? String(Int(n)) : String(n)
+    }
+
+    // MARK: Review prep
+
+    public static let maxReadyLabel = "PRs ready at once"
+    /// The server's limit, `MAX_READY` in `review_prep/config.rs`.
+    public static let maxReadyLimit = 50
+
+    /// The number a typed value commits to; nil leaves it as saved.
+    public static func commitMaxReady(_ raw: String, saved: Int) -> Result<Int, NumberProblem>? {
+        guard let value = Int(raw.trimmingCharacters(in: .whitespaces)), (1...maxReadyLimit).contains(value) else {
+            return .failure(NumberProblem(message: "\(maxReadyLabel) must be a whole number from 1 to \(maxReadyLimit)."))
+        }
+        return value == saved ? nil : .success(value)
     }
 
     // MARK: Review models
@@ -292,6 +316,18 @@ extension YarvisClient {
         if let autoStart { body["autoStart"] = .bool(autoStart) }
         return try Self.decode(RereviewRunConfig.self, await send(
             "PATCH", Self.sidecar("/api/pr-models/rereview"), body: .object(body)))
+    }
+
+    // MARK: Review prep
+
+    public func reviewPrepConfig() async throws -> ReviewPrepConfig {
+        try await get(ReviewPrepConfig.self, Self.sidecar("/api/review-prep/config"))
+    }
+
+    public func saveReviewPrepConfig(_ config: ReviewPrepConfig) async throws -> ReviewPrepConfig {
+        try Self.decode(ReviewPrepConfig.self, await send(
+            "PATCH", Self.sidecar("/api/review-prep/config"),
+            body: .object(["maxReady": .number(Double(config.maxReady))])))
     }
 
     // MARK: Mutation testing

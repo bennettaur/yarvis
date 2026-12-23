@@ -45,9 +45,17 @@ const TabBody = memo(function TabBody({ spec, ctx }: { spec: TabSpec; ctx: TabCo
 });
 
 /**
+ * A session tab's terminal is shared with the workspace view and other
+ * devices, and the attached client that typed last sets its size. Hidden, it
+ * lets go of the session so it can't hold it to a size nobody is looking at.
+ */
+const rendersWhileHidden = (spec: TabSpec) => spec.kind !== "session";
+
+/**
  * The tabbed editor area: one group of tabs, or two side by side. Every open
  * tab stays mounted while hidden, so switching back to a diff keeps its scroll
- * and its editor instead of building both again. The groups are siblings keyed
+ * and its editor instead of building both again. A session tab is the
+ * exception, see `rendersWhileHidden`. The groups are siblings keyed
  * by their own stable key, so splitting, or folding a group away, never
  * remounts the other group's editors. Tabs drag within a strip to reorder,
  * onto the other group to move, and onto the right half of a lone group to
@@ -336,7 +344,9 @@ function GroupView({
               aria-labelledby={tabButtonId(id)}
               className={active ? "h-full" : "hidden"}
             >
-              {ctx ? <TabBody spec={spec} ctx={ctx} /> : null}
+              {ctx && (active || rendersWhileHidden(spec)) ? (
+                <TabBody spec={spec} ctx={ctx} />
+              ) : null}
             </div>
           );
         })}

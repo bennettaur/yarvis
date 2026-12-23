@@ -17,6 +17,9 @@ struct ReviewTabBody: View {
         case .file: ReviewFileTab(context: context, spec: spec)
         case .sinceFile: ReviewSinceFileTab(context: context, spec: spec)
         case .commit: ReviewCommitTab(context: context, spec: spec)
+        case .session:
+            ReviewSessionTab(context: context, workspaceId: spec.sessionWorkspaceId ?? "",
+                             workspaceName: spec.workspaceName ?? "")
         case .sinceReview: ReviewSinceReviewTab(context: context)
         case .guide: ReviewGuideTab(context: context)
         case .story: ReviewStoryTab(context: context)

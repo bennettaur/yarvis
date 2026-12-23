@@ -97,6 +97,8 @@ pub struct UntrustedReads {
     pub has_read_session_reply: AtomicBool,
     /// The message itself quotes a page (side panel). Set when the turn starts.
     pub message_quotes_page: AtomicBool,
+    /// The message is what people said in a meeting.
+    pub message_is_meeting: bool,
 }
 
 impl UntrustedReads {
@@ -163,7 +165,8 @@ pub enum Confirm {
     /// Never asks (most tools).
     Never,
     /// Asks on every turn, typed or spoken: it reaches people outside this
-    /// machine and can't be taken back.
+    /// machine and can't be taken back. A family can also pick it for one kind
+    /// of turn, as memory does for what was said in a meeting.
     Always,
     /// Asks on a spoken turn, a scheduled-task turn, or once the turn has
     /// read untrusted content.
@@ -175,8 +178,8 @@ pub enum Confirm {
     /// (`regenerate`), and `create_repo_issue` and `update_repo_issue` (a repo
     /// some line's feeder reads).
     DestructiveOr(ConfirmWhen),
-    /// Asks when `when` holds. Used for `update_artifact`, `update_diagram`
-    /// and `read_web_page`, whose conditions read `spoken` and `reads`
+    /// Asks when `when` holds. Used for `update_artifact` and
+    /// `read_web_page`, whose conditions read `spoken` and `reads`
     /// themselves.
     When(ConfirmWhen),
 }

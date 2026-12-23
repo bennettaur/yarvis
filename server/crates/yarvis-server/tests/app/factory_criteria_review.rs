@@ -18,7 +18,7 @@ use yarvis_server::features::workspaces::State;
 use crate::agent_runs::{fake_claude, lines, result_line};
 use crate::common::features::Api;
 use crate::factory::until_run;
-use crate::factory_refine::{Refine, complete};
+use crate::factory_refine::{Refine, accept_criteria, complete};
 
 /// What a checker run answers.
 enum Reply {
@@ -1028,4 +1028,39 @@ async fn a_line_refuses_checker_rounds_out_of_range() {
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
+}
+
+#[tokio::test]
+async fn the_checker_s_concerns_about_accepted_criteria_go_to_the_user_not_the_planner() {
+    let checker = Checker::start(
+        json!({}),
+        vec![revise(1, "Nothing covers the empty list."), pass(1)],
+    )
+    .await;
+    accept_criteria(&checker.refine, &["The page lists devices"]).await;
+    checker.refine.report_ok(complete(&["Repeated"])).await;
+    checker.review_until_stage("gate_a").await;
+    assert_eq!(
+        checker.reviews().await[0]["criteria"],
+        json!(["The page lists devices"])
+    );
+
+    // Sending them back is the user's change, so the planner's words count.
+    let request = checker.refine.only_request().await;
+    let (status, body) = checker
+        .refine
+        .answer(
+            &request,
+            json!({ "choice": "Send back", "answer": "Cover the empty list" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    checker
+        .refine
+        .report_ok(complete(&["An empty list says so"]))
+        .await;
+    assert_eq!(
+        checker.refine.run().await.criteria(),
+        ["An empty list says so"]
+    );
 }

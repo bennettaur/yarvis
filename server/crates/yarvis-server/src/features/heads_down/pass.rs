@@ -52,7 +52,9 @@ use crate::features::chat::tool_review::MAX_REQUEST_CHARS;
 use crate::features::chat::types::{ChatMessageMetadata, MessageSource, ToolActivity};
 use crate::features::llm::provider_context;
 use crate::features::scheduled_tasks::service::{claim_due_wakes, list_pending_wakes};
-use crate::features::work_streams::service::{ListStreamsOptions, list_streams};
+use crate::features::work_streams::service::{
+    ListStreamsOptions, list_streams, load_links_by_stream,
+};
 use crate::features::work_streams::ship::github_pr_state_check;
 use crate::features::work_streams::types::WorkStreamStatus;
 use crate::features::work_streams::watches::{
@@ -408,6 +410,13 @@ pub async fn run_pass(
             Vec::new()
         }
     };
+    let watch_ids: Vec<Uuid> = watches.iter().map(|w| w.id).collect();
+    let watch_links = load_links_by_stream(db, &watch_ids)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("[heads-down] reading the watches' links failed: {e}");
+            Default::default()
+        });
     // Only while the routine can actually run and knows whose messages to
     // look for; otherwise the Messages step keeps reading Slack.
     let slack_watcher_on = config.max_routines_per_pass > 0
@@ -647,6 +656,12 @@ pub async fn run_pass(
                     id: w.id,
                     title: w.title.clone(),
                     condition: w.watch_condition.clone(),
+                    links: watch_links
+                        .get(&w.id)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|link| link.link_ref.target())
+                        .collect(),
                     waiting_on: w.waiting_on.clone(),
                     expires_at: w.expires_at.map(|t| t.0),
                 })
