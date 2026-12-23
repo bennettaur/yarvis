@@ -48,6 +48,24 @@ private let specialistJSON = #"{"name":"pm","description":"d","kind":"task","pro
         #expect(result.availableProjectDirs == [.init(dir: "-x", path: nil), .init(dir: "-y", path: "/y")])
     }
 
+    @Test func savesTheOffloadConfigWithPut() async throws {
+        let body = #"{"maxConcurrent":2,"timeoutMinutes":30,"yarvisTier":"medium"}"#
+        let (c, id) = client(200, body)
+        let config = OffloadConfig(maxConcurrent: 2, timeoutMinutes: 30, yarvisTier: "medium")
+        #expect(try await c.saveOffloadConfig(config) == config)
+        let r = try sent(id)
+        #expect(r.method == "PUT" && r.path == "/api/sidecar/api/offload/config")
+        #expect(r.body == .object(["maxConcurrent": .number(2), "timeoutMinutes": .number(30), "yarvisTier": .string("medium")]))
+    }
+
+    @Test func readsTheOffloadConfig() async throws {
+        let (c, id) = client(200, #"{"maxConcurrent":3,"timeoutMinutes":45,"yarvisTier":"low"}"#)
+        let config = try await c.offloadConfig()
+        #expect(config == OffloadConfig(maxConcurrent: 3, timeoutMinutes: 45, yarvisTier: "low"))
+        let r = try sent(id)
+        #expect(r.method == "GET" && r.path == "/api/sidecar/api/offload/config")
+    }
+
     @Test func clearingAComplexityTierSendsNull() async throws {
         let (c, id) = client(200, #"{"low":null}"#)
         let saved = try await c.saveComplexityModel(tier: "low", nil)

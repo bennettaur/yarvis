@@ -401,6 +401,7 @@ has written your providers and MCP servers into it.
 | `voiceProfiles` | Saved voices. Their cloning clips are files in `~/.yarvis/voices/`. | Voice page |
 | `speechServer` | The local speech server's `port` (8000) | Voice page |
 | `embeddingsConfig` | The embeddings endpoint | Settings → Embeddings |
+| `offload` | `maxConcurrent` (1, from 1 to 8), how many [offloaded tasks](features/mcp.md#offloading-tasks) run at once across every instance; `timeoutMinutes` (15, from 1 to 120), how long one may run before it fails; and `yarvisTier` (`max`), the complexity tier whose model the Yarvis agent uses. | Settings → Assistant → Offloaded tasks |
 | `factory` | `paused` (false), which stops queued [factory](features/factory.md) tickets starting, and `buildTimeoutMinutes` (120, at least 5), how long a refine or build step may run before it fails. How many build at once is each line's rule, in `factoryLines`. | Factory page |
 
 Custom providers and MCP servers carry generated ids and timestamps. Add them
@@ -599,9 +600,9 @@ The tabs in **Settings**, in order:
 9. **Work in progress.** Which sources feed the **In progress** list in the
    attention bar: your open PRs, starred PRs, guided reviews you haven't
    finished, issues, today's tasks and active workspaces.
-10. **Assistant.** Turn budget, complexity tiers, specialists, background
-    jobs, and how [Keep awake](features/heads-down.md#keep-the-mac-awake)
-    holds the Mac up.
+10. **Assistant.** Turn budget, complexity tiers, offloaded tasks,
+    specialists, background jobs, and how
+    [Keep awake](features/heads-down.md#keep-the-mac-awake) holds the Mac up.
 11. **Devices.** The devices signed in to the server, revoking one, creating a
     token to pair a client that can't sign in itself, the account (passphrase,
     authenticator app, backup codes, signing out other devices), and the

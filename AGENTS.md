@@ -511,12 +511,23 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   because the user wrote them. Any other source (a verification finding the
   user chose to add) is fenced there and kept out of the event log; a new
   writer gets a source of its own rather than `user`.
+  Any caller also gets the `offload_*` tools (`features/offload/`), which
+  queue a task for the `offload-agent` specialist, a read-only delegated run,
+  and hand its answer back fenced. A task is scoped to the workspace the
+  header names, which is convenience, not a boundary: the agent reads every
+  workspace and memory, so the bare MCP token now reaches those reads too.
+  Since the token's holder writes the task, a run refuses an `offload-agent`
+  file with an `unattended` grant. The queue is one table for the whole
+  database, claimed under an advisory lock so instances share
+  `offload.maxConcurrent`, and a heartbeat both keeps a claim alive and
+  carries a cancel sent through another instance.
   The agent terminal of a live factory step (`features/factory/`) also gets
   the `factory_*` tools; its step comes from the session token, never the
   model. While its run is in flight, step or no step,
-  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory and task writes and the
-  blocking asks from the terminals of the run's workspaces, and on a repo not
-  known to be private `recall`, `list_memories` and `list_tasks` go too, since a ticket can be
+  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory and task writes, the
+  blocking asks and the offload tools from the terminals of the run's
+  workspaces, and on a repo not known to be private `recall`,
+  `list_memories` and `list_tasks` go too, since a ticket can be
   written by anyone. The text those tools show the agent lives in
   `factory/protocol.rs`. Answers to a factory request are routed on the
   purpose the app filed it with, never on an option's label, and a session

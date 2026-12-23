@@ -334,7 +334,7 @@ mod parsing_a_decision_specialist {
 mod the_catalogue {
     use super::*;
 
-    const BUILTIN_COUNT: usize = 12;
+    const BUILTIN_COUNT: usize = 13;
 
     #[tokio::test]
     async fn ships_the_built_in_definitions_parsed() {
@@ -360,6 +360,7 @@ mod the_catalogue {
                 "complexity-router",
                 "deep-researcher",
                 "merge-reviewer",
+                "offload-agent",
                 "planner",
                 "project-manager",
                 "review-scout",
@@ -559,6 +560,31 @@ mod the_catalogue {
         assert!(catalog.problems.is_empty(), "{:#?}", catalog.problems);
         assert_eq!(catalog.specialists.len(), BUILTIN_COUNT);
     }
+
+    /// The MCP token's holder writes offloaded tasks, so the shipped agent
+    /// must stay read-only.
+    #[tokio::test]
+    async fn ships_the_offload_agent_with_no_tool_that_acts_or_asks() {
+        use yarvis_server::features::chat::builtin_tools::builtin_tool_families;
+        use yarvis_server::features::chat::destructive_tools::{always_confirm, destructive};
+        use yarvis_server::features::chat::tool_family::ToolDeps;
+
+        let agents = Agents::new().await;
+        let offload = agents.find("offload-agent").await.unwrap();
+        assert!(offload.unattended.is_empty());
+        let api = Api::without_db().await;
+        let families = builtin_tool_families(&ToolDeps::for_metadata(&api.state));
+        let acting: HashSet<String> = destructive(&families)
+            .into_iter()
+            .chain(always_confirm(&families))
+            .collect();
+        let offending: Vec<&String> = offload
+            .tools
+            .iter()
+            .filter(|t| acting.contains(*t))
+            .collect();
+        assert!(offending.is_empty(), "{offending:?}");
+    }
 }
 
 mod a_file_that_extends_a_built_in {
@@ -748,7 +774,7 @@ mod choosing_a_specialist {
 
     #[tokio::test]
     async fn returns_everything_for_an_empty_query_rather_than_nothing() {
-        assert_eq!(search("").await.len(), 10);
+        assert_eq!(search("").await.len(), 11);
     }
 
     // A decision specialist can't run a task, so delegation never offers one.

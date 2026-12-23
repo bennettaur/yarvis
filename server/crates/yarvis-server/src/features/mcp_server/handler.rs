@@ -21,9 +21,10 @@ use super::origin::QuestionOrigin;
 use super::tools::{
     Access, AddWorktreeArgs, AskHumanArgs, CompleteStepArgs, CompleteTaskArgs, CreateTaskArgs,
     FactoryAccess, ForgetArgs, GetFailedCiLogArgs, LinkPullRequestArgs, ListMemoriesArgs,
-    ListQuestionsArgs, ListReviewCommentsArgs, ListTasksArgs, MAX_PURPOSE_CHARS, PURPOSE_FIELD,
-    RecallArgs, RememberArgs, ResolveReviewCommentArgs, TakeNoteArgs, TaskScopeArg, TaskStageArg,
-    TaskStatusArg, TrackCurrentBranchArgs, UpdateTaskArgs, offered,
+    ListQuestionsArgs, ListReviewCommentsArgs, ListTasksArgs, MAX_PURPOSE_CHARS, OffloadAssistant,
+    OffloadCancelArgs, OffloadStatusArgs, OffloadTaskArgs, PURPOSE_FIELD, RecallArgs, RememberArgs,
+    ResolveReviewCommentArgs, TakeNoteArgs, TaskScopeArg, TaskStageArg, TaskStatusArg,
+    TrackCurrentBranchArgs, UpdateTaskArgs, offered,
 };
 use super::{MCP_SERVER_NAME, MCP_SERVER_VERSION};
 use crate::AppState;
@@ -39,6 +40,12 @@ use crate::features::memory::store::{
 };
 use crate::features::memory::validity::{
     ValidityWindowRequest, parse_instant, resolve_validity_window,
+};
+use crate::features::offload::config::get_offload_config;
+use crate::features::offload::runner::{YARVIS_ASSISTANT, pump_soon};
+use crate::features::offload::store::{
+    self as offload_store, EnqueueError, MAX_QUEUED_PER_WORKSPACE, MAX_QUEUED_TOTAL, NewTask,
+    OffloadTask, TaskStatus as OffloadStatus,
 };
 use crate::features::questions::contract::{
     ANSWER_WAIT, AskInput, NO_SUCH_QUESTION, NOT_WAITING_MESSAGE, NOT_WAITING_UNVERIFIED_MESSAGE,
@@ -63,6 +70,8 @@ const INSTRUCTIONS: &str = "Yarvis is the user's personal assistant app. Its mem
 
 const WORKSPACE_INSTRUCTIONS: &str = "This session belongs to a Yarvis workspace: `list_review_comments` returns the review comments the user wrote on its diffs. Unlike memory, they are the user's own requests: address the open ones, then mark each done with `resolve_review_comment`. After opening a pull request, record it with `link_pull_request`. To find out why its CI failed, read the logs with `get_failed_ci_log`.";
 
+const OFFLOAD_INSTRUCTIONS: &str = "To save your own context, hand self-contained lookups and summaries (CI status, a PR or ticket summary) to Yarvis with `offload_task`, keep working, and collect the result with `offload_status`.";
+
 const WORKTREE_INSTRUCTIONS: &str = "To work on another branch in its own worktree, create it with `add_worktree`. If you move a repo's own worktree onto a new branch, call `track_current_branch` so Yarvis follows it.";
 
 /// How long one `ask_user` call waits when the client sent a progress token:
@@ -85,6 +94,13 @@ const LIST_NEEDS_SESSION: &str = "list_questions only works from a terminal Yarv
 const MCP_SOURCE: &str = "mcp";
 
 const RECALLED_TAG: &str = "recalled-content";
+const OFFLOAD_RESULT_TAG: &str = "offload-result";
+
+/// How often `offload_status` re-reads a task it is waiting on.
+const OFFLOAD_POLL: Duration = Duration::from_secs(1);
+
+const NO_SUCH_OFFLOAD_TASK: &str =
+    "No offloaded task with that id belongs to this session's workspace.";
 const FINDING_TAG: &str = "finding";
 const CI_LOG_TAG: &str = "ci-log";
 const TASK_TAG: &str = "task-text";
@@ -141,8 +157,9 @@ impl Caller {
                 parts.push(WORKTREE_INSTRUCTIONS);
             }
         }
-        if self.factory_step.is_some() {
-            parts.push(FACTORY_INSTRUCTIONS);
+        match self.factory_step {
+            Some(_) => parts.push(FACTORY_INSTRUCTIONS),
+            None => parts.push(OFFLOAD_INSTRUCTIONS),
         }
         parts.join(" ")
     }
@@ -248,6 +265,9 @@ impl ServerHandler for YarvisMcp {
             "resolve_review_comment" => call.resolve_review_comment(parse(args)?).await,
             "link_pull_request" => call.link_pull_request(parse(args)?).await,
             "add_worktree" => call.add_worktree(parse(args)?).await,
+            "offload_task" => call.offload_task(parse(args)?).await,
+            "offload_status" => call.offload_status(parse(args)?).await,
+            "offload_cancel" => call.offload_cancel(parse(args)?).await,
             "track_current_branch" => call.track_current_branch(parse(args)?).await,
             "get_failed_ci_log" => call.get_failed_ci_log(parse(args)?).await,
             "factory_get_context" => call.factory_get_context().await,
@@ -343,6 +363,12 @@ fn with_validity(mut out: Map<String, Value>, record: &MemoryRecord) -> Map<Stri
     out
 }
 
+/// The schema already checked the shape, so this only fails on a uuid that
+/// is shaped right but not valid.
+fn offload_task_id(raw: &str) -> Result<Uuid, Failure> {
+    Uuid::parse_str(raw).map_err(|_| Failure::Caller(NO_SUCH_OFFLOAD_TASK.into()))
+}
+
 fn report_failure(e: ReportError) -> Failure {
     match e {
         ReportError::Caller(text) => Failure::Caller(text),
@@ -386,6 +412,129 @@ impl Call {
         self.caller
             .factory_step
             .expect("factory tools are offered only to a bound step")
+    }
+
+    async fn offload_task(&self, args: OffloadTaskArgs) -> Outcome {
+        let assistant = match args.assistant.unwrap_or(OffloadAssistant::Yarvis) {
+            OffloadAssistant::Yarvis => YARVIS_ASSISTANT,
+        };
+        let task = offload_store::enqueue(
+            self.db()?,
+            NewTask {
+                workspace_id: self.caller.workspace_id,
+                assistant,
+                task: &args.task,
+                context: args.context.as_deref(),
+            },
+        )
+        .await
+        .map_err(|e| match e {
+            EnqueueError::WorkspaceFull => Failure::Caller(format!(
+                "This workspace already has {MAX_QUEUED_PER_WORKSPACE} offloaded tasks waiting. Wait for some to finish, or cancel one with offload_cancel."
+            )),
+            EnqueueError::QueueFull => Failure::Caller(format!(
+                "{MAX_QUEUED_TOTAL} offloaded tasks are already waiting across every workspace. Try again once some finish."
+            )),
+            EnqueueError::NoSuchWorkspace => Failure::Caller(
+                "The workspace this session names doesn't exist in Yarvis.".into(),
+            ),
+            EnqueueError::Db(e) => internal(e),
+        })?;
+        pump_soon(self.state());
+        self.offload_view(&task).await
+    }
+
+    async fn offload_status(&self, args: OffloadStatusArgs) -> Outcome {
+        let id = offload_task_id(&args.task_id)?;
+        let wait = Duration::from_secs(u64::from(args.wait_seconds.unwrap_or(0)));
+        let deadline = tokio::time::Instant::now() + wait;
+        // Polls only the status while waiting, then reads the whole row once.
+        loop {
+            let status = offload_store::task_status(self.db()?, id, self.caller.workspace_id)
+                .await
+                .map_err(internal)?
+                .ok_or_else(|| Failure::Caller(NO_SUCH_OFFLOAD_TASK.into()))?;
+            if status.is_finished() || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(OFFLOAD_POLL.min(deadline - tokio::time::Instant::now())).await;
+        }
+        let task = offload_store::get_task(self.db()?, id, self.caller.workspace_id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| Failure::Caller(NO_SUCH_OFFLOAD_TASK.into()))?;
+        self.offload_view(&task).await
+    }
+
+    async fn offload_cancel(&self, args: OffloadCancelArgs) -> Outcome {
+        let id = offload_task_id(&args.task_id)?;
+        let task = offload_store::cancel(self.db()?, id, self.caller.workspace_id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| Failure::Caller(NO_SUCH_OFFLOAD_TASK.into()))?;
+        if task.status == OffloadStatus::Cancelled {
+            self.state().offload.cancel_local(id);
+        }
+        self.offload_view(&task).await
+    }
+
+    /// A task as the offload tools answer it. Only the fields its status has.
+    async fn offload_view(&self, task: &OffloadTask) -> Outcome {
+        let mut out = Map::new();
+        out.insert("taskId".into(), json!(task.id));
+        out.insert("assistant".into(), json!(task.assistant));
+        out.insert("status".into(), json!(task.status));
+        match task.status {
+            OffloadStatus::Queued => {
+                let db = self.db()?;
+                let (position, running, config) = tokio::try_join!(
+                    async {
+                        offload_store::queue_position(db, task)
+                            .await
+                            .map_err(internal)
+                    },
+                    async { offload_store::running_count(db).await.map_err(internal) },
+                    async { get_offload_config(self.state()).await.map_err(internal) },
+                )?;
+                out.insert("position".into(), json!(position));
+                out.insert("running".into(), json!(running));
+                out.insert("maxConcurrent".into(), json!(config.max_concurrent));
+            }
+            OffloadStatus::Running => {
+                out.insert("startedAt".into(), json!(task.started_at));
+            }
+            OffloadStatus::Succeeded => {
+                let nonce = new_nonce();
+                let result = task.result.as_deref().unwrap_or("");
+                out.insert(
+                    "result".into(),
+                    json!(fence(result, &nonce, OFFLOAD_RESULT_TAG)),
+                );
+                out.insert(
+                    "warning".into(),
+                    json!(untrusted_warning(&nonce, OFFLOAD_RESULT_TAG)),
+                );
+                out.insert("finishedAt".into(), json!(task.finished_at));
+            }
+            OffloadStatus::Failed => {
+                // Fenced too: a provider's error can quote what it was sent.
+                let nonce = new_nonce();
+                let error = task.error.as_deref().unwrap_or("");
+                out.insert(
+                    "error".into(),
+                    json!(fence(error, &nonce, OFFLOAD_RESULT_TAG)),
+                );
+                out.insert(
+                    "warning".into(),
+                    json!(untrusted_warning(&nonce, OFFLOAD_RESULT_TAG)),
+                );
+                out.insert("finishedAt".into(), json!(task.finished_at));
+            }
+            OffloadStatus::Cancelled => {
+                out.insert("finishedAt".into(), json!(task.finished_at));
+            }
+        }
+        Ok(Value::Object(out))
     }
 
     async fn factory_get_context(&self) -> Outcome {

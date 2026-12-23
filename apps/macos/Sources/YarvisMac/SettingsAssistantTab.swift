@@ -1,8 +1,9 @@
 import SwiftUI
 import YarvisClient
 
-/// Settings → Assistant: the turn budget, the complexity tiers, the
-/// delegation specialists, the background jobs and keeping the Mac awake.
+/// Settings → Assistant: the turn budget, the complexity tiers, offloaded
+/// tasks, the delegation specialists, the background jobs and keeping the Mac
+/// awake.
 struct SettingsAssistantTab: View {
     let client: YarvisClient
 
@@ -11,6 +12,8 @@ struct SettingsAssistantTab: View {
             ChatBudgetSection(client: client)
             Divider()
             ComplexityModelSection(client: client)
+            Divider()
+            OffloadSection(client: client)
             Divider()
             SpecialistSection(client: client)
             Divider()
@@ -114,6 +117,90 @@ private struct ChatBudgetSection: View {
         defer { saving = false }
         do {
             show(try await client.saveChatConfig(next))
+            error = nil
+            saved = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// Matches `OffloadSection.tsx`.
+private struct OffloadSection: View {
+    let client: YarvisClient
+    @State private var config: OffloadConfig?
+    @State private var limit = ""
+    @State private var timeout = ""
+    @State private var error: String?
+    @State private var saving = false
+    @State private var saved = false
+
+    private static let limitLabel = "Tasks at once"
+    private static let timeoutLabel = "Time limit per task (minutes)"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsSectionHeader(title: "Offloaded tasks", blurb: "Claude Code sessions can hand Yarvis lookups and summaries with the offload tools, so the work doesn't fill their context. Tasks wait in one queue and run in order.")
+            ErrorLine(text: error)
+            if let config { form(config) }
+        }
+        .task {
+            do { show(try await client.offloadConfig()) } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func show(_ next: OffloadConfig) {
+        config = next
+        limit = String(next.maxConcurrent)
+        timeout = String(next.timeoutMinutes)
+    }
+
+    @ViewBuilder
+    private func form(_ config: OffloadConfig) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Self.limitLabel)
+            SettingsHint("Keep this at 1 or 2 for a local model.")
+            TextField(Self.limitLabel, text: $limit)
+                .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 120)
+        }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Self.timeoutLabel)
+            SettingsHint("A task still running after this fails and frees its place.")
+            TextField(Self.timeoutLabel, text: $timeout)
+                .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 120)
+        }
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Yarvis agent model")
+            SettingsHint("The complexity tier whose model does the work. Set the tiers' models under Complexity tiers above.")
+            Picker("Yarvis agent model", selection: Binding(
+                get: { config.yarvisTier },
+                set: { self.config?.yarvisTier = $0 }
+            )) {
+                ForEach(ComplexityTiers.all, id: \.tier) { Text($0.tier).tag($0.tier) }
+            }
+            .labelsHidden().frame(width: 120)
+        }
+        HStack {
+            Button(saving ? "Saving…" : "Save") { Task { await save() } }
+                .buttonStyle(.borderedProminent).disabled(saving)
+            if saved { Text("Saved").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func save() async {
+        guard var next = config else { return }
+        saved = false
+        do {
+            next.maxConcurrent = try SettingsNumber.whole(limit, label: Self.limitLabel).get()
+            next.timeoutMinutes = try SettingsNumber.whole(timeout, label: Self.timeoutLabel).get()
+        } catch {
+            self.error = error.message
+            return
+        }
+        saving = true
+        defer { saving = false }
+        do {
+            show(try await client.saveOffloadConfig(next))
             error = nil
             saved = true
         } catch {

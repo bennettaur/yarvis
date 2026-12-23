@@ -574,6 +574,9 @@ mod endpoint {
                 "list_memories",
                 "list_questions",
                 "list_tasks",
+                "offload_cancel",
+                "offload_status",
+                "offload_task",
                 "recall",
                 "remember",
                 "take_note",
@@ -868,7 +871,8 @@ mod endpoint {
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut ours = schemas();
         // The fixture has no add_worktree: its server had no proven terminal.
-        // The factory and task tools are Yarvis's own and were never the sidecar's.
+        // The factory, offload and task tools are Yarvis's own and were never
+        // the sidecar's.
         for name in [
             "add_worktree",
             "track_current_branch",
@@ -879,6 +883,9 @@ mod endpoint {
             "factory_get_context",
             "factory_complete_step",
             "factory_ask_human",
+            "offload_task",
+            "offload_status",
+            "offload_cancel",
         ] {
             ours.as_object_mut().unwrap().remove(name);
             fixture.as_object_mut().unwrap().remove(name);

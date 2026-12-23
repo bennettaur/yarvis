@@ -39,6 +39,7 @@ pub mod logs;
 pub mod mcp;
 pub mod mcp_server;
 pub mod memory;
+pub mod offload;
 pub mod omni;
 pub mod pr;
 pub mod projects;
@@ -105,6 +106,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/chat", chat::router())
         .nest("/decision-playground", agents::decision_playground_router())
         .nest("/factory", factory::router())
+        .nest("/offload", offload::router())
         .nest("/github", github::router())
         .nest("/github-auth", github::auth_router())
         .nest("/heads-down", heads_down::routes::router())
