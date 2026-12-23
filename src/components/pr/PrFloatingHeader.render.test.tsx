@@ -3,6 +3,8 @@ import { act, createElement, useState } from "react";
 import type { MergeMethod, PrDetail, PrRef, PrSummary } from "../../lib/pr/types";
 import { resetPrApi, stubPrApi } from "../../test/prApi";
 import { mountForInteraction, renderToHtml, textOf, typeInto, waitFor } from "../../test/render";
+import { stubSecurityKey } from "../../test/securityKey";
+import { stubServerRoutes } from "../../test/serverRoutes";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import PrFloatingHeader from "./PrFloatingHeader";
 
@@ -483,3 +485,66 @@ describe("PrFloatingHeader close", () => {
   });
 });
 afterAll(resetSidecarApi);
+
+describe("PrFloatingHeader signed approval", () => {
+  const diffHead = "d".repeat(40);
+  const providerHead = "e".repeat(40);
+  const challenged = {
+    challengeId: "c1",
+    publicKey: {},
+    statement: JSON.stringify({ repo: "octo/repo", pr: 1, head: providerHead, base: "main" }),
+    pullRequest: { title: "Add a thing", author: "me", url: "", draft: false },
+  };
+  const server = stubServerRoutes({
+    "GET /api/security-keys/export": () =>
+      Response.json({ version: 1, keys: [{ name: "Titan", origin: window.location.origin }] }),
+  });
+  let key: ReturnType<typeof stubSecurityKey>;
+  beforeAll(() => {
+    key = stubSecurityKey();
+    stubSidecarApi({
+      sidecarFetch: async (path: string) =>
+        path === "/api/signed-approvals/challenge"
+          ? Response.json(challenged)
+          : new Response("null", { status: 200 }),
+    });
+  });
+  afterAll(() => {
+    server.restore();
+    key.restore();
+  });
+
+  const mountHeader = (diffIncomplete: boolean) =>
+    mountForInteraction(
+      createElement(PrFloatingHeader, {
+        pr: summary(),
+        detail: detail({ headSha: providerHead }),
+        diffHeadSha: diffHead,
+        diffIncomplete,
+        onBack: () => {},
+        starred: false,
+        onToggleStar: async () => {},
+      }),
+    );
+  const signButton = (host: HTMLElement) =>
+    [...host.querySelectorAll("button")].find((b) => b.textContent === "Approve with key");
+
+  it("holds the signature to the diff's commit, not the detail's", async () => {
+    const { host, unmount } = await mountHeader(false);
+    await waitFor(() => signButton(host) !== undefined, "the button");
+    signButton(host)?.click();
+    await waitFor(
+      () => host.textContent?.includes("has moved past the commit") ?? false,
+      "the refusal",
+    );
+    unmount();
+  });
+
+  it("offers nothing to sign when the diff stops short of the PR's last file", async () => {
+    const { host, unmount } = await mountHeader(true);
+    await waitFor(() => signButton(host) !== undefined, "the button");
+    expect(signButton(host)?.disabled).toBe(true);
+    expect(signButton(host)?.title).toContain("3,000 changed files");
+    unmount();
+  });
+});

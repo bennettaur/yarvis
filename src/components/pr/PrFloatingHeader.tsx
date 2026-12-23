@@ -28,6 +28,7 @@ import OpenInReviewWorkspace from "../review/OpenInReviewWorkspace";
 import MergePastRules from "./MergePastRules";
 import PrConflictBanner from "./PrConflictBanner";
 import PrWorkspaceAction from "./PrWorkspaceAction";
+import SignedApproveButton from "./SignedApproveButton";
 import SinceReviewNote from "./SinceReviewNote";
 
 /**
@@ -405,6 +406,11 @@ export function usePrActions(
     }
   };
 
+  const approvedWithKey = () => {
+    invalidatePr(prRef);
+    invalidateLastReview(prRef);
+  };
+
   const runMerge = async (op: "merge" | "auto_merge", method: MergeMethod) => {
     // Pinned to the commit the reviewer is looking at, so a push since can't
     // merge unseen. With no head yet (a checkout still cloning, a diff still
@@ -473,6 +479,9 @@ export function usePrActions(
   };
 
   return {
+    /** The commit on screen, which a signed approval has to match. */
+    reviewedHead: mergeHeadSha ?? undefined,
+    mergeRefusal,
     open,
     setOpen,
     pending,
@@ -482,7 +491,6 @@ export function usePrActions(
     setMergeMenu,
     mergePending,
     mergeHeadSha,
-    mergeRefusal,
     pastRulesOpen,
     setPastRulesOpen,
     submittedReview: submittedReview?.prKey === refKey(prRef) ? submittedReview.state : undefined,
@@ -492,6 +500,7 @@ export function usePrActions(
     closePending,
     busy: pending !== null || mergePending || closePending,
     run,
+    approvedWithKey,
     runMerge,
     runMergePastRules,
     runDisableAutoMerge,
@@ -612,6 +621,16 @@ export function PrActionButtons({
           </div>
         );
       })}
+      {prRef.provider === "github" && status !== "merged" && status !== "closed" && (
+        <SignedApproveButton
+          key={refKey(prRef)}
+          prRef={prRef}
+          reviewedHead={state.reviewedHead}
+          refusal={state.mergeRefusal}
+          disabled={busy}
+          onApproved={state.approvedWithKey}
+        />
+      )}
       {detail?.autoMergeEnabled && (
         <span
           className="rounded bg-sky-900/60 px-2 py-0.5 text-xs font-medium text-sky-200"

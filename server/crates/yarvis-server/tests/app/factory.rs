@@ -162,6 +162,8 @@ async fn queue_on(
             line,
             repo_private: None,
             fed: None,
+            shaping_run_id: None,
+            accepted: None,
         },
     )
     .await
@@ -251,6 +253,8 @@ async fn a_ticket_can_only_be_queued_once_while_live() {
             line: &line,
             repo_private: None,
             fed: None,
+            shaping_run_id: None,
+            accepted: None,
         },
     )
     .await
@@ -1331,6 +1335,8 @@ async fn a_description_source_has_one_live_run_at_a_time() {
                 title: "Fix the flaky test",
                 body: "",
                 source_key: Some("slack:C1/123.456"),
+                shaping_run_id: None,
+                accepted: None,
                 priority: None,
             },
         )
@@ -1352,6 +1358,8 @@ async fn a_description_source_has_one_live_run_at_a_time() {
                 title: "Fix the flaky test",
                 body: "",
                 source_key: None,
+                shaping_run_id: None,
+                accepted: None,
                 priority: None,
             },
         )

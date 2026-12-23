@@ -902,6 +902,18 @@ pub async fn answer_request(
         return Ok(Answered::Failed);
     }
 
+    // What the user writes back to a blocked planner can change what they
+    // accepted, so the planner may rewrite the criteria.
+    if text.is_some() && request.purpose() == Some(RequestPurpose::Blocked) {
+        sqlx::query(
+            "UPDATE factory_runs SET criteria_accepted = false
+             WHERE id = $1 AND stage = 'refine'",
+        )
+        .bind(request.run_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
     // A session that asked and kept working is still running: it gets the
     // answer without a resume, and its turn count starts again.
     let live = match (request.step_id, step_status) {
