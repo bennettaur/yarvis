@@ -214,7 +214,10 @@ function runBunSuite(name: string, base: string | null, changes: Change[]): bool
 }
 
 /** The nextest command for the server's tests, run from `server/`. */
-export function nextestCommand({ archive, partition }: Partial<Options>): string[] {
+export function nextestCommand({
+  archive,
+  partition,
+}: Pick<Options, "archive" | "partition">): string[] {
   const command = ["cargo", "nextest", "run"];
   // The tests have paths to the server binary and their fixtures compiled in,
   // so the archive is unpacked where the build left it, in server/target.

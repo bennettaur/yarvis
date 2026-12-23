@@ -31,10 +31,10 @@ env:
 jobs:
   # Which self-contained folders a pull request or push touches, so the jobs
   # for the native apps and the two Rust workspaces run only when their own
-  # folder (or this workflow) changed. The server job also runs when the scripts
-  # that pick its tests did. Neither Rust workspace depends on the other. The
-  # server embeds some of docs/, and the end-to-end job's build fails when one
-  # of those pages is missing. Nightly and manual runs run everything.
+  # folder (or this workflow) changed. The server jobs also run when the
+  # scripts that pick their tests did. Neither Rust workspace depends on the
+  # other. The server embeds some of docs/, and the end-to-end job's build fails
+  # when one of those pages is missing. Nightly and manual runs run everything.
   changes:
     name: Changed folders
     runs-on: ubuntu-latest
@@ -412,12 +412,16 @@ jobs:
       # target's tests over one pool of threads. slice deals out the selected
       # tests in turn, so each job gets the same number of them. A test group
       # split over jobs is still safe: the jobs run on separate machines.
+      #
+      # A failed fetch fails the job. Falling back to every test, as the
+      # frontend job does, would deal out a different list than the other jobs
+      # have, and some tests would run in none of them.
       - name: cargo nextest
         env:
           BASE: ${{ needs.changes.outputs.base }}
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
-          if [ -n "$BASE" ]; then git fetch --no-tags --depth=1 origin "$BASE" || true; fi
+          if [ -n "$BASE" ]; then git fetch --no-tags --depth=1 origin "$BASE"; fi
           bun run scripts/affected-tests.ts server --base "$BASE" \
             --archive "$RUNNER_TEMP/server-tests.tar.zst" --partition "slice:$SHARD"
 
