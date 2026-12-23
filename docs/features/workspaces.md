@@ -1157,6 +1157,37 @@ only for a workspace whose agent tab is running. Yarvis infers this from the
 session's hooks and transcript writes, checked every 5 seconds while the
 window is in front, so it can lag a few seconds behind the agent.
 
+### What each session is doing
+
+Under the workspace's name, a line for each running Claude Code session sums
+up what it is doing. That covers the agent tab and any session you started in a
+terminal tab. Click it to see:
+
+- **Kind of work**: research, coding, testing, shell, planning, reviewing,
+  delegating, thinking or idle. It is the most common kind among the last six
+  tool calls of the turn, and *thinking* until there is one. A session waiting
+  on a permission prompt says so instead.
+- **Last action**: the last tool it called and a short label, such as
+  `Edit main.rs` or `Bash cargo`.
+- **Model** and **context use**: how many tokens the last reply was given, and
+  what share of the model's window that is.
+- **Subagents** that are running, each with its own kind of work, last action
+  and model. One that has done nothing for 30 minutes is left out.
+
+To see every session at once, open the **Sessions** tab and pick **Live**.
+Clicking a workspace's name there opens that session's terminal.
+
+A detail Claude Code hasn't reported is left out rather than guessed. The
+window's size and each subagent's model need Claude Code 2.1.345 or later, and
+without the size only the token count shows. After a compaction the
+context use is blank until the next reply. A container build shows none, since
+Yarvis reads it from the transcript, which stays in the container. In a
+workspace set up by an older Yarvis, a subagent shows from its first tool call
+rather than from its start.
+
+Yarvis keeps only these short labels, in memory. They are gone when it
+restarts and come back with the session's next action.
+
 Archived workspaces are hidden from the list. **Show archived** brings them
 back.
 

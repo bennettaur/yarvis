@@ -417,6 +417,7 @@ fn writes_the_attention_settle_and_registration_hooks_with_idle_prompt_on_notifi
             "SessionEnd",
             "SessionStart",
             "Stop",
+            "SubagentStart",
             "SubagentStop",
             "UserPromptSubmit",
         ]
@@ -487,6 +488,7 @@ fn is_idempotent_reapplying_does_not_stack_duplicate_yarvis_hooks() {
         ("SessionEnd", 1),
         ("PreToolUse", 1),
         ("PostToolUseFailure", 1),
+        ("SubagentStart", 1),
         ("SubagentStop", 1),
         ("PreCompact", 1),
     ] {
@@ -495,13 +497,14 @@ fn is_idempotent_reapplying_does_not_stack_duplicate_yarvis_hooks() {
 }
 
 #[test]
-fn reports_activity_on_every_event_the_agent_field_page_draws_without_waiting() {
+fn reports_activity_on_every_event_the_session_views_read_without_waiting() {
     let settings = build(json!({}), &[]);
     for event in [
         "SessionStart",
         "UserPromptSubmit",
         "PreToolUse",
         "PostToolUseFailure",
+        "SubagentStart",
         "SubagentStop",
         "Stop",
         "Notification",

@@ -72,6 +72,7 @@ private struct WorkspaceHeader: View {
             if let error = model.agentError {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
+            WorkspaceSessions(sessions: model.page?.liveSessions ?? [])
             FlowLayout(spacing: 8) {
                 if model.showsHarnessPicker {
                     Picker("Agent harness", selection: Binding(

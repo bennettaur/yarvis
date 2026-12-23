@@ -198,7 +198,8 @@ Native:
   rename, repos, linked PRs (link, unlink, detect, with their review state),
   Start session with a harness picker, Link work… (an open task, a GitHub
   issue from a repo with issues on, or a JIRA key or URL), and Archive. The
-  header wraps in a narrow window, and its chevron folds away the repos, PRs
+  header sums up each running session in a line that opens into its work,
+  model, context use and subagents. It wraps in a narrow window, and its chevron folds away the repos, PRs
   and linked work. A page, Changes or All files list that fails to load has
   Retry. Its
   agent runs as a pinned tab on the workspace's own terminal surface, and
@@ -361,8 +362,9 @@ Native:
   (with a confirm). Opening another job or New job with unsaved edits
   asks before dropping them. Not on the web: the search, the menu and
   the unsaved-edits check.
-- **Sessions.** Claude Code's sessions on the server's machine, by
-  project, with each one's transcript, and its saved plans. Read-only.
+- **Sessions.** Live lists the sessions running in the workspaces and what
+  each is doing; clicking one opens its terminal. The rest is Claude
+  Code's sessions on the server's machine, by project, with each one's transcript, and its saved plans. Read-only.
   A search box filters a project's sessions by title, prompt, branch or
   directory (not on the web).
 - **Heads down.** Start a run with a focus and an optional stop time,

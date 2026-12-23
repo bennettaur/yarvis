@@ -28,6 +28,41 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
     }
 }
 
+@Suite struct LiveSessionTests {
+    private let full = #"""
+    [{"workspaceId":"w1","workspaceName":"alpha","sessionKey":"ws-claude:w1","claudeSessionId":"s1",
+      "blocked":false,"work":"testing","lastAction":"Bash cargo","model":"claude-opus-5-5",
+      "contextTokens":84200,"contextWindow":200000,
+      "subagents":[{"id":"a1","agentType":"Explore","work":"dreaming","lastAction":null,"model":null}]}]
+    """#
+
+    @Test func readsOneWorkspacesSessionsAndDropsAKindItDoesNotKnow() async throws {
+        let (c, id) = client(full)
+        let session = try #require(try await c.liveSessions(workspaceId: "w1").first)
+        let url = try #require(StubProtocol.recorded(id)[0].0.url)
+        #expect(url.path == "/api/sidecar/api/workspaces/live-sessions")
+        #expect(url.query == "workspaceId=w1")
+        #expect(session.summary == "🧪 testing · 1 subagent · claude-opus-5-5 · 42% context")
+        #expect(session.contextLabel == "84k of 200k tokens (42%)")
+        #expect(session.terminalLabel == "Agent tab")
+        #expect(session.subagents[0].work == nil)
+    }
+
+    @Test func showsNothingForWhatClaudeCodeHasNotReported() async throws {
+        let (c, _) = client(#"""
+        [{"workspaceId":"w1","workspaceName":"alpha","sessionKey":"ws:w1/tab/p","claudeSessionId":"s1",
+          "blocked":false,"work":null,"lastAction":null,"model":null,"contextTokens":null,
+          "contextWindow":200000,"subagents":[]}]
+        """#)
+        var session = try #require(try await c.liveSessions().first)
+        #expect(session.summary == "No activity reported yet")
+        #expect(session.contextLabel == nil)
+        #expect(session.terminalLabel == "Terminal tab")
+        session.blocked = true
+        #expect(session.status == "✋ waiting for permission")
+    }
+}
+
 @Suite struct SessionsAPITests {
     @Test func listsProjectsAndTheirSessions() async throws {
         let (c, id) = client("""

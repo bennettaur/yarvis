@@ -20,9 +20,9 @@ use serde::Serialize;
 use yarvis_db::Timestamp;
 
 use super::parse::{
-    HistoryEntry, RecentActivity, SessionSummary, TranscriptEntry, first_session_cwd,
-    parse_project_history, parse_recent_activity, parse_session_summary, parse_transcript,
-    plan_heading,
+    ContextUse, HistoryEntry, RecentActivity, SessionSummary, TranscriptEntry, first_session_cwd,
+    parse_context_use, parse_project_history, parse_recent_activity, parse_session_summary,
+    parse_transcript, plan_heading,
 };
 
 /// `CLAUDE_HOME`, else `~/.claude`. A relative `HOME` is ignored, as
@@ -315,22 +315,49 @@ pub async fn read_session_activity(
 /// time, not the current one: a line
 /// appended since shows up on the next listing.
 fn read_tail_activity(file: &Path, bytes: u64, prompt_limit: usize) -> io::Result<RecentActivity> {
+    let tail = read_tail(file, bytes, ACTIVITY_TAIL_BYTES)?;
+    Ok(parse_recent_activity(&tail[..], prompt_limit))
+}
+
+/// The whole lines in the last `max` of a file's `bytes`.
+fn read_tail(file: &Path, bytes: u64, max: u64) -> io::Result<Vec<u8>> {
     let mut handle = File::open(file)?;
-    let start = bytes.saturating_sub(ACTIVITY_TAIL_BYTES);
+    let start = bytes.saturating_sub(max);
     handle.seek(SeekFrom::Start(start))?;
     // The file may have shrunk since it was listed; use only what was read.
     let mut tail = Vec::with_capacity((bytes - start) as usize);
     handle.take(bytes - start).read_to_end(&mut tail)?;
     // Starting mid-file lands inside a line; drop it rather than parse half.
-    let tail = if start > 0 {
-        match tail.iter().position(|b| *b == b'\n') {
-            Some(newline) => &tail[newline + 1..],
-            None => &tail[..],
-        }
-    } else {
-        &tail[..]
-    };
-    Ok(parse_recent_activity(tail, prompt_limit))
+    if start > 0
+        && let Some(newline) = tail.iter().position(|b| *b == b'\n')
+    {
+        tail.drain(..=newline);
+    }
+    Ok(tail)
+}
+
+/// Enough of a transcript's end to hold the last reply in nearly every
+/// session. This is read on a poll, so [`ACTIVITY_TAIL_BYTES`] is only the
+/// fallback for one that ends in a very long tool result.
+const CONTEXT_TAIL_BYTES: u64 = 256 * 1024;
+
+/// How full a session's context was at its last reply, located from the
+/// directory it runs in and its id. `None` when there is no such transcript or
+/// no reply in it yet.
+pub async fn read_context_use(home: &Path, cwd: &str, session_id: &str) -> Option<ContextUse> {
+    let file = session_path(home, &cc_project_dir_for(cwd), session_id).ok()?;
+    blocking(move || {
+        let bytes = fs::metadata(&file).ok()?.len();
+        let read = |max| parse_context_use(&read_tail(&file, bytes, max).ok()?);
+        read(CONTEXT_TAIL_BYTES).or_else(|| {
+            (bytes > CONTEXT_TAIL_BYTES)
+                .then(|| read(ACTIVITY_TAIL_BYTES))
+                .flatten()
+        })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The recent activity of one session, located from the directory it runs in

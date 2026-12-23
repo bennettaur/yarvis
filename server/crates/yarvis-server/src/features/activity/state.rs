@@ -1,7 +1,8 @@
 //! Live agent activity for the Agent Field page: what Claude Code sessions and
 //! Yarvis's own agents are doing, as it happens. Process-local and never
 //! stored, like the attention hub: an event nobody is watching is dropped,
-//! since the page only draws the present.
+//! since the page only draws the present. What each session is doing now is
+//! kept beside it, in [`SessionBoard`].
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -10,6 +11,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio::sync::broadcast;
 use uuid::Uuid;
+
+use super::sessions::SessionBoard;
 
 /// How many events a stream may fall behind before it skips the oldest, so a
 /// stalled reader costs bounded memory.
@@ -79,6 +82,7 @@ pub struct ActivityHub {
     /// Workspace names for the ingest route. A busy session posts several
     /// events a second, and the name only labels a node.
     names: Arc<Mutex<HashMap<Uuid, (String, Instant)>>>,
+    pub sessions: SessionBoard,
 }
 
 impl Default for ActivityHub {
@@ -86,6 +90,7 @@ impl Default for ActivityHub {
         Self {
             tx: broadcast::channel(MAX_STREAM_QUEUE).0,
             names: Arc::default(),
+            sessions: SessionBoard::default(),
         }
     }
 }

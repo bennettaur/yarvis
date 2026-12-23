@@ -69,6 +69,9 @@ pub struct ClaudeHook {
     pub hook_event_name: String,
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Set only on a hook that fired inside a subagent.
+    #[serde(default)]
+    pub agent_id: Option<String>,
     #[serde(default)]
     pub agent_type: Option<String>,
     #[serde(default)]
@@ -77,6 +80,19 @@ pub struct ClaudeHook {
     pub tool_input: Option<Map<String, Value>>,
     #[serde(default)]
     pub message: Option<String>,
+    #[serde(default)]
+    pub notification_type: Option<String>,
+    /// Why a session started.
+    #[serde(default)]
+    pub source: Option<String>,
+    // Not every Claude Code version sends these, so they are read leniently:
+    // one of another shape counts as missing rather than failing the hook.
+    #[serde(default)]
+    model: Value,
+    #[serde(default)]
+    context_window: Value,
+    #[serde(default)]
+    is_interrupt: Value,
 }
 
 impl ClaudeHook {
@@ -88,11 +104,31 @@ impl ClaudeHook {
         if hook.hook_event_name.chars().count() > 64 {
             return Err("hook_event_name must be at most 64 characters".into());
         }
-        if over(&hook.session_id, 128) || over(&hook.agent_type, 128) || over(&hook.tool_name, 256)
+        if over(&hook.session_id, 128)
+            || over(&hook.agent_id, 128)
+            || over(&hook.agent_type, 128)
+            || over(&hook.tool_name, 256)
         {
             return Err("the hook input is malformed".into());
         }
         Ok(hook)
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_str().filter(|m| !m.is_empty())
+    }
+
+    /// The model's window in tokens. Hooks carry its size, never how full it is.
+    pub fn context_window_size(&self) -> Option<u64> {
+        self.context_window
+            .get("context_window_size")?
+            .as_u64()
+            .filter(|size| *size > 0)
+    }
+
+    /// Whether a failed tool call failed because the user interrupted it.
+    pub fn interrupted(&self) -> bool {
+        self.is_interrupt == Value::Bool(true)
     }
 }
 
@@ -168,6 +204,11 @@ fn tool_target(input: Option<&Map<String, Value>>) -> String {
         .to_string()
 }
 
+/// A tool call as the page's log and the session list show it, unclipped.
+pub fn tool_label(tool: &str, input: Option<&Map<String, Value>>) -> String {
+    format!("{tool} {}", tool_target(input))
+}
+
 /// Maps a Claude Code hook onto a page event, or `None` for one the page
 /// doesn't draw. `workspace` names the node, with the session's first
 /// characters so two sessions in one workspace orbit separately.
@@ -196,7 +237,7 @@ pub fn from_claude_hook(hook: &ClaudeHook, workspace: &str) -> Option<ActivityEv
         "UserPromptSubmit" => event(ActivityType::Prompt, "prompt"),
         "PreToolUse" if !tool.is_empty() => event(
             claude_tool_type(tool),
-            &format!("{tool} {}", tool_target(hook.tool_input.as_ref())),
+            &tool_label(tool, hook.tool_input.as_ref()),
         ),
         "PostToolUseFailure" => event(
             ActivityType::Error,
