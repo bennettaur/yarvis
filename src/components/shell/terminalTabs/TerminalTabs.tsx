@@ -4,7 +4,7 @@ import { useAttentionSessionKeys } from "../../../lib/attentionStore";
 import { currentChordStyle } from "../../../lib/chords";
 import { fileKey } from "../../../lib/fileDrafts";
 import { isPtyBusy, killPty } from "../../../lib/pty";
-import SplitPane from "../../SplitPane";
+import SplitPane, { SplitDivider } from "../../SplitPane";
 import TerminalPanel, { type TerminalPanelHandle } from "../../TerminalPanel";
 import {
   allLeafIds,
@@ -20,7 +20,6 @@ import {
   setRatioAtPath,
   splitPane,
 } from "./paneTree";
-import { orderStripIds, reorderTabs, saveStripOrder } from "./reorderTabs";
 import { parseSessionId, sessionId, storageKeyFor } from "./sessionIds";
 import {
   type DiffTab,
@@ -28,7 +27,6 @@ import {
   isPinnedTabId,
   loadState,
   type PinnedTab,
-  pinnedKeyOf,
   pinnedTabId,
   type SetupLogTab,
   type SurfaceState,
@@ -38,6 +36,19 @@ import {
   type TerminalTab,
   uid,
 } from "./surfaceState";
+import {
+  addTab,
+  closeInSplit,
+  dropOnTab,
+  moveActiveToOtherSide,
+  moveToSide,
+  type Side,
+  type SideView,
+  type SurfaceView,
+  selectTab as selectTabState,
+  setSplitRatio,
+  viewOf,
+} from "./tabSplit";
 import { resolveTerminalTabShortcut } from "./terminalTabShortcuts";
 
 /**
@@ -53,6 +64,11 @@ import { resolveTerminalTabShortcut } from "./terminalTabShortcuts";
  *  - Cmd+W:        close active tab (with confirm if a process is running)
  *  - Cmd+D:        split focused pane vertically (new pane to the right)
  *  - Cmd+Shift+D:  split focused pane horizontally (new pane below)
+ *  - Cmd+\:        move the active tab to the other side, splitting the surface
+ *
+ * The surface itself can also show two tabs at once (`tabSplit`). Each side has
+ * its own strip, but the tab bodies are siblings in one grid, so changing sides
+ * only changes a body's grid cell and never remounts it.
  */
 
 /**
@@ -190,8 +206,8 @@ export default function TerminalTabs({
   // Refs to xterm handles so a tab/pane switch can move focus into the right shell.
   const handlesRef = useRef<Map<string, TerminalPanelHandle | null>>(new Map());
   const rootRef = useRef<HTMLDivElement | null>(null);
-  // Pinned tab keys seen on the previous render, to detect newly-appeared ones.
-  const prevPinnedKeysRef = useRef<string[]>([]);
+  // Pinned tabs seen on the previous render, to detect newly-appeared ones.
+  const prevPinnedIdsRef = useRef<string[]>([]);
 
   // Persist on every change. State changes are coarse (tab/split/focus) so this
   // is plenty cheap to do unconditionally.
@@ -199,17 +215,12 @@ export default function TerminalTabs({
     localStorage.setItem(storageKeyFor(storageKey), JSON.stringify(state));
   }, [storageKey, state]);
 
-  const activePinned = useMemo(
-    () => pinnedTabs.find((p) => state.activeTabId === pinnedTabId(p.key)) ?? null,
-    [pinnedTabs, state.activeTabId],
-  );
-  // When a pinned tab is active, no regular tab is selected (undefined); the
-  // body renders the pinned session instead of the pane tree.
-  const activeTab = useMemo(() => {
-    const match = state.tabs.find((t) => t.id === state.activeTabId);
-    if (match) return match;
-    return activePinned ? undefined : state.tabs[0];
-  }, [state.tabs, state.activeTabId, activePinned]);
+  const pinnedIdsSig = pinnedTabs.map((p) => pinnedTabId(p.key)).join(",");
+  const pinnedIds = useMemo(() => (pinnedIdsSig ? pinnedIdsSig.split(",") : []), [pinnedIdsSig]);
+  const view = useMemo(() => viewOf(state, pinnedIds), [state, pinnedIds]);
+  const frontId = view.sides[view.focused]?.activeId ?? "";
+  // The regular tab in front; undefined while a pinned tab is.
+  const activeTab = useMemo(() => state.tabs.find((t) => t.id === frontId), [state.tabs, frontId]);
   const focusedPane =
     activeTab?.kind === "terminal"
       ? (state.focused[activeTab.id] ?? firstLeafId(activeTab.root))
@@ -256,18 +267,27 @@ export default function TerminalTabs({
     return dirty;
   }, [dirtyEditorKeys, state.tabs]);
 
-  // The sessions actually on screen — only the active tab's, since the others
+  // The sessions actually on screen — only the showing tabs', since the others
   // are unmounted. Publishing them is what lets attention items raised by a tab
   // the user is already watching clear themselves.
-  const visibleSessions = useMemo(() => {
-    if (activePinned) return [activePinned.sessionId];
-    if (activeTab?.kind !== "terminal") return [];
-    return allLeafIds(activeTab.root).map((pane) => sessionId(storageKey, activeTab.id, pane));
-  }, [activePinned, activeTab, storageKey]);
+  const visibleSessions = useMemo(
+    () =>
+      view.sides.flatMap(({ activeId }) => {
+        const tab = state.tabs.find((t) => t.id === activeId);
+        if (tab?.kind === "terminal") {
+          return allLeafIds(tab.root).map((pane) => sessionId(storageKey, tab.id, pane));
+        }
+        const pinned = pinnedTabs.find((p) => pinnedTabId(p.key) === activeId);
+        return pinned ? [pinned.sessionId] : [];
+      }),
+    [view, state.tabs, pinnedTabs, storageKey],
+  );
+  const visibleSessionsSig = visibleSessions.join(",");
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on visibleSessionsSig; visibleSessions identity changes each render
   useEffect(() => {
     setViewedSessions(storageKey, visibleSessions);
-  }, [storageKey, visibleSessions]);
+  }, [storageKey, visibleSessionsSig]);
 
   // Withdrawal is its own effect so a tab switch republishes once instead of
   // clearing and re-adding this surface's entry.
@@ -276,24 +296,18 @@ export default function TerminalTabs({
   // Reconcile pinned tabs: focus one that just appeared (e.g. a Claude session
   // that started), and fall back to a normal tab when the active pinned tab goes
   // away. Keyed on the set of keys, not the array identity.
-  const pinnedKeysSig = pinnedTabs.map((p) => p.key).join(",");
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on pinnedKeysSig; pinnedTabs identity changes each render
   useEffect(() => {
-    const keys = pinnedTabs.map((p) => p.key);
-    const appeared = keys.filter((k) => !prevPinnedKeysRef.current.includes(k));
-    prevPinnedKeysRef.current = keys;
+    const appeared = pinnedIds.find((id) => !prevPinnedIdsRef.current.includes(id));
+    prevPinnedIdsRef.current = pinnedIds;
     setState((prev) => {
-      if (isPinnedTabId(prev.activeTabId)) {
-        const activeKey = pinnedKeyOf(prev.activeTabId);
-        if (!keys.includes(activeKey)) {
-          return { ...prev, activeTabId: prev.tabs[0]?.id ?? "" };
-        }
+      if (appeared) return selectTabState(prev, appeared);
+      if (isPinnedTabId(prev.activeTabId) && !pinnedIds.includes(prev.activeTabId)) {
+        const { sides, focused } = viewOf(prev, pinnedIds);
+        return { ...prev, activeTabId: sides[focused]?.activeId ?? "" };
       }
-      const first = appeared[0];
-      if (first) return { ...prev, activeTabId: pinnedTabId(first) };
       return prev;
     });
-  }, [pinnedKeysSig]);
+  }, [pinnedIds]);
 
   const setFocusedPane = useCallback((tabId: string, paneId: PaneId) => {
     setState((prev) => {
@@ -311,25 +325,50 @@ export default function TerminalTabs({
     [],
   );
 
-  const openTab = useCallback(() => {
-    setState((prev) => {
-      const tabId = uid("t");
-      const paneId = uid("p");
-      const terminalCount = prev.tabs.filter((t) => t.kind === "terminal").length;
-      const tab: TerminalTab = {
-        id: tabId,
-        title: `Terminal ${terminalCount + 1}`,
-        kind: "terminal",
-        root: leaf(paneId),
-      };
-      return {
-        ...prev,
-        tabs: [...prev.tabs, tab],
-        activeTabId: tabId,
-        focused: { ...prev.focused, [tabId]: paneId },
-      };
+  // What a tab that just came to the front should hand the keyboard to: a
+  // terminal's focused pane, else the surface, so its shortcuts keep working.
+  const frontHandleRef = useRef("");
+  frontHandleRef.current = focusedPane || frontId;
+  const focusFront = useCallback(() => {
+    requestAnimationFrame(() => {
+      const handle = handlesRef.current.get(frontHandleRef.current);
+      if (handle) handle.focus();
+      else rootRef.current?.focus();
     });
   }, []);
+
+  // Closing a tab can take the focused element with it. Focus elsewhere on the
+  // page is left alone.
+  const refocusIfLost = useCallback(() => {
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (!active || active === document.body) focusFront();
+    });
+  }, [focusFront]);
+
+  const openTab = useCallback(
+    (side?: Side) => {
+      setState((current) => {
+        const { sides } = viewOf(current, pinnedIds);
+        const prev =
+          side === undefined ? current : selectTabState(current, sides[side]?.activeId ?? "");
+        const tabId = uid("t");
+        const paneId = uid("p");
+        const terminalCount = prev.tabs.filter((t) => t.kind === "terminal").length;
+        const tab: TerminalTab = {
+          id: tabId,
+          title: `Terminal ${terminalCount + 1}`,
+          kind: "terminal",
+          root: leaf(paneId),
+        };
+        return {
+          ...addTab(prev, tab),
+          focused: { ...prev.focused, [tabId]: paneId },
+        };
+      });
+    },
+    [pinnedIds],
+  );
 
   // Open a diff tab for a changed file, or re-focus the tab already showing it.
   const openDiff = useCallback((file: OpenFileDiff) => {
@@ -342,7 +381,7 @@ export default function TerminalTabs({
           t.worktree === file.worktree,
       );
       if (existing) {
-        return prev.activeTabId === existing.id ? prev : { ...prev, activeTabId: existing.id };
+        return selectTabState(prev, existing.id);
       }
       const tabId = uid("t");
       const tab: DiffTab = {
@@ -353,7 +392,7 @@ export default function TerminalTabs({
         path: file.path,
         ...(file.worktree ? { worktree: file.worktree } : {}),
       };
-      return { ...prev, tabs: [...prev.tabs, tab], activeTabId: tabId };
+      return addTab(prev, tab);
     });
   }, []);
 
@@ -385,7 +424,7 @@ export default function TerminalTabs({
         (t) => t.kind === "setup" && t.workspaceRepoId === req.workspaceRepoId,
       );
       if (existing) {
-        return prev.activeTabId === existing.id ? prev : { ...prev, activeTabId: existing.id };
+        return selectTabState(prev, existing.id);
       }
       const tabId = uid("t");
       const tab: SetupLogTab = {
@@ -394,7 +433,7 @@ export default function TerminalTabs({
         kind: "setup",
         workspaceRepoId: req.workspaceRepoId,
       };
-      return { ...prev, tabs: [...prev.tabs, tab], activeTabId: tabId };
+      return addTab(prev, tab);
     });
   }, []);
 
@@ -407,7 +446,7 @@ export default function TerminalTabs({
 
   const selectTab = useCallback(
     (tabId: string) => {
-      setState((prev) => (prev.activeTabId === tabId ? prev : { ...prev, activeTabId: tabId }));
+      setState((prev) => selectTabState(prev, tabId));
       const pane = state.focused[tabId];
       if (pane) focusPane(pane);
     },
@@ -415,7 +454,7 @@ export default function TerminalTabs({
   );
 
   const selectPinned = useCallback((key: string) => {
-    setState((prev) => ({ ...prev, activeTabId: pinnedTabId(key) }));
+    setState((prev) => selectTabState(prev, pinnedTabId(key)));
   }, []);
 
   // Bring a requested session into view, then consume the request — including
@@ -444,33 +483,29 @@ export default function TerminalTabs({
     onFocusSessionHandled?.();
   }, [focusSessionKey]);
 
-  // Pinned and regular tabs reorder as one strip. `tabs` is kept in strip
-  // order too: the fallbacks that pick `tabs[0]` (or `remaining[0]` on close)
-  // then land on the leftmost regular tab the user sees.
-  const pinnedIdsSig = pinnedTabs.map((p) => pinnedTabId(p.key)).join(",");
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on pinnedIdsSig; pinnedTabs identity changes each render
-  const reorder = useCallback(
+  const dropTabOnTab = useCallback(
     (dragId: string, targetId: string, position: "before" | "after") => {
-      const pinnedIds = pinnedIdsSig ? pinnedIdsSig.split(",") : [];
+      setState((prev) => dropOnTab(prev, dragId, targetId, position, pinnedIds));
+    },
+    [pinnedIds],
+  );
+
+  const dropTabOnSide = useCallback(
+    (dragId: string, side: Side, direction?: SplitDirection) => {
+      setState((prev) => moveToSide(prev, dragId, side, pinnedIds, direction));
+      focusFront();
+    },
+    [pinnedIds, focusFront],
+  );
+
+  const focusSide = useCallback(
+    (side: Side) => {
       setState((prev) => {
-        const ids = orderStripIds(
-          pinnedIds,
-          prev.tabs.map((t) => t.id),
-          prev.order,
-        );
-        const next = reorderTabs(
-          ids.map((id) => ({ id })),
-          dragId,
-          targetId,
-          position,
-        ).map((entry) => entry.id);
-        if (next.every((id, i) => id === ids[i])) return prev;
-        const byId = new Map(prev.tabs.map((t) => [t.id, t]));
-        const tabs = next.flatMap((id) => byId.get(id) ?? []);
-        return { ...prev, tabs, order: saveStripOrder(next, prev.order) };
+        const id = viewOf(prev, pinnedIds).sides[side]?.activeId;
+        return id ? selectTabState(prev, id) : prev;
       });
     },
-    [pinnedIdsSig],
+    [pinnedIds],
   );
 
   // Closing a pinned tab ends its underlying session; the caller stops listing it
@@ -481,14 +516,15 @@ export default function TerminalTabs({
   const closePinned = useCallback(
     async (pinned: PinnedTab) => {
       await killPty(pinned.sessionId).catch(() => undefined);
-      setState((prev) =>
-        prev.activeTabId === pinnedTabId(pinned.key)
-          ? { ...prev, activeTabId: prev.tabs[0]?.id ?? "" }
-          : prev,
-      );
+      const id = pinnedTabId(pinned.key);
+      setState((prev) => {
+        if (viewOf(prev, pinnedIds).split) return closeInSplit(prev, id, pinnedIds);
+        return prev.activeTabId === id ? { ...prev, activeTabId: prev.tabs[0]?.id ?? "" } : prev;
+      });
       onClosePinned?.(pinned);
+      refocusIfLost();
     },
-    [onClosePinned],
+    [onClosePinned, pinnedIds, refocusIfLost],
   );
 
   const closeTab = useCallback(
@@ -519,9 +555,19 @@ export default function TerminalTabs({
       await Promise.all(
         leafIds.map((p) => killPty(sessionId(storageKey, tabId, p)).catch(() => undefined)),
       );
-      setState((prev) => stateAfterCloseTab(prev, tabId, initialTab, firstPinnedKey));
+      setState((prev) => stateAfterCloseTab(prev, tabId, initialTab, firstPinnedKey, pinnedIds));
+      refocusIfLost();
     },
-    [state.tabs, storageKey, initialTab, firstPinnedKey, dirtyTabIds, onDiscardEditor],
+    [
+      state.tabs,
+      storageKey,
+      initialTab,
+      firstPinnedKey,
+      pinnedIds,
+      dirtyTabIds,
+      onDiscardEditor,
+      refocusIfLost,
+    ],
   );
 
   const splitFocused = useCallback(
@@ -554,9 +600,10 @@ export default function TerminalTabs({
   }, []);
 
   const closePane = useCallback(
-    async (paneId: PaneId) => {
-      if (activeTab?.kind !== "terminal") return;
-      const sid = sessionId(storageKey, activeTab.id, paneId);
+    async (tabId: string, paneId: PaneId) => {
+      const tab = state.tabs.find((t) => t.id === tabId);
+      if (tab?.kind !== "terminal") return;
+      const sid = sessionId(storageKey, tab.id, paneId);
       const busy = await isPtyBusy(sid).catch(() => false);
       if (busy) {
         const ok = window.confirm(
@@ -566,25 +613,25 @@ export default function TerminalTabs({
       }
       await killPty(sid).catch(() => undefined);
       // Compute the next focused pane against the current tree before we update it.
-      const next = nextFocusAfterRemove(activeTab.root, paneId);
+      const next = nextFocusAfterRemove(tab.root, paneId);
       if (next === null) {
         // Last pane in the tab: collapse the tab too.
-        await closeTab(activeTab.id);
+        await closeTab(tab.id);
         return;
       }
       setState((prev) => ({
         ...prev,
         tabs: prev.tabs.map((t) => {
-          if (t.id !== activeTab.id || t.kind !== "terminal") return t;
+          if (t.id !== tab.id || t.kind !== "terminal") return t;
           const root = removePane(t.root, paneId);
           // null is impossible here because we just confirmed `next` exists.
           return root ? { ...t, root } : t;
         }),
-        focused: { ...prev.focused, [activeTab.id]: next },
+        focused: { ...prev.focused, [tab.id]: next },
       }));
       focusPane(next);
     },
-    [activeTab, storageKey, closeTab, focusPane],
+    [state.tabs, storageKey, closeTab, focusPane],
   );
 
   // Keyboard shortcuts — fire only when the focus is inside this surface so a
@@ -600,11 +647,13 @@ export default function TerminalTabs({
       if (action === "new-tab") openTab();
       else if (action === "close-tab") {
         if (activeTab) void closeTab(activeTab.id);
+      } else if (action === "other-side") {
+        setState((prev) => moveActiveToOtherSide(prev, pinnedIds));
       } else splitFocused(action === "split-below" ? "horizontal" : "vertical");
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [activeTab, openTab, closeTab, splitFocused]);
+  }, [activeTab, openTab, closeTab, splitFocused, pinnedIds]);
 
   // Defensive: a saved focus may point at a leaf that no longer exists (e.g.
   // a stale localStorage from a previous schema). Snap it back to a real leaf.
@@ -616,74 +665,287 @@ export default function TerminalTabs({
     }
   }, [activeTab, state.focused, setFocusedPane]);
 
-  // No early return when nothing is active: a surface whose only tab was a pinned
-  // one the user just closed still has to render its strip, or there is no "+" to
-  // open a terminal with.
-  return (
-    <div ref={rootRef} className="flex h-full min-h-0 w-full min-w-0 flex-col bg-zinc-950">
-      <TabStrip
-        tabs={state.tabs}
-        pinnedTabs={pinnedTabs}
-        activeId={state.activeTabId}
-        order={state.order}
-        flaggedTabIds={flaggedTabIds}
-        dirtyTabIds={dirtyTabIds}
-        onSelect={selectTab}
-        onSelectPinned={selectPinned}
-        onClose={(id) => void closeTab(id)}
-        onClosePinned={(p) => void closePinned(p)}
-        onNew={openTab}
-        onReorder={reorder}
+  const [drag, setDrag] = useState<TabDrag | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const grid = gridFor(view);
+
+  const direction = view.split?.direction;
+  const resizeSides = useCallback(
+    (e: React.PointerEvent) => {
+      const box = gridRef.current?.getBoundingClientRect();
+      if (!box) return;
+      let ratio = (e.clientX - box.left) / box.width;
+      if (direction === "horizontal") {
+        // Both strips are the same height, and neither is shared out by the ratio.
+        const strip = gridRef.current?.querySelector<HTMLElement>("[data-tab-strip]");
+        const height = strip?.offsetHeight ?? 0;
+        ratio = (e.clientY - box.top - height) / (box.height - 2 * height);
+      }
+      setState((prev) => setSplitRatio(prev, ratio));
+    },
+    [direction],
+  );
+
+  const renderBody = (id: string, focused: boolean): ReactNode => {
+    const pinned = pinnedTabs.find((p) => pinnedTabId(p.key) === id);
+    if (pinned) {
+      return (
+        <TerminalPanel
+          sessionId={pinned.sessionId}
+          cwd={pinned.cwd}
+          initialCommand={pinned.initialCommand}
+          embedded
+          focusOnMount={focused}
+          panelRef={(h) => {
+            if (h) handlesRef.current.set(id, h);
+            else handlesRef.current.delete(id);
+          }}
+        />
+      );
+    }
+    const tab = state.tabs.find((t) => t.id === id);
+    if (!tab) return null;
+    if (tab.kind === "diff" || tab.kind === "editor") {
+      const render = tab.kind === "diff" ? renderFileDiff : renderFileEditor;
+      return render?.({ repoId: tab.repoId, path: tab.path, worktree: tab.worktree }) ?? null;
+    }
+    if (tab.kind === "setup") {
+      return renderSetupLog?.({ workspaceRepoId: tab.workspaceRepoId }) ?? null;
+    }
+    const saved = state.focused[id];
+    return (
+      <PaneTreeView
+        pane={tab.root}
+        path={[]}
+        tabId={id}
+        storageKey={storageKey}
+        cwd={cwd}
+        focusedPane={saved && hasPane(tab.root, saved) ? saved : firstLeafId(tab.root)}
+        focusOnMount={focused}
+        onPaneFocus={(p) => setFocusedPane(id, p)}
+        onPaneClose={(p) => void closePane(id, p)}
+        onPaneResize={(path, ratio) => resizePane(id, path, ratio)}
+        handles={handlesRef.current}
       />
-      <div className="min-h-0 min-w-0 flex-1">
-        {activePinned ? (
-          <TerminalPanel
-            sessionId={activePinned.sessionId}
-            cwd={activePinned.cwd}
-            initialCommand={activePinned.initialCommand}
-            embedded
+    );
+  };
+
+  // In a fixed order, so a move never reorders the DOM: that would reset the
+  // scroll position of whatever moved.
+  const bodies = view.sides
+    .map(({ activeId }, side) => ({ id: activeId, side: side as Side }))
+    .filter(({ id }) => id !== "")
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
+
+  // Rendered even when nothing is active: a surface whose only tab was a pinned
+  // one the user just closed still needs its strip, or there is no "+" to open a
+  // terminal with.
+  return (
+    // Focusable, so a click on a file tab or its strip leaves the keyboard here
+    // for the shortcuts above.
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      className="h-full min-h-0 w-full min-w-0 bg-zinc-950 outline-none"
+    >
+      <div ref={gridRef} className="grid h-full min-h-0 w-full min-w-0" style={grid.container}>
+        {view.sides.map((sideView, i) => {
+          const side = i as Side;
+          return (
+            <TabStrip
+              key={`strip-${side}`}
+              style={grid.strip[side]}
+              side={sideView}
+              focused={view.split !== null && view.focused === side}
+              tabs={state.tabs}
+              pinnedTabs={pinnedTabs}
+              flaggedTabIds={flaggedTabIds}
+              dirtyTabIds={dirtyTabIds}
+              onSelect={selectTab}
+              onSelectPinned={selectPinned}
+              onClose={(id) => void closeTab(id)}
+              onClosePinned={(p) => void closePinned(p)}
+              onNew={() => openTab(side)}
+              onDropOnTab={dropTabOnTab}
+              drag={drag}
+              onDrag={setDrag}
+            />
+          );
+        })}
+        {bodies.map(({ id, side }) => (
+          <div
+            key={`body-${id}`}
+            data-tab-body={id}
+            className="min-h-0 min-w-0"
+            style={grid.body[side]}
+            onPointerDownCapture={() => focusSide(side)}
+          >
+            {renderBody(id, view.focused === side)}
+          </div>
+        ))}
+        {view.split && (
+          <SplitDivider
+            orientation={view.split.direction === "vertical" ? "horizontal" : "vertical"}
+            onDrag={resizeSides}
+            style={grid.divider}
           />
-        ) : activeTab?.kind === "diff" ? (
-          (renderFileDiff?.({
-            repoId: activeTab.repoId,
-            path: activeTab.path,
-            worktree: activeTab.worktree,
-          }) ?? null)
-        ) : activeTab?.kind === "editor" ? (
-          (renderFileEditor?.({
-            repoId: activeTab.repoId,
-            path: activeTab.path,
-            worktree: activeTab.worktree,
-          }) ?? null)
-        ) : activeTab?.kind === "setup" ? (
-          (renderSetupLog?.({ workspaceRepoId: activeTab.workspaceRepoId }) ?? null)
-        ) : activeTab ? (
-          <PaneTreeView
-            pane={activeTab.root}
-            path={[]}
-            tabId={activeTab.id}
-            storageKey={storageKey}
-            cwd={cwd}
-            focusedPane={focusedPane}
-            onPaneFocus={(p) => setFocusedPane(activeTab.id, p)}
-            onPaneClose={(p) => void closePane(p)}
-            onPaneResize={(path, ratio) => resizePane(activeTab.id, path, ratio)}
-            handles={handlesRef.current}
-          />
-        ) : null}
+        )}
+        {drag &&
+          view.sides.map((sideView, i) => (
+            <SideDropZone
+              key={`drop-${i as Side}`}
+              style={grid.body[i as Side]}
+              side={i as Side}
+              ids={sideView.ids}
+              split={view.split !== null}
+              dragId={drag.dragId}
+              onDrop={dropTabOnSide}
+              onEnd={() => setDrag(null)}
+            />
+          ))}
       </div>
     </div>
   );
+}
+
+/**
+ * The grid cells for one side or two. Strips size themselves, so stacked sides
+ * share out what the strips leave.
+ */
+function gridFor({ split }: SurfaceView): {
+  container: React.CSSProperties;
+  strip: Record<Side, React.CSSProperties>;
+  body: Record<Side, React.CSSProperties>;
+  divider: React.CSSProperties;
+} {
+  const cell = (row: string, column: string) => ({ gridRow: row, gridColumn: column });
+  const first = (split?.ratio ?? 0.5) * 100;
+  const sizes = [`minmax(0, ${first}fr)`, `minmax(0, ${100 - first}fr)`];
+  if (split?.direction === "horizontal") {
+    return {
+      container: {
+        gridTemplateColumns: "minmax(0, 1fr)",
+        gridTemplateRows: `auto ${sizes[0]} 1px auto ${sizes[1]}`,
+      },
+      strip: { 0: cell("1", "1"), 1: cell("4", "1") },
+      body: { 0: cell("2", "1"), 1: cell("5", "1") },
+      divider: cell("3", "1"),
+    };
+  }
+  return {
+    container: {
+      gridTemplateColumns: split ? `${sizes[0]} 1px ${sizes[1]}` : "minmax(0, 1fr)",
+      gridTemplateRows: "auto minmax(0, 1fr)",
+    },
+    strip: { 0: cell("1", "1"), 1: cell("1", "3") },
+    body: { 0: cell("2", "1"), 1: cell("2", "3") },
+    divider: cell("1 / 3", "2"),
+  };
 }
 
 /** MIME type carrying a dragged tab's id in dataTransfer, namespaced so it
  * won't be picked up as a drop by unrelated drop targets on the page. */
 const TAB_DRAG_MIME = "application/x-yarvis-tab";
 
+/** The tab being dragged, the tab the cursor is over, and which side of that
+ * one the drop would land on. Bundled so the fields always clear together. */
+interface TabDrag {
+  dragId: string;
+  overId: string | null;
+  side: "before" | "after";
+}
+
+/** Holding Option on a Mac turns a drag into a copy, and a drop is refused
+ * unless the target asks for the operation the drag is in. */
+const dropEffectOf = (e: React.DragEvent) => (e.altKey ? "copy" : "move");
+
+/**
+ * Covers one side's body while a tab is dragged, so the terminal or editor
+ * under it doesn't take the drop, and shows where the tab would land. Unsplit,
+ * that is the half under the cursor: left or right, or top or bottom with
+ * Option held.
+ */
+function SideDropZone({
+  side,
+  ids,
+  split,
+  dragId,
+  style,
+  onDrop,
+  onEnd,
+}: {
+  side: Side;
+  ids: string[];
+  split: boolean;
+  dragId: string;
+  style: React.CSSProperties;
+  onDrop: (dragId: string, side: Side, direction: SplitDirection) => void;
+  /** The drag is over, dropped or not. */
+  onEnd: () => void;
+}) {
+  const [hint, setHint] = useState<{ side: Side; direction: SplitDirection } | null>(null);
+  // Splitting needs another tab to stay behind, and a side already holding the
+  // tab has nothing to take.
+  const accepts = split ? !ids.includes(dragId) : ids.length > 1;
+
+  const landing = (e: React.DragEvent): { side: Side; direction: SplitDirection } => {
+    if (split) return { side, direction: "vertical" };
+    const box = e.currentTarget.getBoundingClientRect();
+    if (e.altKey) {
+      return { side: e.clientY < box.top + box.height / 2 ? 0 : 1, direction: "horizontal" };
+    }
+    return { side: e.clientX < box.left + box.width / 2 ? 0 : 1, direction: "vertical" };
+  };
+
+  const place = split || !hint ? "inset-0" : HINT_PLACE[hint.direction][hint.side];
+
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: a drop target; Cmd+\ is the keyboard way.
+    <div
+      data-tab-drop-zone={side}
+      className="relative z-40"
+      style={style}
+      onDragOver={(e) => {
+        if (!accepts || !e.dataTransfer.types.includes(TAB_DRAG_MIME)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = dropEffectOf(e);
+        const next = landing(e);
+        if (hint?.side !== next.side || hint.direction !== next.direction) setHint(next);
+      }}
+      onDragLeave={() => setHint(null)}
+      onDrop={(e) => {
+        onEnd();
+        const id = e.dataTransfer.getData(TAB_DRAG_MIME);
+        if (!accepts || !id) return;
+        e.preventDefault();
+        const to = landing(e);
+        onDrop(id, to.side, to.direction);
+      }}
+      // The browser sends no pointer moves during a drag, so one means the drag
+      // ended without a dragend, as when the dragged tab was removed.
+      onPointerMove={onEnd}
+    >
+      {hint && (
+        <div
+          data-split-hint={split ? "side" : `${hint.direction}-${hint.side}`}
+          className={`pointer-events-none absolute border-2 border-indigo-500/60 bg-indigo-500/10 ${place}`}
+        />
+      )}
+    </div>
+  );
+}
+
+const HINT_PLACE: Record<SplitDirection, Record<Side, string>> = {
+  vertical: { 0: "inset-y-0 left-0 w-1/2", 1: "inset-y-0 right-0 w-1/2" },
+  horizontal: { 0: "inset-x-0 top-0 h-1/2", 1: "inset-x-0 bottom-0 h-1/2" },
+};
+
 function TabStrip({
+  side,
+  focused,
+  style,
   tabs,
   pinnedTabs,
-  activeId,
   flaggedTabIds,
   dirtyTabIds,
   onSelect,
@@ -691,14 +953,17 @@ function TabStrip({
   onClose,
   onClosePinned,
   onNew,
-  onReorder,
-  order,
+  onDropOnTab,
+  drag,
+  onDrag: setDrag,
 }: {
+  /** The tabs in this strip and the one showing. */
+  side: SideView;
+  /** True on the side the keyboard acts on, while there are two. */
+  focused: boolean;
+  style: React.CSSProperties;
   tabs: Tab[];
   pinnedTabs: PinnedTab[];
-  activeId: string;
-  /** Saved strip order, see `SurfaceState.order`. */
-  order?: string[];
   /** Tabs with a pending attention item, marked with a dot in the strip. */
   flaggedTabIds: ReadonlySet<string>;
   /** Editor tabs holding unsaved edits, marked with a dot of their own. */
@@ -708,20 +973,16 @@ function TabStrip({
   onClose: (id: string) => void;
   onClosePinned: (pinned: PinnedTab) => void;
   onNew: () => void;
-  onReorder: (dragId: string, targetId: string, position: "before" | "after") => void;
+  onDropOnTab: (dragId: string, targetId: string, position: "before" | "after") => void;
+  /** Shared by both strips, so a tab can be dragged from one to the other. */
+  drag: TabDrag | null;
+  onDrag: React.Dispatch<React.SetStateAction<TabDrag | null>>;
 }) {
-  // The active drag: which tab is being dragged, which tab the cursor is over,
-  // and which side of that tab the drop would land on. Bundled so the three
-  // fields always clear together on drop / drag end / drag leave.
-  const [drag, setDrag] = useState<{
-    dragId: string;
-    overId: string | null;
-    side: "before" | "after";
-  } | null>(null);
+  const { activeId } = side;
 
   const onTabDragStart = (e: React.DragEvent<HTMLDivElement>, id: string) => {
     e.dataTransfer.setData(TAB_DRAG_MIME, id);
-    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.effectAllowed = "copyMove";
     setDrag({ dragId: id, overId: null, side: "before" });
   };
 
@@ -729,7 +990,7 @@ function TabStrip({
     // Only accept drops carrying our namespaced MIME; ignore drags from other apps.
     if (!e.dataTransfer.types.includes(TAB_DRAG_MIME)) return;
     e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
+    e.dataTransfer.dropEffect = dropEffectOf(e);
     // Dragging over the source tab itself never renders an indicator; skip the
     // rect math and the state churn dragover would otherwise cause every fire.
     if (drag && drag.dragId === id) return;
@@ -749,9 +1010,27 @@ function TabStrip({
     e.preventDefault();
     // Read side from the drop state, not the previous render's closure — the
     // last dragover before drop set it to the current cursor position.
-    const side = drag?.side ?? "before";
-    onReorder(from, id, side);
+    const position = drag?.side ?? "before";
+    onDropOnTab(from, id, position);
     setDrag(null);
+  };
+
+  // The strip's empty end takes a tab from the other side.
+  const lastId = side.ids[side.ids.length - 1];
+  const endHandlers = {
+    onDragOver: (e: React.DragEvent) => {
+      if (!drag || side.ids.includes(drag.dragId)) return;
+      if (!e.dataTransfer.types.includes(TAB_DRAG_MIME)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = dropEffectOf(e);
+    },
+    onDrop: (e: React.DragEvent) => {
+      const from = e.dataTransfer.getData(TAB_DRAG_MIME);
+      setDrag(null);
+      if (!from || !lastId || side.ids.includes(from)) return;
+      e.preventDefault();
+      onDropOnTab(from, lastId, "after");
+    },
   };
 
   const onTabDragEnd = () => setDrag(null);
@@ -889,20 +1168,21 @@ function TabStrip({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: dragleave clears the drop indicator; keyboard interaction is on inner buttons.
     <div
+      data-tab-strip
+      style={style}
       onDragLeave={onStripDragLeave}
-      className="flex shrink-0 items-center gap-0.5 border-b border-zinc-800 bg-zinc-950 px-1"
+      className={`flex min-w-0 items-center gap-0.5 border-b bg-zinc-950 px-1 ${
+        focused ? "border-indigo-500/60" : "border-zinc-800"
+      }`}
     >
       <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
-        {orderStripIds(
-          pinnedTabs.map((p) => pinnedTabId(p.key)),
-          tabs.map((t) => t.id),
-          order,
-        ).map((id) => {
+        {side.ids.map((id) => {
           const pinned = pinnedTabs.find((p) => pinnedTabId(p.key) === id);
           if (pinned) return renderPinned(pinned);
           const tab = tabs.find((t) => t.id === id);
           return tab ? renderTab(tab) : null;
         })}
+        <div className="min-w-4 flex-1 self-stretch" {...endHandlers} />
       </div>
       <button
         type="button"
@@ -943,6 +1223,7 @@ function PaneTreeView({
   storageKey,
   cwd,
   focusedPane,
+  focusOnMount,
   onPaneFocus,
   onPaneClose,
   onPaneResize,
@@ -956,6 +1237,8 @@ function PaneTreeView({
   storageKey: string;
   cwd?: string;
   focusedPane: PaneId;
+  /** False while the surface's other side has the keyboard. */
+  focusOnMount: boolean;
   onPaneFocus: (p: PaneId) => void;
   onPaneClose: (p: PaneId) => void;
   onPaneResize: (path: PanePath, ratio: number) => void;
@@ -980,6 +1263,7 @@ function PaneTreeView({
           sessionId={sid}
           cwd={cwd}
           embedded
+          focusOnMount={focusOnMount}
           onFocusRequested={() => onPaneFocus(pane.id)}
           panelRef={(h) => {
             if (h) handles.set(pane.id, h);
@@ -1025,6 +1309,7 @@ function PaneTreeView({
           storageKey={storageKey}
           cwd={cwd}
           focusedPane={focusedPane}
+          focusOnMount={focusOnMount}
           onPaneFocus={onPaneFocus}
           onPaneClose={onPaneClose}
           onPaneResize={onPaneResize}
@@ -1040,6 +1325,7 @@ function PaneTreeView({
           storageKey={storageKey}
           cwd={cwd}
           focusedPane={focusedPane}
+          focusOnMount={focusOnMount}
           onPaneFocus={onPaneFocus}
           onPaneClose={onPaneClose}
           onPaneResize={onPaneResize}

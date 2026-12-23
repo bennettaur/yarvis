@@ -28,6 +28,26 @@ top bar that lists sessions waiting on you; see
   running process. Closing a tab's last pane closes the tab.
 - In a split, the focused pane has an indigo ring and the others are dimmed.
 
+### Two tabs at once
+
+Drag a tab over the content area to show it beside the others. An outline shows
+where it will land.
+
+- **Side by side:** drop it on the left or right half.
+- **Top and bottom:** hold **Option** and drop it on the top or bottom half.
+- **From the keyboard:** **Cmd+\\** puts the current tab on the right, and
+  pressed again moves it back. It's the same key in a browser tab.
+- Each side has its own strip. Drag a tab onto the other side, or onto its
+  strip, to move it. New tabs open on the side you used last, whose strip has
+  an indigo underline.
+- Drag the divider to resize.
+- Closing or moving a side's last tab folds the split away. To switch between
+  side by side and top and bottom, fold the split and split again.
+
+Moving a tab doesn't restart its shell or lose unsaved edits. This works for any
+tab, including a workspace's files, diffs and agent session. The native Mac app
+doesn't have it yet.
+
 These shortcuts use Cmd only. Ctrl+D, Ctrl+T and Ctrl+W still go to the shell,
 so `Ctrl+D` to exit and similar work as usual.
 
@@ -69,8 +89,8 @@ and desktop UI don't.
 
 - **Across tab switches:** everything. The shell keeps running in the Rust
   core. When you come back, up to 1 MiB of scrollback is replayed.
-- **Across an app restart:** the layout only. Your tabs, splits and the focused
-  pane come back, but each pane gets a new, empty shell. Shells end when the
+- **Across an app restart:** the layout only. Your tabs, splits, the two sides
+  and the focused pane come back, but each pane gets a new, empty shell. Shells end when the
   app quits.
 - New shells in the Terminal tab start in your home folder.
 
@@ -94,7 +114,7 @@ saved layout. The differences:
 
 - A workspace's **agent tab** starts at the front of the strip, and you can drag it
   (or any tab) to another place, which is saved with the layout. It
-  can't be split, and closing it ends the Claude Code session. See
+  can't be split into panes, though it can sit beside another tab, and closing it ends the Claude Code session. See
   [Workspaces](workspaces.md#the-agent-tab).
 - Workspace tabs can also hold diffs, the file editor and setup logs.
 - Workspace shells start in the workspace folder. Terminal tab shells start in
