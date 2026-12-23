@@ -234,7 +234,7 @@ pub async fn complete_tasks(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<Vec<Task>
         return Ok(Vec::new());
     }
     let completed: Vec<Task> = sqlx::query_as(
-        "UPDATE tasks SET status = 'done', completed_at = now()
+        "UPDATE tasks SET status = 'done', stage = NULL, completed_at = now(), updated_at = now()
          WHERE id = ANY($1) AND status = 'open' RETURNING *",
     )
     .bind(ids)

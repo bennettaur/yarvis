@@ -143,9 +143,32 @@ async function openSocket(id: string, conn: Connection): Promise<void> {
     // Reconnect while someone is still watching and the shell is alive. The
     // catch-up after a reconnect arrives as ordinary output from `nextOffset`.
     if (!conn.exited && conn.output.size > 0 && !refusedByServer(e.code)) {
-      conn.retry = setTimeout(() => void openSocket(id, conn), RECONNECT_MS);
+      conn.retry = setTimeout(() => void reconnect(id, conn), RECONNECT_MS);
     }
   });
+}
+
+/**
+ * Opens the socket again, once the session is known to still run for one only
+ * the server may start: a server that restarted has lost its sessions, and an
+ * attach to a missing id spawns a plain shell under it.
+ */
+async function reconnect(id: string, conn: Connection): Promise<void> {
+  if (id.startsWith("ws-claude:")) {
+    const running = await ptyExists(id).catch(() => null);
+    // Everyone left, or a new attach took over, while the check ran.
+    if (connections.get(id) !== conn || conn.socket || conn.pendingAttach) return;
+    if (running === null) {
+      conn.retry = setTimeout(() => void reconnect(id, conn), RECONNECT_MS);
+      return;
+    }
+    if (!running) {
+      conn.exited = true;
+      for (const cb of conn.exit) cb();
+      return;
+    }
+  }
+  await openSocket(id, conn);
 }
 
 /** Closes the socket without its close handler reconnecting, since it is no longer `conn.socket`. */

@@ -376,7 +376,7 @@ mod tests {
     use yarvis_db::Timestamp;
 
     use super::*;
-    use crate::features::tasks::TaskScope;
+    use crate::features::tasks::{TaskOwner, TaskReporter, TaskScope};
 
     fn labeled_issue(external_id: &str) -> IssueSummary {
         serde_json::from_value(json!({
@@ -466,6 +466,15 @@ mod tests {
             project_id: None,
             created_at: Timestamp::now(),
             completed_at: None,
+            owner: TaskOwner::User,
+            reporter: TaskReporter::User,
+            reporter_name: None,
+            reporter_workspace_id: None,
+            stage: None,
+            priority: None,
+            due_at: None,
+            progress: Json(Vec::new()),
+            updated_at: Timestamp::now(),
         }
     }
 

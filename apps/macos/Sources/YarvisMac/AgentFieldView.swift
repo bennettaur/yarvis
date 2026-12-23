@@ -7,6 +7,21 @@ struct AgentFieldView: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        // Beside the field rather than in it, so keys typed in a prompt never reach the field's.
+        ZStack {
+            field
+            FieldPromptsView { focused = true }
+        }
+        .font(.system(size: 12, design: .monospaced))
+        .foregroundStyle(.white)
+        .onAppear {
+            model.open()
+            focused = true
+        }
+        .onDisappear { model.close() }
+    }
+
+    private var field: some View {
         GeometryReader { geo in
             ZStack {
                 Color.black
@@ -22,8 +37,6 @@ struct AgentFieldView: View {
             .onAppear { model.resize(geo.size) }
             .onChange(of: geo.size) { model.resize(geo.size) }
         }
-        .font(.system(size: 12, design: .monospaced))
-        .foregroundStyle(.white)
         // Focusable so the page's keys work right after its page is picked.
         .focusable()
         .focusEffectDisabled()
@@ -31,14 +44,11 @@ struct AgentFieldView: View {
         .onKeyPress(phases: .down) { press in
             // Cmd/Ctrl-digit switches pages, so a held modifier is never the field's.
             guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return .ignored }
+            // Tab moves to a prompt, so it doesn't start the audio.
+            guard press.key != .tab else { return .ignored }
             let key = press.key == .escape ? "escape" : press.characters
             return model.key(key) ? .handled : .ignored
         }
-        .onAppear {
-            model.open()
-            focused = true
-        }
-        .onDisappear { model.close() }
     }
 
     private var manualSlider: some View {
@@ -169,6 +179,7 @@ private struct FieldHudView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 Text("[S] sound  [D] demo  [A] manual")
                 Text("[1-8] test events  [H] hud  [F] fullscreen")
+                Text("[Tab] answer a prompt")
             }
             .font(.system(size: 10, design: .monospaced))
             .foregroundStyle(Color(fieldHex: 0x6a6a6a))
@@ -222,7 +233,7 @@ private extension View {
     }
 }
 
-private extension Color {
+extension Color {
     init(fieldHex hex: UInt32) {
         self.init(red: Double((hex >> 16) & 0xff) / 255, green: Double((hex >> 8) & 0xff) / 255,
                   blue: Double(hex & 0xff) / 255)

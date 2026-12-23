@@ -75,8 +75,9 @@ public struct ReviewTabLayout: Sendable, Equatable {
     /// Opens `spec`, or focuses it where it is open already. An open file
     /// given a `revealLine` takes it with a bumped `revealNonce`, so the
     /// same line scrolls into view again; a since-file tab takes the new
-    /// `from`. A new tab goes into `group` (the focused one by default),
-    /// creating the second group when that one is asked for.
+    /// `from`, and a session tab the PR it was opened from last. A new tab
+    /// goes into `group` (the focused one by default), creating the second
+    /// group when that one is asked for.
     public func opening(_ spec: ReviewTabSpec, group: Int? = nil) -> ReviewTabLayout {
         var next = self
         if let found = find(spec.id) {
@@ -85,7 +86,7 @@ public struct ReviewTabLayout: Sendable, Equatable {
             if spec.revealLine != nil {
                 replacement = spec
                 replacement.revealNonce = (old.revealNonce ?? 0) + 1
-            } else if spec.kind == .sinceFile {
+            } else if spec.kind == .sinceFile || spec.kind == .session {
                 replacement = spec
             }
             next.groups[found.group].tabs[found.index] = replacement
@@ -215,6 +216,8 @@ public struct ReviewTabLayout: Sendable, Equatable {
     /// Drops the tabs of PRs no longer in the workspace. The Ask Claude tab
     /// is the workspace's, so it moves to a PR still there instead of closing
     /// with the one that opened it. `prIds` is in nav order; the first heirs it.
+    /// While PRs remain, a session tab stays: only a lookup can say whether one
+    /// of them shares its Yarvis workspace, and `rehomingSessions` takes the answer.
     public func pruning(keeping prIds: [String]) -> ReviewTabLayout {
         let keep = Set(prIds)
         var next = self
@@ -226,8 +229,32 @@ public struct ReviewTabLayout: Sendable, Equatable {
                 }
             }
         }
-        for tab in next.allTabs where !keep.contains(tab.prId) {
+        for tab in next.allTabs where !keep.contains(tab.prId) && (tab.kind != .session || prIds.isEmpty) {
             next = next.closing(tab.id)
+        }
+        return next
+    }
+
+    /// Whether a session tab was opened from a PR no longer in the workspace.
+    public func hasOrphanedSession(keeping prIds: [String]) -> Bool {
+        allTabs.contains { $0.kind == .session && !prIds.contains($0.prId) }
+    }
+
+    /// Moves each orphaned session tab to the first remaining PR connected to
+    /// the same Yarvis workspace, or closes it when there is none. `prIds` is
+    /// every PR still in the review workspace, in nav order.
+    public func rehomingSessions(keeping prIds: [String], workspaceByPr: [String: String]) -> ReviewTabLayout {
+        var next = self
+        for tab in allTabs where tab.kind == .session && !prIds.contains(tab.prId) {
+            guard let heir = prIds.first(where: { workspaceByPr[$0] == tab.sessionWorkspaceId }) else {
+                next = next.closing(tab.id)
+                continue
+            }
+            for g in next.groups.indices {
+                for t in next.groups[g].tabs.indices where next.groups[g].tabs[t].id == tab.id {
+                    next.groups[g].tabs[t].prId = heir
+                }
+            }
         }
         return next
     }
@@ -298,6 +325,10 @@ public struct ReviewTabLayout: Sendable, Equatable {
         case .commit:
             guard let sha = r["sha"] as? String, isFullSha(sha) else { return nil }
             return .commit(prId: prId, sha: sha, subject: (r["subject"] as? String).map { String($0.prefix(200)) })
+        case .session:
+            guard let workspaceId = r["sessionWorkspaceId"] as? String, !workspaceId.isEmpty,
+                  let name = r["workspaceName"] as? String else { return nil }
+            return .session(prId: prId, workspaceId: workspaceId, workspaceName: String(name.prefix(200)))
         default:
             return ReviewTabSpec(kind: kind, prId: prId)
         }
