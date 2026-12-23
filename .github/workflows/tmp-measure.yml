@@ -40,10 +40,10 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 9
       matrix:
-        rep: [1, 2, 3]
-        part: ["1/1", "1/2", "2/2", "1/3", "2/3", "3/3", "1/4", "2/4", "3/4", "4/4"]
+        rep: [4, 5, 6, 7, 8]
+        part: ["1/3", "2/3", "3/3"]
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -90,5 +90,7 @@ jobs:
       - name: tmp report
         if: ${{ !cancelled() }}
         run: |
-          strip() { sed 's/\x1b\[[0-9;]*m//g' /tmp/out.txt; }
-          echo "::notice title=summary::$(strip | grep -E 'Summary|Starting|Extract|error' | tr -s ' ' | tr '\n' ' ') size=$(du -h $RUNNER_TEMP/server-tests.tar.zst | cut -f1) failed: $(strip | grep -E '^ *(FAIL|TIMEOUT|SIG[A-Z]+) ' | sort -u | tr -s ' ' | tr '\n' ';' | head -c 1500)"
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/out.txt > /tmp/plain.txt
+          echo "::notice title=summary::$(grep -E '^ +Summary|^ +SLOW' /tmp/plain.txt | sort -u | tr -s ' ' | tr '\n' ';' | head -c 1500)"
+          grep -E '^ +(FAIL|TIMEOUT|ABORT|SIG[A-Z]+|LEAK-FAIL) ' /tmp/plain.txt | sort -u | head -8 | while read -r line; do echo "::notice title=failed::$line"; done
+          grep -A12 'panicked at' /tmp/plain.txt | head -60 | tr '\n' '~' | head -c 3500 | sed 's/^/::notice title=panic::/'
