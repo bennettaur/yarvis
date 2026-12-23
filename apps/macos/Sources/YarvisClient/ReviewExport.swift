@@ -249,6 +249,10 @@ private func checkSections(_ report: VerificationReport) -> [String] {
     VerificationSections.checks.compactMap { key in
         guard let check = report.check(key) else { return nil }
         var parts = ["## \(verificationCheckLabels[key] ?? key)", findingList(check.findings)]
+        let unrun = key == "repoVerify" ? (report.repoVerify?.commands ?? []).filter(\.hasNoResult) : []
+        if !unrun.isEmpty {
+            parts.append("Commands that didn't run:\n\n" + bullets(unrun.map { "\($0.argv.joined(separator: " ")): \($0.reason ?? "no reason given")" }))
+        }
         let tripwires = key == "malice" ? report.malice?.tripwires ?? [] : []
         if !tripwires.isEmpty {
             var list = tripwires.map { "- \($0.kind)\(locationSuffix($0.path, $0.line)): \(line($0.note))" }

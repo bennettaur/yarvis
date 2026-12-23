@@ -140,9 +140,14 @@ fn the_profile_denies_by_default_and_opens_only_what_tests_need() {
         "com.apple.coreservices.launchservicesd",
         "com.apple.FSEvents",
         "com.apple.system.notification_center",
+        "com.apple.trustd",
     ] {
         assert!(!profile.contains(absent), "{absent}");
     }
+    assert!(profile.contains("(deny sysctl-read (sysctl-name \"kern.procargs2\"))"));
+    assert!(profile.contains("(deny file-read-data (subpath \"/private/tmp\"))"));
+    assert!(profile.contains("(subpath \"/opt/homebrew/var\")"));
+    assert!(profile.contains("github_tokens.toml"));
     assert!(profile.contains("(deny syscall-unix (syscall-number SYS_setsid))"));
     // The home directory is denied as a whole; only toolchains come back.
     let home = fs::canonicalize(&f.home).unwrap();
@@ -163,6 +168,39 @@ fn the_profile_denies_by_default_and_opens_only_what_tests_need() {
         .unwrap();
     assert!(bind_deny.contains("\"localhost:5432\""));
     assert!(bind_deny.contains("\"localhost:50000\""));
+}
+
+#[test]
+fn finds_the_ephemeral_ports_something_is_listening_on() {
+    let listing = "\
+Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
+tcp4       0      0  127.0.0.1.55001        *.*                    LISTEN
+tcp6       0      0  ::1.55002              *.*                    LISTEN
+tcp46      0      0  *.55001                *.*                    LISTEN
+tcp4       0      0  127.0.0.1.5432         *.*                    LISTEN
+tcp4       0      0  10.0.0.2.60000         1.2.3.4.443            ESTABLISHED
+";
+    assert_eq!(parse_listening_ports(listing), Some(vec![55001, 55002]));
+    // Not a listing at all, so nothing may run on the strength of it.
+    assert_eq!(parse_listening_ports(""), None);
+}
+
+#[test]
+fn stops_a_command_that_takes_too_much_memory_or_disk() {
+    let limits = UsageLimits {
+        memory_kb: 1_000,
+        disk_floor: 500,
+    };
+    assert_eq!(limits.exceeded(1_000, Some(500)), None);
+    assert_eq!(limits.exceeded(0, None), None);
+    assert!(
+        limits
+            .exceeded(1_001, Some(500))
+            .unwrap()
+            .contains("memory")
+    );
+    assert!(limits.exceeded(1_000, Some(499)).unwrap().contains("disk"));
 }
 
 #[test]

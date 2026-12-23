@@ -1,10 +1,11 @@
 //! Runs a PR's tests from the server, inside a macOS Seatbelt sandbox.
 //!
-//! The user has already agreed to run this PR's code, and its setup script
-//! runs unsandboxed, so this is defence in depth rather than the trust
-//! boundary. It is still made as tight as test runners tolerate. Claude Code's
-//! sandbox only wraps the commands Claude Code runs; mutation testing runs the
-//! tests itself, under `sandbox-exec` with a deny-by-default profile that
+//! For mutation testing, and for a repo with a setup script, the user has
+//! already agreed to run this PR's code, so this is defence in depth. For
+//! repo verification on a repo with no setup script it is the trust boundary:
+//! nobody is asked first, so assume the PR controls everything in here. Claude
+//! Code's sandbox only wraps the commands Claude Code runs; the server runs
+//! these itself, under `sandbox-exec` with a deny-by-default profile that
 //! allows:
 //!  - running programs, and signalling or inspecting only processes in the
 //!    same sandbox, but not `setsid`, so nothing it starts can leave the
@@ -15,7 +16,7 @@
 //!  - writing only to the scratch copy, the run's temp folder and a few
 //!    devices; no terminals;
 //!  - a short, vetted list of system services (logging, preferences, user and
-//!    group lookup, temp-folder resolution, certificate trust), not
+//!    group lookup, temp-folder resolution), not certificate trust,
 //!    LaunchServices, launchd job submission, the keychain, Apple events,
 //!    FSEvents or notifications;
 //!  - loopback networking only: connecting only to the ephemeral port range
@@ -23,6 +24,14 @@
 //!    loopback but the ports of local services, and Unix sockets only inside
 //!    the copy and temp folder. DNS is refused, since a lookup is a way out on
 //!    its own.
+//!
+//! Commands run at low priority, with a cap on processes, and are stopped when
+//! together they use most of the machine's memory or its last free disk space.
+//! CPU is bounded only by the time limit. What the sandbox still lets them do:
+//! read files outside the home folder that this user can read, and toolchain
+//! configuration (a secret in mise's `[env]` included); reach a loopback
+//! service in the ephemeral range that starts after the ports were listed;
+//! and listen on loopback ports while they run.
 //!
 //! The tests get a fake `HOME` in the temp folder, with tool caches pointed
 //! there too and toolchain locations passed explicitly. There is no fallback:
@@ -140,11 +149,19 @@ const TOOLCHAIN_HOME_PATHS: [&str; 24] = [
 
 /// Inside the toolchain folders, files that hold credentials. Denied again
 /// after the folders are allowed.
-const TOOLCHAIN_SECRETS: [&str; 3] = [
+const TOOLCHAIN_SECRETS: [&str; 7] = [
     ".cargo/credentials",
     ".cargo/credentials.toml",
     ".gem/credentials",
+    ".config/mise/github_tokens.toml",
+    ".config/mise/gitlab_tokens.toml",
+    ".config/mise/forgejo_tokens.toml",
+    ".config/mise/age.txt",
 ];
+
+/// Where Homebrew's services keep their data, such as a Postgres cluster the
+/// user owns.
+const SERVICE_DATA: [&str; 2] = ["/opt/homebrew/var", "/usr/local/var"];
 
 /// Loopback ports a test may connect to: macOS's ephemeral range
 /// (`net.inet.ip.portrange.first`/`last`), where a server bound to port 0
@@ -169,12 +186,13 @@ const SERVICE_PORTS: [u16; 24] = [
 ];
 
 /// System services a test runner may look up: local plumbing only (logging,
-/// preferences, user and group lookups, temp-folder resolution, certificate
-/// trust). LaunchServices, launchd job submission, the keychain
+/// preferences, user and group lookups, temp-folder resolution).
+/// LaunchServices, launchd job submission, the keychain
 /// (`com.apple.SecurityServer`), Apple events, the pasteboard, FSEvents and
 /// the notification center are absent; the toolchains here run without them
-/// (checked with bun, node, jest, vitest, pytest and go).
-const MACH_SERVICES: [&str; 12] = [
+/// (checked with bun, node, jest, vitest, pytest and go). So is `trustd`: it
+/// runs outside the sandbox and can fetch a URL a certificate names.
+const MACH_SERVICES: [&str; 10] = [
     "com.apple.system.logger",
     "com.apple.logd",
     "com.apple.diagnosticd",
@@ -184,8 +202,6 @@ const MACH_SERVICES: [&str; 12] = [
     "com.apple.cfprefsd.daemon",
     "com.apple.cfprefsd.agent",
     "com.apple.bsd.dirhelper",
-    "com.apple.trustd",
-    "com.apple.trustd.agent",
     "com.apple.coreservices.quarantine-resolver",
 ];
 
@@ -292,6 +308,8 @@ pub fn sandbox_profile(
     let denied_reads = [
         sub(&home)?,
         sub(&system_temp)?,
+        sub(Path::new(SERVICE_DATA[0]))?,
+        sub(Path::new(SERVICE_DATA[1]))?,
         "(regex #\"^/private/tmp/claude-\")".to_string(),
         sub(&root.join(".review"))?,
         sub(&root.join(".review-repos"))?,
@@ -365,6 +383,8 @@ pub fn sandbox_profile(
         "(allow signal (target same-sandbox))".into(),
         "(allow process-info* (target same-sandbox))".into(),
         "(allow sysctl-read)".into(),
+        // Another process's arguments and environment, which can hold keys.
+        "(deny sysctl-read (sysctl-name \"kern.procargs2\"))".into(),
         "(allow system-socket)".into(),
         "(allow file-map-executable)".into(),
         "(allow ipc-posix-sem*)".into(),
@@ -372,6 +392,8 @@ pub fn sandbox_profile(
         format!("(allow mach-lookup {})", mach.join(" ")),
         "(allow file-read*)".into(),
         format!("(deny file-read* {})", denied_reads.join(" ")),
+        // Other programs' files in the shared temp folder.
+        "(deny file-read-data (subpath \"/private/tmp\"))".into(),
         format!(
             "(allow file-read* {})",
             join(
@@ -514,6 +536,8 @@ pub struct SandboxedRun {
     pub duration_ms: u64,
     /// The tail of stdout and stderr together.
     pub output: String,
+    /// Why it was stopped, when it used too much memory or disk.
+    pub over_limit: Option<String>,
 }
 
 /// Told a command's process group id once it is running, so a crash can't orphan it.
@@ -593,6 +617,139 @@ pub fn assert_sandbox_available() -> Result<(), SandboxError> {
     Ok(())
 }
 
+/// The session helper is what sweeps up after a command and enforces the
+/// memory and disk limits, so a run nobody agreed to first needs it, not the
+/// sandbox-per-command fallback.
+pub fn assert_session_helper_available() -> Result<(), SandboxError> {
+    assert_sandbox_available()?;
+    if !Path::new(PERL).exists() {
+        return Err(SandboxError::Unavailable(format!("{PERL} not found")));
+    }
+    Ok(())
+}
+
+/// TCP ports in the ephemeral range something on this machine is listening
+/// on now: other apps' services and containers, which a test has no business
+/// reaching. Errs when they can't be listed.
+pub async fn listening_ephemeral_ports() -> Result<Vec<u16>, SandboxError> {
+    let listing = command_stdout("/usr/sbin/netstat", &["-an", "-p", "tcp"]).await;
+    parse_listening_ports(&listing).ok_or_else(|| {
+        SandboxError::Unavailable("couldn't list this machine's local services".into())
+    })
+}
+
+/// The ephemeral listening ports in `netstat -an -p tcp` output, or `None`
+/// when it isn't that output.
+fn parse_listening_ports(listing: &str) -> Option<Vec<u16>> {
+    if !listing.contains("Local Address") {
+        return None;
+    }
+    let mut ports: Vec<u16> = listing
+        .lines()
+        .filter(|line| line.starts_with("tcp") && line.trim_end().ends_with("LISTEN"))
+        .filter_map(|line| {
+            line.split_whitespace()
+                .nth(3)?
+                .rsplit('.')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .filter(|port| *port >= EPHEMERAL_FIRST)
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    Some(ports)
+}
+
+/// How many more processes a session's commands may add to the user's own.
+const EXTRA_PROCESSES: u64 = 1_000;
+/// Below the user's own work, so a busy test run doesn't slow the machine.
+const NICENESS: libc::c_int = 10;
+
+/// Caps what a sandboxed command can take from the machine. Runs between fork
+/// and exec, so it makes only plain system calls.
+fn limit_resources(process_limit: Option<u64>) {
+    let cap = |resource, most: u64| {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit and setrlimit on a local struct.
+        unsafe {
+            if libc::getrlimit(resource, &mut limit) == 0 {
+                limit.rlim_max = limit.rlim_max.min(most);
+                limit.rlim_cur = limit.rlim_cur.min(limit.rlim_max);
+                libc::setrlimit(resource, &limit);
+            }
+        }
+    };
+    cap(libc::RLIMIT_CORE, 0);
+    if let Some(most) = process_limit {
+        cap(libc::RLIMIT_NPROC, most);
+    }
+    // SAFETY: setpriority on this process.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, NICENESS);
+    }
+}
+
+/// The memory and disk a session may use before its command is stopped.
+#[derive(Debug, Clone, Copy)]
+struct UsageLimits {
+    memory_kb: u64,
+    /// Free space that must remain on the disk the copy is on.
+    disk_floor: u64,
+}
+
+/// Free space a session leaves alone, unless less than twice this is free.
+const DISK_FLOOR: u64 = 10 * 1024 * 1024 * 1024;
+
+fn free_disk(path: &Path) -> Option<u64> {
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: statvfs fills the struct when it returns 0.
+    let stats = unsafe {
+        if libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stats.assume_init()
+    };
+    #[allow(clippy::unnecessary_cast)] // The field widths differ by platform.
+    Some(stats.f_bavail as u64 * stats.f_frsize as u64)
+}
+
+fn physical_memory_kb() -> Option<u64> {
+    // SAFETY: sysconf with constant names.
+    let (pages, size) = unsafe {
+        (
+            libc::sysconf(libc::_SC_PHYS_PAGES),
+            libc::sysconf(libc::_SC_PAGESIZE),
+        )
+    };
+    let bytes = u64::try_from(pages).ok()? * u64::try_from(size).ok()?;
+    (bytes > 0).then_some(bytes / 1024)
+}
+
+impl UsageLimits {
+    fn for_disk(path: &Path) -> Self {
+        Self {
+            memory_kb: physical_memory_kb().map_or(u64::MAX, |kb| kb / 4 * 3),
+            disk_floor: free_disk(path).map_or(0, |free| DISK_FLOOR.min(free / 2)),
+        }
+    }
+
+    fn exceeded(&self, memory_kb: u64, free: Option<u64>) -> Option<String> {
+        if memory_kb > self.memory_kb {
+            return Some("it was stopped for using too much memory".into());
+        }
+        if free.is_some_and(|free| free < self.disk_floor) {
+            return Some("it was stopped because the disk was filling up".into());
+        }
+        None
+    }
+}
+
 /// Writes the profile where no sandboxed command can reach (it is too large
 /// for an argument), and the fake home it points the tests at. The profile's
 /// folder goes when the returned guard drops.
@@ -629,6 +786,7 @@ fn sandboxed_command(
     cwd: &Path,
     temp_dir: &Path,
     real_home: &Path,
+    process_limit: Option<u64>,
 ) -> Command {
     let mut command = Command::new(SANDBOX_EXEC);
     command
@@ -639,10 +797,11 @@ fn sandboxed_command(
         .env_clear()
         .envs(sandbox_env(temp_dir, real_home))
         .kill_on_drop(false);
-    // SAFETY: setsid is async-signal-safe and touches no memory.
+    // SAFETY: only async-signal-safe system calls, on no shared memory.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             libc::setsid();
+            limit_resources(process_limit);
             Ok(())
         });
     }
@@ -684,6 +843,7 @@ pub async fn run_sandboxed(command: SandboxedCommand) -> Result<SandboxedRun, Sa
         &command.cwd,
         &command.temp_dir,
         &command.sandbox.real_home,
+        process_limit().await,
     )
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
@@ -746,6 +906,7 @@ pub async fn run_sandboxed(command: SandboxedCommand) -> Result<SandboxedRun, Sa
         aborted,
         duration_ms: elapsed_ms(started),
         output,
+        over_limit: None,
     })
 }
 
@@ -790,8 +951,10 @@ pub fn per_command_runner() -> SandboxRunner {
 /// signal and the tail of its output (base64). Output stops being read two
 /// seconds after the child exits, so a grandchild that escaped holding the
 /// pipe can't stall it. Timeouts and cancels are the server's: it signals the
-/// group itself. Perl because it ships with macOS and has what this needs
-/// (fork, exec, select, JSON) in its core library.
+/// group itself. When the server is gone (the helper's parent is launchd), it
+/// kills the running command and exits, since nothing is left to time it out.
+/// Perl because it ships with macOS and has what this needs (fork, exec,
+/// select, JSON) in its core library.
 static SESSION_HELPER: LazyLock<String> = LazyLock::new(|| {
     r#"
 use strict; use warnings;
@@ -825,6 +988,7 @@ while (my $line = <STDIN>) {
   my $sel = IO::Select->new($r);
   my ($out, $status, $exited, $eof) = ("", undef, undef, 0);
   while (1) {
+    if (getppid() == 1) { kill("KILL", -$pid); exit 1; }
     if (!defined $status) {
       if (waitpid($pid, WNOHANG) == $pid) { $status = $?; $exited = time; }
     }
@@ -855,12 +1019,16 @@ struct ProcessEntry {
     pid: i32,
     ppid: i32,
     pgid: i32,
+    uid: u32,
+    /// Memory in use, in kilobytes.
+    rss_kb: u64,
     /// `ps`'s start time, so a reused pid is never mistaken for a member.
     started: String,
 }
 
-static PS_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$").expect("valid pattern"));
+static PS_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$").expect("valid pattern")
+});
 
 async fn command_stdout(program: &str, args: &[&str]) -> String {
     match Command::new(program)
@@ -876,7 +1044,7 @@ async fn command_stdout(program: &str, args: &[&str]) -> String {
 }
 
 async fn list_processes() -> Vec<ProcessEntry> {
-    command_stdout("/bin/ps", &["-axo", "pid=,ppid=,pgid=,lstart="])
+    command_stdout("/bin/ps", &["-axo", "pid=,ppid=,pgid=,uid=,rss=,lstart="])
         .await
         .lines()
         .filter_map(|line| {
@@ -885,10 +1053,28 @@ async fn list_processes() -> Vec<ProcessEntry> {
                 pid: caps[1].parse().ok()?,
                 ppid: caps[2].parse().ok()?,
                 pgid: caps[3].parse().ok()?,
-                started: caps[4].to_string(),
+                // `ps` prints some system accounts' ids as negative numbers
+                // on macOS; those lines don't match and aren't ours.
+                uid: caps[4].parse().ok()?,
+                rss_kb: caps[5].parse().ok()?,
+                started: caps[6].to_string(),
             })
         })
         .collect()
+}
+
+/// The process limit for a sandbox. The system counts every process of the
+/// user against it, so it is set above what is running now. `None` when that
+/// can't be read.
+async fn process_limit() -> Option<u64> {
+    // SAFETY: getuid can't fail.
+    let own = unsafe { libc::getuid() };
+    let running = list_processes()
+        .await
+        .iter()
+        .filter(|p| p.uid == own)
+        .count() as u64;
+    (running > 0).then_some(running + EXTRA_PROCESSES)
 }
 
 /// Pids of this user's processes whose environment names `marker` (`ps -E`).
@@ -919,16 +1105,19 @@ struct Session {
     broken: Mutex<Option<String>>,
     ready: Mutex<Option<oneshot::Sender<Result<(), String>>>>,
     /// Every process the helper's commands started, by pid and start time.
-    /// Found three ways, since no one way catches them all: the process tree
+    /// Found four ways, since no one way catches them all: the process tree
     /// (parent and group links, sampled while commands run, so a child that
     /// is reparented after its parent exits was usually seen first); the
-    /// environment, which names this run's temp folder unless a process
-    /// cleared it; and, in the executor's sweep, anything working in or run
-    /// from the copy or temp folder. A process can't leave the session (no
-    /// setsid), but a session can't be listed on macOS, so it is these that
-    /// find it. All of them are still sandboxed: what this catches can't
-    /// write outside the copy and temp folder.
+    /// session each process says it is in, which `setsid` being refused keeps
+    /// it from changing; the environment, which names this run's temp folder
+    /// unless a process cleared it; and, in the executor's sweep, anything
+    /// working in or run from the copy or temp folder. All of them are still
+    /// sandboxed: what this catches can't write outside the copy and temp
+    /// folder.
     members: Mutex<HashMap<i32, String>>,
+    limits: UsageLimits,
+    /// Why the running command was stopped for using too much.
+    over_limit: Mutex<Option<String>>,
     running: AtomicUsize,
     poller: Mutex<Option<tokio::task::JoinHandle<()>>>,
     next_id: AtomicU64,
@@ -963,7 +1152,9 @@ impl Session {
         self.fail(message.to_string());
     }
 
-    async fn scan(&self) {
+    /// Records the session's processes, and returns the memory they use in
+    /// kilobytes.
+    async fn scan(&self) -> u64 {
         let processes = list_processes().await;
         let by_pid: HashMap<i32, &ProcessEntry> = processes.iter().map(|p| (p.pid, p)).collect();
         let mut members = lock(&self.members);
@@ -978,12 +1169,29 @@ impl Session {
                 let group_known = members.get(&p.pgid).is_some_and(|started| {
                     by_pid.get(&p.pgid).map(|leader| &leader.started) == Some(started)
                 });
-                if parent_known || group_known {
+                // SAFETY: getsid reads one process's session; a gone one is -1.
+                let in_session =
+                    || self.helper_pid > 0 && unsafe { libc::getsid(p.pid) } == self.helper_pid;
+                if parent_known || group_known || in_session() {
                     members.insert(p.pid, p.started.clone());
                     grew = true;
                 }
             }
         }
+        processes
+            .iter()
+            .filter(|p| members.get(&p.pid) == Some(&p.started))
+            .map(|p| p.rss_kb)
+            .sum()
+    }
+
+    /// Stops the running command when the session uses more than its limits.
+    async fn enforce_limits(&self, memory_kb: u64) {
+        let Some(why) = self.limits.exceeded(memory_kb, free_disk(&self.temp_dir)) else {
+            return;
+        };
+        lock(&self.over_limit).get_or_insert(why);
+        self.kill_members().await;
     }
 
     async fn kill_members(&self) -> Vec<i32> {
@@ -1026,7 +1234,8 @@ impl Session {
                     let Some(session) = session.upgrade() else {
                         return;
                     };
-                    session.scan().await;
+                    let memory_kb = session.scan().await;
+                    session.enforce_limits(memory_kb).await;
                 }
             });
             if let Some(old) = lock(&self.poller).replace(task) {
@@ -1067,6 +1276,7 @@ impl Session {
         let started = Instant::now();
         let (tx, mut events) = mpsc::unbounded_channel();
         lock(&self.pending).insert(id, tx);
+        lock(&self.over_limit).take();
         self.start_polling();
         let request = json!({ "id": id, "argv": command.argv, "cwd": command.cwd });
         {
@@ -1126,6 +1336,7 @@ impl Session {
                             aborted,
                             duration_ms: elapsed_ms(started),
                             output,
+                            over_limit: lock(&self.over_limit).take(),
                         });
                     }
                     Some(HelperEvent::Error(message)) => {
@@ -1228,6 +1439,7 @@ pub async fn open_sandbox_session(
         cwd,
         temp_dir,
         &paths.real_home,
+        process_limit().await,
     )
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -1247,6 +1459,8 @@ pub async fn open_sandbox_session(
         broken: Mutex::default(),
         ready: Mutex::new(Some(ready_tx)),
         members: Mutex::default(),
+        limits: UsageLimits::for_disk(temp_dir),
+        over_limit: Mutex::default(),
         running: AtomicUsize::new(0),
         poller: Mutex::default(),
         next_id: AtomicU64::new(1),

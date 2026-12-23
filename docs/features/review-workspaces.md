@@ -673,26 +673,76 @@ files are never loaded as Claude Code settings, so its hooks and permissions
 don't apply, and what either agent writes is shown as findings, never acted
 on.
 
-When the repo's instructions ask for its tests to be run, the repo
-verification agent names the commands, and Yarvis runs them itself once the
-agent is done, the way [mutation testing](#mutation-testing) runs tests:
+When the repo's instructions ask for tests, linters or builds to be run, the
+repo verification agent names the commands, and Yarvis runs them itself once
+the agent is done:
 
-- only after you agreed to run the PR's code: its setup ran with your consent
-  on this commit. A repo with no setup script never gets that consent here,
-  so its commands don't run;
-- in a scratch copy of the checkout, inside the same sandbox, with no network;
-- only as one of the test runners mutation testing allows (`bun test`,
-  `npm test`, `pytest`, `go test` and the like).
+- If the repo has a setup script, only after you agreed to run the PR's code:
+  its setup ran with your consent on this commit. Setup isn't sandboxed.
+- If the repo has no setup script, **without asking you first**. Ticking repo
+  verification for such a repo is what allows it. They still don't run on a PR
+  whose code you declined to run.
+- Always in a scratch copy of the checkout, inside a macOS sandbox. If the
+  sandbox can't start or fails its startup check, nothing runs.
+- Only as one of the commands Yarvis knows: the test runners mutation testing
+  allows, plus `cargo nextest run`, `swift test` and `./gradlew test`; type
+  checks and linters (`tsc --noEmit`, `biome`, `eslint`, `ruff check`,
+  `cargo clippy`, `go vet`); format checks that don't write (`prettier
+  --check`, `ruff format --check`, `cargo fmt --check`); builds (`cargo build`
+  and `check`, `go build`, `swift build`); and package scripts named
+  `typecheck`, `lint`, `check` or `build`. Flags that fix or write files,
+  install or publish, or load code or configuration from elsewhere are
+  refused.
 
 The check counts as running until its commands have finished. Each command
-is listed with whether it passed, failed or didn't run and why, and the end
-of its output. A command passes on exit code 0, unless its output says it ran
-no tests: `npm test` and the like run the PR's own script, which the PR can
-change. A failed command adds a finding of its own. Anything else the
-instructions ask for (another script, anything needing the network or
-credentials, posting a report) isn't done: the check lists it under **steps
-left for you**. Playbook verification only reads, and lists any step that
-needs more the same way.
+is listed with how it went, why, and the end of its output:
+
+- **Passed**: it exited with code 0, unless its output says it ran no tests.
+  `npm test` and the like run the PR's own script, which the PR can change, so
+  a pass is only as good as the PR's code.
+- **Failed**: it adds a finding of its own.
+- **Couldn't run**: a tool or package isn't installed, or it needed the
+  network. Nothing is installed for a repo with no setup script, so expect
+  this for one that needs its packages first. Yarvis reads it from output the
+  PR's code writes, so check the output before you rely on it.
+- **Not run**: Yarvis didn't start it.
+
+A check with a command that couldn't run or didn't run never shows as passing:
+it is **incomplete**, and the suggested decision says so.
+
+#### What the sandbox stops
+
+The PR controls everything that runs in the sandbox, build scripts and plugins
+included. The sandbox stops it from:
+
+- reaching the network or looking up names, and reaching Yarvis, its
+  database, or a local service that was listening when the commands started;
+- writing outside the scratch copy and a temp folder, which are deleted after;
+- reading your home folder, apart from your toolchains' folders without their
+  known credential files, or your other checkouts;
+- using the keychain, opening apps, or starting background jobs.
+
+Commands run at low priority and end at a time limit. They are also stopped
+when they use most of the Mac's memory or its last free disk space, and
+anything they leave running is killed. The sandbox doesn't stop a PR from:
+
+- using a lot of CPU until the time limit;
+- reading files outside your home folder that your account can read, and
+  toolchain configuration such as a secret under `[env]` in mise's
+  `config.toml`;
+- reaching a local service that starts on a port from 49152 up while the
+  commands run, or listening on some local ports itself;
+- using a flaw in macOS or its sandbox.
+
+If that is too much for a repo that takes PRs from people you don't trust,
+leave repo verification off for it.
+
+#### Steps left for you
+
+Anything else the instructions ask for (another script, anything needing the
+network or credentials, posting a report) isn't done: the check lists it under
+**steps left for you**. Playbook verification only reads, and lists any step
+that needs more the same way.
 
 ### Flow diagram
 

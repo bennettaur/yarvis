@@ -18,8 +18,37 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
 
 /// One check's verdict: "pass" exactly when it has no findings, else "issues".
 public struct VerificationCheck: Codable, Sendable, Equatable {
+    /// "pass", "issues", or "incomplete" when it found nothing but a command
+    /// it asked for didn't run.
     public var status: String
     public var findings: [VerificationFinding]
+}
+
+/// A command the repo's instructions asked for, run by the server. `status` is
+/// "passed", "failed", "not-run" or "couldnt-run".
+public struct RepoCommand: Codable, Sendable, Equatable {
+    public var argv: [String]
+    public var status: String
+    public var reason: String?
+
+    /// It says nothing for the PR either way.
+    public var hasNoResult: Bool { status == "not-run" || status == "couldnt-run" }
+
+    public var statusLabel: String {
+        switch status {
+        case "passed": return "Passed"
+        case "failed": return "Failed"
+        case "couldnt-run": return "Couldn't run"
+        default: return "Not run"
+        }
+    }
+}
+
+/// The check that follows the repo's own instructions.
+public struct RepoVerifyCheck: Codable, Sendable, Equatable {
+    public var status: String
+    public var findings: [VerificationFinding]
+    public var commands: [RepoCommand]?
 }
 
 /// The malicious-intent check, plus what the server's fixed rules found.
@@ -215,6 +244,7 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public var comments: VerificationCheck?
     public var observability: VerificationCheck?
     public var quality: VerificationCheck?
+    public var repoVerify: RepoVerifyCheck?
     public var approach: VerificationApproach?
     public var flow: VerificationFlow?
     public var coverage: ReportCoverage?
@@ -230,6 +260,7 @@ public struct VerificationReport: Codable, Sendable, Equatable {
         case "comments": return comments
         case "observability": return observability
         case "quality": return quality
+        case "repoVerify": return repoVerify.map { VerificationCheck(status: $0.status, findings: $0.findings) }
         default: return nil
         }
     }
@@ -290,10 +321,10 @@ public struct VerificationChecklist: Codable, Sendable, Equatable {
 
 /// The report's sections, in report order, as the server lists them.
 public enum VerificationSections {
-    public static let checks = ["malice", "tests", "complexity", "performance", "comments", "observability", "quality"]
+    public static let checks = ["malice", "tests", "complexity", "performance", "comments", "observability", "quality", "repoVerify"]
     public static let all = ["summary", "changeMap", "claims", "risk"] + checks + ["approach", "flow"]
-    /// What runs when none are picked: everything but the diagram.
-    public static let defaults = all.filter { $0 != "flow" }
+    /// What runs when none are picked: everything but the diagram and the repo's own check.
+    public static let defaults = all.filter { $0 != "flow" && $0 != "repoVerify" }
     /// Mirrors the server's `MAX_NAMED_TICKETS`.
     public static let maxNamedTickets = 5
 }
@@ -565,6 +596,7 @@ public let verificationCheckLabels: [String: String] = [
     "comments": "Comment quality",
     "observability": "Observability",
     "quality": "Code quality",
+    "repoVerify": "Repo verification",
 ]
 
 /// What the report calls each list a problem can be reported in: a check's
@@ -576,7 +608,6 @@ public func findingListLabel(_ key: String) -> String? {
     case "concerns": return "Risk"
     case "bugs": return "Bugs"
     case "improvements": return "Improvements"
-    case "repoVerify": return "Repo verification"
     case "playbookVerify": return "Playbook verification"
     default: return verificationCheckLabels[key]
     }

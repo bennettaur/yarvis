@@ -1011,11 +1011,13 @@ pub fn risk_fallback() -> Value {
 
 /// The repo check with the commands it asked for: each failed one is a
 /// medium finding of the server's own, and the status follows the findings.
+/// With none, a command that didn't run leaves the check `incomplete`, since
+/// the PR's code can decide that a command couldn't run.
 pub fn with_command_results(
     check: &mut Map<String, Value>,
     results: &[crate::features::review_workspaces::repo_commands::RepoCommandResult],
 ) {
-    use crate::features::review_workspaces::repo_commands::command_failures;
+    use crate::features::review_workspaces::repo_commands::{CommandStatus, command_failures};
     let mut findings: Vec<Value> = list(&Value::Object(check.clone()), "findings").to_vec();
     findings.extend(
         command_failures(results)
@@ -1023,10 +1025,12 @@ pub fn with_command_results(
             .map(|f| json!({ "title": f.title, "detail": f.detail, "severity": "medium" })),
     );
     findings.sort_by_key(severity_rank);
-    let status = if findings.is_empty() {
+    let status = if !findings.is_empty() {
+        "issues"
+    } else if results.iter().all(|r| r.status == CommandStatus::Passed) {
         "pass"
     } else {
-        "issues"
+        "incomplete"
     };
     check.insert("findings".into(), Value::Array(findings));
     check.insert("status".into(), status.into());

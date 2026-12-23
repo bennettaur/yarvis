@@ -294,6 +294,7 @@ impl FakeSandbox {
                     aborted: false,
                     duration_ms: 10,
                     output,
+                    over_limit: None,
                 })
             })
         })
@@ -710,8 +711,9 @@ async fn follows_the_repos_instructions_from_its_default_branch_never_the_prs_ow
 }
 
 #[tokio::test]
-async fn doesnt_run_the_commands_it_names_until_the_user_agreed_to_run_the_prs_code() {
+async fn doesnt_run_the_commands_of_a_repo_with_a_setup_script_until_the_user_agreed() {
     let v = Verify::new().await;
+    v.env.set_setup_script(Some("true"));
     *v.deps.repo.lock().unwrap() = enabled();
     let (ws, pr, _) = v.ready().await;
     let (status, _) = v.verify_sections(&ws, &pr, &["repoVerify"]).await;
@@ -733,8 +735,25 @@ async fn doesnt_run_the_commands_it_names_until_the_user_agreed_to_run_the_prs_c
 }
 
 #[tokio::test]
-async fn runs_the_commands_in_the_sandbox_once_agreed_refusing_what_isnt_a_test_runner() {
+async fn runs_the_commands_without_asking_when_the_repo_has_no_setup_script() {
     let v = Verify::new().await;
+    *v.deps.repo.lock().unwrap() = enabled();
+    *v.sandbox.answer.lock().unwrap() = (0, " 4 pass\n 0 fail\nRan 4 tests across 1 file.".into());
+    let (ws, pr, _) = v.ready().await;
+    let (status, _) = v.verify_sections(&ws, &pr, &["repoVerify"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    v.release();
+    v.wait_for_result(&ws, &pr, "repoVerify").await;
+    assert_eq!(v.sandbox.ran(), [["bun", "test"]]);
+    let commands = v.commands(&ws, &pr).await;
+    assert_eq!(commands[0]["status"], "passed", "{commands:?}");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn runs_the_commands_in_the_sandbox_once_agreed_refusing_what_isnt_on_the_list() {
+    let v = Verify::new().await;
+    v.env.set_setup_script(Some("true"));
     *v.deps.repo.lock().unwrap() = enabled();
     let (ws, pr, worktree) = v.ready().await;
     v.consent(&pr).await;
@@ -768,7 +787,7 @@ async fn runs_the_commands_in_the_sandbox_once_agreed_refusing_what_isnt_a_test_
         commands[1]["reason"]
             .as_str()
             .unwrap()
-            .contains("is not an allowed test runner"),
+            .contains("is not an allowed command"),
         "{commands:?}"
     );
     // A failed command is the server's finding, beside the agent's.

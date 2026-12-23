@@ -131,6 +131,27 @@ describe("the suggested decision", () => {
     });
   });
 
+  it("doesn't suggest approving when a repo command couldn't run", () => {
+    const withCommand = (status: "passed" | "couldnt-run" | "not-run"): VerificationReport => ({
+      ...clean,
+      repoVerify: {
+        status: status === "passed" ? "pass" : "incomplete",
+        findings: [],
+        commands: [
+          { argv: ["bun", "test"], why: "w", status, exitCode: 1, reason: null, output: "" },
+        ],
+      },
+    });
+    expect(assessReview(withCommand("passed"), green, items()).suggestion).toBe("approve");
+    for (const status of ["couldnt-run", "not-run"] as const) {
+      const a = assessReview(withCommand(status), green, items());
+      expect(a.suggestion).toBe("review_deeper");
+      expect(a.concerns).toEqual([
+        "Repo verification: 1 command didn't run, so nothing is known from it",
+      ]);
+    }
+  });
+
   it("still suggests approving beside improvements, which are follow-ups", () => {
     const idea = (severity: "high" | "medium", line: number) => ({
       title: `Capture the selection, not the whole screen (${severity})`,

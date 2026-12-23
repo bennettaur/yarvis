@@ -391,21 +391,27 @@ pub async fn remove_mutant_copy(
     path: &Path,
 ) -> Result<(), String> {
     assert_copy_path(root, workspace_id, path)?;
-    let path = path.to_path_buf();
-    let first = match remove_any(&path) {
+    remove_locked(path).await.map_err(|e| e.to_string())
+}
+
+/// Removes a folder a PR's commands wrote in. They can leave read-only folders
+/// behind (Go's module cache, for one, is written read-only) or flag files
+/// immutable, and neither can be deleted until that is undone.
+pub async fn remove_locked(path: &Path) -> std::io::Result<()> {
+    let first = match remove_any(path) {
         Ok(()) => return Ok(()),
         Err(e) => e,
     };
-    // The PR's tests and tooling can leave read-only folders behind (Go's
-    // module cache, for one, is written read-only), which can't be emptied.
-    let chmod: Vec<String> = vec![
-        "chmod".into(),
-        "-R".into(),
-        "u+w".into(),
-        path.to_string_lossy().into_owned(),
-    ];
-    let _ = run(&chmod, RunOptions::default()).await;
-    remove_any(&path).map_err(|_| first.to_string())
+    let path_arg = path.to_string_lossy().into_owned();
+    #[cfg(target_os = "macos")]
+    {
+        // -h and -P: change links themselves, never what they point to.
+        let unlock = ["chflags", "-R", "-P", "-h", "nouchg,nouappnd", &path_arg];
+        let _ = run(&unlock.map(String::from), RunOptions::default()).await;
+    }
+    let writable = ["chmod", "-R", "u+w", &path_arg];
+    let _ = run(&writable.map(String::from), RunOptions::default()).await;
+    remove_any(path).map_err(|_| first)
 }
 
 /// Removes the mutant copies no run is using any more: their run finished, or

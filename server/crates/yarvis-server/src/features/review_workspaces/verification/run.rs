@@ -47,7 +47,7 @@ use crate::features::review_workspaces::service::{
     ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr,
     assert_worktree_in_workspace, get_review_pr, ready_from, review_patch_sources, safe_message,
 };
-use crate::features::review_workspaces::test_commands::test_runner_prefixes;
+use crate::features::review_workspaces::test_commands::AllowedCommands;
 use crate::features::review_workspaces::tripwires::{
     ChangedFile, TripwireCollector, tripwires_file,
 };
@@ -567,7 +567,10 @@ async fn write_instructions(
         ),
         format!("REPO_INSTRUCTION_FILES={}", instructions.files.len()),
         format!("REPO_INSTRUCTIONS_OMITTED={}", instructions.omitted),
-        format!("RUNNABLE_COMMANDS={}", test_runner_prefixes().join(", ")),
+        format!(
+            "RUNNABLE_COMMANDS={}",
+            AllowedCommands::RepoChecks.prefixes().join(", ")
+        ),
         format!("MAX_COMMANDS={MAX_REPO_COMMANDS}"),
     ];
     let recorded = serde_json::to_value(&instructions).map_err(ReviewWorkspaceError::internal)?;

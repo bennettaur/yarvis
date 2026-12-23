@@ -12,6 +12,7 @@ import {
   CHECK_LABEL,
   type ChecklistItem,
   changedUpstack,
+  commandsWithoutResult,
   DEFAULT_SECTIONS,
   type EvidenceItem,
   findingCommentBody,
@@ -144,6 +145,13 @@ export function assessReview(
     }
     const medium = countFindings(report, "medium");
     if (medium > 0) concerns.push(plural(medium, "medium finding", "medium findings"));
+
+    const unrun = commandsWithoutResult(report.repoVerify?.commands).length;
+    if (unrun > 0) {
+      concerns.push(
+        `Repo verification: ${plural(unrun, "command", "commands")} didn't run, so nothing is known from ${unrun === 1 ? "it" : "them"}`,
+      );
+    }
 
     const { risk } = report;
     if (risk && (risk.level === "high" || (risk.impact?.band ?? 0) >= HIGH_IMPACT_BAND)) {

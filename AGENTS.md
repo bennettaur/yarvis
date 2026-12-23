@@ -1186,9 +1186,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   LaunchServices or keychain. One helper per pass runs every command, so the
   profile compiles once.
   A probe script checks it holds before any test runs, and where it can't
-  apply (anything but macOS) the tests don't run. The user already agreed to
-  run the PR's code and its setup runs unsandboxed, so this is defence in
-  depth, not the trust boundary; the server's own writes into the copy still
+  apply (anything but macOS) the tests don't run. For mutation testing the
+  user already agreed to run the PR's code and its setup runs unsandboxed, so
+  this is defence in depth. Repo verification's commands
+  (`review_workspaces/repo_commands.rs`) run in it too, and on a repo with no
+  setup script nobody is asked first, so there it is the trust boundary:
+  never run them outside it, and treat a change that loosens it as a security
+  change. Their wider command list (`AllowedCommands::RepoChecks`) isn't
+  mutation testing's, and output that says a tool is missing makes a command
+  "couldn't run", never a pass. The server's own writes into the copy still
   assume the tests may have planted links (`review_workspaces/mutants.rs`).
   The review workspace's **Ask Claude** tab is the interactive counterpart:
   one PTY session per review workspace that the user drives, started through

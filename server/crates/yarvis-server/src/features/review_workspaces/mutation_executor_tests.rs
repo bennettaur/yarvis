@@ -168,6 +168,7 @@ impl Fixture {
             ExecutionInput {
                 copy_root: self.copy.clone(),
                 plan,
+                allowed: AllowedCommands::TestRunners,
                 changed_paths: HashSet::from(["src/a.ts".to_string()]),
                 changed_ranges: None,
                 max_mutants,

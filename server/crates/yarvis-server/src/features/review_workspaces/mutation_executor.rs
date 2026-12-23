@@ -14,12 +14,14 @@ use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 use yarvis_llm::error::redact_secrets;
 
+use super::missing_tools::what_was_missing;
+use super::mutant_copy::remove_locked;
 use super::mutants::{
     CONTROL_ID_PREFIX, EditContext, LineRange, MutationPlan, PlannedEdit, PlannedTestCommand,
     RevertError, prepare_edit, with_edit,
 };
 use super::mutation_report::{BaselineResult, MutantOutcome, MutantResult, MutationExecution};
-use super::test_commands::{parse_test_counts, resolve_test_command, test_command_problem};
+use super::test_commands::{AllowedCommands, parse_test_counts, resolve_test_command};
 use super::test_sandbox::{
     OnSpawn, ProbeDirs, SandboxError, SandboxPaths, SandboxRunner, SandboxSession,
     SandboxedCommand, SandboxedRun, check_sandbox, default_run_temp_dir, kill_strays,
@@ -102,6 +104,8 @@ pub type OnUpdate = Arc<dyn Fn(MutationExecution) -> BoxFuture<'static, ()> + Se
 pub struct ExecutionInput {
     pub copy_root: PathBuf,
     pub plan: MutationPlan,
+    /// Which commands the plan may name; any other is refused, not run.
+    pub allowed: AllowedCommands,
     pub changed_paths: HashSet<String>,
     pub changed_ranges: Option<HashMap<String, Vec<LineRange>>>,
     pub max_mutants: usize,
@@ -198,6 +202,9 @@ pub fn classify(run: &SandboxedRun, argv: &[String], baseline_count: Option<u64>
 
 /// The problem with a baseline run, or `None` when it can be measured against.
 fn baseline_problem(run: &SandboxedRun, argv: &[String]) -> Option<String> {
+    if run.over_limit.is_some() {
+        return run.over_limit.clone();
+    }
     if run.timed_out {
         return Some("it timed out".into());
     }
@@ -450,7 +457,7 @@ impl Executor {
             if cancelled() {
                 return Ok(execution);
             }
-            let problem = test_command_problem(&command.argv);
+            let problem = self.input.allowed.problem(&command.argv);
             let resolution = match &problem {
                 Some(problem) => Err(problem.clone()),
                 None => resolve_test_command(&command.argv, &self.input.copy_root),
@@ -465,18 +472,28 @@ impl Executor {
                 test_count: None,
                 problem: Some(problem),
                 excerpt: String::new(),
+                missing: None,
             };
             let baseline = match resolution {
-                Err(problem) => blank(problem),
+                Err(why) if problem.is_none() => BaselineResult {
+                    missing: Some(why.clone()),
+                    ..blank(why)
+                },
+                Err(why) => blank(why),
                 Ok(argv) => {
                     let ran = self.run_settled(&argv, self.input.timeout_cap).await?;
                     if ran.aborted {
                         return Ok(execution);
                     }
                     let why = baseline_problem(&ran, &command.argv);
+                    // A command can catch the signal that stops it and exit 0.
+                    let stopped = ran.timed_out || ran.over_limit.is_some();
                     let baseline = BaselineResult {
                         passed: why.is_none(),
-                        exit_code: ran.exit_code,
+                        exit_code: ran.exit_code.filter(|_| !stopped),
+                        missing: (!stopped)
+                            .then(|| what_was_missing(&command.argv, &ran, &self.input.copy_root))
+                            .flatten(),
                         duration_ms: ran.duration_ms,
                         test_count: parse_test_counts(&command.argv, &ran.output).map(|c| c.total),
                         problem: why,
@@ -693,7 +710,9 @@ pub async fn execute_mutation_plan(
         Err(e) => Err(e),
     };
     let closed = executor.close().await;
-    let _ = std::fs::remove_dir_all(&temp_dir);
+    if let Err(e) = remove_locked(&temp_dir).await {
+        tracing::warn!("[mutation-testing] could not remove a run's temp folder: {e}");
+    }
     let execution = result?;
     closed?;
     Ok(execution)

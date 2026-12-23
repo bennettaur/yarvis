@@ -160,6 +160,7 @@ public func resultVerdict(section: String, report: VerificationReport) -> Report
         return ReportChip(flow.mermaid.isEmpty ? "Not drawn" : "Drawn", .muted)
     default:
         guard let check = report.check(section) else { return nil }
+        if check.status == "incomplete" { return ReportChip("Incomplete", .warn) }
         if check.findings.isEmpty { return ReportChip("Pass", .good) }
         let high = check.findings.contains { $0.severity == "high" }
         return ReportChip(reportPlural(check.findings.count, "finding", "findings"), high ? .bad : .warn)

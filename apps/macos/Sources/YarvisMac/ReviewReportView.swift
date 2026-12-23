@@ -309,12 +309,20 @@ struct ReviewReportView: View {
                 ForEach(present, id: \.self) { key in
                     let check = report.check(key)!
                     let label = title(verificationCheckLabels[key] ?? key, key)
-                    if check.findings.isEmpty {
+                    if check.status == "incomplete" {
+                        Text("! \(label) incomplete: not every command ran").font(.callout).foregroundStyle(.orange)
+                    } else if check.findings.isEmpty {
                         Text("✓ \(label) passes").font(.callout).foregroundStyle(.green)
                     } else {
                         ReviewFold(title: "\(label) (\(check.findings.count))", initiallyOpen: true) {
                             ReviewCheckFindings(ctx: ctx, label: verificationCheckLabels[key] ?? key, section: key,
                                                 findings: check.findings)
+                        }
+                    }
+                    if key == "repoVerify", let commands = report.repoVerify?.commands {
+                        ForEach(Array(commands.enumerated()), id: \.offset) { _, c in
+                            Text("\(c.statusLabel): \(c.argv.joined(separator: " "))\(c.reason.map { " (\($0))" } ?? "")")
+                                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                     }
                     if key == "malice", let tripwires = report.malice?.tripwires, !tripwires.isEmpty {

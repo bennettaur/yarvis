@@ -20,6 +20,7 @@ import {
   asMitigation,
   CHECK_LABEL,
   type ChecklistItem,
+  commandsWithoutResult,
   coverageKnown,
   type EvidenceItem,
   findingListLabel,
@@ -284,6 +285,11 @@ function checkSections(report: VerificationReport): string[] {
     const check = report[key];
     if (!check) return [];
     const parts = [`## ${CHECK_LABEL[key]}`, findingList(check.findings)];
+    const unrun = key === "repoVerify" ? commandsWithoutResult(report.repoVerify?.commands) : [];
+    if (unrun.length > 0) {
+      const list = unrun.map((c) => `${c.argv.join(" ")}: ${c.reason ?? "no reason given"}`);
+      parts.push(`Commands that didn't run:\n\n${bullets(list)}`);
+    }
     const tripwires = key === "malice" ? (report.malice?.tripwires ?? []) : [];
     if (tripwires.length > 0) {
       const list = tripwires.map(
