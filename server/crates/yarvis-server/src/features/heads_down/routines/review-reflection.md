@@ -24,7 +24,7 @@ reportFeedback is the strongest signal you have: the user judged those report it
 - An item with no verdict was only acted on (posted or asked about). Count it by its actions.
 - feedbackBySection gives the counts. A section whose items are mostly rejected is the first place to look. One rejection is not a pattern unless its reason names a clear gap.
 
-Ignore PRs with verification "none": there is nothing to compare. If fewer than three PRs had a report and reportFeedback is empty (it covers any PR, not only those in prs), say the week had too little to learn from and save a report with no suggestions.
+Ignore PRs with verification "none": there is nothing to compare. If fewer than three PRs had a report and both reportFeedback and draftOutcomes are empty (they cover any PR, not only those in prs), say the week had too little to learn from and save a report with no suggestions.
 
 Every suggestion needs evidence: the PRs and comments that show it. Don't suggest a change a single comment supports unless it names a clear gap. Finish with save_reflection_report, kind "review". Don't edit any file, repo, skill or agent, and don't comment on any PR.
 

@@ -360,7 +360,7 @@ async fn emit_created(db: &PgPool, row: &WorkStream) {
     .await;
 }
 
-async fn load_links_by_stream(
+pub async fn load_links_by_stream(
     db: &PgPool,
     stream_ids: &[Uuid],
 ) -> sqlx::Result<HashMap<Uuid, Vec<WorkStreamLink>>> {

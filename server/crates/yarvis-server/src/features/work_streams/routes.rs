@@ -15,7 +15,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::quick_task::{
-    Decider, ProposeInput, QuickTaskProposal, create_stream_for_kind, llm_decider,
+    Decider, ProposeInput, QuickTaskError, QuickTaskProposal, create_stream_for_kind, llm_decider,
     propose_quick_task,
 };
 use super::service::{
@@ -110,7 +110,13 @@ async fn quick_task_route(
             }
         }
     }
-    let stream = create_stream_for_kind(db, proposal).await?;
+    let stream = create_stream_for_kind(db, proposal)
+        .await
+        .map_err(|e| match e {
+            QuickTaskError::Invalid(message) => ApiError::bad_request(message),
+            QuickTaskError::AlreadyShipping(_) => ApiError::conflict(e.to_string()),
+            QuickTaskError::Db(e) => e.into(),
+        })?;
     Ok((StatusCode::CREATED, Json(stream)))
 }
 

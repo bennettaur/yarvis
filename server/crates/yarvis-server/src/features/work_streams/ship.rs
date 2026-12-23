@@ -18,10 +18,12 @@ use serde_json::Value;
 use sqlx::PgPool;
 use yarvis_db::Timestamp;
 
-use super::service::{UpdateOptions, UpdateStreamInput, WorkStream, get_stream, update_stream};
+use super::service::{
+    UpdateOptions, UpdateStreamInput, WorkStream, find_streams_linked_to, get_stream, update_stream,
+};
 use super::types::{
-    ReviewGateResult, SafeToShip, ShipLogEntry, ShipReviewGate, ShipStage, ShipStageOutcome,
-    ShipStageResult, WorkStreamShip, WorkStreamStatus,
+    PrProvider, ReviewGateResult, SafeToShip, ShipLogEntry, ShipReviewGate, ShipStage,
+    ShipStageOutcome, ShipStageResult, WorkStreamLinkRef, WorkStreamShip, WorkStreamStatus,
 };
 use crate::AppState;
 use crate::features::attention::nav_target::AttentionNavTarget;
@@ -77,7 +79,7 @@ fn is_monitor_stage(stage: ShipStage) -> bool {
 }
 
 /// Mirrored by `SHIP_STAGE_LABEL` in src/components/headsDown/StreamList.tsx.
-fn stage_label(stage: ShipStage) -> &'static str {
+pub fn stage_label(stage: ShipStage) -> &'static str {
     match stage {
         ShipStage::Ci => "CI",
         ShipStage::Reviewer => "Reviewer",
@@ -160,6 +162,18 @@ pub fn parse_ship_pr(input: &str) -> Option<ShipPr> {
         repo,
         number,
     })
+}
+
+/// The open stream already shipping a PR, if there is one.
+pub async fn open_ship_stream_for(db: &PgPool, pr: &ShipPr) -> sqlx::Result<Option<WorkStream>> {
+    let pr_ref = WorkStreamLinkRef::Pr {
+        provider: PrProvider::Github,
+        url: pr.url.clone(),
+    };
+    Ok(find_streams_linked_to(db, &pr_ref)
+        .await?
+        .into_iter()
+        .find(|s| s.ship.is_some() && s.status.is_open()))
 }
 
 pub fn initial_ship(pr: ShipPr) -> WorkStreamShip {
