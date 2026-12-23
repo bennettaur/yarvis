@@ -201,15 +201,14 @@ export async function getMergeBypass(ref: PrRef): Promise<MergeBypassOffer> {
   return ghMergeBypass(ref);
 }
 
-/** Merges past the branch rules. `rules` are the ones the user was shown and confirmed. */
+/** Merges past the branch rules. `confirmed` is the offer the user was shown and agreed to. */
 export async function mergePastRules(
   ref: PrRef,
   method: MergeMethod,
-  headSha: string,
-  rules: string[],
+  confirmed: MergeBypassOffer,
 ): Promise<{ ok: boolean }> {
   requireGithub(ref);
-  return ghMergePastRules(ref, method, headSha, rules);
+  return ghMergePastRules(ref, method, confirmed);
 }
 
 export function enableAutoMerge(

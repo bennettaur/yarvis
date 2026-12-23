@@ -13,6 +13,7 @@ import { MERGE_METHOD_LABEL, NO_REVIEWED_COMMIT } from "../../lib/pr/mergeMethod
 import { refDisplayRepo, refKey, refNumber, refProviderName } from "../../lib/pr/ref";
 import type {
   CheckItem,
+  MergeBypassOffer,
   MergeMethod,
   PrDetail,
   PrRef,
@@ -370,7 +371,11 @@ export function usePrActions(
   // review in flight don't clobber each other's spinner.
   const [mergeMenu, setMergeMenu] = useState<null | "merge" | "auto_merge">(null);
   const [mergePending, setMergePending] = useState(false);
-  const [pastRulesOpen, setPastRulesOpen] = useState(false);
+  // Keyed by PR: this header stays mounted across a stack's layers, and one's
+  // confirmation mustn't open for another.
+  const [pastRulesFor, setPastRulesFor] = useState<string | null>(null);
+  const pastRulesOpen = pastRulesFor === refKey(prRef);
+  const setPastRulesOpen = (open: boolean) => setPastRulesFor(open ? refKey(prRef) : null);
   const [closeOpen, setCloseOpen] = useState(false);
   const [closePending, setClosePending] = useState(false);
   // The verdict just submitted, keyed by PR, so the buttons reflect it while
@@ -424,11 +429,11 @@ export function usePrActions(
   };
 
   /** Answers whether it merged, so the confirmation can look again when it didn't. */
-  const runMergePastRules = async (method: MergeMethod, headSha: string, rules: string[]) => {
+  const runMergePastRules = async (method: MergeMethod, offer: MergeBypassOffer) => {
     setMergePending(true);
     setError(null);
     try {
-      await mergePastRules(prRef, method, headSha, rules);
+      await mergePastRules(prRef, method, offer);
       invalidatePr(prRef);
       setPastRulesOpen(false);
       return true;

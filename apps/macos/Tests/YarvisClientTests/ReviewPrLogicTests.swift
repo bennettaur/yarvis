@@ -173,15 +173,18 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
 
     @Test func mergingPastRulesNamesThePrEachRuleAndTheCommit() {
         let head = "0123456789abcdef0123456789abcdef01234567"
-        let ask = mergeConfirmation(.mergePastRules(["Missing required review", "Required check failing: test"]),
-                                    method: .squash, pr: "widgets#4", baseRef: "main", head: head)
+        let offer = MergeBypassOffer(headSha: head, baseRef: "main", mergeMethods: [.squash],
+                                     rules: ["Missing required review", "Required check failing: test"])
+        // The offer's base, not the one the page loaded, which may be out of date.
+        let ask = mergeConfirmation(.mergePastRules(offer), method: .squash, pr: "widgets#4", baseRef: "old",
+                                    head: head)
         #expect(ask.title == "Merge widgets#4 into main past its branch rules?")
         #expect(ask.message.contains("• Missing required review\n• Required check failing: test"))
         #expect(ask.message.contains("0123456"))
         #expect(ask.action == "Skip these rules and merge")
-        let offer = MergeBypassOffer(headSha: head, baseRef: "main", mergeMethods: [.squash], rules: ["r"])
-        #expect(bypassRefusal(offer, head: head) == nil)
-        #expect(bypassRefusal(offer, head: String(repeating: "b", count: 40)) != nil)
+        #expect(bypassRefusal(offer, method: .squash, head: head) == nil)
+        #expect(bypassRefusal(offer, method: .merge, head: head) != nil)
+        #expect(bypassRefusal(offer, method: .squash, head: String(repeating: "b", count: 40)) != nil)
     }
 
     @Test func closeIsOfferedOnlyOnAnOpenGithubPr() {

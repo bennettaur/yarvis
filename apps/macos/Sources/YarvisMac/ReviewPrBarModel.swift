@@ -173,10 +173,10 @@ final class ReviewPrBarModel {
                 do {
                     let offer = try await client.mergeBypass(ref)
                     guard !stopped else { return }
-                    if let refusal = bypassRefusal(offer, head: head) {
+                    if let refusal = bypassRefusal(offer, method: method, head: head) {
                         actionError = refusal
                     } else {
-                        pendingMerge = PendingMerge(op: .mergePastRules(offer.rules), method: method, head: head)
+                        pendingMerge = PendingMerge(op: .mergePastRules(offer), method: method, head: head)
                     }
                 } catch {
                     actionError = error.localizedDescription
@@ -210,8 +210,14 @@ final class ReviewPrBarModel {
         switch pending.op {
         case .merge: try await client.mergePr(ref, method: pending.method, headSha: pending.head)
         case .enableAutoMerge: try await client.enableAutoMerge(ref, method: pending.method, headSha: pending.head)
-        case .mergePastRules(let rules):
-            try await client.mergePastRules(ref, method: pending.method, headSha: pending.head, rules: rules)
+        case .mergePastRules(let offer):
+            do {
+                try await client.mergePastRules(ref, method: pending.method, confirmed: offer)
+            } catch {
+                // A retry would send the same rules, so the sheet closes and
+                // the bar says why. Picking again reads what is skipped now.
+                actionError = error.localizedDescription
+            }
         }
         pr.loadDetail(force: true)
         pr.loadStack(force: true)

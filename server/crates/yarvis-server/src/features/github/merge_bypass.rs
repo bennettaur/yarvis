@@ -3,7 +3,7 @@
 //! The module is private to the GitHub feature, so an agent tool, a
 //! heads-down pass or a job can't be wired to it by accident.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use yarvis_forge::github::{ClientError, GithubClient, MergeBypass, RequiredCheckState};
 use yarvis_forge::types::pr::{MergeMethod, ReviewDecision};
 
@@ -17,6 +17,38 @@ pub(super) struct BypassOffer {
     base_ref: String,
     merge_methods: Vec<MergeMethod>,
     /// What the merge skips, worded for the confirmation. Never empty.
+    rules: Vec<String>,
+}
+
+/// Why the ordinary merge must not go ahead, or `None` when no rule is in its
+/// way. GitHub skips the rules without saying so for a viewer who may, so
+/// this can't be left to it.
+pub(super) fn ordinary_merge_refusal(bypass: &MergeBypass) -> Option<String> {
+    if bypass.merge_queue {
+        return Some(format!(
+            "{} merges through a merge queue, which merging from here would skip. Add this pull request to the queue on GitHub.",
+            base_name(bypass)
+        ));
+    }
+    match bypass.merge_state.as_str() {
+        "BLOCKED" | "BEHIND" => Some(
+            "Branch rules block this pull request. Reload it to see where it stands.".into(),
+        ),
+        "UNKNOWN" => Some(
+            "GitHub hasn't worked out whether this pull request can merge yet. Try again in a moment.".into(),
+        ),
+        _ => None,
+    }
+}
+
+/// What the user agreed to in the confirmation.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConfirmedBypass {
+    pub(super) method: MergeMethod,
+    pub(super) head_sha: String,
+    base_ref: String,
+    /// The rules it named, as the offer worded them.
     rules: Vec<String>,
 }
 
@@ -38,23 +70,32 @@ impl BypassOffer {
         }))
     }
 
-    /// Refuses a merge at another commit, or one that would skip something
-    /// the user wasn't shown. A rule met since they looked doesn't matter.
-    pub(super) fn check_confirmed(
-        &self,
-        head_sha: &str,
-        confirmed: &[String],
-    ) -> Result<(), String> {
-        if self.head_sha != head_sha {
+    /// Refuses a merge at another commit, into another branch, or one that
+    /// would skip something the user wasn't shown. A rule met since they
+    /// looked doesn't matter.
+    pub(super) fn check_confirmed(&self, confirmed: &ConfirmedBypass) -> Result<(), String> {
+        if self.head_sha != confirmed.head_sha {
             return Err(
                 "This pull request was pushed to since you opened it. Reload it and look again."
                     .into(),
             );
         }
+        if self.base_ref != confirmed.base_ref {
+            return Err(format!(
+                "This pull request now merges into {}, not {}. Look again before merging.",
+                self.base_ref, confirmed.base_ref
+            ));
+        }
+        if !self.merge_methods.contains(&confirmed.method) {
+            return Err(format!(
+                "{} doesn't allow that way of merging. Pick another.",
+                self.base_ref
+            ));
+        }
         let unseen: Vec<&str> = self
             .rules
             .iter()
-            .filter(|r| !confirmed.contains(r))
+            .filter(|r| !confirmed.rules.contains(r))
             .map(String::as_str)
             .collect();
         if unseen.is_empty() {
@@ -67,28 +108,33 @@ impl BypassOffer {
     }
 }
 
+fn base_name(b: &MergeBypass) -> &str {
+    if b.base_ref.is_empty() {
+        "the base branch"
+    } else {
+        &b.base_ref
+    }
+}
+
 fn unjudged_rule(kind: &str, base: &str) -> String {
     let what = match kind {
+        "LOCK_BRANCH" => return format!("{base} is locked"),
+        "UPDATE" => return format!("{base} limits who can update it"),
         "UP_TO_DATE_BRANCH" => format!("the branch being up to date with {base}"),
         "LAST_PUSH_APPROVAL" => "approval of the latest push by someone else".into(),
+        "REQUIRED_REVIEWERS" => "review by the people a rule names".into(),
         "REQUIRED_LINEAR_HISTORY" => "a linear history".into(),
         "REQUIRED_DEPLOYMENTS" => "required deployments".into(),
-        "LOCK_BRANCH" => format!("{base} being locked"),
-        "UPDATE" => format!("limits on who can update {base}"),
         "WORKFLOWS" => "required workflows".into(),
         other => other.to_lowercase().replace('_', " "),
     };
-    format!("May not be met, GitHub doesn't say: {what}")
+    format!("May not be met (GitHub doesn't say): {what}")
 }
 
 /// What merging past the rules skips: first what is known not to be met, then
 /// what GitHub or the token leaves unsaid.
 fn skipped_rules(b: &MergeBypass) -> Vec<String> {
-    let base = if b.base_ref.is_empty() {
-        "the base branch"
-    } else {
-        &b.base_ref
-    };
+    let base = base_name(b);
     let mut out = Vec::new();
     match b.review_decision {
         Some(ReviewDecision::ChangesRequested) => {
@@ -131,6 +177,8 @@ fn skipped_rules(b: &MergeBypass) -> Vec<String> {
     if b.behind {
         out.push(format!("Branch is behind {base}"));
     }
+    // GitHub says something blocks the PR. The lines after this are only what
+    // might, so they can't stand in for it.
     if out.is_empty() {
         out.push("A branch rule GitHub doesn't name".into());
     }
@@ -139,6 +187,9 @@ fn skipped_rules(b: &MergeBypass) -> Vec<String> {
     }
     if b.requires_resolved_threads && b.threads_truncated {
         out.push("Review threads past the first 100, which Yarvis didn't read".into());
+    }
+    if b.requires_signatures && b.commits_truncated {
+        out.push("Signatures on all but the last 100 commits, which Yarvis didn't read".into());
     }
     if b.rules_incomplete {
         out.push(format!("Rules on {base} that Yarvis couldn't read"));
@@ -155,6 +206,8 @@ mod tests {
     fn bypass() -> MergeBypass {
         MergeBypass {
             allowed: true,
+            merge_state: "BLOCKED".into(),
+            merge_queue: false,
             head_sha: "a".repeat(40),
             base_ref: "main".into(),
             merge_methods: vec![MergeMethod::Squash],
@@ -168,6 +221,7 @@ mod tests {
             threads_truncated: false,
             requires_signatures: false,
             unsigned_commits: 0,
+            commits_truncated: false,
             unjudged_rules: vec![],
             rules_incomplete: false,
         }
@@ -231,7 +285,13 @@ mod tests {
         let rules = skipped_rules(&MergeBypass {
             checks_incomplete: true,
             rules_incomplete: true,
-            unjudged_rules: vec!["CODE_SCANNING".into(), "UP_TO_DATE_BRANCH".into()],
+            requires_signatures: true,
+            commits_truncated: true,
+            unjudged_rules: vec![
+                "CODE_SCANNING".into(),
+                "UP_TO_DATE_BRANCH".into(),
+                "LOCK_BRANCH".into(),
+            ],
             ..bypass()
         });
         assert_eq!(
@@ -239,39 +299,50 @@ mod tests {
             [
                 "A branch rule GitHub doesn't name",
                 "Required checks Yarvis couldn't read",
+                "Signatures on all but the last 100 commits, which Yarvis didn't read",
                 "Rules on main that Yarvis couldn't read",
-                "May not be met, GitHub doesn't say: code scanning",
-                "May not be met, GitHub doesn't say: the branch being up to date with main",
+                "May not be met (GitHub doesn't say): code scanning",
+                "May not be met (GitHub doesn't say): the branch being up to date with main",
+                "main is locked",
             ]
         );
     }
 
     #[test]
-    fn accepts_a_rule_met_since_but_not_a_new_one_or_another_commit() {
+    fn accepts_a_rule_met_since_but_nothing_else_the_user_didnt_confirm() {
         let offer = BypassOffer {
             head_sha: "a".repeat(40),
             base_ref: "main".into(),
             merge_methods: vec![MergeMethod::Squash],
             rules: vec!["Missing required review".into()],
         };
-        let seen = |rules: &[&str]| rules.iter().map(|r| r.to_string()).collect::<Vec<_>>();
-        let head = "a".repeat(40);
-        assert!(
-            offer
-                .check_confirmed(
-                    &head,
-                    &seen(&["Missing required review", "Branch is behind main"])
-                )
-                .is_ok()
-        );
+        let confirmed = |rules: &[&str]| ConfirmedBypass {
+            method: MergeMethod::Squash,
+            head_sha: "a".repeat(40),
+            base_ref: "main".into(),
+            rules: rules.iter().map(|r| r.to_string()).collect(),
+        };
+        let seen = || confirmed(&["Missing required review", "Branch is behind main"]);
+        assert!(offer.check_confirmed(&seen()).is_ok());
         let refused = offer
-            .check_confirmed(&head, &seen(&["Branch is behind main"]))
+            .check_confirmed(&confirmed(&["Branch is behind main"]))
             .unwrap_err();
         assert!(refused.contains("Missing required review"), "{refused}");
-        assert!(
-            offer
-                .check_confirmed(&"b".repeat(40), &seen(&["Missing required review"]))
-                .is_err()
-        );
+        for changed in [
+            ConfirmedBypass {
+                head_sha: "b".repeat(40),
+                ..seen()
+            },
+            ConfirmedBypass {
+                base_ref: "staging".into(),
+                ..seen()
+            },
+            ConfirmedBypass {
+                method: MergeMethod::Merge,
+                ..seen()
+            },
+        ] {
+            assert!(offer.check_confirmed(&changed).is_err(), "{changed:?}");
+        }
     }
 }

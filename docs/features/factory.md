@@ -588,7 +588,8 @@ works differently:
   fails on its own (a time limit, its workspace archived, a review that
   couldn't run) has its bot PR closed with a comment, as **Fail the run**
   does, unless someone else pushed commits to it, when it's left open.
-- Yarvis's own **Merge** and **Auto-merge** buttons refuse a factory PR
+- Yarvis's own **Merge**, **Auto-merge** and **Merge past branch rules…**
+  buttons refuse a factory PR
   while its run is building or in review, and refuse a PR the app opened
   unless you approved its published commit in Yarvis. Merging any factory
   PR from Yarvis needs a device with the approve permission. A stack merge

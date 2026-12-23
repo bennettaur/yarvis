@@ -284,7 +284,7 @@ query($owner:String!,$repo:String!,$number:Int!){
       state isDraft mergeable mergeStateStatus isMergeQueueEnabled viewerCanMergeAsAdmin
       headRefOid baseRefName reviewDecision
       reviewThreads(first:100){ totalCount nodes{ isResolved } }
-      signatures: commits(last:100){ nodes{ commit{ signature{ isValid } } } }
+      signatures: commits(last:100){ totalCount nodes{ commit{ signature{ isValid } } } }
       commits(last:1){
         nodes{ commit{ statusCheckRollup{ contexts(first:100){ pageInfo{ hasNextPage } nodes{
           __typename
@@ -299,8 +299,10 @@ query($owner:String!,$repo:String!,$number:Int!){
           requiresStatusChecks requiresStrictStatusChecks requiredStatusCheckContexts
         }
         rules(first:100){ pageInfo{ hasNextPage } nodes{ type parameters{
-          __typename
-          ... on PullRequestParameters { requireCodeOwnerReview requiredReviewThreadResolution requireLastPushApproval }
+          ... on PullRequestParameters {
+            requireCodeOwnerReview requiredReviewThreadResolution requireLastPushApproval
+            allowedMergeMethods requiredReviewers{ __typename }
+          }
           ... on RequiredStatusChecksParameters { strictRequiredStatusChecksPolicy requiredStatusChecks{ context } }
         } } }
       }
@@ -619,6 +621,38 @@ mod tests {
         let page = format!("reviewThreads(first:{REVIEW_THREAD_PAGE_SIZE}");
         assert!(PR_DETAIL_QUERY.contains(&page));
         assert!(REVIEW_THREADS_PAGE_QUERY.contains(&page));
+    }
+
+    // The parser reads a field nobody asked for as "no such rule".
+    #[test]
+    fn asks_for_what_judging_a_bypass_reads() {
+        assert!(PR_DETAIL_QUERY.contains("viewerCanMergeAsAdmin"));
+        assert!(PR_DETAIL_QUERY.contains("isMergeQueueEnabled"));
+        for field in [
+            "viewerCanMergeAsAdmin",
+            "isMergeQueueEnabled",
+            "mergeStateStatus",
+            "reviewDecision",
+            "requiresCommitSignatures",
+            "requiresCodeOwnerReviews",
+            "requiresConversationResolution",
+            "requiresLinearHistory",
+            "requiresDeployments",
+            "requireLastPushApproval",
+            "lockBranch",
+            "restrictsPushes",
+            "requiresStatusChecks",
+            "requiresStrictStatusChecks",
+            "requiredStatusCheckContexts",
+            "requireCodeOwnerReview ",
+            "requiredReviewThreadResolution",
+            "allowedMergeMethods",
+            "requiredReviewers",
+            "strictRequiredStatusChecksPolicy",
+            "requiredStatusChecks{",
+        ] {
+            assert!(MERGE_BYPASS_QUERY.contains(field), "{field}");
+        }
     }
 
     #[test]

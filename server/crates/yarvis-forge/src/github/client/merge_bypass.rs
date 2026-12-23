@@ -26,8 +26,12 @@ pub struct RequiredCheck {
 pub struct MergeBypass {
     /// Branch rules block the PR and GitHub says the viewer may merge past them.
     pub allowed: bool,
+    /// GitHub's `mergeStateStatus`, or `UNKNOWN` when it didn't say.
+    pub merge_state: String,
+    pub merge_queue: bool,
     pub head_sha: String,
     pub base_ref: String,
+    /// What both the repo and the base branch's rules allow.
     pub merge_methods: Vec<MergeMethod>,
     /// The branch must be brought up to date first.
     pub behind: bool,
@@ -41,16 +45,20 @@ pub struct MergeBypass {
     pub unresolved_threads: i64,
     pub threads_truncated: bool,
     pub requires_signatures: bool,
+    /// Among the last 100 commits, the most one read lists.
     pub unsigned_commits: i64,
-    /// Rules in force whose outcome GitHub doesn't report, as its rule type
-    /// names (`CODE_SCANNING`, `REQUIRED_DEPLOYMENTS`...).
+    pub commits_truncated: bool,
+    /// Rules in force whose outcome GitHub doesn't report: its rule type names
+    /// (`CODE_SCANNING`...), plus `UP_TO_DATE_BRANCH`, `LAST_PUSH_APPROVAL` and
+    /// `REQUIRED_REVIEWERS` for settings that have no type of their own.
     pub unjudged_rules: Vec<String>,
     /// The base branch's rules couldn't all be read.
     pub rules_incomplete: bool,
 }
 
-/// Rule types that are judged from the PR itself, or that say nothing about
-/// merging a PR (creating, deleting or force-pushing the branch).
+/// Rule types that are judged from the PR itself, or that never hold up a
+/// merge: creating, deleting or force-pushing the branch, and asking Copilot
+/// for a review.
 const HANDLED_RULES: &[&str] = &[
     "PULL_REQUEST",
     "REQUIRED_STATUS_CHECKS",
@@ -76,6 +84,25 @@ fn check_state(node: &Value) -> RequiredCheckState {
         Some("PENDING" | "EXPECTED") => RequiredCheckState::Pending,
         _ => RequiredCheckState::Failing,
     }
+}
+
+/// The repo's merge methods, less any a ruleset on the base branch forbids.
+fn merge_methods(repo: &Value, rules: &[Value]) -> Vec<MergeMethod> {
+    let mut methods = allowed_merge_methods(repo);
+    for rule in rules {
+        let Some(allowed) = rule["parameters"]["allowedMergeMethods"].as_array() else {
+            continue;
+        };
+        methods.retain(|m| {
+            let name = match m {
+                MergeMethod::Merge => "MERGE",
+                MergeMethod::Squash => "SQUASH",
+                MergeMethod::Rebase => "REBASE",
+            };
+            allowed.iter().any(|a| a.as_str() == Some(name))
+        });
+    }
+    methods
 }
 
 fn to_merge_bypass(repo: &Value, checks_refused: bool, rules_refused: bool) -> MergeBypass {
@@ -142,6 +169,9 @@ fn to_merge_bypass(repo: &Value, checks_refused: bool, rules_refused: bool) -> M
     if truthy(&protection["requireLastPushApproval"]) || pr_rule("requireLastPushApproval") {
         add("LAST_PUSH_APPROVAL");
     }
+    if rule("PULL_REQUEST").any(|r| !arr(&r["parameters"]["requiredReviewers"]).is_empty()) {
+        add("REQUIRED_REVIEWERS");
+    }
     for (field, kind) in [
         ("requiresLinearHistory", "REQUIRED_LINEAR_HISTORY"),
         ("requiresDeployments", "REQUIRED_DEPLOYMENTS"),
@@ -159,11 +189,15 @@ fn to_merge_bypass(repo: &Value, checks_refused: bool, rules_refused: bool) -> M
     }
 
     let threads = arr(&pr["reviewThreads"]["nodes"]);
+    let commits = arr(&pr["signatures"]["nodes"]);
+    let methods = merge_methods(repo, rules);
     MergeBypass {
-        allowed: can_bypass_rules(pr, repo),
+        allowed: can_bypass_rules(pr, repo) && !methods.is_empty(),
+        merge_state: str_or(&pr["mergeStateStatus"], "UNKNOWN"),
+        merge_queue: truthy(&pr["isMergeQueueEnabled"]),
         head_sha: str_or(&pr["headRefOid"], ""),
         base_ref: str_or(&pr["baseRefName"], ""),
-        merge_methods: allowed_merge_methods(repo),
+        merge_methods: methods,
         behind,
         review_decision: to_review_decision(&pr["reviewDecision"]),
         requires_code_owner_review: truthy(&protection["requiresCodeOwnerReviews"])
@@ -180,7 +214,8 @@ fn to_merge_bypass(repo: &Value, checks_refused: bool, rules_refused: bool) -> M
         threads_truncated: i64_or(&pr["reviewThreads"]["totalCount"], 0) > threads.len() as i64,
         requires_signatures: truthy(&protection["requiresCommitSignatures"])
             || rule("REQUIRED_SIGNATURES").next().is_some(),
-        unsigned_commits: arr(&pr["signatures"]["nodes"])
+        commits_truncated: i64_or(&pr["signatures"]["totalCount"], 0) > commits.len() as i64,
+        unsigned_commits: commits
             .iter()
             .filter(|c| !truthy(&c["commit"]["signature"]["isValid"]))
             .count() as i64,

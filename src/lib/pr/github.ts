@@ -204,13 +204,18 @@ export const ghMergePr = (ref: PrRef, method: MergeMethod, headSha: string) =>
 export const ghMergeBypass = (ref: PrRef) =>
   get<MergeBypassOffer>(`${refApiPath(ref)}/merge-bypass`);
 
-// `rules` are the lines the user confirmed; the server refuses to skip any other.
+// The server refuses a merge that differs from the offer the user confirmed.
 export const ghMergePastRules = (
   ref: PrRef,
   method: MergeMethod,
-  headSha: string,
-  rules: string[],
-) => send<{ ok: boolean }>(`${refApiPath(ref)}/merge-bypass`, "POST", { method, headSha, rules });
+  { headSha, baseRef, rules }: MergeBypassOffer,
+) =>
+  send<{ ok: boolean }>(`${refApiPath(ref)}/merge-bypass`, "POST", {
+    method,
+    headSha,
+    baseRef,
+    rules,
+  });
 
 export const ghEnableAutoMerge = (ref: PrRef, method: MergeMethod, headSha: string) =>
   send<{ ok: boolean }>(`${refApiPath(ref)}/auto-merge`, "POST", { method, headSha });

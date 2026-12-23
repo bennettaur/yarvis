@@ -278,8 +278,8 @@ public func resolveMergePin(head: String?, refusal: String?) -> MergePin {
 
 public enum MergeOperation: Sendable, Equatable {
     case merge, enableAutoMerge
-    /// Skips the branch rules listed, as the server worded them.
-    case mergePastRules([String])
+    /// Skips the branch rules the server's offer lists.
+    case mergePastRules(MergeBypassOffer)
 }
 
 /// What the merge confirmation asks, naming the commit it is pinned to.
@@ -307,19 +307,24 @@ public func mergeConfirmation(_ op: MergeOperation, method: MergeMethod, pr: Str
             message: "It merges into \(base) on its own (\(method.menuLabel.lowercased())) once its required "
                 + "checks and reviews pass. \(pin)",
             action: "Enable auto-merge", busyLabel: "Enabling…")
-    case .mergePastRules(let rules):
+    case .mergePastRules(let offer):
         return MergeConfirmation(
-            title: "Merge \(pr) into \(base) past its branch rules?",
-            message: "This skips:\n" + rules.map { "• \($0)" }.joined(separator: "\n")
+            title: "Merge \(pr) into \(offer.baseRef) past its branch rules?",
+            message: "This skips:\n" + offer.rules.map { "• \($0)" }.joined(separator: "\n")
                 + "\n\n\(method.menuLabel). \(pin)",
             action: "Skip these rules and merge", busyLabel: "Merging…")
     }
 }
 
-/// Why what the server offered can't be merged at the commit on screen, or nil when it can.
-public func bypassRefusal(_ offer: MergeBypassOffer, head: String) -> String? {
-    offer.headSha == head
-        ? nil : "This pull request was pushed to since you opened it. Reload it and look again."
+/// Why what the server offered can't be merged this way at the commit on screen, or nil when it can.
+public func bypassRefusal(_ offer: MergeBypassOffer, method: MergeMethod, head: String) -> String? {
+    if offer.headSha != head {
+        return "This pull request was pushed to since you opened it. Reload it and look again."
+    }
+    if !offer.mergeMethods.contains(method) {
+        return "\(offer.baseRef) doesn't allow that way of merging. Pick another."
+    }
+    return nil
 }
 
 /// What the conflict banner says once the agent has the conflicts.

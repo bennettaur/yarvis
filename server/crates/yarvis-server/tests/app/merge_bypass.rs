@@ -58,7 +58,7 @@ fn sent(fake: &Fake, mutation: &str) -> Vec<Value> {
 }
 
 fn merge_body(rules: &[&str]) -> Option<Value> {
-    Some(json!({ "method": "SQUASH", "headSha": HEAD, "rules": rules }))
+    Some(json!({ "method": "SQUASH", "headSha": HEAD, "baseRef": "main", "rules": rules }))
 }
 
 #[tokio::test]
@@ -103,6 +103,7 @@ async fn refuses_a_merge_that_would_skip_a_rule_the_user_wasnt_shown() {
 async fn refuses_a_pr_pushed_to_since_and_one_github_doesnt_offer_a_bypass_for() {
     for extra in [
         json!({ "headRefOid": "2".repeat(40) }),
+        json!({ "baseRefName": "release" }),
         json!({ "viewerCanMergeAsAdmin": false }),
         json!({ "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY" }),
         json!({ "mergeStateStatus": "CLEAN" }),
@@ -119,8 +120,9 @@ async fn refuses_a_pr_pushed_to_since_and_one_github_doesnt_offer_a_bypass_for()
 async fn rejects_a_body_without_a_full_sha_or_the_rules_with_400() {
     let (api, fake) = setup(Some("ghp_test")).await;
     for body in [
-        json!({ "method": "SQUASH", "headSha": "main", "rules": [] }),
-        json!({ "method": "SQUASH", "headSha": HEAD }),
+        json!({ "method": "SQUASH", "headSha": "main", "baseRef": "main", "rules": [] }),
+        json!({ "method": "SQUASH", "headSha": HEAD, "baseRef": "main" }),
+        json!({ "method": "SQUASH", "headSha": HEAD, "rules": [] }),
     ] {
         let (status, _) = api.call("POST", BYPASS, Some(body)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -146,12 +148,24 @@ async fn needs_a_device_with_the_approve_scope() {
 async fn the_ordinary_merge_refuses_a_pr_its_branch_rules_block() {
     let (api, fake) = setup(Some("ghp_test")).await;
     let merge = Some(json!({ "method": "SQUASH", "headSha": HEAD }));
-    blocked_github(&fake, json!({}));
-    let (status, body) = api
-        .call("POST", "/api/github/pr/o/r/7/merge", merge.clone())
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(sent(&fake, "mergePullRequest").is_empty());
+    for extra in [
+        json!({}),
+        json!({ "mergeStateStatus": "BEHIND" }),
+        // A bypass isn't offered for these, and GitHub would still skip the rules.
+        json!({ "isMergeQueueEnabled": true }),
+        json!({ "isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN" }),
+        json!({ "mergeable": "UNKNOWN" }),
+        json!({ "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN" }),
+        json!({ "mergeStateStatus": null }),
+        json!({ "viewerCanMergeAsAdmin": null }),
+    ] {
+        blocked_github(&fake, extra.clone());
+        let (status, body) = api
+            .call("POST", "/api/github/pr/o/r/7/merge", merge.clone())
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{extra}: {body}");
+        assert!(sent(&fake, "mergePullRequest").is_empty(), "{extra}");
+    }
 
     blocked_github(&fake, json!({ "mergeStateStatus": "CLEAN" }));
     let (status, body) = api.call("POST", "/api/github/pr/o/r/7/merge", merge).await;
@@ -175,21 +189,20 @@ async fn auto_merge_waits_for_the_rules_instead_of_skipping_them() {
     assert_eq!(sent(&fake, "enablePullRequestAutoMerge").len(), 1);
 }
 
-/// Every source file under `dir` that mentions the bypass.
-fn files_naming_the_bypass(dir: &Path, root: &Path, found: &mut Vec<String>) {
+/// Every source file under `dir` that contains one of `names`.
+fn files_naming(names: &[&str], dir: &Path, root: &Path, found: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            files_naming_the_bypass(&path, root, found);
+            files_naming(names, &path, root, found);
         } else if let Ok(text) = std::fs::read_to_string(&path)
-            && ["merge_bypass", "merge-bypass", "merge_past_rules"]
-                .iter()
-                .any(|name| text.contains(name))
+            && names.iter().any(|name| text.contains(name))
         {
             let relative = path.strip_prefix(root).unwrap();
             found.push(relative.to_string_lossy().replace('\\', "/"));
         }
     }
+    found.sort();
 }
 
 // "Merge all" refusing a blocked PR is covered in `merge_queue.rs`. This one
@@ -198,8 +211,8 @@ fn files_naming_the_bypass(dir: &Path, root: &Path, found: &mut Vec<String>) {
 fn only_the_users_route_reaches_the_bypass() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
-    files_naming_the_bypass(&root, &root, &mut found);
-    found.sort();
+    let names = ["merge_bypass", "merge-bypass", "merge_past_rules"];
+    files_naming(&names, &root, &root, &mut found);
     assert_eq!(
         found,
         [
@@ -207,6 +220,24 @@ fn only_the_users_route_reaches_the_bypass() {
             "features/github/mod.rs",
             "features/github/routes.rs",
             "features/scopes.rs",
+        ]
+    );
+}
+
+// Any direct merge can skip the rules, so a new caller has to check that the
+// PR isn't blocked before it is added here.
+#[test]
+fn nothing_else_sends_github_a_merge() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    let names = [".merge_pull_request(", ".merge_pull_request_with_message("];
+    files_naming(&names, &root, &root, &mut found);
+    assert_eq!(
+        found,
+        [
+            "features/factory/app_identity/approve.rs",
+            "features/github/routes.rs",
+            "features/signed_approvals/mod.rs",
         ]
     );
 }

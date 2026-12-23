@@ -16,7 +16,7 @@ use yarvis_forge::github::{ClientError, GithubClient, ReviewEvent, review_extern
 use yarvis_forge::types::pr::{DiffSide, MergeMethod, NewComment, PrRef};
 
 use super::config::{GithubPrConfig, get_github_pr_config, save_github_pr_config};
-use super::merge_bypass::BypassOffer;
+use super::merge_bypass::{BypassOffer, ConfirmedBypass, ordinary_merge_refusal};
 use super::merge_queue::QueueEntry;
 use super::reviewing::{ReviewingError, get_reviewing_list};
 use super::service::{self, StarInput};
@@ -611,14 +611,9 @@ async fn merge(
         let merge = merge_body(&body)?;
         refuse_factory_merge(&state, device.as_ref().map(|d| &d.0), &pr, &merge.head_sha).await?;
         let db = db(&state)?;
-        if BypassOffer::read(&gh, &pr.owner, &pr.repo, pr.number)
-            .await?
-            .is_some()
-        {
-            return Err(ApiError::conflict(
-                "Branch rules block this pull request. Reload it to see what they are waiting for.",
-            )
-            .into());
+        let standing = gh.merge_bypass(&pr.owner, &pr.repo, pr.number).await?;
+        if let Some(why) = ordinary_merge_refusal(&standing) {
+            return Err(ApiError::conflict(why).into());
         }
         let strategy = merge.method.unwrap_or(MergeMethod::Merge);
         merge_and_record(&gh, &db, &pr, strategy, &merge.head_sha, false).await?;
@@ -650,15 +645,6 @@ async fn merge_bypass(
     logged(&method, &uri, result)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MergePastRulesBody {
-    method: MergeMethod,
-    head_sha: String,
-    /// The rules the confirmation named, as [`merge_bypass`] worded them.
-    rules: Vec<String>,
-}
-
 /// Merges the PR past its branch rules. Only the user's own click may do
 /// this, so it has no agent tool and nothing else in the server calls it.
 /// GitHub is read again first: the merge goes ahead only at the commit the
@@ -674,7 +660,7 @@ async fn merge_past_rules(
     let result = async {
         let gh = client(&state).await?;
         let pr = pr_from(path)?;
-        let merge: MergePastRulesBody = json_body(&body)?;
+        let merge: ConfirmedBypass = json_body(&body)?;
         if !FULL_SHA.is_match(&merge.head_sha) {
             return Err(ApiError::bad_request("expected a commit sha").into());
         }
@@ -683,9 +669,7 @@ async fn merge_past_rules(
         let offer = BypassOffer::read(&gh, &pr.owner, &pr.repo, pr.number)
             .await?
             .ok_or_else(|| ApiError::conflict(NO_BYPASS))?;
-        offer
-            .check_confirmed(&merge.head_sha, &merge.rules)
-            .map_err(ApiError::conflict)?;
+        offer.check_confirmed(&merge).map_err(ApiError::conflict)?;
         merge_and_record(&gh, &db, &pr, merge.method, &merge.head_sha, true).await?;
         Ok(ok())
     }

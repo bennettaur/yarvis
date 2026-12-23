@@ -60,8 +60,8 @@ let refuse: string | null = null;
 
 stubPrApi({
   getMergeBypass: async () => (offers.length > 1 ? offers.shift() : offers[0]) as MergeBypassOffer,
-  mergePastRules: async (_ref, method, headSha, rules) => {
-    sent.push([method, headSha, rules]);
+  mergePastRules: async (_ref, method, confirmed) => {
+    sent.push([method, confirmed]);
     if (refuse) throw new Error(refuse);
     return { ok: true };
   },
@@ -112,9 +112,15 @@ describe("merging past branch rules", () => {
     );
     expect(sent).toEqual([]);
 
+    const picker = host.querySelector<HTMLSelectElement>('[aria-label="Merge method"]');
+    await act(async () => {
+      if (!picker) return;
+      picker.value = "SQUASH";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await act(async () => confirmButton(host)?.click());
     await waitFor(() => host.querySelector('[role="dialog"]') === null);
-    expect(sent).toEqual([["MERGE", HEAD, offer().rules]]);
+    expect(sent).toEqual([["SQUASH", offer()]]);
     unmount();
   });
 
@@ -128,6 +134,11 @@ describe("merging past branch rules", () => {
     await waitFor(() => (host.textContent ?? "").includes("Changes requested by a reviewer"));
     expect(host.textContent).toContain("What this merge skips has changed.");
     expect(host.textContent).not.toContain("Missing required review");
+
+    refuse = null;
+    await act(async () => confirmButton(host)?.click());
+    await waitFor(() => host.querySelector('[role="dialog"]') === null);
+    expect(sent[1]).toEqual(["MERGE", offer({ rules: ["Changes requested by a reviewer"] })]);
     unmount();
   });
 

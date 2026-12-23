@@ -2293,6 +2293,11 @@ async fn a_dropped_stream_request_becomes_a_closed_pr_request_when_github_report
     assert!(checked);
 }
 
+/// A body every merge route takes; the ordinary ones ignore the extra fields.
+fn merge_request(head: &str) -> Value {
+    json!({ "method": "SQUASH", "headSha": head, "baseRef": "main", "rules": [] })
+}
+
 #[tokio::test]
 async fn yarvis_wont_merge_a_factory_pr_that_changed_after_review() {
     let review = Review::start(2, vec![pass()]).await;
@@ -2303,17 +2308,17 @@ async fn yarvis_wont_merge_a_factory_pr_that_changed_after_review() {
                 .as_str()
                 .is_some_and(|e| e.contains("changed after its review"))
     };
-    for route in ["merge", "auto-merge"] {
+    for route in ["merge", "auto-merge", "merge-bypass"] {
         let path = format!("/api/github/pr/acme/widget/41/{route}");
         let (status, body) = review
             .api
-            .call("POST", &path, Some(json!({ "headSha": NEW_HEAD })))
+            .call("POST", &path, Some(merge_request(NEW_HEAD)))
             .await;
         assert!(refused(status, &body), "{route}: {status} {body}");
         // The reviewed head gets past the guard to GitHub.
         let (status, body) = review
             .api
-            .call("POST", &path, Some(json!({ "headSha": HEAD })))
+            .call("POST", &path, Some(merge_request(HEAD)))
             .await;
         assert!(!refused(status, &body), "{route}: {status} {body}");
     }
@@ -2344,11 +2349,11 @@ async fn yarvis_wont_merge_a_factory_pr_mid_build_or_mid_review() {
         .execute(review.db())
         .await
         .unwrap();
-    for route in ["merge", "auto-merge"] {
+    for route in ["merge", "auto-merge", "merge-bypass"] {
         let path = format!("/api/github/pr/acme/widget/41/{route}");
         let (status, body) = review
             .api
-            .call("POST", &path, Some(json!({ "headSha": HEAD })))
+            .call("POST", &path, Some(merge_request(HEAD)))
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "{route}: {body}");
         assert!(

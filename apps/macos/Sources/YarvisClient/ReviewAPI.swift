@@ -375,11 +375,12 @@ extension YarvisClient {
         try await get(MergeBypassOffer.self, Self.prPath(ref, "/merge-bypass"))
     }
 
-    /// Merges past the branch rules. `rules` are the ones the user was shown;
-    /// the server refuses to skip any other.
-    public func mergePastRules(_ ref: PrRef, method: MergeMethod, headSha: String, rules: [String]) async throws {
+    /// Merges past the branch rules. `confirmed` is the offer the user was
+    /// shown; the server refuses a merge that would differ from it.
+    public func mergePastRules(_ ref: PrRef, method: MergeMethod, confirmed: MergeBypassOffer) async throws {
         try await send("POST", Self.prPath(ref, "/merge-bypass"), body: .object([
-            "method": .string(method.rawValue), "headSha": .string(headSha), "rules": .array(rules.map { .string($0) }),
+            "method": .string(method.rawValue), "headSha": .string(confirmed.headSha),
+            "baseRef": .string(confirmed.baseRef), "rules": .array(confirmed.rules.map { .string($0) }),
         ]))
     }
 

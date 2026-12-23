@@ -23,11 +23,11 @@ export default function MergePastRules({
   title: string;
   /** The commit on screen, which the merge is pinned to. */
   headSha: string | null | undefined;
-  /** Why there's no commit to pin to, when it isn't that none is known yet. */
+  /** Why there's no commit to pin to. Left out when none has loaded yet. */
   refusal?: string;
   pending: boolean;
   /** Resolves to whether the PR merged. */
-  onConfirm: (method: MergeMethod, headSha: string, rules: string[]) => Promise<boolean>;
+  onConfirm: (method: MergeMethod, offer: MergeBypassOffer) => Promise<boolean>;
   onCancel: () => void;
 }) {
   const [offer, setOffer] = useState<MergeBypassOffer | null>(null);
@@ -35,7 +35,7 @@ export default function MergePastRules({
   const [method, setMethod] = useState<MergeMethod | null>(null);
   const [attempt, setAttempt] = useState(0);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the host keys this on the PR, and `attempt` asks for a fresh read
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the host keys this on the PR; a new head and `attempt` ask for a fresh read
   useEffect(() => {
     let stale = false;
     setOffer(null);
@@ -51,7 +51,7 @@ export default function MergePastRules({
     return () => {
       stale = true;
     };
-  }, [attempt]);
+  }, [attempt, headSha]);
 
   const problem =
     error ??
@@ -64,8 +64,8 @@ export default function MergePastRules({
     offer && (method && offer.mergeMethods.includes(method) ? method : offer.mergeMethods[0]);
 
   const confirm = async () => {
-    if (!offer || !headSha || !picked) return;
-    if (!(await onConfirm(picked, headSha, offer.rules))) setAttempt((n) => n + 1);
+    if (!offer || !picked || problem) return;
+    if (!(await onConfirm(picked, offer))) setAttempt((n) => n + 1);
   };
 
   return (

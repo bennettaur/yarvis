@@ -192,10 +192,11 @@ private let workspaceJSON = #"""
         #expect(offer.rules == ["r"])
         #expect(path(try only(readId).0) == "/api/sidecar/api/github/pr/o/api/12/merge-bypass")
         let (c, id) = client(200, #"{"ok":true}"#)
-        try await c.mergePastRules(gh, method: .squash, headSha: sha, rules: offer.rules)
+        try await c.mergePastRules(gh, method: .squash, confirmed: offer)
         let (req, body) = try only(id)
         #expect(path(req) == "/api/sidecar/api/github/pr/o/api/12/merge-bypass")
-        #expect(body == .object(["method": .string("SQUASH"), "headSha": .string(sha), "rules": .array([.string("r")])]))
+        #expect(body == .object(["method": .string("SQUASH"), "headSha": .string(sha), "baseRef": .string("main"),
+                                  "rules": .array([.string("r")])]))
     }
 
     @Test func aCloseCarriesItsOptionalComment() async throws {
