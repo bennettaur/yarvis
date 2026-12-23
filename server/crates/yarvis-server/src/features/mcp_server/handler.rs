@@ -373,7 +373,7 @@ fn filled(value: Option<&str>) -> Option<&str> {
 
 /// Where a harness task worked, with its commits fenced: a model wrote their
 /// subjects.
-fn work_view(work: &Value, status: TaskStatus) -> Value {
+fn work_view(work: &Value, status: OffloadStatus) -> Value {
     let mut view = work.clone();
     let commits = work["commits"].as_array().filter(|c| !c.is_empty());
     if let Some(commits) = commits {
