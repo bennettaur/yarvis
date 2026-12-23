@@ -252,7 +252,12 @@ pub async fn fill_env_file(
     let op_bin = state.workspaces.op_bin();
     let marker = Uuid::new_v4();
     let text = blocking(move || {
-        let values = onepassword::read_references(op_bin, &template.references())?;
+        let references = template.references();
+        let values = if references.is_empty() {
+            Vec::new()
+        } else {
+            onepassword::read_references(op_bin, &references)?
+        };
         let body = template.render(&values)?;
         Ok(format!("{}{NOTE}{body}", header_line(marker)))
     })

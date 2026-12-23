@@ -349,7 +349,24 @@ public struct RepoInput: Sendable, Equatable {
     }
 }
 
+/// Something to point out about an env template, such as a plain value that
+/// looks like a secret.
+public struct EnvTemplateWarning: Decodable, Sendable, Equatable, Identifiable {
+    /// Counted from 1.
+    public var line: Int
+    public var message: String
+    public var id: Int { line }
+}
+
 extension YarvisClient {
+    // MARK: Repos
+
+    public func checkEnvTemplate(_ template: String) async throws -> [EnvTemplateWarning] {
+        struct Checked: Decodable { var warnings: [EnvTemplateWarning] }
+        return try await post(Checked.self, Self.sidecar("/api/repos/env-template/check"),
+                              body: .object(["template": .string(template)])).warnings
+    }
+
     // MARK: Model catalogue
 
     public func providers(capability: String) async throws -> [ProviderInfo] {

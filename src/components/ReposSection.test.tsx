@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { Repo, UpdateRepoInput } from "../lib/repos";
+import type { EnvTemplateWarning, Repo, UpdateRepoInput } from "../lib/repos";
 import { mountForInteraction, waitFor } from "../test/render";
 import { resetReposApi, stubReposApi } from "../test/reposApi";
 import { stubServerRoutes } from "../test/serverRoutes";
@@ -22,11 +22,13 @@ const REPO = {
   githubIdentity: "user",
 } as unknown as Repo;
 
+let warned: EnvTemplateWarning[] = [];
 const updates: { id: string; input: UpdateRepoInput }[] = [];
 let listed: Repo = REPO;
 
 stubReposApi({
   listRepos: async () => [listed],
+  checkEnvTemplate: async () => warned,
   updateRepo: async (id: string, input: UpdateRepoInput) => {
     updates.push({ id, input });
     return REPO;
@@ -39,6 +41,7 @@ let unmount = () => {};
 
 beforeEach(() => {
   updates.length = 0;
+  warned = [];
   listed = REPO;
 });
 
@@ -272,6 +275,18 @@ describe("ReposSection env template", () => {
       envPath: null,
       envTtlMinutes: null,
     });
+  });
+
+  it("warns about a line that looks like a secret, and still saves it", async () => {
+    warned = [{ line: 2, message: "DB_PASSWORD: this line assigns a password" }];
+    const envTemplate = "PORT=3000\nDB_PASSWORD=x";
+    listed = { ...REPO, envTemplate } as unknown as Repo;
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => host.textContent?.includes("Line 2: DB_PASSWORD") ?? false, "the warning");
+    button(host, "Save")?.click();
+    await waitFor(() => updates.length === 1, "the update call");
+    expect(updates[0]?.input).toMatchObject({ envTemplate });
   });
 
   it("refuses a time limit that isn't a whole number of minutes", async () => {

@@ -1,9 +1,14 @@
-//! A repo's env template: `KEY=op://vault/item/field` lines, and the env file
-//! they become once 1Password has answered.
+//! A repo's env template: `KEY=op://vault/item/field` and `KEY=plain value`
+//! lines, and the env file they become once 1Password has answered.
 //!
-//! Every value has to be one secret reference. A template is stored in
-//! Postgres and sent to clients, so a pasted secret is refused rather than
-//! saved, and an error names the line and key but never quotes the value.
+//! Only the references are ever given to `op`, so nothing in a plain value can
+//! be read as one. A template is stored in Postgres and sent to clients, so a
+//! plain value that looks like a credential gets a warning. No error or
+//! warning quotes a value.
+
+use serde::Serialize;
+
+use crate::features::clipboard::screening::{SecretFinding, detect_secret};
 
 const MAX_TEMPLATE_BYTES: usize = 20_000;
 const MAX_REFERENCES: usize = 100;
@@ -20,13 +25,30 @@ enum Line {
     Variable {
         /// `KEY`, or `export KEY`.
         name: String,
-        reference: String,
+        value: Value,
+        /// A `# …` after the value.
+        comment: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Value {
+    Reference(String),
+    /// As it goes in the file, quotes included.
+    Plain(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvTemplate {
     lines: Vec<Line>,
+}
+
+/// Something to point out about a template that can still be saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TemplateWarning {
+    /// Counted from 1.
+    pub line: usize,
+    pub message: String,
 }
 
 impl EnvTemplate {
@@ -36,6 +58,9 @@ impl EnvTemplate {
                 "the env template must be at most {MAX_TEMPLATE_BYTES} bytes"
             ));
         }
+        if text.contains('\0') {
+            return Err("the env template can't hold a NUL character".into());
+        }
         let lines = text
             .lines()
             .enumerate()
@@ -43,23 +68,28 @@ impl EnvTemplate {
                 parse_line(line).map_err(|e| format!("env template line {}{e}", i + 1))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let template = Self { lines };
-        match template.references().len() {
-            0 => Err("the env template has no KEY=op://vault/item/field line".into()),
-            n if n > MAX_REFERENCES => Err(format!(
-                "the env template must have at most {MAX_REFERENCES} variables"
-            )),
-            _ => Ok(template),
+        if !lines.iter().any(|l| matches!(l, Line::Variable { .. })) {
+            return Err("the env template has no KEY=value line".into());
         }
+        let template = Self { lines };
+        if template.references().len() > MAX_REFERENCES {
+            return Err(format!(
+                "the env template must have at most {MAX_REFERENCES} 1Password references"
+            ));
+        }
+        Ok(template)
     }
 
-    /// The secret references in order, one per variable.
+    /// The secret references in order, one per variable that has one.
     pub fn references(&self) -> Vec<&str> {
         self.lines
             .iter()
             .filter_map(|line| match line {
-                Line::Variable { reference, .. } => Some(reference.as_str()),
-                Line::Text(_) => None,
+                Line::Variable {
+                    value: Value::Reference(reference),
+                    ..
+                } => Some(reference.as_str()),
+                _ => None,
             })
             .collect()
     }
@@ -71,13 +101,28 @@ impl EnvTemplate {
         for line in &self.lines {
             match line {
                 Line::Text(text) => out.push_str(text),
-                Line::Variable { name, .. } => {
-                    let value = values.next().and_then(|v| quote(v)).ok_or_else(|| {
-                        format!("the value for {name} can't be written safely in an env file")
-                    })?;
+                Line::Variable {
+                    name,
+                    value,
+                    comment,
+                } => {
+                    let value = match value {
+                        Value::Plain(written) => written.clone(),
+                        Value::Reference(_) => {
+                            values.next().and_then(|v| quote(v)).ok_or_else(|| {
+                                format!(
+                                    "the value for {name} can't be written safely in an env file"
+                                )
+                            })?
+                        }
+                    };
                     out.push_str(name);
                     out.push('=');
                     out.push_str(&value);
+                    if let Some(comment) = comment {
+                        out.push(' ');
+                        out.push_str(comment);
+                    }
                 }
             }
             out.push('\n');
@@ -90,33 +135,33 @@ impl EnvTemplate {
 /// with a space.
 fn parse_line(line: &str) -> Result<Line, String> {
     let line = line.trim();
-    if line.is_empty() {
-        return Ok(Line::Text(String::new()));
-    }
-    let commented = line.starts_with('#');
-    let body = line.trim_start_matches('#').trim();
-    let Some((name, value)) = split_assignment(body) else {
-        // `# api-key=…` isn't a variable, but the text after `=` can still be
-        // a secret.
-        return if commented && !body.contains('=') {
-            Ok(Line::Text(line.to_string()))
-        } else {
-            Err(" isn't KEY=op://vault/item/field".into())
-        };
-    };
-    let reference = secret_reference(value).ok_or_else(|| {
-        // A commented-out variable is held to the same rule: it is the
-        // likeliest place for a real value to be left.
-        format!(
-            " ({name}): the value must be one op://vault/item/field reference. Yarvis doesn't save values in a template"
-        )
-    })?;
-    if commented {
+    if line.is_empty() || line.starts_with('#') {
         return Ok(Line::Text(line.to_string()));
     }
+    let Some((name, value)) = split_assignment(line) else {
+        return Err(" isn't KEY=value or KEY=op://vault/item/field".into());
+    };
+    let (value, comment) = split_comment(value).ok_or_else(|| {
+        format!(" ({name}): a quoted value needs its closing quote, with only a # comment after it")
+    })?;
+    let value = match secret_reference(value) {
+        Some(reference) => Value::Reference(reference.to_string()),
+        // Written out as it is, a mistyped reference would only show up as a
+        // broken app.
+        None if bare(value).starts_with("op://") => {
+            return Err(format!(
+                " ({name}): the 1Password reference isn't op://vault/item/field"
+            ));
+        }
+        None if is_quoted(value) => Value::Plain(value.to_string()),
+        None => Value::Plain(quote(value).ok_or_else(|| {
+            format!(" ({name}): put quotes around this value, so every program reads it the same")
+        })?),
+    };
     Ok(Line::Variable {
         name: name.to_string(),
-        reference: reference.to_string(),
+        value,
+        comment: comment.map(String::from),
     })
 }
 
@@ -130,21 +175,67 @@ fn split_assignment(text: &str) -> Option<(&str, &str)> {
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    valid.then_some((name, value.trim()))
+    valid.then_some((name, value))
+}
+
+fn is_quoted(value: &str) -> bool {
+    value.starts_with(['"', '\''])
+}
+
+/// A value and the comment after it. As in a shell, an unquoted `#` starts a
+/// comment only after a space. `None` when a quoted value doesn't end where
+/// its line does: the rest of the file would be read as part of it.
+fn split_comment(text: &str) -> Option<(&str, Option<&str>)> {
+    let value = text.trim_start();
+    if !is_quoted(value) {
+        let start = text
+            .char_indices()
+            .zip(text.chars().skip(1))
+            .find(|((_, before), c)| before.is_whitespace() && *c == '#')
+            .map(|((i, before), _)| i + before.len_utf8());
+        return Some(match start {
+            Some(i) => (text[..i].trim(), Some(&text[i..])),
+            None => (text.trim(), None),
+        });
+    }
+    let quote = value.chars().next()?;
+    let mut escaped = false;
+    let end = value.char_indices().skip(1).find_map(|(i, c)| {
+        let closes = c == quote && !escaped;
+        escaped = quote == '"' && c == '\\' && !escaped;
+        closes.then_some(i + 1)
+    })?;
+    let rest = &value[end..];
+    let comment = rest.trim_start();
+    if comment.is_empty() {
+        Some((&value[..end], None))
+    } else {
+        (comment.starts_with('#') && comment.len() < rest.len())
+            .then_some((&value[..end], Some(comment)))
+    }
+}
+
+/// A value without its quotes.
+fn unquoted(value: &str) -> &str {
+    ['"', '\'']
+        .iter()
+        .find_map(|q| value.strip_prefix(*q)?.strip_suffix(*q))
+        .unwrap_or(value)
+}
+
+/// A value without its quotes and `{{ }}`.
+fn bare(value: &str) -> &str {
+    let unquoted = unquoted(value).trim();
+    unquoted
+        .strip_prefix("{{")
+        .and_then(|v| v.strip_suffix("}}"))
+        .unwrap_or(unquoted)
+        .trim()
 }
 
 /// The `op://` reference a value is, with its quotes and `{{ }}` taken off.
 fn secret_reference(value: &str) -> Option<&str> {
-    let unquoted = ['"', '\'']
-        .iter()
-        .find_map(|q| value.strip_prefix(*q)?.strip_suffix(*q))
-        .unwrap_or(value)
-        .trim();
-    let reference = unquoted
-        .strip_prefix("{{")
-        .and_then(|v| v.strip_suffix("}}"))
-        .unwrap_or(unquoted)
-        .trim();
+    let reference = bare(value);
     let path = reference.strip_prefix("op://")?;
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     // No `$`: `op` would fill it from the server's own environment.
@@ -159,6 +250,63 @@ fn secret_reference(value: &str) -> Option<&str> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '=' | '&' | '-' | '_'));
     valid.then_some(reference)
+}
+
+/// The lines worth a second look: a plain value that looks like a credential,
+/// commented out or not, and a reference that won't be filled in because
+/// there is other text around it. Lines that can't be saved are skipped.
+pub fn warnings(text: &str) -> Vec<TemplateWarning> {
+    if text.len() > MAX_TEMPLATE_BYTES {
+        return Vec::new();
+    }
+    text.lines()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            line_warning(line).map(|message| TemplateWarning {
+                line: i + 1,
+                message,
+            })
+        })
+        .collect()
+}
+
+fn line_warning(line: &str) -> Option<String> {
+    let line = line.trim();
+    let body = line.trim_start_matches('#').trim();
+    let assignment = split_assignment(body)
+        .and_then(|(name, value)| Some((name, split_comment(value)?)))
+        .map(|(name, (value, comment))| (name, value, comment.unwrap_or_default()));
+    let (name, value, comment) = assignment.unwrap_or(("", "", body));
+    let subject = if name.is_empty() {
+        String::new()
+    } else {
+        format!("{name}: ")
+    };
+    let reference = secret_reference(value).is_some();
+    let found = detect_secret(comment).or_else(|| {
+        (!reference)
+            .then(|| detect_secret(unquoted(value)).or_else(|| named_secret(name, value)))
+            .flatten()
+    });
+    if let Some(found) = found {
+        return Some(format!(
+            "{subject}this line {}. It is saved and shown like any other setting. Keep a secret in 1Password and put its op:// reference here",
+            found.reason
+        ));
+    }
+    (!line.starts_with('#') && !reference && value.contains("op://")).then(|| {
+        format!(
+            "{subject}this op:// reference has other text around it, so it is written as it is and not filled in from 1Password"
+        )
+    })
+}
+
+/// Screens a value together with its name, which is what gives `DB_PASSWORD`
+/// away. The rules look for whole words, and `_` counts as part of one.
+fn named_secret(name: &str, value: &str) -> Option<SecretFinding> {
+    detect_secret(&format!("{}={}", name.replace('_', "-"), unquoted(value)))
+        // Name and value together can pass for one long random token.
+        .filter(|found| found.kind != "high-entropy-token")
 }
 
 /// A value written so dotenv libraries and a shell's `source` read it back
@@ -232,26 +380,114 @@ mod tests {
         );
     }
 
+    /// The file a template of plain values makes.
+    fn written(text: &str) -> String {
+        let template = EnvTemplate::parse(text).unwrap();
+        assert!(template.references().is_empty(), "{text}");
+        template.render(&[]).unwrap()
+    }
+
     #[test]
-    fn refuses_a_value_without_repeating_it() {
+    fn writes_a_plain_value_so_it_reads_back_the_same() {
+        for (line, expected) in [
+            ("PORT=3000", "PORT=3000"),
+            ("export HOST = localhost", "export HOST=localhost"),
+            ("EMPTY=", "EMPTY="),
+            ("ARGS=a=b==", "ARGS=a=b=="),
+            ("COLOR=#fff", "COLOR='#fff'"),
+            ("URL=http://x/#top", "URL='http://x/#top'"),
+            ("NAME=two words", "NAME='two words'"),
+            ("NAME=it's", "NAME=\"it's\""),
+            ("HOME_DIR=$HOME", "HOME_DIR='$HOME'"),
+            ("PORT=3000 # web", "PORT=3000 # web"),
+            ("EMPTY= # none", "EMPTY= # none"),
+            // Quoted values are kept as typed.
+            ("A='a # b' # c", "A='a # b' # c"),
+            (r#"A="say \"hi\" $HOME""#, r#"A="say \"hi\" $HOME""#),
+            (r"A='C:\\x\'", r"A='C:\\x\'"),
+            // Not references, so they are never sent to 1Password.
+            ("A=see op://a/b/c", "A='see op://a/b/c'"),
+            ("A={{ name }}", "A='{{ name }}'"),
+            ("A={{ op://a/b/c }}x", "A='{{ op://a/b/c }}x'"),
+            ("# api-key: old", "# api-key: old"),
+        ] {
+            let text = format!("OK=1\n{line}");
+            assert_eq!(written(&text), format!("OK=1\n{expected}\n"), "{line}");
+        }
+    }
+
+    #[test]
+    fn mixes_plain_values_with_references() {
+        let template =
+            EnvTemplate::parse("PORT=3000\nA=op://Dev/a/b # key\nNAME=\"x\"\nB=op://Dev/c/d")
+                .unwrap();
+        assert_eq!(template.references(), ["op://Dev/a/b", "op://Dev/c/d"]);
+        // A filled value that looks like a reference is still only a value.
+        let values = ["{{ op://x/y/z }}".into(), "two".into()];
+        assert_eq!(
+            template.render(&values).unwrap(),
+            "PORT=3000\nA='{{ op://x/y/z }}' # key\nNAME=\"x\"\nB=two\n"
+        );
+    }
+
+    #[test]
+    fn refuses_a_line_it_cannot_write_without_repeating_it() {
         for line in [
-            "API_KEY=sk-live-hunter2",
-            "# API_KEY=sk-live-hunter2",
-            "API_KEY=postgres://u:hunter2@op://a/b/c",
-            "API_KEY=op://Dev/x/y hunter2=",
             "API_KEY=op://$hunter2/x/y",
             "API_KEY=op://hunter2/x",
-            "API_KEY={{ op://a/b/c }}hunter2",
+            "API_KEY=op://Dev/x/y hunter2=",
+            "API_KEY=\"{{ op://hunter2 }}\"",
+            "API_KEY=\"hunter2",
+            "API_KEY='hunter2'x",
+            "API_KEY=\"hunter2\"#x",
+            "API_KEY=\"hunter2\\\"",
+            "API_KEY=it's $hunter2",
         ] {
             let error = EnvTemplate::parse(&format!("OK=op://a/b/c\n{line}")).unwrap_err();
             assert!(error.contains("line 2 (API_KEY)"), "{line}: {error}");
             assert!(!error.contains("hunter2"), "{error}");
         }
-        for line in ["hunter2", "# api-key=hunter2"] {
+        for line in ["hunter2", "api-key=hunter2"] {
             let error = EnvTemplate::parse(&format!("OK=op://a/b/c\n{line}")).unwrap_err();
             assert!(!error.contains("hunter2"), "{error}");
         }
         assert!(EnvTemplate::parse("# nothing here").is_err());
+        assert!(EnvTemplate::parse("A=a\0b").is_err());
+    }
+
+    #[test]
+    fn warns_about_a_plain_value_that_looks_like_a_secret() {
+        let text = [
+            "PORT=3000",
+            "DB_PASSWORD=hunter2hunter2",
+            "A='sk_live_abcdefghijklmnopqrst'",
+            "# OLD_API_KEY=hunter2hunter2",
+            "# ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "B=1 # ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "DB=postgres://u:hunter2@localhost/db",
+            // References and variables aren't secrets.
+            "PASSWORD=op://Dev/db/password",
+            "PASSWORD=$DB_PASSWORD",
+            "# PASSWORD=op://Dev/db/password",
+            // Name and value together look random; the value alone doesn't.
+            "NEXT_PUBLIC_FEATURE_FLAG_SOURCE=abcdef0123456789",
+            "C=x{{ op://a/b/c }}",
+        ]
+        .join("\n");
+        let found = warnings(&text);
+        let lines: Vec<usize> = found.iter().map(|w| w.line).collect();
+        assert_eq!(lines, [2, 3, 4, 5, 6, 7, 12], "{found:?}");
+        assert!(found[0].message.starts_with("DB_PASSWORD: "), "{found:?}");
+        assert!(found[6].message.contains("not filled in"), "{found:?}");
+        for w in &found {
+            assert!(
+                !["hunter2", "sk_live", "ghp_"]
+                    .iter()
+                    .any(|v| w.message.contains(v)),
+                "{w:?}"
+            );
+        }
+        assert!(EnvTemplate::parse(&text).is_ok(), "warnings don't refuse");
     }
 
     #[test]

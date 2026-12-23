@@ -31,8 +31,8 @@ On this page:
      `bun install`.
    - **Run script** (optional). It adds a **Run** button that starts the app,
      for example `bun run dev`.
-   - **Env template** (optional). It adds a button that fills an env file with
-     secrets from 1Password. See
+   - **Env template** (optional). It adds a button that writes an env file from
+     plain values and secrets in 1Password. See
      [Secrets from 1Password](#secrets-from-1password).
    - **Pull issues**. Tick it to show the repo's issues on the Issues tab.
    - **Playbooks** (optional). See [Repo playbooks](#repo-playbooks).
@@ -59,16 +59,27 @@ A repo can have an env template, so its workspaces don't need a hand-made
 `.env`. Under **Settings → Repositories**, write one line per variable:
 
 ```
+PORT=3000
 API_KEY=op://Dev/my-service/api-key
 export DATABASE_URL="{{ op://Dev/my-service/database/url }}"
 ```
 
-- Each value has to be one 1Password
-  [secret reference](https://www.1password.dev/cli/secret-reference-syntax/).
-  Yarvis refuses to save anything else, such as a plain value or a reference
-  inside a longer string. That covers commented-out variables too. Any other
-  comment is saved as written, so keep secrets out of comments. Plain settings
-  like a port belong in the run script or a committed file.
+- A value that is one 1Password
+  [secret reference](https://www.1password.dev/cli/secret-reference-syntax/) is
+  read from 1Password when you fill the file.
+- Any other value is plain, and goes into the file as you wrote it. 1Password
+  never sees it. **Plain values and comments are ordinary settings**: Yarvis
+  saves them in its database and shows them to anyone who can open its
+  settings. Use a reference for anything secret.
+- A line that looks like it holds a real secret gets a warning under the
+  template. You can still save it. The check knows common key formats and names
+  like `DB_PASSWORD`, but it can't catch everything.
+- A reference inside a longer value isn't filled in. Yarvis warns about that
+  too. Put the whole value in 1Password instead.
+- An unquoted value is used exactly as typed, `$` included, and Yarvis adds
+  quotes to it in the file where they are needed. A `#` after a space starts a
+  comment, so quote a value that has one. A value you quoted yourself is
+  written as you typed it, quotes included.
 - Names in a reference can hold letters, digits, spaces, `-`, `_` and `.`. For
   a vault or item with anything else in its name, use its ID.
 - **Env file path** is where the file goes in the worktree. The default is
@@ -80,7 +91,7 @@ You need the 1Password CLI, set up as in
 Where Yarvis keeps its own secrets doesn't matter.
 
 In the workspace, press **Fill .env** beside the repo (the button names
-your path). 1Password asks you to approve, on the machine the server runs on,
+your path). If the template has a reference, 1Password asks you to approve, on the machine the server runs on,
 and Yarvis waits up to a minute for that. Then it writes the file. Nothing is read from 1Password until
 you press it, and the assistant has no tool that does it. **Refill** reads the
 values again, and **Remove secrets** deletes the file.
@@ -90,8 +101,8 @@ the worktree can read it, which includes the workspace's coding agent and
 whatever you run there. Fill it only when you need it, and use a time limit.
 What Yarvis does about it:
 
-- The file is readable only by you (mode 0600). Values are never logged, saved
-  in the database or shown in the app: the editor and the diff view refuse
+- The file is readable only by you (mode 0600). Values from 1Password are
+  never logged, saved in the database or shown in the app: the editor and the diff view refuse
   the file. A terminal still prints it if you ask it to.
 - Git has to ignore the path. If it doesn't, or the file is tracked, Yarvis
   refuses and asks you to add it to `.gitignore`.
@@ -106,7 +117,7 @@ What Yarvis does about it:
   [background job](scheduled-jobs.md#background-jobs-that-ship-with-the-app) is
   running, and waits for the next start if Yarvis wasn't running.
 
-Values are quoted so dotenv libraries and `source .env` read them back. A few
+Values from 1Password are quoted so dotenv libraries and `source .env` read them back. A few
 can't be written in a way they all agree on, and Yarvis says which variable it
 was: a value that ends in a backslash or has two in a row, or one that holds a
 single quote together with a double quote, backslash, `$` or backtick. Vite and

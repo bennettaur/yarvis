@@ -173,6 +173,15 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(try sent(id, 1).body == .object(["model": .null]))
     }
 
+    @Test func checksAnEnvTemplateForWarnings() async throws {
+        let (c, id) = client(200, #"{"warnings":[{"line":2,"message":"looks like a key"}]}"#)
+        let found = try await c.checkEnvTemplate("PORT=3000\nKEY=x")
+        #expect(found == [EnvTemplateWarning(line: 2, message: "looks like a key")])
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/repos/env-template/check")
+        #expect(r.body == .object(["template": .string("PORT=3000\nKEY=x")]))
+    }
+
     @Test func aSpecialistTrialLeavesOutEmptyOptions() async throws {
         let (c, id) = client(200, #"{"choice":"yes","reason":"fits","model":{"provider":"p","model":"m"},"elapsedMs":12}"#)
         let result = try await c.tryDecision(DecisionTrial(specialist: "safe-call", input: "x", options: []))

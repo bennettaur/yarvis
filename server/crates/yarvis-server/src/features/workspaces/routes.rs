@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::brief::{ResolveBriefInput, resolve_workspace_brief};
 use super::env_file::{fill_env_file, remove_env_file};
-use super::env_template::{EnvTemplate, check_env_path, check_ttl};
+use super::env_template::{self, EnvTemplate, check_env_path, check_ttl};
 use super::harnesses::{harness_user_launchable, is_valid_harness_id};
 use super::playbooks::{PlaybookInput, normalize_playbooks};
 use super::service::{
@@ -140,6 +140,7 @@ pub fn repos_router() -> Router<AppState> {
             "/{id}",
             get(get_repo).patch(update_repo).delete(delete_repo),
         )
+        .route("/env-template/check", post(check_env_template))
         .route("/{id}/branches", get(list_repo_branches))
         .route("/{id}/signed-approval", put(set_signed_approval))
 }
@@ -166,7 +167,7 @@ struct CreateRepoBody {
     tracker: Option<RepoTracker>,
     playbooks: Option<PlaybookInput>,
     verification_checks: Option<Vec<String>>,
-    /// `KEY=op://vault/item/field` lines; null clears it.
+    /// `KEY=op://vault/item/field` and `KEY=value` lines; null clears it.
     #[serde(default)]
     env_template: Patch<String>,
     /// Where the filled file goes; null is `.env`.
@@ -177,8 +178,7 @@ struct CreateRepoBody {
     env_ttl_minutes: Patch<i32>,
 }
 
-/// Checks a repo's env settings. A template holding anything but references
-/// is refused here, before it can be stored.
+/// Checks a repo's env settings before they can be stored.
 fn validated_env_settings(
     template: Patch<String>,
     path: Patch<String>,
@@ -198,6 +198,20 @@ fn validated_env_settings(
         path: path.into_option(),
         ttl_minutes: ttl_minutes.into_option(),
     })
+}
+
+#[derive(Deserialize)]
+struct CheckEnvTemplateBody {
+    template: String,
+}
+
+/// Warnings to show beside a template while it is edited. Nothing is stored,
+/// and a warning never stops a save.
+async fn check_env_template(body: Bytes) -> ApiResult<Json<Value>> {
+    let body: CheckEnvTemplateBody = json_body(&body)?;
+    Ok(Json(
+        json!({ "warnings": env_template::warnings(&body.template) }),
+    ))
 }
 
 fn validated_tracker(tracker: Option<RepoTracker>) -> ApiResult<Option<RepoTracker>> {
@@ -294,7 +308,7 @@ struct UpdateRepoBody {
     min_builder_isolation: Patch<BuilderIsolation>,
     /// Whether the repo builds and tests on Linux.
     container_builds: Option<bool>,
-    /// `KEY=op://vault/item/field` lines; null clears it.
+    /// `KEY=op://vault/item/field` and `KEY=value` lines; null clears it.
     #[serde(default)]
     env_template: Patch<String>,
     /// Where the filled file goes; null is `.env`.

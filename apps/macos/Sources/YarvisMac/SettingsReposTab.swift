@@ -69,8 +69,11 @@ private struct RepoEditor: View {
             script("Setup script", "Runs in each new worktree (e.g. install deps).", "bun install", field(\.setupScript, ""))
             script("Run script", "Command to start the service for testing.", "bun run dev", field(\.runScript, ""))
             script("Env template",
-                   "One KEY=op://vault/item/field per line. Yarvis fills it in from 1Password when you press Fill in a workspace. Only references are saved, never values.",
-                   "API_KEY=op://Dev/my-service/api-key", field(\.envTemplate, ""))
+                   "One variable per line: KEY=op://vault/item/field is read from 1Password when you press Fill in a workspace, and KEY=value is written as it is. Plain values are saved and shown like any other setting, so use a reference for anything secret.",
+                   "PORT=3000\nAPI_KEY=op://Dev/my-service/api-key", field(\.envTemplate, ""))
+            ForEach(model.envWarnings) { w in
+                Text("Line \(w.line): \(w.message)").font(.caption).foregroundStyle(.orange)
+            }
             HStack(alignment: .top) {
                 LabeledField(label: "Env file path") {
                     TextField("", text: field(\.envPath, ""), prompt: Text(".env")).textFieldStyle(.roundedBorder)
@@ -117,6 +120,7 @@ private struct RepoEditor: View {
         }
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+        .task(id: model.draft?.envTemplate) { await model.checkEnvTemplate() }
     }
 
     private func script(_ label: String, _ helper: String, _ placeholder: String, _ text: Binding<String>) -> some View {

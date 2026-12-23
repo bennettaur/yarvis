@@ -500,10 +500,59 @@ async fn archiving_removes_the_file_even_when_the_worktree_has_to_stay() {
 }
 
 #[tokio::test]
-async fn refuses_to_save_a_template_holding_a_value() {
+async fn fills_plain_values_beside_references() {
+    let f = Fixture::new().await;
+    let template =
+        "PORT=3000\nCOLOR=#fff\nNOTE='{{ op://Dev/api/key }} stays' # x\nAPI_KEY=op://Dev/api/key";
+    let (status, repo) = f.save(json!({ "envTemplate": template })).await;
+    assert_eq!(status, StatusCode::OK, "{repo}");
+    assert_eq!(repo["envTemplate"], template);
+    assert_eq!(f.env("POST").await.0, StatusCode::OK);
+    let text = fs::read_to_string(f.file(".env")).unwrap();
+    assert!(
+        text.ends_with(
+            "\nPORT=3000\nCOLOR='#fff'\nNOTE='{{ op://Dev/api/key }} stays' # x\nAPI_KEY=hunter2\n"
+        ),
+        "{text}"
+    );
+    assert_eq!(f.op_calls(), 1);
+
+    // With nothing to look up, 1Password isn't asked.
+    f.save(json!({ "envTemplate": "PORT=4000" })).await;
+    assert_eq!(f.env("POST").await.0, StatusCode::OK);
+    assert!(
+        fs::read_to_string(f.file(".env"))
+            .unwrap()
+            .ends_with("\nPORT=4000\n")
+    );
+    assert_eq!(f.op_calls(), 1);
+}
+
+#[tokio::test]
+async fn warns_about_a_likely_secret_but_saves_it() {
+    let f = Fixture::new().await;
+    let template = "PORT=3000\nDB_PASSWORD=hunter2hunter2";
+    let (status, body) =
+        f.c.api
+            .call(
+                "POST",
+                "/api/repos/env-template/check",
+                Some(json!({ "template": template })),
+            )
+            .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["warnings"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["warnings"][0]["line"], 2);
+    assert!(!body.to_string().contains("hunter2"), "{body}");
+    let (status, _) = f.save(json!({ "envTemplate": template })).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn refuses_env_settings_it_cannot_use() {
     let f = Fixture::new().await;
     for patch in [
-        json!({ "envTemplate": "API_KEY=hunter2" }),
+        json!({ "envTemplate": "API_KEY=op://hunter2/x" }),
         json!({ "envPath": "../.env" }),
         json!({ "envTtlMinutes": 0 }),
         json!({ "envTtlMinutes": 7 * 24 * 60 + 1 }),

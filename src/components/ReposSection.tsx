@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { GITHUB_ISSUES_PREFIX } from "../lib/issues/cacheKeys";
 import {
   type CreateRepoInput,
+  checkEnvTemplate,
   createRepo,
   deleteRepo,
+  type EnvTemplateWarning,
   type GithubIdentity,
   listRepos,
   PLAYBOOK_FIELDS,
@@ -372,11 +374,12 @@ function DraftEditor({
       />
       <ScriptEditor
         label="Env template"
-        helper="One KEY=op://vault/item/field per line. Yarvis fills it in from 1Password when you press Fill in a workspace. Only references are saved, never values."
-        placeholder="API_KEY=op://Dev/my-service/api-key"
+        helper="One variable per line: KEY=op://vault/item/field is read from 1Password when you press Fill in a workspace, and KEY=value is written as it is. Plain values are saved and shown like any other setting, so use a reference for anything secret."
+        placeholder={"PORT=3000\nAPI_KEY=op://Dev/my-service/api-key"}
         value={draft.envTemplate}
         setValue={(v) => setDraft((d) => ({ ...d, envTemplate: v }))}
       />
+      <EnvTemplateWarnings template={draft.envTemplate} />
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <Labeled label="Env file path">
           <input
@@ -633,6 +636,41 @@ function ScriptEditor({
         className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 font-mono text-xs outline-none focus:border-zinc-500"
       />
     </div>
+  );
+}
+
+/**
+ * The server's warnings about a template, checked again once typing pauses. A
+ * failed check shows nothing, since saving doesn't depend on it.
+ */
+function EnvTemplateWarnings({ template }: { template: string }) {
+  const [warnings, setWarnings] = useState<EnvTemplateWarning[]>([]);
+  useEffect(() => {
+    // Line numbers go stale with any edit, so old warnings don't stay up.
+    setWarnings([]);
+    if (!template.trim()) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      checkEnvTemplate(template)
+        .then((found) => {
+          if (!stale) setWarnings(found);
+        })
+        .catch(() => {});
+    }, 400);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [template]);
+  if (warnings.length === 0) return null;
+  return (
+    <ul role="status" className="mt-1 space-y-0.5 text-xs text-amber-400">
+      {warnings.map((w) => (
+        <li key={w.line}>
+          Line {w.line}: {w.message}
+        </li>
+      ))}
+    </ul>
   );
 }
 
