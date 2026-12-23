@@ -1382,8 +1382,13 @@ function WorkspaceDetailView({
                   Run
                 </button>
               )}
-              {!detail.codeInContainer && provisioned && wr.status === "ready" && (
-                <WorkspaceEnvControl workspaceId={detail.id} repo={wr} onChanged={load} />
+              {!detail.codeInContainer && (
+                <WorkspaceEnvControl
+                  workspaceId={detail.id}
+                  repo={wr}
+                  canFill={provisioned && wr.status === "ready"}
+                  onChanged={load}
+                />
               )}
               {wr.status === "error" && (
                 <button

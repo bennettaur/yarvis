@@ -956,7 +956,8 @@ Features:
   `GET /api/sidecar/api/mcp-server/connection`, which hands the frontend the
   MCP endpoint and token for outside clients. Answers to tool
   approvals, permission prompts and agent questions need `approve`.
-  Saving a file into a worktree needs `terminal`; every other workspace
+  Saving a file into a worktree, or filling or removing its env file, needs
+  `terminal`; every other workspace
   route, starting a workspace or an agent run included, is `chat`. Rules are
   matched on the percent-decoded path, as the router decodes it before
   routing (`SCOPE_RULES` in `features/scopes.rs`, applied by

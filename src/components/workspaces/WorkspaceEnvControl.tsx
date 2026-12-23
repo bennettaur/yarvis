@@ -8,7 +8,7 @@ import {
 const BUTTON =
   "rounded border border-zinc-700 px-1.5 py-0.5 text-zinc-300 hover:bg-zinc-800 disabled:opacity-50";
 
-function when(iso: string): string {
+function formatExpiry(iso: string): string {
   return new Date(iso).toLocaleString([], {
     weekday: "short",
     hour: "numeric",
@@ -23,16 +23,20 @@ function when(iso: string): string {
 export default function WorkspaceEnvControl({
   workspaceId,
   repo,
+  canFill,
   onChanged,
 }: {
   workspaceId: string;
   repo: WorkspaceRepoDetail;
+  /** False while the repo or workspace isn't ready; a file still there can be removed. */
+  canFill: boolean;
   onChanged: () => Promise<void> | void;
 }) {
   const [busy, setBusy] = useState<"fill" | "remove" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const file = repo.envFile;
-  if (!repo.repo.envTemplate && !file) return null;
+  const fillable = canFill && Boolean(repo.repo.envTemplate);
+  if (!fillable && !file) return null;
 
   const run = async (action: "fill" | "remove") => {
     setBusy(action);
@@ -53,10 +57,10 @@ export default function WorkspaceEnvControl({
       {file && (
         <span className="text-zinc-500">
           <span className="font-mono">{file.path}</span> filled
-          {file.expiresAt && `, removed ${when(file.expiresAt)}`}
+          {file.expiresAt && `, removed ${formatExpiry(file.expiresAt)}`}
         </span>
       )}
-      {repo.repo.envTemplate && (
+      {fillable && (
         <button
           type="button"
           disabled={busy !== null}

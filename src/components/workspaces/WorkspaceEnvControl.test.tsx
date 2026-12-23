@@ -37,13 +37,14 @@ beforeEach(() => {
 });
 afterEach(() => unmount());
 
-async function mount(envTemplate: string | null, envFile: WorkspaceEnvFile | null) {
+async function mount(envTemplate: string | null, envFile: WorkspaceEnvFile | null, canFill = true) {
   const repo = { id: "wr", envFile, repo: { envTemplate, envPath: null } };
   let changed = 0;
   const view = await mountForInteraction(
     createElement(WorkspaceEnvControl, {
       workspaceId: "ws",
       repo: repo as unknown as WorkspaceRepoDetail,
+      canFill,
       onChanged: () => {
         changed += 1;
       },
@@ -87,6 +88,12 @@ describe("WorkspaceEnvControl", () => {
     await waitFor(() => view.host.querySelector("[role=alert]") !== null, "the error");
     expect(view.host.textContent).toContain("not signed in");
     expect(view.changed()).toBe(0);
+  });
+
+  it("only offers removal while the repo isn't ready", async () => {
+    expect((await mount("A=op://v/i/f", null, false)).labels()).toEqual([]);
+    unmount();
+    expect((await mount("A=op://v/i/f", FILE, false)).labels()).toEqual(["Remove secrets"]);
   });
 
   it("offers to remove a file whose template was since cleared", async () => {

@@ -179,7 +179,7 @@ struct CreateRepoBody {
 
 /// Checks a repo's env settings. A template holding anything but references
 /// is refused here, before it can be stored.
-fn env_settings(
+fn validated_env_settings(
     template: Patch<String>,
     path: Patch<String>,
     ttl_minutes: Patch<i32>,
@@ -232,7 +232,7 @@ async fn create_repo(State(state): State<AppState>, body: Bytes) -> ApiResult<Re
             .verification_checks
             .map(verification_checks)
             .transpose()?,
-        env: env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
+        env: validated_env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
     };
     let repo = service::create_repo(db(&state)?, state.workspaces.root(), input)
         .await
@@ -331,7 +331,7 @@ async fn update_repo(
         github_identity: body.github_identity,
         min_builder_isolation: body.min_builder_isolation.into_option(),
         container_builds: body.container_builds,
-        env: env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
+        env: validated_env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
     };
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());
@@ -726,7 +726,11 @@ async fn fill_env(
     Path((id, wr_id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
-    Ok(Json(json!(fill_env_file(&state, id, wr_id).await?)))
+    // Spawned, so a client that hangs up can't stop it between the row and the file.
+    let filled = tokio::spawn(async move { fill_env_file(&state, id, wr_id).await })
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(json!(filled)))
 }
 
 async fn remove_env(

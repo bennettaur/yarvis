@@ -161,4 +161,17 @@ describe("ReposSection env template", () => {
       envTtlMinutes: null,
     });
   });
+
+  it("refuses a time limit that isn't a whole number of minutes", async () => {
+    listed = { ...REPO, envTtlMinutes: 1.5 } as unknown as Repo;
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => button(host, "Save") !== undefined, "the edit form");
+    button(host, "Save")?.click();
+    await waitFor(
+      () => host.textContent?.includes("whole number of minutes") ?? false,
+      "the error",
+    );
+    expect(updates).toEqual([]);
+  });
 });

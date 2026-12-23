@@ -592,14 +592,15 @@ final class WorkspaceDetailModel {
         }
     }
 
+    enum EnvAction { case fill, remove }
+
     /// Fills or removes the repo's env file. Returns the failure, or nil.
-    func changeEnv(repo workspaceRepoId: String, fill: Bool) async -> String? {
+    func changeEnv(repo workspaceRepoId: String, _ action: EnvAction) async -> String? {
         var failure: String?
         if await perform({ failure = $0 }, { [client = self.client, id = self.id] in
-            if fill {
-                _ = try await client.fillWorkspaceEnv(id: id, repo: workspaceRepoId)
-            } else {
-                try await client.removeWorkspaceEnv(id: id, repo: workspaceRepoId)
+            switch action {
+            case .fill: _ = try await client.fillWorkspaceEnv(id: id, repo: workspaceRepoId)
+            case .remove: try await client.removeWorkspaceEnv(id: id, repo: workspaceRepoId)
             }
         }) {
             await reloadAfterChange(list: false)

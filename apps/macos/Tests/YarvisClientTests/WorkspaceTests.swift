@@ -452,6 +452,23 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         #expect(query(reqs[1]).isEmpty)
     }
 
+    @Test func fillingAnEnvFileAnswersWhereItIsOrWhyNot() async throws {
+        let (c, id) = client(200, #"{"path":".env","writtenAt":"2026-01-01T00:00:00Z","expiresAt":null}"#)
+        let file = try await c.fillWorkspaceEnv(id: "w", repo: "r")
+        #expect(file == WorkspaceEnvFile(path: ".env", writtenAt: "2026-01-01T00:00:00Z"))
+        let req = try #require(StubProtocol.recorded(id).first?.0)
+        #expect(req.httpMethod == "POST")
+        #expect(req.url?.path == "/api/sidecar/api/workspaces/w/repos/r/env")
+
+        let (refused, _) = client(400, #"{"error":"1Password: not signed in"}"#)
+        do {
+            _ = try await refused.fillWorkspaceEnv(id: "w", repo: "r")
+            Issue.record("the fill should have failed")
+        } catch {
+            #expect("\(error) \(error.localizedDescription)".contains("not signed in"))
+        }
+    }
+
     @Test func agentActivityDropsValuesItDoesNotKnow() async throws {
         let (c, id) = client(200, #"{"w1":"working","w2":"blocked","w3":"dreaming"}"#)
         let activity = try await c.workspaceAgentActivity()

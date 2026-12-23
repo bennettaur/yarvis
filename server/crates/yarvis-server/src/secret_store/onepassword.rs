@@ -33,6 +33,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::{SecretBackend, SecretError};
@@ -232,12 +233,6 @@ enum Detail {
 /// Runs `op` with `args`, writing `stdin_data` to its standard input and
 /// enforcing [`OP_TIMEOUT`].
 ///
-/// The child's stdout and stderr are pipes read only after it exits, so a
-/// command whose output could exceed the pipe buffer would deadlock rather than
-/// time out. Everything here is one JSON blob or one short error, well inside
-/// that buffer; the same reasoning covers the template written below, which
-/// goes in before the wait begins.
-///
 /// With no template to send, stdin is closed rather than left open, so `op`
 /// fails instead of waiting on a prompt when it cannot reach the desktop app.
 fn run_op(args: &[String], stdin_data: Option<&str>, detail: Detail) -> Result<Outcome, String> {
@@ -258,8 +253,19 @@ fn run_op(args: &[String], stdin_data: Option<&str>, detail: Detail) -> Result<O
     })
 }
 
-/// [`run_op`] without the reading of its outcome: the exit status, stdout
-/// and stderr.
+/// Reads a pipe to its end on a thread of its own, so `op` never blocks on a
+/// full one.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_string(&mut text);
+        }
+        text
+    })
+}
+
+/// Runs `op` and returns its exit status, stdout and stderr, uninterpreted.
 fn run_op_raw(
     bin: OsString,
     args: &[String],
@@ -279,6 +285,8 @@ fn run_op_raw(
             format!("could not run the 1Password CLI ('op'): {e}. Install it, or set {OP_BIN_ENV}.")
         })?;
 
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
     if let Some(data) = stdin_data {
         // Dropped immediately after writing: `op` reads the template to EOF,
         // so leaving the pipe open would hang until the timeout.
@@ -291,7 +299,7 @@ fn run_op_raw(
         if let Err(e) = written {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("could not send the item to the 1Password CLI: {e}"));
+            return Err(format!("could not send input to the 1Password CLI: {e}"));
         }
     }
 
@@ -311,15 +319,11 @@ fn run_op_raw(
         }
     };
 
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        let _ = pipe.read_to_string(&mut stdout);
-    }
-    if let Some(mut pipe) = child.stderr.take() {
-        let _ = pipe.read_to_string(&mut stderr);
-    }
-    Ok((status, stdout, stderr))
+    let read = |pipe: JoinHandle<String>| {
+        pipe.join()
+            .map_err(|_| "could not read the 1Password CLI's answer".to_string())
+    };
+    Ok((status, read(stdout)?, read(stderr)?))
 }
 
 /// Reads the value of each `op://` reference, in order, with one `op inject`

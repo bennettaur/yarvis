@@ -6,13 +6,12 @@
 //! saved, and an error names the line and key but never quotes the value.
 
 const MAX_TEMPLATE_BYTES: usize = 20_000;
-/// Keeps `op`'s output inside a pipe buffer (see `onepassword::run_op`).
 const MAX_REFERENCES: usize = 100;
 const MAX_PATH_BYTES: usize = 200;
 
 pub const DEFAULT_ENV_PATH: &str = ".env";
 /// A week.
-pub const MAX_TTL_MINUTES: i32 = 7 * 24 * 60;
+const MAX_TTL_MINUTES: i32 = 7 * 24 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Line {
@@ -87,7 +86,8 @@ impl EnvTemplate {
     }
 }
 
-/// An error starts with what follows "line N".
+/// The caller puts "env template line N" right before an error, so each starts
+/// with a space.
 fn parse_line(line: &str) -> Result<Line, String> {
     let line = line.trim();
     if line.is_empty() {
@@ -96,7 +96,9 @@ fn parse_line(line: &str) -> Result<Line, String> {
     let commented = line.starts_with('#');
     let body = line.trim_start_matches('#').trim();
     let Some((name, value)) = split_assignment(body) else {
-        return if commented {
+        // `# api-key=…` isn't a variable, but the text after `=` can still be
+        // a secret.
+        return if commented && !body.contains('=') {
             Ok(Line::Text(line.to_string()))
         } else {
             Err(" isn't KEY=op://vault/item/field".into())
@@ -169,14 +171,17 @@ fn quote(value: &str) -> Option<String> {
     if value.contains('\0') {
         return None;
     }
-    if !value.contains('\'') {
+    // Some dotenv libraries read `\\` and `\'` as escapes inside single quotes.
+    let escapes = value.contains(r"\\") || value.ends_with('\\');
+    if !value.contains('\'') && !escapes {
         return Some(format!("'{value}'"));
     }
     (!value.contains(['"', '\\', '$', '`'])).then(|| format!("\"{value}\""))
 }
 
-/// Checks where a filled file goes. `files::resolve_new_in_worktree` is the
-/// boundary; this keeps the saved path plain enough to hand to git.
+/// Checks where a filled file goes. `files::resolve_new_in_worktree` is what
+/// keeps the write inside the worktree. This only keeps the saved path plain
+/// enough to hand to git.
 pub fn check_env_path(path: &str) -> Result<(), String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/');
     let valid = path.len() <= MAX_PATH_BYTES
@@ -242,8 +247,10 @@ mod tests {
             assert!(error.contains("line 2 (API_KEY)"), "{line}: {error}");
             assert!(!error.contains("hunter2"), "{error}");
         }
-        let error = EnvTemplate::parse("hunter2").unwrap_err();
-        assert!(!error.contains("hunter2"), "{error}");
+        for line in ["hunter2", "# api-key=hunter2"] {
+            let error = EnvTemplate::parse(&format!("OK=op://a/b/c\n{line}")).unwrap_err();
+            assert!(!error.contains("hunter2"), "{error}");
+        }
         assert!(EnvTemplate::parse("# nothing here").is_err());
     }
 
@@ -255,6 +262,9 @@ mod tests {
         assert_eq!(quote("it's").unwrap(), "\"it's\"");
         assert_eq!(quote("it's $HOME"), None);
         assert_eq!(quote("a\0b"), None);
+        assert_eq!(quote(r"a\b").unwrap(), r"'a\b'");
+        assert_eq!(quote(r"a\\b"), None);
+        assert_eq!(quote("ab\\"), None);
     }
 
     #[test]

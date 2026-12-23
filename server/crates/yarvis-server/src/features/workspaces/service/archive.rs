@@ -35,7 +35,7 @@ use crate::features::issues::service::{
 use crate::features::workspaces::agent_sessions::{
     ARCHIVED_END_REASON, end_workspace_agent_sessions,
 };
-use crate::features::workspaces::env_file::remove_recorded;
+use crate::features::workspaces::env_file::remove_env_file_for_archive;
 use crate::features::workspaces::integrity::{
     IntegrityFinding, check_repo_integrity, describe_findings,
 };
@@ -619,9 +619,10 @@ async fn tear_down_repo(
     let git = ws.git();
     let _lock = ws.repo_locks().lock(&wr.repo_id.to_string()).await;
     // First, so the secrets go even when a dirty worktree stops the teardown.
-    // Logged, not returned: the worktree's removal takes the file with it.
+    // Logged, not returned: the worktree's removal takes the file with it, and
+    // the row stays when it doesn't, so the workspace still offers to remove it.
     if let Ok(db) = state.db.pool()
-        && let Err(e) = remove_recorded(db, wr.id, &wr.worktree_path).await
+        && let Err(e) = remove_env_file_for_archive(db, wr.id, &wr.worktree_path).await
     {
         tracing::warn!("[workspaces] couldn't remove the env file before archive: {e}");
     }

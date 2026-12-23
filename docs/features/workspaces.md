@@ -66,19 +66,22 @@ export DATABASE_URL="{{ op://Dev/my-service/database/url }}"
 - Each value has to be one 1Password
   [secret reference](https://www.1password.dev/cli/secret-reference-syntax/).
   Yarvis refuses to save anything else, such as a plain value or a reference
-  inside a longer string, so a secret can't end up in the template. Plain
-  settings like a port belong in the run script or a committed file. A `$VAR`
-  in a reference is refused too.
+  inside a longer string. That covers commented-out variables too. Any other
+  comment is saved as written, so keep secrets out of comments. Plain settings
+  like a port belong in the run script or a committed file.
+- Names in a reference can hold letters, digits, spaces, `-`, `_` and `.`. For
+  a vault or item with anything else in its name, use its ID.
 - **Env file path** is where the file goes in the worktree. The default is
-  `.env`.
+  `.env`. The folder it names has to exist already.
 - **Remove env file after (minutes)** is an optional time limit, up to a week.
 
 You need the 1Password CLI, set up as in
 [Configuration](../configuration.md#1password-instead-of-the-keychain).
 Where Yarvis keeps its own secrets doesn't matter.
 
-In the workspace, press **Fill .env** beside the repo. 1Password asks you to
-approve, then Yarvis writes the file. Nothing is read from 1Password until
+In the workspace, press **Fill .env** beside the repo (the button names
+your path). 1Password asks you to approve, on the machine the server runs on,
+and Yarvis waits up to a minute for that. Then it writes the file. Nothing is read from 1Password until
 you press it, and the assistant has no tool that does it. **Refill** reads the
 values again, and **Remove secrets** deletes the file.
 
@@ -93,16 +96,21 @@ What Yarvis does about it:
 - Git has to ignore the path. If it doesn't, or the file is tracked, Yarvis
   refuses and asks you to add it to `.gitignore`.
 - A file that is already there and that Yarvis didn't write is never
-  overwritten. Yarvis knows its own file by the first line. Don't add your own
-  lines to that file: a refill replaces it.
+  overwritten or deleted. Yarvis knows its own file by the first line. If that
+  line changes, Yarvis leaves the file alone and says so when you press
+  **Remove secrets**, and deleting it is up to you. Don't add your own lines
+  below it: a refill or a removal takes them too.
 - Archiving removes the file first, even when the archive then stops on
   uncommitted work. A file past its time limit is removed within about a
-  minute, or when Yarvis next starts if it wasn't running.
+  minute. That can take longer while another
+  [background job](scheduled-jobs.md#background-jobs-that-ship-with-the-app) is
+  running, and waits for the next start if Yarvis wasn't running.
 
-Values are quoted so dotenv libraries and `source .env` read them back
-unchanged. A value that holds a single quote together with a double quote,
-backslash, `$` or backtick can't be written safely, and Yarvis says which
-variable it was. `docker run --env-file` doesn't strip quotes, so it sees them
+Values are quoted so dotenv libraries and `source .env` read them back. A few
+can't be written in a way they all agree on, and Yarvis says which variable it
+was: a value that ends in a backslash or has two in a row, or one that holds a
+single quote together with a double quote, backslash, `$` or backtick. Vite and
+Next.js replace `$NAME` inside any value, quoted or not. `docker run --env-file` doesn't strip quotes, so it sees them
 as part of the value.
 
 Only the repo's own worktree is filled, not worktrees an agent added beside
@@ -1166,6 +1174,9 @@ archive stops on a worktree, nothing is closed yet; the dialog lists the issues
 again when you retry. Closing an issue that's already closed changes nothing, so
 a retry is safe. Archiving from chat closes them the same way, unless you tell
 the assistant which to leave open.
+
+An env file [filled in from 1Password](#secrets-from-1password) goes first, even
+if the archive then stops.
 
 A worktree with uncommitted work won't remove. The workspace stays in
 "archiving" with that repo's error. Reopen the dialog to see it, and use

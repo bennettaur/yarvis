@@ -18,7 +18,7 @@ use yarvis_git::{GitError, file_diff, list_changed_files, list_files};
 
 use super::agent_sessions::{STOPPED_END_REASON, end_workspace_agent_sessions};
 use super::claude_session::agent_tab_session_key;
-use super::env_file::is_filled_env_file;
+use super::env_file::{is_filled_env_file, patch_shows_filled_file};
 use super::files::{
     FILLED_SECRETS, MAX_FILE_BYTES, WorktreeFile, WriteResult, has_control_characters,
     read_worktree_file, write_worktree_file,
@@ -159,17 +159,29 @@ async fn diff_route(
         .filter(|p| !p.is_empty())
         .ok_or_else(|| ApiError::bad_request("path query parameter is required"))?
         .to_string();
+    check_worktree_path(&path)?;
+    // git takes `./.env` for `.env`, which the check below wouldn't match.
+    if path.split('/').any(|s| s == ".") || path.contains("//") {
+        return Err(ApiError::bad_request("path must be a plain relative path"));
+    }
     let target = target(&state, &wr_id, query.get("worktree")).await?;
     let git = state.workspaces.git();
     // A filled env file is ignored by git when it is written, but the ignore
     // rule can go away afterwards.
-    if is_filled_env_file(&target.path, &path) {
+    let (dir, name) = (target.path.clone(), path.clone());
+    let filled = tokio::task::spawn_blocking(move || is_filled_env_file(&dir, &name))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    if filled {
         return Err(ApiError::bad_request(FILLED_SECRETS));
     }
     let base = worktree_diff_base(git, &target).await.map_err(git_error)?;
     let patch = file_diff(git, &target.path, &base, &path)
         .await
         .map_err(git_error)?;
+    if patch_shows_filled_file(&patch) {
+        return Err(ApiError::bad_request(FILLED_SECRETS));
+    }
     Ok(Json(json!({ "path": path, "patch": patch })))
 }
 

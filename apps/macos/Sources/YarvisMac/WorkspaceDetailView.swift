@@ -198,7 +198,7 @@ private struct RepoChip: View {
                         .controlSize(.small)
                         .help(script)
                 }
-                if model.detail?.status == "active" { EnvControl(model: model, repo: repo) }
+                EnvControl(model: model, repo: repo, canFill: model.detail?.status == "active")
             }
             if repo.status == "error" {
                 Button("Setup log") { model.openTab(.setupLog(repo: repo.id)) }
@@ -218,23 +218,24 @@ private struct RepoChip: View {
 private struct EnvControl: View {
     let model: WorkspaceDetailModel
     let repo: WorkspaceRepoDetail
-    @State private var filling: Bool?
+    let canFill: Bool
+    @State private var running: WorkspaceDetailModel.EnvAction?
     @State private var error: String?
 
     var body: some View {
         if let file = repo.envFile {
             Text("\(file.path) filled\(expiry(file))").font(.caption).foregroundStyle(.secondary)
         }
-        if let label = envFillLabel(repo) {
-            Button(filling == true ? "Waiting for 1Password…" : label) { run(fill: true) }
+        if canFill, let label = envFillLabel(repo) {
+            Button(running == .fill ? "Waiting for 1Password…" : label) { run(.fill) }
                 .buttonStyle(.borderless).controlSize(.small)
-                .disabled(filling != nil)
+                .disabled(running != nil)
                 .help("Reads this repo's env template from 1Password and writes it into the worktree. Anything running there, coding agents included, can read the file.")
         }
-        if repo.isReady && repo.envFile != nil {
-            Button(filling == false ? "Removing…" : "Remove secrets") { run(fill: false) }
+        if repo.envFile != nil {
+            Button(running == .remove ? "Removing…" : "Remove secrets") { run(.remove) }
                 .buttonStyle(.borderless).controlSize(.small)
-                .disabled(filling != nil)
+                .disabled(running != nil)
         }
         if let error { Text(error).font(.caption).foregroundStyle(.red) }
     }
@@ -244,12 +245,12 @@ private struct EnvControl: View {
         return ", removed " + at.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 
-    private func run(fill: Bool) {
-        filling = fill
+    private func run(_ action: WorkspaceDetailModel.EnvAction) {
+        running = action
         error = nil
         Task {
-            defer { filling = nil }
-            error = await model.changeEnv(repo: repo.id, fill: fill)
+            defer { running = nil }
+            error = await model.changeEnv(repo: repo.id, action)
         }
     }
 }

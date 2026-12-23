@@ -173,6 +173,7 @@ pub fn resolve_new_in_worktree(
             "path must not contain control characters",
         ));
     }
+    // `/name` splits to an empty folder too, which `resolve_in_worktree` refuses.
     let folder = if folder.is_empty() && !path.starts_with('/') {
         std::fs::canonicalize(worktree_path)
             .map_err(|_| WorktreeFileError::not_found("worktree not found"))?

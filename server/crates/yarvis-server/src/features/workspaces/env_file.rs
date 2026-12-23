@@ -11,7 +11,7 @@
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -73,19 +73,44 @@ pub fn is_filled_env_file(worktree: &Path, path: &str) -> bool {
         .is_some_and(|head| holds_filled_secrets(&head))
 }
 
-/// Deletes the file at `path` when it carries `marker`. False when another
-/// file is there, which stays.
-fn remove_marked(worktree: &Path, path: &str, marker: Uuid) -> Result<bool, String> {
-    let Ok(full) = resolve_new_in_worktree(worktree, path) else {
-        // The worktree or the file's folder is gone, and the file with it.
-        return Ok(true);
+/// Whether a diff holds a filled file's first line. Backs up
+/// [`is_filled_env_file`] for a path git reads differently than Yarvis does.
+pub fn patch_shows_filled_file(patch: &str) -> bool {
+    patch
+        .lines()
+        .filter_map(|line| line.get(1..)?.strip_prefix(HEADER))
+        .any(|marker| Uuid::parse_str(marker.trim_end()).is_ok())
+}
+
+/// What became of a file Yarvis recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recorded {
+    Gone,
+    /// The file there doesn't start with Yarvis's line, so it is left alone.
+    /// It may still hold the secrets.
+    Changed,
+}
+
+/// Deletes the file at `path` when it carries `marker`. An error means the
+/// file may still be there.
+fn remove_marked(worktree: &Path, path: &str, marker: Uuid) -> Result<Recorded, String> {
+    let full = match resolve_new_in_worktree(worktree, path) {
+        Ok(full) => full,
+        Err(e) => {
+            return match std::fs::symlink_metadata(worktree.join(path)) {
+                Err(io) if matches!(io.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                    Ok(Recorded::Gone)
+                }
+                _ => Err(format!("could not remove {path}: {}", e.message)),
+            };
+        }
     };
     match read_head(&full).map_err(|e| format!("could not check {path}: {e}"))? {
-        None => Ok(true),
+        None => Ok(Recorded::Gone),
         Some(head) if head == header_line(marker).as_bytes() => std::fs::remove_file(&full)
-            .map(|()| true)
+            .map(|()| Recorded::Gone)
             .map_err(|e| format!("could not remove {path}: {e}")),
-        Some(_) => Ok(false),
+        Some(_) => Ok(Recorded::Changed),
     }
 }
 
@@ -148,8 +173,8 @@ async fn env_file_row(db: &PgPool, wr_id: Uuid) -> sqlx::Result<Option<Workspace
         .await
 }
 
-/// The workspace repo's worktree path, refused unless the workspace is open
-/// and its checkout is on this machine.
+/// The registered repo's id and the worktree path of a workspace repo, refused
+/// unless the workspace is open and its checkout is on this machine.
 async fn ready_worktree(
     db: &PgPool,
     workspace_id: Uuid,
@@ -177,6 +202,28 @@ async fn ready_worktree(
     Ok((wr.repo_id, wr.worktree_path))
 }
 
+/// Refuses to go on when a file Yarvis didn't write is at `path`.
+async fn check_free(
+    worktree: &str,
+    path: &str,
+    previous: Option<WorkspaceEnvFile>,
+) -> WorkspaceResult<()> {
+    let (worktree, path) = (PathBuf::from(worktree), path.to_string());
+    blocking(move || {
+        let full = resolve_new_in_worktree(&worktree, &path).map_err(|e| e.message)?;
+        let head = read_head(&full).map_err(|e| format!("could not check {path}: {e}"))?;
+        let ours = previous
+            .filter(|p| p.path == path)
+            .map(|p| header_line(p.marker).into_bytes());
+        if head.is_none() || head == ours {
+            Ok(())
+        } else {
+            Err(not_ours(&path))
+        }
+    })
+    .await
+}
+
 /// Reads the repo's template from 1Password and writes its env file into the
 /// worktree, replacing the one Yarvis wrote before. A failed read leaves that
 /// one in place.
@@ -200,20 +247,7 @@ pub async fn fill_env_file(
 
     // Checked before 1Password is asked, so a refusal costs no Touch ID prompt.
     check_ignored(git, Path::new(&worktree), &path).await?;
-    let previous = env_file_row(db, wr_id).await?;
-    let (dir, target) = (worktree.clone(), path.clone());
-    blocking(move || {
-        let full = resolve_new_in_worktree(Path::new(&dir), &target).map_err(|e| e.message)?;
-        let head = read_head(&full).map_err(|e| format!("could not check {target}: {e}"))?;
-        let ours =
-            |p: WorkspaceEnvFile| p.path == target && head == Some(header_line(p.marker).into());
-        if head.is_none() || previous.is_some_and(ours) {
-            Ok(())
-        } else {
-            Err(not_ours(&target))
-        }
-    })
-    .await?;
+    check_free(&worktree, &path, env_file_row(db, wr_id).await?).await?;
 
     let op_bin = state.workspaces.op_bin();
     let marker = Uuid::new_v4();
@@ -224,16 +258,21 @@ pub async fn fill_env_file(
     })
     .await?;
 
-    // The lock archive's teardown takes. The state is read again under it,
-    // since the workspace may have been archived during the prompt.
+    // Archive's teardown takes this lock too. The state is read again under
+    // it, since the workspace may have been archived during the prompt.
     let _lock = state
         .workspaces
         .repo_locks()
         .lock(&repo_id.to_string())
         .await;
+    let _row_lock = lock_env_file(db, wr_id).await?;
     let (_, worktree) = ready_worktree(db, workspace_id, wr_id).await?;
     check_ignored(git, Path::new(&worktree), &path).await?;
-    remove_recorded(db, wr_id, &worktree).await?;
+    if let Some(old) = env_file_row(db, wr_id).await?
+        && remove_file_and_row(db, &old, &worktree).await? == Recorded::Changed
+    {
+        return Err(WorkspaceError::invalid(changed(&old.path)));
+    }
     let expires_at = repo
         .env_ttl_minutes
         .map(|m| Utc::now() + chrono::Duration::minutes(m.into()));
@@ -251,37 +290,74 @@ pub async fn fill_env_file(
     .await?;
     let written = blocking(move || write_new(Path::new(&worktree), &path, &text)).await;
     if let Err(e) = written {
-        forget(db, wr_id).await?;
+        delete_row(db, &row).await?;
         return Err(e);
     }
     Ok(row)
 }
 
-async fn forget(db: &PgPool, wr_id: Uuid) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM workspace_env_files WHERE workspace_repo_id = $1")
-        .bind(wr_id)
+/// Held while a repo's file and row change together, since another instance on
+/// this database has repo locks of its own. Released when it is dropped.
+async fn lock_env_file(
+    db: &PgPool,
+    wr_id: Uuid,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("env-file:{wr_id}"))
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+async fn delete_row(db: &PgPool, row: &WorkspaceEnvFile) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM workspace_env_files WHERE marker = $1")
+        .bind(row.marker)
         .execute(db)
         .await?;
     Ok(())
 }
 
-/// Removes the env file Yarvis wrote for a workspace repo, if any. The caller
-/// holds the repo's lock. A file that replaced it stays.
-pub async fn remove_recorded(db: &PgPool, wr_id: Uuid, worktree: &str) -> WorkspaceResult<()> {
-    let Some(row) = env_file_row(db, wr_id).await? else {
-        return Ok(());
-    };
-    let dir = worktree.to_string();
-    let removed = blocking(move || remove_marked(Path::new(&dir), &row.path, row.marker)).await?;
-    if !removed {
-        tracing::warn!(
-            "[workspaces] the env file of workspace repo {wr_id} was replaced by another file, which stays"
-        );
+/// Removes a recorded file, and its row once the file is gone. The caller
+/// holds [`lock_env_file`].
+async fn remove_file_and_row(
+    db: &PgPool,
+    row: &WorkspaceEnvFile,
+    worktree: &str,
+) -> WorkspaceResult<Recorded> {
+    let (dir, path, marker) = (PathBuf::from(worktree), row.path.clone(), row.marker);
+    let outcome = blocking(move || remove_marked(&dir, &path, marker)).await?;
+    if outcome == Recorded::Gone {
+        delete_row(db, row).await?;
     }
-    Ok(forget(db, wr_id).await?)
+    Ok(outcome)
 }
 
-/// The user's request to remove a filled env file now.
+fn changed(path: &str) -> String {
+    format!(
+        "{path} was changed since Yarvis filled it in, so Yarvis left it there. Delete it yourself if it still holds secrets"
+    )
+}
+
+/// Removes the env file Yarvis wrote for a workspace repo that is being torn
+/// down, if any. The caller holds the repo's lock.
+pub async fn remove_env_file_for_archive(
+    db: &PgPool,
+    wr_id: Uuid,
+    worktree: &str,
+) -> WorkspaceResult<()> {
+    let _row_lock = lock_env_file(db, wr_id).await?;
+    if let Some(row) = env_file_row(db, wr_id).await?
+        && remove_file_and_row(db, &row, worktree).await? == Recorded::Changed
+    {
+        return Err(WorkspaceError::invalid(changed(&row.path)));
+    }
+    Ok(())
+}
+
+/// The user's request to remove a filled env file now. A changed file is left
+/// and reported once: its row goes, so the user can fill again after dealing
+/// with it.
 pub async fn remove_env_file(
     state: &AppState,
     workspace_id: Uuid,
@@ -297,11 +373,20 @@ pub async fn remove_env_file(
         .repo_locks()
         .lock(&wr.repo_id.to_string())
         .await;
-    remove_recorded(db, wr_id, &wr.worktree_path).await
+    let _row_lock = lock_env_file(db, wr_id).await?;
+    let Some(row) = env_file_row(db, wr_id).await? else {
+        return Ok(());
+    };
+    if remove_file_and_row(db, &row, &wr.worktree_path).await? == Recorded::Changed {
+        delete_row(db, &row).await?;
+        return Err(WorkspaceError::invalid(changed(&row.path)));
+    }
+    Ok(())
 }
 
-/// Removes every env file past its time limit. One that can't be removed
-/// keeps its row, so the next run tries again.
+/// Removes every env file past its time limit. One that can't be removed, or
+/// was changed, keeps its row: the workspace goes on showing it, and the next
+/// run tries again.
 async fn remove_expired(state: &AppState) -> Result<JobResult, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let expired: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
@@ -313,28 +398,32 @@ async fn remove_expired(state: &AppState) -> Result<JobResult, String> {
     .await
     .map_err(|e| e.to_string())?;
     let mut failed = Vec::new();
-    let total = expired.len();
+    let mut removed = 0;
     for (wr_id, repo_id, worktree) in expired {
         let _lock = state
             .workspaces
             .repo_locks()
             .lock(&repo_id.to_string())
             .await;
+        let _row_lock = lock_env_file(db, wr_id).await.map_err(|e| e.to_string())?;
         // Read again under the lock: a refill during the wait has a new limit.
         let due = env_file_row(db, wr_id)
             .await
             .map_err(|e| e.to_string())?
-            .is_some_and(|f| f.expires_at.is_some_and(|at| at.0 <= Utc::now()));
-        if due && let Err(e) = remove_recorded(db, wr_id, &worktree).await {
-            failed.push(format!("{worktree}: {e}"));
+            .filter(|f| f.expires_at.is_some_and(|at| at.0 <= Utc::now()));
+        let Some(row) = due else { continue };
+        match remove_file_and_row(db, &row, &worktree).await {
+            Ok(Recorded::Gone) => removed += 1,
+            Ok(Recorded::Changed) => failed.push(format!("{worktree}: {}", changed(&row.path))),
+            Err(e) => failed.push(format!("{worktree}: {e}")),
         }
     }
     if !failed.is_empty() {
         return Err(failed.join("; "));
     }
     Ok(JobResult {
-        detail: (total > 0).then(|| format!("removed {total} expired env file(s)")),
-        skipped: total == 0,
+        detail: (removed > 0).then(|| format!("removed {removed} expired env file(s)")),
+        skipped: removed == 0,
         ..JobResult::default()
     })
 }
