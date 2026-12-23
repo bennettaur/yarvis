@@ -12,6 +12,8 @@
 //! - The decision model: judged against the user's own words for this run,
 //!   the call fits and is neither risky nor destructive.
 //!
+//! A tool with a call already waiting for the user is left to them.
+//!
 //! Only MCP tools, as with chat auto mode: a built-in that asks is one whose
 //! answer must come from the user.
 
@@ -99,6 +101,17 @@ pub async fn user_approved_before(db: &PgPool, tool: &str, args: &Value) -> sqlx
         && latest.iter().all(|c| c.as_deref() == Some("approve")))
 }
 
+/// Any call to the tool counts, since a retry can word its arguments differently.
+async fn has_open_approval(db: &PgPool, tool: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM heads_down_questions
+         WHERE kind = 'approval' AND status = 'open' AND action = $1)",
+    )
+    .bind(tool)
+    .fetch_one(db)
+    .await
+}
+
 /// The decision model calls, replaceable so a test needs no model.
 #[async_trait]
 pub trait ReviewDeps: Send + Sync {
@@ -181,7 +194,8 @@ impl AutoApproveCall {
 
 /// The decision model's reason when it may approve this call, or `None` when
 /// the user must be asked: auto approval off, no usable decision model, no
-/// precedent, or anything short of a clear yes.
+/// precedent, a call to the same tool already waiting for the user, or
+/// anything short of a clear yes.
 pub async fn auto_approve_reason(
     ctx: &PassReviewContext,
     call: &AutoApproveCall,
@@ -198,6 +212,11 @@ pub async fn auto_approve_reason(
     };
     // Precedent first: it is a local query, and without it there is nothing to ask the model.
     if !user_approved_before(&ctx.db, &call.tool, &call.args).await? {
+        return Ok(None);
+    }
+    // The user's messages are part of what the review judges, so a "yes" sent
+    // while a call to this tool waits for them would act as their approval.
+    if has_open_approval(&ctx.db, &call.tool).await? {
         return Ok(None);
     }
     let review = ReviewCall {
