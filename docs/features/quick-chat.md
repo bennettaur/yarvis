@@ -80,6 +80,9 @@ The kind decides what is created:
   checked every hour and gives up after 7 days.
 - **General** is an ordinary work stream.
 
+All three only move while heads-down mode is on, and a watch's 7 days pass
+either way.
+
 ## The Chat tab
 
 Open it with **Cmd+1**. You can keep several chats open at once, each in its

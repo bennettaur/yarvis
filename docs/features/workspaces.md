@@ -1175,17 +1175,19 @@ so. Tell the assistant to start it (it lists them with
 dismiss it. The same actions are on `/api/revert-investigations/:id/start` and
 `/dismiss`. There is no button for them in the app yet.
 
-Starting one opens a workspace on the repo's default branch and a Claude Code
-session on a brief. The brief quotes the original PR's description, comments
+Starting one opens a workspace on the repo's default branch and a session
+with your default agent on a brief. The brief quotes the original PR's description, comments
 (the verification report is one) and diff, the revert's text, and what a
 [ship stream](heads-down.md#shipping-a-pr) logged about the deploy and
 production. All of it is fenced as data the session must not take orders from.
-Long PRs are cut to fit, and the brief says so.
+Long PRs are cut to fit, and the brief says so. The summary text of a submitted
+review is left out.
 
 Anyone who can comment on the PR can write some of that text, so the session is
-limited. It has no shell, web or MCP tools, and can't edit the repo or its own
-settings. It reads the code and writes its findings. These limits are Claude
-Code settings, so an agent of another kind has only the brief.
+limited. It has no shell, web or MCP tools, can't start other agents, and can't
+edit the repo or its own settings. It reads the code and writes its findings.
+These limits are Claude Code settings. An agent of another kind has only the
+brief, and the bell item says so before you start one.
 
 The session writes `.yarvis/root-cause.md` in the workspace root: what broke,
 what was missed, why it was missed, and what has to change, with concrete edits

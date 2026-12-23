@@ -100,11 +100,17 @@ async fn saves_how_many_prs_stay_ready_and_keeps_the_hand_edited_settings() {
         json!({ "maxConcurrentVerifications": 3, "sizeTiers": { "smallMaxLines": 9 }, "maxReady": 8 })
     );
 
+    for edge in [1, 50] {
+        let (status, _) = api
+            .call("PATCH", path, Some(json!({ "maxReady": edge })))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{edge}");
+    }
     for refused in [json!(0), json!(51), json!("8")] {
         let (status, _) = api
             .call("PATCH", path, Some(json!({ "maxReady": refused })))
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     }
-    assert_eq!(api.get(path).await.1["maxReady"], 8);
+    assert_eq!(api.get(path).await.1["maxReady"], 50);
 }

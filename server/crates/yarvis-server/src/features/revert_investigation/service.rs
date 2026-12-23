@@ -19,7 +19,8 @@ use yarvis_forge::types::pr::{AllPrFiles, PrDetail, PrRef, ReviewComment};
 
 use super::detect::{reverted_pr_number, reverted_sha_of};
 use super::prompt::{
-    InvestigationSeed, MAX_TEXT, PrRecord, ROOT_CAUSE_FILE, RevertKind, build_investigation_prompt,
+    InvestigationSeed, MAX_TEXT, PrFilePatch, PrRecord, ROOT_CAUSE_FILE, RevertKind,
+    build_investigation_prompt,
 };
 use crate::AppState;
 use crate::features::attention::nav_target::{AttentionNavTarget, pr_nav_target};
@@ -40,10 +41,13 @@ use crate::settings::SectionUpdate;
 
 const SETTINGS_KEY: &str = "revertInvestigation";
 
-/// Claude Code tools an investigation starts without: everything that runs a
-/// command or reaches outside the machine, since its brief quotes text anyone
-/// could have written. It keeps the read tools, and Write for its findings.
-const INVESTIGATOR_DENIED_TOOLS: [&str; 9] = [
+/// Claude Code tools an investigation starts without: the ones that run a
+/// command, reach outside the machine or start another agent, since its brief
+/// quotes text anyone could have written. It keeps the read tools, and Write
+/// for its findings. A write outside the workspace is left to the session's
+/// permission mode, which asks by default.
+const INVESTIGATOR_DENIED_TOOLS: [&str; 10] = [
+    "Agent",
     "Bash",
     "Monitor",
     "NotebookEdit",
@@ -197,10 +201,10 @@ fn record_of(detail: PrDetail, files: AllPrFiles) -> PrRecord {
         comments: comments.into_iter().map(|(_, text)| text).collect(),
         files: files
             .files
-            .iter()
-            .map(|f| {
-                let patch = f.patch.as_deref().unwrap_or("(no patch)");
-                format!("{} ({})\n{patch}", f.filename, f.status)
+            .into_iter()
+            .map(|f| PrFilePatch {
+                name: format!("{} ({})", f.filename, f.status),
+                patch: f.patch.unwrap_or_else(|| "(no patch)".into()),
             })
             .collect(),
         incomplete,
@@ -334,9 +338,11 @@ pub async fn deploy_notes_for(
     Ok(ships.iter().find_map(|ship| after_merge_notes(ship)))
 }
 
+const OLDER_LEFT_OUT: &str = "(older lines left out)";
+
 fn after_merge_notes(ship: &WorkStreamShip) -> Option<String> {
     let mut lines = Vec::new();
-    let mut left = MAX_TEXT;
+    let mut left = MAX_TEXT - OLDER_LEFT_OUT.len() - 1;
     for entry in ship.log.iter().rev() {
         if !AFTER_MERGE_STAGES.contains(&entry.stage) {
             continue;
@@ -344,6 +350,7 @@ fn after_merge_notes(ship: &WorkStreamShip) -> Option<String> {
         let line = format!("{} {}: {}", entry.at, stage_label(entry.stage), entry.text);
         let length = line.chars().count() + 1;
         if length > left {
+            lines.push(OLDER_LEFT_OUT.into());
             break;
         }
         left -= length;
@@ -590,7 +597,7 @@ async fn record_candidate(
         // A start that failed falls back to asking, so the revert isn't left
         // with no item.
         if !matches!(started, Some(Ok(_))) {
-            ask_to_investigate(db, repo, &row)
+            ask_to_investigate(state, db, repo, &row)
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -610,14 +617,22 @@ async fn record_candidate(
 }
 
 async fn ask_to_investigate(
+    state: &AppState,
     db: &PgPool,
     repo: &Repo,
     row: &RevertInvestigation,
 ) -> sqlx::Result<()> {
+    let session = if default_harness_takes_denied_tools(state) {
+        "a Claude Code session, with no shell, web or MCP tools, that writes up what was missed. Nothing is posted anywhere."
+    } else {
+        "a session with your default agent that writes up what was missed. That agent isn't Claude Code, so Yarvis can't limit its tools, and the brief quotes PR comments other people wrote."
+    };
     raise_attention(
         db,
         RaiseAttention {
-            body: Some("Ask Yarvis to start the revert investigation. It opens a workspace and a Claude Code session that writes up what was missed. Nothing is posted anywhere.".into()),
+            body: Some(format!(
+                "Ask Yarvis to start the revert investigation. It opens a workspace and {session}"
+            )),
             nav_target: Some(pr_nav_target(&PrRef::Github {
                 owner: repo.owner.clone(),
                 repo: repo.repo.clone(),
@@ -972,7 +987,11 @@ mod tests {
                 "2026-11-03T00:00:00Z bot: Verification report",
             ]
         );
-        assert_eq!(record.files, ["src/x.rs (added)\n+let x = 1;"]);
+        let file = &record.files[0];
+        assert_eq!(
+            (file.name.as_str(), file.patch.as_str()),
+            ("src/x.rs (added)", "+let x = 1;")
+        );
         assert!(record.incomplete, "a cut-off thread counts as incomplete");
     }
 }

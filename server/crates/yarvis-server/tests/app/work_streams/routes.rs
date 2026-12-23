@@ -249,7 +249,10 @@ async fn saves_a_watch_task_as_a_watch_for_its_focus_or_its_title() {
         assert_eq!(stream["kind"], "watch");
         assert_eq!(stream["watchCondition"], condition);
         assert_eq!(stream["watchEveryMinutes"], 60);
-        assert!(stream["expiresAt"].is_string());
+        let expires_at: chrono::DateTime<chrono::Utc> =
+            stream["expiresAt"].as_str().unwrap().parse().unwrap();
+        let days = (expires_at - chrono::Utc::now()).num_minutes() as f64 / 1440.0;
+        assert!((days - 7.0).abs() < 0.1, "{days}");
         assert_eq!(stream["ship"], Value::Null);
         assert_eq!(stream["links"].as_array().unwrap().len(), 1);
     }

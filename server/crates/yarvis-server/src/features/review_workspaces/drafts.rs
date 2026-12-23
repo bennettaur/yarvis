@@ -201,8 +201,9 @@ async fn sync_locked(
     Ok(())
 }
 
-/// The drafts on any PR the reviewer accepted, edited or dropped since `since`,
-/// newest first.
+/// The drafts on any PR the reviewer accepted, edited or dropped that changed
+/// since `since`, newest first. Posting a draft or finding it out of date also
+/// counts as a change, so one decided earlier can come back.
 pub async fn decided_drafts_since(
     db: &PgPool,
     since: Timestamp,

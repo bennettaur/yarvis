@@ -12,7 +12,7 @@ use yarvis_forge::github::{BranchCommit, RevertPr};
 use yarvis_git::runner::{exit, stdout};
 use yarvis_git::{FakeGitRunner, GitRunResult};
 use yarvis_server::features::attention::service::{AttentionStatus, ListAttention, list_attention};
-use yarvis_server::features::revert_investigation::prompt::PrRecord;
+use yarvis_server::features::revert_investigation::prompt::{PrFilePatch, PrRecord};
 use yarvis_server::features::revert_investigation::service::{
     PrHeadline, RevertGithub, RevertInvestigation, RevertInvestigationSettings, StartDeps,
     detect_reverts, dismiss_investigation, list_investigations, save_revert_investigation_settings,
@@ -28,6 +28,7 @@ struct FakeGithub {
     revert_prs: Vec<RevertPr>,
     commits: Vec<BranchCommit>,
     prs_for_commit: Vec<i64>,
+    record_fails: bool,
 }
 
 impl FakeGithub {
@@ -43,6 +44,7 @@ impl FakeGithub {
             }],
             commits: Vec::new(),
             prs_for_commit: Vec::new(),
+            record_fails: false,
         }
     }
 }
@@ -88,11 +90,18 @@ impl RevertGithub for FakeGithub {
             author: self.author.clone(),
         })
     }
-    async fn pr_record(&self, _: &str, _: &str, _: i64) -> Result<PrRecord, String> {
+    async fn pr_record(&self, owner: &str, repo: &str, number: i64) -> Result<PrRecord, String> {
+        assert_eq!((owner, repo, number), ("acme", "widget", 12));
+        if self.record_fails {
+            return Err("GitHub is down".into());
+        }
         Ok(PrRecord {
             body: "Adds x to the widget".into(),
             comments: vec!["octocat on src/x.rs:3: is this safe?".into()],
-            files: vec!["src/x.rs (added)\n+let x = 1;".into()],
+            files: vec![PrFilePatch {
+                name: "src/x.rs (added)".into(),
+                patch: "+let x = 1;".into(),
+            }],
             incomplete: false,
         })
     }
@@ -373,7 +382,20 @@ mod start_investigation {
             .collect();
         let folder = std::path::Path::new(&worktree).file_name().unwrap();
         let repo_edits = format!("Edit(/{}/**)", folder.to_str().unwrap());
-        for rule in ["Bash", "WebFetch", "WebSearch", "mcp__*", &repo_edits] {
+        for rule in [
+            "Agent",
+            "Artifact",
+            "Bash",
+            "Edit(/.claude/**)",
+            "Monitor",
+            "NotebookEdit",
+            "RemoteTrigger",
+            "SendMessage",
+            "WebFetch",
+            "WebSearch",
+            "mcp__*",
+            &repo_edits,
+        ] {
             assert!(denied.contains(&rule), "{rule} not in {denied:?}");
         }
         // It still has to write the root cause.
@@ -505,7 +527,10 @@ mod auto_start {
             .unwrap();
         assert_eq!(s.only_row().await.status, "detected");
         assert!(s.started.lock().unwrap().is_empty());
-        assert_eq!(s.pending_attention().await.len(), 1);
+        let items = s.pending_attention().await;
+        assert_eq!(items.len(), 1);
+        let body = items[0]["body"].as_str().unwrap();
+        assert!(body.contains("can't limit its tools"), "{body}");
     }
 
     #[tokio::test]
@@ -546,6 +571,30 @@ mod auto_start {
 
 mod a_start_that_fails {
     use super::*;
+
+    #[tokio::test]
+    async fn makes_no_workspace_when_github_wont_return_the_original_pr() {
+        let s = setup().await;
+        detect_reverts(&s.api.state, since(), &octocat())
+            .await
+            .unwrap();
+        let id = s.only_row().await.id;
+        let failing = deps(FakeGithub {
+            record_fails: true,
+            ..FakeGithub::by("octocat")
+        });
+        let result = start_investigation(&s.api.state, id, &failing)
+            .await
+            .unwrap();
+        assert_eq!(result, Err("GitHub is down".into()));
+        assert_eq!(s.only_row().await.status, "detected");
+        assert_eq!(s.pending_attention().await.len(), 1);
+        let workspaces: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces")
+            .fetch_one(s.db())
+            .await
+            .unwrap();
+        assert_eq!(workspaces, 0);
+    }
 
     #[tokio::test]
     async fn goes_back_to_detected_so_it_can_be_retried() {
