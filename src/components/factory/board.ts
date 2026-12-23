@@ -1,13 +1,19 @@
 import {
+  currentTickets,
   type FactoryRequest,
   type FactoryRequestPurpose,
   type FactoryRun,
   type FactoryRunStatus,
   type FactoryStage,
+  type FactoryTicket,
+  hasManyTickets,
   isPaused,
 } from "../../lib/factory";
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import type { FactoryLine } from "../../lib/settings";
+
+/** A stable empty list, so a run with no open requests doesn't re-render. */
+export const NO_REQUESTS: FactoryRequest[] = [];
 
 /** The Factory board's columns, in the order a run moves through them. */
 export const BOARD_COLUMNS = [
@@ -71,27 +77,84 @@ const APP_REQUEST_LABEL: Partial<Record<FactoryRequestPurpose, string>> = {
 /** An `app` run has no ship stream: Yarvis merges it once the user approves
  *  and CI passes, so its label says which of those it waits on. */
 export function appPrLabel(run: FactoryRun): string {
-  const asked = run.openRequestPurpose ? APP_REQUEST_LABEL[run.openRequestPurpose] : undefined;
-  if (asked) return asked;
-  if (run.approvalReviewId === null) return "Waiting for your approval";
-  return run.prReadyAt === null ? "Approved, marking ready" : "Approved, merging once CI passes";
+  return appPrState(run.openRequestPurpose, run.approvalReviewId !== null, run.prReadyAt !== null);
 }
 
+function appPrState(
+  open: FactoryRequestPurpose | null | undefined,
+  approved: boolean,
+  markedReady: boolean,
+): string {
+  const asked = open ? APP_REQUEST_LABEL[open] : undefined;
+  if (asked) return asked;
+  if (!approved) return "Waiting for your approval";
+  return markedReady ? "Approved, merging once CI passes" : "Approved, marking ready";
+}
+
+/** False for a run in several repos, whose tickets may each wait on something
+ *  else. */
 function isAppPr(run: FactoryRun): boolean {
-  return run.status === "pr_open" && run.githubIdentity === "app";
+  return !hasManyTickets(run) && run.status === "pr_open" && run.githubIdentity === "app";
 }
 
 export function statusLabel(run: FactoryRun): string {
   if (run.status === "building" && run.stage) return STAGE_LABEL[run.stage];
   if (isAppPr(run)) return appPrLabel(run);
-  if (run.status === "pr_open" && run.shipStage) {
+  if (run.status === "pr_open" && run.shipStage && !hasManyTickets(run)) {
     return `Shipping (${SHIP_STAGE_LABEL[run.shipStage]})`;
   }
   return STATUS_LABEL[run.status];
 }
 
-/** The PR reviewer's latest round, once it has sent the PR back. */
+/** Where one ticket of a run with several repos is, given its open requests. */
+export function ticketLabel(ticket: FactoryTicket, open: FactoryRequest[] = NO_REQUESTS): string {
+  if (ticket.replaced) return `${STATUS_LABEL[endedStatus(ticket)]}, replaced`;
+  switch (ticket.status) {
+    case "waiting":
+      return "Waiting for the criteria";
+    case "build_queued":
+    case "build":
+    case "pr_review":
+      return STAGE_LABEL[ticket.status];
+    case "pr_open":
+      if (ticket.githubIdentity === "app") {
+        return appPrState(open[0]?.purpose, ticket.approved, ticket.markedReady);
+      }
+      return ticket.shipStage
+        ? `Shipping (${SHIP_STAGE_LABEL[ticket.shipStage]})`
+        : STATUS_LABEL.pr_open;
+    default:
+      return STATUS_LABEL[ticket.status];
+  }
+}
+
+function endedStatus(ticket: FactoryTicket): FactoryRunStatus {
+  return ticket.status === "closed" ? "closed" : "failed";
+}
+
+export function ticketClass(ticket: FactoryTicket): string {
+  switch (ticket.status) {
+    case "waiting":
+      return STATUS_CLASS.queued;
+    case "build_queued":
+    case "build":
+    case "pr_review":
+      return STATUS_CLASS.building;
+    default:
+      return STATUS_CLASS[ticket.status];
+  }
+}
+
+/** The PR reviewer's latest round, once it has sent the PR back. A run in
+ *  several repos has one only when every ticket still building is being fixed. */
 function fixRound(run: FactoryRun): number | null {
+  if (hasManyTickets(run)) {
+    const building = currentTickets(run).filter((t) => t.status === "build");
+    const rounds = building.map((t) =>
+      Math.max(0, ...run.prReviews.filter((r) => r.ticketId === t.id).map((r) => r.round)),
+    );
+    return rounds.length > 0 && rounds.every((r) => r > 0) ? Math.max(...rounds) : null;
+  }
   if (run.prReviews.length === 0) return null;
   return Math.max(...run.prReviews.map((r) => r.round));
 }
@@ -174,7 +237,9 @@ export function waitingOn(run: FactoryRun, open: FactoryRequest[]): string {
       return `Builder fixing, round ${round}`;
     case "shipping":
       if (isAppPr(run)) return appPrLabel(run);
-      return run.shipStage ? `Ship stream: ${SHIP_STAGE_LABEL[run.shipStage]}` : "Shipping";
+      return run.shipStage && !hasManyTickets(run)
+        ? `Ship stream: ${SHIP_STAGE_LABEL[run.shipStage]}`
+        : "Shipping";
     case "finished":
       return STATUS_LABEL[run.status];
   }
@@ -208,6 +273,3 @@ export function boardLanes(runs: FactoryRun[], lines: FactoryLine[]): BoardLane[
 export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
-
-/** A stable empty list, so a run with no open requests doesn't re-render. */
-export const NO_REQUESTS: FactoryRequest[] = [];

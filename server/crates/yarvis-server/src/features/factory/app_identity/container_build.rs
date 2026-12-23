@@ -18,7 +18,7 @@ use crate::features::factory::pr_review::snapshot::{
     FETCH_TIMEOUT, checked_branch, ensure_repo, published_ref, run_git, snapshot_lock,
     snapshot_repo,
 };
-use crate::features::factory::store::{FactoryRun, record_event};
+use crate::features::factory::store::{FactoryRun, record_ticket_event};
 
 /// What a container run's publish reads besides the target.
 pub struct ContainerSource {
@@ -82,7 +82,10 @@ pub(super) async fn fill_quarantine(
         base_ref(base_branch)
     )];
     if published {
-        snapshot_refspecs.push(format!("+refs/heads/{branch}:{}", published_ref(run.id)));
+        snapshot_refspecs.push(format!(
+            "+refs/heads/{branch}:{}",
+            published_ref(run.build_key())
+        ));
     }
     fetch_snapshot(state, source, &snapshot_refspecs).await?;
 
@@ -95,7 +98,10 @@ pub(super) async fn fill_quarantine(
         .ok_or_else(|| failed("the snapshot repo's path can't be given to git"))?;
     let mut quarantine_refspecs = vec![format!("+{}:refs/factory/base", base_ref(base_branch))];
     if published {
-        quarantine_refspecs.push(format!("+{}:refs/factory/published", published_ref(run.id)));
+        quarantine_refspecs.push(format!(
+            "+{}:refs/factory/published",
+            published_ref(run.build_key())
+        ));
     }
     let mut args = vec![
         "-c",
@@ -121,7 +127,7 @@ pub(super) async fn fill_quarantine(
     let incoming = dir.join("incoming.bundle");
     match builder::read_build(
         state.factory_containers.runner(),
-        run.id,
+        run.build_key(),
         &target.repo,
         branch,
         since,
@@ -152,15 +158,15 @@ pub(super) async fn follow_published(
     db: &PgPool,
     target: &Target,
     source: &ContainerSource,
-    run_id: Uuid,
+    run: &FactoryRun,
     built: &str,
     published: &str,
 ) {
-    if let Err(e) = move_branch(state, target, source, run_id, built, published).await {
+    if let Err(e) = move_branch(state, target, source, run, built, published).await {
         tracing::warn!(
             "[factory] couldn't move the builder's branch in its container to the published commit: {e}"
         );
-        let _ = record_event(db, run_id, "local_sync_failed", Some(&e)).await;
+        let _ = record_ticket_event(db, run, "local_sync_failed", Some(&e)).await;
     }
 }
 
@@ -168,13 +174,13 @@ async fn move_branch(
     state: &AppState,
     target: &Target,
     source: &ContainerSource,
-    run_id: Uuid,
+    run: &FactoryRun,
     built: &str,
     published: &str,
 ) -> Result<(), String> {
     let base_branch = checked_branch(&target.base_branch)?;
     let branch = checked_branch(&target.branch)?;
-    let local = published_ref(run_id);
+    let local = published_ref(run.build_key());
     fetch_snapshot(state, source, &[format!("+refs/heads/{branch}:{local}")])
         .await
         .map_err(|e| e.message())?;
@@ -207,7 +213,7 @@ async fn move_branch(
     .await?;
     builder::follow_published(
         state.factory_containers.runner(),
-        run_id,
+        run.build_key(),
         &target.repo,
         Incoming {
             bundle: &bundle,

@@ -22,7 +22,7 @@ use yarvis_git::runner::{exit, stdout};
 use yarvis_git::{FakeGitRunner, HardenedGitRunner};
 use yarvis_server::auth::{Scope, create_device};
 use yarvis_server::features::factory::app_identity::publish::{
-    PublishError, Published, publish_build,
+    PublishError, Published, publish_build, quarantine_repo, sweep_quarantine,
 };
 use yarvis_server::features::factory::app_identity::{
     BUILDER_DENIED_READS, BuilderKind, builder_uses_app, workspace_builder_kind,
@@ -37,8 +37,11 @@ use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::protocol::{APP_BRIEF_REPORTING, not_on_published_message};
 use yarvis_server::features::factory::queue::nudge_paused_publish;
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
+use yarvis_server::features::factory::requests::ENDS_ONE_REPO;
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
-use yarvis_server::features::factory::store::{FactoryRun, fail_run, get_run, set_paused};
+use yarvis_server::features::factory::store::{
+    FactoryRun, NewRun, NewTicket, TicketSummary, enqueue, fail_run, get_run, set_paused,
+};
 use yarvis_server::features::factory::turn_end::{TurnEnd, on_turn_end};
 use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::session_router;
@@ -51,7 +54,10 @@ use crate::agent_runs::{fake_claude, lines, result_line};
 use crate::common::ORIGIN;
 use crate::common::features::Api;
 use crate::common::security_key::FakeKey;
-use crate::factory::{add_repo, no_background_ticks, queue, run, tick_to_build, until_run};
+use crate::factory::{
+    add_repo, add_repo_named, line_json, no_background_ticks, queue, report_refine, run, set_lines,
+    tick_to_build, until_run,
+};
 use crate::factory_steps::call_factory_tool;
 use crate::github::{Fake, Seen, json_reply, setup_with};
 use crate::issues::offline_workspaces;
@@ -79,6 +85,8 @@ struct Gh {
     origin: Option<PathBuf>,
     head: String,
     draft: bool,
+    /// Marking the PR ready works, but the answer is an error.
+    ready_answer_lost: bool,
     /// `OPEN`, `CLOSED` or `MERGED`.
     pr_state: &'static str,
     /// The state of the recorded review; `None` answers 404.
@@ -112,10 +120,10 @@ struct Gh {
     base_rewritten: bool,
     /// The commit GitHub recorded the user's approval on, once one was made.
     approved_on: Option<String>,
-    /// Runs while GitHub records the approval, to change the run meanwhile.
-    during_approval: Option<Box<dyn Fn() + Send>>,
     /// Runs while GitHub lists the PR's commits, just before a merge.
     during_commit_list: Option<Box<dyn Fn() + Send>>,
+    /// Runs while GitHub reads the PR.
+    during_pr_read: Option<Box<dyn Fn() + Send>>,
     /// The mutating calls, in order: `ready`, `merge`, `commit`, `open_pr`,
     /// `dismiss`, `comment`, `close`.
     log: Vec<&'static str>,
@@ -128,6 +136,7 @@ impl Default for Gh {
             origin: None,
             head: PUBLISHED.into(),
             draft: true,
+            ready_answer_lost: false,
             pr_state: "OPEN",
             review: Some("APPROVED"),
             approval_lands_on: None,
@@ -146,8 +155,8 @@ impl Default for Gh {
             open_pr_conflicts: false,
             base_rewritten: false,
             approved_on: None,
-            during_approval: None,
             during_commit_list: None,
+            during_pr_read: None,
             log: Vec::new(),
         }
     }
@@ -163,8 +172,11 @@ fn serve(fake: &Fake, gh: Shared) {
 }
 
 fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
-    let path = seen.path.as_str();
-    match (seen.method.as_str(), path) {
+    // A second repo answers as the first does.
+    let path = seen
+        .path
+        .replacen("/repos/acme/gadget/", "/repos/acme/widget/", 1);
+    match (seen.method.as_str(), path.as_str()) {
         ("GET", "/repos/acme/widget/installation") => {
             json_reply(200, &json!({ "id": 42, "app_slug": "yarvis" }))
         }
@@ -176,9 +188,6 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             &json!({ "token": "ghs_installation", "expires_at": "2099-01-01T00:00:00Z" }),
         ),
         ("POST", "/repos/acme/widget/pulls/5/reviews") => {
-            if let Some(hook) = &gh.during_approval {
-                hook();
-            }
             let commit = gh
                 .approval_lands_on
                 .map(Value::from)
@@ -205,19 +214,24 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             };
             json_reply(200, &reviews)
         }
-        ("GET", "/repos/acme/widget/pulls/5" | "/repos/acme/widget/pulls/6") => json_reply(
-            200,
-            &json!({
-                "number": 5,
-                "draft": gh.draft,
-                "state": if gh.pr_state == "OPEN" { "open" } else { "closed" },
-                "merged": gh.pr_state == "MERGED",
-                "head": { "sha": gh.head, "ref": "factory-7" },
-                "base": { "ref": gh.base, "sha": BASE, "repo": { "full_name": "acme/widget" } },
-                "node_id": "PR_node",
-                "user": { "login": gh.pr_author },
-            }),
-        ),
+        ("GET", "/repos/acme/widget/pulls/5" | "/repos/acme/widget/pulls/6") => {
+            if let Some(hook) = &gh.during_pr_read {
+                hook();
+            }
+            json_reply(
+                200,
+                &json!({
+                    "number": 5,
+                    "draft": gh.draft,
+                    "state": if gh.pr_state == "OPEN" { "open" } else { "closed" },
+                    "merged": gh.pr_state == "MERGED",
+                    "head": { "sha": gh.head, "ref": "factory-7" },
+                    "base": { "ref": gh.base, "sha": BASE, "repo": { "full_name": "acme/widget" } },
+                    "node_id": "PR_node",
+                    "user": { "login": gh.pr_author },
+                }),
+            )
+        }
         ("POST", "/graphql") => graphql(gh, seen),
         ("GET", "/repos/acme/widget/pulls/5/commits") => {
             if let Some(hook) = &gh.during_commit_list {
@@ -344,6 +358,9 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
     if query.contains("markPullRequestReadyForReview") {
         gh.draft = false;
         gh.log.push("ready");
+        if gh.ready_answer_lost {
+            return json_reply(502, &json!({ "message": "Bad Gateway" }));
+        }
         return json_reply(
             200,
             &json!({ "data": { "markPullRequestReadyForReview": { "clientMutationId": null } } }),
@@ -391,6 +408,9 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
                 "statusCheckRollup": { "contexts": { "nodes": contexts } }
             } } } }),
         );
+    }
+    if let Some(hook) = &gh.during_pr_read {
+        hook();
     }
     json_reply(
         200,
@@ -1081,6 +1101,155 @@ async fn a_build_on_the_users_identity_in_another_workspace_cant_read() {
     assert!(build.read_gh.calls().is_empty());
 }
 
+impl AppBuild {
+    /// A run building in `acme/widget` and `acme/gadget`, both as the app, in
+    /// place of the one-ticket run a build starts with.
+    async fn start_in_two_repos() -> Self {
+        Self::start_in_two_repos_with(json!({ "githubIdentity": "app" })).await
+    }
+
+    /// [`Self::start_in_two_repos`] with `acme/gadget`'s settings given.
+    async fn start_in_two_repos_with(gadget_settings: Value) -> Self {
+        let mut build = Self::start().await;
+        build.api.state.factory_containers = Containers::with_runner(Arc::new(NoContainers));
+        fail_run(build.db(), build.run_id, "making room")
+            .await
+            .unwrap();
+        let gadget = add_repo_named(&build.api, "gadget").await;
+        let (status, body) = build
+            .api
+            .call(
+                "PATCH",
+                &format!("/api/repos/{gadget}"),
+                Some(gadget_settings),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let repos = [build.repo_id, gadget];
+        let line = set_lines(&build.api, vec![line_json("both", &repos, "hold", 1)])
+            .await
+            .remove(0);
+        let queued = enqueue(
+            build.db(),
+            &NewRun {
+                repo_id: build.repo_id,
+                source_kind: "description",
+                source_number: None,
+                source_title: "Link them",
+                source_body: "Both sides.",
+                source_url: None,
+                source_key: None,
+                priority: 0,
+                line: &line,
+                repo_private: Some(true),
+                fed: None,
+                shaping_run_id: None,
+                accepted: None,
+                more_tickets: &[NewTicket {
+                    repo_id: gadget,
+                    criteria: Vec::new(),
+                    repo_private: Some(true),
+                }],
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        build.run_id = queued.id;
+        build.tick().await;
+        report_refine(
+            &build.api,
+            queued.id,
+            json!({ "verdict": "complete", "repos": [
+                { "repo": "acme/widget", "criteria": ["Widget works"] },
+                { "repo": "acme/gadget", "criteria": ["Gadget works"] },
+            ] }),
+        )
+        .await;
+        build.tick().await;
+        build.workspace_id = build.ticket_in("widget").await.workspace_id.unwrap();
+        build
+    }
+
+    async fn ticket_in(&self, repo: &str) -> TicketSummary {
+        let run = run(&self.api, self.run_id).await;
+        run.current_tickets()
+            .find(|t| t.repo_name == repo)
+            .unwrap()
+            .clone()
+    }
+}
+
+#[tokio::test]
+async fn a_builder_reads_only_its_own_tickets_repo() {
+    let build = AppBuild::start_in_two_repos().await;
+    let widget = build.builder_key();
+    let gadget = build.ticket_in("gadget").await.workspace_id.unwrap();
+    let gadget = format!("ws-claude:{gadget}");
+    for (key, own, other) in [
+        (&widget, "acme/widget", "acme/gadget"),
+        (&gadget, "acme/gadget", "acme/widget"),
+    ] {
+        let before = build.read_gh.calls().len();
+        let (status, body) = build
+            .read(key, &["pr", "checks", "1", "--repo", other])
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(build.read_gh.calls().len(), before);
+        let (status, body) = build.read_checks(key).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(build.read_gh.calls().last().unwrap().last().unwrap(), own);
+    }
+    let (status, _) = build
+        .read_signed(&gadget, &widget, &["pr", "checks", "1"])
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the other ticket's token");
+}
+
+#[tokio::test]
+async fn an_approval_is_only_for_the_ticket_it_was_asked_about() {
+    let build = AppBuild::start_in_two_repos().await;
+    build.publish().await;
+    build.tick().await;
+    let gadget = build.ticket_in("gadget").await.id;
+    let requests: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT id, ticket_id, title FROM factory_requests
+         WHERE run_id = $1 AND purpose = 'approve_pr' AND status = 'open'",
+    )
+    .bind(build.run_id)
+    .fetch_all(build.db())
+    .await
+    .unwrap();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    let (request, _, title) = requests.iter().find(|r| r.1 == gadget).unwrap();
+    assert!(title.contains("gadget#5"), "{title}");
+    // Failing it there ends one repo's part, which the bell says.
+    let bells = build.pending_bells().await;
+    assert_eq!(bells.len(), 2, "{bells:?}");
+    assert!(bells.iter().all(|b| b.contains(ENDS_ONE_REPO)), "{bells:?}");
+    let (status, body) = build.answer(*request, "Approve").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(build.calls("POST", "/repos/acme/gadget/pulls/5/reviews"), 1);
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+    let approved: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM factory_tickets WHERE run_id = $1 AND approval_sha IS NOT NULL",
+    )
+    .bind(build.run_id)
+    .fetch_all(build.db())
+    .await
+    .unwrap();
+    assert_eq!(approved, [gadget]);
+    build.tick().await;
+    let ready: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM factory_tickets WHERE run_id = $1 AND pr_ready_at IS NOT NULL",
+    )
+    .bind(build.run_id)
+    .fetch_all(build.db())
+    .await
+    .unwrap();
+    assert_eq!(ready, [gadget]);
+}
+
 #[tokio::test]
 async fn a_builder_whose_pr_is_open_cant_read() {
     let build = AppBuild::start().await;
@@ -1200,6 +1369,27 @@ async fn a_draft_pr_is_marked_ready_in_one_tick_and_merged_in_the_next() {
     build.past_settle().await;
     build.tick().await;
     assert_eq!(build.gh().log, ["ready", "merge"]);
+}
+
+#[tokio::test]
+async fn a_pr_marked_ready_again_settles_even_when_githubs_answer_is_lost() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().draft = true;
+    build.tick().await;
+    build.past_settle().await;
+    // Someone puts it back to draft.
+    build.gh().draft = true;
+    build.gh().ready_answer_lost = true;
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready", "ready"]);
+
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready", "ready"], "it has just left draft");
+    build.past_settle().await;
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready", "ready", "merge"]);
 }
 
 #[tokio::test]
@@ -1358,6 +1548,164 @@ async fn a_paused_run_submits_no_approval() {
     assert!(body.to_string().contains("paused"), "{body}");
     assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
     assert_eq!(build.open_request().await.map(|r| r.0), Some(request));
+}
+
+impl AppBuild {
+    /// Pauses the run. On a connection of its own when given to a hook: the
+    /// test's pool runs on the test's runtime, which is blocked inside the
+    /// fake's handler while a hook runs.
+    async fn pause_hook(&self) -> Box<dyn Fn() + Send> {
+        self.hook("UPDATE factory_runs SET paused_at = now() WHERE id = $1")
+            .await
+    }
+
+    /// Runs `sql` on the run's id, on a connection of its own as
+    /// [`Self::pause_hook`] says.
+    async fn hook(&self, sql: &'static str) -> Box<dyn Fn() + Send> {
+        let schema: String = sqlx::query_scalar("SELECT current_schema()")
+            .fetch_one(self.db())
+            .await
+            .unwrap();
+        let options = (*self.db().connect_options())
+            .clone()
+            .options([("search_path", schema)]);
+        let run_id = self.run_id;
+        Box::new(move || {
+            let options = options.clone();
+            std::thread::spawn(move || {
+                tokio::runtime::Runtime::new().unwrap().block_on(async {
+                    use sqlx::Connection;
+                    let mut db = sqlx::PgConnection::connect_with(&options).await.unwrap();
+                    sqlx::query(sql)
+                        .bind(run_id)
+                        .execute(&mut db)
+                        .await
+                        .unwrap();
+                });
+            })
+            .join()
+            .unwrap();
+        })
+    }
+
+    async fn resume(&self) {
+        self.gh().during_pr_read = None;
+        self.gh().during_commit_list = None;
+        assert!(set_paused(self.db(), self.run_id, false).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_pause_that_lands_while_the_merge_is_prepared_holds_it() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    let hook = build.pause_hook().await;
+    build.gh().during_commit_list = Some(hook);
+    build.tick().await;
+    assert!(run(&build.api, build.run_id).await.paused_at.is_some());
+    assert!(build.gh().log.is_empty(), "{:?}", build.gh().log);
+    assert_eq!(run(&build.api, build.run_id).await.status, "pr_open");
+
+    build.resume().await;
+    build.tick().await;
+    assert_eq!(build.gh().log, ["merge"]);
+}
+
+#[tokio::test]
+async fn a_pause_that_lands_while_the_pr_is_read_leaves_it_a_draft() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    sqlx::query("UPDATE factory_tickets SET pr_ready_at = NULL")
+        .execute(build.db())
+        .await
+        .unwrap();
+    build.gh().draft = true;
+    let hook = build.pause_hook().await;
+    build.gh().during_pr_read = Some(hook);
+    build.tick().await;
+    assert!(run(&build.api, build.run_id).await.paused_at.is_some());
+    assert!(build.gh().log.is_empty(), "{:?}", build.gh().log);
+
+    // Nor does a later tick follow the PR until the run resumes.
+    build.gh().during_pr_read = None;
+    build.tick().await;
+    assert!(build.gh().log.is_empty(), "{:?}", build.gh().log);
+    build.resume().await;
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready"]);
+}
+
+#[tokio::test]
+async fn a_pause_that_lands_while_an_approval_is_prepared_stops_it() {
+    let build = awaiting_approval().await;
+    let hook = build.pause_hook().await;
+    build.gh().during_pr_read = Some(hook);
+    let why = refused_approval(&build, "Approve").await;
+    assert!(why.contains("paused"), "{why}");
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+}
+
+#[tokio::test]
+async fn an_approval_answered_elsewhere_meanwhile_isnt_submitted_twice() {
+    let build = awaiting_approval().await;
+    let hook = build
+        .hook("UPDATE factory_requests SET status = 'answered' WHERE run_id = $1")
+        .await;
+    build.gh().during_pr_read = Some(hook);
+    let (request, _) = build.open_request().await.unwrap();
+    let (status, body) = build.answer(request, "Approve").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("already answered"), "{body}");
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+}
+
+#[tokio::test]
+async fn a_container_that_doesnt_start_fails_only_its_own_ticket() {
+    let build = AppBuild::start_in_two_repos_with(json!({
+        "githubIdentity": "app",
+        "containerBuilds": true,
+        "minBuilderIsolation": "container",
+    }))
+    .await;
+    until_run(&build.api, build.run_id, "gadget to fail", async || {
+        (build.ticket_in("gadget").await.status == "failed").then_some(())
+    })
+    .await;
+    let gadget = build.ticket_in("gadget").await;
+    assert_eq!(gadget.builder_isolation.as_deref(), Some("container"));
+    let error = gadget.error.unwrap();
+    assert!(error.contains("container didn't start"), "{error}");
+    let widget = build.ticket_in("widget").await;
+    assert_eq!((widget.status.as_str(), widget.error), ("build", None));
+    assert_eq!(run(&build.api, build.run_id).await.status, "building");
+}
+
+#[tokio::test]
+async fn the_quarantine_sweep_keeps_the_repo_of_every_ticket_being_built() {
+    let build = AppBuild::start_in_two_repos().await;
+    let gadget = build.ticket_in("gadget").await.id;
+    // The first ticket's goes by the run's id.
+    let folders =
+        [build.run_id, gadget, Uuid::new_v4()].map(|key| quarantine_repo(&build.api.state, key));
+    let kept = || folders.each_ref().map(|folder| folder.exists());
+    for folder in &folders {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    sweep_quarantine(&build.api.state, build.db())
+        .await
+        .unwrap();
+    assert_eq!(kept(), [true, true, false]);
+    sqlx::query("UPDATE factory_tickets SET status = 'pr_open' WHERE id = $1")
+        .bind(gadget)
+        .execute(build.db())
+        .await
+        .unwrap();
+    sweep_quarantine(&build.api.state, build.db())
+        .await
+        .unwrap();
+    assert_eq!(kept(), [true, false, false]);
 }
 
 #[tokio::test]
@@ -1662,7 +2010,7 @@ async fn an_approval_github_records_on_another_commit_is_refused() {
 }
 
 #[tokio::test]
-async fn an_approval_is_refused_when_the_run_changes_while_github_records_it() {
+async fn an_approval_is_refused_when_the_run_changes_while_it_is_prepared() {
     let build = awaiting_approval().await;
     // Its own connection: the test's pool runs on the test's runtime, which
     // is blocked inside the fake's handler while this runs.
@@ -1674,7 +2022,7 @@ async fn an_approval_is_refused_when_the_run_changes_while_github_records_it() {
         .clone()
         .options([("search_path", schema)]);
     let run_id = build.run_id;
-    build.gh().during_approval = Some(Box::new(move || {
+    build.gh().during_pr_read = Some(Box::new(move || {
         let options = options.clone();
         std::thread::spawn(move || {
             tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -1693,6 +2041,7 @@ async fn an_approval_is_refused_when_the_run_changes_while_github_records_it() {
     }));
     let why = refused_approval(&build, "Approve").await;
     assert!(why.contains("run changed"), "{why}");
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
 }
 
 #[tokio::test]
@@ -3633,6 +3982,19 @@ async fn a_failed_app_runs_pr_with_someone_elses_commits_is_left_open() {
             "left open: the PR has commits the app didn't make".to_string()
         )]
     );
+}
+
+/// `container` where nothing works, so no test reaches the real one.
+struct NoContainers;
+
+impl ContainerRunner for NoContainers {
+    fn run(&self, _call: Invocation) -> RunFuture<'_> {
+        Box::pin(async { Err("no container runtime".into()) })
+    }
+
+    fn run_piped(&self, call: Invocation, _pipes: Pipes) -> RunFuture<'_> {
+        self.run(call)
+    }
 }
 
 /// `container` for a run built in a container. The builder's checkout,

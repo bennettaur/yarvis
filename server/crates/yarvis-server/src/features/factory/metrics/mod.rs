@@ -3,8 +3,9 @@
 //!
 //! Runs end in many places (a failure, a cancel, a merge, a hand-off), so the
 //! engine's tick records every ended run without a row instead of each of
-//! them calling in. The row is written once and never updated: an ended run
-//! doesn't change.
+//! them calling in. A run with several tickets has one row that adds them
+//! up. The row is never updated: an ended run doesn't change, and one the user
+//! reopens by queueing a ticket again loses its row until it ends again.
 
 pub mod transcript;
 
@@ -14,6 +15,7 @@ use std::time::Duration;
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
+use yarvis_db::Timestamp;
 
 use crate::AppState;
 use crate::features::cc::cc_project_dir_for;
@@ -106,9 +108,11 @@ pub async fn record_ended_runs(state: &AppState, db: &PgPool) -> Result<usize, S
 struct Ended {
     status: String,
     error: Option<String>,
+    finished_at: Timestamp,
     builder_isolation: Option<String>,
     github_identity: Option<String>,
-    workspace_root: Option<String>,
+    /// Its build workspaces' folders, one per ticket that got one.
+    workspace_roots: Vec<String>,
     /// When the first build step started, as Unix seconds.
     build_started: Option<f64>,
     build_seconds: Option<f64>,
@@ -140,9 +144,9 @@ pub async fn record_run(db: &PgPool, claude_home: &Path, run_id: Uuid) -> sqlx::
     .fetch_all(db)
     .await?;
     let projects = claude_home.join("projects");
-    let root = ended.workspace_root.clone();
+    let roots = ended.workspace_roots.clone();
     let read = tokio::task::spawn_blocking(move || {
-        tally_files(&transcript_files(&projects, root.as_deref(), &session_ids))
+        tally_files(&transcript_files(&projects, &roots, &session_ids))
     });
     // A read that times out keeps running on the blocking pool until it ends,
     // which the file and line caps bound.
@@ -162,8 +166,11 @@ pub async fn record_run(db: &PgPool, claude_home: &Path, run_id: Uuid) -> sqlx::
 
 async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
     sqlx::query_as(
-        "SELECT f.status, f.error, t.builder_isolation, t.github_identity,
-                w.root_path AS workspace_root,
+        "SELECT f.status, f.error, f.finished_at, t.builder_isolation, t.github_identity,
+                ARRAY(SELECT w.root_path FROM factory_tickets a
+                      JOIN workspaces w ON w.id = a.workspace_id
+                      WHERE a.run_id = f.id AND w.root_path IS NOT NULL
+                      ORDER BY a.position) AS workspace_roots,
                 extract(epoch FROM b.started)::float8 AS build_started,
                 b.seconds AS build_seconds,
                 CASE WHEN f.status = 'merged'
@@ -178,8 +185,7 @@ async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
                  WHERE r.run_id = f.id AND r.body_source = 'builder') AS bell_items,
                 f.finished_at > now() - make_interval(days => $3) AS recent
          FROM factory_runs f
-         JOIN factory_tickets t ON t.run_id = f.id
-         LEFT JOIN workspaces w ON w.id = t.workspace_id
+         JOIN factory_tickets t ON t.run_id = f.id AND t.position = 0
          LEFT JOIN LATERAL (
              SELECT min(s.created_at) AS started,
                     sum(extract(epoch FROM COALESCE(s.finished_at, f.finished_at)
@@ -195,20 +201,20 @@ async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
     .await
 }
 
-/// Every transcript file of the build workspace's sessions. Claude Code
+/// Every transcript file of the build workspaces' sessions. Claude Code
 /// names a project folder after the real path it started in, which can
 /// differ from the stored one by a symlink, so both are tried.
-fn transcript_files(projects: &Path, root: Option<&str>, session_ids: &[String]) -> Vec<PathBuf> {
-    let Some(root) = root else {
-        return Vec::new();
-    };
-    let mut dirs = vec![cc_project_dir_for(root)];
-    if let Ok(real) = std::fs::canonicalize(root)
-        && let Some(real) = real.to_str()
-    {
-        let real = cc_project_dir_for(real);
-        if !dirs.contains(&real) {
-            dirs.push(real);
+fn transcript_files(projects: &Path, roots: &[String], session_ids: &[String]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for root in roots {
+        dirs.push(cc_project_dir_for(root));
+        if let Ok(real) = std::fs::canonicalize(root)
+            && let Some(real) = real.to_str()
+        {
+            let real = cc_project_dir_for(real);
+            if !dirs.contains(&real) {
+                dirs.push(real);
+            }
         }
     }
     let mut files = Vec::new();
@@ -230,6 +236,9 @@ fn seconds(value: Option<f64>) -> Option<i32> {
     value.map(|s| s.round().clamp(0.0, f64::from(i32::MAX)) as i32)
 }
 
+/// Writes the row, unless the run was reopened since `ended` was read: a
+/// ticket queued again takes the run's old numbers back. Locking the run
+/// makes this wait for a retry under way.
 async fn insert(db: &PgPool, run_id: Uuid, ended: &Ended, tally: &Tally) -> sqlx::Result<bool> {
     let read = tally.complete();
     let first_commit_seconds = match (tally.first_commit_at, ended.build_started) {
@@ -244,7 +253,8 @@ async fn insert(db: &PgPool, run_id: Uuid, ended: &Ended, tally: &Tally) -> sqlx
              ci_fix_rounds, build_seconds, first_commit_seconds, merge_seconds, input_tokens,
              output_tokens, cache_read_tokens, cache_write_tokens, transcripts,
              sandbox_denials, missing_tool_commands, bell_items)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+         SELECT f.id, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+         FROM factory_runs f WHERE f.id = $1 AND f.finished_at = $18 FOR SHARE
          ON CONFLICT (run_id) DO NOTHING",
     )
     .bind(run_id)
@@ -264,6 +274,7 @@ async fn insert(db: &PgPool, run_id: Uuid, ended: &Ended, tally: &Tally) -> sqlx
     .bind(read.then_some(tally.sandbox_denials))
     .bind(read.then_some(tally.missing_tool_commands))
     .bind(ended.bell_items as i32)
+    .bind(ended.finished_at)
     .execute(db)
     .await?
     .rows_affected();

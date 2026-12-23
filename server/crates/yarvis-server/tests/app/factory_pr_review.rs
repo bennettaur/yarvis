@@ -70,7 +70,7 @@ fn answer(verdict: &str, findings: Value, needs_human: bool) -> Value {
 }
 
 /// The PR's head commit as the fake GitHub first reports it.
-const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+pub(crate) const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 const NEW_HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
 /// The PR's base commit as GitHub reports it.
 const BASE: &str = "fedcba9876543210fedcba9876543210fedcba98";
@@ -102,7 +102,7 @@ type GitCall = (Vec<String>, Option<PathBuf>);
 
 /// What the fake git and GitHub answer, which a test can change.
 #[derive(Clone)]
-struct Forge {
+pub(crate) struct Forge {
     /// The PR head GitHub reports, which the fetch then has.
     head: Arc<Mutex<String>>,
     /// `git diff --name-status`'s answer.
@@ -126,7 +126,7 @@ struct Forge {
 }
 
 impl Forge {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             head: Arc::new(Mutex::new(HEAD.into())),
             names: Arc::new(Mutex::new("M\tsrc/a.rs\n".into())),
@@ -169,7 +169,7 @@ impl Forge {
 
     /// A git that answers the reviewer's fetch, diff and export. `archive`
     /// writes a real tar of one file, so the export unpacks.
-    fn git(&self) -> FakeGitRunner {
+    pub(crate) fn git(&self) -> FakeGitRunner {
         let forge = self.clone();
         FakeGitRunner::with_options(move |args, opts| {
             let mut rest = args;
@@ -231,28 +231,31 @@ impl Forge {
         })
     }
 
+    /// GitHub's answer about the PR.
+    pub(crate) fn pr_reply(&self, number: i32) -> axum::response::Response {
+        if *self.down.lock().unwrap() {
+            return json_reply(502, &json!({ "message": "GitHub is down" }));
+        }
+        let merged = *self.merged.lock().unwrap();
+        json_reply(
+            200,
+            &json!({
+                "number": number,
+                "state": if merged || *self.closed.lock().unwrap() { "closed" } else { "open" },
+                "merged": merged,
+                "head": { "sha": self.head(), "ref": "factory/7" },
+                "base": { "ref": *self.base_ref.lock().unwrap(), "sha": BASE },
+                "node_id": format!("PR_kwDOfactory{number}"),
+                "body": *self.body.lock().unwrap(),
+            }),
+        )
+    }
+
     /// GitHub: the PR's head and base, and the issue for a queue.
     fn answer_github(&self, github: &Fake) {
         let forge = self.clone();
         github.answer(move |seen| match seen.path.as_str() {
-            "/repos/acme/widget/pulls/41" if *forge.down.lock().unwrap() => {
-                json_reply(502, &json!({ "message": "GitHub is down" }))
-            }
-            "/repos/acme/widget/pulls/41" => {
-                let merged = *forge.merged.lock().unwrap();
-                json_reply(
-                    200,
-                    &json!({
-                        "number": 41,
-                        "state": if merged || *forge.closed.lock().unwrap() { "closed" } else { "open" },
-                        "merged": merged,
-                        "head": { "sha": forge.head(), "ref": "factory/7" },
-                        "base": { "ref": *forge.base_ref.lock().unwrap(), "sha": BASE },
-                        "node_id": "PR_kwDOfactory41",
-                        "body": *forge.body.lock().unwrap(),
-                    }),
-                )
-            }
+            "/repos/acme/widget/pulls/41" => forge.pr_reply(41),
             "/repos/acme/widget" => json_reply(200, &json!({ "private": true })),
             "/repos/acme/widget/issues/7" => json_reply(200, &issue_json(7, "open")),
             "/repos/acme/widget/issues/7/comments" => json_reply(200, &json!([])),
@@ -1112,10 +1115,11 @@ async fn plan_queued_again(accepted: bool) -> (Uuid, FactoryRun) {
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE factory_runs SET source_kind = 'description', source_number = NULL,
+        "WITH ticket AS (UPDATE factory_tickets SET criteria = $2 WHERE run_id = $1)
+         UPDATE factory_runs SET source_kind = 'description', source_number = NULL,
                 source_url = NULL, source_key = 'slack:C1/1.2',
                 source_title = 'Add a dark theme', source_body = 'People read at night.',
-                criteria = $2, criteria_accepted = $4, shaping_run_id = $3
+                criteria_accepted = $4, shaping_run_id = $3
          WHERE id = $1",
     )
     .bind(review.run_id)
@@ -1810,7 +1814,7 @@ async fn a_merge_while_a_ship_request_is_open_closes_it_and_its_bell() {
 #[tokio::test]
 async fn a_public_repos_builder_cant_recall_while_its_pr_ships() {
     let review = Review::start(2, vec![pass()]).await;
-    sqlx::query("UPDATE factory_runs SET repo_private = false WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET repo_private = false WHERE run_id = $1")
         .bind(review.run_id)
         .execute(review.db())
         .await

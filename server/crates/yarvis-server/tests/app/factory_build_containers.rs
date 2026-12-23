@@ -21,7 +21,7 @@ use yarvis_server::features::factory::containers::runner::{
 use yarvis_server::features::workspaces::State as Workspaces;
 
 use crate::common::features::Api;
-use crate::factory::{add_repo, queue};
+use crate::factory::{add_repo, add_repo_named, queue};
 
 #[derive(Default)]
 struct Fake {
@@ -140,7 +140,9 @@ async fn container_run(api: &Api, repo: Uuid, number: i32, status: &str) -> Uuid
     let run = queue(api, repo, number).await;
     sqlx::query(
         "WITH run AS (UPDATE factory_runs SET status = $2 WHERE id = $1)
-         UPDATE factory_tickets SET builder_isolation = 'container' WHERE run_id = $1",
+         UPDATE factory_tickets SET builder_isolation = 'container',
+                status = CASE $2 WHEN 'building' THEN 'build' ELSE $2 END
+         WHERE run_id = $1",
     )
     .bind(run.id)
     .bind(status)
@@ -269,6 +271,79 @@ async fn the_reconcile_removes_the_containers_whose_runs_are_done_with_them() {
         std::fs::read_to_string(&archive).unwrap(),
         format!("transcripts of {}", container_name(merged))
     );
+}
+
+#[tokio::test]
+async fn a_later_ticket_has_a_container_of_its_own_and_loses_only_that() {
+    let mut api = Api::new().await;
+    let repo = add_repo(&api).await;
+    let gadget = add_repo_named(&api, "gadget").await;
+    let own = api.state.instance.name.clone();
+    let run = container_run(&api, repo, 1, "building").await;
+    let failed: Uuid = sqlx::query_scalar(
+        "INSERT INTO factory_tickets (run_id, repo_id, position, status, builder_isolation)
+         VALUES ($1, $2, 1, 'failed', 'container') RETURNING id",
+    )
+    .bind(run)
+    .bind(gadget)
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    let db_id = database_id(api.db()).await.unwrap();
+    // The run's first ticket keeps the name every one-ticket run's has.
+    let ours = |build: Uuid| {
+        (
+            container_name(build),
+            labels(&build.to_string(), &own, &db_id),
+        )
+    };
+    let fake = Arc::new(Fake {
+        listed: vec![ours(run), ours(failed)],
+        ..Fake::default()
+    });
+    api.state.factory_containers = State::with_runner(fake.clone());
+
+    assert_eq!(reconcile(&api.state, api.db()).await.unwrap(), 1);
+
+    assert_eq!(*fake.removed.lock().unwrap(), vec![container_name(failed)]);
+    assert!(transcript_archive(&api.state, failed).exists());
+}
+
+#[tokio::test]
+async fn a_rebuilt_first_ticket_loses_only_its_old_container() {
+    let mut api = Api::new().await;
+    let repo = add_repo(&api).await;
+    let own = api.state.instance.name.clone();
+    let run = container_run(&api, repo, 1, "building").await;
+    sqlx::query("UPDATE factory_tickets SET status = 'failed', replaced_at = now()")
+        .execute(api.db())
+        .await
+        .unwrap();
+    let again: Uuid = sqlx::query_scalar(
+        "INSERT INTO factory_tickets (run_id, repo_id, position, status, builder_isolation)
+         VALUES ($1, $2, 1, 'build', 'container') RETURNING id",
+    )
+    .bind(run)
+    .bind(repo)
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    let db_id = database_id(api.db()).await.unwrap();
+    let ours = |build: Uuid| {
+        (
+            container_name(build),
+            labels(&build.to_string(), &own, &db_id),
+        )
+    };
+    let fake = Arc::new(Fake {
+        listed: vec![ours(run), ours(again)],
+        ..Fake::default()
+    });
+    api.state.factory_containers = State::with_runner(fake.clone());
+
+    assert_eq!(reconcile(&api.state, api.db()).await.unwrap(), 1);
+
+    assert_eq!(*fake.removed.lock().unwrap(), vec![container_name(run)]);
 }
 
 #[tokio::test]

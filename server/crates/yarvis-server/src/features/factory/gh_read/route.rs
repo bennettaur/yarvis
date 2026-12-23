@@ -23,7 +23,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::features::attention::ingest::{
     SESSION_KEY_HEADER, SESSION_TOKEN_HEADER, session_token_matches,
 };
-use crate::features::factory::app_identity::{installation_token, workspace_build_run};
+use crate::features::factory::app_identity::{installation_token, workspace_build_ticket};
 use crate::features::factory::steps::session_key_workspace;
 
 /// More than any read a builder needs; a run log past this is cut.
@@ -103,9 +103,9 @@ async fn read_slot(run_id: Uuid, wait: Duration) -> Result<OwnedSemaphorePermit,
     }
 }
 
-async fn run_pr(db: &sqlx::PgPool, run_id: Uuid) -> sqlx::Result<Option<i32>> {
-    sqlx::query_scalar("SELECT pr_number FROM factory_tickets WHERE run_id = $1")
-        .bind(run_id)
+async fn ticket_pr(db: &sqlx::PgPool, ticket_id: Uuid) -> sqlx::Result<Option<i32>> {
+    sqlx::query_scalar("SELECT pr_number FROM factory_tickets WHERE id = $1")
+        .bind(ticket_id)
         .fetch_one(db)
         .await
 }
@@ -132,14 +132,14 @@ async fn read_route(
     };
     let workspace_id = session_key_workspace(session_key).ok_or_else(not_a_build)?;
     let db = state.db.pool()?;
-    let (run_id, owner, repo) = workspace_build_run(db, workspace_id)
+    let (ticket_id, owner, repo) = workspace_build_ticket(db, workspace_id)
         .await?
         .ok_or_else(not_a_build)?;
     if body.args.len() > MAX_ARGS || body.args.iter().any(|a| a.len() > MAX_ARG_BYTES) {
         return Err(ApiError::bad_request("too many or too long arguments"));
     }
     let full_name = format!("{owner}/{repo}");
-    let default_pr = run_pr(db, run_id)
+    let default_pr = ticket_pr(db, ticket_id)
         .await?
         .and_then(|n| u64::try_from(n).ok())
         .map(PrRef::Number);
@@ -151,14 +151,14 @@ async fn read_route(
         &owner,
         &repo,
         InstallationAccess::ReadOnly,
-        &format!("read:{run_id}"),
+        &format!("read:{ticket_id}"),
     )
     .await
     .map_err(|e| {
         tracing::warn!("[factory] couldn't mint a read-only token for {full_name}: {e}");
         ApiError::new(StatusCode::BAD_GATEWAY, e)
     })?;
-    let _slot = read_slot(run_id, SLOT_WAIT).await?;
+    let _slot = read_slot(ticket_id, SLOT_WAIT).await?;
     // No working folder: these reads name the repo with `--repo` or an api
     // path, so gh never reads a clone's git config.
     let result = state

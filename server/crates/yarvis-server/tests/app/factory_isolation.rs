@@ -7,6 +7,7 @@ use uuid::Uuid;
 use yarvis_server::features::cc::cc_project_dir_for;
 use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::metrics::record_run;
+use yarvis_server::features::factory::steps::lock_run;
 use yarvis_server::features::factory::store::{cancel_run, fail_run};
 
 use crate::common::features::Api;
@@ -15,6 +16,7 @@ use crate::factory::{
     add_repo, add_repo_named, line_json, no_background_ticks, queue, report_refine, run, set_lines,
     tick_to_build,
 };
+use crate::factory_tickets::until_waiting;
 use crate::issues::offline_workspaces;
 
 async fn recorded_isolation(api: &Api, run_id: Uuid) -> Option<String> {
@@ -343,6 +345,35 @@ async fn a_run_cancelled_before_building_records_no_mode_and_a_live_run_nothing(
         .call("GET", &format!("/api/factory/runs/{}", live.id), None)
         .await;
     assert!(body["metrics"].is_null(), "{body}");
+}
+
+#[tokio::test]
+async fn a_run_reopened_while_its_metrics_are_read_gets_no_row() {
+    let mut api = Api::new().await;
+    let home = claude_home(&mut api);
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let queued = queue(&api, repo, 1).await;
+    assert!(cancel_run(api.db(), queued.id).await.unwrap().is_some());
+
+    let mut tx = api.db().begin().await.unwrap();
+    lock_run(&mut tx, queued.id).await.unwrap();
+    let (pool, folder) = (api.db().clone(), home.path().to_path_buf());
+    let record = tokio::spawn(async move { record_run(&pool, &folder, queued.id).await });
+    until_waiting(api.db(), 1).await;
+    // As a retry leaves it.
+    sqlx::query("UPDATE factory_runs SET status = 'building', finished_at = NULL")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    assert!(!record.await.unwrap().unwrap());
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM factory_run_metrics")
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
 }
 
 #[tokio::test]

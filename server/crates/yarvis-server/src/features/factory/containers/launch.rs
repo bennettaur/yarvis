@@ -29,7 +29,9 @@ use crate::features::factory::pr_review::snapshot::{
     snapshot_repo,
 };
 use crate::features::factory::steps::live_step_for_session;
-use crate::features::factory::store::{FactoryRun, fail_run, get_run, record_event};
+use crate::features::factory::store::{
+    FactoryRun, build_key_sql, fail_ticket, get_ticket_run, record_ticket_event,
+};
 use crate::features::workspaces::brief::write_workspace_brief;
 use crate::features::workspaces::service::{
     ProvisionEvent, ProvisionOptions, code_in_container, provision_and_wait,
@@ -47,8 +49,9 @@ const RESTART_WINDOW: Duration = Duration::from_secs(60 * 60);
 /// For `container start` on a stopped container.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The bridges this server runs, when each run was last restarted, and
-/// which runs are being brought back right now.
+/// The bridges this server runs, when each build was last restarted, and
+/// which builds are being brought back right now. All keyed by
+/// [`FactoryRun::build_key`], as the containers are named.
 #[derive(Clone, Default)]
 pub struct Live {
     bridges: Arc<Mutex<HashMap<Uuid, BridgeHandle>>>,
@@ -57,11 +60,11 @@ pub struct Live {
     last_errors: Arc<std::sync::Mutex<HashMap<Uuid, String>>>,
 }
 
-/// Takes a run out of [`Live::recovering`] when its recovery ends, however
+/// Takes a build out of [`Live::recovering`] when its recovery ends, however
 /// it ends.
 struct Recovering {
     live: Live,
-    run_id: Uuid,
+    build: Uuid,
 }
 
 impl Drop for Recovering {
@@ -71,35 +74,35 @@ impl Drop for Recovering {
             .recovering
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        set.remove(&self.run_id);
+        set.remove(&self.build);
     }
 }
 
 impl Live {
-    fn last_error(&self, run_id: Uuid) -> Option<String> {
+    fn last_error(&self, build: Uuid) -> Option<String> {
         let errors = self.last_errors.lock().unwrap_or_else(|e| e.into_inner());
-        errors.get(&run_id).cloned()
+        errors.get(&build).cloned()
     }
 
-    fn set_last_error(&self, run_id: Uuid, error: String) {
+    fn set_last_error(&self, build: Uuid, error: String) {
         let mut errors = self.last_errors.lock().unwrap_or_else(|e| e.into_inner());
-        errors.insert(run_id, error);
+        errors.insert(build, error);
     }
 
-    /// Marks `run_id` as recovering, or `None` when a recovery is already
+    /// Marks `build` as recovering, or `None` when a recovery is already
     /// under way.
-    fn start_recovery(&self, run_id: Uuid) -> Option<Recovering> {
+    fn start_recovery(&self, build: Uuid) -> Option<Recovering> {
         let mut set = self.recovering.lock().unwrap_or_else(|e| e.into_inner());
-        set.insert(run_id).then(|| Recovering {
+        set.insert(build).then(|| Recovering {
             live: self.clone(),
-            run_id,
+            build,
         })
     }
 
-    /// Counts a restart of `run_id`, or refuses one past the cap.
-    fn allow_restart(&self, run_id: Uuid) -> bool {
+    /// Counts a restart of `build`, or refuses one past the cap.
+    fn allow_restart(&self, build: Uuid) -> bool {
         let mut restarts = self.restarts.lock().unwrap_or_else(|e| e.into_inner());
-        let times = restarts.entry(run_id).or_default();
+        let times = restarts.entry(build).or_default();
         times.retain(|at| at.elapsed() < RESTART_WINDOW);
         if times.len() >= MAX_RESTARTS {
             return false;
@@ -152,27 +155,28 @@ async fn load_checkout(db: &PgPool, run: &FactoryRun) -> Result<Checkout, String
     })
 }
 
-/// Starts run `run_id`'s build in its container in the background, failing
-/// the run if it can't.
-pub fn start(state: &AppState, run_id: Uuid, workspace_id: Uuid, brief: String) {
+/// Starts the ticket's build in its container in the background, failing the
+/// ticket if it can't.
+pub fn start(state: &AppState, run: &FactoryRun, workspace_id: Uuid, brief: String) {
     let state = state.clone();
+    let (build, ticket_id) = (run.build_key(), run.ticket.id);
     // Held for the whole launch, so keep_alive leaves the run alone until
     // it's up. A server that dies mid-launch drops it, and the tick then
     // brings the run back.
-    let Some(guard) = state.factory_containers.live.start_recovery(run_id) else {
+    let Some(guard) = state.factory_containers.live.start_recovery(build) else {
         tracing::warn!(
-            "[factory] run {run_id} is already being brought up; not launching it again"
+            "[factory] build {build} is already being brought up; not launching it again"
         );
         return;
     };
     tokio::spawn(async move {
         let _guard = guard;
-        if let Err(e) = launch(&state, run_id, workspace_id, &brief).await {
-            tracing::warn!("[factory] run {run_id}'s build container didn't start: {e}");
+        if let Err(e) = launch(&state, ticket_id, workspace_id, &brief).await {
+            tracing::warn!("[factory] the container of build {build} didn't start: {e}");
             if let Ok(db) = state.db.pool() {
-                let _ = fail_run(
+                let _ = fail_ticket(
                     db,
-                    run_id,
+                    ticket_id,
                     &format!("the build container didn't start: {e}"),
                 )
                 .await;
@@ -183,7 +187,7 @@ pub fn start(state: &AppState, run_id: Uuid, workspace_id: Uuid, brief: String) 
 
 async fn launch(
     state: &AppState,
-    run_id: Uuid,
+    ticket_id: Uuid,
     workspace_id: Uuid,
     brief: &str,
 ) -> Result<(), String> {
@@ -205,13 +209,13 @@ async fn launch(
         .await
         .map_err(|e| format!("couldn't write the brief: {e}"))?;
     // From here keep_alive can bring the run back from the host brief.
-    sqlx::query("UPDATE factory_tickets SET builder_instance = $2 WHERE run_id = $1")
-        .bind(run_id)
+    sqlx::query("UPDATE factory_tickets SET builder_instance = $2 WHERE id = $1")
+        .bind(ticket_id)
         .bind(&state.instance.name)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
-    let run = get_run(db, run_id)
+    let run = get_ticket_run(db, ticket_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
@@ -233,11 +237,11 @@ async fn bring_up(
     let image = layer_image(state, db, run.ticket.repo_id).await?;
     let database = database_id(db).await?;
     let runner = state.factory_containers.runner();
-    set_seeded(db, run.id, false).await?;
+    set_seeded(db, run.ticket.id, false).await?;
     builder::create(
         runner,
         &NewContainer {
-            run_id: run.id,
+            build_key: run.build_key(),
             image: &image,
             instance: &state.instance.name,
             database: &database,
@@ -253,19 +257,19 @@ async fn bring_up(
     for (index, (path, contents)) in home_files(workspace, brief)?.into_iter().enumerate() {
         let file = folder.path().join(index.to_string());
         std::fs::write(&file, contents).map_err(|e| e.to_string())?;
-        builder::write_file(runner, run.id, &path, &file).await?;
+        builder::write_file(runner, run.build_key(), &path, &file).await?;
     }
-    set_seeded(db, run.id, true).await
+    set_seeded(db, run.ticket.id, true).await
 }
 
-/// Records whether the run's container has its checkout and home folder.
-async fn set_seeded(db: &PgPool, run_id: Uuid, seeded: bool) -> Result<(), String> {
+/// Records whether the ticket's container has its checkout and home folder.
+async fn set_seeded(db: &PgPool, ticket_id: Uuid, seeded: bool) -> Result<(), String> {
     sqlx::query(
         "UPDATE factory_tickets
          SET container_seeded_at = CASE WHEN $2 THEN now() END
-         WHERE run_id = $1",
+         WHERE id = $1",
     )
-    .bind(run_id)
+    .bind(ticket_id)
     .bind(seeded)
     .execute(db)
     .await
@@ -329,8 +333,8 @@ async fn seed_checkout(
         Seed::Base => None,
     };
     let local = match published {
-        Some(_) => published_ref(run.id),
-        None => format!("refs/factory/seed/{}", run.id),
+        Some(_) => published_ref(run.build_key()),
+        None => format!("refs/factory/seed/{}", run.build_key()),
     };
     let remote_branch = if published.is_some() {
         branch
@@ -395,7 +399,7 @@ async fn seed_checkout(
     };
     builder::seed(
         state.factory_containers.runner(),
-        run.id,
+        run.build_key(),
         &checkout.repo,
         Incoming {
             bundle: &bundle,
@@ -419,16 +423,17 @@ async fn start_bridge(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result
         .map_err(|e| e.to_string())?
         .ok_or("the run has no build step at work")?;
     let live = &state.factory_containers.live;
+    let build = run.build_key();
     // The lock is held only to swap handles, so other runs' checks don't
     // wait on this one's container commands.
-    let old = live.bridges.lock().await.remove(&run.id);
+    let old = live.bridges.lock().await.remove(&build);
     if let Some(old) = old {
         old.stop().await;
     }
-    builder::kill_user(state.factory_containers.runner(), run.id, BRIDGE_ID).await?;
-    write_registry_ca(state, run.id).await?;
-    let handle = bridge::start(state, &container_name(run.id), run, &step).await?;
-    if let Some(stray) = live.bridges.lock().await.insert(run.id, handle) {
+    builder::kill_user(state.factory_containers.runner(), build, BRIDGE_ID).await?;
+    write_registry_ca(state, build).await?;
+    let handle = bridge::start(state, &container_name(build), run, &step).await?;
+    if let Some(stray) = live.bridges.lock().await.insert(build, handle) {
         stray.stop().await;
     }
     Ok(())
@@ -438,14 +443,14 @@ async fn start_bridge(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result
 /// session's `NODE_EXTRA_CA_CERTS` points. The server makes a new one each
 /// time it starts, so it is written with every bridge. The builder can
 /// overwrite it, which only breaks its own installs.
-async fn write_registry_ca(state: &AppState, run_id: Uuid) -> Result<(), String> {
+async fn write_registry_ca(state: &AppState, build: Uuid) -> Result<(), String> {
     let ca = yarvis_bridge::host::RegistryCa::shared()?;
     let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
     let file = folder.path().join("registry-ca.pem");
     std::fs::write(&file, ca.pem()).map_err(|e| e.to_string())?;
     builder::write_file(
         state.factory_containers.runner(),
-        run_id,
+        build,
         yarvis_bridge::container::REGISTRY_CA_PATH,
         &file,
     )
@@ -462,7 +467,7 @@ async fn spawn_session(state: &AppState, run: &FactoryRun, resume: bool) -> Resu
     let db = state.db.pool().map_err(|e| e.to_string())?;
     // A recovery can take minutes, and the user may stop the session while
     // it runs.
-    if user_stopped_at(db, run.id).await? {
+    if user_stopped_at(db, run.ticket.id).await? {
         return Ok(());
     }
     // End the host's `container exec` first: while it is running, the spawn
@@ -471,10 +476,15 @@ async fn spawn_session(state: &AppState, run: &FactoryRun, resume: bool) -> Resu
     core.kill_agent_session(&workspace.to_string())
         .await
         .map_err(|e| e.to_string())?;
-    builder::kill_user(state.factory_containers.runner(), run.id, BUILDER_ID).await?;
+    builder::kill_user(
+        state.factory_containers.runner(),
+        run.build_key(),
+        BUILDER_ID,
+    )
+    .await?;
     core.spawn_container_agent_session(SpawnContainerSession {
         workspace_id: workspace,
-        run_id: run.id,
+        build_key: run.build_key(),
         resume,
     })
     .await
@@ -482,7 +492,7 @@ async fn spawn_session(state: &AppState, run: &FactoryRun, resume: bool) -> Resu
     // A stop recorded during the spawn may have killed nothing yet, so it is
     // carried out here. One recorded after this point kills the new session
     // itself.
-    if user_stopped_at(db, run.id).await? {
+    if user_stopped_at(db, run.ticket.id).await? {
         core.kill_agent_session(&workspace.to_string())
             .await
             .map_err(|e| e.to_string())?;
@@ -490,12 +500,12 @@ async fn spawn_session(state: &AppState, run: &FactoryRun, resume: bool) -> Resu
     Ok(())
 }
 
-/// Whether the user stopped run `run_id`'s session from its agent tab.
-async fn user_stopped_at(db: &PgPool, run_id: Uuid) -> Result<bool, String> {
+/// Whether the user stopped the ticket's session from its agent tab.
+async fn user_stopped_at(db: &PgPool, ticket_id: Uuid) -> Result<bool, String> {
     sqlx::query_scalar(
-        "SELECT container_session_stopped_at IS NOT NULL FROM factory_tickets WHERE run_id = $1",
+        "SELECT container_session_stopped_at IS NOT NULL FROM factory_tickets WHERE id = $1",
     )
-    .bind(run_id)
+    .bind(ticket_id)
     .fetch_one(db)
     .await
     .map_err(|e| e.to_string())
@@ -509,22 +519,24 @@ pub enum Seen {
     Missing,
 }
 
-/// A container run this instance owns, still building.
+/// A container build this instance owns, still at work.
 #[derive(sqlx::FromRow)]
 struct Owned {
-    id: Uuid,
+    /// [`FactoryRun::build_key`].
+    build: Uuid,
+    ticket_id: Uuid,
     workspace_id: Uuid,
     /// Whether its container got its checkout and home folder.
     seeded: bool,
 }
 
-/// Keeps this instance's container builds going: for each run whose build
+/// Keeps this instance's container builds going: for each ticket whose build
 /// step is at work, a missing container is recreated from the last
 /// published commit, a stopped one started, and a dead bridge or session
-/// started again. Past [`MAX_RESTARTS`] in an hour the run fails instead.
-/// `containers` maps run ids to what the reconcile listed.
+/// started again. Past [`MAX_RESTARTS`] in an hour the ticket fails instead.
+/// `containers` maps build keys to what the reconcile listed.
 ///
-/// Each recovery runs as its own task, one per run at a time: bringing a
+/// Each recovery runs as its own task, one per build at a time: bringing a
 /// container back can wait on a layer image or a fetch for longer than
 /// the tick's deadline, which would cancel it and still spend a restart.
 pub async fn keep_alive(
@@ -534,8 +546,8 @@ pub async fn keep_alive(
 ) -> Result<(), String> {
     let live = &state.factory_containers.live;
     for run in owned_runs(state, db, None).await? {
-        let seen = containers.get(&run.id).copied().unwrap_or(Seen::Missing);
-        let Some(guard) = live.start_recovery(run.id) else {
+        let seen = containers.get(&run.build).copied().unwrap_or(Seen::Missing);
+        let Some(guard) = live.start_recovery(run.build) else {
             continue;
         };
         let alive = liveness(state, &run).await;
@@ -547,25 +559,28 @@ pub async fn keep_alive(
     Ok(())
 }
 
-/// This instance's container runs whose build step is at work and whose
-/// session the user hasn't stopped; only run `only`, when given.
+/// This instance's container builds whose build step is at work and whose
+/// session the user hasn't stopped; only ticket `only`'s, when given.
 async fn owned_runs(
     state: &AppState,
     db: &PgPool,
     only: Option<Uuid>,
 ) -> Result<Vec<Owned>, String> {
-    sqlx::query_as(
-        "SELECT t.run_id AS id, t.workspace_id, t.container_seeded_at IS NOT NULL AS seeded
+    sqlx::query_as(concat!(
+        "SELECT ",
+        build_key_sql!(),
+        " AS build, t.id AS ticket_id, t.workspace_id,
+                t.container_seeded_at IS NOT NULL AS seeded
          FROM factory_tickets t
          JOIN workspaces w ON w.id = t.workspace_id
          WHERE t.builder_isolation = 'container' AND t.builder_instance = $1
            AND t.container_session_stopped_at IS NULL
-           AND ($2::uuid IS NULL OR t.run_id = $2)
+           AND ($2::uuid IS NULL OR t.id = $2)
            AND w.code_in_container AND w.status NOT IN ('archiving', 'archived')
            AND EXISTS (SELECT 1 FROM factory_steps s
                        WHERE s.ticket_id = t.id AND s.kind = 'build'
-                         AND s.status IN ('running', 'waiting'))",
-    )
+                         AND s.status IN ('running', 'waiting'))"
+    ))
     .bind(&state.instance.name)
     .bind(only)
     .fetch_all(db)
@@ -590,22 +605,22 @@ fn recover(
     tokio::spawn(async move {
         let _guard = guard;
         let live = &state.factory_containers.live;
-        if counted && !live.allow_restart(run.id) {
-            let last = live.last_error(run.id).map(|e| format!(" (last: {e})"));
+        if counted && !live.allow_restart(run.build) {
+            let last = live.last_error(run.build).map(|e| format!(" (last: {e})"));
             let message = format!(
                 "the build container's session or bridge stopped {MAX_RESTARTS} times within an hour{}",
                 last.unwrap_or_default()
             );
-            tracing::warn!("[factory] run {}: {message}", run.id);
-            let _ = fail_run(&db, run.id, &message).await;
+            tracing::warn!("[factory] build {}: {message}", run.build);
+            let _ = fail_ticket(&db, run.ticket_id, &message).await;
             return;
         }
         // A failed attempt is retried on a later tick, within the cap,
         // since most failures here (a busy VM, a slow start) pass.
         let (bridge_alive, session_alive) = alive;
         if let Err(e) = keep_run_alive(&state, &db, &run, seen, bridge_alive, session_alive).await {
-            tracing::warn!("[factory] couldn't keep run {}'s build going: {e}", run.id);
-            live.set_last_error(run.id, e);
+            tracing::warn!("[factory] couldn't keep build {} going: {e}", run.build);
+            live.set_last_error(run.build, e);
         }
     });
 }
@@ -618,7 +633,7 @@ async fn liveness(state: &AppState, owned: &Owned) -> (bool, bool) {
         .bridges
         .lock()
         .await
-        .get(&owned.id)
+        .get(&owned.build)
         .is_some_and(|b| !b.is_finished());
     let session_alive = state
         .pty
@@ -634,7 +649,7 @@ async fn keep_run_alive(
     bridge_alive: bool,
     session_alive: bool,
 ) -> Result<(), String> {
-    let run = get_run(db, owned.id)
+    let run = get_ticket_run(db, owned.ticket_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
@@ -644,8 +659,8 @@ async fn keep_run_alive(
         // Made but never seeded: resuming would start Claude Code with no
         // checkout, so it goes, and is made again.
         tracing::warn!(
-            "[factory] removing run {}'s half-made build container",
-            run.id
+            "[factory] removing the half-made container of build {}",
+            owned.build
         );
         let old = state
             .factory_containers
@@ -653,18 +668,18 @@ async fn keep_run_alive(
             .bridges
             .lock()
             .await
-            .remove(&run.id);
+            .remove(&owned.build);
         if let Some(old) = old {
             old.stop().await;
         }
-        builder::remove(runner, &container_name(run.id)).await?;
+        builder::remove(runner, &container_name(owned.build)).await?;
         seen = Seen::Missing;
     }
     match seen {
         Seen::Missing => {
             tracing::warn!(
-                "[factory] recreating run {}'s missing build container",
-                run.id
+                "[factory] recreating the missing container of build {}",
+                owned.build
             );
             let root: String = sqlx::query_scalar("SELECT root_path FROM workspaces WHERE id = $1")
                 .bind(owned.workspace_id)
@@ -679,7 +694,7 @@ async fn keep_run_alive(
                 .await
                 .map_err(|e| e.to_string())?;
             bring_up(state, db, &run, Seed::LastPublished, &brief).await?;
-            let _ = record_event(db, run.id, "container_recreated", None).await;
+            let _ = record_ticket_event(db, &run, "container_recreated", None).await;
             start_bridge(state, db, &run).await?;
             return spawn_session(state, &run, false).await;
         }
@@ -687,7 +702,7 @@ async fn keep_run_alive(
             let out = runner
                 .run(Invocation {
                     program: Program::Container,
-                    args: vec!["start".into(), "--".into(), container_name(run.id)],
+                    args: vec!["start".into(), "--".into(), container_name(owned.build)],
                     cwd: None,
                     timeout: START_TIMEOUT,
                 })
@@ -763,28 +778,29 @@ pub async fn user_resumed(state: &AppState, workspace_id: Uuid) -> Result<bool, 
         return Ok(false);
     }
     // Only the instance that started the build restarts it, as on a tick.
-    let run_id: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE factory_tickets SET container_session_stopped_at = NULL
+    let ticket: Option<(Uuid, Uuid)> = sqlx::query_as(concat!(
+        "UPDATE factory_tickets t SET container_session_stopped_at = NULL
          WHERE workspace_id = $1 AND builder_isolation = 'container'
            AND status IN ('build', 'pr_review', 'pr_open') AND builder_instance = $2
-         RETURNING run_id",
-    )
+         RETURNING t.id, ",
+        build_key_sql!()
+    ))
     .bind(workspace_id)
     .bind(&state.instance.name)
     .fetch_optional(db)
     .await
     .map_err(TabError::failed)?;
-    let Some(run_id) = run_id else {
+    let Some((ticket_id, build)) = ticket else {
         return Err(why_not_resumed(db, workspace_id).await?);
     };
     if state.pty.exists(&format!("ws-claude:{workspace_id}")) {
         return Ok(true);
     }
-    let Some(guard) = state.factory_containers.live.start_recovery(run_id) else {
+    let Some(guard) = state.factory_containers.live.start_recovery(build) else {
         // A recovery is already running, and it starts the session.
         return Ok(true);
     };
-    let Some(run) = owned_runs(state, db, Some(run_id))
+    let Some(run) = owned_runs(state, db, Some(ticket_id))
         .await
         .map_err(TabError::failed)?
         .pop()
@@ -796,7 +812,7 @@ pub async fn user_resumed(state: &AppState, workspace_id: Uuid) -> Result<bool, 
     let seen = super::reconcile::seen_containers(state, db)
         .await
         .map_err(TabError::failed)?
-        .get(&run_id)
+        .get(&build)
         .copied()
         .unwrap_or(Seen::Missing);
     let alive = liveness(state, &run).await;
@@ -830,15 +846,15 @@ async fn in_container(db: &PgPool, workspace_id: Uuid) -> Result<bool, TabError>
         .map_err(TabError::failed)
 }
 
-/// Stops run `run_id`'s bridge, when its container is about to go.
-pub async fn forget(state: &AppState, run_id: Uuid) {
+/// Stops a build's bridge, when its container is about to go.
+pub async fn forget(state: &AppState, build: Uuid) {
     let handle = state
         .factory_containers
         .live
         .bridges
         .lock()
         .await
-        .remove(&run_id);
+        .remove(&build);
     if let Some(handle) = handle {
         handle.stop().await;
     }
@@ -848,14 +864,14 @@ pub async fn forget(state: &AppState, run_id: Uuid) {
         .restarts
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .remove(&run_id);
+        .remove(&build);
     state
         .factory_containers
         .live
         .last_errors
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .remove(&run_id);
+        .remove(&build);
 }
 
 #[cfg(test)]

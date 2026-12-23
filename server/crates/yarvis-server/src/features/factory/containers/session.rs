@@ -39,7 +39,7 @@ pub const CLAUDE_PROGRAM: &str = "/usr/local/bin/claude";
 /// Otherwise `instruction` is the session's first prompt.
 pub fn claude_argv(
     program: &Path,
-    run_id: Uuid,
+    build_key: Uuid,
     workspace_id: Uuid,
     resume: bool,
     instruction: &str,
@@ -68,7 +68,7 @@ pub fn claude_argv(
     }
     argv.extend(
         [
-            container_name(run_id).as_str(),
+            container_name(build_key).as_str(),
             CLAUDE_PROGRAM,
             "--permission-mode",
             "auto",

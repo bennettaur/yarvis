@@ -32,6 +32,7 @@ mod factory_containers;
 mod factory_criteria_review;
 mod factory_feeder;
 mod factory_isolation;
+mod factory_many_tickets;
 mod factory_pr_review;
 mod factory_refine;
 mod factory_shaping;

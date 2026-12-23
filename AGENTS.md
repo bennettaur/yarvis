@@ -551,7 +551,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   ask before acting on a PR only the factory linked. The PR stays a draft
   and the user merges it. On a repo that builds as the yarvis GitHub App
   (`factory/app_identity/`) there is no ship stream: the engine publishes
-  the builder's commits as the bot, read from a bare repo it keeps per run
+  the builder's commits as the bot, read from a bare repo it keeps per ticket
   (`factory/quarantine/`, filled from the clone through `upload-pack` so
   every object is hashed again, or for a container run from the snapshot
   repo and the builder's checked bundle, as below), the same reviewer
@@ -630,10 +630,21 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   run first (`keep_doc`), and an error there stops the archive. The run ends
   once the folder is gone.
   Accepting its plan (`shaping/plan.rs`) is the only way from there into a
-  build: the page sends back a hash of the files it showed, and each repo gets
-  a run with `criteria_accepted` set. Refine and the checker still run on it,
+  build: the page sends back a hash of the files it showed, and the plan gets
+  one run with `criteria_accepted` set and a ticket per repo. Refine and the checker still run on it,
   but can't change its criteria, and gate A opens only when the checker objects
   or wants a person to look.
+  A run (`factory_runs`) holds one ticket (`factory_tickets`) per repo. The
+  run owns the planning, gate A, pausing and cancelling. Everything about one
+  PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
+  and merge, and the steps, requests and events that name it. `FactoryRun` is
+  a run seen from one of its tickets, so code past gate A takes a ticket id
+  (`get_ticket_run`) and never writes `WHERE run_id = $1` to a ticket's
+  columns. A build session is bound to its ticket's repo, and an approval to
+  its ticket's published commit. A planner reads every repo of its run, so its
+  run counts as private only when they all are. Containers, quarantine repos
+  and private refs are named by `FactoryRun::build_key`, which is the run's id
+  for its first ticket.
   The container runtime (`factory/containers/`) starts every program,
   `container` included, through `ContainerRunner`, as argv and never a
   shell line. It builds the base image (`base.Containerfile`, embedded,
@@ -664,7 +675,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   container end runs as its own user, not the builder. `Cargo.image.lock`
   is the workspace lock cut to the bridge, and a test fails when they
   drift.
-  Each run built that way gets its own container (`containers/builder.rs`,
+  Each ticket built that way gets its own container (`containers/builder.rs`,
   started by `containers/launch.rs`), with `--network none` and an init
   that reaps. Its idle process runs as root, by absolute path with only
   the system folders in `PATH` (the image's `PATH` is the same; the
@@ -703,8 +714,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `git bundle verify`, a fetch with `fsckObjects` on and `.git`, `.` and
   `..` tree entries as errors, and `git fsck --strict` after it.
   Treat everything a container prints, its exit status included, as the
-  builder's word. The factory's tick removes a container once its run
-  ends, its workspace is archived or it belongs to no run
+  builder's word. The factory's tick removes a container once its ticket
+  ends, its workspace is archived or it belongs to no ticket
   (`containers/reconcile.rs`), after copying its transcripts out of a
   running one into a capped archive that is never unpacked. It touches
   only containers labelled with this database's id (a database restored

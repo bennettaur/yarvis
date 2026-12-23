@@ -34,18 +34,18 @@ use yarvis_forge::github::{CheckOutcome, FactoryPrState, GithubClient, PrReviewS
 use yarvis_forge::types::pr::MergeMethod;
 
 use super::publish::merge_message;
-use super::{GithubIdentity, claim_run, engine_client, release_run};
+use super::{GithubIdentity, claim_ticket, engine_client, release_ticket};
 use crate::AppState;
 use crate::error::ApiError;
 use crate::features::factory::engine::tick_soon;
 use crate::features::factory::notes::send_step_message;
 use crate::features::factory::protocol::app_merge_fix_message;
 use crate::features::factory::publish_scan::{HeldSecrets, scan};
-use crate::features::factory::refine::stop_run_sessions;
+use crate::features::factory::refine::stop_sessions_of;
 use crate::features::factory::requests::{
     APPROVE_OPTION, AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
-    FIX_AGAIN_OPTION, FactoryRequest, NewRunRequest, REVIEW_AGAIN_OPTION, RequestKind,
-    RequestOption, RequestPurpose, SHIP_AS_IS_OPTION, answer_pool, choose_one_of,
+    FIX_AGAIN_OPTION, FactoryRequest, NewRunRequest, PAUSED_REFUSAL, REVIEW_AGAIN_OPTION,
+    RequestKind, RequestOption, RequestPurpose, SHIP_AS_IS_OPTION, answer_pool, choose_one_of,
     insert_run_request, record_answer, ring_for,
 };
 use crate::features::factory::ship::{
@@ -53,8 +53,8 @@ use crate::features::factory::ship::{
 };
 use crate::features::factory::steps::{StepKind, lock_run, start_step};
 use crate::features::factory::store::{
-    FactoryRun, ShipEnd, Stage, clear_request_bells, end_shipping_run_in, get_run,
-    lock_and_get_run, record_event, reopen_shipping,
+    FactoryRun, ShipEnd, Stage, clear_request_bells, end_shipping_in, get_run, get_ticket_run,
+    lock_and_get_ticket_run, lock_ticket, record_ticket_event, reopen_shipping,
 };
 use crate::features::github::github_client;
 use crate::features::signed_approvals::UncheckedApproval;
@@ -77,9 +77,24 @@ const PENDING_GRACE_MINUTES: i64 = 60;
 /// CI that starts on ready-for-review registers as pending first.
 const READY_SETTLE_MINUTES: i64 = 2;
 
-/// How long one tick may hold a run while it moves its PR on. GitHub calls
-/// time out well within it.
+/// How long one tick may hold a run while it moves its PR on. A slow GitHub
+/// can outlast it, so what acts on the PR checks the run again under its lock.
 const FOLLOW_CLAIM_SECONDS: i32 = 120;
+
+/// How long a GitHub call may take while it holds a run's lock, which a pause,
+/// a cancel and the rest of the tick wait on.
+const LOCKED_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Waits for a GitHub call made under a run's lock. One that times out may
+/// still have landed, so the caller must be safe to run again.
+async fn under_lock<T, E: std::fmt::Display>(
+    call: impl Future<Output = Result<T, E>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(LOCKED_CALL_TIMEOUT, call).await {
+        Ok(answer) => answer.map_err(|e| e.to_string()),
+        Err(_) => Err("GitHub took too long to answer".to_string()),
+    }
+}
 
 /// Refuses an approval with no signature on a repo that requires one. The
 /// chat assistant can't send one.
@@ -103,24 +118,27 @@ fn options(labels: &[&str]) -> Vec<RequestOption> {
 /// identity, with its PR's review passed on the commit the engine published.
 /// A review that passed on any other commit doesn't let it be approved.
 fn awaits_approval(run: &FactoryRun) -> bool {
-    run.status == "pr_open"
+    run.ticket.status == "pr_open"
         && run.ticket.github_identity() == GithubIdentity::App
         && run.ticket.published_head_sha.is_some()
         && run.ticket.shipped_head_sha == run.ticket.published_head_sha
 }
 
-/// Files a request about the run's PR under the run's lock and rings its bell.
-/// Nothing when the run already has an open request.
+/// Files a request about a ticket's PR under the run's lock and rings its bell.
+/// Nothing when the ticket already has an open request, or its run is paused.
 async fn file_request(
     db: &PgPool,
-    run_id: Uuid,
+    ticket_id: Uuid,
     kind: RequestKind,
     purpose: RequestPurpose,
     compose: impl FnOnce(&FactoryRun) -> Option<(String, String, Vec<RequestOption>)>,
 ) {
     let filed = async {
         let mut tx = db.begin().await?;
-        let Some(run) = lock_and_get_run(&mut tx, run_id).await? else {
+        let Some(run) = lock_and_get_ticket_run(&mut tx, ticket_id)
+            .await?
+            .filter(|run| run.paused_at.is_none())
+        else {
             return Ok(None);
         };
         let Some((title, body, options)) = compose(&run) else {
@@ -129,8 +147,8 @@ async fn file_request(
         let id = insert_run_request(
             &mut tx,
             &NewRunRequest {
-                run_id,
-                ticket_id: Some(run.ticket.id),
+                run_id: run.id,
+                ticket_id: Some(ticket_id),
                 step_id: None,
                 kind,
                 title: &title,
@@ -186,7 +204,7 @@ pub async fn request_approval(db: &PgPool, run: &FactoryRun, note: Option<&str>)
     };
     file_request(
         db,
-        run.id,
+        run.ticket.id,
         RequestKind::Gate,
         RequestPurpose::ApprovePr,
         |run| {
@@ -216,12 +234,12 @@ pub async fn request_approval(db: &PgPool, run: &FactoryRun, note: Option<&str>)
 pub(in crate::features::factory) async fn ask_about_unpublished(db: &PgPool, run: &FactoryRun) {
     file_request(
         db,
-        run.id,
+        run.ticket.id,
         RequestKind::Escalation,
         RequestPurpose::AppPrUnpublished,
         |run| {
             let number = run.ticket.pr_number?;
-            (run.status == "pr_open").then(|| {
+            (run.ticket.status == "pr_open").then(|| {
                 (
                     format!(
                         "Factory PR has commits it didn't publish: {}",
@@ -304,12 +322,12 @@ fn stuck_reason(number: i64, next: &Next) -> String {
 async fn ask_about_blocked_merge(db: &PgPool, run: &FactoryRun, block: MergeBlock) {
     file_request(
         db,
-        run.id,
+        run.ticket.id,
         RequestKind::Escalation,
         block.purpose(),
         |run| {
             let number = i64::from(run.ticket.pr_number?);
-            (run.status == "pr_open").then(|| {
+            (run.ticket.status == "pr_open").then(|| {
                 (
                     format!("Factory PR not merged: {}", run.ticket_label()),
                     format!(
@@ -362,19 +380,25 @@ impl ApproveError {
 /// request in the UI. On a repo that requires signed approvals it also needs
 /// a hardware security key's `signature` over this PR and commit. One given
 /// on any other repo is checked and posted the same way.
-pub async fn approve_pr(
+///
+/// Returns the transaction that recorded it, still holding the run's lock,
+/// for the caller to record the answer in and commit. The lock is taken
+/// before the approval is submitted, so a pause or a cancel either stops it
+/// or waits until both are recorded.
+async fn approve_pr(
     state: &AppState,
-    run_id: Uuid,
+    ticket_id: Uuid,
+    request_id: Uuid,
     signature: Option<UncheckedApproval>,
-) -> Result<(), ApproveError> {
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApproveError> {
     let refused = |why: &str| ApproveError::Refused(why.to_string());
     let failed = |e: String| ApproveError::Failed(e);
     let db = state.db.pool().map_err(|e| failed(e.to_string()))?;
-    let run = get_run(db, run_id)
+    let run = get_ticket_run(db, ticket_id)
         .await
         .map_err(|e| failed(e.to_string()))?
         .ok_or_else(|| refused("the run no longer exists"))?;
-    if run.status != "pr_open" || run.ticket.github_identity() != GithubIdentity::App {
+    if run.ticket.status != "pr_open" || run.ticket.github_identity() != GithubIdentity::App {
         return Err(refused(
             "the run has no PR from the factory waiting to merge",
         ));
@@ -433,10 +457,40 @@ pub async fn approve_pr(
         }
         signed.post(state, &engine).await.map_err(from_api)?;
     }
-    let review = user
-        .approve_pull_request(owner, repo, number, &published)
+    let mut tx = db.begin().await.map_err(|e| failed(e.to_string()))?;
+    let locked = lock_and_get_ticket_run(&mut tx, ticket_id)
         .await
-        .map_err(|e| failed(format!("GitHub refused the approval: {e}")))?;
+        .map_err(|e| failed(e.to_string()))?
+        .ok_or_else(|| refused("the run no longer exists"))?;
+    if locked.paused_at.is_some() {
+        return Err(refused(PAUSED_REFUSAL));
+    }
+    if !awaits_approval(&locked)
+        || locked.ticket.published_head_sha.as_deref() != Some(published.as_str())
+    {
+        return Err(refused("the run changed while the approval was being made"));
+    }
+    let open: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM factory_requests WHERE id = $1 AND status = 'open'")
+            .bind(request_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+    if open.is_none() {
+        return Err(refused("this request was already answered"));
+    }
+    let review = under_lock(user.approve_pull_request(owner, repo, number, &published))
+        .await
+        .map_err(|e| {
+            failed(format!(
+                "GitHub didn't confirm the approval, so check the PR and approve again: {e}"
+            ))
+        })?;
+    // Names the review if recording it fails and it is left on GitHub.
+    tracing::info!(
+        "[factory] approved {owner}/{repo}#{number} as review {}",
+        review.id
+    );
     if review.commit_id != published {
         return Err(refused("GitHub recorded the approval on another commit"));
     }
@@ -448,17 +502,22 @@ pub async fn approve_pr(
     .bind(run.ticket.id)
     .bind(review.id)
     .bind(&published)
-    .execute(db)
+    .execute(&mut *tx)
     .await
     .map_err(|e| failed(e.to_string()))?
     .rows_affected();
     if recorded != 1 {
         return Err(refused("the run changed while the approval was being made"));
     }
-    if let Err(e) = record_event(db, run.id, "approved", Some(&review.id.to_string())).await {
-        tracing::warn!("[factory] couldn't record the approval: {e}");
-    }
-    Ok(())
+    record_ticket_event(&mut *tx, &run, "approved", Some(&review.id.to_string()))
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    Ok(tx)
+}
+
+/// The ticket a request about a PR is for.
+fn about_ticket(request: &FactoryRequest) -> Result<Uuid, AnswerError> {
+    request.ticket_id.ok_or(AnswerError::NotFound)
 }
 
 /// The user's answer to an approval request. Approve goes to GitHub first;
@@ -478,19 +537,17 @@ pub(in crate::features::factory) async fn answer_approval(
         _ => return Err(choose_one_of(request)),
     }
     // Checked before GitHub, since the approval can't be taken back once
-    // submitted; record_answer checks again under the lock.
+    // submitted; approve_pr checks again under the lock.
     let paused = get_run(answer_pool(state)?, request.run_id)
         .await?
         .is_some_and(|run| run.paused_at.is_some());
     if paused {
         return Err(AnswerError::Paused);
     }
-    approve_pr(state, request.run_id, signature)
+    let mut tx = approve_pr(state, about_ticket(request)?, request.id, signature)
         .await
         .map_err(|e| AnswerError::Invalid(e.message()))?;
     let db = answer_pool(state)?;
-    let mut tx = db.begin().await?;
-    lock_run(&mut tx, request.run_id).await?;
     let answered = record_answer(&mut tx, request.id, text, choice, via).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
@@ -540,7 +597,7 @@ async fn fix_app_pr(
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = lock_and_get_run(&mut tx, request.run_id)
+    let run = lock_and_get_ticket_run(&mut tx, about_ticket(request)?)
         .await?
         .ok_or(AnswerError::NotFound)?;
     let (Some(workspace), Some(pr_number)) = (run.ticket.workspace_id, run.ticket.pr_number) else {
@@ -562,7 +619,7 @@ async fn fix_app_pr(
         workspace,
     )
     .await?;
-    record_event(&mut *tx, run.id, "pr_fix_again", None).await?;
+    record_ticket_event(&mut *tx, &run, "pr_fix_again", None).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     dismiss_approval(state, &run).await;
@@ -582,26 +639,26 @@ async fn fail_app_run(
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = lock_and_get_run(&mut tx, request.run_id)
+    let run = lock_and_get_ticket_run(&mut tx, about_ticket(request)?)
         .await?
         .ok_or(AnswerError::NotFound)?;
     if !record_answer(&mut tx, request.id, text, Some(FAIL_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
-    let Some(cancelled) =
-        end_shipping_run_in(&mut tx, run.id, ShipEnd::Failed, Some(FAILED_BY_USER)).await?
+    let Some(cancelled) = end_shipping_in(
+        &mut tx,
+        run.ticket.id,
+        ShipEnd::Failed,
+        Some(FAILED_BY_USER),
+    )
+    .await?
     else {
         return Err(AnswerError::Closed);
     };
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     clear_request_bells(db, &cancelled).await;
-    stop_run_sessions(
-        state,
-        run.id,
-        [run.ticket.workspace_id, run.planning_workspace_id],
-    )
-    .await;
+    stop_sessions_of(state, &run).await;
     retire_bot_pr(state, &run, "The user failed this factory run in Yarvis.").await;
     tick_soon(state);
     Ok(Answered::Failed)
@@ -711,9 +768,9 @@ const SOMEONE_ELSES_COMMITS: &str = "left open: the PR has commits the app didn'
 /// to is left open, since closing it would drop their work from view.
 pub async fn retire_failed_app_prs(state: &AppState, db: &PgPool) -> Result<(), String> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT f.id FROM factory_tickets t JOIN factory_runs f ON f.id = t.run_id
+        "SELECT t.id FROM factory_tickets t
          WHERE t.status = 'failed' AND t.github_identity = 'app' AND t.pr_number IS NOT NULL
-           AND f.finished_at > now() - interval '1 day'
+           AND t.status_changed_at > now() - interval '1 day'
            AND NOT EXISTS (
                SELECT 1 FROM factory_events e WHERE e.ticket_id = t.id AND e.kind = 'pr_retired')",
     )
@@ -721,7 +778,7 @@ pub async fn retire_failed_app_prs(state: &AppState, db: &PgPool) -> Result<(), 
     .await
     .map_err(|e| e.to_string())?;
     for id in ids {
-        let Some(run) = get_run(db, id).await.map_err(|e| e.to_string())? else {
+        let Some(run) = get_ticket_run(db, id).await.map_err(|e| e.to_string())? else {
             continue;
         };
         match only_bot_commits(state, &run).await {
@@ -731,7 +788,7 @@ pub async fn retire_failed_app_prs(state: &AppState, db: &PgPool) -> Result<(), 
                     .await
                     .map_err(|e| e.to_string())?;
             }
-            Err(e) => tracing::warn!("[factory] couldn't read run {id}'s PR commits: {e}"),
+            Err(e) => tracing::warn!("[factory] couldn't read ticket {id}'s PR commits: {e}"),
         }
     }
     Ok(())
@@ -880,21 +937,23 @@ const APP_PR_PURPOSES: &[RequestPurpose] = &[
     RequestPurpose::AppPrUnpublished,
 ];
 
-/// Cancels the run's open requests with one of `purposes`, under its lock.
-/// The ids cancelled, whose bells the caller clears.
+/// Cancels the ticket's open requests with one of `purposes`, under its run's
+/// lock. The ids cancelled, whose bells the caller clears.
 async fn cancel_app_requests(
     db: &PgPool,
-    run_id: Uuid,
+    ticket_id: Uuid,
     purposes: &[RequestPurpose],
 ) -> Result<Vec<Uuid>, String> {
     let purposes: Vec<&str> = purposes.iter().map(|p| p.as_str()).collect();
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-    lock_run(&mut tx, run_id).await.map_err(|e| e.to_string())?;
+    lock_ticket(&mut tx, ticket_id)
+        .await
+        .map_err(|e| e.to_string())?;
     let cancelled: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE factory_requests SET status = 'cancelled'
-         WHERE run_id = $1 AND status = 'open' AND purpose = ANY($2) RETURNING id",
+         WHERE ticket_id = $1 AND status = 'open' AND purpose = ANY($2) RETURNING id",
     )
-    .bind(run_id)
+    .bind(ticket_id)
     .bind(&purposes)
     .fetch_all(&mut *tx)
     .await
@@ -918,7 +977,7 @@ async fn settle_ended_pr(
         PrEnded::Merged => {
             let mut tx = db.begin().await.map_err(|e| e.to_string())?;
             lock_run(&mut tx, run.id).await.map_err(|e| e.to_string())?;
-            let cancelled = end_shipping_run_in(&mut tx, run.id, ShipEnd::Merged, None)
+            let cancelled = end_shipping_in(&mut tx, run.ticket.id, ShipEnd::Merged, None)
                 .await
                 .map_err(|e| e.to_string())?;
             tx.commit().await.map_err(|e| e.to_string())?;
@@ -927,7 +986,7 @@ async fn settle_ended_pr(
         PrEnded::Closed => {
             // The question about the close is filed only once no other
             // request is open.
-            let cancelled = cancel_app_requests(db, run.id, APP_PR_PURPOSES).await?;
+            let cancelled = cancel_app_requests(db, run.ticket.id, APP_PR_PURPOSES).await?;
             clear_request_bells(db, &cancelled).await;
             dismiss_approval(state, run).await;
             ask_about_closed_pr(state, run).await?;
@@ -938,13 +997,13 @@ async fn settle_ended_pr(
 
 /// Whether the approval and the PR leaving draft were both more than
 /// `minutes` ago.
-async fn waited_past(db: &PgPool, run_id: Uuid, minutes: i64) -> sqlx::Result<bool> {
+async fn waited_past(db: &PgPool, ticket_id: Uuid, minutes: i64) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT COALESCE(GREATEST(approved_at, pr_ready_at) < now() - make_interval(mins => $2),
                          false)
-         FROM factory_tickets WHERE run_id = $1",
+         FROM factory_tickets WHERE id = $1",
     )
-    .bind(run_id)
+    .bind(ticket_id)
     .bind(minutes as i32)
     .fetch_one(db)
     .await
@@ -982,11 +1041,11 @@ async fn note_outside_approval(state: &AppState, engine: &GithubClient, run: &Fa
     }
     let noted: sqlx::Result<Option<Uuid>> = sqlx::query_scalar(
         "UPDATE factory_requests SET body = $2 || E'\\n\\n' || COALESCE(body, '')
-         WHERE run_id = $1 AND status = 'open' AND purpose = 'approve_pr'
+         WHERE ticket_id = $1 AND status = 'open' AND purpose = 'approve_pr'
            AND position($2 in COALESCE(body, '')) = 0
          RETURNING id",
     )
-    .bind(run.id)
+    .bind(run.ticket.id)
     .bind(OUTSIDE_APPROVAL_NOTE)
     .fetch_optional(db)
     .await;
@@ -1027,14 +1086,15 @@ async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), S
         Next::Unpublished => {
             // An approval request filed for the published commit no longer
             // applies to what the PR holds.
-            let cancelled = cancel_app_requests(db, run.id, &[RequestPurpose::ApprovePr]).await?;
+            let cancelled =
+                cancel_app_requests(db, run.ticket.id, &[RequestPurpose::ApprovePr]).await?;
             clear_request_bells(db, &cancelled).await;
             ask_about_unpublished(db, run).await;
             Ok(())
         }
         Next::Lapsed(why) => {
             if clear_approval(db, run).await? {
-                let _ = record_event(db, run.id, "approval_lapsed", Some(why)).await;
+                let _ = record_ticket_event(db, run, "approval_lapsed", Some(why)).await;
                 dismiss_approval(state, run).await;
                 let mut fresh = run.clone();
                 fresh.ticket.approval_review_id = None;
@@ -1046,32 +1106,13 @@ async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), S
         }
         Next::HeadMoved => {
             if clear_approval(db, run).await? {
-                let _ = record_event(db, run.id, "approval_lapsed", Some("head moved")).await;
+                let _ = record_ticket_event(db, run, "approval_lapsed", Some("head moved")).await;
                 dismiss_approval(state, run).await;
                 ask_about_blocked_merge(db, run, MergeBlock::HeadMoved).await;
             }
             Ok(())
         }
-        Next::MarkReady => {
-            if pr.is_draft {
-                engine
-                    .mark_ready(owner, repo, number)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
-            // The merge waits a settle time from here, so CI that starts on
-            // ready-for-review registers first.
-            sqlx::query(
-                "UPDATE factory_tickets SET pr_ready_at = now(), updated_at = now()
-                 WHERE id = $1 AND status = 'pr_open'",
-            )
-            .bind(run.ticket.id)
-            .execute(db)
-            .await
-            .map_err(|e| e.to_string())?;
-            let _ = record_event(db, run.id, "marked_ready", None).await;
-            Ok(())
-        }
+        Next::MarkReady => mark_ready_now(db, run, &engine, number, pr.is_draft).await,
         Next::Settling => Ok(()),
         Next::WaitForChecks | Next::NoChecks | Next::NotClean(_) => {
             let grace = if next == Next::WaitForChecks {
@@ -1079,7 +1120,7 @@ async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), S
             } else {
                 NO_CHECKS_GRACE_MINUTES
             };
-            if waited_past(db, run.id, grace)
+            if waited_past(db, run.ticket.id, grace)
                 .await
                 .map_err(|e| e.to_string())?
             {
@@ -1130,9 +1171,57 @@ async fn clear_approval(db: &PgPool, run: &FactoryRun) -> Result<bool, String> {
     Ok(cleared == 1)
 }
 
+/// Takes an approved PR out of draft and starts the settle time the merge
+/// waits, so CI that starts on ready-for-review registers first. Holds the
+/// run's lock across the call, as [`merge_now`] does.
+async fn mark_ready_now(
+    db: &PgPool,
+    run: &FactoryRun,
+    engine: &GithubClient,
+    number: i64,
+    is_draft: bool,
+) -> Result<(), String> {
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    let Some(locked) = lock_and_get_ticket_run(&mut tx, run.ticket.id)
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(());
+    };
+    if locked.ticket.status != "pr_open"
+        || locked.paused_at.is_some()
+        || locked.ticket.approval_sha != run.ticket.approval_sha
+    {
+        return Ok(());
+    }
+    if is_draft {
+        let ready = engine.mark_ready(&run.ticket.repo_owner, &run.ticket.repo_name, number);
+        if let Err(e) = under_lock(ready).await {
+            // It may have landed. Without an older time from before the PR
+            // went back to draft, the next tick starts the settle time again.
+            sqlx::query("UPDATE factory_tickets SET pr_ready_at = NULL WHERE id = $1")
+                .bind(run.ticket.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+            return Err(e);
+        }
+    }
+    sqlx::query("UPDATE factory_tickets SET pr_ready_at = now(), updated_at = now() WHERE id = $1")
+        .bind(run.ticket.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    record_ticket_event(&mut *tx, run, "marked_ready", None)
+        .await
+        .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
 /// Merges the approved head through the app, with a commit message the app
-/// writes. The run's lock is held across the merge call, so a cancel or an
-/// answer that lands meanwhile either wins before it (nothing merges) or
+/// writes. The run's lock is held across the merge call, so a cancel, a pause
+/// or an answer that lands meanwhile either wins before it (nothing merges) or
 /// waits and finds the run merged.
 async fn merge_now(
     state: &AppState,
@@ -1159,13 +1248,14 @@ async fn merge_now(
         return Ok(());
     }
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-    let Some(locked) = lock_and_get_run(&mut tx, run.id)
+    let Some(locked) = lock_and_get_ticket_run(&mut tx, run.ticket.id)
         .await
         .map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
-    if locked.status != "pr_open"
+    if locked.ticket.status != "pr_open"
+        || locked.paused_at.is_some()
         || locked.ticket.approval_sha != run.ticket.approval_sha
         || locked.ticket.shipped_base_ref != run.ticket.shipped_base_ref
     {
@@ -1173,28 +1263,27 @@ async fn merge_now(
     }
     // A retarget since the tick read the PR would merge into a branch the
     // review never read. The next tick asks about it.
-    let fresh = engine
-        .factory_pr_state(owner, repo, number)
-        .await
-        .map_err(|e| e.to_string())?;
+    let fresh = under_lock(engine.factory_pr_state(owner, repo, number)).await?;
     if fresh.base_ref.is_none() || fresh.base_ref != run.ticket.shipped_base_ref {
         return Ok(());
     }
     let approved = run.ticket.approval_sha.as_deref().unwrap_or_default();
-    let merged = engine
-        .merge_pull_request_with_message(
-            owner,
-            repo,
-            number,
-            MergeMethod::Squash,
-            approved,
-            &headline,
-            &body,
-        )
-        .await;
+    let merge = engine.merge_pull_request_with_message(
+        owner,
+        repo,
+        number,
+        MergeMethod::Squash,
+        approved,
+        &headline,
+        &body,
+    );
+    // A merge that timed out may have landed: the next tick reads the PR.
+    let merged = tokio::time::timeout(LOCKED_CALL_TIMEOUT, merge)
+        .await
+        .map_err(|_| "GitHub took too long to answer the merge".to_string())?;
     match merged {
         Ok(()) => {
-            let cancelled = end_shipping_run_in(&mut tx, run.id, ShipEnd::Merged, None)
+            let cancelled = end_shipping_in(&mut tx, run.ticket.id, ShipEnd::Merged, None)
                 .await
                 .map_err(|e| e.to_string())?;
             tx.commit().await.map_err(|e| e.to_string())?;
@@ -1203,7 +1292,7 @@ async fn merge_now(
         }
         Err(e) => {
             drop(tx);
-            let _ = record_event(db, run.id, "merge_failed", Some(&e.to_string())).await;
+            let _ = record_ticket_event(db, run, "merge_failed", Some(&e.to_string())).await;
             ask_about_blocked_merge(db, run, MergeBlock::Refused(e.to_string())).await;
             Ok(())
         }
@@ -1215,29 +1304,29 @@ async fn merge_now(
 /// stop the rest, and a run another tick is moving on is skipped.
 pub async fn follow_app_prs(state: &AppState, db: &PgPool) -> Result<(), String> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT run_id FROM factory_tickets WHERE status = 'pr_open' AND github_identity = 'app'",
+        "SELECT id FROM factory_tickets WHERE status = 'pr_open' AND github_identity = 'app'",
     )
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
     for id in ids {
-        let until = match claim_run(db, id, "pr_open", FOLLOW_CLAIM_SECONDS).await {
+        let until = match claim_ticket(db, id, "pr_open", FOLLOW_CLAIM_SECONDS).await {
             Ok(Some(until)) => until,
             Ok(None) => continue,
             Err(e) => {
-                tracing::warn!("[factory] couldn't claim run {id}: {e}");
+                tracing::warn!("[factory] couldn't claim ticket {id}: {e}");
                 continue;
             }
         };
         // Read after the claim, so the decision is on the run as it is now.
-        let followed = match get_run(db, id).await {
+        let followed = match get_ticket_run(db, id).await {
             Ok(Some(run)) => follow(state, db, &run).await,
             Ok(None) => Ok(()),
             Err(e) => Err(e.to_string()),
         };
-        release_run(db, id, until).await;
+        release_ticket(db, id, until).await;
         if let Err(e) = followed {
-            tracing::warn!("[factory] couldn't move app PR for run {id} on: {e}");
+            tracing::warn!("[factory] couldn't move app PR for ticket {id} on: {e}");
         }
     }
     Ok(())
@@ -1281,6 +1370,7 @@ mod tests {
     fn run(approved: Option<&str>, published: &str) -> FactoryRun {
         let mut run = FactoryRun::for_tests();
         run.status = "pr_open".into();
+        run.ticket.status = "pr_open".into();
         run.ticket.github_identity = Some("app".into());
         run.ticket.pr_number = Some(5);
         run.ticket.published_head_sha = Some(published.into());
