@@ -77,8 +77,8 @@ const PENDING_GRACE_MINUTES: i64 = 60;
 /// CI that starts on ready-for-review registers as pending first.
 const READY_SETTLE_MINUTES: i64 = 2;
 
-/// How long one tick may hold a run while it moves its PR on. GitHub calls
-/// time out well within it.
+/// How long one tick may hold a run while it moves its PR on. A slow GitHub
+/// can outlast it, so what acts on the PR checks the run again under its lock.
 const FOLLOW_CLAIM_SECONDS: i32 = 120;
 
 /// How long a GitHub call may take while it holds a run's lock, which a pause,
@@ -1195,8 +1195,18 @@ async fn mark_ready_now(
         return Ok(());
     }
     if is_draft {
-        under_lock(engine.mark_ready(&run.ticket.repo_owner, &run.ticket.repo_name, number))
-            .await?;
+        let ready = engine.mark_ready(&run.ticket.repo_owner, &run.ticket.repo_name, number);
+        if let Err(e) = under_lock(ready).await {
+            // It may have landed. Without an older time from before the PR
+            // went back to draft, the next tick starts the settle time again.
+            sqlx::query("UPDATE factory_tickets SET pr_ready_at = NULL WHERE id = $1")
+                .bind(run.ticket.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+            return Err(e);
+        }
     }
     sqlx::query("UPDATE factory_tickets SET pr_ready_at = now(), updated_at = now() WHERE id = $1")
         .bind(run.ticket.id)

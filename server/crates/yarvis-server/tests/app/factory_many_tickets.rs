@@ -852,6 +852,11 @@ async fn a_first_ticket_built_again_shares_nothing_with_its_old_build() {
         .unwrap();
     let (status, body) = plan.retry(old.id).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    // The gadget's builder was told its criterion is the plan's second.
+    let run = plan.run().await;
+    let gadget = plan.ticket("gadget").await.id;
+    assert_eq!(run.criteria_before(gadget), 1);
+    assert_eq!(run.criteria_before(plan.ticket("widget").await.id), 0);
     plan.tick().await;
     plan.hold_build("widget").await;
     let new = plan.ticket("widget").await;

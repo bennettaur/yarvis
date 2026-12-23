@@ -85,6 +85,8 @@ struct Gh {
     origin: Option<PathBuf>,
     head: String,
     draft: bool,
+    /// Marking the PR ready works, but the answer is an error.
+    ready_answer_lost: bool,
     /// `OPEN`, `CLOSED` or `MERGED`.
     pr_state: &'static str,
     /// The state of the recorded review; `None` answers 404.
@@ -134,6 +136,7 @@ impl Default for Gh {
             origin: None,
             head: PUBLISHED.into(),
             draft: true,
+            ready_answer_lost: false,
             pr_state: "OPEN",
             review: Some("APPROVED"),
             approval_lands_on: None,
@@ -355,6 +358,9 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
     if query.contains("markPullRequestReadyForReview") {
         gh.draft = false;
         gh.log.push("ready");
+        if gh.ready_answer_lost {
+            return json_reply(502, &json!({ "message": "Bad Gateway" }));
+        }
         return json_reply(
             200,
             &json!({ "data": { "markPullRequestReadyForReview": { "clientMutationId": null } } }),
@@ -1363,6 +1369,27 @@ async fn a_draft_pr_is_marked_ready_in_one_tick_and_merged_in_the_next() {
     build.past_settle().await;
     build.tick().await;
     assert_eq!(build.gh().log, ["ready", "merge"]);
+}
+
+#[tokio::test]
+async fn a_pr_marked_ready_again_settles_even_when_githubs_answer_is_lost() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().draft = true;
+    build.tick().await;
+    build.past_settle().await;
+    // Someone puts it back to draft.
+    build.gh().draft = true;
+    build.gh().ready_answer_lost = true;
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready", "ready"]);
+
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready", "ready"], "it has just left draft");
+    build.past_settle().await;
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready", "ready", "merge"]);
 }
 
 #[tokio::test]

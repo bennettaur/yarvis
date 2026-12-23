@@ -308,7 +308,9 @@ impl FactoryRun {
             .map_or(&[], |c| c.0.as_slice())
     }
 
-    /// The run's tickets that count toward it, first to last.
+    /// The run's tickets that count toward it, in the plan's order. One built
+    /// again keeps its repo's place, so the criteria numbers a running builder
+    /// was told stay right.
     pub fn current_tickets(&self) -> impl Iterator<Item = &TicketSummary> {
         self.tickets.0.iter().filter(|t| !t.replaced)
     }
@@ -618,7 +620,9 @@ macro_rules! select_run {
                                 'markedReady', a.pr_ready_at IS NOT NULL,
                                 'error', a.error,
                                 'replaced', a.replaced_at IS NOT NULL)
-                              ORDER BY a.position)
+                              ORDER BY (SELECT min(p.position) FROM factory_tickets p
+                                        WHERE p.run_id = a.run_id AND p.repo_id = a.repo_id),
+                                       a.position)
                      FROM factory_tickets a JOIN repos ar ON ar.id = a.repo_id
                      WHERE a.run_id = f.id) AS tickets,
                     t.id AS ticket_id, t.position AS ticket_position, t.criteria,
