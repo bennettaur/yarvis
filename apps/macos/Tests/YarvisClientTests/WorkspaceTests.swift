@@ -1105,6 +1105,43 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
                               url: "https://x/browse/PROJ-9"))
     }
 
+    @Test func warnsWhenATicketMayBePublic() {
+        var target = TicketTarget(workspaceRepoId: "wr", repoName: "api", provider: "github",
+                                  destination: "o/api", private: false)
+        #expect(target.visibilityWarning == "o/api is public. Anyone will be able to read this ticket.")
+        target.private = nil
+        #expect(target.visibilityWarning?.hasPrefix("Couldn’t check") == true)
+        target.private = true
+        #expect(target.visibilityWarning == nil)
+        #expect(TicketTarget(workspaceRepoId: "wr", repoName: "web", provider: "jira",
+                             destination: "PROJ").visibilityWarning == nil)
+    }
+
+    @Test func filesOnlyWithATitleAndATypeWhereTheTrackerHasOne() {
+        let github = TicketTarget(workspaceRepoId: "wr", repoName: "api", provider: "github", destination: "o/api")
+        #expect(github.canFile(title: "Fix it", type: ""))
+        #expect(!github.canFile(title: "  ", type: ""))
+        var jira = TicketTarget(workspaceRepoId: "wr", repoName: "web", provider: "jira", destination: "PROJ")
+        #expect(!jira.canFile(title: "Fix it", type: " "))
+        #expect(jira.canFile(title: "Fix it", type: "Task"))
+        jira.problem = "Set up JIRA under Settings → Credentials."
+        #expect(!jira.canFile(title: "Fix it", type: "Task"))
+    }
+
+    @Test func readsAFiledTicketThatCouldntBeLinked() throws {
+        let json = #"""
+        {"linkError": "couldn't link", "issue": {"provider": "azure", "sourceKey": "Web", "sourceLabel": "Web",
+         "externalId": "7", "displayId": "#7", "title": "Fix it", "url": "https://dev.azure.com/o/Web/7",
+         "state": "open", "author": "", "assignees": [], "labels": [], "createdAt": "", "updatedAt": "",
+         "commentCount": 0}}
+        """#
+        let filed = try JSONDecoder().decode(FiledTicket.self, from: Data(json.utf8))
+        #expect(filed.linkError != nil)
+        #expect(LinkIssueInput(filed: filed.issue) == LinkIssueInput(
+            provider: "azure", sourceKey: "Web", externalId: "7", title: "Fix it",
+            url: "https://dev.azure.com/o/Web/7"))
+    }
+
     @Test func offersOnlyUnlinkedTasksMatchingTheFilter() {
         let tasks = [WorkspaceTask(id: "a", title: "Write docs", status: "open"),
                      WorkspaceTask(id: "b", title: "Ship it", status: "open"),

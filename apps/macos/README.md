@@ -197,7 +197,8 @@ Native:
   Archive (there is no unarchive, as on the web). A workspace's page has
   rename, repos, linked PRs (link, unlink, detect, with their review state),
   Start session with a harness picker, Link work… (an open task, a GitHub
-  issue from a repo with issues on, or a JIRA key or URL), and Archive. The
+  issue from a repo with issues on, a JIRA key or URL, or a new ticket drafted
+  from the workspace), and Archive. The
   header wraps in a narrow window, and its chevron folds away the repos, PRs
   and linked work. A page, Changes or All files list that fails to load has
   Retry. Its

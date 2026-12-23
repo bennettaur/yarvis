@@ -538,6 +538,36 @@ and that read updates the badges too.
 A workspace with something waiting on you is also marked in the list. See
 [The attention bell](#the-attention-bell).
 
+### Linking work
+
+**Link work** in a workspace's header attaches an open task, a GitHub issue
+from one of its repos, or a JIRA ticket by key or URL.
+
+**New ticket** writes one for work that started without a ticket:
+
+1. Pick the repo. The ticket goes where that repo's
+   [Tickets go to](issues-and-tasks.md#which-tracker-a-repo-uses) setting says:
+   GitHub issues, JIRA or Azure Boards. With nothing set, a repo on GitHub uses
+   its own issues.
+2. Press **Draft ticket**. A model writes a title and description from the
+   workspace's brief, that repo's commit messages and list of changed files,
+   and a recap of the Claude Code session if there is one. It isn't given the
+   code itself.
+3. Edit the draft. You can also skip the draft and write it yourself.
+4. Press **File ticket**. Nothing is filed before that. The new ticket is linked
+   to the workspace.
+
+Yarvis warns you when the ticket goes to a public GitHub repo, or when it can't
+tell. Anything that looks like a key or token is masked before the model sees
+it, and a ticket that still holds one is refused. Neither check catches
+everything, so read the draft first.
+
+If the ticket is filed but can't be linked, the dialog shows the ticket and a
+**Try linking again** button, which doesn't file it a second time.
+
+The `ticket-drafter` specialist writes the draft, on your medium complexity
+model. See [The assistant](assistant.md) for how to change a specialist.
+
 ### Linking a pull request
 
 A workspace keeps every pull request it finds or is given, for each repo. The

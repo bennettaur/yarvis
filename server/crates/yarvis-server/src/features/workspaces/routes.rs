@@ -374,6 +374,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/issues", post(link_issue).delete(unlink_issue))
         .route("/{id}/archive", post(archive))
         .merge(super::session_routes::router())
+        .merge(super::ticket_draft::router())
         .merge(super::review_comments::router())
 }
 

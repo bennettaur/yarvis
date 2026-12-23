@@ -129,14 +129,16 @@ shows and edits its **Repro steps** instead. Descriptions are saved as plain
 text, so editing one replaces any formatting it had in Azure. Tags are
 separated by `;` or `,`.
 
-The Issues tab can't create work items yet, but the assistant can.
+The Issues tab can't create work items yet, but the assistant and a workspace's
+[New ticket](workspaces.md#linking-work) form can.
 
 ### Which tracker a repo uses
 
 Under **Settings → Repositories**, each repo has a **Tickets go to** setting:
 GitHub issues, an Azure Boards project (with an optional area path such as
 `Web\Payments`), or a JIRA project key. The assistant reads it to decide where
-to file and update a repo's tickets. With no setting, it asks you. The Azure
+to file and update a repo's tickets. With no setting, it asks you. A
+workspace's [New ticket](workspaces.md#linking-work) form files there too. The Azure
 Boards organization is always the one set under **Settings → Credentials**.
 
 ### With the assistant

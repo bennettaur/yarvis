@@ -26,6 +26,7 @@ pub mod session_routes;
 pub mod stack;
 pub mod state;
 pub mod symlink_scan;
+pub mod ticket_draft;
 pub mod tools;
 pub mod tracker;
 pub mod workspace_folder;

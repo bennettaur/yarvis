@@ -8,13 +8,15 @@ import {
   linkWorkspaceTask,
   type WorkspaceDetail,
 } from "../../lib/workspaces";
+import NewTicketTab from "./NewTicketTab";
 
-type Tab = "tasks" | "github" | "jira";
+type Tab = "tasks" | "github" | "jira" | "new";
 
 /**
- * The modal behind a workspace's "Link work" button. Three sources on one
+ * The modal behind a workspace's "Link work" button. Four sources on one
  * surface: internal tasks, GitHub issues from the workspace's issue-enabled
- * repos, and JIRA tickets entered by key/URL (live JQL search lands later).
+ * repos, JIRA tickets entered by key/URL (live JQL search lands later), and a
+ * new ticket drafted from the workspace's own work.
  */
 export default function LinkWorkModal({
   detail,
@@ -38,6 +40,7 @@ export default function LinkWorkModal({
   );
 
   const [tab, setTab] = useState<Tab>("tasks");
+  const [newTicketOpened, setNewTicketOpened] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -84,6 +87,15 @@ export default function LinkWorkModal({
           <TabButton active={tab === "jira"} onClick={() => setTab("jira")}>
             JIRA
           </TabButton>
+          <TabButton
+            active={tab === "new"}
+            onClick={() => {
+              setTab("new");
+              setNewTicketOpened(true);
+            }}
+          >
+            New ticket
+          </TabButton>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
@@ -118,6 +130,21 @@ export default function LinkWorkModal({
               disabled={busy}
               onSubmit={(input) => runLink(() => linkWorkspaceIssue(detail.id, input))}
             />
+          )}
+          {/* Stays mounted behind the other tabs, so an edited draft, or a
+              ticket still to be linked, isn't lost by looking at one. */}
+          {newTicketOpened && (
+            <div hidden={tab !== "new"}>
+              <NewTicketTab
+                workspaceId={detail.id}
+                disabled={busy}
+                onLink={(input) => runLink(() => linkWorkspaceIssue(detail.id, input))}
+                onFiled={async () => {
+                  await onLinked();
+                  onClose();
+                }}
+              />
+            </div>
           )}
         </div>
       </div>

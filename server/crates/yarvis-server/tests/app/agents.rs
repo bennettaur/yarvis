@@ -324,7 +324,7 @@ mod parsing_a_decision_specialist {
 mod the_catalogue {
     use super::*;
 
-    const BUILTIN_COUNT: usize = 11;
+    const BUILTIN_COUNT: usize = 12;
 
     #[tokio::test]
     async fn ships_the_built_in_definitions_parsed() {
@@ -354,6 +354,7 @@ mod the_catalogue {
                 "review-scout",
                 "session-summarizer",
                 "specialist-picker",
+                "ticket-drafter",
                 "work-scout",
                 "workspace-recap",
                 "yarvis-guide",
@@ -385,8 +386,9 @@ mod the_catalogue {
         // the chat default.
         assert_eq!(tier("session-summarizer"), "low");
         assert_eq!(tier("workspace-recap"), "low");
-        // The two transcript readers act on nothing they read.
+        // These read text other people wrote, and act on nothing they read.
         assert!(get("workspace-recap").tools.is_empty());
+        assert!(get("ticket-drafter").tools.is_empty());
         assert_eq!(tier("activity-consolidator"), "medium");
         let decisions: Vec<(&str, &[String])> = catalog
             .specialists
@@ -733,7 +735,7 @@ mod choosing_a_specialist {
 
     #[tokio::test]
     async fn returns_everything_for_an_empty_query_rather_than_nothing() {
-        assert_eq!(search("").await.len(), 9);
+        assert_eq!(search("").await.len(), 10);
     }
 
     // A decision specialist can't run a task, so delegation never offers one.

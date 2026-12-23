@@ -122,6 +122,7 @@ const BUILTIN_FILES: &[(&str, &str)] = &[
     definition!("activity-consolidator"),
     definition!("session-summarizer"),
     definition!("workspace-recap"),
+    definition!("ticket-drafter"),
     definition!("planner"),
     definition!("yarvis-guide"),
     definition!("merge-reviewer"),
