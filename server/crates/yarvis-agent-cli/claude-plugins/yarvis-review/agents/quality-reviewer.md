@@ -60,7 +60,7 @@ enforce, personal preference, and code the PR didn't touch.
   plainer expression. Drop anything smaller.
 - At most 5 findings, most severe first. No praise, no restating the change.
 - If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
-  finding costs the reviewer time, and a missed one ships.
+  finding costs the reviewer time.
 
 Reply with one JSON object and nothing else:
 
