@@ -82,6 +82,11 @@ class AttentionRepositoryTest {
         runCurrent()
         assertEquals(listOf("ring"), arrivals.map { it.key })
         assertEquals(listOf("ring", "hush"), repo.state.value.items.map { it.id })
+
+        // Raised again with new text, it is no longer quiet.
+        api.stream.send(item("hush", 1))
+        runCurrent()
+        assertEquals(listOf("ring", "hush"), arrivals.map { it.key })
     }
 
     @Test

@@ -35,7 +35,9 @@ use super::validity::{
 use crate::AppState;
 use crate::features::chat::builtin_tools::builtin_tool_families;
 use crate::features::chat::destructive_tools::{always_confirm, destructive};
-use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
+use crate::features::chat::tool_family::{
+    Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy, UntrustedReads,
+};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 use crate::features::tasks::tool_input::{failed, pool};
 
@@ -67,7 +69,8 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         state: deps.state.clone(),
         session_id: deps.session_id.clone(),
         turn,
-        may_replace: !deps.untrusted_reads.message_is_meeting,
+        untrusted_reads: deps.untrusted_reads.clone(),
+        specialist_run: deps.specialist_run,
     };
     let scheduled_ok = |tool| FamilyTool {
         scheduled_task_ok: true,
@@ -111,12 +114,21 @@ struct Ctx {
     state: AppState,
     session_id: String,
     turn: u64,
-    /// Off for speech from a meeting: the user approved the memory they were
-    /// shown, not dropping another one for it.
-    may_replace: bool,
+    untrusted_reads: Arc<UntrustedReads>,
+    specialist_run: bool,
 }
 
 impl Ctx {
+    /// Whether `remember` may drop a stored memory for the new one. Not when
+    /// the new one may come from text the turn read or from someone in a
+    /// meeting, nor for a specialist, which was granted only adding. Read at
+    /// each call, since a turn reads things as it goes.
+    fn may_replace(&self) -> bool {
+        !self.specialist_run
+            && !self.untrusted_reads.message_is_meeting
+            && !self.untrusted_reads.any()
+    }
+
     fn store(&self) -> Result<MemoryStore, ToolError> {
         Ok(MemoryStore::new(pool(&self.state)?))
     }
@@ -247,7 +259,7 @@ fn remember(ctx: Ctx) -> Arc<dyn Tool> {
                     valid_until: window.valid_until,
                     ..MemoryWrite::default()
                 };
-                let (record, replaced) = if ctx.may_replace {
+                let (record, replaced) = if ctx.may_replace() {
                     add_or_replace(&ctx.state, &store, embedder, &input.content, write).await
                 } else {
                     let added = store.add(&embedder, &input.content, write).await;

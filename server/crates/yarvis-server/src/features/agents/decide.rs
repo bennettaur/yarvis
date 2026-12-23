@@ -303,11 +303,15 @@ pub async fn consult_decision_specialist(
     if !on {
         return None;
     }
-    ask_specialist(state, &settings, name, request).await?.ok()
+    let answer = ask_specialist(state, &settings, name, request)
+        .await?
+        .ok()?;
+    tracing::info!("[decision] {name}: {} ({})", answer.choice, answer.reason);
+    Some(answer)
 }
 
-/// Asks the named decision specialist whatever the switches say, for a caller
-/// that read its own. `None` when it can't be asked: no usable decision model
+/// Asks the named decision specialist without checking any switch; the caller
+/// does that. `None` when it can't be asked: no usable decision model
 /// is saved, or the specialist is missing or disabled. `Err` says why an
 /// asked question got no answer.
 async fn ask_specialist(
@@ -341,10 +345,7 @@ async fn ask_specialist(
     )
     .await;
     match answer {
-        Ok(answer) => {
-            tracing::info!("[decision] {name}: {} ({})", answer.choice, answer.reason);
-            Some(Ok(answer))
-        }
+        Ok(answer) => Some(Ok(answer)),
         Err(e) => {
             let e = redact_secrets(&e);
             tracing::warn!("[decision] {name}: failed, falling back: {e}");
@@ -356,7 +357,7 @@ async fn ask_specialist(
 /// How long a judgement may hold up a notification or a `remember` call.
 /// Shorter than the decision model's own timeout, since the user is waiting.
 /// Trial mode is held to it too, so it shows what `on` would have done.
-pub const JUDGE_DEADLINE: Duration = Duration::from_secs(8);
+const JUDGE_DEADLINE: Duration = Duration::from_secs(8);
 
 /// An answer to record, with how long it took.
 pub struct Judged {
@@ -397,10 +398,16 @@ pub async fn judge(
             JUDGE_DEADLINE.as_secs()
         )),
     };
-    Some(Judged {
+    let judged = Judged {
         answer,
         elapsed_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),
-    })
+    };
+    // The reason can quote a private message or memory, so it goes only in the
+    // record, which is deleted with what it is about.
+    if let Some(choice) = judged.choice() {
+        tracing::info!("[decision] {name}: {choice}");
+    }
+    Some(judged)
 }
 
 /// The first `max` characters of `text`, marked when cut.

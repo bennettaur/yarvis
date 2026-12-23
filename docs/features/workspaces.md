@@ -1287,7 +1287,7 @@ points at, if anything.
   to where it came from.
 - **Quiet when it can wait.** The decision model can judge whether a new item is
   worth a notification, if you turn that on. It is off by default, and a quieted
-  item still shows in the bar. See
+  item still shows in the bar and counts on the bell. See
   [Uses you can try first](assistant.md#uses-you-can-try-first).
 - **Marked where it happened.** A workspace with something pending is marked in
   the workspace list, and its tab is marked in the tab strip.

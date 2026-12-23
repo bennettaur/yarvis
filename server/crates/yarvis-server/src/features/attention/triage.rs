@@ -4,10 +4,10 @@
 //! leaves it to notify as usual.
 
 use serde_json::json;
-use uuid::Uuid;
 use yarvis_llm::decision::{DecisionMode, DecisionModelConfig};
+use yarvis_llm::error::redact_secrets;
 
-use super::service::{AttentionItem, AttentionKind, AttentionStatus};
+use super::service::{AttentionItem, AttentionKind, AttentionSource, AttentionStatus};
 use crate::AppState;
 use crate::features::agents::decide::judge;
 use crate::features::agents::decision_records::{NewRecord, RecordedDecision, insert_record};
@@ -15,33 +15,27 @@ use crate::features::agents::decision_records::{NewRecord, RecordedDecision, ins
 const SPECIALIST: &str = "attention-triage";
 const QUIET: &str = "quiet";
 
-/// Items that must always notify though their kind says nothing of it:
-/// heads-down questions, merges and approvals, and a warning that a
-/// workspace's git data was tampered with.
-const ALWAYS_NOTIFY_KEYS: [&str; 3] = ["heads-down:", "heads-down-merge:", "workspace-integrity:"];
-
 /// Whether the item is new and one the decision model may judge.
 ///
-/// Kinds are listed rather than ruled out, so a kind added later notifies
-/// until someone decides otherwise. `Action` is left out because the
-/// factory's approvals and anything else only the user can do arrive as one,
-/// and `Idle` because Claude Code raises it for an unanswered prompt.
+/// Both kinds and sources are listed rather than ruled out, so anything added
+/// later notifies until someone decides otherwise:
+///
+/// - `Question`, `Permission`, `Idle` and `Action` wait on the user.
+/// - The app raises some of its questions, go-ahead requests and security
+///   warnings as `Info` or `Error`, so only its `Completed` items are judged.
+/// - A Claude Code session's items say only that it stopped, which may have
+///   been to ask something.
 pub fn may_triage(item: &AttentionItem) -> bool {
-    let kind = matches!(
-        item.kind,
-        AttentionKind::Completed
-            | AttentionKind::Error
-            | AttentionKind::Info
-            | AttentionKind::Message
-    );
-    let always = item
-        .session_key
-        .as_deref()
-        .is_some_and(|key| ALWAYS_NOTIFY_KEYS.iter().any(|p| key.starts_with(p)));
-    // Raising an item again moves `updated_at`, and clients don't notify for
-    // that anyway.
+    use AttentionKind::{Completed, Error, Info, Message};
+    let judgeable = match item.source {
+        AttentionSource::ChatAgent => matches!(item.kind, Completed | Error | Info | Message),
+        AttentionSource::System => item.kind == Completed,
+        AttentionSource::ClaudeHook => false,
+    };
+    // Raising an item again moves `updated_at`. That one notifies unless the
+    // user was already told of it.
     let new = item.status == AttentionStatus::Pending && item.created_at == item.updated_at;
-    kind && !always && new && !item.quiet
+    judgeable && new && !item.quiet
 }
 
 /// Asks about one item and records the answer. With the use on, a `quiet`
@@ -54,12 +48,12 @@ pub async fn triage(state: &AppState, config: &DecisionModelConfig, item: &Atten
         "title": item.title,
         "body": item.body,
     });
-    let Some(judged) = judge(state, config, SPECIALIST, &input.to_string(), None).await else {
+    let input = redact_secrets(&input.to_string());
+    let Some(judged) = judge(state, config, SPECIALIST, &input, None).await else {
         return;
     };
     let quiet = config.triage_attention == DecisionMode::On && judged.choice() == Some(QUIET);
     let record = NewRecord {
-        acted: quiet,
         attention_item_id: Some(item.id),
         ..NewRecord::new(
             RecordedDecision::AttentionTriage,
@@ -67,7 +61,7 @@ pub async fn triage(state: &AppState, config: &DecisionModelConfig, item: &Atten
             &judged,
         )
     };
-    if let Err(e) = store(state, record, item.id, quiet).await {
+    if let Err(e) = store(state, record, item, quiet).await {
         tracing::warn!("[attention] couldn't record a triage decision: {e}");
     }
 }
@@ -76,51 +70,57 @@ pub async fn triage(state: &AppState, config: &DecisionModelConfig, item: &Atten
 /// database may have asked too; whoever records first decides.
 async fn store(
     state: &AppState,
-    record: NewRecord<'_>,
-    item: Uuid,
+    mut record: NewRecord<'_>,
+    item: &AttentionItem,
     quiet: bool,
 ) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let stored = async {
         let mut tx = db.begin().await?;
-        if insert_record(&mut tx, record).await? && quiet {
-            sqlx::query("UPDATE attention_items SET quiet = true WHERE id = $1")
-                .bind(item)
-                .execute(&mut *tx)
-                .await?;
+        if quiet {
+            // An item raised again meanwhile has text nobody judged.
+            let updated = sqlx::query(
+                "UPDATE attention_items SET quiet = true
+                 WHERE id = $1 AND status = 'pending' AND updated_at = $2",
+            )
+            .bind(item.id)
+            .bind(item.updated_at)
+            .execute(&mut *tx)
+            .await?;
+            record.acted = updated.rows_affected() > 0;
         }
-        tx.commit().await
+        if insert_record(&mut tx, record).await? {
+            tx.commit().await
+        } else {
+            tx.rollback().await
+        }
     };
     stored.await.map_err(|e: sqlx::Error| e.to_string())
 }
 
-/// What raised the item, from the fixed start of its session key. The rest
-/// of a key is an id, which says nothing.
+/// What raised the item: the fixed start of the app's own session keys, or
+/// the assistant for a note it left. The rest of a key is an id.
 fn raised_by(item: &AttentionItem) -> &str {
     item.session_key
         .as_deref()
-        .and_then(|key| {
-            key.strip_prefix("raise:system:")
-                .unwrap_or(key)
-                .split(':')
-                .next()
-        })
-        .unwrap_or("unknown")
+        .and_then(|key| key.split(':').next())
+        .filter(|start| *start != "raise")
+        .unwrap_or("assistant")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::attention::service::{AttentionCategory, AttentionSource};
+    use crate::features::attention::service::AttentionCategory;
     use yarvis_db::Timestamp;
 
-    fn item(kind: AttentionKind, session_key: Option<&str>) -> AttentionItem {
+    fn item(source: AttentionSource, kind: AttentionKind) -> AttentionItem {
         let now = Timestamp::now();
         AttentionItem {
-            id: Uuid::nil(),
+            id: uuid::Uuid::nil(),
             seq: 1,
-            source: AttentionSource::System,
-            session_key: session_key.map(str::to_string),
+            source,
+            session_key: None,
             workspace_id: None,
             kind,
             category: AttentionCategory::General,
@@ -140,45 +140,46 @@ mod tests {
     }
 
     #[test]
-    fn never_judges_questions_approvals_or_anything_waiting_on_the_user() {
+    fn judges_only_finished_work_and_what_the_assistant_reports() {
         use AttentionKind::*;
-        for kind in [Question, Permission, Action, Idle] {
-            assert!(!may_triage(&item(kind, None)), "{kind:?}");
-        }
-        for kind in [Completed, Error, Info, Message] {
-            assert!(
-                may_triage(&item(kind, Some("scheduled-task:x"))),
-                "{kind:?}"
-            );
-        }
-        for key in [
-            "heads-down:q1",
-            "heads-down-merge:a/b#1",
-            "workspace-integrity:w",
-        ] {
-            assert!(!may_triage(&item(Info, Some(key))), "{key}");
-        }
+        let all = [
+            Question, Permission, Action, Idle, Completed, Error, Info, Message,
+        ];
+        let judged = |source| {
+            all.into_iter()
+                .filter(|kind| may_triage(&item(source, *kind)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            judged(AttentionSource::ChatAgent),
+            [Completed, Error, Info, Message]
+        );
+        assert_eq!(judged(AttentionSource::System), [Completed]);
+        assert_eq!(judged(AttentionSource::ClaudeHook), []);
     }
 
     #[test]
     fn judges_an_item_only_while_it_is_new() {
-        let mut raised_again = item(AttentionKind::Info, None);
+        let new = || item(AttentionSource::ChatAgent, AttentionKind::Info);
+        assert!(may_triage(&new()));
+        let mut raised_again = new();
         raised_again.updated_at =
             Timestamp(raised_again.created_at.0 + chrono::Duration::seconds(1));
         assert!(!may_triage(&raised_again));
-        let mut read = item(AttentionKind::Info, None);
+        let mut read = new();
         read.status = AttentionStatus::Read;
         assert!(!may_triage(&read));
     }
 
     #[test]
     fn names_the_producer_without_its_ids() {
-        let by = |key| raised_by(&item(AttentionKind::Info, key)).to_string();
-        assert_eq!(
-            by(Some("raise:system:reflection:review:2026")),
-            "reflection"
-        );
+        let by = |key: Option<&str>| {
+            let mut item = item(AttentionSource::ChatAgent, AttentionKind::Info);
+            item.session_key = key.map(str::to_string);
+            raised_by(&item).to_string()
+        };
         assert_eq!(by(Some("scheduled-task:123")), "scheduled-task");
-        assert_eq!(by(None), "unknown");
+        assert_eq!(by(Some("raise:chat-agent:pr:1")), "assistant");
+        assert_eq!(by(None), "assistant");
     }
 }

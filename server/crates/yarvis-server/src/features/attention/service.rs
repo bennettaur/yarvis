@@ -165,7 +165,9 @@ pub async fn create_attention(db: &PgPool, input: NewAttention) -> sqlx::Result<
          ON CONFLICT (session_key, kind) WHERE status = 'pending' DO UPDATE SET
              category = EXCLUDED.category, title = EXCLUDED.title, body = EXCLUDED.body,
              nav_target = EXCLUDED.nav_target, risk = EXCLUDED.risk,
-             payload = EXCLUDED.payload, updated_at = $11
+             payload = EXCLUDED.payload, updated_at = $11,
+             -- That judgement was about the old text.
+             quiet = false
          RETURNING *",
     )
     .bind(input.source)

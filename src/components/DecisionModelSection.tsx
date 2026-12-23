@@ -265,10 +265,11 @@ export default function DecisionModelSection() {
           disabled={!selection}
           onChange={(triageAttention) => void save({ triageAttention })}
         >
-          The decision model judges each new item in the attention bar, and one that can wait comes
-          in without a notification. It still shows in the bar. Questions, approvals and other
-          things only you can do always notify. A notification may come a few seconds later. The
-          item's title and text are sent to the decision model.
+          The decision model judges finished work and what the assistant reports back, such as a
+          scheduled task's result, and one that can wait comes in without a notification. It still
+          shows in the attention bar. Everything else always notifies, questions and approvals
+          included. While it decides, a notification can arrive up to 8 seconds late. The item's
+          title and text are sent to the decision model.
         </ModeSetting>
 
         <ModeSetting
@@ -277,15 +278,16 @@ export default function DecisionModelSection() {
           disabled={!selection}
           onChange={(decideMemory) => void save({ decideMemory })}
         >
-          After each message you type, the decision model checks whether it holds a fact worth
-          keeping. If the assistant didn't save it, your chat model writes it down as a memory. When
-          the assistant saves a memory, the decision model also checks whether it replaces a similar
-          stored one. The old one is kept, marked as replaced. Your messages and similar memories
-          are sent to the decision model.
+          After each message you type in chat, the decision model checks whether it holds a fact
+          worth keeping. If it does, and the assistant didn't change its memory on that turn, your
+          chat model writes the fact down and it is saved. When the assistant remembers a fact in
+          chat, the decision model also checks whether it replaces a similar stored one. The old one
+          is kept, marked as replaced. Your messages and similar memories are sent to the decision
+          model.
         </ModeSetting>
 
         <p className="text-xs text-zinc-600">
-          On trial, the last two only record what they would have decided and change nothing.
+          Trial records what the decision model would have done, without doing it.
         </p>
 
         <button
@@ -293,7 +295,7 @@ export default function DecisionModelSection() {
           onClick={() => setRecordsOpen((open) => !open)}
           className="block text-xs text-zinc-500 underline hover:text-zinc-300"
         >
-          {recordsOpen ? "Hide what it decided" : "Compare what it decided"}
+          {recordsOpen ? "Hide past decisions" : "Show past decisions"}
         </button>
         {recordsOpen && <DecisionRecords />}
 

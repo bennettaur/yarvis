@@ -36,6 +36,12 @@ const OUTCOMES: Record<string, string> = {
   "both-kept": "both kept",
 };
 
+const DETAIL_PREFIX: Record<RecordedDecision, string> = {
+  "attention-triage": "",
+  "memory-save": "Saved: ",
+  "memory-replace": "Older: ",
+};
+
 /** A value this build doesn't know shows as it came. */
 const choiceLabel = (choice: string | null) =>
   choice === null ? "No answer" : (CHOICES[choice] ?? choice);
@@ -115,7 +121,8 @@ export default function DecisionRecords() {
                 <p className="break-words text-zinc-300">{r.subject ?? "(no longer stored)"}</p>
                 {r.detail && (
                   <p className="break-words text-zinc-500">
-                    {decision === "memory-replace" ? `Stored: ${r.detail}` : r.detail}
+                    {DETAIL_PREFIX[decision]}
+                    {r.detail}
                   </p>
                 )}
                 <p className="text-zinc-400">

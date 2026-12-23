@@ -490,7 +490,7 @@ Native:
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
   workspace or terminal pane it names, a PR, an issue, or the web UI. New
   items and approvals post a macOS notification from the wrapped app, one
-  thread per workspace. Clicking one opens its item, waiting for the list
+  thread per workspace, except items the decision model kept quiet. Clicking one opens its item, waiting for the list
   when the click launched the app; an approval's has Approve (which needs
   the Mac unlocked) and Deny, which answer only while it's still pending.
   While the bar is collapsed, a new item or approval also shows

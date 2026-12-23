@@ -121,6 +121,11 @@ impl AttentionHub {
         rx
     }
 
+    /// The items a decision is still coming for.
+    pub fn deciding(&self) -> HashSet<Uuid> {
+        self.inner.deciding().clone()
+    }
+
     /// Flags the items a decision is still coming for, so a client that reads
     /// the list meanwhile doesn't notify early.
     pub fn mark_deciding(&self, items: &mut [AttentionItem]) {
@@ -130,8 +135,8 @@ impl AttentionHub {
 
 async fn fan_out(mut notices: broadcast::Receiver<DbNotice>, state: AppState, hub: Arc<Inner>) {
     let mut ids = Vec::new();
-    // Decided items come back here rather than being sent by the task that
-    // decided, so a frame it read can't overtake a newer change.
+    // Decided items come back here so this loop does all the reading and
+    // sending, and an older read can't arrive after a newer one.
     let (decided_tx, mut decided) = mpsc::unbounded_channel::<Uuid>();
     loop {
         let mut reset = false;
@@ -239,14 +244,14 @@ async fn start_triage(
         return;
     }
     for item in new {
-        let holds = config.triage_attention == DecisionMode::On;
-        if holds {
+        let holds_notification = config.triage_attention == DecisionMode::On;
+        if holds_notification {
             hub.deciding().insert(item.id);
         }
         let (state, config, item) = (state.clone(), config.clone(), item.clone());
         // Dropped however the task ends, so a panic can't leave the item
         // waiting for a decision that never comes.
-        let release = holds.then(|| Release {
+        let release = holds_notification.then(|| Release {
             id: item.id,
             decided: decided.clone(),
         });

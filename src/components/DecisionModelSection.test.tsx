@@ -251,7 +251,7 @@ describe("DecisionModelSection", () => {
     const mounted = await mountForInteraction(createElement(DecisionModelSection));
     unmount = mounted.unmount;
     const open = [...mounted.host.querySelectorAll("button")].find(
-      (b) => b.textContent === "Compare what it decided",
+      (b) => b.textContent === "Show past decisions",
     );
     open?.click();
     await waitFor(() => mounted.host.textContent?.includes("Checks finished") ?? false, "records");

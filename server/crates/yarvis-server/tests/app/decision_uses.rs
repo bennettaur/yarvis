@@ -54,7 +54,7 @@ async fn refuses_a_report_on_an_unknown_decision() {
 
 #[tokio::test]
 async fn gives_up_on_a_stuck_model_before_its_own_timeout() {
-    use yarvis_server::features::agents::decide::{JUDGE_DEADLINE, decision_model_config, judge};
+    use yarvis_server::features::agents::decide::{decision_model_config, judge};
 
     let app = App::new("ollama").await;
     app.decision_model_with(json!({ "triageAttention": "on" }))
@@ -66,7 +66,6 @@ async fn gives_up_on_a_stuck_model_before_its_own_timeout() {
         .unwrap();
     assert_eq!(judged.choice(), None);
     assert!(judged.answer.unwrap_err().contains("within 8s"));
-    assert_eq!(JUDGE_DEADLINE.as_secs(), 8);
 }
 
 mod attention_triage {
@@ -81,17 +80,21 @@ mod attention_triage {
     const TRIAGE: &str = "attention-triage";
 
     async fn raise(app: &App, kind: AttentionKind) -> AttentionItem {
+        raise_from(app, AttentionSource::ChatAgent, kind, "scheduled-task:1").await
+    }
+
+    async fn raise_from(
+        app: &App,
+        source: AttentionSource,
+        kind: AttentionKind,
+        key: &str,
+    ) -> AttentionItem {
         create_attention(
             app.api.db(),
             NewAttention {
-                session_key: Some("scheduled-task:1".into()),
+                session_key: Some(key.into()),
                 body: Some("All 40 checks passed".into()),
-                ..NewAttention::new(
-                    AttentionSource::System,
-                    kind,
-                    AttentionCategory::Build,
-                    "Checks finished",
-                )
+                ..NewAttention::new(source, kind, AttentionCategory::Build, "Checks finished")
             },
         )
         .await
@@ -111,7 +114,58 @@ mod attention_triage {
             assert_eq!(frame["item"]["quiet"], false);
             assert_eq!(frame["item"].get("deciding"), None);
         }
-        assert!(app.calls().is_empty());
+        // A question asked while it was off would have come before this one.
+        app.decision_model_with(json!({ "triageAttention": "trial" }))
+            .await;
+        raise(&app, AttentionKind::Message).await;
+        recorded(&app, TRIAGE).await;
+        assert_eq!(app.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_list_says_an_item_is_still_being_decided() {
+        let app = app_with(json!({ "triageAttention": "on" })).await;
+        app.stuck();
+        let mut stream = Stream::open(&app.api).await;
+        raise(&app, AttentionKind::Info).await;
+        assert_eq!(stream.next().await["item"]["deciding"], true);
+        let (_, listed) = app.api.get("/api/attention?status=pending").await;
+        assert_eq!(listed[0]["deciding"], true);
+    }
+
+    #[tokio::test]
+    async fn a_quiet_item_raised_again_is_no_longer_quiet() {
+        let app = app_with(json!({ "triageAttention": "on" })).await;
+        answer(&app, "quiet");
+        let mut stream = Stream::open(&app.api).await;
+        let item = raise(&app, AttentionKind::Info).await;
+        while stream.next().await["item"]["quiet"] == false {}
+        let again = raise(&app, AttentionKind::Info).await;
+        assert_eq!(again.id, item.id);
+        let mut frame = stream.next().await;
+        while frame["item"]["quiet"] == true {
+            frame = stream.next().await;
+        }
+        assert_eq!(frame["item"].get("deciding"), None);
+        assert_eq!(app.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_about_replaced_text_quiets_nothing() {
+        use yarvis_server::features::agents::decide::decision_model_config;
+        use yarvis_server::features::attention::triage::triage;
+
+        let app = app_with(json!({ "triageAttention": "on" })).await;
+        answer(&app, "quiet");
+        let judged = raise(&app, AttentionKind::Info).await;
+        raise(&app, AttentionKind::Info).await;
+        let config = decision_model_config(app.state()).await;
+        triage(app.state(), &config, &judged).await;
+        let record = recorded(&app, TRIAGE).await;
+        assert_eq!(record["choice"], "quiet");
+        assert_eq!(record["acted"], false);
+        let (_, listed) = app.api.get("/api/attention").await;
+        assert_eq!(listed[0]["quiet"], false);
     }
 
     #[tokio::test]
@@ -217,6 +271,21 @@ mod attention_triage {
             let frame = stream.next().await;
             assert_eq!(frame["item"].get("deciding"), None, "{kind:?}");
             assert_eq!(frame["item"]["quiet"], false, "{kind:?}");
+        }
+        // The app raises some go-ahead requests and warnings as these, and a
+        // Claude Code session that stopped may have asked something.
+        for (source, kind) in [
+            (AttentionSource::System, AttentionKind::Info),
+            (AttentionSource::System, AttentionKind::Error),
+            (AttentionSource::System, AttentionKind::Message),
+            (AttentionSource::ClaudeHook, AttentionKind::Completed),
+        ] {
+            raise_from(&app, source, kind, "other:1").await;
+            let mut frame = stream.next().await;
+            while frame["item"]["status"] != "pending" {
+                frame = stream.next().await;
+            }
+            assert_eq!(frame["item"].get("deciding"), None, "{source:?} {kind:?}");
         }
         assert!(app.calls().is_empty());
     }
@@ -372,12 +441,85 @@ mod memory {
         async fn a_memory_that_runs_out_replaces_nothing() {
             let (app, _) = with_old("on").await;
             answer(&app, "m1");
+            let soon = Some(chrono::Utc::now() + chrono::Duration::days(5));
             let this_week = MemoryWrite {
-                valid_until: Some(chrono::Utc::now() + chrono::Duration::days(5)),
+                valid_until: soon,
                 ..MemoryWrite::default()
             };
             assert_eq!(remember(&app, NEW, this_week).await.1, None);
+            let next_week = MemoryWrite {
+                valid_from: soon,
+                ..MemoryWrite::default()
+            };
+            assert_eq!(remember(&app, NEW, next_week).await.1, None);
             assert!(app.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn asks_nothing_when_off_or_about_a_credential() {
+            const KEY: &str = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+            let (app, _) = with_old("off").await;
+            answer(&app, "m1");
+            assert_eq!(remember(&app, NEW, MemoryWrite::default()).await.1, None);
+            app.decision_model_with(json!({ "decideMemory": "on" }))
+                .await;
+            let keyed = format!("{NEW} with key {KEY}");
+            assert_eq!(remember(&app, &keyed, MemoryWrite::default()).await.1, None);
+            assert!(app.calls().is_empty());
+        }
+
+        // Text from a page, a meeting or a specialist's run isn't the user's,
+        // so it may add a memory but never take one out of recall.
+        #[tokio::test]
+        async fn the_remember_tool_replaces_only_for_the_users_own_turn() {
+            use std::sync::Arc;
+            use std::sync::atomic::Ordering;
+            use yarvis_server::features::chat::tool_family::{ToolDeps, UntrustedReads};
+
+            type Setup = fn(&mut ToolDeps);
+            let untrusted: [Setup; 3] = [
+                |deps| deps.specialist_run = true,
+                |deps| {
+                    deps.untrusted_reads = Arc::new(UntrustedReads {
+                        message_is_meeting: true,
+                        ..UntrustedReads::default()
+                    });
+                },
+                |deps| {
+                    deps.untrusted_reads
+                        .has_read_web_page
+                        .store(true, Ordering::Relaxed);
+                },
+            ];
+            for setup in untrusted {
+                let (app, _) = with_old("on").await;
+                answer(&app, "m1");
+                let mut deps = crate::tool_families::deps(&app.api, "s");
+                setup(&mut deps);
+                let family = yarvis_server::features::memory::tools::tools(&deps);
+                let out = crate::tool_families::call(
+                    &family,
+                    "remember",
+                    json!({ "content": NEW, "kind": "fact" }),
+                )
+                .await;
+                assert_eq!(out.get("supersededId"), None);
+                assert!(app.calls().is_empty());
+                assert_eq!(current(&app).await, [NEW, OLD]);
+            }
+
+            let (app, old) = with_old("on").await;
+            answer(&app, "m1");
+            let deps = crate::tool_families::deps(&app.api, "s");
+            let family = yarvis_server::features::memory::tools::tools(&deps);
+            let out = crate::tool_families::call(
+                &family,
+                "remember",
+                json!({ "content": NEW, "kind": "fact" }),
+            )
+            .await;
+            assert_eq!(out["supersededId"], old.to_string());
+            assert_eq!(current(&app).await, [NEW]);
         }
     }
 
@@ -454,12 +596,44 @@ mod memory {
             let model = ScriptedModel::new(vec![
                 Step::Reply(vec![call_part("c1", "remember", json!({ "content": NEW }))]),
                 Step::text("Noted."),
+                Step::text("fact: Another fact"),
             ]);
             say(&app, model, MESSAGE, None).await;
             let record = recorded(&app, SAVE).await;
             assert_eq!(record["acted"], false);
             assert_eq!(record["outcome"], "saved");
             assert_eq!(current(&app).await, [NEW]);
+        }
+
+        // A `remember` that failed was still the assistant's call to make.
+        #[tokio::test]
+        async fn on_leaves_a_turn_whose_own_save_failed_alone() {
+            let app = app_with(json!({ "decideMemory": "on" })).await;
+            seed_remember(&app).await;
+            answer(&app, "save");
+            let model = ScriptedModel::new(vec![
+                Step::Reply(vec![call_part("c1", "remember", json!({}))]),
+                Step::text("That didn't work."),
+                Step::text(&format!("fact: {NEW}")),
+            ]);
+            say(&app, model, MESSAGE, None).await;
+            let record = recorded(&app, SAVE).await;
+            assert_eq!(record["acted"], false);
+            assert_eq!(record["outcome"], "not-saved");
+            assert!(current(&app).await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn off_asks_nothing() {
+            let app = app_with(json!({})).await;
+            answer(&app, "save");
+            let reply = || ScriptedModel::new(vec![Step::text("ok")]);
+            say(&app, reply(), MESSAGE, None).await;
+            app.decision_model_with(json!({ "decideMemory": "trial" }))
+                .await;
+            say(&app, reply(), "I prefer tabs", None).await;
+            assert_eq!(recorded(&app, SAVE).await["subject"], "I prefer tabs");
+            assert_eq!(app.calls().len(), 1);
         }
 
         #[tokio::test]
@@ -470,7 +644,11 @@ mod memory {
                     Some(choice) => answer(&app, choice),
                     None => app.answering(None),
                 }
-                let model = ScriptedModel::new(vec![Step::text("Nothing much.")]);
+                // The second reply is what it would save if it wrongly went on.
+                let model = ScriptedModel::new(vec![
+                    Step::text("Nothing much."),
+                    Step::text(&format!("fact: {NEW}")),
+                ]);
                 say(&app, model, MESSAGE, None).await;
                 let record = recorded(&app, SAVE).await;
                 assert_eq!(record["choice"], json!(reply), "{mode}");

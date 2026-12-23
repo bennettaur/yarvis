@@ -62,8 +62,14 @@ async fn list_route(
         status: query.get("status").and_then(AttentionStatus::parse),
         ..ListAttention::default()
     };
+    // Read before the rows too: a decision that lands in between would leave
+    // an item that is about to be quieted looking settled.
+    let deciding = state.attention.deciding();
     let mut items = list_attention(state.db.pool()?, &options).await?;
     state.attention.mark_deciding(&mut items);
+    for item in &mut items {
+        item.deciding |= deciding.contains(&item.id);
+    }
     Ok(Json(items))
 }
 

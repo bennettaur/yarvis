@@ -71,14 +71,14 @@ private struct DecisionModelCard: View {
                     "The assistant can ask which specialist fits a task, and the decision model picks one from their descriptions. The assistant then names it to run it, so an approval prompt always shows which one. If none clearly fits, the assistant picks for itself. A specialist that acts unattended is never picked; it runs only when named. The task text is sent to the decision model.",
                     model.decision.pickSpecialists) { .pickSpecialists($0) }
             modeSetting("Keep unimportant notifications quiet",
-                        "The decision model judges each new item in the attention bar, and one that can wait comes in without a notification. It still shows in the bar. Questions, approvals and other things only you can do always notify. A notification may come a few seconds later. The item's title and text are sent to the decision model.",
+                        "The decision model judges finished work and what the assistant reports back, such as a scheduled task's result, and one that can wait comes in without a notification. It still shows in the attention bar. Everything else always notifies, questions and approvals included. While it decides, a notification can arrive up to 8 seconds late. The item's title and text are sent to the decision model.",
                         model.decision.triageAttention) { .triageAttention($0) }
             modeSetting("Save facts and replace outdated memories",
-                        "After each message you type, the decision model checks whether it holds a fact worth keeping. If the assistant didn't save it, your chat model writes it down as a memory. When the assistant saves a memory, the decision model also checks whether it replaces a similar stored one. The old one is kept, marked as replaced. Your messages and similar memories are sent to the decision model.",
+                        "After each message you type in chat, the decision model checks whether it holds a fact worth keeping. If it does, and the assistant didn't change its memory on that turn, your chat model writes the fact down and it is saved. When the assistant remembers a fact in chat, the decision model also checks whether it replaces a similar stored one. The old one is kept, marked as replaced. Your messages and similar memories are sent to the decision model.",
                         model.decision.decideMemory) { .decideMemory($0) }
-            Text("On trial, the last two only record what they would have decided and change nothing.")
+            Text("Trial records what the decision model would have done, without doing it.")
                 .font(.caption).foregroundStyle(.secondary)
-            Button(model.recordsOpen ? "Hide what it decided" : "Compare what it decided") { model.recordsOpen.toggle() }
+            Button(model.recordsOpen ? "Hide past decisions" : "Show past decisions") { model.recordsOpen.toggle() }
                 .buttonStyle(.link)
                 .font(.caption)
             if model.recordsOpen { DecisionRecords(model: model) }
@@ -175,12 +175,20 @@ private struct DecisionRecords: View {
         .font(.caption)
     }
 
+    private var detailPrefix: String {
+        switch model.recordedDecision {
+        case .attentionTriage: ""
+        case .memorySave: "Saved: "
+        case .memoryReplace: "Older: "
+        }
+    }
+
     private func row(_ r: DecisionRecord) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Divider()
             Text(verbatim: r.subject ?? "(no longer stored)")
             if let detail = r.detail {
-                Text(verbatim: model.recordedDecision == .memoryReplace ? "Stored: \(detail)" : detail)
+                Text(verbatim: detailPrefix + detail)
                     .foregroundStyle(.secondary)
             }
             Text(verbatim: "\(DecisionReport.choiceLabel(r.choice)) · \(DecisionReport.outcomeLabel(r.outcome)) · "

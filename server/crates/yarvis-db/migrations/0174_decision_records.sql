@@ -23,8 +23,9 @@ CREATE TABLE decision_records (
 );
 
 CREATE INDEX decision_records_recent_idx ON decision_records (decision, created_at DESC);
+-- By mode too: an instance on trial must not take the place of one that is on.
 CREATE UNIQUE INDEX decision_records_attention_item_idx
-    ON decision_records (attention_item_id) WHERE attention_item_id IS NOT NULL;
+    ON decision_records (attention_item_id, mode) WHERE attention_item_id IS NOT NULL;
 CREATE UNIQUE INDEX decision_records_message_idx
     ON decision_records (message_id) WHERE message_id IS NOT NULL;
 CREATE INDEX decision_records_memory_idx

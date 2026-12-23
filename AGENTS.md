@@ -1295,8 +1295,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     A use with a trial mode (`DecisionMode`) calls `judge` instead and stores
     every answer in `decision_records`, acted on or not. Attention triage
     (`attention/triage.rs`) can only set an item's `quiet` flag, and
-    `may_triage` lists the kinds it may judge: a kind that can carry a
-    question or an approval never goes in it. Memory decisions
+    `may_triage` lists what it may judge by source and kind. An app item
+    (`System`) is judged only as `Completed`, so never raise one that needs
+    the user under that kind. Memory decisions
     (`memory/auto.rs`) only add or supersede, never delete.
   - A user file with `extends: <built-in>` adds tools to a shipped task
     specialist and appends its body to the prompt (`apply_extension`), keeping

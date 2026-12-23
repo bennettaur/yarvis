@@ -592,6 +592,9 @@ final class NeverEndingSSE: URLProtocol, @unchecked Sendable {
         #expect(inbox.apply(hush) == nil)
         #expect(inbox.loadItems([hush, item("ring", seq: 1)]).map(\.id) == ["ring"])
         #expect(inbox.items.count == 2)
+        // Raised again with new text, it is no longer quiet.
+        #expect(inbox.apply(item("hush", seq: 1))?.id == "hush")
+        #expect(inbox.apply(item("hush", seq: 1)) == nil)
     }
 
     @Test func newestFirst() {

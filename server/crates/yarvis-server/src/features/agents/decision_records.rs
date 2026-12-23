@@ -16,7 +16,7 @@ use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::QueryPairs;
 
-/// Records older than this are dropped as new ones come in.
+/// Records older than this aren't reported, and are deleted as new ones come in.
 const KEEP_DAYS: i32 = 30;
 
 /// The most records one read returns, newest first. The summary counts all.
@@ -34,7 +34,7 @@ pub enum RecordedDecision {
 }
 
 impl RecordedDecision {
-    pub fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             Self::AttentionTriage => "attention-triage",
             Self::MemorySave => "memory-save",
@@ -87,7 +87,8 @@ impl<'a> NewRecord<'a> {
     }
 }
 
-/// Stores a record. False when the item or message already has one.
+/// Stores a record. False when the item (in the same mode) or message already
+/// has one.
 pub async fn insert_record(db: &mut PgConnection, record: NewRecord<'_>) -> sqlx::Result<bool> {
     sqlx::query(
         "DELETE FROM decision_records
@@ -190,7 +191,7 @@ macro_rules! judged_cte {
              LEFT JOIN chat_messages message ON message.id = r.message_id
              LEFT JOIN memories memory ON memory.id = r.memory_id
              LEFT JOIN memories old_memory ON old_memory.id = r.old_memory_id
-             WHERE r.decision = $1
+             WHERE r.decision = $1 AND r.created_at > now() - make_interval(days => $2)
          ) "
     };
 }
@@ -202,13 +203,15 @@ async fn decision_report(db: &PgPool, decision: RecordedDecision) -> sqlx::Resul
          GROUP BY choice, outcome ORDER BY choice NULLS LAST, count DESC, outcome"
     ))
     .bind(decision.as_str())
+    .bind(KEEP_DAYS)
     .fetch_all(db)
     .await?;
     let records = sqlx::query_as(concat!(
         judged_cte!(),
-        "SELECT * FROM judged ORDER BY created_at DESC LIMIT $2"
+        "SELECT * FROM judged ORDER BY created_at DESC LIMIT $3"
     ))
     .bind(decision.as_str())
+    .bind(KEEP_DAYS)
     .bind(LIST_LIMIT)
     .fetch_all(db)
     .await?;

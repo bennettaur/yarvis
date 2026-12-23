@@ -985,8 +985,8 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         steps,
     })
     .await;
-    // Only what the user typed and could read back: speech can be misheard,
-    // and the other turns carry words that aren't the user's.
+    // Typed turns only: speech can be misheard, and other turns carry words
+    // that aren't the user's.
     if policy.may_review() {
         tokio::spawn(consider_turn(FinishedTurn {
             state,

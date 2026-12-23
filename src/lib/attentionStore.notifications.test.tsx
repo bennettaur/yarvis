@@ -36,6 +36,9 @@ function item(id: string, seq: number): AttentionItem {
 
 // The live stream, fed by the test one frame at a time.
 let pushFrame: ((frame: string) => void) | undefined;
+let endStream: (() => void) | undefined;
+// What the list route answers.
+let pending: AttentionItem[] = [];
 async function* fakeStream(_path: string, { signal }: { signal: AbortSignal }) {
   const queue: string[] = [];
   let wake: (() => void) | undefined;
@@ -43,7 +46,12 @@ async function* fakeStream(_path: string, { signal }: { signal: AbortSignal }) {
     queue.push(frame);
     wake?.();
   };
-  while (!signal.aborted) {
+  let ended = false;
+  endStream = () => {
+    ended = true;
+    wake?.();
+  };
+  while (!signal.aborted && !ended) {
     const next = queue.shift();
     if (next !== undefined) yield next;
     else
@@ -79,10 +87,13 @@ describe("clicking an attention item's notification", () => {
     leaveDesktopApp = actAsDesktopApp();
     resetSentNotifications();
     pushFrame = undefined;
+    pending = [];
     stubSidecarApi({
       sidecarFetch: (async (path: string) =>
         path.startsWith("/api/attention?")
-          ? new Response("[]", { headers: { "Content-Type": "application/json" } })
+          ? new Response(JSON.stringify(pending), {
+              headers: { "Content-Type": "application/json" },
+            })
           : new Response("{}", { headers: { "Content-Type": "application/json" } })) as never,
       streamSSE: fakeStream as never,
     });
@@ -137,11 +148,29 @@ describe("clicking an attention item's notification", () => {
     expect(sentNotifications().map((n) => n.title)).toEqual(["Workspace ring"]);
     expect(arrived).toEqual(["ring"]);
     expect(getAttentionSnapshot().map((i) => i.id)).toEqual(["ring", "hush"]);
-    // A later change to either is no news.
+    // A later change to an announced one is no news.
     send({ ...item("ring", 11), body: "again" });
     send(item("after", 12));
     await waitFor(() => arrived.length > 1, "the next item");
     expect(arrived).toEqual(["ring", "after"]);
+    // The quiet one raised again with new text is.
+    send({ ...item("hush", 10), body: "The deploy is failing" });
+    await waitFor(() => arrived.length > 2, "the quiet item to be announced");
+    expect(arrived).toEqual(["ring", "after", "hush"]);
+  });
+
+  it("announces an item whose decision was missed while the stream was down", async () => {
+    await waitFor(() => pushFrame !== undefined, "the live stream to open");
+    const arrived: string[] = [];
+    unsubscribe = onAttentionArrived((i) => arrived.push(i.id));
+    for (const i of [item("hush", 20), item("ring", 21)])
+      pushFrame?.(JSON.stringify({ type: "item", item: { ...i, deciding: true } }));
+    await waitFor(() => getAttentionSnapshot().length === 2, "both items to show");
+
+    pending = [{ ...item("hush", 20), quiet: true }, item("ring", 21)];
+    endStream?.();
+    await waitFor(() => arrived.length > 0, "the settled item", 4_000);
+    expect(arrived).toEqual(["ring"]);
   });
 
   it("keeps calling the other listeners when one throws", async () => {

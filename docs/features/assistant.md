@@ -720,7 +720,7 @@ The shipped specialists:
 | `specialist-picker` | A decision specialist. Picks the specialist for a delegation that doesn't name one. | The assistant, when **Pick specialists for delegated work** is on |
 | `attention-triage` | A decision specialist. Says whether a new item in the attention bar is worth a notification. | The attention bar, when **Keep unimportant notifications quiet** is on or on trial |
 | `memory-save` | A decision specialist. Says whether a message you typed holds a fact worth saving. | Chat, when **Save facts and replace outdated memories** is on or on trial |
-| `memory-replace` | A decision specialist. Says which stored memory a new one makes out of date, if any. | The assistant's `remember` tool, under the same setting |
+| `memory-replace` | A decision specialist. Says which stored memory a new one makes out of date, if any. | The assistant's `remember` tool and facts saved from your messages, under the same setting |
 
 A delegated run has limits:
 
@@ -867,38 +867,46 @@ Both send the task text, or the job's prompt, to the decision model's provider.
 Two more uses have three settings: **Off**, **Trial** and **On**. On trial, the
 decision model is asked and its answer is recorded, but nothing else changes.
 
-- **Keep unimportant notifications quiet.** `attention-triage` judges each new
-  item in the [attention bar](workspaces.md#the-attention-bell). One that can
-  wait comes in without a notification or pop-up, and stays in the bar like any
-  other. Only finished work, errors, notes and messages are judged. Questions,
-  approvals, idle sessions, things flagged for you to do, heads-down questions
-  and merges, and warnings about a workspace's git data always notify. The item
-  shows in the bar at once, and its notification waits for the answer, up to 8
-  seconds. The item's title and text are sent to the decision model.
+- **Keep unimportant notifications quiet.** `attention-triage` judges a new item
+  in the [attention bar](workspaces.md#the-attention-bell). One that can wait
+  comes in without a notification or pop-up, and stays in the bar like any other.
+  - It judges what the assistant reports back (a scheduled task's result, a
+    Claude Code task that ended, a note it left you) and work the app finished
+    for you, such as a verification report that is ready.
+  - Everything else always notifies: questions, approvals, things flagged for you
+    to do, warnings, and anything from a Claude Code session.
+  - The item shows in the bar at once, and its notification waits for the answer,
+    up to 8 seconds. If a quiet item is raised again with new text, it notifies.
+  - The item's title and text are sent to the decision model.
 - **Save facts and replace outdated memories.**
-  - After each message you type in chat, `memory-save` says whether it holds a
-    fact worth keeping. If it does, and the assistant didn't use a memory tool
-    on that turn, your chat model writes the fact down in one sentence and it is
-    saved. Spoken messages, meetings and heads-down runs are never judged, nor
-    are messages over 2,000 characters or ones that hold what looks like a key
-    or token.
+  - After each message you type in chat or in Telegram, `memory-save` says
+    whether it holds a fact worth keeping. If it does, and the assistant didn't
+    try to save, change or forget a memory on that turn, your chat model writes
+    the fact down in one sentence and it is saved. The chat doesn't mention it;
+    **Show past decisions** lists it as acted on, and you can delete it under
+    Memory → Memories.
+  - Spoken messages, the Chrome side panel, meetings, scheduled tasks and
+    heads-down runs are never judged. Nor are messages over 2,000 characters or
+    ones that hold what looks like a key or token.
   - When a fact is saved that way, or the assistant saves one with its
     `remember` tool, `memory-replace` is shown up to five stored memories of the
     same kind that read like it, and may pick one it replaces. That one is
-    corrected as usual: it stays for the record and drops out of search. A
-    memory that starts later or runs out never replaces another, and your
-    [saved answers](#decisions-it-learns-from-you) are never offered. Nor do
-    memories saved over MCP replace anything.
+    corrected as usual: it stays for the record and drops out of search.
+  - A new memory never replaces another when it starts later or runs out, is over
+    900 characters, was heard in a meeting, was saved by a specialist or over
+    MCP, or was saved after the assistant read a web page or other outside text
+    on that turn. Your [saved answers](#decisions-it-learns-from-you) are never
+    replaced this way.
   - Your messages and the memories compared are sent to the decision model.
 
-Without a clear answer within 8 seconds, the item notifies and the memory is
-saved beside the others, as when the setting is off.
+Without a clear answer within 8 seconds, the item notifies, nothing is saved from
+your message, and a new memory is saved beside the others.
 
-**Compare what it decided**, under these settings, lists each answer beside what
-really happened: whether you read the item within 5 minutes, whether the
+**Show past decisions**, under these settings, lists the latest 50 answers beside
+what really happened: whether you read the item within 5 minutes, whether the
 assistant saved a memory on that turn itself, or whether the older memory was
-replaced later. A count for each pair is at the top. Records are kept for 30
-days, and go when the item, message or memory they are about is deleted.
+replaced later. The counts at the top cover the last 30 days. A record goes when
+the item, message or memory it is about is deleted.
 
 You can override any of the five with a file of the same name, or turn one off
 with `enabled: false`. **Try a decision** under the decision model setting asks
