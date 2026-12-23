@@ -281,6 +281,8 @@ export interface WorkStreamShip {
   stages: Partial<Record<ShipStage, { status: "done" | "skipped" | "failed"; at: string }>>;
   monitorUntil?: string;
   log: { at: string; stage: ShipStage; text: string }[];
+  /** The last review check before the merge, for this head commit; a push needs a new one. */
+  reviewGate?: { result: "met" | "overridden"; headSha: string; at: string; note: string };
   /** The user's go-ahead to ship the PR at this head commit; a push ends it. */
   safeToShip?: { headSha: string; at: string };
 }

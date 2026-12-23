@@ -201,6 +201,11 @@ CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
 databases), the frontend and `video/` typechecks, Biome, `bun audit --prod`,
 `cargo fmt --check`, `cargo clippy`, `cargo test` and `cargo audit`.
 
+The server job builds with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, which
+makes the build faster and about half the size. Panics and backtraces still
+show file and line. Only what a debugger needs to show variables is left out.
+Local builds and releases don't use it.
+
 On a pull request, the frontend and server jobs run only the tests the change
 can reach, picked as in [Running tests](#running-tests). A push to main does
 the same for what it changed since the commit main was at before. If that
@@ -632,7 +637,8 @@ src/            React frontend (Vite + TS + Tailwind)
     pr/         PR dashboard and embedded review: lists, diffs, context expansion,
                 change minimap, guide panel, insight cards, stack list
     issue/      Issues tab views
-    field/      Agent Field: the canvas and chiptune engine, and its page
+    field/      Agent Field: the canvas and chiptune engine, its page, and the
+                prompts answered over it
     files/      shared file-tree rows
     editor/     CodeMirror 6 wrapper behind the workspace file editor
     review/editor/ read-only Monaco file and diff views for PR review: line
@@ -646,7 +652,7 @@ src/            React frontend (Vite + TS + Tailwind)
     shell/      nav rail, top bar, boot screen, tab shortcuts, cheat sheet
     omni/       Omni view, the chat-built widget canvas
     omnichat/   Omni Chat, the summon-from-anywhere chat overlay
-    memory/     memory library, activity log, agent todos, artifacts, projects
+    memory/     memory library, activity log, artifacts, projects
     clipboard/  clipboard palette
     onboarding/ first-run setup guide and the app tour
     find/       find-on-page bar (Cmd+F)
@@ -674,7 +680,7 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       memory/        pgvector memory, notes, ingestion, recaps
       web/           reading public web pages, with hidden text and injections screened
       projects/      projects: status, focus, tracked tickets with priorities
-      todos/         the assistant's own todo list
+      todos/         the tasks the assistant owns, as its todo tools see them
       artifacts/     markdown documents and diagrams the assistant writes and reads back
       work_streams/  threads of work heads-down mode pushes forward, their links, and watches
       heads_down/    the heads-down loop: passes, its tool policy, questions, messages and routines

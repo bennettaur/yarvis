@@ -2,20 +2,18 @@ import Foundation
 import Observation
 import YarvisClient
 
-/// The Memory page: what the assistant knows and is doing, as the web's
+/// The Memory page: what the assistant knows and has written, as the web's
 /// `MemoryPanel` shows it. Raw events are consolidated into memories,
-/// projects say what the work is for, the todos are what the assistant took
-/// on off the back of both, and the artifacts are what it wrote.
+/// projects say what the work is for, and the artifacts are what it wrote.
 @MainActor @Observable
 final class MemoryModel {
     enum Tab: String, CaseIterable, Identifiable {
-        case memories, events, todos, artifacts, projects
+        case memories, events, artifacts, projects
         var id: String { rawValue }
         var title: String {
             switch self {
             case .memories: return "Memories"
             case .events: return "Activity"
-            case .todos: return "Agent todos"
             case .artifacts: return "Artifacts"
             case .projects: return "Projects"
             }
@@ -28,14 +26,12 @@ final class MemoryModel {
 
     let library: MemoryLibraryModel
     let events: MemoryEventsModel
-    let todos: AgentTodosModel
     let artifacts: MemoryArtifactsModel
     let projects: MemoryProjectsModel
 
     init(app: AppModel, client: YarvisClient) {
         library = MemoryLibraryModel(app: app, client: client)
         events = MemoryEventsModel(client: client)
-        todos = AgentTodosModel(client: client)
         artifacts = MemoryArtifactsModel(app: app, client: client)
         projects = MemoryProjectsModel(client: client)
     }
@@ -46,7 +42,6 @@ final class MemoryModel {
         switch tab {
         case .memories: library.load()
         case .events: events.load()
-        case .todos: todos.load()
         case .artifacts: artifacts.load()
         case .projects: projects.load()
         }
@@ -55,7 +50,6 @@ final class MemoryModel {
     func resync() {
         library.resync()
         events.resync()
-        todos.resync()
         artifacts.resync()
         projects.resync()
     }
@@ -63,7 +57,6 @@ final class MemoryModel {
     func stop() {
         library.generation += 1
         events.generation += 1
-        todos.generation += 1
         artifacts.generation += 1
         projects.generation += 1
     }
@@ -333,68 +326,6 @@ final class MemoryEventsModel {
                 typesLoaded = false
                 typesError = error.localizedDescription
             }
-        }
-    }
-}
-
-// MARK: - Agent todos
-
-/// The assistant's own todo list, read-mostly: the user can close or drop
-/// what it got wrong, and the agent drives the rest through its tools.
-@MainActor @Observable
-final class AgentTodosModel {
-    private let client: YarvisClient
-    var showClosed = false {
-        didSet { if showClosed != oldValue { todos = nil; load() } }
-    }
-    private(set) var todos: [AgentTodo]?
-    private(set) var refreshing = false
-    private(set) var error: String?
-    var generation = 0
-
-    init(client: YarvisClient) {
-        self.client = client
-    }
-
-    var loading: Bool { todos == nil && error == nil }
-
-    func resync() {
-        if todos != nil { load() }
-    }
-
-    func load() {
-        generation += 1
-        let generation = generation
-        let statuses = showClosed ? TodoStatus.open + TodoStatus.closed : TodoStatus.open
-        refreshing = true
-        Task {
-            do {
-                let todos = try await client.agentTodos(statuses: statuses)
-                guard generation == self.generation else { return }
-                self.todos = todos
-                error = nil
-            } catch {
-                guard generation == self.generation else { return }
-                self.error = error.localizedDescription
-            }
-            refreshing = false
-        }
-    }
-
-    func markDone(_ id: String) async {
-        await act { try await self.client.setAgentTodoStatus(id: id, .done) }
-    }
-
-    func delete(_ id: String) async {
-        await act { try await self.client.deleteAgentTodo(id: id) }
-    }
-
-    private func act(_ action: () async throws -> Void) async {
-        do {
-            try await action()
-            load()
-        } catch {
-            self.error = error.localizedDescription
         }
     }
 }

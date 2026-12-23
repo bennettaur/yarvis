@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::claude_session::{agent_tab_session_key, session_started_message};
 use super::service::WorkspaceDetail;
-use crate::features::tasks::{build_task_brief, get_task};
+use crate::features::tasks::{Task, TaskOwner, build_task_brief, get_task};
 
 /// Path of the brief, relative to the workspace root.
 pub const WORKSPACE_BRIEF_FILE: &str = ".yarvis/brief.md";
@@ -100,7 +100,8 @@ pub async fn resolve_workspace_brief(
 ) -> sqlx::Result<Result<Option<String>, String>> {
     let free = input.brief.filter(|b| !b.trim().is_empty());
     if let Some(task_id) = input.task_id {
-        let Some(task) = get_task(db, task_id).await? else {
+        let users = |task: &Task| task.owner == TaskOwner::User;
+        let Some(task) = get_task(db, task_id).await?.filter(users) else {
             return Ok(Err(
                 "task not found; call list_tasks to get a valid id".to_string()
             ));
