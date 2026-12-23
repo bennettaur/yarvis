@@ -12,6 +12,7 @@ use yarvis_forge::github::{BranchCommit, RevertPr};
 use yarvis_git::runner::{exit, stdout};
 use yarvis_git::{FakeGitRunner, GitRunResult};
 use yarvis_server::features::attention::service::{AttentionStatus, ListAttention, list_attention};
+use yarvis_server::features::revert_investigation::prompt::PrRecord;
 use yarvis_server::features::revert_investigation::service::{
     PrHeadline, RevertGithub, RevertInvestigation, RevertInvestigationSettings, StartDeps,
     detect_reverts, dismiss_investigation, list_investigations, save_revert_investigation_settings,
@@ -85,6 +86,14 @@ impl RevertGithub for FakeGithub {
             title: "Add x".into(),
             url: "https://github.com/acme/widget/pull/12".into(),
             author: self.author.clone(),
+        })
+    }
+    async fn pr_record(&self, _: &str, _: &str, _: i64) -> Result<PrRecord, String> {
+        Ok(PrRecord {
+            body: "Adds x to the widget".into(),
+            comments: vec!["octocat on src/x.rs:3: is this safe?".into()],
+            files: vec!["src/x.rs (added)\n+let x = 1;".into()],
+            incomplete: false,
         })
     }
 }
@@ -329,6 +338,46 @@ mod start_investigation {
         let brief = std::fs::read_to_string(format!("{root}/.yarvis/brief.md")).unwrap();
         assert!(brief.starts_with("Investigate why acme/widget#12 was reverted"));
         assert!(brief.contains("Reverts acme/widget#12"));
+        assert!(brief.contains("octocat on src/x.rs:3: is this safe?"));
+        assert!(brief.contains("+let x = 1;"));
+    }
+
+    #[tokio::test]
+    async fn starts_the_session_without_shell_web_or_mcp_tools_or_repo_edits() {
+        let s = setup().await;
+        detect_reverts(&s.api.state, since(), &octocat())
+            .await
+            .unwrap();
+        let id = s.only_row().await.id;
+        let workspace_id = start_investigation(&s.api.state, id, &octocat())
+            .await
+            .unwrap()
+            .unwrap();
+        let (root, worktree): (String, String) = sqlx::query_as(
+            "SELECT w.root_path, r.worktree_path
+             FROM workspaces w JOIN workspace_repos r ON r.workspace_id = w.id WHERE w.id = $1",
+        )
+        .bind(workspace_id)
+        .fetch_one(s.db())
+        .await
+        .unwrap();
+        let settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(format!("{root}/.claude/settings.json")).unwrap(),
+        )
+        .unwrap();
+        let denied: Vec<&str> = settings["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let folder = std::path::Path::new(&worktree).file_name().unwrap();
+        let repo_edits = format!("Edit(/{}/**)", folder.to_str().unwrap());
+        for rule in ["Bash", "WebFetch", "WebSearch", "mcp__*", &repo_edits] {
+            assert!(denied.contains(&rule), "{rule} not in {denied:?}");
+        }
+        // It still has to write the root cause.
+        assert!(!denied.contains(&"Write") && !denied.contains(&"Edit"));
     }
 
     #[tokio::test]
@@ -441,6 +490,23 @@ mod commit_reverts {
 
 mod auto_start {
     use super::*;
+
+    #[tokio::test]
+    async fn asks_first_when_the_default_agent_would_ignore_the_denied_tools() {
+        let s = setup().await;
+        let settings = json!({
+            "revertInvestigation": { "autoStart": true },
+            "agentHarnesses": [{ "id": "pi", "name": "Pi", "kind": "pi", "command": "pi" }],
+            "defaultAgentHarness": "pi",
+        });
+        std::fs::write(s.api.state.settings.path(), settings.to_string()).unwrap();
+        detect_reverts(&s.api.state, since(), &octocat())
+            .await
+            .unwrap();
+        assert_eq!(s.only_row().await.status, "detected");
+        assert!(s.started.lock().unwrap().is_empty());
+        assert_eq!(s.pending_attention().await.len(), 1);
+    }
 
     #[tokio::test]
     async fn starts_straight_away_and_raises_no_question() {
