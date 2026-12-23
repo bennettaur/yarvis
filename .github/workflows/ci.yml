@@ -364,6 +364,30 @@ jobs:
         run: |
           if [ -n "$BASE" ]; then git fetch --no-tags --depth=1 origin "$BASE" || true; fi
           bun run scripts/affected-tests.ts server --base "$BASE"
+      - name: tmp report
+        if: ${{ !cancelled() }}
+        run: bun run scripts/tmp-measure.ts
+      - name: tmp sample voice
+        if: ${{ !cancelled() }}
+        run: |
+          filter="$(bun run scripts/tmp-measure.ts voice)"
+          cd server
+          cargo nextest run --workspace --all-targets --profile ci -E "$filter" 2>&1 | tee /tmp/out.txt | tail -5
+          echo "::notice title=sample voice::$(grep -E 'Summary|Starting' /tmp/out.txt | sed 's/\x1b\[[0-9;]*m//g' | tr '\n' ' ')"
+      - name: tmp sample heads_down
+        if: ${{ !cancelled() }}
+        run: |
+          filter="$(bun run scripts/tmp-measure.ts heads_down)"
+          cd server
+          cargo nextest run --workspace --all-targets --profile ci -E "$filter" 2>&1 | tee /tmp/out.txt | tail -5
+          echo "::notice title=sample heads_down::$(grep -E 'Summary|Starting' /tmp/out.txt | sed 's/\x1b\[[0-9;]*m//g' | tr '\n' ' ')"
+      - name: tmp sample workspaces
+        if: ${{ !cancelled() }}
+        run: |
+          filter="$(bun run scripts/tmp-measure.ts workspaces)"
+          cd server
+          cargo nextest run --workspace --all-targets --profile ci -E "$filter" 2>&1 | tee /tmp/out.txt | tail -5
+          echo "::notice title=sample workspaces::$(grep -E 'Summary|Starting' /tmp/out.txt | sed 's/\x1b\[[0-9;]*m//g' | tr '\n' ' ')"
       - name: cargo test --doc
         working-directory: server
         run: cargo test --workspace --doc

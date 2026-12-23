@@ -9,6 +9,9 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # Report every failure rather than stopping at the first.
 fail-fast = false
 
+[profile.ci.junit]
+path = "junit.xml"
+
 [test-groups]
 # These tests name their private folders by prefix in the shared temp folder,
 # and one checks that none is left behind, so they must not overlap. Within one
