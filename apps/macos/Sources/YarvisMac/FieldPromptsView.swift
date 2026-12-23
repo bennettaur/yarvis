@@ -10,6 +10,9 @@ struct FieldPromptsView: View {
     let returnFocus: () -> Void
     @Environment(AppModel.self) private var app
     @State private var hidden: Set<String> = []
+    /// Items with an answer on its way. A card stays up even if its item is resolved
+    /// meanwhile, or an answer that came too late would look accepted.
+    @State private var sending: [String: AttentionItem] = [:]
     @State private var slots: [String: FieldPromptSlot] = [:]
     /// Every prompt that has had a place. One that loses it when the window
     /// shrinks keeps its view, so an answer being typed isn't lost.
@@ -37,7 +40,9 @@ struct FieldPromptsView: View {
             guard let thread = app.chat?.thread(tab.id), thread.awaitingApproval else { return nil }
             return .chat(tabId: tab.id, thread)
         }
-        let items = fieldPromptItems(app.attention?.items ?? [], hidden: hidden,
+        let pending = app.attention?.items ?? []
+        let held = sending.values.filter { item in !pending.contains { $0.id == item.id } }
+        let items = fieldPromptItems(pending + held, hidden: hidden,
                                      answeringId: app.attention?.answering?.id,
                                      headsDownOpen: app.headsDown?.questionFlow != nil)
         return chats + items.map(Prompt.item)
@@ -54,7 +59,7 @@ struct FieldPromptsView: View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 if waiting > 0 {
-                    Text("+\(waiting) more waiting on you")
+                    Text(slots.isEmpty ? "\(waiting) waiting in the attention bar" : "+\(waiting) more waiting on you")
                         .font(.system(size: 11, design: .monospaced))
                         .textCase(.uppercase)
                         .frame(maxWidth: .infinity)
@@ -76,6 +81,7 @@ struct FieldPromptsView: View {
         .tint(Color(fieldHex: 0xc41625))
     }
 
+    /// A nil slot keeps the card's view, and any answer typed in it, out of sight until there is room.
     private func card(_ prompt: Prompt, slot: FieldPromptSlot?) -> some View {
         content(prompt)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -86,6 +92,7 @@ struct FieldPromptsView: View {
             .background(Color(fieldHex: 0x7a0f18))
             // Keyed on the place too, so a card that moves under the pointer waits again.
             .armedAfterAppearing(id: "\(slot?.x ?? -1),\(slot?.y ?? -1),\(covered)", delay: popupArmingDelay)
+            .disabled(slot == nil)
             .frame(width: slot?.width ?? 0)
             .frame(maxHeight: slot?.height ?? 0, alignment: .top)
             .offset(x: slot?.x ?? 0, y: slot?.y ?? 0)
@@ -108,10 +115,11 @@ struct FieldPromptsView: View {
                 }
             }
         case .item(let item):
-            let answerCard = AnswerCard(
+            let answerCard = AnswerCardActions(
                 close: { hidden.insert(item.fieldPromptVersion); returnFocus() },
                 nothingWaiting: { hidden.insert(item.fieldPromptVersion) },
-                answered: returnFocus)
+                answered: returnFocus,
+                sending: { sending[item.id] = $0 ? item : nil })
             Group {
                 if item.isHeadsDown {
                     if let headsDown = app.headsDown {
@@ -131,7 +139,7 @@ struct FieldPromptsView: View {
 private struct HeadsDownFieldCard: View {
     let model: HeadsDownModel
     let item: AttentionItem
-    let card: AnswerCard
+    let card: AnswerCardActions
     @Environment(AppModel.self) private var app
     @State private var question: HeadsDownQuestion?
     @State private var error: String?
@@ -152,10 +160,13 @@ private struct HeadsDownFieldCard: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let error { Text(error).font(.caption).foregroundStyle(.red) }
                     if let question {
-                        HeadsDownQuestionCard(model: model, question: question) {
+                        HeadsDownQuestionCard(model: model, question: question, onSending: { card.sending(true) }) {
+                            card.sending(false)
                             app.attention?.markAnswered(item)
                             card.answered()
                         }
+                        // The question can load long after the card itself began to accept clicks.
+                        .armedAfterAppearing(id: question.id, delay: popupArmingDelay)
                     } else if error == nil {
                         ProgressView().controlSize(.small)
                     }
@@ -172,12 +183,16 @@ private struct HeadsDownFieldCard: View {
             return .handled
         })
         .task {
-            do {
-                let id = headsDownQuestionId(item)
-                question = try await model.client.headsDownQuestions().first { $0.id == id }
-                if question == nil { card.nothingWaiting() }
-            } catch {
-                self.error = error.localizedDescription
+            let id = headsDownQuestionId(item)
+            while question == nil, !Task.isCancelled {
+                do {
+                    question = try await model.client.headsDownQuestions().first { $0.id == id }
+                    error = nil
+                    if question == nil { return card.nothingWaiting() }
+                } catch {
+                    self.error = error.localizedDescription
+                    try? await Task.sleep(for: .seconds(2))
+                }
             }
         }
     }

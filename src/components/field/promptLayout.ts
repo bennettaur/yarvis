@@ -13,6 +13,12 @@ export interface Slot extends Size {
 /** The most room a prompt gets. A longer one scrolls inside its slot. */
 const MAX_WIDTH = 420;
 const MAX_HEIGHT = 400;
+/**
+ * Less than this and a permission prompt's buttons would show without the
+ * command they answer for.
+ */
+const MIN_WIDTH = 260;
+const MIN_HEIGHT = 300;
 const MARGIN = 16;
 const GAP = 16;
 /** Leaves room above the prompts for the count of those still waiting. */
@@ -38,7 +44,7 @@ export function layoutPrompts(
   const slots = new Map<string, Slot>();
   const areaWidth = field.width - 2 * MARGIN;
   const areaHeight = field.height - TOP - MARGIN;
-  if (areaWidth <= 0 || areaHeight <= 0) return slots;
+  if (areaWidth < MIN_WIDTH || areaHeight < MIN_HEIGHT) return slots;
 
   for (const key of keys) {
     const slot = previous.get(key);

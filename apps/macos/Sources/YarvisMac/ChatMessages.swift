@@ -372,7 +372,8 @@ private struct ArmedAfterAppearing: ViewModifier {
             .task(id: id) {
                 armed = false
                 try? await Task.sleep(for: delay)
-                armed = true
+                // A cancelled wait belongs to an earlier id.
+                if !Task.isCancelled { armed = true }
             }
     }
 }

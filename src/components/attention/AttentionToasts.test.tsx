@@ -196,6 +196,10 @@ describe("AttentionToasts", () => {
     send(item("c"));
     await waitFor(() => host.textContent?.includes("Item c") === true, "the other toast");
     expect(host.textContent).not.toContain("Item b");
+    // Leaving the page: what arrived there was already shown, so only the older toast returns.
+    mounted?.rerender(toasts());
+    await waitFor(() => host.textContent?.includes("Item a") === true, "the older toast");
+    expect(host.textContent).not.toContain("Item b");
   });
 
   it("shows an item raised again once", async () => {

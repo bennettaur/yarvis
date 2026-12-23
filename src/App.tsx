@@ -587,7 +587,7 @@ export default function App() {
             prompts={
               <FieldPrompts
                 openInDialog={questionItem ?? headsDownItem ?? permissionItem}
-                covered={overlayOpen}
+                covered={overlayOpen || ringingAlarms.length > 0}
                 onOpenQuestionSession={openQuestionSession}
                 onOpenPermissionSession={openPermissionSession}
                 onOpenHeadsDown={openHeadsDownPage}

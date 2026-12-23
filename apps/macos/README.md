@@ -420,7 +420,8 @@ Native:
   field and the music. macOS's Reduce motion drops the flashes, glitches
   and inverted frames. Questions, permission prompts, heads-down questions
   and approvals, and tool calls waiting in the Chat page's tabs show as
-  prompts over the field, as on the web, instead of as notifications. Tab
+  prompts over the field, as on the web, instead of as pop-ups in
+  the window; macOS notifications still appear. Tab
   reaches a prompt's buttons only with Keyboard navigation on in System
   Settings; otherwise it reaches its text fields. A tool call waiting in the
   Omni Chat panel isn't shown there.

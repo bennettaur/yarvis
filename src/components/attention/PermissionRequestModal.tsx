@@ -52,6 +52,7 @@ export default function PermissionRequestModal({
   onGoToSession,
   armingMs,
   embedded = false,
+  onSending,
 }: {
   /** The session whose prompts to show; null keeps the modal closed. */
   sessionKey: string | null;
@@ -70,6 +71,11 @@ export default function PermissionRequestModal({
   armingMs?: number;
   /** Shown as a card on a page that holds several, rather than as a modal. */
   embedded?: boolean;
+  /**
+   * Told true as an answer is sent and false once it is delivered, so a card
+   * can stay up to say that one wasn't.
+   */
+  onSending?: (sending: boolean) => void;
 }) {
   const [requests, setRequests] = useState<PermissionRequest[] | null>(null);
   // Kept apart so a poll that succeeds clears its own blip but not an answer's error.
@@ -141,9 +147,11 @@ export default function PermissionRequestModal({
     setBusy(true);
     busyRef.current = true;
     setError(null);
+    onSending?.(true);
     try {
       const delivered = await decidePermission(current.id, decision);
-      if (!delivered) setError("That prompt was already answered or timed out.");
+      if (delivered) onSending?.(false);
+      else setError("That prompt was already answered or timed out.");
       const remaining = await load();
       // The user asked for the terminal, and that's where the prompt is even
       // when this one had already timed out.
@@ -169,6 +177,7 @@ export default function PermissionRequestModal({
       focusKey={armingMs ? sessionKey : null}
       embedded={embedded}
       panelClass="w-[640px] border-zinc-700"
+      backdropClass="bg-black/60"
     >
       <header className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-800 px-4 py-3">
         <div className="min-w-0">

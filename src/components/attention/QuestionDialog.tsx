@@ -35,6 +35,8 @@ export default function QuestionDialog({
   onOpenSession,
   armingMs = 0,
   embedded = false,
+  refreshKey,
+  onSending,
 }: {
   /** The attention row that was opened; null keeps the dialog closed. */
   item: AttentionItem | null;
@@ -51,6 +53,13 @@ export default function QuestionDialog({
   armingMs?: number;
   /** Shown as a card on a page that holds several, rather than as a modal. */
   embedded?: boolean;
+  /** Each change reads the questions again, without starting over as a new `item` does. */
+  refreshKey?: string;
+  /**
+   * Told true as an answer is sent and false once it is delivered, so a card
+   * can stay up to say that one wasn't.
+   */
+  onSending?: (sending: boolean) => void;
 }) {
   const [questionSets, setQuestionSets] = useState<AgentQuestion[] | null>(null);
   const [drafts, setDrafts] = useState<Draft[]>([]);
@@ -89,6 +98,20 @@ export default function QuestionDialog({
     };
   }, [item, show]);
 
+  // Counts replies, so a read from before one can't bring the answered set back.
+  const replies = useRef(0);
+  const refreshedKey = useRef(refreshKey);
+  useEffect(() => {
+    if (!item || refreshedKey.current === refreshKey) return;
+    refreshedKey.current = refreshKey;
+    const before = replies.current;
+    questionsForItem(item)
+      .then((loaded) => {
+        if (replies.current === before) show(loaded);
+      })
+      .catch((e) => setError(formatError(e)));
+  }, [item, refreshKey, show]);
+
   const currentId = questionSets?.[0]?.id ?? null;
   // Nothing counts as shown while closed, so reopening on the same set waits again.
   const questionArmed = useArmed(item ? currentId : null, armingMs);
@@ -113,11 +136,14 @@ export default function QuestionDialog({
   const reply = async (send: (id: string) => Promise<void>) => {
     if (!current) return;
     setSending(true);
+    replies.current += 1;
     setError(null);
+    onSending?.(true);
     let sent = false;
     try {
       await send(current.id);
       sent = true;
+      onSending?.(false);
     } catch (e) {
       setError(formatError(e));
     }

@@ -30,6 +30,7 @@ export default function HeadsDownQuestionDialog({
   onOpenPage,
   armingMs,
   embedded = false,
+  onSending,
 }: {
   /** The attention row that was opened; null keeps the dialog closed. */
   item: AttentionItem | null;
@@ -47,6 +48,11 @@ export default function HeadsDownQuestionDialog({
    * covers only the item's own question, since the others have their own cards.
    */
   embedded?: boolean;
+  /**
+   * Told true as an answer is sent and false once it is delivered, so a card
+   * can stay up to say that one wasn't.
+   */
+  onSending?: (sending: boolean) => void;
 }) {
   const [questions, setQuestions] = useState<HeadsDownQuestion[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -161,7 +167,11 @@ export default function HeadsDownQuestionDialog({
               // A fresh card per question, so a typed answer never carries over.
               key={current.id}
               question={current}
-              onAnswered={() => void showNextQuestion()}
+              onSending={() => onSending?.(true)}
+              onAnswered={() => {
+                onSending?.(false);
+                void showNextQuestion();
+              }}
               onAllowTool={async (toolId) => {
                 await setToolAllowed(toolId, true);
               }}

@@ -45,11 +45,13 @@ arguments, and offers the same answers. A long one scrolls.
 Prompts turn up in different places, but never on top of each other. One that
 is showing stays where it is unless the window gets too small for it. When
 there's no room for more, a line at the top says how many are waiting, and the
-next takes the first free place. A new prompt ignores clicks for just over a
+next takes the first free place. A window too small to show a prompt properly
+shows none, and they wait in the attention bar. A new prompt ignores clicks for just over a
 second, so a click meant for something else can't answer it.
 
 **✕** hides a prompt. It stays in the attention bar, and comes back here if its
-session asks again. Opening an item from the attention bar shows its usual
+session asks again. A chat's tool call has no **✕**: it stays until you answer
+it or go back to that chat. Opening an item from the attention bar shows its usual
 dialog instead, and takes the prompt off the field until you close it.
 
 Prompts work before the audio is started, and in fullscreen. Two kinds of
@@ -68,7 +70,7 @@ the top bar. Neither shows in fullscreen.
 | H | Hide the HUD |
 | F | Fullscreen |
 | Tab | Move to a prompt, then through its buttons |
-| Escape | Hide the prompt you're in |
+| Escape | Hide the prompt you're in, other than a chat's tool call |
 
 The other keys do nothing while you're in a prompt or typing in a text field,
 while a dialog or Omni Chat has focus, or with Cmd, Control, Option or Shift held.

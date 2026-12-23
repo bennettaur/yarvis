@@ -378,7 +378,10 @@
 @media (prefers-reduced-motion: no-preference) {
   @keyframes agent-field-prompt-in {
     from {
-      clip-path: inset(0 0 100% 0);
+      clip-path: inset(-20px -20px 100% -20px);
+    }
+    to {
+      clip-path: inset(-20px);
     }
   }
 

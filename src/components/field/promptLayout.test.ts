@@ -37,11 +37,11 @@ describe("layoutPrompts", () => {
   it("keeps prompts on screen and apart at any size", () => {
     for (let seed = 1; seed <= 200; seed++) {
       const random = seeded(seed * 7919);
-      const field = { width: 200 + random() * 2400, height: 160 + random() * 1400 };
+      const field = { width: 300 + random() * 2300, height: 360 + random() * 1200 };
       const first = layoutPrompts(names(3), NONE, field, random);
       expect(first.size).toBeGreaterThan(0);
       expectOnScreenAndApart(first, field);
-      const resized = { width: 200 + random() * 2400, height: 160 + random() * 1400 };
+      const resized = { width: 300 + random() * 2300, height: 360 + random() * 1200 };
       expectOnScreenAndApart(layoutPrompts(names(8), first, resized, random), resized);
     }
   });
@@ -84,7 +84,8 @@ describe("layoutPrompts", () => {
     expectOnScreenAndApart(moved, narrow);
   });
 
-  it("places nothing before the field has a size", () => {
+  it("places nothing where a prompt's buttons would hide what they answer", () => {
     expect(layoutPrompts(["a"], NONE, { width: 0, height: 0 }).size).toBe(0);
+    expect(layoutPrompts(["a"], NONE, { width: 1400, height: 220 }).size).toBe(0);
   });
 });

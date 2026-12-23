@@ -6,14 +6,20 @@ import YarvisClient
 /// The sheet can open, or move to the next set, without the user clicking it.
 private let answerSheetArmingDelay: Duration = .seconds(1)
 
-/// What an answer view does when it is a card on a page that holds several,
-/// instead of a sheet.
-struct AnswerCard {
+/// How often a card re-reads its session's prompts, so one answered in the terminal drops out.
+private let cardRefreshInterval: Duration = .seconds(2)
+
+/// What an answer view tells the page when it is a card on one that holds
+/// several, instead of a sheet.
+struct AnswerCardActions {
     /// The user put it away.
     let close: () -> Void
     /// It loaded and found nothing left to answer.
     let nothingWaiting: () -> Void
     let answered: () -> Void
+    /// True as an answer is sent and false once it is delivered, so the card
+    /// stays up to say that one wasn't.
+    let sending: (Bool) -> Void
 }
 
 /// Answers a question or a permission prompt behind an attention item. A
@@ -23,11 +29,16 @@ struct AnswerSheet: View {
     let model: AttentionModel
     let item: AttentionItem
     /// Nil when shown as a sheet.
-    var card: AnswerCard?
+    var card: AnswerCardActions?
     @Environment(AppModel.self) private var app
     @State private var questions: [AgentQuestion] = []
     @State private var permission: PermissionRequest?
+    /// How many prompts the session has waiting. Only a card, which moves on to the next, counts them.
+    @State private var permissionCount = 0
+    /// Bumped as an answer is sent, so a read from before it can't bring the answered prompt back.
+    @State private var answers = 0
     @State private var loaded = false
+    @State private var loadFailed = false
     @State private var busy = false
     @State private var error: String?
     @State private var drafts: [Int: QuestionDraft] = [:]
@@ -54,7 +65,13 @@ struct AnswerSheet: View {
             footer.padding()
         }
         .frame(width: card == nil ? 560 : nil)
-        .task { await load() }
+        .task {
+            await load()
+            while card != nil, !Task.isCancelled {
+                try? await Task.sleep(for: cardRefreshInterval)
+                if !Task.isCancelled, !busy { await refreshCard() }
+            }
+        }
     }
 
     private var header: some View {
@@ -73,6 +90,9 @@ struct AnswerSheet: View {
                 }
             }
             Spacer()
+            if permissionCount > 1 {
+                Text("+\(permissionCount - 1) waiting").font(.caption).foregroundStyle(.secondary)
+            }
             if questions.count > 1 {
                 Text("\(questions.count) waiting").font(.caption).foregroundStyle(.secondary)
             }
@@ -175,22 +195,58 @@ struct AnswerSheet: View {
     private func load() async {
         guard let client = app.client else { return }
         do {
-            if item.isHookPermission {
+            if item.isHookPermission, card != nil {
+                showNext(try await client.permissionRequests(sessionKey: item.sessionKey))
+            } else if item.isHookPermission {
                 // Only the prompt this item names: a session can have several
                 // waiting, and Approve must answer the one the user opened.
                 let requestId = item.payload?["requestId"]?.stringValue
                 let all = try await client.permissionRequests(sessionKey: item.sessionKey)
                 permission = all.first { $0.id == requestId }
-                // A card wasn't opened for one prompt, so it takes whichever still waits.
-                if card != nil, permission == nil { permission = all.first }
             } else {
                 show(try await client.questions(for: item))
             }
         } catch {
             self.error = error.localizedDescription
+            loadFailed = true
         }
         loaded = true
+        closeCardIfDone()
+    }
+
+    /// An error keeps the card, so an answer that came too late isn't mistaken for one that was delivered.
+    private func closeCardIfDone() {
         if error == nil, permission == nil, questions.isEmpty { card?.nothingWaiting() }
+    }
+
+    /// Follows what the session has waiting, so closing the card never hides a prompt it didn't show.
+    private func refreshCard() async {
+        guard let client = app.client else { return }
+        let sent = answers
+        do {
+            if item.isHookPermission {
+                let waiting = try await client.permissionRequests(sessionKey: item.sessionKey)
+                guard sent == answers else { return }
+                showNext(waiting)
+            } else {
+                let waiting = try await client.questions(for: item)
+                guard sent == answers else { return }
+                show(waiting)
+            }
+            if loadFailed { (loadFailed, error) = (false, nil) }
+            closeCardIfDone()
+        } catch {
+            // Tried again next time.
+        }
+    }
+
+    /// Keeps the prompt on screen while it still waits, or moves on to the oldest.
+    private func showNext(_ waiting: [PermissionRequest]) {
+        permissionCount = waiting.count
+        guard !waiting.contains(where: { $0.id == permission?.id }) else { return }
+        permission = waiting.first
+        drafts = [:]
+        denyMessage = ""
     }
 
     /// Shows what the session has waiting now. Drafts reset only when the set
@@ -204,11 +260,19 @@ struct AnswerSheet: View {
         guard let client = app.client else { return }
         busy = true
         error = nil
+        answers += 1
+        card?.sending(true)
         Task {
             defer { busy = false }
             do {
                 try await app.withFreshCode {
                     if try await !client.answerPermission(id: request.id, decision) { throw Gone() }
+                }
+                card?.sending(false)
+                if card != nil, decision != .terminal,
+                   let waiting = try? await client.permissionRequests(sessionKey: item.sessionKey), !waiting.isEmpty {
+                    showNext(waiting)
+                    return
                 }
                 finish()
             } catch is Gone where decision == .terminal {
@@ -230,10 +294,13 @@ struct AnswerSheet: View {
         guard let client = app.client, let sentId = current?.id else { return }
         busy = true
         error = nil
+        answers += 1
+        card?.sending(true)
         Task {
             defer { busy = false }
             do {
                 try await app.withFreshCode { try await send(client) }
+                card?.sending(false)
             } catch {
                 self.error = error.localizedDescription
                 return

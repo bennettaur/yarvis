@@ -1,7 +1,7 @@
-import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type AttentionItem, hasAnswerDialog, headsDownQuestionId } from "../../lib/attention";
 import { useAttentionItems } from "../../lib/attentionStore";
-import { mergeReviewOf } from "../../lib/headsDown";
+import { mergeAnnouncementOf, mergeReviewOf } from "../../lib/headsDown";
 import { useOffscreenChats } from "../../lib/offscreenApprovals";
 import { AUTO_OPEN_ARMING_MS, useArmed } from "../../lib/useArmed";
 import PermissionRequestModal from "../attention/PermissionRequestModal";
@@ -62,6 +62,19 @@ export default function FieldPrompts({
     [],
   );
 
+  // Items with an answer on its way. A card stays up even if its item is
+  // resolved meanwhile, or an answer that came too late would look accepted.
+  const [sending, setSending] = useState<ReadonlyMap<string, AttentionItem>>(new Map());
+  const holdWhileSending = useCallback((item: AttentionItem, isSending: boolean) => {
+    setSending((prev) => {
+      const next = new Map(prev);
+      if (isSending) next.set(item.id, item);
+      else next.delete(item.id);
+      return next;
+    });
+  }, []);
+  const held = [...sending.values()].filter((item) => !items.some((i) => i.id === item.id));
+
   // The heads-down dialog walks through every heads-down question, not only the one opened.
   const inDialog = (item: AttentionItem) =>
     openInDialog !== null &&
@@ -86,9 +99,9 @@ export default function FieldPrompts({
       ),
     })),
     // Oldest first: it has waited longest, so it gets a place first.
-    ...items
+    ...[...items, ...held]
       .filter((item) => isFieldPrompt(item) && !hidden.has(versionOf(item)) && !inDialog(item))
-      .reverse()
+      .sort((a, b) => a.seq - b.seq)
       .map((item) => ({
         key: item.id,
         label: null,
@@ -97,6 +110,7 @@ export default function FieldPrompts({
             item={item}
             armingMs={armingMs}
             onHide={hide}
+            onSending={holdWhileSending}
             onOpenQuestionSession={onOpenQuestionSession}
             onOpenPermissionSession={onOpenPermissionSession}
             onOpenHeadsDown={onOpenHeadsDown}
@@ -121,6 +135,7 @@ export default function FieldPrompts({
   // Every prompt that has had a place. One that loses it when the window
   // shrinks stays mounted, so an answer being typed isn't lost.
   const [placed, setPlaced] = useState<ReadonlySet<string>>(new Set());
+  // A string, so the effects run when the prompts change rather than on every render.
   const keyList = JSON.stringify(prompts.map((prompt) => prompt.key));
   useLayoutEffect(() => {
     const keys: string[] = JSON.parse(keyList);
@@ -131,6 +146,12 @@ export default function FieldPrompts({
     setPlaced((prev) => new Set(keys.filter((key) => prev.has(key) || slots.has(key))));
   }, [keyList, slots]);
 
+  // A merge's pop-up covers the cards too, and isn't among the overlays `covered` knows of.
+  const mergePopups = items
+    .filter((item) => mergeAnnouncementOf(item) || mergeReviewOf(item))
+    .map((item) => item.id)
+    .join(" ");
+
   const waiting = prompts.filter((prompt) => !slots.has(prompt.key)).length;
 
   return (
@@ -139,7 +160,10 @@ export default function FieldPrompts({
         role="status"
         className="agent-field-glow absolute inset-x-0 top-3 text-center text-[11px] uppercase tracking-[.08em]"
       >
-        {waiting > 0 && `+${waiting} more waiting on you`}
+        {waiting > 0 &&
+          (slots.size > 0
+            ? `+${waiting} more waiting on you`
+            : `${waiting} waiting in the attention bar`)}
       </p>
       {prompts
         .filter((prompt) => slots.has(prompt.key) || placed.has(prompt.key))
@@ -149,6 +173,7 @@ export default function FieldPrompts({
             slot={slots.get(prompt.key) ?? null}
             label={prompt.label}
             covered={covered}
+            armingKey={mergePopups}
             armingMs={armingMs}
           >
             {prompt.render()}
@@ -162,6 +187,7 @@ function PromptCard({
   slot,
   label,
   covered,
+  armingKey,
   armingMs,
   children,
 }: {
@@ -169,11 +195,13 @@ function PromptCard({
   slot: Slot | null;
   label: string | null;
   covered: boolean;
+  /** Each change makes the card ignore clicks for a moment again. */
+  armingKey: string;
   armingMs: number;
   children: ReactNode;
 }) {
   // Keyed on the place, so a card that moves under the pointer waits again.
-  const armed = useArmed(slot && !covered ? `${slot.x},${slot.y}` : null, armingMs);
+  const armed = useArmed(slot && !covered ? `${slot.x},${slot.y} ${armingKey}` : null, armingMs);
 
   const ref = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -185,9 +213,29 @@ function PromptCard({
     };
   }, []);
 
+  // Answering disables the control that was pressed, which would drop focus on
+  // the page and send the next keys to the field.
+  useEffect(() => {
+    const card = ref.current;
+    if (!card) return;
+    const observer = new MutationObserver(() => {
+      const focused = document.activeElement;
+      if (!focused || !card.contains(focused)) return;
+      if (!focused.matches(":disabled") && !focused.closest("[inert]")) return;
+      (card.querySelector<HTMLElement>("[role=dialog]") ?? card).focus({ preventScroll: true });
+    });
+    observer.observe(card, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["disabled", "inert"],
+    });
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <section
       ref={ref}
+      tabIndex={-1}
       aria-label={label ?? undefined}
       hidden={!slot}
       inert={!armed}
@@ -204,6 +252,7 @@ function ItemPrompt({
   item: latest,
   armingMs,
   onHide,
+  onSending,
   onOpenQuestionSession,
   onOpenPermissionSession,
   onOpenHeadsDown,
@@ -211,6 +260,7 @@ function ItemPrompt({
   item: AttentionItem;
   armingMs: number;
   onHide: (item: AttentionItem) => void;
+  onSending: (item: AttentionItem, sending: boolean) => void;
   onOpenQuestionSession: (item: AttentionItem) => void;
   onOpenPermissionSession: (item: AttentionItem) => void;
   onOpenHeadsDown: () => void;
@@ -219,6 +269,7 @@ function ItemPrompt({
   // being typed each time the session raises the item again.
   const [item] = useState(latest);
   const close = () => onHide(latest);
+  const hold = (sending: boolean) => onSending(latest, sending);
 
   if (headsDownQuestionId(item)) {
     return (
@@ -226,6 +277,7 @@ function ItemPrompt({
         embedded
         item={item}
         onClose={close}
+        onSending={hold}
         onOpenPage={onOpenHeadsDown}
         armingMs={armingMs}
       />
@@ -236,7 +288,9 @@ function ItemPrompt({
       <QuestionDialog
         embedded
         item={item}
+        refreshKey={latest.updatedAt}
         onClose={close}
+        onSending={hold}
         onOpenSession={onOpenQuestionSession}
         armingMs={armingMs}
       />
@@ -248,6 +302,7 @@ function ItemPrompt({
       sessionKey={item.sessionKey}
       title={item.title}
       onClose={close}
+      onSending={hold}
       onGoToSession={() => onOpenPermissionSession(item)}
       armingMs={armingMs}
     />

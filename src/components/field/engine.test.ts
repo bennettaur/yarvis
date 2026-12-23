@@ -107,7 +107,7 @@ describe("createAgentField", () => {
     expect(els.hud.hidden).toBe(true);
   });
 
-  it("ignores keys with a modifier, repeats, Escape, and typing", () => {
+  it("ignores keys with a modifier, repeats, Escape, Tab and typing", () => {
     const els = mount();
     const input = document.body.appendChild(document.createElement("input"));
     press(input, "h");
@@ -115,6 +115,7 @@ describe("createAgentField", () => {
     press(document.body, "1", { metaKey: true });
     press(document.body, "x", { repeat: true });
     press(document.body, "Escape");
+    press(document.body, "Tab");
     expect(els.startOverlay.hidden).toBe(false);
   });
 

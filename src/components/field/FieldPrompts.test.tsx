@@ -15,6 +15,8 @@ let questions: AgentQuestion[] = [];
 let headsDown: HeadsDownQuestion[] = [];
 let push: (item: AttentionItem) => void = () => {};
 let answerStatus = 200;
+/** Runs as the server takes an answer, before it replies. */
+let onWrite: (path: string) => void = () => {};
 const writes: { path: string; body: unknown }[] = [];
 
 const json = (body: unknown, status = 200) =>
@@ -24,7 +26,13 @@ stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
     if ((init?.method ?? "GET") !== "GET") {
       writes.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
-      if (path.startsWith("/api/attention/permissions/")) permissions = [];
+      onWrite(path);
+      if (path.startsWith("/api/attention/permissions/")) {
+        permissions = permissions.filter((r) => !path.endsWith(r.id));
+      }
+      if (path.startsWith("/api/questions/")) questions = [];
+      const answered = /heads-down\/questions\/(.*)\/answer/.exec(path)?.[1];
+      headsDown = headsDown.filter((q) => q.id !== answered);
       return json({}, answerStatus);
     }
     if (path.startsWith("/api/attention/permissions")) return json(permissions);
@@ -141,7 +149,28 @@ const original = {
   width: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth"),
   height: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight"),
 };
+// happy-dom's ResizeObserver never fires, so tests resize through this one.
+const RealResizeObserver = globalThis.ResizeObserver;
+const resizeCallbacks = new Set<() => void>();
+function resizeField(width: number, height: number) {
+  fieldSize = { width, height };
+  for (const callback of [...resizeCallbacks]) callback();
+}
+
 beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    private callback: () => void;
+    constructor(callback: ResizeObserverCallback) {
+      this.callback = () => callback([], this as unknown as ResizeObserver);
+    }
+    observe(target: Element) {
+      if (target.closest(".pointer-events-none")) resizeCallbacks.add(this.callback);
+    }
+    unobserve() {}
+    disconnect() {
+      resizeCallbacks.delete(this.callback);
+    }
+  } as unknown as typeof ResizeObserver;
   Object.defineProperty(HTMLElement.prototype, "clientWidth", {
     configurable: true,
     get: () => fieldSize.width,
@@ -163,6 +192,7 @@ afterEach(() => {
   questions = [];
   headsDown = [];
   answerStatus = 200;
+  onWrite = () => {};
   writes.length = 0;
 });
 afterAll(() => {
@@ -172,6 +202,7 @@ afterAll(() => {
   };
   restore("clientWidth", original.width);
   restore("clientHeight", original.height);
+  globalThis.ResizeObserver = RealResizeObserver;
   resetSidecarApi();
 });
 
@@ -247,12 +278,18 @@ describe("FieldPrompts", () => {
     expect(chat).toContain('"roadmap"');
   });
 
-  it("ignores clicks at first, then approves and takes the card away", async () => {
+  it("ignores clicks as a card appears", async () => {
     pending = [item()];
     permissions = [REQUEST];
-    const { host } = await mount({ armingMs: 150 });
+    const { host } = await mount({ armingMs: 60_000 });
     await waitFor(() => button(cards(host)[0], "Approve") !== undefined, "the prompt");
     expect(isArmed(button(cards(host)[0], "Approve"))).toBe(false);
+  });
+
+  it("approves and takes the card away", async () => {
+    pending = [item()];
+    permissions = [REQUEST];
+    const { host } = await mount();
     await waitFor(
       () => isArmed(cards(host)[0]) && button(cards(host)[0], "Approve")?.disabled === false,
       "the prompt to accept clicks",
@@ -273,12 +310,20 @@ describe("FieldPrompts", () => {
       () => isArmed(cards(host)[0]) && button(cards(host)[0], "Approve")?.disabled === false,
       "the prompt to accept clicks",
     );
+    // Answered in the terminal: the item is gone before the reply comes back.
     answerStatus = 410;
+    onWrite = () => push(item({ status: "resolved" }));
     button(cards(host)[0], "Approve")?.click();
     await waitFor(
-      () => cards(host)[0]?.textContent?.includes("already answered or timed out") === true,
-      "the error",
+      () =>
+        cards(host)[0]?.textContent?.includes("already answered or timed out") === true &&
+        button(cards(host)[0], "Approve") === undefined,
+      "the error, with nothing left to approve",
     );
+    push(QUESTION_ITEM);
+    questions = [QUESTION];
+    await waitFor(() => cards(host).length === 2, "a later item to land");
+    expect(cardWith(host, "already answered or timed out")).toBeDefined();
   });
 
   it("leaves out an item with nothing left to answer", async () => {
@@ -317,6 +362,24 @@ describe("FieldPrompts", () => {
     expect(note()?.value).toBe("after lunch");
   });
 
+  it("shows a set asked while the card was open, and closes in one press", async () => {
+    pending = [QUESTION_ITEM];
+    questions = [QUESTION];
+    const { host } = await mount();
+    await waitFor(() => isArmed(button(cards(host)[0], "Invoices")), "the first set");
+    questions = [
+      {
+        ...QUESTION,
+        id: "q-2",
+        questions: [{ ...QUESTION.questions[0], question: "Which region?" }],
+      },
+    ];
+    push({ ...QUESTION_ITEM, updatedAt: "2026-12-01T00:09:00Z" });
+    await waitFor(() => cardWith(host, "Which region?") !== undefined, "the newer set");
+    button(cards(host)[0], "Close")?.click();
+    await waitFor(() => cards(host).length === 0, "the card to go");
+  });
+
   it("keeps the field's keys out of a card, and hands focus back when it goes", async () => {
     pending = [QUESTION_ITEM];
     questions = [QUESTION];
@@ -334,6 +397,8 @@ describe("FieldPrompts", () => {
 
     press("Escape");
     await waitFor(() => cards(host).length === 0, "Escape to hide the card");
+    expect(document.activeElement?.contains(host.querySelector("canvas"))).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
     press("h");
     expect(start?.hidden).toBe(true);
   });
@@ -344,6 +409,7 @@ describe("FieldPrompts", () => {
     questions = [QUESTION];
     const { host } = await mount();
     await waitFor(() => isArmed(button(cardWith(host, "Invoices"), "Invoices")), "the question");
+    await waitFor(() => cardWith(host, "rm -rf build") !== undefined, "the permission prompt");
     button(cardWith(host, "Invoices"), "Invoices")?.focus();
     document.activeElement?.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
@@ -362,6 +428,64 @@ describe("FieldPrompts", () => {
     await waitFor(() => cards(host).length === 1, "both heads-down cards to go");
     expect(cardWith(host, "Which table first?")).toBeDefined();
     expect(isArmed(cards(host)[0])).toBe(false);
+  });
+
+  it("keeps the keyboard in a card that moves on to its next prompt", async () => {
+    pending = [item()];
+    permissions = [REQUEST, { ...REQUEST, id: "req-2", toolInput: { command: "make" } }];
+    const { host } = await mount();
+    const approve = () => button(cards(host)[0], "Approve") as HTMLButtonElement | undefined;
+    await waitFor(() => isArmed(approve()) && approve()?.disabled === false, "the first prompt");
+    approve()?.focus();
+    approve()?.click();
+    await waitFor(() => cardWith(host, "make") !== undefined, "the second prompt");
+    expect(cards(host)[0].contains(document.activeElement)).toBe(true);
+  });
+
+  it("sends an answer and takes the question away", async () => {
+    pending = [QUESTION_ITEM];
+    questions = [QUESTION];
+    const { host } = await mount();
+    await waitFor(() => isArmed(button(cards(host)[0], "Invoices")), "the question");
+    button(cards(host)[0], "Invoices")?.click();
+    await waitFor(
+      () => (button(cards(host)[0], "Send answers") as HTMLButtonElement).disabled === false,
+      "the answer to be ready",
+    );
+    button(cards(host)[0], "Send answers")?.click();
+    await waitFor(() => cards(host).length === 0, "the card to go");
+    expect(writes).toEqual([
+      { path: "/api/questions/q-1/answer", body: { answers: [{ selected: ["Invoices"] }] } },
+    ]);
+  });
+
+  it("answers one heads-down card and leaves the other", async () => {
+    pending = [headsDownItem("two", 4), headsDownItem("one", 3)];
+    headsDown = [headsDownQuestion("one"), headsDownQuestion("two")];
+    const { host } = await mount();
+    const approve = () => button(cardWith(host, "#one"), "Approve this call");
+    await waitFor(() => isArmed(approve()), "the first card");
+    approve()?.click();
+    await waitFor(() => cards(host).length === 1, "it to go");
+    expect(cardWith(host, "#two")).toBeDefined();
+    expect(writes).toEqual([
+      { path: "/api/heads-down/questions/one/answer", body: { choice: "approve" } },
+    ]);
+  });
+
+  it("keeps a typed answer while the window is too small for its card", async () => {
+    pending = [QUESTION_ITEM, item()];
+    permissions = [REQUEST];
+    questions = [QUESTION];
+    const { host } = await mount();
+    await waitFor(() => host.querySelector("textarea") !== null, "the note field");
+    typeInto(host.querySelector("textarea") as HTMLTextAreaElement, "after lunch");
+    resizeField(500, 200);
+    await waitFor(() => cards(host).length === 0, "the cards to give way");
+    expect(host.textContent).toContain("2 waiting in the attention bar");
+    resizeField(1400, 900);
+    await waitFor(() => cards(host).length === 2, "the cards to come back");
+    expect(host.querySelector("textarea")?.value).toBe("after lunch");
   });
 
   it("counts the prompts there is no room for", async () => {

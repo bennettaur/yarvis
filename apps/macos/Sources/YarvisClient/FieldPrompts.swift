@@ -25,11 +25,13 @@ public func layoutFieldPrompts(
     random: () -> Double = { Double.random(in: 0..<1) }
 ) -> [String: FieldPromptSlot] {
     let maxWidth = 420.0, maxHeight = 400.0, margin = 16.0, gap = 16.0
+    // Less than this and a permission prompt's buttons would show without the command they answer for.
+    let minWidth = 260.0, minHeight = 300.0
     // Leaves room above the prompts for the count of those still waiting.
     let top = 40.0
     let areaWidth = fieldWidth - 2 * margin
     let areaHeight = fieldHeight - top - margin
-    guard areaWidth > 0, areaHeight > 0 else { return [:] }
+    guard areaWidth >= minWidth, areaHeight >= minHeight else { return [:] }
 
     var slots: [String: FieldPromptSlot] = [:]
     for key in keys {

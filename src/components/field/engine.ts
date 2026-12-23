@@ -1724,8 +1724,8 @@ export function createAgentField(els: FieldElements): AgentField {
     if (target instanceof Node && els.prompts.contains(target)) return;
     if (target !== els.slider && isTypingTarget(target)) return;
     if (!S.started) {
-      // Escape is how a dialog closes, not a request for sound.
-      if (e.key === "Escape") return;
+      // Escape closes a dialog and Tab moves to a prompt; neither asks for sound.
+      if (e.key === "Escape" || e.key === "Tab") return;
       start();
       return;
     }

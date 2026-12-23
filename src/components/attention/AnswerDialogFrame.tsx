@@ -15,6 +15,7 @@ export default function AnswerDialogFrame({
   focusKey,
   embedded = false,
   panelClass,
+  backdropClass = "bg-black/50",
   children,
 }: {
   label: string;
@@ -27,6 +28,7 @@ export default function AnswerDialogFrame({
   embedded?: boolean;
   /** The modal's width and border. */
   panelClass: string;
+  backdropClass?: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -64,7 +66,7 @@ export default function AnswerDialogFrame({
         aria-label={closeLabel}
         onClick={onClose}
         disabled={!canDismiss}
-        className="absolute inset-0 h-full w-full cursor-default bg-black/50"
+        className={`absolute inset-0 h-full w-full cursor-default ${backdropClass}`}
       />
       <div
         ref={ref}

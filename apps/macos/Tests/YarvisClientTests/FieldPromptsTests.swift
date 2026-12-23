@@ -13,14 +13,21 @@ import Testing
     }
 
     @Test func promptsStayOnScreenAndApartAtAnySize() {
+        // Seeded, so a failure happens again.
+        var state: UInt64 = 42
+        let random = { () -> Double in
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Double(state >> 33) / Double(UInt64(1) << 31)
+        }
         for _ in 0..<200 {
-            let width = Double.random(in: 200...2600), height = Double.random(in: 160...1500)
-            let first = layoutFieldPrompts(keys: ["a", "b", "c"], previous: [:], width: width, height: height)
+            let width = 300 + random() * 2300, height = 360 + random() * 1200
+            let first = layoutFieldPrompts(keys: ["a", "b", "c"], previous: [:], width: width, height: height,
+                                           random: random)
             #expect(!first.isEmpty)
             expectOnScreenAndApart(first, width: width, height: height)
-            let newWidth = Double.random(in: 200...2600), newHeight = Double.random(in: 160...1500)
+            let newWidth = 300 + random() * 2300, newHeight = 360 + random() * 1200
             let resized = layoutFieldPrompts(keys: ["a", "b", "c", "d", "e"], previous: first,
-                                             width: newWidth, height: newHeight)
+                                             width: newWidth, height: newHeight, random: random)
             expectOnScreenAndApart(resized, width: newWidth, height: newHeight)
         }
     }
@@ -38,6 +45,7 @@ import Testing
         #expect(Array(first.keys) == ["a"])
         #expect(Array(layoutFieldPrompts(keys: ["b"], previous: first, width: 500, height: 500).keys) == ["b"])
         #expect(layoutFieldPrompts(keys: ["a"], previous: [:], width: 0, height: 0).isEmpty)
+        #expect(layoutFieldPrompts(keys: ["a"], previous: [:], width: 1400, height: 220).isEmpty)
     }
 }
 
