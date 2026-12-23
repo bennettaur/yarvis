@@ -472,6 +472,8 @@ fn factory_enqueue(state: AppState) -> Arc<dyn Tool> {
                                 title,
                                 body: description,
                                 source_key: None,
+                                shaping_run_id: None,
+                                accepted: None,
                                 priority: None,
                             },
                         )

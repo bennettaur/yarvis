@@ -153,6 +153,7 @@ pub fn session_router(state: &AppState) -> Router<AppState> {
         .nest("/agent-session", workspaces::agent_session_ingest::router())
         .nest("/channel", channel::router())
         .nest("/github-read", factory::gh_read::route::router())
+        .nest("/shaping", factory::shaping::web_fetch::router())
         .fallback(|| async { axum::http::StatusCode::NOT_FOUND })
         .layer(axum::middleware::from_extractor_with_state::<
             attention::ingest::IngestToken,

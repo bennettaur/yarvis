@@ -20,6 +20,8 @@ import FactoryBoard from "./FactoryBoard";
 import FactoryRequests from "./FactoryRequests";
 import FactoryRunPage from "./FactoryRunPage";
 import FeedSkips from "./FeedSkips";
+import ShapingRunPage from "./ShapingRunPage";
+import ShapingSection from "./ShapingSection";
 
 /**
  * The Factory page: the form that queues a ticket, the requests waiting on
@@ -101,9 +103,11 @@ export default function FactoryPanel({
   const runs = runsRes.data ?? NO_RUNS;
   const requests = requestsRes.data ?? NO_REQUESTS;
   const [openRunId, setOpenRunId] = useState<string | null>(null);
+  const [openShapingId, setOpenShapingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!requestedRunId) return;
+    setOpenShapingId(null);
     setOpenRunId(requestedRunId);
     onRequestConsumed?.();
   }, [requestedRunId, onRequestConsumed]);
@@ -183,6 +187,17 @@ export default function FactoryPanel({
     );
   }
 
+  if (openShapingId) {
+    return (
+      <ShapingRunPage
+        runId={openShapingId}
+        onBack={() => setOpenShapingId(null)}
+        onOpenWorkspace={onOpenWorkspace}
+        onOpenBuild={setOpenRunId}
+      />
+    );
+  }
+
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <header className="flex flex-wrap items-center gap-3">
@@ -208,6 +223,8 @@ export default function FactoryPanel({
           </div>
         ) : null}
       </header>
+
+      <ShapingSection onOpen={setOpenShapingId} />
 
       <p className="text-sm text-zinc-500">
         Queue a GitHub issue, or describe work that has no issue, and the factory builds it: a

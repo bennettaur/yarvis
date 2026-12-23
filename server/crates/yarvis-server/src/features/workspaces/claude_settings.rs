@@ -4,6 +4,7 @@
 //! permission prompts.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
@@ -13,6 +14,7 @@ use super::sandbox_paths::{
     sandbox_allow_write, sandbox_deny_write,
 };
 use crate::features::attention::ingest::PERMISSION_HOOK_TIMEOUT;
+use crate::features::factory::shaping::web_fetch::FetchDecision;
 use crate::features::mcp_server::MCP_SERVER_NAME;
 
 /// Header carrying `YARVIS_AGENT_HARNESS_TOKEN`; see
@@ -21,11 +23,12 @@ pub const HARNESS_TOKEN_HEADER: &str = "x-yarvis-harness-token";
 
 /// Marks our hook commands so re-provision can replace them without
 /// duplicating.
-const INGEST_MARKERS: [&str; 4] = [
+const INGEST_MARKERS: [&str; 5] = [
     "/ingest/attention",
     "/ingest/permission",
     "/ingest/agent-session",
     "/ingest/activity",
+    "/ingest/shaping",
 ];
 
 /// The header names as written into the hook commands, so a rewrite of an
@@ -166,6 +169,68 @@ pub fn activity_hook_command(workspace_id: &str) -> Result<String, UnsafeHookVal
         r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/activity?workspaceId={workspace_id}" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" {}--data-binary @- >/dev/null 2>&1 || true"#,
         session_headers()
     ))
+}
+
+/// How long Claude Code waits for the web fetch hook, over curl's own limit.
+const WEB_FETCH_HOOK_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The shell command that sends a prompt the user typed to a shaping run,
+/// which keeps its URLs. It prints nothing, since the output would be added
+/// to Claude's context.
+pub fn shaping_prompt_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
+    assert_shell_safe(&[workspace_id])?;
+    Ok(format!(
+        r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/shaping/prompt" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- >/dev/null 2>&1 || true"#,
+        session_headers()
+    ))
+}
+
+/// The shell command that decides whether a shaping session may fetch a URL.
+/// A hook that fails lets the call go ahead, so when the server doesn't
+/// answer, or outside a Yarvis terminal, this one prints "ask".
+pub fn web_fetch_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
+    assert_shell_safe(&[workspace_id])?;
+    let max_time = WEB_FETCH_HOOK_TIMEOUT.as_secs() - 5;
+    let ask = FetchDecision::Ask("Yarvis could not check this URL.".into()).hook_output();
+    Ok(format!(
+        r#"out=$(curl -sf -m {max_time} -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT:-0}}/ingest/shaping/web-fetch" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- 2>/dev/null) && [ -n "$out" ] && printf '%s' "$out" || printf '%s' '{ask}'"#,
+        session_headers()
+    ))
+}
+
+/// Adds the hooks a shaping run's session needs beside the ones every
+/// workspace gets. Call it after [`build_claude_settings`], which drops the
+/// entries an earlier write left.
+fn add_web_fetch_hooks(
+    settings: &mut Map<String, Value>,
+    workspace_id: &str,
+) -> Result<(), UnsafeHookValue> {
+    let hooks = [
+        (
+            "UserPromptSubmit",
+            json!({ "hooks": [{
+                "type": "command",
+                "command": shaping_prompt_hook_command(workspace_id)?,
+            }] }),
+        ),
+        (
+            "PreToolUse",
+            json!({ "matcher": "WebFetch", "hooks": [{
+                "type": "command",
+                "command": web_fetch_hook_command(workspace_id)?,
+                "timeout": WEB_FETCH_HOOK_TIMEOUT.as_secs(),
+            }] }),
+        ),
+    ];
+    for (event, entry) in hooks {
+        if let Some(Value::Array(entries)) = settings
+            .get_mut("hooks")
+            .and_then(|hooks| hooks.get_mut(event))
+        {
+            entries.push(entry);
+        }
+    }
+    Ok(())
 }
 
 /// True if an existing hook entry is one we wrote, so re-provision replaces it.
@@ -406,6 +471,8 @@ pub struct WorkspaceForSettings {
     pub denied_tools: Vec<String>,
     /// A container build's, which gets no host settings.
     pub code_in_container: bool,
+    /// A shaping run's, whose sessions get the web fetch hooks.
+    pub shaping: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -533,6 +600,9 @@ fn try_write_claude_settings(
     }
     std::fs::create_dir_all(&dir)?;
     let mut settings = build_claude_settings(&detail.id, &existing, &repos)?;
+    if detail.shaping {
+        add_web_fetch_hooks(&mut settings, &detail.id)?;
+    }
     add_denied_tools(&mut settings, &detail.denied_tools);
     protect_mcp_config(&mut settings, &detail.root_path);
     // Before the approval lands: the entry may have been changed before the
