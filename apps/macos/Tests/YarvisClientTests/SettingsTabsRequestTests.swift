@@ -66,6 +66,20 @@ private let specialistJSON = #"{"name":"pm","description":"d","kind":"task","pro
         #expect(r.method == "GET" && r.path == "/api/sidecar/api/offload/config")
     }
 
+    @Test func savesTheOffloadHarnessAndLeavesItOutForTheBuiltInAgent() async throws {
+        let body = #"{"maxConcurrent":1,"timeoutMinutes":15,"yarvisTier":"max","harness":"qwen"}"#
+        let (c, id) = client(200, body)
+        let config = OffloadConfig(maxConcurrent: 1, timeoutMinutes: 15, yarvisTier: "max", harness: "qwen")
+        #expect(try await c.saveOffloadConfig(config) == config)
+        #expect(try sent(id).body == .object(["maxConcurrent": .number(1), "timeoutMinutes": .number(15), "yarvisTier": .string("max"), "harness": .string("qwen")]))
+    }
+
+    @Test func readsTheOffloadHarnesses() async throws {
+        let (c, id) = client(200, #"{"harnesses":[{"id":"claude","name":"Claude Code","kind":"claude-code"}]}"#)
+        #expect(try await c.offloadHarnesses() == [OffloadHarness(id: "claude", name: "Claude Code", kind: "claude-code")])
+        #expect(try sent(id).path == "/api/sidecar/api/offload/harnesses")
+    }
+
     @Test func clearingAComplexityTierSendsNull() async throws {
         let (c, id) = client(200, #"{"low":null}"#)
         let saved = try await c.saveComplexityModel(tier: "low", nil)

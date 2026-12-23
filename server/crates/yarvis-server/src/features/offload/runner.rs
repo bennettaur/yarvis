@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use yarvis_llm::complexity::resolve_complexity_model;
 
 use super::config::get_offload_config;
+use super::harness::{HarnessExecutor, kill_abandoned};
 use super::store::{self, OffloadTask, TaskStatus};
 use crate::AppState;
 use crate::features::agents::find_specialist;
@@ -21,13 +22,21 @@ use crate::features::llm::{get_complexity_model_config, provider_context};
 /// cutoff, which is what fails a task whose server died.
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
 
+/// How long a timed-out task gets to stop, so its row ends with the work it
+/// did. Covers `launch_streaming`'s 5s between SIGTERM and SIGKILL, then
+/// reading what a harness committed.
+pub const STOP_GRACE: Duration = Duration::from_secs(8);
+
 /// The shipped specialist the Yarvis agent runs a task as.
 pub const OFFLOAD_SPECIALIST: &str = "offload-agent";
 
 /// The `assistant` value for the Yarvis agent.
 pub const YARVIS_ASSISTANT: &str = "yarvis";
 
-/// Does one task's work and answers with the text to hand back.
+/// The `assistant` value for the configured coding harness.
+pub const HARNESS_ASSISTANT: &str = "harness";
+
+/// Does one task's work and answers with what to hand back.
 #[async_trait]
 pub trait Executor: Send + Sync {
     async fn run(
@@ -38,7 +47,31 @@ pub trait Executor: Send + Sync {
     ) -> Result<String, String>;
 }
 
+/// Hands each task to the executor its `assistant` names.
+#[derive(Default)]
+pub struct Assistants {
+    pub yarvis: YarvisExecutor,
+    pub harness: HarnessExecutor,
+}
+
+#[async_trait]
+impl Executor for Assistants {
+    async fn run(
+        &self,
+        state: &AppState,
+        task: &OffloadTask,
+        cancel: CancellationToken,
+    ) -> Result<String, String> {
+        match task.assistant.as_str() {
+            YARVIS_ASSISTANT => self.yarvis.run(state, task, cancel).await,
+            HARNESS_ASSISTANT => self.harness.run(state, task, cancel).await,
+            other => Err(format!("no assistant named \"{other}\"")),
+        }
+    }
+}
+
 /// The Yarvis agent: one specialist run on the configured tier's model.
+#[derive(Default)]
 pub struct YarvisExecutor;
 
 #[async_trait]
@@ -114,6 +147,14 @@ pub fn pump_soon(state: &AppState) {
 pub async fn pump(state: &AppState) -> Result<usize, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let config = get_offload_config(state).await?;
+    // A Mac that slept wakes with every heartbeat stale, and this can run
+    // before the next beat.
+    store::touch_running(db, &state.offload.running_ids())
+        .await
+        .map_err(|e| e.to_string())?;
+    // Before the claim fails a crashed server's tasks, which frees their
+    // branches for new ones.
+    kill_abandoned(state, db).await;
     let mut started = 0;
     while let Some(task) = store::claim_next(db, config.max_concurrent, &state.instance.name)
         .await
@@ -146,23 +187,32 @@ async fn run_task(state: AppState, db: sqlx::PgPool, task: OffloadTask, timeout:
     ));
 
     // A panic is caught, so the task still finishes and frees its slot.
-    let work =
-        AssertUnwindSafe(state.offload.executor.run(&state, &task, cancel.clone())).catch_unwind();
+    let work = async {
+        AssertUnwindSafe(state.offload.executor.run(&state, &task, cancel.clone()))
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                tracing::error!("[offload] task {id} panicked");
+                Err("the assistant crashed".into())
+            })
+    };
+    tokio::pin!(work);
     let outcome = tokio::select! {
         // The executor's own outcome first, so one that watches the token
         // gets to finish its cancel.
         biased;
-        outcome = work => outcome.unwrap_or_else(|_| {
-            tracing::error!("[offload] task {id} panicked");
-            Err("the assistant crashed".into())
-        }),
+        outcome = &mut work => outcome,
         // An executor that doesn't watch the token still lets go of the slot.
         // `finish` leaves a row already marked cancelled alone, so this text
         // is only stored when a timeout raced the cancel.
         _ = cancel.cancelled() => Err("cancelled".into()),
         _ = tokio::time::sleep(timeout) => {
             cancel.cancel();
-            Err(format!("timed out after {} minutes", timeout.as_secs().div_ceil(60)))
+            match tokio::time::timeout(STOP_GRACE, &mut work).await {
+                // It finished just as the limit passed.
+                Ok(Ok(text)) => Ok(text),
+                _ => Err(format!("timed out after {} minutes", timeout.as_secs().div_ceil(60))),
+            }
         }
     };
     state.offload.untrack(id);

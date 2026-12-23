@@ -28,6 +28,7 @@ use super::tools::{
 };
 use super::{MCP_SERVER_NAME, MCP_SERVER_VERSION};
 use crate::AppState;
+use crate::features::factory::app_identity::{BuilderKind, workspace_builder_kind};
 use crate::features::factory::protocol::MCP_INSTRUCTIONS as FACTORY_INSTRUCTIONS;
 use crate::features::factory::report::{self, CompleteInput, ReportError};
 use crate::features::factory::requests::RequestOption;
@@ -42,7 +43,8 @@ use crate::features::memory::validity::{
     ValidityWindowRequest, parse_instant, resolve_validity_window,
 };
 use crate::features::offload::config::get_offload_config;
-use crate::features::offload::runner::{YARVIS_ASSISTANT, pump_soon};
+use crate::features::offload::harness::resolve_target;
+use crate::features::offload::runner::{HARNESS_ASSISTANT, YARVIS_ASSISTANT, pump_soon};
 use crate::features::offload::store::{
     self as offload_store, EnqueueError, MAX_QUEUED_PER_WORKSPACE, MAX_QUEUED_TOTAL, NewTask,
     OffloadTask, TaskStatus as OffloadStatus,
@@ -95,6 +97,7 @@ const MCP_SOURCE: &str = "mcp";
 
 const RECALLED_TAG: &str = "recalled-content";
 const OFFLOAD_RESULT_TAG: &str = "offload-result";
+const OFFLOAD_COMMITS_TAG: &str = "offload-commits";
 
 /// How often `offload_status` re-reads a task it is waiting on.
 const OFFLOAD_POLL: Duration = Duration::from_secs(1);
@@ -363,6 +366,39 @@ fn with_validity(mut out: Map<String, Value>, record: &MemoryRecord) -> Map<Stri
     out
 }
 
+/// An argument's trimmed text, or `None` when it is blank.
+fn filled(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// Where a harness task worked, with its commits fenced: a model wrote their
+/// subjects.
+fn work_view(work: &Value, status: OffloadStatus) -> Value {
+    let mut view = work.clone();
+    let commits = work["commits"].as_array().filter(|c| !c.is_empty());
+    if let Some(commits) = commits {
+        let lines: Vec<String> = commits
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} {}",
+                    c["sha"].as_str().unwrap_or_default(),
+                    c["subject"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        let nonce = new_nonce();
+        view["commits"] = json!(fence(&lines.join("\n"), &nonce, OFFLOAD_COMMITS_TAG));
+        view["warning"] = json!(untrusted_warning(&nonce, OFFLOAD_COMMITS_TAG));
+    }
+    if status.is_finished() && work.get("commits").is_none() {
+        view["note"] = json!(
+            "Its commits aren't known. If it was just stopped, ask again in a few seconds; otherwise look at the branch."
+        );
+    }
+    view
+}
+
 /// The schema already checked the shape, so this only fails on a uuid that
 /// is shaped right but not valid.
 fn offload_task_id(raw: &str) -> Result<Uuid, Failure> {
@@ -417,6 +453,24 @@ impl Call {
     async fn offload_task(&self, args: OffloadTaskArgs) -> Outcome {
         let assistant = match args.assistant.unwrap_or(OffloadAssistant::Yarvis) {
             OffloadAssistant::Yarvis => YARVIS_ASSISTANT,
+            OffloadAssistant::Harness => {
+                // It adds a worktree and widens the workspace's sandbox to it,
+                // as add_worktree does, so it asks for the same proof.
+                if !self.caller.proven_terminal || self.caller.code_in_container {
+                    return Err(Failure::Caller(
+                        "A harness task works in a worktree of your workspace, so it can only be sent from one of that workspace's own terminals.".into(),
+                    ));
+                }
+                HARNESS_ASSISTANT
+            }
+        };
+        let (repo, branch, base) = if assistant == HARNESS_ASSISTANT {
+            let (repo, branch) = self
+                .harness_target(args.repo.as_deref(), args.branch.as_deref())
+                .await?;
+            (Some(repo), Some(branch), filled(args.base.as_deref()))
+        } else {
+            (None, None, None)
         };
         let task = offload_store::enqueue(
             self.db()?,
@@ -425,6 +479,9 @@ impl Call {
                 assistant,
                 task: &args.task,
                 context: args.context.as_deref(),
+                repo: repo.as_deref(),
+                branch: branch.as_deref(),
+                base,
             },
         )
         .await
@@ -438,10 +495,35 @@ impl Call {
             EnqueueError::NoSuchWorkspace => Failure::Caller(
                 "The workspace this session names doesn't exist in Yarvis.".into(),
             ),
+            EnqueueError::BranchBusy => Failure::Caller(
+                "Another offloaded task is already waiting or running on that branch. Wait for it, or pick another branch.".into(),
+            ),
             EnqueueError::Db(e) => internal(e),
         })?;
         pump_soon(self.state());
         self.offload_view(&task).await
+    }
+
+    /// The repo folder and branch a harness task works in.
+    async fn harness_target(
+        &self,
+        repo: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<(String, String), Failure> {
+        let workspace_id = self.workspace_id();
+        // A factory builder on a GitHub App repo is kept from the user's git
+        // and GitHub logins, and the harness would run with them.
+        let builder = workspace_builder_kind(&self.state().db, workspace_id)
+            .await
+            .map_err(internal)?;
+        if builder != BuilderKind::No {
+            return Err(Failure::Caller(
+                "This workspace's builder works without the user's own logins, so it can't send harness tasks.".into(),
+            ));
+        }
+        resolve_target(self.state(), workspace_id, filled(repo), filled(branch))
+            .await
+            .map_err(Failure::Caller)
     }
 
     async fn offload_status(&self, args: OffloadStatusArgs) -> Outcome {
@@ -533,6 +615,9 @@ impl Call {
             OffloadStatus::Cancelled => {
                 out.insert("finishedAt".into(), json!(task.finished_at));
             }
+        }
+        if let Some(work) = &task.work {
+            out.insert("work".into(), work_view(work, task.status));
         }
         Ok(Value::Object(out))
     }

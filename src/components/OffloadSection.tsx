@@ -2,10 +2,13 @@ import { useEffect, useState } from "react";
 import { COMPLEXITY_TIERS, type ComplexityTier } from "../lib/complexityModels";
 import { type DisplayError, formatError } from "../lib/errors";
 import {
+  BUILTIN_HARNESS_ID,
   getOffloadConfig,
+  getOffloadHarnesses,
   MAX_CONCURRENT_LIMIT,
   MAX_TIMEOUT_MINUTES,
   type OffloadConfig,
+  type OffloadHarness,
   saveOffloadConfig,
 } from "../lib/offload";
 import ErrorNotice from "./ErrorNotice";
@@ -20,6 +23,7 @@ const FIELD =
  */
 export default function OffloadSection() {
   const [config, setConfig] = useState<OffloadConfig | null>(null);
+  const [harnesses, setHarnesses] = useState<OffloadHarness[]>([]);
   const [error, setError] = useState<DisplayError | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -27,6 +31,9 @@ export default function OffloadSection() {
   useEffect(() => {
     getOffloadConfig()
       .then(setConfig)
+      .catch((e) => setError(formatError(e)));
+    getOffloadHarnesses()
+      .then(setHarnesses)
       .catch((e) => setError(formatError(e)));
   }, []);
 
@@ -58,8 +65,9 @@ export default function OffloadSection() {
         Offloaded tasks
       </h2>
       <p className="mb-4 text-xs text-zinc-500">
-        Claude Code sessions can hand Yarvis lookups and summaries with the offload tools, so the
-        work doesn't fill their context. Tasks wait in one queue and run in order.
+        Claude Code sessions can hand Yarvis lookups, summaries and small coding jobs with the
+        offload tools, so the work doesn't fill their context. Tasks wait in one queue and run in
+        order.
       </p>
 
       {error && <ErrorNotice error={error} onDismiss={() => setError(null)} className="mb-3" />}
@@ -112,6 +120,32 @@ export default function OffloadSection() {
                   {tier}
                 </option>
               ))}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="block text-sm text-zinc-100">Coding harness</span>
+            <span className="mb-1 block text-xs text-zinc-500">
+              Runs coding tasks in a worktree of the session's repo, on a branch of its own, where
+              it can edit, commit and push. Add harnesses under Agent harnesses.
+            </span>
+            <select
+              value={config.harness ?? BUILTIN_HARNESS_ID}
+              onChange={(e) =>
+                update({
+                  harness: e.target.value === BUILTIN_HARNESS_ID ? undefined : e.target.value,
+                })
+              }
+              className={FIELD}
+            >
+              {harnesses.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name}
+                </option>
+              ))}
+              {config.harness && !harnesses.some((h) => h.id === config.harness) && (
+                <option value={config.harness}>{config.harness} (unavailable)</option>
+              )}
             </select>
           </label>
 

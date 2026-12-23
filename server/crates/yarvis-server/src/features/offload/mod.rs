@@ -6,6 +6,7 @@
 //! users.
 
 pub mod config;
+pub mod harness;
 pub mod routes;
 pub mod runner;
 pub mod store;
@@ -19,7 +20,7 @@ use futures_util::FutureExt;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use self::runner::{Executor, YarvisExecutor};
+use self::runner::{Assistants, Executor};
 use crate::AppState;
 use crate::features::jobs::schedule::JobSchedule;
 use crate::features::jobs::scheduler::{JobDefinition, JobResult};
@@ -41,7 +42,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self::with_executor(Arc::new(YarvisExecutor))
+        Self::with_executor(Arc::new(Assistants::default()))
     }
 }
 
@@ -76,6 +77,11 @@ impl State {
 
     fn untrack(&self, id: Uuid) {
         self.running().remove(&id);
+    }
+
+    /// The tasks this instance is running.
+    fn running_ids(&self) -> Vec<Uuid> {
+        self.running().keys().copied().collect()
     }
 
     /// Stops a task this instance runs. One another instance runs stops at

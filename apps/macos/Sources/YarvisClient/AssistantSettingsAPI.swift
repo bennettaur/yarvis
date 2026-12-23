@@ -30,12 +30,26 @@ public struct OffloadConfig: Codable, Sendable, Equatable {
     public var timeoutMinutes: Int
     /// The complexity tier whose model the Yarvis agent uses: low, medium or max.
     public var yarvisTier: String
+    /// The agent harness, by id, that runs coding tasks; nil for the built-in agent.
+    public var harness: String?
 
-    public init(maxConcurrent: Int, timeoutMinutes: Int, yarvisTier: String) {
+    public init(maxConcurrent: Int, timeoutMinutes: Int, yarvisTier: String, harness: String? = nil) {
         self.maxConcurrent = maxConcurrent
         self.timeoutMinutes = timeoutMinutes
         self.yarvisTier = yarvisTier
+        self.harness = harness
     }
+}
+
+/// A harness an offloaded coding task can run on.
+public struct OffloadHarness: Codable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var name: String
+    /// claude-code or opencode.
+    public var kind: String
+
+    /// The id of the built-in agent, which a config with no harness runs.
+    public static let builtinID = "claude"
 }
 
 /// A whole number typed into a Settings field. The field holds text until
@@ -169,6 +183,11 @@ extension YarvisClient {
 
     public func offloadConfig() async throws -> OffloadConfig {
         try await get(OffloadConfig.self, Self.sidecar("/api/offload/config"))
+    }
+
+    public func offloadHarnesses() async throws -> [OffloadHarness] {
+        struct List: Decodable { var harnesses: [OffloadHarness] }
+        return try await get(List.self, Self.sidecar("/api/offload/harnesses")).harnesses
     }
 
     public func saveOffloadConfig(_ config: OffloadConfig) async throws -> OffloadConfig {

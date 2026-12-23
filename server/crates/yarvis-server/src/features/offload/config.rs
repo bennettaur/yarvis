@@ -1,6 +1,6 @@
-//! How many offloaded tasks run at once, how long one may take, and which
-//! model the Yarvis agent uses for them. Kept in the `offload` section of
-//! `settings.json`.
+//! How many offloaded tasks run at once, how long one may take, which model
+//! the Yarvis agent uses for them, and which harness runs coding tasks. Kept
+//! in the `offload` section of `settings.json`.
 
 use serde::{Deserialize, Serialize};
 use yarvis_llm::complexity::ComplexityTier;
@@ -18,7 +18,7 @@ pub const MAX_CONCURRENT_LIMIT: u32 = 8;
 /// Two hours: a task still running past that is stuck, not slow.
 pub const MAX_TIMEOUT_MINUTES: u32 = 120;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OffloadConfig {
     /// Tasks running at once across every instance sharing the database.
@@ -28,6 +28,10 @@ pub struct OffloadConfig {
     pub timeout_minutes: u32,
     /// The complexity tier whose model the Yarvis agent runs on.
     pub yarvis_tier: ComplexityTier,
+    /// The agent harness, by id, that runs `harness` tasks. `None` is the
+    /// built-in Claude Code agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 impl Default for OffloadConfig {
@@ -37,6 +41,7 @@ impl Default for OffloadConfig {
             max_concurrent: 1,
             timeout_minutes: 15,
             yarvis_tier: ComplexityTier::Max,
+            harness: None,
         }
     }
 }
@@ -53,6 +58,11 @@ impl OffloadConfig {
             return Err(format!(
                 "timeoutMinutes must be between 1 and {MAX_TIMEOUT_MINUTES}"
             ));
+        }
+        if let Some(id) = &self.harness
+            && !crate::harness::is_valid_id(id)
+        {
+            return Err("harness must be a harness id from Settings".into());
         }
         Ok(())
     }
@@ -89,7 +99,7 @@ pub async fn save_offload_config(
     state: &AppState,
     input: OffloadConfig,
 ) -> Result<OffloadConfig, SectionError> {
-    let next = serde_json::to_value(input).map_err(|error| SectionError::Encode {
+    let next = serde_json::to_value(&input).map_err(|error| SectionError::Encode {
         key: SETTINGS_KEY.into(),
         error,
     })?;

@@ -15,7 +15,7 @@ use yarvis_server::AppState;
 use yarvis_server::features::offload::State;
 use yarvis_server::features::offload::config::{OffloadConfig, save_offload_config};
 use yarvis_server::features::offload::runner::Executor;
-use yarvis_server::features::offload::store::{OffloadTask, claim_next, prune_finished};
+use yarvis_server::features::offload::store::{OffloadTask, claim_next, prune_finished, set_work};
 
 use crate::common::features::Api;
 use crate::common::until;
@@ -32,7 +32,7 @@ struct Gate {
 impl Executor for Gate {
     async fn run(
         &self,
-        _state: &AppState,
+        state: &AppState,
         task: &OffloadTask,
         cancel: CancellationToken,
     ) -> Result<String, String> {
@@ -42,6 +42,16 @@ impl Executor for Gate {
             "panic" => panic!("the executor fell over"),
             "long" => return Ok("x".repeat(9000)),
             "leak" => return Ok("found api_key=LEAKED-RESULT-1234 in the log".into()),
+            // Saves its work only once it is stopped, as a harness does.
+            "tidy" => {
+                cancel.cancelled().await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let work = json!({ "commits": [{ "sha": "abc123", "subject": "Fix" }] });
+                set_work(state.db.pool().unwrap(), task.id, &work)
+                    .await
+                    .unwrap();
+                return Err("cancelled".into());
+            }
             // Ignores the cancel token, as a careless executor might.
             "stubborn" => {
                 self.permits.acquire().await.unwrap().forget();
@@ -483,19 +493,20 @@ async fn removes_finished_tasks_after_a_week() {
     let api = Api::new().await;
     let db = api.db();
     sqlx::query(
-        "INSERT INTO offload_tasks (assistant, task, status, finished_at) VALUES
-           ('yarvis', 'old', 'succeeded', now() - interval '8 days'),
-           ('yarvis', 'recent', 'succeeded', now() - interval '1 day')",
+        "INSERT INTO offload_tasks (assistant, task, status, finished_at, harness_pid) VALUES
+           ('yarvis', 'old', 'succeeded', now() - interval '8 days', NULL),
+           ('harness', 'still recorded', 'failed', now() - interval '8 days', 4242),
+           ('yarvis', 'recent', 'succeeded', now() - interval '1 day', NULL)",
     )
     .execute(db)
     .await
     .unwrap();
     assert_eq!(prune_finished(db).await.unwrap(), 1);
-    let left: Vec<String> = sqlx::query_scalar("SELECT task FROM offload_tasks")
+    let left: Vec<String> = sqlx::query_scalar("SELECT task FROM offload_tasks ORDER BY task")
         .fetch_all(db)
         .await
         .unwrap();
-    assert_eq!(left, vec!["recent"]);
+    assert_eq!(left, vec!["recent", "still recorded"]);
 }
 
 #[tokio::test]
@@ -569,6 +580,16 @@ async fn fails_a_task_that_runs_past_its_time_limit_and_starts_the_next() {
     // its status.
     offload.until_started(2).await;
     assert_eq!(offload.gate.started(), vec!["slow", "next"]);
+}
+
+#[tokio::test]
+async fn ends_a_timed_out_task_only_once_its_work_is_saved() {
+    let offload = Offload::fast(1, Duration::from_secs(1)).await;
+    let task = offload.enqueue("tidy", &[]).await;
+    let failed = offload.until_status(&task["taskId"], "failed").await;
+    assert!(failed["error"].as_str().unwrap().contains("timed out"));
+    let commits = failed["work"]["commits"].as_str().unwrap();
+    assert!(commits.contains("abc123 Fix"), "{commits}");
 }
 
 #[tokio::test]
@@ -855,6 +876,192 @@ mod a_replaced_offload_agent {
     }
 }
 
+mod harness_tasks {
+    use super::*;
+
+    async fn add_repo(offload: &Offload, workspace: Uuid) {
+        sqlx::query(
+            "WITH repo AS (
+                 INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+                 VALUES ('widget', 'acme', 'widget', 'https://example.invalid/widget.git', '/clones/widget')
+                 RETURNING id
+             )
+             INSERT INTO workspace_repos (workspace_id, repo_id, branch, base_branch, worktree_path, status)
+             SELECT $1, id, 'yarvis/harnessed', 'main', '/ws/harnessed/widget', 'ready' FROM repo",
+        )
+        .bind(workspace)
+        .execute(offload.mcp.api.db())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE workspaces SET status = 'active' WHERE id = $1")
+            .bind(workspace)
+            .execute(offload.mcp.api.db())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn show_their_work_with_the_commits_fenced_even_when_cancelled() {
+        let offload = Offload::new(1).await;
+        let task = offload.enqueue("edit", &[]).await;
+        sqlx::query("UPDATE offload_tasks SET status = 'cancelled', work = $2 WHERE id = $1::uuid")
+            .bind(task["taskId"].as_str().unwrap())
+            .bind(json!({
+                "worktree": "/ws/offload-1",
+                "branch": "offload/1",
+                "pushed": true,
+                "commits": [{ "sha": "abc123", "subject": "Fix the typo" }],
+            }))
+            .execute(offload.mcp.api.db())
+            .await
+            .unwrap();
+
+        let work = offload.status(&task["taskId"], &[]).await["work"].clone();
+
+        assert_eq!(work["branch"], "offload/1");
+        assert_eq!(work["pushed"], true);
+        let commits = work["commits"].as_str().unwrap();
+        assert!(commits.starts_with("<offload-commits"), "{commits}");
+        assert!(commits.contains("abc123 Fix the typo"), "{commits}");
+        assert!(
+            work["warning"]
+                .as_str()
+                .unwrap()
+                .contains("offload-commits")
+        );
+    }
+
+    #[tokio::test]
+    async fn are_refused_from_a_builder_kept_from_the_users_logins() {
+        let offload = Offload::new(1).await;
+        let ws = offload.workspace("harnessed").await;
+        add_repo(&offload, ws).await;
+        let mut headers = in_workspace(ws);
+        headers.extend(offload.mcp.terminal_of(&ws.to_string()));
+        for isolation in ["host", "locked"] {
+            sqlx::query(
+                "UPDATE workspaces SET factory_app_builder = true, factory_builder_isolation = $2 WHERE id = $1",
+            )
+            .bind(ws)
+            .bind(isolation)
+            .execute(offload.mcp.api.db())
+            .await
+            .unwrap();
+            let refused = offload
+                .mcp
+                .call(
+                    "offload_task",
+                    json!({ "task": "edit", "assistant": "harness" }),
+                    &headers,
+                )
+                .await;
+            assert!(refused.is_error(), "{isolation}");
+            assert!(
+                refused.text().contains("without the user's own logins"),
+                "{isolation}: {}",
+                refused.text()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn say_so_when_the_commits_arent_known_yet() {
+        let offload = Offload::new(1).await;
+        let task = offload.enqueue("edit", &[]).await;
+        sqlx::query("UPDATE offload_tasks SET status = 'cancelled', work = $2 WHERE id = $1::uuid")
+            .bind(task["taskId"].as_str().unwrap())
+            .bind(json!({ "worktree": "/ws/offload-1", "branch": "offload/1" }))
+            .execute(offload.mcp.api.db())
+            .await
+            .unwrap();
+
+        let work = offload.status(&task["taskId"], &[]).await["work"].clone();
+
+        assert!(work["note"].as_str().unwrap().contains("aren't known"));
+
+        // A task still running has nothing to explain yet.
+        sqlx::query("UPDATE offload_tasks SET status = 'running' WHERE id = $1::uuid")
+            .bind(task["taskId"].as_str().unwrap())
+            .execute(offload.mcp.api.db())
+            .await
+            .unwrap();
+        let work = offload.status(&task["taskId"], &[]).await["work"].clone();
+        assert_eq!(work["branch"], "offload/1");
+        assert!(work["note"].is_null(), "{work}");
+    }
+
+    #[tokio::test]
+    async fn are_refused_from_anything_but_one_of_the_workspaces_own_terminals() {
+        let offload = Offload::new(1).await;
+        let ws = offload.workspace("harnessed").await;
+        let refused = offload
+            .mcp
+            .call(
+                "offload_task",
+                json!({ "task": "edit", "assistant": "harness" }),
+                &in_workspace(ws),
+            )
+            .await;
+        assert!(refused.is_error());
+        assert!(
+            refused.text().contains("own terminals"),
+            "{}",
+            refused.text()
+        );
+        assert!(offload.gate.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn queue_from_a_terminal_and_refuse_a_second_task_on_the_same_branch() {
+        let offload = Offload::new(1).await;
+        let ws = offload.workspace("harnessed").await;
+        add_repo(&offload, ws).await;
+        let mut headers = in_workspace(ws);
+        headers.extend(offload.mcp.terminal_of(&ws.to_string()));
+        let args = json!({ "task": "rebase", "assistant": "harness", "branch": "stack/base", "base": "develop" });
+
+        let first = offload.mcp.ok("offload_task", args.clone(), &headers).await;
+        assert_eq!(first["assistant"], "harness");
+        let base: Option<String> = sqlx::query_scalar("SELECT base FROM offload_tasks")
+            .fetch_one(offload.mcp.api.db())
+            .await
+            .unwrap();
+        assert_eq!(base.as_deref(), Some("develop"));
+        // The same worktree, however the session names its repo and branch.
+        for again in [
+            args,
+            json!({ "task": "rebase", "assistant": "harness", "repo": "widget", "branch": "stack/base" }),
+            json!({ "task": "rebase", "assistant": "harness", "repo": "Widget", "branch": "Stack/Base" }),
+        ] {
+            let second = offload.mcp.call("offload_task", again, &headers).await;
+            assert!(second.is_error());
+            assert!(
+                second
+                    .text()
+                    .contains("already waiting or running on that branch"),
+                "{}",
+                second.text()
+            );
+        }
+
+        offload.gate.release(1);
+        until("the first task to finish", || async {
+            (offload.status(&first["taskId"], &headers).await["status"] == "succeeded")
+                .then_some(())
+        })
+        .await;
+        let again = offload
+            .mcp
+            .ok(
+                "offload_task",
+                json!({ "task": "rebase", "assistant": "harness", "branch": "stack/base" }),
+                &headers,
+            )
+            .await;
+        assert_eq!(again["assistant"], "harness");
+    }
+}
+
 mod config_route {
     use yarvis_server::settings::SectionUpdate;
 
@@ -880,6 +1087,34 @@ mod config_route {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(api.get("/api/offload/config").await.1, saved);
+    }
+
+    #[tokio::test]
+    async fn lists_the_built_in_agent_as_a_harness_for_coding_tasks() {
+        let api = Api::new().await;
+        let (status, body) = api.get("/api/offload/harnesses").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["harnesses"][0]["id"], "claude");
+        assert_eq!(body["harnesses"][0]["kind"], "claude-code");
+    }
+
+    #[tokio::test]
+    async fn saves_the_harness_for_coding_tasks() {
+        let api = Api::new().await;
+        let saved = json!({
+            "maxConcurrent": 1, "timeoutMinutes": 15, "yarvisTier": "max", "harness": "qwen-claude"
+        });
+        let (status, body) = api
+            .call("PUT", "/api/offload/config", Some(saved.clone()))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(api.get("/api/offload/config").await.1, saved);
+
+        let bad = json!({
+            "maxConcurrent": 1, "timeoutMinutes": 15, "yarvisTier": "max", "harness": "Not An Id"
+        });
+        let (status, _) = api.call("PUT", "/api/offload/config", Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
