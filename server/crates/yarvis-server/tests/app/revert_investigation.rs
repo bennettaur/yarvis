@@ -626,3 +626,88 @@ mod the_job {
         );
     }
 }
+
+mod deploy_notes {
+    use yarvis_server::features::work_streams::service::{CreateStreamInput, create_stream};
+    use yarvis_server::features::work_streams::ship::{initial_ship, parse_ship_pr};
+    use yarvis_server::features::work_streams::types::{ShipLogEntry, ShipStage};
+
+    use super::*;
+
+    async fn ship_stream(s: &Setup, pr: &str, log: &[(ShipStage, String)]) {
+        let mut ship = initial_ship(parse_ship_pr(pr).unwrap());
+        ship.log = log
+            .iter()
+            .map(|(stage, text)| ShipLogEntry {
+                at: "2026-11-18T00:00:00Z".into(),
+                stage: *stage,
+                text: text.clone(),
+            })
+            .collect();
+        create_stream(
+            s.db(),
+            CreateStreamInput {
+                ship: Some(ship),
+                ..CreateStreamInput::new("Ship it")
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn brief_of(s: &Setup) -> String {
+        detect_reverts(&s.api.state, since(), &octocat())
+            .await
+            .unwrap();
+        let id = s.only_row().await.id;
+        let workspace_id = start_investigation(&s.api.state, id, &octocat())
+            .await
+            .unwrap()
+            .unwrap();
+        let root: String = sqlx::query_scalar("SELECT root_path FROM workspaces WHERE id = $1")
+            .bind(workspace_id)
+            .fetch_one(s.db())
+            .await
+            .unwrap();
+        std::fs::read_to_string(format!("{root}/.yarvis/brief.md")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn quotes_what_the_ship_stream_logged_after_the_merge() {
+        let s = setup().await;
+        let log = [
+            (ShipStage::Ci, "ci went green".to_string()),
+            (ShipStage::Deploy, "canary at 5%".to_string()),
+            (ShipStage::MonitorProduction, "errors doubled".to_string()),
+        ];
+        // GitHub ignores case in a repo's name.
+        ship_stream(&s, "Acme/Widget#12", &log).await;
+        ship_stream(
+            &s,
+            "acme/widget#13",
+            &[(ShipStage::Deploy, "another PR".into())],
+        )
+        .await;
+        let brief = brief_of(&s).await;
+        let deploy = brief.find("Deploy: canary at 5%").unwrap();
+        let watch = brief.find("Watch production: errors doubled").unwrap();
+        assert!(deploy < watch);
+        assert!(!brief.contains("ci went green"));
+        assert!(!brief.contains("another PR"));
+    }
+
+    #[tokio::test]
+    async fn keeps_the_newest_lines_of_a_long_log() {
+        let s = setup().await;
+        let log: Vec<_> = (0..10)
+            .map(|i| {
+                let text = format!("check {i} {}", "x".repeat(900));
+                (ShipStage::MonitorProduction, text)
+            })
+            .collect();
+        ship_stream(&s, "acme/widget#12", &log).await;
+        let brief = brief_of(&s).await;
+        assert!(brief.contains("check 9 "));
+        assert!(!brief.contains("check 0 "));
+    }
+}

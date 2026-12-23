@@ -77,7 +77,7 @@ fn is_monitor_stage(stage: ShipStage) -> bool {
 }
 
 /// Mirrored by `SHIP_STAGE_LABEL` in src/components/headsDown/StreamList.tsx.
-fn stage_label(stage: ShipStage) -> &'static str {
+pub fn stage_label(stage: ShipStage) -> &'static str {
     match stage {
         ShipStage::Ci => "CI",
         ShipStage::Reviewer => "Reviewer",

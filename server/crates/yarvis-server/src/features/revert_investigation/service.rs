@@ -11,19 +11,24 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_forge::github::{BranchCommit, GithubClient, RevertPr};
 use yarvis_forge::types::pr::PrRef;
 
 use super::detect::{reverted_pr_number, reverted_sha_of};
-use super::prompt::{InvestigationSeed, ROOT_CAUSE_FILE, RevertKind, build_investigation_prompt};
+use super::prompt::{
+    InvestigationSeed, MAX_TEXT, ROOT_CAUSE_FILE, RevertKind, build_investigation_prompt,
+};
 use crate::AppState;
 use crate::features::attention::nav_target::{AttentionNavTarget, pr_nav_target};
 use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::work_streams::ship::{AFTER_MERGE_STAGES, stage_label};
+use crate::features::work_streams::types::WorkStreamShip;
 use crate::features::workspaces::files::read_worktree_file;
 use crate::features::workspaces::service::{
     CreateWorkspaceInput, ProvisionOptions, Repo, WorkspaceStatus, create_workspace, get_workspace,
@@ -217,11 +222,43 @@ async fn github_for(
         .map(|client| Arc::new(client) as Arc<dyn RevertGithub>))
 }
 
-/// Deploy and monitoring notes a ship stream recorded for this PR. Nothing
-/// records them yet; this is where that lands, and the seed already carries
-/// whatever it returns.
-pub async fn deploy_notes_for(_db: &PgPool, _repo: &Repo, _original_number: i64) -> Option<String> {
-    None
+/// What a ship stream logged about this PR after its merge, oldest first, from
+/// the latest stream that logged anything. When it is too long for the brief
+/// the oldest lines go, since a revert follows what was seen last.
+pub async fn deploy_notes_for(
+    db: &PgPool,
+    repo: &Repo,
+    original_number: i64,
+) -> sqlx::Result<Option<String>> {
+    let ships: Vec<Json<WorkStreamShip>> = sqlx::query_scalar(
+        "SELECT ship FROM work_streams
+         WHERE lower(ship->>'repo') = lower($1) AND ship->>'number' = $2
+         ORDER BY updated_at DESC",
+    )
+    .bind(repo_label(repo))
+    .bind(original_number.to_string())
+    .fetch_all(db)
+    .await?;
+    Ok(ships.iter().find_map(|ship| after_merge_notes(ship)))
+}
+
+fn after_merge_notes(ship: &WorkStreamShip) -> Option<String> {
+    let mut lines = Vec::new();
+    let mut left = MAX_TEXT;
+    for entry in ship.log.iter().rev() {
+        if !AFTER_MERGE_STAGES.contains(&entry.stage) {
+            continue;
+        }
+        let line = format!("{} {}: {}", entry.at, stage_label(entry.stage), entry.text);
+        let length = line.chars().count() + 1;
+        if length > left {
+            break;
+        }
+        left -= length;
+        lines.push(line);
+    }
+    lines.reverse();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// One row of `revert_investigations`.
@@ -584,7 +621,9 @@ async fn open_investigation_workspace(
         revert_title: claimed.revert_title.clone(),
         revert_url: claimed.revert_url.clone(),
         revert_text,
-        deploy_notes: deploy_notes_for(db, &repo, original_number).await,
+        deploy_notes: deploy_notes_for(db, &repo, original_number)
+            .await
+            .map_err(|e| e.to_string())?,
     });
     let workspace = create_workspace(
         state,

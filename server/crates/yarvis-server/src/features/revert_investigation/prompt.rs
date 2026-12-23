@@ -43,7 +43,7 @@ pub struct InvestigationSeed {
     pub deploy_notes: Option<String>,
 }
 
-const MAX_TEXT: usize = 4000;
+pub const MAX_TEXT: usize = 4000;
 const MAX_TITLE: usize = 300;
 
 fn head(text: &str, max: usize) -> String {
