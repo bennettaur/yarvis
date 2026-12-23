@@ -1302,6 +1302,18 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     checked-out repo. A definition is a system prompt plus a tool list, so a repo
     that could contribute one could hand the agent instructions and the means to
     act on them.
+  - The chat can create one with `create_specialist` (`features/improvements/`),
+    which always asks, since the approval is the only check on a prompt every
+    later run follows. `write_specialist_file` (`agents/create.rs`) refuses a
+    name in the catalogue or on disk, writes with `O_EXCL | O_NOFOLLOW`, checks
+    the file reads back as given, and takes no key but name, description and
+    tools, so it can't grant `unattended` or extend anything. Its tools are cut
+    to what the turn has and to those that need no grant. The model has to
+    declare that the chat read other people's text, and the call is refused
+    when it didn't and the app saw that it had (`read_outside_content`, which
+    also looks at earlier turns). A pass gets only `suggest_improvement`, which
+    saves a row for the user to accept in Settings; the accept route takes the
+    file the page showed and saves only that. A specialist gets neither.
   - Splitting the document is ours; parsing the frontmatter is the
     `serde_yaml_ng` crate's. A hand-rolled subset went in first and quietly turned every
     description containing a comma into a list — an agent file is user-facing

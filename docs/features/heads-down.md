@@ -553,6 +553,13 @@ alarms, steer a workspace on a stream. Treat a file from someone else like a
 script they sent you. That includes its `tools`, which a pass will have
 ready, and its `config`.
 
+### Ideas a pass suggests
+
+A pass can also suggest something that would help it with later work, such as a
+new specialist or a tool it doesn't have. It waits under **Settings → Assistant
+→ [Suggestions from Yarvis](assistant.md#suggestions-from-yarvis)** and holds
+nothing up. A pass can't create a specialist itself.
+
 ## What it does without asking
 
 - Setting an alarm for a meeting you accepted, or one with no guest list.

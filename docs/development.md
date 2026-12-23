@@ -643,6 +643,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       heads_down/    the heads-down loop: passes, its tool policy, questions, messages and routines
       agents/        specialists and bounded delegated runs; decision
                      specialists (decide.rs) and their playground route
+      improvements/  what Yarvis suggests would help it, and the tool that
+                     creates a specialist
       agent_runs/    headless Claude Code, OpenCode and Pi runs streamed to the
                      UI, and the models.dev catalog OpenCode runs read
       claude_tasks/  tasks the assistant hands to a headless Claude Code run in

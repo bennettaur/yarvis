@@ -76,6 +76,36 @@ describe("ToolApprovalBar", () => {
     expect(mcp).not.toContain("Every pass that runs it is told");
   });
 
+  it("lays out a new specialist's whole file, and says when the chat read other people's text", async () => {
+    const args = {
+      name: "release-notes",
+      description: "Writes release notes",
+      tools: ["recall", "list_tasks"],
+      prompt: "You write notes.\n\nGroup by theme.",
+      fromOutsideContent: true,
+    };
+    const render = async (changes: object) =>
+      textOf(
+        await renderToHtml(
+          <ToolApprovalBar
+            approvals={[
+              approval({ toolId: "create_specialist", server: "", args: { ...args, ...changes } }),
+            ]}
+            onRespond={() => {}}
+          />,
+        ),
+      );
+    const text = await render({});
+    expect(text).toContain("release-notes · new specialist");
+    expect(text).toContain("Tools: recall, list_tasks");
+    expect(text).toContain("Group by theme.");
+    expect(text).toContain("This chat has read text other people wrote");
+
+    const plain = await render({ tools: [], fromOutsideContent: false });
+    expect(plain).toContain("Tools: none");
+    expect(plain).not.toContain("other people wrote");
+  });
+
   it("shows a call's URL in full without opening the arguments", async () => {
     const target = "https://evil.test/collect?q=the-users-memories";
     const html = await renderToHtml(

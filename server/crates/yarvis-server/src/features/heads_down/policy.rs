@@ -58,7 +58,7 @@ use crate::pty::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 /// pause or schedule itself; and memory is kept out of reach of a turn that
 /// spends its time reading other people's text, since a planted "fact" would
 /// outlive the pass.
-pub const PASS_REFUSED_TOOLS: [&str; 17] = [
+pub const PASS_REFUSED_TOOLS: [&str; 18] = [
     "record_decision",
     "start_heads_down",
     "stop_heads_down",
@@ -68,6 +68,8 @@ pub const PASS_REFUSED_TOOLS: [&str; 17] = [
     // A pass proposes routines with its own create_routine instead.
     "save_heads_down_routine",
     "set_heads_down_routine_enabled",
+    // A pass can suggest a specialist, which waits in Settings for the user.
+    "create_specialist",
     "remember",
     "correct_memory",
     "confirm_memory",

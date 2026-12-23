@@ -29,7 +29,7 @@ use crate::features::activity::classify::yarvis_tool_type;
 use crate::features::agent_tools::registry::{builtin_id_for_name, name_for_builtin_id};
 use crate::features::agent_tools::store::list_disabled_tool_ids;
 use crate::features::chat::builtin_tools::builtin_tool_families;
-use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps};
+use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily};
 use crate::features::fencing::new_nonce;
 use crate::features::llm::provider_context;
 
@@ -99,6 +99,10 @@ const NEVER_DELEGATABLE: &[&str] = &[
     // words, so a delegated run never writes one alone.
     "save_heads_down_routine",
     "set_heads_down_routine_enabled",
+    // A specialist's prompt and tools reach every later run of it, so only a
+    // chat the user is in proposes one.
+    "create_specialist",
+    "suggest_improvement",
     // Only the user answers a factory gate or ends a run, and a note for a run
     // reaches an agent with its own permissions.
     "factory_answer",
@@ -116,6 +120,19 @@ fn needs_explicit_grant(name: &str, confirm: &Confirm) -> bool {
             confirm,
             Confirm::Always | Confirm::Destructive | Confirm::DestructiveOr(_)
         )
+}
+
+/// The built-ins a specialist can use with no `unattended` grant.
+pub fn tools_without_a_grant(families: &[ToolFamily]) -> HashSet<String> {
+    families
+        .iter()
+        .flat_map(|family| &family.tools)
+        .filter(|t| {
+            let name = t.tool.spec().name.as_str();
+            !NEVER_DELEGATABLE.contains(&name) && !needs_explicit_grant(name, &t.confirm)
+        })
+        .map(|t| t.tool.spec().name.clone())
+        .collect()
 }
 
 /// Restricts the built-in tools to what a specialist is configured to use.

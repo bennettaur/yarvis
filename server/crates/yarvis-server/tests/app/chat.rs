@@ -32,6 +32,7 @@ mod destructive_tools {
             "factory_abandon_run",
             "factory_tell_run",
             "factory_pause_run",
+            "create_specialist",
         ];
 
         pub const DESTRUCTIVE: &[&str] = &[

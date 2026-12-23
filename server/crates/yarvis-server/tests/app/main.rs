@@ -40,6 +40,7 @@ mod google;
 mod heads_down;
 mod heads_down_policy;
 mod help;
+mod improvements;
 mod issues;
 mod jira;
 mod jobs;

@@ -1,10 +1,11 @@
 import SwiftUI
 import YarvisClient
 
-/// Settings → Assistant: the turn budget, the complexity tiers, the
-/// delegation specialists, the background jobs and keeping the Mac awake.
+/// Settings → Assistant: the turn budget, the complexity tiers, Yarvis's
+/// suggestions, the delegation specialists, the background jobs and keeping the Mac awake.
 struct SettingsAssistantTab: View {
     let client: YarvisClient
+    @State private var specialistsCreated = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -12,7 +13,10 @@ struct SettingsAssistantTab: View {
             Divider()
             ComplexityModelSection(client: client)
             Divider()
-            SpecialistSection(client: client)
+            ImprovementsSection(client: client) { specialistsCreated += 1 }
+            Divider()
+            // Rebuilt when a suggested specialist is created, so the list shows it.
+            SpecialistSection(client: client).id(specialistsCreated)
             Divider()
             JobsSection(client: client)
             Divider()
@@ -171,6 +175,102 @@ private struct ComplexityModelSection: View {
             // A selection left on screen next to an error would look saved when it wasn't.
             config[tier] = .some(previous)
             self.error = error.localizedDescription
+        }
+    }
+}
+
+/// What Yarvis suggested would help it, to accept or dismiss. Accepting a specialist saves the file shown here.
+private struct ImprovementsSection: View {
+    let client: YarvisClient
+    let onCreated: () -> Void
+    @State private var suggestions: [ImprovementSuggestion]?
+    @State private var busy = false
+    @State private var error: String?
+
+    private var pending: [ImprovementSuggestion] { (suggestions ?? []).filter { $0.status == "pending" } }
+    private var kept: [ImprovementSuggestion] { (suggestions ?? []).filter { $0.status == "accepted" } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SettingsSectionHeader(title: "Suggestions from Yarvis", blurb: "Things Yarvis noticed would help it work for you, at most one a day. Creating a specialist saves the file shown. Keeping any other idea only keeps it on this list; nothing is built. One you dismiss isn't suggested again.")
+            if suggestions != nil && pending.isEmpty {
+                Text("No suggestions waiting.").foregroundStyle(.tertiary)
+            }
+            ForEach(pending) { suggestion in
+                row(suggestion)
+                Divider()
+            }
+            if !kept.isEmpty {
+                Text("Ideas you kept").font(.caption).foregroundStyle(.secondary)
+                ForEach(kept) { suggestion in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("\(suggestion.title) — \(suggestion.reason)").font(.callout).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Remove") { dismiss(suggestion) }.buttonStyle(.link).font(.caption)
+                    }
+                }
+            }
+            ErrorLine(text: error)
+        }
+        .disabled(busy)
+        .task {
+            do { suggestions = try await client.improvements() } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func row(_ suggestion: ImprovementSuggestion) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(suggestion.title)
+                Text(suggestion.kindLabel).font(.caption).foregroundStyle(.secondary)
+                if suggestion.suggestedBy == "heads-down" {
+                    Text("from heads-down mode").font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+            Text(suggestion.reason).font(.callout).foregroundStyle(.secondary)
+            if suggestion.fromOutsideContent {
+                Text("Yarvis had read text other people wrote when it suggested this. Check that it is something you want.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if let file = suggestion.file {
+                Text(file.path).font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
+                ScrollView {
+                    Text(file.content).font(.caption.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                }
+                .frame(maxHeight: 320)
+                .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
+            }
+            HStack {
+                Button("Dismiss") { dismiss(suggestion) }
+                Spacer()
+                Button(suggestion.file == nil ? "Keep idea" : "Create specialist") {
+                    answer {
+                        try await client.acceptImprovement(suggestion)
+                        if suggestion.file != nil { onCreated() }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .controlSize(.small)
+        }
+    }
+
+    private func dismiss(_ suggestion: ImprovementSuggestion) {
+        answer { try await client.dismissImprovement(id: suggestion.id) }
+    }
+
+    /// Reloads after a failure too: another device may have answered it.
+    private func answer(_ action: @escaping () async throws -> Void) {
+        busy = true
+        error = nil
+        Task {
+            var failure: String?
+            do { try await action() } catch { failure = error.localizedDescription }
+            do { suggestions = try await client.improvements() } catch { failure = failure ?? error.localizedDescription }
+            error = failure
+            busy = false
         }
     }
 }

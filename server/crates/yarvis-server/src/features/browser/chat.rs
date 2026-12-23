@@ -145,6 +145,15 @@ fn describe_tool_id(id: &str, server_names: &HashMap<String, String>) -> (String
     }
 }
 
+/// The arguments the panel shows for a call to approve. A new specialist's are
+/// never cut: approving it approves the whole file.
+pub fn approval_args(tool: &str, args: &Value) -> String {
+    if tool == "create_specialist" {
+        return redact_secrets(&serde_json::to_string_pretty(args).unwrap_or_default());
+    }
+    preview_args(args)
+}
+
 /// The arguments as the approval prompt shows them, each long string cut.
 /// They leave the server for the extension, so credential shapes are masked.
 pub fn preview_args(args: &Value) -> String {
@@ -389,7 +398,7 @@ async fn send(
                     id: request.tool_call_id,
                     name,
                     server,
-                    args: preview_args(&request.args),
+                    args: approval_args(&request.id, &request.args),
                 };
                 let frames = frames.clone();
                 Box::pin(async move {

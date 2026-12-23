@@ -598,8 +598,9 @@ The tabs in **Settings**, in order:
 9. **Work in progress.** Which sources feed the **In progress** list in the
    attention bar: your open PRs, starred PRs, guided reviews you haven't
    finished, issues, today's tasks and active workspaces.
-10. **Assistant.** Turn budget, complexity tiers, specialists, background
-    jobs, and how [Keep awake](features/heads-down.md#keep-the-mac-awake)
+10. **Assistant.** Turn budget, complexity tiers,
+    [suggestions from Yarvis](features/assistant.md#suggestions-from-yarvis),
+    specialists, background jobs, and how [Keep awake](features/heads-down.md#keep-the-mac-awake)
     holds the Mac up.
 11. **Devices.** The devices signed in to the server, revoking one, creating a
     token to pair a client that can't sign in itself, the account (passphrase,

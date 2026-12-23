@@ -99,6 +99,8 @@ export default function ToolApprovalBar({
   // id is its bare name; an MCP tool's always has a server prefix.
   const routine = current.toolId === "save_heads_down_routine" ? asRoutineArgs(current.args) : null;
 
+  const specialist = current.toolId === "create_specialist" ? asSpecialistArgs(current.args) : null;
+
   return (
     <div
       // Only the floating copy ignores clicks until armed; in the chat the user
@@ -172,6 +174,7 @@ export default function ToolApprovalBar({
         <div className="mt-1 break-all font-mono text-xs text-amber-200">{url}</div>
       )}
       {routine && <RoutinePreview routine={routine} />}
+      {specialist && <SpecialistPreview specialist={specialist} />}
       {current.reason && (
         <p className="mt-1 text-xs text-zinc-300">
           <span className="text-zinc-500">The assistant says: </span>
@@ -229,6 +232,44 @@ function RoutinePreview({ routine }: { routine: RoutineArgs }) {
       <p className="text-zinc-500">Every pass that runs it is told:</p>
       <pre className="max-h-64 overflow-auto whitespace-pre-wrap font-sans text-zinc-200">
         {routine.body}
+      </pre>
+    </div>
+  );
+}
+
+interface SpecialistArgs {
+  name?: string;
+  description?: string;
+  tools?: string[];
+  prompt?: string;
+  fromOutsideContent?: boolean;
+}
+
+function asSpecialistArgs(args: unknown): SpecialistArgs | null {
+  return args && typeof args === "object" ? (args as SpecialistArgs) : null;
+}
+
+/** Everything a new specialist's file would hold, laid out to be read before approving. */
+function SpecialistPreview({ specialist }: { specialist: SpecialistArgs }) {
+  return (
+    <div className="mt-2 space-y-1 rounded-md bg-zinc-950/70 p-2 text-xs text-zinc-300">
+      {specialist.fromOutsideContent && (
+        <p className="text-amber-300">
+          This chat has read text other people wrote. Check that this is something you want.
+        </p>
+      )}
+      <p>
+        <span className="font-mono text-zinc-100">{specialist.name}</span>
+        <span className="text-zinc-500"> · new specialist</span>
+      </p>
+      <p className="text-zinc-400">{specialist.description}</p>
+      <p className="text-zinc-500">
+        Tools:{" "}
+        <span className="font-mono text-zinc-300">{specialist.tools?.join(", ") || "none"}</span>
+      </p>
+      <p className="text-zinc-500">Every run of it is told:</p>
+      <pre className="max-h-64 overflow-auto whitespace-pre-wrap font-sans text-zinc-200">
+        {specialist.prompt}
       </pre>
     </div>
   );

@@ -14,6 +14,7 @@ import DiskSection from "./DiskSection";
 import EmbeddingsSection from "./EmbeddingsSection";
 import FactoryContainersSection from "./FactoryContainersSection";
 import FactoryLinesSection from "./FactoryLinesSection";
+import ImprovementsSection from "./ImprovementsSection";
 import IntegrationSettingsSection from "./IntegrationSettingsSection";
 import JobsSection from "./JobsSection";
 import KeepAwakeSettings from "./KeepAwakeSettings";
@@ -50,6 +51,7 @@ export default function SettingsPanel({
   const [active, select] = useSettingsTab(requestedTab, onRequestConsumed);
   // The Models list shows custom providers' models, so it reloads when one changes.
   const [providerRevision, setProviderRevision] = useState(0);
+  const [specialistsCreated, setSpecialistsCreated] = useState(0);
 
   return (
     <div className="space-y-5">
@@ -104,7 +106,9 @@ export default function SettingsPanel({
         <div className="space-y-5">
           <ChatBudgetSection />
           <ComplexityModelSection />
-          <SpecialistSection />
+          <ImprovementsSection onCreated={() => setSpecialistsCreated((n) => n + 1)} />
+          {/* Remounted when a suggested specialist is created, so the list shows it. */}
+          <SpecialistSection key={specialistsCreated} />
           <JobsSection />
           <KeepAwakeSettings />
         </div>

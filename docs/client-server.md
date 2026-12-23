@@ -952,7 +952,8 @@ Features:
   `GET` and `chat` for everything else. Routes that change what the server or
   its agents may do (MCP servers, custom providers, model choices, the
   features' settings sections, the GitHub sign-in, standing tool consent, job
-  and specialist definitions, registered repos) need `admin`, and so does
+  and specialist definitions, answers to Yarvis's suggestions, registered
+  repos) need `admin`, and so does
   `GET /api/sidecar/api/mcp-server/connection`, which hands the frontend the
   MCP endpoint and token for outside clients. Answers to tool
   approvals, permission prompts and agent questions need `approve`.
