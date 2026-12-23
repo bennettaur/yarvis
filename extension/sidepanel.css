@@ -121,6 +121,19 @@ pre {
   font-size: 12px;
   font-family: ui-monospace, monospace;
 }
+.listen {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+.listen button {
+  align-self: flex-start;
+}
+.listen .hint {
+  margin: 0;
+}
 .composer {
   display: flex;
   flex-direction: column;

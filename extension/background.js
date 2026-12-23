@@ -389,7 +389,6 @@ chrome.runtime.onConnect.addListener((panel) => {
     panel.disconnect();
     return;
   }
-  const panelRequestIds = new Set();
   panel.onMessage.addListener((request) => {
     if (typeof request?.id !== "string") return;
     if (request.cancel) {
@@ -407,14 +406,15 @@ chrome.runtime.onConnect.addListener((panel) => {
       });
       return;
     }
-    panelRequestIds.add(request.id);
     chatRequests.set(request.id, panel);
     port.postMessage({ ...request, type: "chat" });
   });
-  // Closing the panel stops its turn, the way leaving the in-app chat does.
+  // Closing the panel stops its turn, the way leaving the in-app chat does, and
+  // anything it was listening to.
   panel.onDisconnect.addListener(() => {
-    for (const id of panelRequestIds) {
-      if (!chatRequests.delete(id)) continue;
+    for (const [id, asker] of chatRequests) {
+      if (asker !== panel) continue;
+      chatRequests.delete(id);
       port?.postMessage({ type: "chat_cancel", id });
     }
   });

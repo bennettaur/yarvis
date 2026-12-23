@@ -188,14 +188,17 @@ async fn queue(api: &Api, line_id: &str, repo_id: Uuid, number: i32) -> FactoryR
         &NewRun {
             repo_id,
             source_kind: "github_issue",
-            source_number: number,
+            source_number: Some(number),
             source_title: &format!("Ticket {number}"),
             source_body: "Do the thing.",
-            source_url: &format!("https://github.com/acme/widget/issues/{number}"),
+            source_url: Some(&format!("https://github.com/acme/widget/issues/{number}")),
+            source_key: None,
             priority: 0,
             line: &line,
             repo_private: None,
             fed: None,
+            shaping_run_id: None,
+            accepted: None,
         },
     )
     .await
@@ -212,7 +215,7 @@ fn only(repo: Uuid) -> SameRepo {
 }
 
 fn numbers(runs: &[FactoryRun]) -> Vec<i32> {
-    runs.iter().map(|r| r.source_number).collect()
+    runs.iter().filter_map(|r| r.source_number).collect()
 }
 
 #[tokio::test]
@@ -234,7 +237,10 @@ async fn feeds_the_oldest_trusted_issues_up_to_keep_queued_and_waits_for_start()
     for run in &runs {
         assert_eq!(run.queued_by, "feeder");
         assert!(run.awaiting_confirm);
-        assert_eq!(run.source_body, format!("Do thing {}.", run.source_number));
+        assert_eq!(
+            run.source_body,
+            format!("Do thing {}.", run.source_number.unwrap())
+        );
         assert_eq!(run.source_author.as_deref(), Some("user7"));
         let (request, purpose) = open_request(&api, run.id).await.unwrap();
         assert_eq!(purpose, "fed_confirm");
@@ -244,7 +250,7 @@ async fn feeds_the_oldest_trusted_issues_up_to_keep_queued_and_waits_for_start()
             .await
             .unwrap();
         assert!(
-            body.contains(&format!("Do thing {}.", run.source_number)),
+            body.contains(&format!("Do thing {}.", run.source_number.unwrap())),
             "{body}"
         );
         assert!(body.contains("opened by @user7"), "{body}");
@@ -548,7 +554,7 @@ async fn never_feeds_an_issue_again_once_it_had_a_run_on_the_line() {
 
     feed(&api.state).await.unwrap();
     let first = line_runs(&api).await.remove(0);
-    assert_eq!(first.source_number, 1);
+    assert_eq!(first.source_number, Some(1));
     let (request, _) = open_request(&api, first.id).await.unwrap();
     let reply = answer(&api, request, "Cancel the run").await;
     assert_eq!(reply["ended"], true);

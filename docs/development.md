@@ -423,7 +423,8 @@ up. Do these in order:
    you could read.
 4. Set the repo variable `APPROVAL_APP_CLIENT_ID` to the app's client ID.
 5. Register at least two security keys in Yarvis, so losing one doesn't lock you
-   out, and merge a PR that puts what `GET /api/security-keys/export` returns in
+   out, and merge a PR that puts what `GET /api/security-keys/export` returns
+   (**Copy public keys** under Settings → Devices copies it) in
    `.github/approval-keys.json`. This is the one step that trusts the server:
    nothing here can tell whether an exported key is really on your device, so do
    it when you have no reason to doubt that machine.
@@ -687,8 +688,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
                      Claude Code hook ingest and the SSE stream
       channel/       the channel to a workspace's agent session, and its relay
                      (`yarvis-server channel-relay`)
-      browser/       the browser tools, the side panel's chat, and the
-                     native-messaging host (`yarvis-server browser-host`)
+      browser/       the browser tools, the side panel's chat and tab
+                     listening, and the native-messaging host (`yarvis-server browser-host`)
       logs/          the redacted in-memory log tail Settings → Diagnostics reads
     assets/voice/  the turn detector's Python script, embedded in the binary
   crates/yarvis-db/

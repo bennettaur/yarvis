@@ -57,6 +57,8 @@ pub struct CreateWorkspaceInput {
     /// The isolation a factory build workspace's sessions launch with, set
     /// before any can start; `None` for every other workspace.
     pub factory_builder_isolation: Option<crate::factory_lines::BuilderIsolation>,
+    /// A shaping run: see [`Workspace::shaping`].
+    pub shaping: bool,
     /// A container-built factory run: see [`Workspace::code_in_container`].
     /// Only the factory engine sets it.
     pub code_in_container: bool,
@@ -153,8 +155,8 @@ pub async fn create_workspace(
     let workspace: Workspace = sqlx::query_as(
         "INSERT INTO workspaces
             (name, slug, root_path, status, pending_issue_prompt, pending_harness, denied_tools,
-             factory_app_builder, factory_builder_isolation, code_in_container)
-         VALUES ($1, $2, $3, 'creating', $4, $5, $6, $7, $8, $9) RETURNING *",
+             factory_app_builder, factory_builder_isolation, code_in_container, shaping)
+         VALUES ($1, $2, $3, 'creating', $4, $5, $6, $7, $8, $9, $10) RETURNING *",
     )
     .bind(&name)
     .bind(&slug)
@@ -165,6 +167,7 @@ pub async fn create_workspace(
     .bind(input.factory_app_builder)
     .bind(input.factory_builder_isolation.map(|mode| mode.as_str()))
     .bind(input.code_in_container)
+    .bind(input.shaping)
     .fetch_one(&mut *tx)
     .await?;
     for (repo, existing) in &rows {
