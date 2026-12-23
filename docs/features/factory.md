@@ -547,11 +547,12 @@ works differently:
   asks you to approve in Yarvis. **Fail the run** ends the run and closes
   the bot's PR with a comment.
 - A repo can require approvals signed with a hardware security key (a
-  YubiKey or Google Titan). The setting is off by default. Neither the switch
-  nor signing is in the web UI yet, only in the server's API, so leave it off
-  unless you use that. While it is on, **Approve**
-  without a signature is refused, and so is approving through the assistant.
-  The signature is posted on the PR as a comment.
+  YubiKey or Google Titan): tick **Require a signed approval** on a repo that
+  builds as the yarvis GitHub App, in **Settings → Repositories**. It's off by
+  default. [Add your keys](devices.md#security-keys) first. While it is on,
+  **Approve** shows the PR and commit and asks for your key, and approving
+  through the assistant is refused. The signature is posted on the PR as a
+  comment. Signing needs a browser, on the address the key was added on.
 - After you approve, Yarvis takes the PR out of draft, and merges it through
   the app by squash at least 2 minutes later, never in the same minute, so
   CI that starts when a PR leaves draft shows up first. The merge is pinned

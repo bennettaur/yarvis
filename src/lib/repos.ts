@@ -106,6 +106,8 @@ export interface Repo {
   minBuilderIsolation: BuilderIsolation | null;
   /** Whether the repo builds and tests on Linux, which container builds need. */
   containerBuilds: boolean;
+  /** Factory PRs are approved only with a security key's signature. */
+  requireSignedApproval: boolean;
   createdAt: string;
   updatedAt: string;
 }
