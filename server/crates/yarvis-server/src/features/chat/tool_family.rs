@@ -97,6 +97,9 @@ pub struct UntrustedReads {
     pub has_read_session_reply: AtomicBool,
     /// Page titles from the browsing history, which the pages wrote.
     pub has_read_browsing_history: AtomicBool,
+    /// Text from the user's own tabs. Only the browsing history asks because
+    /// of it, so moving around a site like Slack doesn't ask at every step.
+    pub has_read_browser_page: AtomicBool,
     /// The message itself quotes a page (side panel). Set when the turn starts.
     pub message_quotes_page: AtomicBool,
     /// The message is what people said in a meeting.
@@ -187,9 +190,9 @@ pub enum Confirm {
     /// (`regenerate`), and `create_repo_issue` and `update_repo_issue` (a repo
     /// some line's feeder reads).
     DestructiveOr(ConfirmWhen),
-    /// Asks when `when` holds. Used for `update_artifact`,
-    /// `read_web_page` and `search_browsing_history`, whose conditions read `spoken` and `reads`
-    /// themselves.
+    /// Asks when `when` holds. Used for `update_artifact`, `read_web_page`,
+    /// `search_browsing_history` and saving a memory, whose conditions read
+    /// `spoken` and `reads` themselves.
     When(ConfirmWhen),
 }
 

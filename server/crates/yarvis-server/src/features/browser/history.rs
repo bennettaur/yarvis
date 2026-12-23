@@ -8,9 +8,10 @@
 //!
 //! The data is more private than the activity log, so nothing reads it on its
 //! own: only `search_browsing_history` does (`history_tools`), in a chat at
-//! the app. Keep it out of the MCP endpoint, background jobs and logs.
+//! the app. Keep it out of the MCP endpoint, model calls in background jobs,
+//! and logs.
 
-use std::time::Duration;
+use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::State;
@@ -28,6 +29,8 @@ use super::bridge::BrowserProfile;
 use super::routes::{BrowserToken, is_hidden, parse_profile};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::features::jobs::schedule::every_hours;
+use crate::features::jobs::scheduler::{JobDefinition, JobResult};
 use crate::features::{json_body, read_body};
 use crate::settings::{SectionError, SectionUpdate, SettingsStore};
 
@@ -42,8 +45,6 @@ const MAX_BATCH: usize = 100;
 const MAX_TITLE_CHARS: usize = 300;
 const MAX_URL_CHARS: usize = 2_000;
 const MAX_VISIT_SECONDS: i64 = 24 * 60 * 60;
-
-const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -65,14 +66,29 @@ impl Default for HistoryConfig {
 }
 
 impl HistoryConfig {
-    /// Visits that started before this are deleted and never returned.
+    /// Only visits that started after this are stored, returned or kept.
+    /// Counting `cleared_at` here covers a visit that was being stored while
+    /// the user deleted everything.
     fn cutoff(&self) -> Timestamp {
         let days = self.retention_days.clamp(1, MAX_RETENTION_DAYS);
-        Timestamp(Utc::now() - chrono::Duration::days(days))
+        let expired = Timestamp(Utc::now() - chrono::Duration::days(days));
+        self.cleared_at.map_or(expired, |at| at.max(expired))
     }
 }
 
-/// A section that doesn't fit is read as the defaults and logged.
+/// The config for storing and deleting visits. Fails when settings.json can't
+/// be read, since the defaults could delete visits the user chose to keep, or
+/// bring back ones they deleted.
+async fn strict_config(settings: &SettingsStore) -> Result<HistoryConfig, SectionError> {
+    settings
+        .with_section_async::<HistoryConfig, _, _>(SETTINGS_KEY, |stored| {
+            (SectionUpdate::Keep, stored.unwrap_or_default())
+        })
+        .await
+}
+
+/// The config for showing visits. A section that doesn't fit is read as the
+/// defaults and logged.
 async fn config(settings: &SettingsStore) -> Result<HistoryConfig, SectionError> {
     match settings
         .read_section_async::<HistoryConfig>(SETTINGS_KEY)
@@ -156,8 +172,7 @@ async fn save_visits(
     let mut tx = db.begin().await?;
     for visit in visits {
         let started_at = visit.started_at.0;
-        let cleared = config.cleared_at.is_some_and(|at| started_at <= at.0);
-        if started_at < cutoff || started_at > now || cleared {
+        if started_at <= cutoff || started_at > now {
             continue;
         }
         let Some(url) = clean_url(&visit.url) else {
@@ -203,8 +218,9 @@ pub async fn search_visits(
     let cutoff = config(&state.settings).await?.cutoff();
     let rows = sqlx::query_as(
         "SELECT profile_name, title, url, started_at, seconds FROM browser_visits
-         WHERE started_at >= $1
+         WHERE started_at > $1
            AND started_at <= $2
+           AND started_at >= $6
            AND started_at + make_interval(secs => seconds) >= $3
            AND ($4::text IS NULL
                 OR strpos(lower(concat_ws(' ', title, url, profile_name)), lower($4)) > 0)
@@ -216,6 +232,10 @@ pub async fn search_visits(
     .bind(Timestamp(search.since))
     .bind(search.text)
     .bind(search.limit)
+    // No visit is longer than this, and the index can use it.
+    .bind(Timestamp(
+        search.since - chrono::Duration::seconds(MAX_VISIT_SECONDS),
+    ))
     .fetch_all(state.db.pool()?)
     .await?;
     Ok(rows)
@@ -223,27 +243,34 @@ pub async fn search_visits(
 
 /// Deletes visits past the retention limit and returns how many.
 pub async fn prune(state: &AppState) -> Result<u64, ApiError> {
-    let cutoff = config(&state.settings).await?.cutoff();
-    let done = sqlx::query("DELETE FROM browser_visits WHERE started_at < $1")
+    let cutoff = strict_config(&state.settings).await?.cutoff();
+    let done = sqlx::query("DELETE FROM browser_visits WHERE started_at <= $1")
         .bind(cutoff)
         .execute(state.db.pool()?)
         .await?;
     Ok(done.rows_affected())
 }
 
-/// Prunes at startup and every hour, so visits still expire once the user has
-/// turned recording off and nothing new arrives.
-pub fn start_pruning(state: &AppState) {
-    let state = state.clone();
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(PRUNE_EVERY);
-        loop {
-            tick.tick().await;
-            if let Err(e) = prune(&state).await {
-                tracing::error!("[browser-history] couldn't delete old visits: {e:?}");
-            }
-        }
-    });
+/// Hourly, so visits still expire once the user has turned recording off and
+/// nothing new arrives.
+pub fn jobs() -> Vec<JobDefinition> {
+    vec![JobDefinition {
+        name: "browsing-history-expiry".into(),
+        description: "Every hour, delete recorded browsing history older than the limit you set."
+            .into(),
+        schedule: every_hours(1),
+        lease: None,
+        run: Arc::new(|ctx| {
+            Box::pin(async move {
+                let deleted = prune(&ctx.state).await.map_err(|e| format!("{e:?}"))?;
+                Ok(JobResult {
+                    detail: Some(format!("deleted {deleted} visits")),
+                    skipped: deleted == 0,
+                    ..JobResult::default()
+                })
+            })
+        }),
+    }]
 }
 
 #[derive(Deserialize)]
@@ -270,7 +297,7 @@ pub(super) async fn record_route(
         .take(MAX_BATCH)
         .filter_map(|v| serde_json::from_value(v).ok())
         .collect();
-    let config = config(&state.settings).await?;
+    let config = strict_config(&state.settings).await?;
     let saved = save_visits(state.db.pool()?, &config, &profile, visits).await?;
     Ok(Json(json!({ "saved": saved })))
 }
@@ -295,7 +322,7 @@ struct HistoryStatus {
 async fn status(state: &AppState) -> ApiResult<Json<HistoryStatus>> {
     let config = config(&state.settings).await?;
     let (count, oldest_at) = sqlx::query_as(
-        "SELECT count(*), min(started_at) FROM browser_visits WHERE started_at >= $1",
+        "SELECT count(*), min(started_at) FROM browser_visits WHERE started_at > $1",
     )
     .bind(config.cutoff())
     .fetch_one(state.db.pool()?)
@@ -331,12 +358,14 @@ async fn save_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Jso
 }
 
 async fn delete_all_route(State(state): State<AppState>) -> ApiResult<Json<HistoryStatus>> {
-    // Saved first, so a visit arriving during the delete is refused.
+    // Saved first, so a visit arriving during the delete is refused. The
+    // delete runs even when settings.json can't be written.
     let now = Timestamp::now();
-    change_config(&state.settings, move |config| config.cleared_at = Some(now)).await?;
+    let marked = change_config(&state.settings, move |config| config.cleared_at = Some(now)).await;
     sqlx::query("DELETE FROM browser_visits")
         .execute(state.db.pool()?)
         .await?;
+    marked?;
     status(&state).await
 }
 

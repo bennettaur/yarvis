@@ -278,7 +278,7 @@ you can still have any artifact rewritten or deleted from a chat.
 
 Those runs may be working from a ticket or message someone else wrote, so their
 artifacts are marked untrusted. So is anything written in a chat turn after it
-read a web page or an untrusted artifact, and anything written from the Chrome
+read a web page, your browsing history or an untrusted artifact, and anything written from the Chrome
 side panel, whose messages carry the open tab's text. Once a chat turn reads an
 untrusted artifact, actions that can't be undone, rewriting a document among
 them, ask for your approval for the rest of that turn, as they do after reading
@@ -288,8 +288,8 @@ artifacts will ask. Spoken turns always ask before rewriting a document. Like pa
 text, what an artifact says isn't replayed into later turns, and an untrusted
 artifact's title stays out of the activity log.
 
-Only reading a web page or an untrusted artifact, or writing from the side
-panel, marks a chat turn's artifacts untrusted. Text a typed chat turn reads
+Only reading a web page, your browsing history or an untrusted artifact, or
+writing from the side panel, marks a chat turn's artifacts untrusted. Text a typed chat turn reads
 from your browser tabs, a ticket, a pull request or an MCP tool doesn't, so an
 artifact written from it is shown as trusted. The same limit already applies to
 the approvals within that turn.
@@ -532,6 +532,11 @@ your keys there are meant for the page you're on.
 - **After it reads a web page**, the rest of that turn asks before anything
   irreversible, the same list as spoken turns below, and auto-approved MCP
   tools ask again too. The page may have been written to steer it.
+- **Reading your browsing history** asks in the side panel, in a chat that has
+  heard a meeting, and once the turn has read a tab, a web page or other text
+  someone else wrote. After it, the rest of that turn asks as it does after a web
+  page, and before saving or correcting a memory or taking a note. See
+  [Browsing history](browser.md#browsing-history).
 - **Spoken turns** ask before anything irreversible: deleting a task, archiving
   a workspace, starting work, adding a repo to a workspace, filing, editing,
   moving, assigning or commenting on a ticket in GitHub, JIRA or Azure Boards,
@@ -621,6 +626,8 @@ Loaded on demand:
   and cancel one. In heads-down mode it can only set meeting alarms, and can't
   cancel any.
 - **Web.** Read a public web page you link to.
+- **Browsing history.** Look up the pages you viewed in Chrome, once you turn
+  [recording](browser.md#browsing-history) on. Only in the app and the side panel.
 - **Claude Code tasks.** Hand a self-contained task to Claude Code without
   starting a workspace, and check on it. See
   [Handing a task to Claude Code](#handing-a-task-to-claude-code).

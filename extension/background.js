@@ -40,6 +40,7 @@ const SETTLE_MS = 900;
 const LOAD_TIMEOUT_MS = 10_000;
 
 let port = null;
+let connectedCount = 0;
 
 const recorder = createRecorder({
   post: (message) => {
@@ -86,8 +87,6 @@ function setStatus(status) {
   connectedCount = status.instances.filter((instance) => instance.connected).length;
   void showBadge();
 }
-
-let connectedCount = 0;
 
 /** Recording shows on the toolbar the whole time it is on, in place of the count. */
 async function showBadge() {

@@ -76,10 +76,19 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         ..FamilyTool::plain(tool)
     };
     // Anyone in a meeting can ask for something to be remembered, and later
-    // chats read a memory back as the user's.
+    // chats read a memory back as the user's. A memory would also outlive the
+    // browsing history it was made from, and MCP clients can read it. That
+    // history is only readable at the app, so other surfaces never ask.
     let saves = |tool| FamilyTool {
         confirm: if deps.untrusted_reads.message_is_meeting {
             Confirm::Always
+        } else if deps.at_the_app {
+            Confirm::When(Arc::new(|input| {
+                input
+                    .reads
+                    .has_read_browsing_history
+                    .load(Ordering::Relaxed)
+            }))
         } else {
             Confirm::Never
         },

@@ -24,7 +24,7 @@ this repo.
 
 Repeat steps 1 and 3 in each Chrome profile you want Yarvis to see. With Yarvis
 running, the extension's icon shows a count of the Yarvis apps it's connected
-to.
+to, or **REC** while it records your browsing history.
 
 ## Using it
 
@@ -118,11 +118,13 @@ turn it on.
 
 While it records, the extension's icon shows a red **REC** in place of the
 connection count. **Pause** in the popup stops it until you press **Resume**,
-and stays paused if Chrome restarts.
+and stays paused if Chrome restarts. The page you are on when you pause is
+dropped too, unless Yarvis already has it.
 
 - **What is kept.** The page's title, its address without anything after a `?`
-  or `#`, the profile's name, when you opened it and how long it was in front.
-  Never what the page says.
+  or `#`, the profile's name, when it came to the front and how long it was in front.
+  Never what the page says. A title can still give something away: a search
+  engine puts what you searched for in it.
 - **What isn't.** Incognito windows, pages in front for under 5 seconds, tabs in
   the background, and the sites on your list.
 - **Sites to leave out.** The popup has a list, one site per line, that starts
@@ -138,7 +140,8 @@ and stays paused if Chrome restarts.
   Browsing history**, from 1 to 365 days.
 - **Deleting it.** **Delete everything** in the same place removes every stored
   page, from all profiles. Turning recording off doesn't. What Yarvis already
-  told you in a chat stays in that chat until you delete the chat.
+  told you in a chat stays in that chat until you delete the chat. The list of
+  pages it looked up isn't kept there.
 
 Pages go only to your main Yarvis, not to one started with
 `bun run dev:instance`. If Yarvis isn't running, Chrome holds up to 500 visits in
@@ -146,11 +149,15 @@ memory and sends them once it is. They are lost if Chrome quits first.
 
 Yarvis looks at this only in a chat in the app or in Chrome's side panel, when
 you ask. Telegram chats, scheduled tasks, specialists, heads-down mode, and
-Claude Code sessions connected to Yarvis can't read it, and it isn't summarized
-into memories. When it answers you, the matching titles and addresses go to the
-model that chat uses. If the message also carries text from a page or a meeting,
-such as in the side panel with **Share this tab** on, Yarvis asks you before
-looking.
+Claude Code sessions connected to Yarvis can't search it, and no job summarizes
+it into memories. If you carry on the same chat from Telegram, the model can
+still see what an earlier reply there said. When it answers you, the matching
+titles and addresses go to the model that chat uses.
+
+Yarvis asks you before looking in the side panel, in a chat that has heard a
+meeting, and once it has read one of your tabs, a web page or other text someone
+else wrote in that turn. After it has looked, it asks before saving a memory or a
+note, and before anything it can't undo.
 
 ## Sites it knows
 

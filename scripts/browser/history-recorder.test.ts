@@ -38,7 +38,7 @@ function fakeBrowser() {
   const browser = {
     local: area(),
     session: area(),
-    window: { id: 1, focused: true, incognito: false },
+    window: { id: 1, focused: true, incognito: false } as object | null,
     tab: { id: 7, url: "https://docs.example/a", title: "A", incognito: false },
     now: START,
     connected: true,
@@ -47,7 +47,12 @@ function fakeBrowser() {
   Object.assign(globalThis, {
     chrome: {
       storage: { local: browser.local, session: browser.session },
-      windows: { getLastFocused: async () => browser.window },
+      windows: {
+        getLastFocused: async () => {
+          if (!browser.window) throw new Error("No last-focused window");
+          return browser.window;
+        },
+      },
       tabs: { query: async () => [browser.tab] },
     },
   });
@@ -164,10 +169,13 @@ describe("the history recorder", () => {
     t.browser.connected = false;
     await t.recorder.observe();
     await t.after(MINUTE);
+    await t.go("https://docs.example/b", "B");
+    await t.after(MINUTE);
     await t.configure({ enabled: true, paused: true });
     await t.after(MINUTE);
+    // The page in front when it was paused goes. The one before it stays.
     expect(t.state()?.current).toBeNull();
-    expect(t.state()?.waiting[0].lastSeen).toBe(START + MINUTE);
+    expect(t.state()?.waiting.map((v) => v.title)).toEqual(["A"]);
     await t.configure({ enabled: false });
     await t.recorder.observe();
     expect(t.state()).toBeUndefined();
@@ -183,6 +191,44 @@ describe("the history recorder", () => {
     expect(t.browser.messages).toHaveLength(2);
     await t.answer(true);
     expect(t.state()?.waiting).toEqual([]);
+  });
+
+  it("sends a page in front once a minute, however often its title changes", async () => {
+    await t.configure({ enabled: true });
+    await t.recorder.observe();
+    await t.after(10_000);
+    await t.answer(true);
+    for (let i = 0; i < 5; i++) {
+      t.browser.tab = { ...t.browser.tab, title: `(${i}) A` };
+      await t.after(2_000);
+    }
+    expect(t.browser.messages).toHaveLength(1);
+    // Leaving the page sends it at once.
+    await t.go("https://docs.example/b", "B");
+    expect(t.browser.messages[1].visits).toMatchObject([{ title: "(4) A", seconds: 20 }]);
+  });
+
+  it("ends the visit when the last window closes", async () => {
+    await t.configure({ enabled: true });
+    await t.recorder.observe();
+    t.browser.window = null;
+    await t.after(40_000);
+    expect(t.browser.messages[0].visits[0].seconds).toBe(40);
+    expect(t.state()?.current).toBeNull();
+  });
+
+  it("sends a long queue a hundred at a time", async () => {
+    await t.configure({ enabled: true });
+    t.browser.connected = false;
+    for (let i = 0; i <= 120; i++) {
+      t.browser.now += 10_000;
+      await t.go(`https://docs.example/${i}`);
+    }
+    t.browser.connected = true;
+    await t.after(1_000);
+    expect(t.browser.messages[0].visits).toHaveLength(100);
+    await t.answer(true);
+    expect(t.browser.messages[1].visits).toHaveLength(20);
   });
 
   it("sends again when no answer came", async () => {

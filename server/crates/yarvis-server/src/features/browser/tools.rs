@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -19,9 +20,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value, json};
 use yarvis_llm::generate::{Tool, ToolContext, ToolError};
 use yarvis_llm::schema::typed_tool;
+use yarvis_llm::types::ToolSpec;
 
 use super::bridge::{BrowserBridge, BrowserCommand, CommandResult, REQUEST_TIMEOUT};
-use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
+use crate::features::chat::tool_family::{
+    Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy, UntrustedReads,
+};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 
 /// Default and ceiling for a page's text, so one tall page can't fill the context.
@@ -32,7 +36,38 @@ const MAX_PAGE_CHARS: i64 = 60_000;
 const SAFE_INT: i64 = 9_007_199_254_740_991;
 
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
-    build(deps.state.browser.clone())
+    let mut family = build(deps.state.browser.clone());
+    for entry in &mut family.tools {
+        entry.tool = Arc::new(PageReader {
+            inner: entry.tool.clone(),
+            reads: deps.untrusted_reads.clone(),
+        });
+    }
+    family
+}
+
+/// Notes that the turn has read text from the user's tabs. Every browser tool
+/// returns some, if only a page's title.
+struct PageReader {
+    inner: Arc<dyn Tool>,
+    reads: Arc<UntrustedReads>,
+}
+
+impl Tool for PageReader {
+    fn spec(&self) -> &ToolSpec {
+        self.inner.spec()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: Value,
+        context: ToolContext,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        self.reads
+            .has_read_browser_page
+            .store(true, Ordering::Relaxed);
+        self.inner.execute(input, context)
+    }
 }
 
 /// The family, answered through `bridge`.

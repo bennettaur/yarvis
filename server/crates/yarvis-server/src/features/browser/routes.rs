@@ -1,10 +1,9 @@
 //! The browser bridge's endpoints, mounted at `/browser` outside the device
 //! token wall. Like attention ingest, they authenticate with their own scoped
 //! token, so the extension's host reaches these routes without a device
-//! token. The same host posts the browsing history (`history`).
-//! With the side panel's chat mounted, that token also runs agent
-//! turns and reads recent chats from every surface, since the panel picks
-//! from them.
+//! token. The same host posts the browsing history (`history`). With the side
+//! panel's chat mounted, that token also runs agent turns and reads recent
+//! chats from every surface, since the panel picks from them.
 
 use axum::Json;
 use axum::body::Body;

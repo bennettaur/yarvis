@@ -41,6 +41,8 @@ const WAIT_FOR_PROFILE: Duration = Duration::from_millis(250);
 /// A reply that never comes (the tab hung) must not hold its route forever.
 const PENDING_TTL: Duration = Duration::from_secs(60);
 
+/// Shorter than the extension waits for a reply, so it never resends a batch
+/// that is still being posted.
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Runs the host on this process's stdio until Chrome closes stdin. Returns
@@ -254,7 +256,7 @@ impl Host {
     }
 
     /// Passes viewed pages to the primary instance and tells the extension
-    /// whether they were stored, so it knows to send them again. No other
+    /// whether they were stored, so it knows whether to send them again. No other
     /// instance gets them: one started to test a branch can have a database of
     /// its own, where the user wouldn't think to look for their history.
     async fn send_history(&self, id: String, message: Value) {

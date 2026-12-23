@@ -7,6 +7,8 @@
 export const HISTORY_KEY = "history";
 
 const MAX_TITLE_CHARS = 300;
+/** The server's limit. It would refuse a longer one each time it was sent. */
+const MAX_ADDRESS_CHARS = 2_000;
 
 /**
  * Sites left out until the user edits the list. It errs on leaving out too
@@ -94,19 +96,23 @@ signin.*
 sso.*
 */*password*
 */2fa
+*/activate*
 */auth
 */authorize
+*/invite*
 */log-in*
 */login*
 */logon*
 */magic-link*
 */mfa
 */oauth*
+*/reset*
 */saml*
 */sign-in*
 */sign_in*
 */signin*
 */sso
+*/verify*
 */wp-login*
 `;
 
@@ -146,7 +152,20 @@ function globMatches(pattern, text) {
   return true;
 }
 
-const segmentsOf = (path) => path.toLowerCase().split("/").filter(Boolean);
+/** Decoded, so a rule typed as `/café` matches the escaped form Chrome reports. */
+function decoded(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+const segmentsOf = (path) =>
+  path
+    .split("/")
+    .filter(Boolean)
+    .map((segment) => decoded(segment).toLowerCase());
 
 /** One line of the list as a host and path, or null when it can't be read. */
 function parseLine(line) {
@@ -157,10 +176,13 @@ function parseLine(line) {
   const slash = address.indexOf("/");
   const rawHost = slash === -1 ? address : address.slice(0, slash);
   // `*.example.com` means the same as `example.com`, which covers subdomains.
-  const host = rawHost.replace(/:\d+$/, "").replace(/^(www|\*)\.(?=.)/, "");
+  const host = rawHost
+    .replace(/:\d+$/, "")
+    .replace(/\.$/, "")
+    .replace(/^(www|\*)\.(?=.)/, "");
   const path = slash === -1 ? [] : segmentsOf(address.slice(slash));
   if (host.includes("*")) return /^[a-z0-9.*-]+$/.test(host) ? { host, path } : null;
-  if (!host || /\s/.test(host)) return null;
+  if (!host || /[\s,]/.test(host)) return null;
   try {
     // The form the browser reports, such as punycode for an accented name.
     return { host: new URL(`https://${host}`).hostname, path };
@@ -208,12 +230,17 @@ export function isExcluded(url, rules) {
   return rules.some((rule) => hostMatches(rule.host, host) && pathMatches(rule.path, segments));
 }
 
-/** The site and path of a web page's address, or null for anything else. */
+/**
+ * The site and path of a web page's address, or null for anything else. An
+ * address too long for Yarvis to store is left out too. What follows a `;` goes
+ * because some sites keep a session id there.
+ */
 export function cleanAddress(raw) {
   try {
     const url = new URL(raw);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.origin + url.pathname;
+    const address = url.origin + url.pathname.replace(/;[^/]*/g, "");
+    return address.length <= MAX_ADDRESS_CHARS ? address : null;
   } catch {
     return null;
   }
@@ -235,7 +262,9 @@ export function cleanTitle(title, address) {
   const text = (title ?? "").trim();
   const shown = bare(text).toLowerCase();
   if (shown === bare(host) || shown.startsWith(`${bare(host)}/`)) return "";
-  return text.slice(0, MAX_TITLE_CHARS).split(/(\s+)/).map(cutAddressWord).join("");
+  // The cut can split an emoji, and the native host can't read half of one.
+  const short = text.slice(0, MAX_TITLE_CHARS).toWellFormed();
+  return short.split(/(\s+)/).map(cutAddressWord).join("");
 }
 
 /** What may be recorded of a tab: null for an incognito, excluded or non-web page. */

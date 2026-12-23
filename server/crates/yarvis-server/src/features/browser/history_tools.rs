@@ -22,6 +22,10 @@ use crate::features::memory::validity::parse_instant;
 const TAG: &str = "browsing-history";
 const DEFAULT_LIMIT: i64 = 100;
 const MAX_LIMIT: i64 = 300;
+/// Shorter than what is stored, since a long path is rarely worth its room.
+const MAX_SHOWN_URL_CHARS: usize = 300;
+/// So a window full of long addresses can't fill the context.
+const MAX_RESULT_CHARS: usize = 40_000;
 
 const NOTHING_FOUND: &str = "No recorded pages match. Recording is off until the user turns it on in the Yarvis extension's popup, in each Chrome profile, and it leaves out excluded sites and incognito windows. Say so rather than guessing what they were doing.";
 
@@ -36,7 +40,9 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
             // The turn holds someone else's words, so the request may be
             // theirs rather than the user's.
             confirm: Confirm::When(Arc::new(|input| {
-                input.reads.message_is_meeting || input.reads.any_besides_browsing_history()
+                input.reads.message_is_meeting
+                    || input.reads.has_read_browser_page.load(Ordering::Relaxed)
+                    || input.reads.any_besides_browsing_history()
             })),
             scheduled_task_ok: false,
         });
@@ -79,6 +85,13 @@ fn time_in_front(seconds: i32) -> String {
     }
 }
 
+fn shown_url(url: &str) -> String {
+    match url.char_indices().nth(MAX_SHOWN_URL_CHARS) {
+        Some((end, _)) => format!("{}…", &url[..end]),
+        None => url.to_string(),
+    }
+}
+
 /// `2026-03-02 09:00, 12 min, [work] "Title" https://…`. The title is quoted
 /// as JSON, so it can't start a line that reads as another visit.
 fn visit_line(visit: &Visit) -> String {
@@ -92,7 +105,7 @@ fn visit_line(visit: &Visit) -> String {
         time_in_front(visit.seconds),
         visit.profile_name,
         json!(visit.title),
-        visit.url,
+        shown_url(&visit.url),
     )
 }
 
@@ -126,10 +139,10 @@ fn search_browsing_history(state: AppState, reads: Arc<UntrustedReads>) -> Arc<d
                     tracing::error!("[browser-history] search failed: {e:?}");
                     ToolError::Failed("Couldn't read the browsing history.".into())
                 })?;
-                let more = visits.len() as i64 > limit;
+                let mut more = visits.len() as i64 > limit;
                 visits.truncate(limit as usize);
                 let mut out = json!({
-                    "now": Local::now().format("%Y-%m-%d %H:%M %:z").to_string(),
+                    "now": Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string(),
                 });
                 if visits.is_empty() {
                     out["note"] = json!(NOTHING_FOUND);
@@ -139,7 +152,16 @@ fn search_browsing_history(state: AppState, reads: Arc<UntrustedReads>) -> Arc<d
                     .has_read_browsing_history
                     .store(true, Ordering::Relaxed);
                 let nonce = new_nonce();
-                let lines: Vec<String> = visits.iter().map(visit_line).collect();
+                let mut lines = Vec::new();
+                let mut chars = 0;
+                for line in visits.iter().map(visit_line) {
+                    chars += line.len();
+                    if chars > MAX_RESULT_CHARS {
+                        more = true;
+                        break;
+                    }
+                    lines.push(line);
+                }
                 out["notice"] = json!(untrusted_warning(&nonce, TAG));
                 out["visits"] = json!(fence(&lines.join("\n"), &nonce, TAG));
                 if more {

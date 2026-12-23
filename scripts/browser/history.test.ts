@@ -1,9 +1,11 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
+  changeHistoryConfig,
   cleanAddress,
   cleanTitle,
   DEFAULT_EXCLUDED,
   isExcluded,
+  loadHistoryConfig,
   parseExcluded,
   recordable,
 } from "../../extension/history.js";
@@ -115,11 +117,61 @@ describe("cleanTitle", () => {
   });
 });
 
+describe("addresses that need care", () => {
+  it("drops a session id after a semicolon and an address too long to store", () => {
+    expect(cleanAddress("https://a.example/x;jsessionid=1/y")).toBe("https://a.example/x/y");
+    expect(cleanAddress(`https://a.example/${"x".repeat(2_000)}`)).toBeNull();
+  });
+
+  it("matches a rule with an accent, and refuses two sites on one line", () => {
+    const { rules, invalid } = parseExcluded("a.example/caf\u00e9\nb.example,c.example");
+    expect(isExcluded("https://a.example/caf%C3%A9/menu", rules)).toBe(true);
+    expect(invalid).toEqual(["b.example,c.example"]);
+  });
+
+  it("never leaves half an emoji at the end of a title", () => {
+    const title = cleanTitle(`${"x".repeat(299)}\u{1F600}`, "https://a.example/");
+    expect(title).toBe(`${"x".repeat(299)}\uFFFD`);
+  });
+});
+
+describe("changeHistoryConfig", () => {
+  const original = (globalThis as { chrome?: unknown }).chrome;
+  afterEach(() => {
+    Object.assign(globalThis, { chrome: original });
+  });
+
+  it("keeps the user's list and switch when only the pause changes", async () => {
+    const data: Record<string, unknown> = {};
+    const local = {
+      get: async (key: string) => ({ [key]: data[key] }),
+      set: async (values: object) => void Object.assign(data, values),
+    };
+    Object.assign(globalThis, { chrome: { storage: { local } } });
+    await changeHistoryConfig({ enabled: true, excluded: "a.example" });
+    await changeHistoryConfig({ paused: true });
+    expect(await loadHistoryConfig()).toEqual({
+      enabled: true,
+      paused: true,
+      excluded: "a.example",
+    });
+  });
+});
+
 describe("recordable", () => {
   const tab = { id: 1, url: "https://example.com/a?b=c", title: "A", incognito: false };
 
   it("gives the page without its query string", () => {
     expect(recordable(tab, [])).toEqual({ tabId: 1, url: "https://example.com/a", title: "A" });
+  });
+
+  it("takes an address out of the title too", () => {
+    expect(recordable({ ...tab, title: "example.com/a?b=c" }, [])?.title).toBe("");
+  });
+
+  it("refuses a sign-in page named in the fragment", () => {
+    const login = { ...tab, url: "https://example.com/#/login" };
+    expect(recordable(login, parseExcluded("*/login").rules)).toBeNull();
   });
 
   it("refuses an incognito tab, and one that doesn't say", () => {

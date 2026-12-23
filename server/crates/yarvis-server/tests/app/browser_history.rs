@@ -19,6 +19,8 @@ use yarvis_server::features::browser::history_tools::tools;
 use yarvis_server::features::chat::tool_family::{
     Confirm, ConfirmInput, ToolDeps, ToolFamily, UntrustedReads,
 };
+use yarvis_server::features::jobs::registry::find_job;
+use yarvis_server::settings::SectionUpdate;
 
 use crate::common::features::Api;
 
@@ -199,9 +201,62 @@ mod settings {
             json!({ "retentionDays": 30, "count": 0, "oldestAt": null })
         );
         assert_eq!(record(&api, json!([open])).await, 0);
-        // The limit survives, and pages opened later are recorded again.
+        // Changing the limit doesn't bring it back.
+        let (_, status) = api
+            .call("PUT", SETTINGS, Some(json!({ "retentionDays": 14 })))
+            .await;
+        assert_eq!(status["retentionDays"], 14);
+        assert_eq!(record(&api, json!([open])).await, 0);
+        // Pages opened later are recorded again.
         let later = visit("later", "https://a.example/", Utc::now());
         assert_eq!(record(&api, json!([later])).await, 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_everything_keeps_the_limit_and_covers_a_visit_stored_meanwhile() {
+        let api = Api::new().await;
+        api.call("PUT", SETTINGS, Some(json!({ "retentionDays": 7 })))
+            .await;
+        let (_, status) = api.call("DELETE", SETTINGS, None).await;
+        assert_eq!(status["retentionDays"], 7);
+        // As if a request had read the config before the delete.
+        sqlx::query(
+            "INSERT INTO browser_visits (id, profile_id, profile_name, title, url, started_at, seconds)
+             VALUES (gen_random_uuid(), 'p1', 'work', 'late', 'https://a.example/', now() - interval '1 hour', 60)",
+        )
+        .execute(api.db())
+        .await
+        .unwrap();
+        assert_eq!(api.get(SETTINGS).await.1["count"], 0);
+        assert_eq!(prune(&api.state).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_config_it_cant_read_never_deletes_visits_on_its_own() {
+        let api = Api::new().await;
+        record(
+            &api,
+            json!([visit("a", "https://a.example/", ago(Duration::days(1)))]),
+        )
+        .await;
+        sqlx::query("UPDATE browser_visits SET started_at = now() - interval '60 days'")
+            .execute(api.db())
+            .await
+            .unwrap();
+        api.state
+            .settings
+            .with_section_async::<Value, _, _>("browserHistory", |_| {
+                (SectionUpdate::Save(json!({ "retentionDays": "365" })), ())
+            })
+            .await
+            .unwrap();
+        assert!(prune(&api.state).await.is_err());
+        assert_eq!(stored(&api).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn expiry_is_a_scheduled_job() {
+        assert!(find_job("browsing-history-expiry").is_some());
     }
 
     #[tokio::test]
@@ -312,6 +367,37 @@ mod the_chat_tool {
     }
 
     #[tokio::test]
+    async fn leaves_out_expired_visits_and_keeps_a_long_answer_short() {
+        let api = Api::new().await;
+        let long = format!("https://a.example/{}", "x".repeat(1_900));
+        let title = "t".repeat(300);
+        let visits: Vec<Value> = (1..=90)
+            .map(|i| visit(&title, &long, ago(Duration::minutes(i))))
+            .collect();
+        record(&api, json!(visits)).await;
+        let family = tools(&deps(&api));
+        let found = search(&family, json!({})).await;
+        assert!(found["visits"].as_str().unwrap().len() < 41_000);
+        assert!(found["more"].is_string());
+
+        sqlx::query("UPDATE browser_visits SET started_at = now() - interval '31 days'")
+            .execute(api.db())
+            .await
+            .unwrap();
+        let since = ago(Duration::days(40)).to_rfc3339();
+        let found = search(&family, json!({ "since": since })).await;
+        assert!(found.get("visits").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_time_it_gives_can_be_sent_back() {
+        let api = Api::new().await;
+        let family = tools(&deps(&api));
+        let now = search(&family, json!({})).await["now"].clone();
+        search(&family, json!({ "until": now })).await;
+    }
+
+    #[tokio::test]
     async fn says_recording_may_be_off_when_nothing_matches() {
         let api = Api::new().await;
         let deps = deps(&api);
@@ -342,11 +428,58 @@ mod the_chat_tool {
             ..UntrustedReads::default()
         };
         assert!(asks(&family, &meeting));
+        let own_tab = UntrustedReads::default();
+        own_tab.has_read_browser_page.store(true, Ordering::Relaxed);
+        assert!(asks(&family, &own_tab));
+        // Only this tool asks because of it.
+        assert!(!own_tab.any());
         // Its own earlier result doesn't make a second search ask.
         let again = UntrustedReads::default();
         again
             .has_read_browsing_history
             .store(true, Ordering::Relaxed);
         assert!(!asks(&family, &again));
+    }
+
+    #[tokio::test]
+    async fn reading_a_tab_or_the_history_is_noted_for_the_tools_that_ask() {
+        let api = Api::without_db().await;
+        let deps = deps(&api);
+        let context = ToolContext {
+            tool_call_id: "test".into(),
+            messages: Arc::new(Vec::new()),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        };
+        let browser = yarvis_server::features::browser::tools::tools(&deps);
+        let _ = browser.tools[0].tool.execute(json!({}), context).await;
+        assert!(
+            deps.untrusted_reads
+                .has_read_browser_page
+                .load(Ordering::Relaxed)
+        );
+
+        let memory = yarvis_server::features::memory::tools::tools(&deps);
+        let remember = memory
+            .tools
+            .iter()
+            .find(|t| t.tool.spec().name == "remember")
+            .unwrap();
+        let Confirm::When(when) = &remember.confirm else {
+            panic!("expected a condition");
+        };
+        let asks = |reads: &UntrustedReads| {
+            when(&ConfirmInput {
+                args: &json!({}),
+                spoken: false,
+                reads,
+                is_user_given_url: &|_| false,
+            })
+        };
+        assert!(!asks(&UntrustedReads::default()));
+        let reads = UntrustedReads::default();
+        reads
+            .has_read_browsing_history
+            .store(true, Ordering::Relaxed);
+        assert!(asks(&reads));
     }
 }

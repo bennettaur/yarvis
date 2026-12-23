@@ -841,7 +841,15 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
                 } else {
                     ToolActivityStatus::Ok
                 };
-                let summary = summarize_tool_output(&output, tool_result_chars);
+                let is_history = activity.pending.get(&tool_call_id).is_some_and(|call| {
+                    activity.entries[call.index].name == "search_browsing_history"
+                });
+                // A stored copy would outlive "Delete everything".
+                let summary = if is_history && output.get("visits").is_some() {
+                    Some("The pages found aren't kept with the chat.".to_string())
+                } else {
+                    summarize_tool_output(&output, tool_result_chars)
+                };
                 if let Some(event) = activity.settle(&tool_call_id, status, summary) {
                     emit.send(event).await;
                 }
