@@ -88,8 +88,9 @@ Native:
   (`/api/tasks`, one read per owner and status), grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
   chips (`describeTaskDate`), adding, completing, reopening, deleting, and
-  opening the New workspace form for a task. Today is the UTC date, as the web's
-  `todayIso` takes it.
+  opening the New workspace form for a task. Deleting one of Yarvis's tasks
+  asks first; the web deletes it on the first click. Today is the UTC date, as
+  the web's `todayIso` takes it.
 - PRs: the web's PRs page, read from the provider with no checkout.
   `GET /api/github/viewer` and `/api/azure/viewer` decide which
   providers show; a refusal is read from the server's `{ error, reason }`
@@ -146,7 +147,7 @@ Native:
   Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
   model pick. An activity row's payload line lists its keys sorted,
   since `JSONDecoder` doesn't keep the server's order. Deleting a
-  memory, one artifact or one of Yarvis's tasks asks first; the web deletes
+  memory or one artifact asks first; the web deletes
   those on the first click.
 - Calendar: agenda, week, month and day views, and meeting alarms.
   `CalendarEvent` also decodes `location` and `htmlLink` for the

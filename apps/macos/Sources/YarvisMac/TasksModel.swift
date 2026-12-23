@@ -50,9 +50,6 @@ final class TasksModel {
     private(set) var refreshing = false
     var error: String?
 
-    /// The one of Yarvis's tasks waiting on "Delete this task?".
-    var pendingDelete: UserTask?
-
     var newTitle = ""
     var newScope: UserTask.Scope = .daily
 
@@ -124,16 +121,6 @@ final class TasksModel {
 
     func reopen(_ task: UserTask) async {
         await act { try await self.client.reopenUserTask(id: task.id) }
-    }
-
-    /// Asks first for one of Yarvis's tasks, since the user may not know what
-    /// it's for. The user's own go at once.
-    func requestDelete(_ task: UserTask) {
-        if task.owner == .yarvis {
-            pendingDelete = task
-        } else {
-            Task { await delete(task) }
-        }
     }
 
     func delete(_ task: UserTask) async {

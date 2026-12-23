@@ -38,9 +38,6 @@ struct TasksView: View {
             .frame(maxWidth: .infinity)
         }
         .onAppear { model.appeared() }
-        .confirmDeletion(of: $model.pendingDelete, title: "Delete this task?", preview: \.title) { task in
-            Task { await model.delete(task) }
-        }
     }
 
     private var addForm: some View {
@@ -115,6 +112,7 @@ private struct TaskGroupView: View {
     let accent: Color
     let today: String
     var showOwner = false
+    @State private var pendingDelete: UserTask?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -142,7 +140,9 @@ private struct TaskGroupView: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(tasks) { task in
-                        TaskRowView(model: model, task: task, today: today, showOwner: showOwner)
+                        TaskRowView(model: model, task: task, today: today, showOwner: showOwner) {
+                            requestDelete(task)
+                        }
                         if task.id != tasks.last?.id { Divider().padding(.horizontal, 8) }
                     }
                 }
@@ -152,6 +152,19 @@ private struct TaskGroupView: View {
         }
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
+        .confirmDeletion(of: $pendingDelete, title: "Delete this task?", preview: \.title) { task in
+            Task { await model.delete(task) }
+        }
+    }
+
+    /// Asks first for one of Yarvis's tasks, since the user may not know what
+    /// it's for. The user's own are deleted at once.
+    private func requestDelete(_ task: UserTask) {
+        if task.owner == .yarvis {
+            pendingDelete = task
+        } else {
+            Task { await model.delete(task) }
+        }
     }
 }
 
@@ -160,6 +173,7 @@ private struct TaskRowView: View {
     let task: UserTask
     let today: String
     var showOwner = false
+    let onDelete: () -> Void
     @State private var hovering = false
     /// The focused row action, so keyboard focus shows the actions hover does.
     @FocusState private var focusedAction: String?
@@ -199,7 +213,7 @@ private struct TaskRowView: View {
                     model.createWorkspace(for: task, startWork: true)
                 }
             }
-            rowAction("xmark", label: "Delete task") { model.requestDelete(task) }
+            rowAction("xmark", label: "Delete task", action: onDelete)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -213,7 +227,7 @@ private struct TaskRowView: View {
                 Button("Start work") { model.createWorkspace(for: task, startWork: true) }
             }
             Divider()
-            Button("Delete task", role: .destructive) { model.requestDelete(task) }
+            Button("Delete task", role: .destructive, action: onDelete)
         }
     }
 
