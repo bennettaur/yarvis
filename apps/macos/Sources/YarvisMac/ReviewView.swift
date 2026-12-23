@@ -48,6 +48,8 @@ struct ReviewWorkspaceView: View {
                 VStack(spacing: 0) {
                     if let prId = model.frontPrId, let pr = model.prs[prId], let bar = model.bars[prId] {
                         ReviewPrBarView(workspace: model, pr: pr, bar: bar)
+                            // Its own view per PR, so each one looks up its workspace.
+                            .id(prId)
                         Divider()
                     }
                     if model.layout.isEmpty {

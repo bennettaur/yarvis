@@ -123,7 +123,9 @@ Native:
   highlighting instead of Monaco, so code navigation is the server's
   text search only. The verification Flow diagram is Mermaid in a
   locked-down `WKWebView` (bundled by `make-app.sh` from
-  `node_modules`); the guide's flow graph is drawn natively. Azure's
+  `node_modules`); the guide's flow graph is drawn natively. A session tab attaches to the
+  connected workspace's `ws-claude:` PTY only while it is on screen, so a
+  hidden tab doesn't hold the terminal's size. Azure's
   viewed files are kept on this Mac per server. Merge and auto-merge
   send the `headSha` the PR bar is showing (`resolveMergePin`), and
   ask first. While `GET {PR}` reads `mergeable: UNKNOWN` the conflict

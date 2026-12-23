@@ -12,7 +12,6 @@ import {
   type VerificationEffort,
   type VerificationModel,
 } from "../../../lib/pr/models";
-import { refKey } from "../../../lib/pr/ref";
 import type { PrRef, SeenCommits } from "../../../lib/pr/types";
 import { invalidate } from "../../../lib/resourceCache";
 import { assessReview } from "../../../lib/reviewWorkspaces/decision";
@@ -34,10 +33,11 @@ import {
 import { BUILTIN_HARNESS_ID } from "../../../lib/settings";
 import { openExternal } from "../../../lib/url";
 import { createReviewComment } from "../../../lib/workspaceReview";
-import { findWorkspaceForPr, type WorkspaceForPr } from "../../../lib/workspaces";
+import type { WorkspaceForPr } from "../../../lib/workspaces";
 import { Loader } from "../../ai-elements/loader";
 import CopyButton from "../../CopyButton";
 import LoadingIndicator from "../../LoadingIndicator";
+import { useLinkedWorkspace } from "../useLinkedWorkspace";
 import DecisionPanel from "./DecisionPanel";
 import type { FeedbackController, FindingPoster, ReportActions } from "./ReportItemActions";
 import {
@@ -56,23 +56,6 @@ import { FileNotices, fileNotices } from "./SizeNotices";
 import type { TabContext } from "./types";
 import { reviewInsightsKey } from "./useReviewInsights";
 import VerificationReportView, { Location, type OpenLocation } from "./VerificationReportView";
-
-/** The Yarvis workspace the PR was raised from, if any: where its findings can go as local comments. */
-function useLinkedWorkspace(prRef: PrRef): WorkspaceForPr | null {
-  const [workspace, setWorkspace] = useState<WorkspaceForPr | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on ref identity, not the unstable ref object
-  useEffect(() => {
-    let live = true;
-    setWorkspace(null);
-    findWorkspaceForPr(prRef)
-      .then((w) => live && setWorkspace(w))
-      .catch(() => live && setWorkspace(null));
-    return () => {
-      live = false;
-    };
-  }, [refKey(prRef)]);
-  return workspace;
-}
 
 /**
  * Sends a finding the reviewer chose: to the PR as a line comment, or into the

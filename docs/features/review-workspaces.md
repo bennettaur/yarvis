@@ -817,6 +817,40 @@ setting's own flags (such as `--permission-mode auto`) are left out here. If
 Claude Code can't start (it isn't on your shell's `PATH`, say), the tab closes
 rather than leaving a plain shell behind.
 
+### Workspace session
+
+When the PR in front is connected to a Yarvis [workspace](workspaces.md), the
+PR bar has **Workspace session**. It opens that workspace's own agent session
+as a tab, so you can have the agent change code, run tests or push while you
+read the diff. Put it beside a diff with [Side by side](#side-by-side).
+
+It is the same session the Workspaces page shows, not a copy: what you type in
+one shows in the other. It isn't Ask Claude. **Ask Claude** is a separate,
+read-only session over the review checkouts. The workspace session works in the
+workspace's own folder with the permissions you gave it there. Its tab is
+called **Session:** and the workspace's name and is marked **❯**. While the
+session runs, a green bar above it says it can edit files and run commands.
+
+- Closing the tab, or switching to another one, leaves the session running. To
+  end it, close its tab in the workspace.
+- If no session is running, the tab says so and offers **Start session**, which
+  starts your default agent in the workspace. The tab never starts one by
+  itself.
+- A workspace that is still being created, failed to set up or is archived
+  can't start one.
+- **Open workspace** takes you to the workspace, which starts a session when it
+  opens if none is running.
+- Each connected workspace has one tab, so two PRs from the same workspace
+  share it, and PRs from different workspaces get one each. Removing the PR you
+  last opened it from moves the tab to another PR from the same workspace, or
+  closes it when there is none. The session keeps running either way.
+- A terminal has one size at a time. When the session is also open in
+  another window or on another device, it takes the size of whichever one you
+  typed in last.
+
+A PR with no connected workspace doesn't have the button. Use **Start
+workspace** in the PR bar to make one (not for a PR from a fork).
+
 ### Since last review
 
 For a re-review: what the author did since you last looked, without wading
@@ -1003,7 +1037,8 @@ PR.
 Description, reviewers, checks, comments, since last review and the agent tabs
 stay pinned to the left of the strip, in that order, and each one opens once
 per PR: opening it again brings the open tab forward. Files, diffs (**±**),
-since-review files (**Δ**) and commits (**●**) open to the right of them, and
+since-review files (**Δ**), commits (**●**) and
+[workspace sessions](#workspace-session) (**❯**) open to the right of them, and
 also open only once. Opening a file that is already open jumps to the line
 asked for.
 
@@ -1036,6 +1071,8 @@ places. It comes back if the author asks you to review again. It also has:
 
 - **Guided review**, **Story** and **Ask Claude**, which open those tabs (see
   [Guided review](#guided-review), [Story](#story) and [Ask Claude](#ask-claude)).
+- **Workspace session**, when the PR is connected to a workspace, which opens
+  that workspace's agent session (see [Workspace session](#workspace-session)).
 - **⋯**, with **Update checkout**, which fetches the PR's latest commits,
   **Mark reviewed here**, which records the checkout's commit as where you
   last reviewed (see [Since last review](#since-last-review)),

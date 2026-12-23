@@ -271,7 +271,9 @@ Native:
     with the agent's re-review summary, Guided review with its flow
     graph, Story, Verification with the decision panel and Copy as
     Markdown, Flow diagram, Mutation testing, Ask Claude (one read-only
-    session per workspace), and per-file diffs, files and commits.
+    session per workspace), the connected workspace's own agent session
+    (Workspace session in the PR bar), and per-file diffs, files and
+    commits.
   - Diffs and files are native views, split or unified, with syntax
     highlighting. Lines wrap at the window's width, and unchanged
     stretches fold (Show 20 more, Show all, or Whole file). Hover a line

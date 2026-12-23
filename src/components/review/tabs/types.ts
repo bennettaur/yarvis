@@ -26,20 +26,25 @@ export type TabSpec =
    */
   | { kind: "since-file"; prId: string; path: string; from: string }
   /** One of the PR's commits, diffed against its parent; `subject` titles the tab. */
-  | { kind: "commit"; prId: string; sha: string; subject?: string };
+  | { kind: "commit"; prId: string; sha: string; subject?: string }
+  /** The agent session of the Yarvis workspace the PR is connected to. */
+  | { kind: "session"; prId: string; sessionWorkspaceId: string; workspaceName: string };
 
-/** The kinds a PR can have many of, each naming a file or a commit. */
+/** The kinds a PR can have many of, each naming a file, a commit or a session. */
 export type DynamicTabKind = Exclude<TabSpec["kind"], StaticTabKind>;
 
 /**
  * Identity of a tab: opening a spec whose id is already open focuses that tab.
  * The Claude tab is the workspace's, not a PR's: its one session reads every
- * PR, so opening it from any PR's bar brings up the same tab.
+ * PR, so opening it from any PR's bar brings up the same tab. A session tab is
+ * its Yarvis workspace's: two PRs connected to one workspace share a terminal,
+ * and a page can hold only one connection to it.
  */
-export const tabId = (t: TabSpec) =>
-  t.kind === "claude"
-    ? "claude"
-    : `${t.kind}:${t.prId}${"path" in t ? `:${t.path}` : "sha" in t ? `:${t.sha}` : ""}`;
+export const tabId = (t: TabSpec) => {
+  if (t.kind === "claude") return "claude";
+  if (t.kind === "session") return `session:${t.sessionWorkspaceId}`;
+  return `${t.kind}:${t.prId}${"path" in t ? `:${t.path}` : "sha" in t ? `:${t.sha}` : ""}`;
+};
 
 /** One PR's colour as Tailwind classes, written out in full so the build keeps them. */
 export interface PrColor {
