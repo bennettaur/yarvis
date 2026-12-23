@@ -70,8 +70,15 @@ focus, or remove a link. Nothing is created until you press **Add to heads
 down**, which creates the stream the same way the assistant's
 `create_work_stream` tool does. **Discard** drops the proposal.
 
-Ship and watch are saved as a general stream with the kind written at the start
-of its summary.
+The kind decides what is created:
+
+- **Ship** makes a [ship stream](heads-down.md), which needs exactly one GitHub
+  PR among its links. Adding it is refused if an open stream already ships that
+  PR. With no GitHub PR found, Yarvis proposes General instead. Merging and
+  deploying still ask you as they do for any ship stream.
+- **Watch** looks for the focus, or the title when the focus is empty. It is
+  checked every hour and gives up after 7 days.
+- **General** is an ordinary work stream.
 
 ## The Chat tab
 
