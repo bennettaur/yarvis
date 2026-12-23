@@ -453,9 +453,9 @@ Native:
   - PR review: the "Needs review" search and its presets, the
     "Reviewing" lookback, the review models (guided review, line
     questions, the verification report's budget, harness, per-tier
-    OpenCode or Pi models and per-check model and effort, and the
-    "What's changed" summary), how many PRs review prep keeps ready, and
-    mutation testing.
+    OpenCode or Pi models and per-check model and effort, the second
+    opinion, and the "What's changed" summary), how many PRs review prep
+    keeps ready, and mutation testing.
   - Voice: the microphone, kept on this Mac, with Test microphone; the
     speech-to-text and text-to-speech backends, models,
     language and voice, the reference clip, extra request fields, the

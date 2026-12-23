@@ -48,7 +48,7 @@ pub fn with_inputs_and_trust(agent: &str, shared: &str, marker: &str) -> Result<
 }
 
 /// The review agents that take the shared section, by file name.
-const REVIEW_AGENTS: [(&str, &str); 17] = [
+const REVIEW_AGENTS: [(&str, &str); 18] = [
     ("change-summary", review_file!("agents/change-summary.md")),
     ("risk-reviewer", review_file!("agents/risk-reviewer.md")),
     ("change-mapper", review_file!("agents/change-mapper.md")),
@@ -80,6 +80,7 @@ const REVIEW_AGENTS: [(&str, &str); 17] = [
         "improvement-reviewer",
         review_file!("agents/improvement-reviewer.md"),
     ),
+    ("second-opinion", review_file!("agents/second-opinion.md")),
     (
         "approach-reviewer",
         review_file!("agents/approach-reviewer.md"),
@@ -248,7 +249,7 @@ mod tests {
     use super::*;
 
     /// The review agents whose output becomes a section of the review.
-    const SECTION_AGENTS: [&str; 17] = [
+    const SECTION_AGENTS: [&str; 18] = [
         "yarvis-review:change-summary",
         "yarvis-review:change-mapper",
         "yarvis-review:claims-verifier",
@@ -262,6 +263,7 @@ mod tests {
         "yarvis-review:quality-reviewer",
         "yarvis-review:bug-hunter",
         "yarvis-review:improvement-reviewer",
+        "yarvis-review:second-opinion",
         "yarvis-review:approach-reviewer",
         "yarvis-review:flow-diagram",
         "yarvis-review:repo-verifier",
@@ -325,7 +327,7 @@ mod tests {
             .iter()
             .filter(|p| p.starts_with("agents/"))
             .count();
-        assert_eq!(agents, 18);
+        assert_eq!(agents, 19);
         for path in &source_files {
             let shipped = read(&copy.dir.join(path));
             let original = read(&source.join(path));

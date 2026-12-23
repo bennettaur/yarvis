@@ -243,6 +243,7 @@ struct ReviewReportView: View {
                     location(c.path, c.line)
                     alsoIn(c.alsoIn)
                     if !c.detail.isEmpty { Text(c.detail).font(.caption) }
+                    if let opinion = c.secondOpinion { ReviewOpinionNote(ctx: ctx, opinion: opinion) }
                     ReviewPostButtons(ctx: ctx, section: "risk", source: "Risk", title: c.title, detail: c.detail,
                                       severity: nil, path: c.path, line: c.line)
                 }
@@ -317,6 +318,13 @@ struct ReviewReportView: View {
                                                 findings: check.findings)
                         }
                     }
+                    if key == "secondOpinion", let second = report.secondOpinion {
+                        ForEach(second.summary, id: \.self) { text in
+                            Text(text).font(.caption)
+                                .foregroundStyle(text == second.sameModelWarning ? Color.orange : Color.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
                     if key == "malice", let tripwires = report.malice?.tripwires, !tripwires.isEmpty {
                         let omitted = report.malice?.tripwiresOmitted ?? 0
                         ReviewFold(title: "\(tripwires.count + omitted) tripwire\(tripwires.count + omitted == 1 ? "" : "s") to confirm") {
@@ -365,10 +373,33 @@ private struct ReviewCheckFindings: View {
                         }
                     }
                     if !f.detail.isEmpty { Text(f.detail).font(.caption) }
+                    if let opinion = f.secondOpinion { ReviewOpinionNote(ctx: ctx, opinion: opinion) }
                     ReviewPostButtons(ctx: ctx, section: section, source: label, title: f.title, detail: f.detail,
                                       severity: f.severity, path: f.path, line: f.line)
                 }
                 .textSelection(.enabled)
+            }
+        }
+    }
+}
+
+/// The second opinion's verdict on a finding, under the finding itself.
+private struct ReviewOpinionNote: View {
+    let ctx: ReviewReportContext
+    let opinion: FindingOpinion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Chip(text: opinion.label,
+                     color: opinion.verdict == "agree" ? .green : opinion.verdict == "disagree" ? .orange : .secondary)
+                if opinion.sameModel == true {
+                    Text("same model as this check").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text(opinion.reason).font(.caption).foregroundStyle(.secondary)
+            if let path = opinion.path {
+                ReviewPathLink(path: path, line: opinion.line, canOpen: ctx.canOpen(path)) { ctx.open(path, opinion.line) }
             }
         }
     }
