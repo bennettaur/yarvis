@@ -4,8 +4,11 @@
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
+use yarvis_server::features::factory::app_identity::claim_run;
+use yarvis_server::features::factory::steps::lock_run;
 
 use crate::common::features::Api;
+use crate::common::until;
 use crate::factory::{add_repo, no_background_ticks, queue, tick_to_build};
 use crate::issues::offline_workspaces;
 
@@ -69,14 +72,16 @@ async fn the_migration_gives_each_run_one_ticket_holding_its_pr_state() {
                  shipped_head_sha, shipped_base_ref, pr_checked_at, pr_ready_at,
                  approval_review_id, approval_sha, approved_at, app_claimed_until,
                  work_stream_id, work_stream_owned, ship_stage, ship_stage_changed_at, criteria,
-                 paused_at, error)
+                 paused_at, error, created_at, updated_at, finished_at)
              VALUES ($1, 'github_issue', $2, 't', 'b', 'u', $2, $3, $4,
                  now() - interval '1 hour', $5, $2, 'https://github.com/acme/widget/pull/1',
                  'app', 'container', 'primary', now() - interval '2 hours',
                  now() - interval '3 hours', 'PR_1', 'factory-7', 'published', 'shipped', 'main',
                  now() - interval '4 hours', now() - interval '5 hours', 9, 'approved',
                  now() - interval '6 hours', now() - interval '7 hours', $6, true, 'ci',
-                 now() - interval '8 hours', '[\"It works\"]', now(), 'why')",
+                 now() - interval '8 hours', '[\"It works\"]', now(), 'why',
+                 now() - make_interval(days => 20 + $2), now() - make_interval(days => $2),
+                 CASE WHEN $7 THEN now() - make_interval(mins => $2) END)",
         )
         .bind(repo)
         .bind(n as i32 + 1)
@@ -84,6 +89,7 @@ async fn the_migration_gives_each_run_one_ticket_holding_its_pr_state() {
         .bind(stage)
         .bind(workspace)
         .bind(stream)
+        .bind(!matches!(status, "queued" | "building" | "pr_open"))
         .execute(&pool)
         .await
         .unwrap();
@@ -105,7 +111,13 @@ async fn the_migration_gives_each_run_one_ticket_holding_its_pr_state() {
         let moved_stage = matches!(stage, Some("build_queued" | "build" | "pr_review"));
         assert_eq!(ticket["status"], want, "a {status} run at {stage:?}");
         assert_eq!(ticket["repo_id"], json!(repo));
-        assert_eq!(ticket["status_changed_at"], before["stage_changed_at"]);
+        let changed = match &before["finished_at"] {
+            Value::Null => &before["stage_changed_at"],
+            finished => finished,
+        };
+        assert_eq!(&ticket["status_changed_at"], changed);
+        assert_eq!(ticket["created_at"], before["created_at"]);
+        assert_eq!(ticket["updated_at"], before["updated_at"]);
         let mut moved = 0;
         for (column, value) in before.as_object().unwrap() {
             match after.get(column) {
@@ -153,7 +165,19 @@ async fn the_migration_ties_what_is_about_the_pr_to_its_ticket() {
         .await
         .unwrap();
     }
-    for purpose in ["fed_confirm", "gate", "approve_pr", "pr_head_changed"] {
+    let about_the_pr = [
+        "app_checks_failed",
+        "app_head_moved",
+        "app_merge_blocked",
+        "app_merge_refused",
+        "app_pr_unpublished",
+        "approve_pr",
+        "pr_closed",
+        "pr_head_changed",
+        "ship_stalled",
+        "stream_dropped",
+    ];
+    for purpose in about_the_pr.into_iter().chain(["fed_confirm", "gate"]) {
         sqlx::query(
             "INSERT INTO factory_requests (run_id, kind, title, purpose, status)
              VALUES ($1, 'escalation', $2, $2, 'answered')",
@@ -195,19 +219,16 @@ async fn the_migration_ties_what_is_about_the_pr_to_its_ticket() {
             named("refine", None),
         ]
     );
-    assert_eq!(
-        tied("SELECT title, ticket_id FROM factory_requests ORDER BY title").await,
-        [
-            named("approve_pr", Some(ticket)),
-            named("build", Some(ticket)),
-            named("criteria_review", None),
-            named("fed_confirm", None),
-            named("gate", None),
-            named("pr_head_changed", Some(ticket)),
-            named("pr_review", Some(ticket)),
-            named("refine", None),
-        ]
-    );
+    let mut requests: Vec<_> = about_the_pr
+        .into_iter()
+        .chain(["build", "pr_review"])
+        .map(|title| named(title, Some(ticket)))
+        .chain(["criteria_review", "fed_confirm", "gate", "refine"].map(|title| named(title, None)))
+        .collect();
+    requests.sort();
+    let mut found = tied("SELECT title, ticket_id FROM factory_requests").await;
+    found.sort();
+    assert_eq!(found, requests);
     assert_eq!(
         tied("SELECT 'review', ticket_id FROM factory_pr_reviews").await,
         [named("review", Some(ticket))]
@@ -247,4 +268,75 @@ async fn a_runs_reply_lists_its_ticket_beside_the_fields_it_always_had() {
     assert_eq!(ticket["status"], "build", "{body}");
     assert_eq!(ticket["workspaceId"], json!(workspace));
     assert_eq!(ticket["repoId"], json!(repo));
+}
+
+#[tokio::test]
+async fn a_claim_that_waited_on_a_pause_or_a_cancel_is_refused() {
+    for change in [
+        "UPDATE factory_runs SET paused_at = now()",
+        "UPDATE factory_runs SET status = 'cancelled'",
+    ] {
+        let mut api = Api::new().await;
+        let _root = offline_workspaces(&mut api);
+        no_background_ticks(&mut api);
+        let repo = add_repo(&api).await;
+        let run = queue(&api, repo, 7).await.id;
+        tick_to_build(&api, run).await;
+
+        let mut tx = api.db().begin().await.unwrap();
+        lock_run(&mut tx, run).await.unwrap();
+        let pool = api.db().clone();
+        let claim = tokio::spawn(async move { claim_run(&pool, run, "building", 60).await });
+        until("the claim to wait on the lock", async || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(api.db())
+            .await
+            .unwrap()
+            .then_some(())
+        })
+        .await;
+        sqlx::query(change).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(claim.await.unwrap().unwrap(), None, "{change}");
+    }
+}
+
+#[tokio::test]
+async fn a_run_an_older_server_queued_gets_its_ticket_and_starts() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let run = queue(&api, repo, 7).await.id;
+    sqlx::query("DELETE FROM factory_tickets")
+        .execute(api.db())
+        .await
+        .unwrap();
+    tick_to_build(&api, run).await;
+}
+
+#[tokio::test]
+async fn a_ticket_and_its_run_each_take_one_live_step_and_one_open_request() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    queue(&api, repo, 7).await;
+    for insert in [
+        "INSERT INTO factory_steps (run_id, kind) SELECT id, 'refine' FROM factory_runs",
+        "INSERT INTO factory_steps (run_id, ticket_id, kind)
+         SELECT run_id, id, 'build' FROM factory_tickets",
+        "INSERT INTO factory_requests (run_id, kind, title, purpose)
+         SELECT id, 'escalation', 't', 'gate' FROM factory_runs",
+        "INSERT INTO factory_requests (run_id, ticket_id, kind, title, purpose)
+         SELECT run_id, id, 'escalation', 't', 'approve_pr' FROM factory_tickets",
+    ] {
+        sqlx::query(insert).execute(api.db()).await.unwrap();
+        let second = sqlx::query(insert).execute(api.db()).await.unwrap_err();
+        let second = second.into_database_error().unwrap();
+        assert!(second.is_unique_violation(), "{insert}: {second}");
+    }
 }

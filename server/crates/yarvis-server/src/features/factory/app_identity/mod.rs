@@ -361,17 +361,22 @@ async fn locked_workspace(
 /// one server publishes its build or moves its PR on at a time. The claim's
 /// expiry, or `None` when another holds it or the run is paused. Released by
 /// [`release_run`]; a claim that isn't lapses.
-pub(super) async fn claim_run(
+pub async fn claim_run(
     db: &PgPool,
     run_id: Uuid,
     status: &str,
     seconds: i32,
 ) -> sqlx::Result<Option<DateTime<Utc>>> {
+    // Locking the run makes a claim that waited on a cancel or a pause see it.
     sqlx::query_scalar(
-        "UPDATE factory_tickets t SET app_claimed_until = now() + make_interval(secs => $3)
-         FROM factory_runs f
-         WHERE f.id = $1 AND t.run_id = f.id AND f.status = $2
-           AND (f.paused_at IS NULL OR f.status NOT IN ('queued', 'building'))
+        "WITH run AS MATERIALIZED (
+             SELECT id FROM factory_runs
+             WHERE id = $1 AND status = $2
+               AND (paused_at IS NULL OR status NOT IN ('queued', 'building'))
+             FOR UPDATE)
+         UPDATE factory_tickets t SET app_claimed_until = now() + make_interval(secs => $3)
+         FROM run
+         WHERE t.run_id = run.id
            AND (t.app_claimed_until IS NULL OR t.app_claimed_until < now())
          RETURNING t.app_claimed_until",
     )

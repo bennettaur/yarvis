@@ -747,6 +747,16 @@ pub async fn claim_next(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Opti
     )
     .fetch_all(&mut *tx)
     .await?;
+    // An older server on the same database queues runs with no ticket.
+    sqlx::query(
+        "INSERT INTO factory_tickets (run_id, repo_id)
+         SELECT id, repo_id FROM factory_runs f
+         WHERE status = 'queued'
+           AND NOT EXISTS (SELECT 1 FROM factory_tickets t WHERE t.run_id = f.id)
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(&mut *tx)
+    .await?;
     for (id, line_id, snapshot) in queued {
         let cap = admission_cap(lines, line_id.as_deref(), snapshot.as_ref());
         let in_flight = building.get(&line_id).copied().unwrap_or(0);
