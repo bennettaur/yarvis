@@ -7,12 +7,13 @@ import {
   nextestFilter,
   readServerTree,
   type Selection,
+  SHARED_FEATURES,
   selectServerTests,
   serverTree,
 } from "./affected-server-tests.ts";
 
 const SERVER = "server/crates/yarvis-server";
-const MODULES = ["alarms", "chat", "chat_tools", "digest", "todos", "web", "merge_queue"];
+const MODULES = ["alarms", "chat", "chat_tools", "digest", "jobs", "merge_queue", "todos", "web"];
 
 const tree = serverTree(
   new Map([
@@ -22,11 +23,15 @@ const tree = serverTree(
        .nest(
            "/calendar",
            alarms::calendar_router(),
-       )`,
+       )
+       .nest("/notes", notes::ingest_router())`,
     ],
-    [`${SERVER}/src/features/alarms.rs`, ""],
+    [`${SERVER}/src/lib.rs`, "pub notebook: features::notes::State,"],
+    [`${SERVER}/src/features/alarms.rs`, "state.notebook.add();"],
     [`${SERVER}/src/features/chat/mod.rs`, "use super::web::fetch;"],
     [`${SERVER}/src/features/digest/mod.rs`, "use crate::features::{chat::{Turn, web}, todos};"],
+    [`${SERVER}/src/features/jobs/registry.rs`, "use crate::features::*;\nalarms::jobs();"],
+    [`${SERVER}/src/features/notes.rs`, ""],
     [`${SERVER}/src/features/orphan/mod.rs`, ""],
     [`${SERVER}/src/features/todos.rs`, ""],
     [`${SERVER}/src/features/web/mod.rs`, ""],
@@ -35,6 +40,7 @@ const tree = serverTree(
     [`${SERVER}/tests/app/chat.rs`, `#[path = "todos/fixture.rs"]\nmod fixture;`],
     [`${SERVER}/tests/app/chat_tools.rs`, "use crate::digest::Fake;"],
     [`${SERVER}/tests/app/digest.rs`, "use super::todos::seed;"],
+    [`${SERVER}/tests/app/jobs.rs`, `post("/ingest/notes/new");`],
     [`${SERVER}/tests/app/todos.rs`, `api.get("/api/calendar/today"); "tests/fixtures/x.json"`],
     [`${SERVER}/tests/app/web.rs`, `api.get("/api/todos-archive");`],
   ]),
@@ -53,8 +59,8 @@ function traced(selection: Selection): string[] {
     .sort();
 }
 
-function select(...paths: string[]): string[] {
-  return traced(selectServerTests(tree, changed(...paths)));
+function select(path: string, of = tree): string[] {
+  return traced(selectServerTests(of, changed(path)));
 }
 
 describe("selectServerTests", () => {
@@ -72,8 +78,14 @@ describe("selectServerTests", () => {
     expect(select(`${SERVER}/src/features/todos.rs`)).toEqual(["digest", "todos"]);
   });
 
-  it("finds tests that reach a feature only through its routes", () => {
-    expect(select(`${SERVER}/src/features/alarms.rs`)).toEqual(["alarms", "todos"]);
+  it("finds a feature used after a glob import, and tests that call its routes", () => {
+    // jobs has the glob, and the todos tests call /api/calendar.
+    expect(select(`${SERVER}/src/features/alarms.rs`)).toEqual(["alarms", "jobs", "todos"]);
+  });
+
+  it("finds a feature used through its AppState field, and tests that call its /ingest route", () => {
+    // alarms reads the field, and the jobs tests call /ingest/notes.
+    expect(select(`${SERVER}/src/features/notes.rs`)).toEqual(["alarms", "jobs"]);
   });
 
   it("counts a prompt or fixture in a feature's folder as the feature", () => {
@@ -99,7 +111,8 @@ describe("selectServerTests", () => {
   });
 
   it("adds nothing for tests outside the app binary, which always run", () => {
-    expect(select(`${SERVER}/tests/vault.rs`, "server/crates/yarvis-git/tests/git.rs")).toEqual([]);
+    expect(select(`${SERVER}/tests/vault.rs`)).toEqual([]);
+    expect(select("server/crates/yarvis-git/tests/git.rs")).toEqual([]);
   });
 
   it("always runs the safety modules and those named after no feature", () => {
@@ -117,6 +130,7 @@ describe("selectServerTests", () => {
 
   const fullRuns = {
     "shared code": `${SERVER}/src/settings.rs`,
+    "a feature every route relies on": `${SERVER}/src/features/scopes.rs`,
     "the feature list": `${SERVER}/src/features/mod.rs`,
     "an app migration": "server/crates/yarvis-db/migrations/0200_x.sql",
     "a server migration": `${SERVER}/migrations/0006_x.sql`,
@@ -174,13 +188,29 @@ describe("the real server", () => {
   });
 
   // A feature listed here runs the full suite on every change. Add a
-  // tests/app module for it, named after it.
-  it("selects tests for every feature", () => {
+  // tests/app module named after it, or list it in SHARED_FEATURES.
+  it("selects tests for every feature that isn't shared", () => {
     const untested = [...real.features.keys()].filter(
       (feature) =>
+        !SHARED_FEATURES.includes(feature) &&
         selectServerTests(real, changed(`${SERVER}/src/features/${feature}/mod.rs`)).kind !==
-        "modules",
+          "modules",
     );
     expect(untested).toEqual([]);
+  });
+
+  it("names only features that exist in SHARED_FEATURES", () => {
+    expect(SHARED_FEATURES.filter((feature) => !real.features.has(feature))).toEqual([]);
+  });
+
+  // Links that are easy to miss: a glob import, an AppState field and an
+  // /ingest route.
+  it("finds uses that no plain import shows", () => {
+    expect(select(`${SERVER}/src/features/digest/mod.rs`, real)).toContain("jobs");
+    expect(select(`${SERVER}/src/features/heads_down/mod.rs`, real)).toContain("workspaces_poller");
+    const activity = selectServerTests(real, changed(`${SERVER}/src/features/activity/mod.rs`));
+    expect(activity.kind === "modules" && [...activity.modules.keys()]).toContain(
+      "attention_ingest",
+    );
   });
 });

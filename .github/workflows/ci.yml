@@ -31,9 +31,10 @@ env:
 jobs:
   # Which self-contained folders a pull request or push touches, so the jobs
   # for the native apps and the two Rust workspaces run only when their own
-  # folder (or this workflow) changed. Neither Rust workspace depends on the
-  # other or includes files from outside its folder. Nightly and manual runs
-  # run everything.
+  # folder (or this workflow) changed. The server job also runs when the scripts
+  # that pick its tests did. Neither Rust workspace depends on the other. The
+  # server embeds some of docs/, and the end-to-end job's build fails when one
+  # of those pages is missing. Nightly and manual runs run everything.
   changes:
     name: Changed folders
     runs-on: ubuntu-latest
@@ -68,9 +69,9 @@ jobs:
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
           if [ -n "$base" ]; then
-            changed="$(git diff --name-only --no-renames "$base" HEAD)"
+            changed="$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)"
           fi
-          for entry in macos:apps/macos/ android:apps/android/ tauri:src-tauri/ 'server:(server/|scripts/affected-)'; do
+          for entry in macos:apps/macos/ android:apps/android/ tauri:src-tauri/ 'server:(server/|scripts/affected-(server-)?tests\.ts$)'; do
             name="${entry%%:*}"
             folder="${entry#*:}"
             if [ -z "$base" ] ||
@@ -141,9 +142,10 @@ jobs:
       - name: Run frontend tests
         env:
           BASE: ${{ needs.changes.outputs.base }}
+        # If the fetch fails, the script finds no base and runs everything.
         run: |
           if [ -n "$BASE" ]; then git fetch --no-tags --depth=1 origin "$BASE" || true; fi
-          bun run test:affected frontend --base "$BASE"
+          bun run scripts/affected-tests.ts frontend --base "$BASE"
 
   turn-server-test:
     name: Turn detector tests
@@ -361,7 +363,7 @@ jobs:
           BASE: ${{ needs.changes.outputs.base }}
         run: |
           if [ -n "$BASE" ]; then git fetch --no-tags --depth=1 origin "$BASE" || true; fi
-          bun run test:affected server --base "$BASE"
+          bun run scripts/affected-tests.ts server --base "$BASE"
       - name: cargo test --doc
         working-directory: server
         run: cargo test --workspace --doc

@@ -8,12 +8,15 @@
  * A changed feature (`src/features/<name>`) runs the `tests/app` modules that:
  * - are named after it (`factory_steps` for `factory`),
  * - are named after a feature that uses it directly, or
- * - use it themselves, in Rust or through its routes.
+ * - use it themselves.
+ *
+ * Using a feature means naming it in a Rust path, reading its field on
+ * `AppState`, or, for a test, calling its routes.
  *
  * It stops at direct users because the features depend on each other in a
  * loop: following users of users selects nearly every feature for any change.
  * The nightly full run covers what that misses. A changed file that isn't in a
- * feature or a test runs everything.
+ * feature or a test runs everything, and so does a shared feature.
  */
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -22,6 +25,7 @@ import { join } from "node:path";
 const SERVER = "server/crates/yarvis-server/";
 const FEATURES = `${SERVER}src/features/`;
 const APP_TESTS = `${SERVER}tests/app/`;
+const APP_STATE = `${SERVER}src/lib.rs`;
 
 /** Paths outside `server/` that decide how its tests are run. */
 const SELECTION_FILES = [
@@ -30,16 +34,28 @@ const SELECTION_FILES = [
   "scripts/affected-server-tests.ts",
 ];
 
+/**
+ * Folders and files among the features that every feature relies on, so a
+ * change to one runs everything. Most are wired in for all routes at once,
+ * where no feature names them.
+ */
+export const SHARED_FEATURES = ["core", "fencing", "lib", "scopes", "settings", "startup"];
+
 /** `tests/app` modules that run on every change to the server, and why. */
 export const ALWAYS_RUN: Record<string, string> = {
   // Safety checks: a change anywhere can weaken these without naming them.
   mcp_approvals: "tool approvals",
+  heads_down_policy: "what heads-down may approve on its own",
   signed_approvals: "approvals signed with a security key",
   agent_runs: "the lockdown and sandbox on headless agent runs",
   core: "secret writes and the check on which harness may start",
   factory_isolation: "locked and container builds",
   factory_container_wiring: "a container build's code never opens on the host",
   session_listener: "session routes stay off the main listener",
+  attention_ingest: "the token check on session routes",
+  mcp_server: "which tools a session's token reaches",
+  factory_app_identity: "locked builds and signed approvals on GitHub App repos",
+  workspaces_sessions: "session tokens, hooks and planted git config",
   // Named after no feature.
   merge_queue: "covers several features",
   provider_context: "covers several features",
@@ -62,8 +78,10 @@ export interface ServerTree {
   features: Map<string, string>;
   /** Text of each `tests/app` module's files, joined, by module name. */
   modules: Map<string, string>;
-  /** Paths under `/api` that `features/mod.rs` hands to each feature. */
+  /** Paths `features/mod.rs` hands to each feature, below `/api` or `/ingest`. */
   routes: Map<string, string[]>;
+  /** Fields of `AppState` that hold each feature's state. */
+  stateFields: Map<string, string[]>;
 }
 
 /** Builds a tree from Rust files, by path from the repo root. */
@@ -71,7 +89,7 @@ export function serverTree(files: Map<string, string>): ServerTree {
   const features = new Map<string, string>();
   const modules = new Map<string, string>();
   const main = files.get(`${APP_TESTS}main.rs`) ?? "";
-  for (const [, name] of main.matchAll(/^mod (\w+);/gm)) {
+  for (const [, name] of main.matchAll(/^(?:pub(?:\(\w+\))? )?mod (\w+);/gm)) {
     if (name !== "common") modules.set(name, "");
   }
   for (const [path, text] of files) {
@@ -88,11 +106,16 @@ export function serverTree(files: Map<string, string>): ServerTree {
   for (const [, route, name] of router.matchAll(/\.nest\(\s*"(\/[^"]+)",\s*(\w+)::/g)) {
     routes.set(name, [...(routes.get(name) ?? []), route]);
   }
-  return { features, modules, routes };
+  const stateFields = new Map<string, string[]>();
+  const state = files.get(APP_STATE) ?? "";
+  for (const [, field, name] of state.matchAll(/pub (\w+): features::(\w+)::/g)) {
+    stateFields.set(name, [...(stateFields.get(name) ?? []), field]);
+  }
+  return { features, modules, routes, stateFields };
 }
 
 export function readServerTree(root: string): ServerTree {
-  const files = new Map<string, string>();
+  const files = new Map([[APP_STATE, readFileSync(join(root, APP_STATE), "utf8")]]);
   for (const folder of [FEATURES, APP_TESTS]) {
     for (const name of readdirSync(join(root, folder), { recursive: true, encoding: "utf8" })) {
       if (name.endsWith(".rs")) {
@@ -130,11 +153,15 @@ export function featureNamedBy(module: string, tree: ServerTree): string | null 
 
 /**
  * Names that come right after one of `parents` in Rust paths:
- * `features::chat::x` and `features::{chat::x, web}`.
+ * `features::chat::x` and `features::{chat::x, web}`. After a glob import
+ * (`features::*`), every name that starts a path counts.
  */
 function namesUnder(text: string, parents: string[]): Set<string> {
   const names = new Set<string>();
-  const start = new RegExp(`\\b(?:${parents.join("|")})::(?:(\\w+)|\\{)`, "g");
+  if (new RegExp(`\\b(?:${parents.join("|")})::\\*`).test(text)) {
+    for (const [, name] of text.matchAll(/\b(\w+)::/g)) names.add(name);
+  }
+  const start = new RegExp(`\\b(?:${parents.join("|")})::(?:super::)*(?:(\\w+)|\\{)`, "g");
   for (const match of text.matchAll(start)) {
     if (match[1]) {
       names.add(match[1]);
@@ -158,20 +185,25 @@ function namesUnder(text: string, parents: string[]): Set<string> {
 
 /** The modules a changed feature can affect. */
 function modulesForFeature(feature: string, tree: ServerTree): Map<string, string> {
+  const fields = (tree.stateFields.get(feature) ?? []).map(
+    (field) => new RegExp(`\\bstate\\s*\\.\\s*${field}\\b`),
+  );
+  const uses = (text: string, parents: string[]) =>
+    namesUnder(text, parents).has(feature) || fields.some((f) => f.test(text));
   const users = new Set<string>();
   for (const [name, text] of tree.features) {
     // Features reach each other through `super::` as well.
-    if (name !== feature && namesUnder(text, ["features", "super"]).has(feature)) users.add(name);
+    if (name !== feature && uses(text, ["features", "super"])) users.add(name);
   }
   const routes = (tree.routes.get(feature) ?? []).map(
-    (route) => new RegExp(`/api${route}(?![\\w-])`),
+    (route) => new RegExp(`/(?:api|ingest)${route}(?![\\w-])`),
   );
   const selected = new Map<string, string>();
   for (const [module, text] of tree.modules) {
     const named = featureNamedBy(module, tree);
     if (named === feature) selected.set(module, `tests ${feature}`);
     else if (named && users.has(named)) selected.set(module, `${named} uses ${feature}`);
-    else if (namesUnder(text, ["features"]).has(feature) || routes.some((r) => r.test(text))) {
+    else if (uses(text, ["features"]) || routes.some((r) => r.test(text))) {
       selected.set(module, `calls ${feature}`);
     }
   }
@@ -204,8 +236,10 @@ function modulesForTestFile(path: string, module: string, tree: ServerTree): Map
 function modulesForFile(path: string, tree: ServerTree): Map<string, string> | null {
   if (path.startsWith(FEATURES)) {
     const feature = topName(path, FEATURES);
-    if (!tree.features.has(feature)) return null;
+    // features/mod.rs and loose files belong to no feature.
+    if (!tree.features.has(feature) || SHARED_FEATURES.includes(feature)) return null;
     const selected = modulesForFeature(feature, tree);
+    // With no test to point at, run everything rather than pass untested.
     return selected.size > 0 ? selected : null;
   }
   if (path.startsWith(APP_TESTS)) {
@@ -217,14 +251,14 @@ function modulesForFile(path: string, tree: ServerTree): Map<string, string> | n
     return new Map(readers.map(([module]) => [module, "reads tests/fixtures"]));
   }
   // The server's other test binaries, and every other crate's tests.
-  const alwaysRunTests = [/^server\/crates\/yarvis-server\/tests\/\w+\.rs$/];
-  if (!path.startsWith(SERVER)) alwaysRunTests.push(/^server\/crates\/[\w-]+\/tests\//);
-  return alwaysRunTests.some((tests) => tests.test(path)) ? new Map() : null;
+  const otherBinary = /^server\/crates\/yarvis-server\/tests\/\w+\.rs$/.test(path);
+  const otherCrate = !path.startsWith(SERVER) && /^server\/crates\/[\w-]+\/tests\//.test(path);
+  return otherBinary || otherCrate ? new Map() : null;
 }
 
 export function selectServerTests(tree: ServerTree, changes: Change[]): Selection {
-  const selection = changes.find((c) => SELECTION_FILES.includes(c.path));
-  if (selection) return { kind: "full", reason: `${selection.path} changed` };
+  const selector = changes.find((c) => SELECTION_FILES.includes(c.path));
+  if (selector) return { kind: "full", reason: `${selector.path} changed` };
 
   const inServer = changes.filter((c) => c.path.startsWith("server/"));
   if (inServer.length === 0) return { kind: "none" };

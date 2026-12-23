@@ -112,8 +112,8 @@ bun run test:affected             # the tests your change can reach, in every
                                   #   suite it touches: frontend, server,
                                   #   src-tauri and the Mac app. Use this while
                                   #   working and before a PR. Name a suite to
-                                  #   run one (`server`); `--all` runs
-                                  #   everything. The server's need
+                                  #   run one (`server`); `--all` runs every
+                                  #   test in them. The server's need
                                   #   TEST_DATABASE_URL and cargo-nextest
 bun run test                      # every frontend test (src/, happy-dom) +
                                   #   the dev-script tests (scripts/)
@@ -152,8 +152,9 @@ locally), and the Rust and native
 app jobs run only when their own folder (`src-tauri/`, `server/`,
 `apps/macos/`, `apps/android/`) changed. A nightly run of the same workflow
 runs everything. A file that frontend tests read from
-disk rather than import is invisible to that selection. Add it to the suite's
-`fullRunOn` list in `scripts/affected-tests.ts`. A server test module in
+disk rather than import is invisible to that selection. Add the test to
+`alwaysRun` in `scripts/affected-tests.ts`, or the file to `fullRunOn` if it
+affects every test. A server test module in
 `tests/app` is selected by its name, so name a new one after its feature
 (`factory_steps`); `scripts/affected-server-tests.test.ts` fails otherwise.
 Every job in it runs on a read-only `GITHUB_TOKEN` — ci.yml
@@ -194,13 +195,14 @@ report there and leaves the fixes to the author.
 1. Before pushing, run the checks for what you touched: `bun run check`,
    `bun run typecheck` and `bun run test:affected` (its server tests need
    `TEST_DATABASE_URL`; see Commands). Leave the full suites to CI's nightly
-   run.
+   run. It doesn't cover `apps/android`: run the Gradle command in its README.
 2. Push and open the PR, then wait for CI with `gh pr checks <N> --watch`.
 3. If a check fails, read the failure before changing anything:
    `gh run view <run-id> --log-failed`. Then work out whose failure it is:
    - Caused by the PR: fix it, push, and go back to step 2.
    - A test unrelated to the PR's change: check whether it also fails on
-     `main` (`gh run list --workflow ci.yml --branch main`) and run that file
+     `main` (`gh run list --workflow ci.yml --branch main --event schedule`,
+     since only the nightly runs every test) and run that file
      locally, both on its own and in the file order the CI log shows. A test
      that passes locally but fails on CI is usually a stub leaking from an
      earlier file or a fixed delay (see the testing conventions below). Fix it in

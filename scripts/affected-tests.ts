@@ -16,7 +16,7 @@
  * file's imports (text imports of docs included) and runs the ones that reach
  * a changed file. It can't see a change that reaches tests another way: the
  * preload, dependencies, or test config. A change to any path in a suite's
- * `fullRunOn` runs the whole suite instead. Tests that read repo files from
+ * `fullRunOn`, or a deleted source file, runs the whole suite instead. Tests that read repo files from
  * disk or scan the source tree are in `alwaysRun`, since no import links them
  * to what they check.
  *
@@ -75,6 +75,8 @@ export const SUITES: Record<string, Suite> = {
       "./src/omni/prompt.test.ts",
       // Reads the approval key file and the workflow that uses it.
       "./scripts/approvals/approval.test.ts",
+      // Checks that the docs pages the demo site links to exist.
+      "./demo/buildSite.test.ts",
       // Checks the server's features and test modules against the selection.
       "./scripts/affected-server-tests.test.ts",
     ],
@@ -82,12 +84,18 @@ export const SUITES: Record<string, Suite> = {
 };
 
 /** The first changed file that means the whole suite has to run, or `null`. */
-export function fullRunTrigger(suite: Suite, changed: string[]): string | null {
-  return (
-    changed.find((file) =>
-      suite.fullRunOn.some((path) => (path.endsWith("/") ? file.startsWith(path) : file === path)),
-    ) ?? null
+export function fullRunTrigger(suite: Suite, changes: Change[]): string | null {
+  const trigger = changes.find(
+    ({ path: file, deleted }) =>
+      suite.fullRunOn.some((path) =>
+        path.endsWith("/") ? file.startsWith(path) : file === path,
+      ) ||
+      // Bun can't follow an import to a file that's gone.
+      (deleted &&
+        !/\.test\.tsx?$/.test(file) &&
+        suite.roots.some((root) => file.startsWith(`${root.slice(2)}/`))),
   );
+  return trigger?.path ?? null;
 }
 
 /** Suites that run whole when anything in their folder changed. */
@@ -99,7 +107,9 @@ const FOLDER_SUITES: Record<string, { cwd: string; command: string[]; platform?:
 const SUITE_NAMES = [...Object.keys(SUITES), "server", ...Object.keys(FOLDER_SUITES)];
 
 function git(args: string[]): string {
-  const result = spawnSync("git", args, { encoding: "utf8" });
+  const result = spawnSync("git", ["-c", "core.quotePath=false", ...args], {
+    encoding: "utf8",
+  });
   if (result.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
   }
@@ -177,10 +187,7 @@ function run(command: string[], cwd: string): boolean {
 
 function runBunSuite(name: string, base: string | null, changes: Change[]): boolean {
   const suite = SUITES[name];
-  const trigger = fullRunTrigger(
-    suite,
-    changes.map((change) => change.path),
-  );
+  const trigger = fullRunTrigger(suite, changes);
   if (base === null || trigger) {
     console.info(`${name}: running the whole suite${trigger ? `, since ${trigger} changed` : ""}.`);
     return run([process.execPath, "test", ...suite.roots], suite.cwd);

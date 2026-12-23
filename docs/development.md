@@ -89,7 +89,7 @@ can reach:
 bun run test:affected                 # every suite the change touches
 bun run test:affected server          # one suite: frontend, server, tauri or macos
 bun run test:affected --base HEAD~1   # changes since another commit
-bun run test:affected --all           # everything
+bun run test:affected --all           # every test in those suites
 ```
 
 It compares your working tree with where your branch left `origin/main`, and
@@ -106,11 +106,15 @@ prints what it picked and why. The server's tests need `TEST_DATABASE_URL`
   and PTY tests always run. Only `tests/app`, where nearly all the time goes,
   is narrowed. A changed feature (`src/features/<name>`) runs the `tests/app`
   modules named after it, those named after a feature that uses it directly,
-  and those that call it. A few safety modules always run (`ALWAYS_RUN` in
+  and those that call it. The safety modules always run (`ALWAYS_RUN` in
   `scripts/affected-server-tests.ts`). Everything runs for a change the script
   can't trace to a feature: a migration, another crate, code outside
-  `src/features`, `Cargo.lock`, the test helpers, or a deleted file.
+  `src/features`, `Cargo.lock`, the test helpers, or a deleted file. It also
+  does for the few features the rest rely on (`SHARED_FEATURES`).
 - **src-tauri and the Mac app:** the whole suite, when that folder changed.
+
+It doesn't run the Android app's tests (`apps/android/README.md`), the
+end-to-end test or the voice turn tests.
 
 The server's features depend on each other in a loop, so the script stops at
 direct users rather than selecting nearly everything. A change can still break
@@ -203,7 +207,8 @@ the same for what it changed since the commit main was at before. If that
 commit can't be fetched, everything runs.
 
 Whole jobs are gated by folder too: the `src-tauri` jobs (fmt, clippy, tests)
-run only when `src-tauri/` changed, the server job only when `server/` did, and
+run only when `src-tauri/` changed, the server job only when `server/` or the
+scripts that pick its tests did, and
 the native macOS and Android app jobs work the same way for `apps/macos/` and
 `apps/android/`. `cargo audit` always runs, since a new advisory doesn't need a
 code change.
