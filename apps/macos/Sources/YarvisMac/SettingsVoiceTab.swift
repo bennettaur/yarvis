@@ -24,6 +24,7 @@ struct SettingsVoiceTab: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
+            MicrophoneSettings()
             SettingsCard {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                     GridRow {

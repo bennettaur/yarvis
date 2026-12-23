@@ -22,8 +22,8 @@ use super::service::{
 };
 use super::ship::{
     PrStateCheck, ReviewGateInput, ShipSettings, ShipUpdateError, ShipUpdateInput,
-    ShipUpdateOptions, github_pr_state_check, initial_ship, parse_ship_pr, ship_next_action,
-    update_ship_stage,
+    ShipUpdateOptions, github_pr_state_check, initial_ship, open_ship_stream_for, parse_ship_pr,
+    ship_next_action, update_ship_stage,
 };
 use super::types::{
     PrProvider, ReviewGateResult, ShipStage, ShipStageOutcome, TicketProvider, WorkStreamKind,
@@ -652,12 +652,7 @@ fn create(ctx: Ctx) -> Arc<dyn Tool> {
                 provider: PrProvider::Github,
                 url: pr.url.clone(),
             };
-            let existing = find_streams_linked_to(&db, &pr_ref)
-                .await
-                .map_err(failed)?
-                .into_iter()
-                .find(|s| s.ship.is_some() && s.status.is_open());
-            if let Some(existing) = existing {
+            if let Some(existing) = open_ship_stream_for(&db, &pr).await.map_err(failed)? {
                 return Ok(json!({
                     "error": format!("stream {} is already shipping that PR", existing.id),
                     "id": existing.id,

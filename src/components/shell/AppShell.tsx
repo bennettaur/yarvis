@@ -10,9 +10,9 @@ import TopBar from "./TopBar";
 import { useShortcutHints } from "./useShortcutHints";
 
 /**
- * Full-viewport desktop shell: a slim left icon rail, a thin top bar, and a
- * full-bleed content region that owns its own scroll. Replaces the old
- * centered, max-width card column.
+ * Full-viewport desktop shell: a slim left icon rail, a thin top bar, a
+ * full-bleed content region that owns its own scroll, and the attention bar on
+ * the right. Replaces the old centered, max-width card column.
  *
  * The shell also hosts find-on-page (Cmd+F), scoped to the content region so a
  * search runs over the view the user is looking at rather than the nav chrome,
@@ -23,20 +23,28 @@ export default function AppShell({
   onTabChange,
   onOpenOmniChat,
   onOpenClipboard,
-  onOpenAttention,
+  attentionBarOpen,
+  onToggleAttentionBar,
   onOpenSetupGuide,
   onStartTour,
   attentionPending,
+  attentionBar,
+  floating,
   children,
 }: {
   tab: Tab;
   onTabChange: (tab: Tab) => void;
   onOpenOmniChat: () => void;
   onOpenClipboard: () => void;
-  onOpenAttention: () => void;
+  attentionBarOpen: boolean;
+  onToggleAttentionBar: () => void;
   onOpenSetupGuide: () => void;
   onStartTour: () => void;
   attentionPending: boolean;
+  /** The sidebar on the right, beside the page. */
+  attentionBar: React.ReactNode;
+  /** Pop-ups stacked in the page's bottom right corner, clear of the attention bar. */
+  floating: React.ReactNode;
   children: React.ReactNode;
 }) {
   const contentRef = useRef<HTMLElement>(null);
@@ -70,14 +78,26 @@ export default function AppShell({
         showHints={showHints}
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar title={tabLabel(tab)} onOpenAttention={onOpenAttention}>
+        <TopBar
+          title={tabLabel(tab)}
+          attentionBarOpen={attentionBarOpen}
+          onToggleAttentionBar={onToggleAttentionBar}
+        >
           <ApprovalsLock />
         </TopBar>
-        <main ref={contentRef} className="min-h-0 flex-1 overflow-hidden">
-          {children}
-        </main>
+        <div className="relative flex min-h-0 flex-1">
+          <div className="relative min-w-0 flex-1">
+            <main ref={contentRef} className="h-full overflow-hidden">
+              {children}
+            </main>
+            <FindBar find={find} />
+            <div className="absolute right-4 bottom-4 z-40 flex w-96 max-w-[92%] flex-col gap-2">
+              {floating}
+            </div>
+          </div>
+          {attentionBar}
+        </div>
       </div>
-      <FindBar find={find} />
       <ShortcutsOverlay open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );

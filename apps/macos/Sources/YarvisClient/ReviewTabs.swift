@@ -12,6 +12,8 @@ public struct ReviewTabSpec: Codable, Sendable, Hashable, Identifiable {
         case diff, file
         case sinceFile = "since-file"
         case commit
+        /// The agent session of the Yarvis workspace the PR is connected to.
+        case session
 
         /// Static tabs sit at the left of each strip in this order.
         public static let staticOrder: [Kind] = [
@@ -37,6 +39,7 @@ public struct ReviewTabSpec: Codable, Sendable, Hashable, Identifiable {
             case .file: return "File"
             case .sinceFile: return "Since review"
             case .commit: return "Commit"
+            case .session: return "Session"
             }
         }
     }
@@ -50,21 +53,27 @@ public struct ReviewTabSpec: Codable, Sendable, Hashable, Identifiable {
     /// commit.
     public var sha: String?
     public var subject: String?
+    /// session: the Yarvis workspace whose session it shows.
+    public var sessionWorkspaceId: String?
+    public var workspaceName: String?
     /// diff and file: the line to bring into view. Reopening the tab with a
     /// line bumps `revealNonce`, so the same line scrolls into view again.
     public var revealLine: Int?
     public var revealNonce: Int?
 
-    private enum CodingKeys: String, CodingKey { case kind, prId, path, from, sha, subject }
+    private enum CodingKeys: String, CodingKey { case kind, prId, path, from, sha, subject, sessionWorkspaceId, workspaceName }
 
     public init(kind: Kind, prId: String, path: String? = nil, from: String? = nil, sha: String? = nil,
-                subject: String? = nil, revealLine: Int? = nil, revealNonce: Int? = nil) {
+                subject: String? = nil, sessionWorkspaceId: String? = nil, workspaceName: String? = nil,
+                revealLine: Int? = nil, revealNonce: Int? = nil) {
         self.kind = kind
         self.prId = prId
         self.path = path
         self.from = from
         self.sha = sha
         self.subject = subject
+        self.sessionWorkspaceId = sessionWorkspaceId
+        self.workspaceName = workspaceName
         self.revealLine = revealLine
         self.revealNonce = revealNonce
     }
@@ -85,9 +94,16 @@ public struct ReviewTabSpec: Codable, Sendable, Hashable, Identifiable {
         ReviewTabSpec(kind: .commit, prId: prId, sha: sha, subject: subject)
     }
 
+    public static func session(prId: String, workspaceId: String, workspaceName: String) -> ReviewTabSpec {
+        ReviewTabSpec(kind: .session, prId: prId, sessionWorkspaceId: workspaceId, workspaceName: workspaceName)
+    }
+
     /// The tab's identity: a spec is open at most once across both groups.
+    /// A session tab is its Yarvis workspace's, so PRs connected to the same
+    /// workspace share one.
     public var id: String {
         if kind == .claude { return "claude" }
+        if kind == .session { return "session:\(sessionWorkspaceId ?? "")" }
         var id = "\(kind.rawValue):\(prId)"
         if let path { id += ":\(path)" } else if let sha { id += ":\(sha)" }
         return id
@@ -100,6 +116,8 @@ public struct ReviewTabSpec: Codable, Sendable, Hashable, Identifiable {
         case .commit:
             let short = String((sha ?? "").prefix(7))
             return subject.map { "\(short) \($0)" } ?? short
+        case .session:
+            return "Session: \(workspaceName ?? "")"
         default:
             return kind.label
         }
@@ -110,6 +128,7 @@ public struct ReviewTabSpec: Codable, Sendable, Hashable, Identifiable {
         case .diff, .file: return path ?? title
         case .sinceFile: return "\(path ?? "") — since your review at \(String((from ?? "").prefix(7)))"
         case .commit: return subject.map { "\(sha ?? "") — \($0)" } ?? (sha ?? "")
+        case .session: return "The agent session of the “\(workspaceName ?? "")” workspace"
         default: return title
         }
     }

@@ -1,9 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fullRunTrigger, SUITES } from "./affected-tests.ts";
+import { fullRunTrigger, parseArgs, parseNameStatus, SUITES } from "./affected-tests.ts";
 
 const ROOT = join(import.meta.dir, "..");
+
+function changed(paths: string[], deleted = false) {
+  return paths.map((path) => ({ path, deleted }));
+}
 
 describe("SUITES", () => {
   it("hands bun test the same paths as the full frontend run", () => {
@@ -21,7 +25,7 @@ describe("SUITES", () => {
 
   it("runs every suite in full when the selection itself changes", () => {
     for (const suite of Object.values(SUITES)) {
-      expect(fullRunTrigger(suite, ["scripts/affected-tests.ts"])).toBe(
+      expect(fullRunTrigger(suite, changed(["scripts/affected-tests.ts"]))).toBe(
         "scripts/affected-tests.ts",
       );
     }
@@ -30,22 +34,67 @@ describe("SUITES", () => {
 
 describe("fullRunTrigger", () => {
   it("leaves an ordinary source change to bun's import tracing", () => {
-    expect(fullRunTrigger(SUITES.frontend, ["src/lib/chat.ts", "docs/x.md"])).toBeNull();
+    expect(fullRunTrigger(SUITES.frontend, changed(["src/lib/chat.ts", "docs/x.md"]))).toBeNull();
   });
 
   it("runs everything when the lockfile changes", () => {
-    expect(fullRunTrigger(SUITES.frontend, ["src/App.tsx", "bun.lock"])).toBe("bun.lock");
+    expect(fullRunTrigger(SUITES.frontend, changed(["src/App.tsx", "bun.lock"]))).toBe("bun.lock");
   });
 
   it("matches a folder entry against anything inside it", () => {
-    expect(fullRunTrigger(SUITES.frontend, ["src/test/setup.ts"])).toBe("src/test/setup.ts");
+    expect(fullRunTrigger(SUITES.frontend, changed(["src/test/setup.ts"]))).toBe(
+      "src/test/setup.ts",
+    );
   });
 
   it("matches a folder entry only inside that folder", () => {
-    expect(fullRunTrigger(SUITES.frontend, ["src/testing/x.ts", "src/test-utils.ts"])).toBeNull();
+    expect(
+      fullRunTrigger(SUITES.frontend, changed(["src/testing/x.ts", "src/test-utils.ts"])),
+    ).toBeNull();
+  });
+
+  it("runs everything for a deleted source file, but not a deleted test or doc", () => {
+    const trigger = (path: string) => fullRunTrigger(SUITES.frontend, changed([path], true));
+    expect(trigger("src/lib/chat.ts")).toBe("src/lib/chat.ts");
+    expect(trigger("src/lib/chat.test.ts")).toBeNull();
+    expect(trigger("server/crates/x.rs")).toBeNull();
   });
 
   it("matches a file entry exactly, not as a prefix", () => {
-    expect(fullRunTrigger(SUITES.frontend, ["tsconfig.json.bak"])).toBeNull();
+    expect(fullRunTrigger(SUITES.frontend, changed(["tsconfig.json.bak"]))).toBeNull();
+  });
+});
+
+describe("parseNameStatus", () => {
+  it("marks only deleted files as deleted", () => {
+    expect(parseNameStatus("M\tsrc/a.ts\nA\tsrc/b c.ts\nD\tsrc/d.ts")).toEqual([
+      { path: "src/a.ts", deleted: false },
+      { path: "src/b c.ts", deleted: false },
+      { path: "src/d.ts", deleted: true },
+    ]);
+  });
+});
+
+describe("parseArgs", () => {
+  it("runs every suite when none is named", () => {
+    expect(parseArgs([]).suites).toEqual(["frontend", "server", "tauri", "macos"]);
+  });
+
+  it("takes suites and a base in any order", () => {
+    expect(parseArgs(["--base", "HEAD~1", "server"])).toEqual({
+      suites: ["server"],
+      all: false,
+      base: "HEAD~1",
+    });
+  });
+
+  it("keeps an empty base apart from none, since it means run everything", () => {
+    expect(parseArgs(["--base", ""]).base).toBe("");
+    expect(parseArgs([]).base).toBeUndefined();
+  });
+
+  it("rejects an unknown suite and a missing base", () => {
+    expect(() => parseArgs(["sever"])).toThrow("usage");
+    expect(() => parseArgs(["--base"])).toThrow("--base needs a git ref");
   });
 });

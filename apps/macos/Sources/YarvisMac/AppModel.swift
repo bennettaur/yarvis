@@ -94,8 +94,13 @@ final class AppModel {
     var section: Section = Section(rawValue: UserDefaults.standard.string(forKey: "section") ?? "") ?? .chat {
         didSet { UserDefaults.standard.set(section.rawValue, forKey: "section") }
     }
-    /// The attention panel, which slides in from the bell like the web UI's.
-    var attentionOpen = false
+    /// The attention bar beside the page, open until the user collapses it, as on the web.
+    var attentionOpen = UserDefaults.standard.bool(forKey: "attention.barOpen") {
+        didSet {
+            UserDefaults.standard.set(attentionOpen, forKey: "attention.barOpen")
+            if attentionOpen { attention?.clearToasts() }
+        }
+    }
     /// A code prompt is up while this is set; the sheet resumes it.
     var codeRequest: CheckedContinuation<String?, Never>?
 

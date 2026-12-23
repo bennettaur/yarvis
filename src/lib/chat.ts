@@ -51,7 +51,7 @@ export interface ChatSession {
  * Telegram-originated messages and record the sender.
  */
 export interface ChatMessageMetadata {
-  source?: "telegram" | "voice" | "browser" | "scheduled-task";
+  source?: "telegram" | "voice" | "browser" | "meeting" | "scheduled-task";
   telegramUserId?: number;
   telegramUsername?: string;
   telegramFirstName?: string;
@@ -105,6 +105,8 @@ export function messageLabel(role: string, metadata?: ChatMessageMetadata | null
   // than typed, so a word that looks wrong probably was misheard.
   if (metadata?.source === "voice") return `${role} · spoken`;
   if (metadata?.source === "browser") return `${role} · Chrome`;
+  // Captured from a tab: anyone in the meeting may have said it.
+  if (metadata?.source === "meeting") return "Meeting";
   // Stored with the user role, but the assistant wrote it for itself.
   if (metadata?.source === "scheduled-task") return "Yarvis · scheduled task";
   if (metadata?.source === "telegram") {

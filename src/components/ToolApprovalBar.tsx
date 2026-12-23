@@ -1,7 +1,7 @@
 import { CheckIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { PendingApproval } from "../lib/chat";
-import { AUTO_OPEN_ARMING_MS } from "./attention/PermissionRequestModal";
+import { AUTO_OPEN_ARMING_MS } from "../lib/useArmed";
 import { Button } from "./ui/button";
 
 /** How long a newly promoted call is immune to the keyboard shortcuts (ms). */

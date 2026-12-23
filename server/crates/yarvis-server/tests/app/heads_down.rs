@@ -465,6 +465,124 @@ mod the_loop {
     }
 
     #[tokio::test]
+    async fn does_nothing_on_a_merge_or_attention_while_heads_down_mode_is_off() {
+        let api = Api::new().await;
+        let (run, _) = counting(10);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.wake_for_merge().await;
+        l.wake_for_attention().await;
+        assert!(delays(&scheduled).is_empty());
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn wakes_for_a_merge_at_once_then_delays_one_inside_the_shortest_sleep() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let (run, _) = counting(60);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.wake_for_merge().await;
+        assert_eq!(delays(&scheduled), vec![StdDuration::ZERO]);
+        // The woken pass sleeps an hour; a second merge cuts that to the end
+        // of the first wake's window rather than waking now or being dropped.
+        l.cycle().await;
+        l.wake_for_merge().await;
+        let after = delays(&scheduled);
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[1], mins(60));
+        assert!(about_min_sleep(after[2]), "{after:?}");
+        // A third is covered by the wake already set for then.
+        l.wake_for_merge().await;
+        assert_eq!(delays(&scheduled).len(), 3);
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn shares_the_shortest_sleep_between_attention_and_merge_wakes() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let (run, _) = counting(60);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.wake_for_attention().await;
+        assert_eq!(delays(&scheduled), vec![StdDuration::ZERO]);
+        l.cycle().await;
+        // Attention inside the window is dropped.
+        l.wake_for_attention().await;
+        assert_eq!(delays(&scheduled), vec![StdDuration::ZERO, mins(60)]);
+        // A merge inside it waits for the window to end.
+        l.wake_for_merge().await;
+        let after = delays(&scheduled);
+        assert_eq!(after.len(), 3);
+        assert!(about_min_sleep(after[2]), "{after:?}");
+        l.stop();
+    }
+
+    /// Somewhere just short of the shortest sleep: the end of a throttle
+    /// window that opened a moment ago.
+    fn about_min_sleep(delay: StdDuration) -> bool {
+        delay > MIN_SLEEP - mins(1) && delay <= MIN_SLEEP
+    }
+
+    #[tokio::test]
+    async fn keeps_a_put_off_merge_wake_when_the_stop_time_is_rescheduled() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let (run, _) = counting(60);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.wake_for_merge().await;
+        l.cycle().await;
+        l.wake_for_merge().await;
+        set_stop_at(api.db(), Some(Utc::now() + Duration::hours(2)))
+            .await
+            .unwrap();
+        l.reschedule().await;
+        let after = delays(&scheduled);
+        assert_eq!(after.len(), 4);
+        assert!(about_min_sleep(after[3]), "{after:?}");
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn sleeps_no_later_than_a_merge_put_off_while_its_pass_ran() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let waker: Arc<Mutex<Option<HeadsDownLoop>>> = Arc::default();
+        let w = waker.clone();
+        let run: RunPass = Arc::new(move |_, _| {
+            let l = w.lock().unwrap().clone();
+            Box::pin(async move {
+                if let Some(l) = l {
+                    l.wake_for_merge().await;
+                }
+                Ok(result(60))
+            })
+        });
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.wake_for_merge().await;
+        *waker.lock().unwrap() = Some(l.clone());
+        l.cycle().await;
+        let after = delays(&scheduled);
+        assert_eq!(after.len(), 2);
+        assert!(about_min_sleep(after[1]), "{after:?}");
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn sleeps_as_the_pass_chose_once_a_pass_started_after_a_put_off_merge() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let (run, _) = counting(60);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.wake_for_merge().await;
+        l.cycle().await;
+        l.wake_for_merge().await;
+        // Something else ran a pass before the window ended; it saw the merge.
+        l.cycle().await;
+        assert_eq!(delays(&scheduled).last(), Some(&mins(60)));
+        l.stop();
+    }
+
+    #[tokio::test]
     async fn keeps_going_after_a_pass_throws_and_records_the_failure_on_the_lease() {
         let api = Api::new().await;
         start(api.db()).await;

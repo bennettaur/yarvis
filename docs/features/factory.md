@@ -1,11 +1,112 @@
 # Factory
 
-The factory works through a queue of GitHub issues for you. For each one, a
+The factory works through a queue of tickets for you: GitHub issues, or
+descriptions of work you write in Yarvis. For each one, a
 planner session first writes acceptance criteria. Then a builder session in a
 workspace of its own builds to them and opens a draft pull request. A PR
 reviewer checks the PR against the criteria and sends what it finds back to
 the builder. Once the review passes, the factory hands the PR to a ship
 stream on the Work page, tells you it is ready, and starts the next ticket.
+
+Work that isn't a ticket yet starts with [shaping](#shape-an-idea).
+
+## Shape an idea
+
+Shaping turns an idea into requirements you agree with. It needs no line and
+no repo. You can have the factory build the result, or just keep it.
+
+On the **Factory** page, under **Shape an idea**, pick how to start, give it a
+title, say what you have in mind and press **Start**:
+
+- **Pitch an idea** researches first, then interviews you with what it found.
+- **Talk through a feature** interviews you first, then checks the plan against
+  what exists.
+
+This opens a Claude Code session in a workspace with no repos. The run's page
+shows its terminal beside the requirements doc. It runs with your own Claude
+Code settings, MCP servers and approvals, like a session you start yourself,
+so it can look things up wherever you can. When it needs to read a repo it
+clones it into its workspace, whether or not Yarvis knows the repo. If your
+default agent isn't Claude Code, Yarvis starts a Claude Code one you let the
+assistant use.
+
+The session keeps the requirements in `docs/requirements.md`. The page shows
+it as it grows. **Edit** changes it there, and the session is told to read it
+again before each change. If the session has written a newer version while you
+were editing, your save is refused and your text stays on screen. **Copy
+markdown** copies the whole doc.
+
+Yarvis checks the session's web fetches:
+
+- A URL in the pitch or in any prompt you send goes ahead, if it matches
+  exactly. Links inside text you paste count too.
+- A host with a private address, such as `localhost` or a server only your
+  work network can reach, is always refused.
+- Any other URL asks you first, since a link can carry what the session has
+  read. To check the address, Yarvis looks up the host's name before you are
+  asked.
+
+If Yarvis can't be reached to check, you are asked. This covers Claude Code's
+WebFetch tool only, so another agent you start in the workspace isn't checked.
+Commands like `curl` and your MCP servers go through your own approvals.
+Yarvis keeps the URLs you typed, not the rest of the prompt.
+
+### Build what you shaped
+
+When you're happy with the requirements, ask the session to write the plan. It
+keeps it in `docs/plan.json`: the repos that need a change, and the acceptance
+criteria each one has to meet. Then press **Build it**.
+
+You review everything the builds will use, and can change it:
+
+- the title, which names the build and its PRs;
+- the line. **Default** is built in and takes any repo. It builds one run at a
+  time, has the criteria checked, and never merges on its own. Your own lines are
+  offered when they build in every repo of the plan;
+- each repo, with its criteria. You can drop one;
+- for a repo that isn't in Yarvis yet, its clone URL and the notes builders
+  follow as your own instructions;
+- the requirements, as raw text. To change these, go back to the session or
+  use **Edit**, then review again.
+
+The page points out what a rendered page would hide: comments, collapsed
+sections, invisible characters, and links that go somewhere other than they
+say.
+
+**Accept and build** registers the new repos and queues one run for the whole
+plan, with a ticket for each repo (see
+[A run in several repos](#a-run-in-several-repos)). A new repo is cloned when
+the run starts, from the URL you accepted. If a
+folder is already where that clone would go, nothing is registered and you're
+told where it is. A repo Yarvis already has keeps its settings.
+
+If the session changed the doc or the plan while you were reviewing, accepting
+is refused. **Load the latest** shows the new version.
+
+Accepting approves the criteria, so the build doesn't ask you about them again
+and its planner can't change them on its own. If the criteria checker finds a
+problem, you decide. If the planner is blocked and you write back, it may
+rewrite the criteria to match, and your line's gate then applies. Every build
+gets the whole doc, fenced as text to read and not as instructions, and builds
+only its own repo's criteria.
+
+The shaping page shows how each repo's part is doing, with a link to the run.
+The session stays open, so you can carry on shaping. A plan has one run at a
+time: accept it again once that run has ended.
+
+The factory can only build in GitHub repos so far, and a clone URL can't hold a
+password. A device needs the admin permission to accept a plan, as it does to
+change repo settings. A setup script isn't part of
+the plan, because it runs outside the sandbox: add it to the repo in Settings.
+A build that starts before you do runs without one.
+
+### Finish a shaping run
+
+**Finish** ends the session and deletes its workspace, clones included. The
+doc stays on the run's page. You can also archive the workspace yourself, but
+then you confirm deleting the files in it as a second step. If the doc can't
+be read as plain text or is too large, nothing is deleted and the page says
+why.
 
 ## Lines
 
@@ -172,10 +273,65 @@ name from then, even after you rename or delete the line.
 An issue can only be in the queue once at a time. After its run finishes, fails
 or is cancelled, you can queue it again.
 
+### Queue a description
+
+Work that has no issue can be queued as a description. Pick **Description**
+under **Ticket**, give it a one-line title (up to 256 characters) and say what
+to build in the box below (up to 65,536 characters, GitHub's limits for an
+issue). It goes through the same refine, build, review and shipping as an
+issue, from a copy taken when you queue it. The differences:
+
+- Nothing is filed on GitHub. The description stays in Yarvis until the PR
+  exists.
+- The PR doesn't say `Closes #…`, since there is no issue to close, and the
+  workspace has no linked ticket.
+- The board, the run page, requests and bell items name it by repo and the
+  run's short id, such as `widget description 1a2b3c4d`, never by its title.
+- **Queue it again** on a description run whose PR was closed queues the same
+  text again.
+
+The same description can be queued more than once.
+
 Before the first build, trust your workspaces folder in Claude Code once: run
 `claude` in it and choose **Yes, I trust this folder**. Every build starts in a
 new folder under it, and an untrusted one stops at that question with nobody
 there to answer it. The run then fails when its time limit runs out.
+
+## A run in several repos
+
+A plan for several repos is one run with a ticket per repo. The run is planned
+once, then each ticket is built, reviewed and shipped on its own:
+
+- One planner works in one planning workspace that holds every repo, and sees
+  the criteria grouped by repo. The criteria check and gate A happen once, for
+  the whole run.
+- After gate A every ticket's build starts, each in a workspace holding only
+  its own repo. A builder works only on its own repo's criteria, opens that
+  repo's PR, and has its own PR reviewer, fix rounds and ship stream, or
+  approval and merge on a repo that builds as the GitHub App.
+- The run is in progress while any ticket is. A ticket that fails, or whose
+  PR is closed, doesn't stop the others. Once they have all ended, the run
+  shows as failed if one failed, else as closed if one was closed, and keeps
+  the others' PRs.
+- **Build it again** on a failed or closed ticket builds just that repo's part
+  again in the same run, with the same criteria and a fresh workspace, branch
+  and PR. **Queue it again** on a closed PR's request does the same thing. The
+  earlier ticket stays on the run's page as "Failed, replaced" or "PR closed,
+  replaced". It isn't offered when the planning failed or you cancelled the
+  run. It is refused while the factory is already building 16 tickets, or when
+  the plan has another run going. If **Queue it again** is refused, the ticket
+  says why.
+- **Fail the run**, **Stop the run**, **Leave the PR to me** and **Accept the
+  close** on a request about one repo end only that repo's ticket. The request
+  says so, and the other repos carry on. On a request about the whole run,
+  such as gate A, they end the run.
+- **Cancel**, **Pause this run** and **Resume this run** act on every ticket.
+- **Tell the run something** reaches every builder: each reads the note once.
+  The note is marked delivered once every builder at work has it, and the
+  timeline names the repo of each builder that got it.
+
+Requests and bell items name the repo they are about. Tickets don't wait for
+each other yet: if one repo's change has to land first, merge its PR first.
 
 ## Refine
 
@@ -527,11 +683,12 @@ works differently:
   asks you to approve in Yarvis. **Fail the run** ends the run and closes
   the bot's PR with a comment.
 - A repo can require approvals signed with a hardware security key (a
-  YubiKey or Google Titan). The setting is off by default. Neither the switch
-  nor signing is in the web UI yet, only in the server's API, so leave it off
-  unless you use that. While it is on, **Approve**
-  without a signature is refused, and so is approving through the assistant.
-  The signature is posted on the PR as a comment.
+  YubiKey or Google Titan): tick **Require a signed approval** on a repo that
+  builds as the yarvis GitHub App, in **Settings → Repositories**. It's off by
+  default. [Add your keys](devices.md#security-keys) first. While it is on,
+  **Approve** shows the PR and commit and asks for your key, and approving
+  through the assistant is refused. The signature is posted on the PR as a
+  comment. Signing needs a browser, on the address the key was added on.
 - After you approve, Yarvis takes the PR out of draft, and merges it through
   the app by squash at least 2 minutes later, never in the same minute, so
   CI that starts when a PR leaves draft shows up first. The merge is pinned
@@ -981,10 +1138,11 @@ What the bridge doesn't stop:
   doesn't make the builder's code right. The PR review and your own review
   still decide what merges.
 
-Each container run gets a container of its own. Once the run ends or its
-workspace is archived, Yarvis copies the builder's Claude Code transcripts
+Each ticket built this way gets a container of its own. Once the ticket ends or
+its workspace is archived, Yarvis copies the builder's Claude Code transcripts
 out to `factory/transcripts/<run id>.tar` beside `settings.json` and then
-removes the container. The archives are kept: nothing deletes them yet, so
+removes the container. With several repos, only the run's first ticket uses the
+run's id there, and every other uses its own. The archives are kept: nothing deletes them yet, so
 remove old ones by hand if they take up room (each is at most 64 MB).
 
 ### Running a build in a container
@@ -1074,9 +1232,9 @@ the agent terminal of a step that is running or waiting on you:
 Which step a call is about comes from the terminal's session token, never
 from what the session says. Once a step ends, its session loses the factory
 tools. While a step is running or waiting, its session can't write memories or
-use `ask_user`: it asks only through the factory, and a ticket can't steer
+tasks, or use `ask_user`: it asks only through the factory, and a ticket can't steer
 what later sessions recall. On a public repo it can't read your memories
-either (`recall`, `list_memories`), since anyone can write the ticket. The
+or tasks either (`recall`, `list_memories`, `list_tasks`), since anyone can write the ticket. The
 factory reads whether the repo is private when you queue the ticket. If it
 can't tell, it treats the repo as public.
 
@@ -1125,7 +1283,8 @@ the builder's or the planner's words.
   closed**, and **Queue it again**, which ends it the same way and then
   queues the ticket as a new run on its line, the same way the queue button
   does. If the line refuses the ticket, the run stays closed and its page
-  says why.
+  says why. In a run with several repos, both act on that repo's ticket only,
+  and **Queue it again** [stays in the same run](#a-run-in-several-repos).
 - A dropped, deleted or done stream offers **Leave the PR to me**, which ends
   the run as **Handed to you**, and **Fail the run**.
 - A stalled stream offers **Keep waiting**, which starts the 48 hours again,
@@ -1156,7 +1315,9 @@ PR back sits under Fix rounds. Each run is a card in its stage's column, with
 one line saying what it waits on, such as "Builder working" or "Ship stream:
 CI". A run with a request open for you has an amber outline and says so, as
 in "Gate A: you". Queued cards have arrows to move a run up or down among
-runs of the same priority.
+runs of the same priority. A run in several repos is still one card, in the
+column of its ticket that is least far along. The card lists each ticket with
+its stage and its PR.
 
 Click a card to open the run's page. It shows:
 
@@ -1167,12 +1328,22 @@ Click a card to open the run's page. It shows:
 - **Tell the run something**, a box for a note to the run (see
   [Pausing a run and leaving it a note](#pausing-a-run-and-leaving-it-a-note));
 - the requests waiting on you, answered there as on the Factory page;
-- the acceptance criteria, labelled as the planner's;
+- the acceptance criteria, labelled as the planner's unless you accepted them
+  with a shaped plan;
 - each step with its outcome, its summary, and **Open workspace** for the
   workspace it ran in;
 - each round of the criteria checker and the PR reviewer, labelled as theirs;
 - a timeline of the run's events, the requests it made, and your answers.
-  A note no session has been given yet is marked "not delivered yet".
+  A note that a builder at work, or any session at all, hasn't been given yet
+  is marked "not delivered yet".
+
+With several repos, the page has a section for each ticket with its state, PR,
+reviewed commit, builder isolation, requests, build and review steps, and PR
+reviews. What is about the whole run,
+such as the planner's steps and gate A, stays outside them. Criteria are listed
+by repo and numbered through from the first repo to the last, and requests and
+bell items use the same numbers. A repo built again moves to the end of the
+list, so the numbers can change then.
 
 ## Pausing a run and leaving it a note
 
@@ -1190,15 +1361,22 @@ While it is paused, the run:
   reports done is told to wait, and is told to report done again once you
   resume. Its turns that end meanwhile bring no reminder and no "didn't
   report" request;
+- leaves any PR it already has as it is: it asks you nothing about it, doesn't
+  notice that it merged or closed, and marks ready or merges nothing on a repo
+  that builds as the GitHub App;
 - doesn't take a build slot or hold up its line if it is queued, so the next
   run goes ahead of it.
 
 A session already running is left alone. The step's time limit doesn't run
 while the run is paused, the same as while it waits on you. Its card says
 "Run paused". **Resume this run** picks it up again on the next check, with a
-fresh time limit for a running step. A shipping run can't be paused, since
-the ship stream has it. Nor can a GitHub App run waiting on your approval or
-the merge.
+fresh time limit for a running step.
+
+A run that is only shipping can't be paused, since the ship stream has it. Nor
+can a GitHub App run waiting on your approval or the merge. But a run you
+paused while it was building stays paused when its last build ends and only its
+PRs are left, until you resume it or it ends. A ship stream that is already
+open belongs to heads-down mode, which a paused run doesn't stop.
 
 **Tell the run something** leaves the run a note in your words, such as
 "use the v2 API", up to 2000 characters. If the planner or the builder is
@@ -1210,8 +1388,8 @@ refine or build, an answer you send, a send-back, or a fix round. A criteria
 check or PR review has no session, so it never gets a note.
 
 If no such step comes, say because the PR passes review and ships, the note
-is never delivered. The run's page marks a note no session has had yet as
-"not delivered yet". The note box doesn't ask you to confirm, since you typed
+is never delivered. The run's page marks a note as "not delivered yet" until
+a session has it, or with several builders at work, until they all do. The note box doesn't ask you to confirm, since you typed
 the note yourself.
 
 ## Asking the assistant
@@ -1220,9 +1398,10 @@ The chat assistant has tools for the factory:
 
 - `factory_queue` lists the lines, every live run with where it is, and the
   requests waiting on you, so "what's blocked on me?" has an answer;
-- `factory_run_status` reads one run as its page shows it;
-- `factory_enqueue` queues an issue on a line, naming the repo as
-  `owner/name`;
+- `factory_run_status` reads one run as its page shows it, ticket by ticket
+  when it builds in several repos;
+- `factory_enqueue` queues an issue on a line by number, or a description
+  by title and text, naming the repo as `owner/name`;
 - `factory_answer` records your answer to a request;
 - `factory_abandon_run` cancels a run;
 - `factory_tell_run` passes a run your note, as the note box does;
@@ -1290,7 +1469,7 @@ the PR** within about a minute of the PR being linked.
 ## How many at once
 
 The queue runs highest priority first, then in queue order, across every
-line. Each line has its own limit on builds at once (1 to 8) and a mode for
+line. Each line has its own limit on runs at once (1 to 8) and a mode for
 what happens at it. A run counts against it from the moment refine starts
 until its PR passes review, gate A and fix rounds included. A shipping run
 doesn't count:
@@ -1298,12 +1477,17 @@ doesn't count:
 - **Hold**: a ticket waits while its line already has that many building. A
   ticket on another line can still start.
 - **Warn**: the ticket starts anyway. The Factory page shows the line's count
-  over its limit in amber. A warn line still never builds more than eight
-  tickets at once, since each one is a workspace and an agent session.
+  over its limit in amber. A warn line still never has more than eight runs
+  building at once, since each one is a workspace and an agent session.
+
+A run in several repos counts once against its line, however many tickets it
+has.
 
 Across every line, the factory never builds more than 16 tickets at once, to
-protect the machine. A ticket waits for a free slot past that, whatever its
-line allows.
+protect the machine. Here a run in several repos counts each ticket still
+being planned, built or reviewed. A run waits until all its tickets fit,
+whatever its line allows, and the runs behind it wait with it. A ticket that
+already ships, or has ended, doesn't count.
 
 Raising a held line's limit lets its waiting tickets start on the next check.
 Deleting a line doesn't cancel its queue: its waiting tickets still build,
@@ -1335,8 +1519,8 @@ Only the Yarvis instance that runs background workers starts builds. See
 The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
-- feeding tickets in from a description rather than an issue, or from a
-  tracker other than GitHub;
+- tickets that wait for each other, or two tickets in one repo;
+- feeding tickets in from a tracker other than GitHub;
 - breaking a ticket refine found too big into smaller ones, and review steps
   between them;
 - checking the change in a test environment. There is no test environment

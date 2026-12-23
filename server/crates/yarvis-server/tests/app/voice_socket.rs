@@ -58,7 +58,7 @@ async fn fake_detector() -> u16 {
 
 /// Installs a turn detector for `api` that never spawns anything; with
 /// `listening_on`, it reports itself running on that port.
-fn install_detector(api: &Api, listening_on: Option<u16>) {
+pub fn install_detector(api: &Api, listening_on: Option<u16>) {
     let sinks: Arc<Mutex<Vec<ChildSink>>> = Arc::default();
     let turn_detector = TurnDetector::new(TurnDetectorDeps {
         spawn: {

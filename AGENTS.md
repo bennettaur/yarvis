@@ -108,8 +108,15 @@ bun run demo                      # screenshots + video of the real UI in
                                   #   Chromium, Rust core mocked; see
                                   #   demo/README.md
 
-bun run test                      # frontend tests (src/, happy-dom) + the
-                                  #   dev-script tests (scripts/)
+bun run test:affected             # the tests your change can reach, in every
+                                  #   suite it touches: frontend, server,
+                                  #   src-tauri and the Mac app. Use this while
+                                  #   working and before a PR. Name a suite to
+                                  #   run one (`server`); `--all` runs every
+                                  #   test in them. The server's need
+                                  #   TEST_DATABASE_URL and cargo-nextest
+bun run test                      # every frontend test (src/, happy-dom) +
+                                  #   the dev-script tests (scripts/)
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report
@@ -138,15 +145,19 @@ CI (`.github/workflows/ci.yml`) runs all of the above (frontend tests, the
 server tests and the e2e against a `pgvector/pgvector:pg16`
 service container, the frontend
 and `video/` typechecks, biome, `bun audit --prod`, `cargo fmt --check`,
-`cargo clippy`, `cargo test`, `cargo audit`). On a pull request the frontend
-job runs only the tests a change can reach
-(`scripts/affected-tests.ts`; `bun run test:affected` does the same
+`cargo clippy`, `cargo test`, `cargo audit`). On a pull request
+or a push to main the frontend and server jobs run only the tests a change can
+reach (`scripts/affected-tests.ts`; `bun run test:affected` does the same
 locally), and the Rust and native
 app jobs run only when their own folder (`src-tauri/`, `server/`,
-`apps/macos/`, `apps/android/`) changed; pushes to main run
-everything, and `nightly.yml` builds both apps. A file that tests read from
-disk rather than import is invisible to that selection. Add it to the suite's
-`fullRunOn` list in `scripts/affected-tests.ts`. Every job in it runs on a read-only `GITHUB_TOKEN` — ci.yml
+`apps/macos/`, `apps/android/`) changed. A nightly run of the same workflow
+runs everything. A file that frontend tests read from
+disk rather than import is invisible to that selection. Add the test to
+`alwaysRun` in `scripts/affected-tests.ts`, or the file to `fullRunOn` if it
+affects every test. A server test module in
+`tests/app` is selected by its name, so name a new one after its feature
+(`factory_steps`); `scripts/affected-server-tests.test.ts` fails otherwise.
+Every job in it runs on a read-only `GITHUB_TOKEN` — ci.yml
 sets that default itself, so a job that needs to write back to GitHub has to
 say so in its own `permissions:` block, where review can see it — and its
 actions are pinned to commit SHAs, with the ref they were resolved from in a
@@ -181,15 +192,17 @@ PR you opened from this workspace, carry it that far without waiting to be
 asked. On anyone else's PR, run `/verify-pr` only when asked; it posts a
 report there and leaves the fixes to the author.
 
-1. Before pushing, run the checks for what you touched: `bun run check` and
-   `bun run typecheck`, and the frontend tests (`bun run test`) and/or the
-   server's `cargo test` (which needs `TEST_DATABASE_URL`; see Commands).
+1. Before pushing, run the checks for what you touched: `bun run check`,
+   `bun run typecheck` and `bun run test:affected` (its server tests need
+   `TEST_DATABASE_URL`; see Commands). Leave the full suites to CI's nightly
+   run. It doesn't cover `apps/android`: run the Gradle command in its README.
 2. Push and open the PR, then wait for CI with `gh pr checks <N> --watch`.
 3. If a check fails, read the failure before changing anything:
    `gh run view <run-id> --log-failed`. Then work out whose failure it is:
    - Caused by the PR: fix it, push, and go back to step 2.
    - A test unrelated to the PR's change: check whether it also fails on
-     `main` (`gh run list --workflow ci.yml --branch main`) and run that file
+     `main` (`gh run list --workflow ci.yml --branch main --event schedule`,
+     since only the nightly runs every test) and run that file
      locally, both on its own and in the file order the CI log shows. A test
      that passes locally but fails on CI is usually a stub leaking from an
      earlier file or a fixed delay (see the testing conventions below). Fix it in
@@ -467,7 +480,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `YARVIS_MCP_TOKEN`, so it must be one that token is meant to grant — the
   endpoint deliberately sits outside the device-token wall, on the session
   listener (`src/session_listener.rs`) like attention-ingest.
-  It grants the memory tools and, for a session whose `.mcp.json` names its
+  It grants the memory tools, the user's own tasks and, for a session whose `.mcp.json` names its
   workspace, listing and resolving that workspace's review comments and
   `link_pull_request`. The header is not a boundary, so `add_worktree` also
   needs one of that workspace's terminals' session tokens (`question_origin`).
@@ -501,9 +514,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   The agent terminal of a live factory step (`features/factory/`) also gets
   the `factory_*` tools; its step comes from the session token, never the
   model. While its run is in flight, step or no step,
-  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory writes and the blocking
-  asks from the terminals of the run's workspaces, and on a repo not known to
-  be private `recall` and `list_memories` go too, since a ticket can be
+  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory and task writes and the
+  blocking asks from the terminals of the run's workspaces, and on a repo not
+  known to be private `recall`, `list_memories` and `list_tasks` go too, since a ticket can be
   written by anyone. The text those tools show the agent lives in
   `factory/protocol.rs`. Answers to a factory request are routed on the
   purpose the app filed it with, never on an option's label, and a session
@@ -538,7 +551,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   ask before acting on a PR only the factory linked. The PR stays a draft
   and the user merges it. On a repo that builds as the yarvis GitHub App
   (`factory/app_identity/`) there is no ship stream: the engine publishes
-  the builder's commits as the bot, read from a bare repo it keeps per run
+  the builder's commits as the bot, read from a bare repo it keeps per ticket
   (`factory/quarantine/`, filled from the clone through `upload-pack` so
   every object is hashed again, or for a container run from the snapshot
   repo and the builder's checked bundle, as below), the same reviewer
@@ -606,6 +619,32 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   and a call on a repo fed since counts as unconfirmed. A lost create is
   looked for by title, and otherwise holds issues with that title for a week. Fed briefs leave out
   the issue URL and say the live issue is untrusted (`protocol::ticket_heading`).
+  A shaping run (`factory/shaping/`) is a session the user drives, in a
+  workspace with no repos, so it keeps their own settings, MCP servers and
+  approvals and gets no `factory_*` tools. The one thing added is a pair of
+  hooks (`shaping/web_fetch.rs`), written for workspaces with `shaping` set:
+  one keeps the URLs the user typed, the other lets WebFetch open those,
+  refuses private addresses and asks about the rest. Claude Code runs a tool
+  whose hook failed, so that command prints "ask" itself when the server
+  doesn't answer. Archiving the workspace copies the requirements to the
+  run first (`keep_doc`), and an error there stops the archive. The run ends
+  once the folder is gone.
+  Accepting its plan (`shaping/plan.rs`) is the only way from there into a
+  build: the page sends back a hash of the files it showed, and the plan gets
+  one run with `criteria_accepted` set and a ticket per repo. Refine and the checker still run on it,
+  but can't change its criteria, and gate A opens only when the checker objects
+  or wants a person to look.
+  A run (`factory_runs`) holds one ticket (`factory_tickets`) per repo. The
+  run owns the planning, gate A, pausing and cancelling. Everything about one
+  PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
+  and merge, and the steps, requests and events that name it. `FactoryRun` is
+  a run seen from one of its tickets, so code past gate A takes a ticket id
+  (`get_ticket_run`) and never writes `WHERE run_id = $1` to a ticket's
+  columns. A build session is bound to its ticket's repo, and an approval to
+  its ticket's published commit. A planner reads every repo of its run, so its
+  run counts as private only when they all are. Containers, quarantine repos
+  and private refs are named by `FactoryRun::build_key`, which is the run's id
+  for its first ticket.
   The container runtime (`factory/containers/`) starts every program,
   `container` included, through `ContainerRunner`, as argv and never a
   shell line. It builds the base image (`base.Containerfile`, embedded,
@@ -636,7 +675,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   container end runs as its own user, not the builder. `Cargo.image.lock`
   is the workspace lock cut to the bridge, and a test fails when they
   drift.
-  Each run built that way gets its own container (`containers/builder.rs`,
+  Each ticket built that way gets its own container (`containers/builder.rs`,
   started by `containers/launch.rs`), with `--network none` and an init
   that reaps. Its idle process runs as root, by absolute path with only
   the system folders in `PATH` (the image's `PATH` is the same; the
@@ -662,7 +701,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   recovery already under way starts no session, and its Start hands the
   run back to the keep-alive's recovery (`launch::user_stopped` and
   `user_resumed`). The tick keeps a build going (`launch::keep_alive`):
-  only the instance that started it (`factory_runs.builder_instance`)
+  only the instance that started it (`factory_tickets.builder_instance`)
   restarts a stopped container, a dead bridge or session, or recreates a
   missing container from the last published commit, at most three times
   an hour.
@@ -675,8 +714,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `git bundle verify`, a fetch with `fsckObjects` on and `.git`, `.` and
   `..` tree entries as errors, and `git fsck --strict` after it.
   Treat everything a container prints, its exit status included, as the
-  builder's word. The factory's tick removes a container once its run
-  ends, its workspace is archived or it belongs to no run
+  builder's word. The factory's tick removes a container once its ticket
+  ends, its workspace is archived or it belongs to no ticket
   (`containers/reconcile.rs`), after copying its transcripts out of a
   running one into a capped archive that is never unpacked. It touches
   only containers labelled with this database's id (a database restored
@@ -879,6 +918,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the page writes, not from decision memory: a chat turn and a pass's own
   `ask_user` question can both add decision memories, and neither is the user
   approving a tool.
+- A pop-up that opens on its own ignores clicks and Escape until armed, and
+  focuses the dialog, never a button (`src/lib/useArmed.ts`), so input already
+  on its way can't answer it.
 - A list a tab shows is read through `lib/resourceCache`, not fetched into local
   state on mount. `App` renders one panel at a time (the Chat tab aside, kept
   mounted so a turn outlives the switch), so a tab switch unmounts a page
@@ -1395,11 +1437,21 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     nothing rewrites rows on a timer, and only an explicit confirmation resets
     it. Being retrieved does not count, since every top-k hit would reinforce
     itself.
-- The user's `tasks` and the assistant's `agent_todos` are different tables on
-  purpose: one is what the user intends to do, the other is what the assistant
-  has taken on. The todo tools are deliberately absent from the MCP endpoint — a
-  Claude Code session reads and writes memory, but editing the in-app agent's
-  plan would be one agent rewriting another's.
+- `tasks` holds one list, and `owner` splits it: what the user intends to do,
+  and what the assistant has taken on (its todos, which `features/todos.rs`
+  reads and writes as `owner = 'yarvis'` rows). `reporter` is who wrote a task
+  down. `TaskFilter` shows the user's unless asked for Yarvis's, so the
+  assistant's bookkeeping stays out of the user's plan, recaps and rollover; a
+  query straight on `tasks` has to filter on `owner` itself. Nothing reads the
+  `agent_todos` table; migration 0164 copied its rows into `tasks`. `project_items`
+  stay apart because they are pointers to tickets kept elsewhere.
+- Over the MCP endpoint a coding session reaches only the user's tasks
+  (`features/tasks/agents.rs`). Yarvis's are deliberately left out, and
+  asking for one by id gets the same answer as an id that doesn't exist: editing
+  the in-app agent's plan would be one agent rewriting another's. There is no delete tool, and only a task an agent reported can be
+  reworded or reopened. Text an agent wrote reaches a model through
+  `Task::model_title` or a fence of its own, and stays out of event payloads and
+  workspace names (`workspace_name`), which are shown unfenced.
 - Anything that acts on the user's behalf outside this machine is narrowed at the
   tool layer, not just at the scope. Google's `calendar.events` scope permits
   update and delete; the client has no method for either and no tool exposes one,
@@ -1437,6 +1489,19 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the panel can; it is as scoped as the user's own account, not narrower. The
   tab it sends as context is fenced like any
   screen context.
+  The panel can also capture a tab's sound and the microphone
+  (`extension/listen.js`), which reaches the server as small posts through the
+  same host (`browser/listen.rs`) and comes back as text from continuous mode's
+  turn detector and the configured speech-to-text provider. Only the user can
+  start a capture; there is no tool for it, and no audio is stored. Text sent
+  as it is heard has the source `meeting`, since anyone on the call may have said
+  it: it reaches the model fenced on its own turn and every later one
+  (`chat/meeting.rs`), asks like a `browser` turn, and never counts as something
+  the user typed (auto mode's request, the URLs a turn may fetch unasked). Saving a memory or a
+  note asks on such a turn. A retry or resend
+  keeps the source, decided by the server from the stored row, and later typed
+  turns in that chat still ask before the destructive tools.
+  Anything new that reads user rows as the user's own words owes the same check.
 - `read_web_page` (`features/web/`) reads a public page as an anonymous
   visitor: no cookies, the SSRF guard on every redirect hop, and the deadline
   covering the body read. Before the model sees a page, `web/extract.rs` drops

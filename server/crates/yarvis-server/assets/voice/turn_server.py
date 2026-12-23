@@ -29,14 +29,17 @@ it running.
 
 Protocol, per connection:
   client -> server  binary: int16 little-endian PCM, 16 kHz mono, any length
-                    text:   ignored
+                    text:   "flush" ends the turn in progress; any other
+                            text is ignored
   server -> client  text:   {"type": "speech_start"}
                             {"type": "pause", "probability": p}
                             {"type": "turn", "reason": r, "probability": p|null}
+                            {"type": "flushed"}
                     binary: the turn's PCM, sent right after each "turn"
 
-  `reason` is "complete" (smart-turn judged it finished), "silence" or "cap";
-  `probability` is null for the last two. `pause` is for debugging with a
+  `reason` is "complete" (smart-turn judged it finished), "silence", "cap" or
+  "flush"; `probability` is null for the last three. "flushed" answers every
+  "flush", after the turn it ended when there was one. `pause` is for debugging with a
   websocket client; the webview ignores it.
 """
 
@@ -253,6 +256,10 @@ class TurnTracker:
             return {"type": "pause", "probability": end_probability}, None
         return None
 
+    def flush(self) -> list[Event]:
+        """Ends the turn in progress, for a client that is about to stop."""
+        return [self.finish("flush", None)] if self.in_turn else []
+
     def finish(self, reason: str, probability: float | None) -> Event:
         audio = np.concatenate(self.turn)
         self.reset_turn()
@@ -267,6 +274,21 @@ def token_matches(path: str, token: str) -> bool:
 
 def to_pcm(audio: np.ndarray) -> bytes:
     return (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+
+async def serve_turns(connection: ServerConnection, tracker: TurnTracker) -> None:
+    async for message in connection:
+        if isinstance(message, str):
+            if message != "flush":
+                continue
+            events = [*tracker.flush(), ({"type": "flushed"}, None)]
+        else:
+            # Inference runs off the event loop so other connections keep up.
+            events = await asyncio.to_thread(tracker.push_pcm, message)
+        for event, audio in events:
+            await connection.send(json.dumps(event))
+            if audio is not None:
+                await connection.send(to_pcm(audio))
 
 
 def exit_when_stdin_closes() -> None:
@@ -290,16 +312,7 @@ async def main() -> None:
         return None
 
     async def handle(connection: ServerConnection) -> None:
-        tracker = TurnTracker(models)
-        async for message in connection:
-            if isinstance(message, str):
-                continue
-            # Inference runs off the event loop so other connections keep up.
-            events = await asyncio.to_thread(tracker.push_pcm, message)
-            for event, audio in events:
-                await connection.send(json.dumps(event))
-                if audio is not None:
-                    await connection.send(to_pcm(audio))
+        await serve_turns(connection, TurnTracker(models))
 
     # Loopback only; port 0 lets the OS pick, so instances never collide.
     async with serve(

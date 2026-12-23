@@ -168,21 +168,28 @@ impl ReviewerAnswer {
     }
 
     /// The reviewer's words for a request it opened: why it wants a person,
-    /// then its findings. `None` when it said nothing.
-    pub fn request_notes(&self) -> Option<String> {
+    /// then its findings. `None` when it said nothing. The user reads the
+    /// whole plan's criteria, so each number moves past the
+    /// `criteria_before` this ticket's.
+    pub fn request_notes(&self, criteria_before: usize) -> Option<String> {
         let mut lines = Vec::new();
         if let Some(reason) = &self.needs_human_reason {
             lines.push(format!("Needs a person: {reason}"));
         }
-        lines.extend(self.findings.iter().map(finding_line));
+        lines.extend(
+            self.findings
+                .iter()
+                .map(|f| finding_line(f, criteria_before)),
+        );
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
 
-fn finding_line(finding: &Finding) -> String {
-    let about = finding
-        .criterion
-        .map_or_else(|| "the change".to_string(), |n| format!("criterion {n}"));
+fn finding_line(finding: &Finding, criteria_before: usize) -> String {
+    let about = finding.criterion.map_or_else(
+        || "the change".to_string(),
+        |n| format!("criterion {}", n as usize + criteria_before),
+    );
     let at = finding
         .location
         .as_deref()
@@ -319,14 +326,12 @@ pub fn reviewer_prompt(run: &FactoryRun, pr_number: i32, diff: &DiffNote<'_>) ->
          dependency or a network endpoint, deletes or weakens a test or a check, or changes \
          anything outside this repository. Set it whatever your verdict is. Otherwise set \
          needsHuman to false and needsHumanReason to null.\n\n\
-         The ticket is {owner}/{repo} issue #{number}. {warning}\n\n\
+         The ticket is {ticket}. {warning}\n\n\
          Title: {title}\n\n{body}\n\n{criteria}",
         dir = diff.context_dir,
         changes = CHANGES_FILE,
         diff_file = DIFF_FILE,
-        owner = run.repo_owner,
-        repo = run.repo_name,
-        number = run.source_number,
+        ticket = run.ticket_name(),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),
@@ -335,9 +340,9 @@ pub fn reviewer_prompt(run: &FactoryRun, pr_number: i32, diff: &DiffNote<'_>) ->
 }
 
 /// The reviewer's findings for the builder's prompt, fenced and labelled as
-/// the reviewer's words.
+/// the reviewer's words. Numbered like the builder's own list of criteria.
 pub fn fenced_findings(findings: &[Finding]) -> String {
-    let listed: Vec<String> = findings.iter().map(finding_line).collect();
+    let listed: Vec<String> = findings.iter().map(|f| finding_line(f, 0)).collect();
     spotlight("pr-reviewer", &listed.join("\n"))
 }
 
@@ -416,7 +421,7 @@ mod tests {
     #[test]
     fn the_prompt_says_the_builder_wrote_what_it_reads() {
         let mut run = crate::features::factory::store::FactoryRun::for_tests();
-        run.criteria = Some(sqlx::types::Json(vec![
+        run.ticket.criteria = Some(sqlx::types::Json(vec![
             "Lists devices".into(),
             "Has an empty state".into(),
         ]));
@@ -462,7 +467,7 @@ mod tests {
         flagged["needsHumanReason"] = json!("It edits .github/workflows");
         let checked = ReviewerAnswer::checked(flagged, 1).unwrap();
         assert_eq!(
-            checked.request_notes().as_deref(),
+            checked.request_notes(0).as_deref(),
             Some(
                 "Needs a person: It edits .github/workflows\n\
                  safety (the change) at ci.yml:3: Drops the lint job"

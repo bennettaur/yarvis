@@ -7,6 +7,8 @@ import {
   setToolAllowed,
 } from "../../lib/headsDown";
 import { invalidatePrefix } from "../../lib/resourceCache";
+import { useArmed } from "../../lib/useArmed";
+import AnswerDialogFrame from "../attention/AnswerDialogFrame";
 import LoadingIndicator from "../LoadingIndicator";
 import QuestionCard from "./QuestionCard";
 
@@ -26,19 +28,34 @@ export default function HeadsDownQuestionDialog({
   item,
   onClose,
   onOpenPage,
-  armingMs = ARMING_MS,
+  armingMs,
+  embedded = false,
+  onSending,
 }: {
   /** The attention row that was opened; null keeps the dialog closed. */
   item: AttentionItem | null;
   onClose: () => void;
   /** Opens the Heads down page, for a question that needs more context. */
   onOpenPage: () => void;
+  /**
+   * How long each question ignores clicks after it is shown, and the dialog
+   * ignores being closed. Set when it opens without a click on it; otherwise
+   * only the answers wait, briefly, and closing works at once.
+   */
   armingMs?: number;
+  /**
+   * Shown as a card on a page that holds several, rather than as a modal. It
+   * covers only the item's own question, since the others have their own cards.
+   */
+  embedded?: boolean;
+  /**
+   * Told true as an answer is sent and false once it is delivered, so a card
+   * can stay up to say that one wasn't.
+   */
+  onSending?: (sending: boolean) => void;
 }) {
   const [questions, setQuestions] = useState<HeadsDownQuestion[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Keyed by question, so a question is never armed on its first render.
-  const [armedId, setArmedId] = useState<string | null>(null);
   // While the list reloads after an answer, the answered card is still on screen.
   const [reloading, setReloading] = useState(false);
   const firstId = item ? headsDownQuestionId(item) : null;
@@ -54,7 +71,7 @@ export default function HeadsDownQuestionDialog({
       const oldestFirst = [...open].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
       const ordered = [
         ...oldestFirst.filter((q) => q.id === firstId),
-        ...oldestFirst.filter((q) => q.id !== firstId),
+        ...oldestFirst.filter((q) => q.id !== firstId && !embedded),
       ];
       setQuestions(ordered);
       setError(null);
@@ -64,13 +81,12 @@ export default function HeadsDownQuestionDialog({
       setError(e instanceof Error ? e.message : String(e));
       return { ok: false, stale: false };
     }
-  }, [firstId]);
+  }, [firstId, embedded]);
 
   useEffect(() => {
     setQuestions(null);
     setError(null);
     setReloading(false);
-    setArmedId(null);
     if (item) void load();
     return () => {
       loadSeq.current++;
@@ -78,28 +94,19 @@ export default function HeadsDownQuestionDialog({
   }, [item, load]);
 
   const currentId = questions?.[0]?.id ?? null;
-  useEffect(() => {
-    if (!currentId) return;
-    const timer = setTimeout(() => setArmedId(currentId), armingMs);
-    return () => clearTimeout(timer);
-  }, [currentId, armingMs]);
+  const questionArmed = useArmed(currentId, armingMs ?? ARMING_MS);
+  const canDismiss = useArmed(item?.id ?? null, armingMs ?? 0);
 
+  // A card with nothing left to answer only takes up room.
+  const nothingWaiting = questions?.length === 0 && !error;
   useEffect(() => {
-    if (!item) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [item, onClose]);
+    if (embedded && nothingWaiting) onClose();
+  }, [embedded, nothingWaiting, onClose]);
 
   if (!item) return null;
 
   const current = questions?.[0];
-  const armed = current !== undefined && armedId === current.id && !reloading;
+  const armed = questionArmed && !reloading;
 
   const showNextQuestion = async () => {
     setReloading(true);
@@ -116,72 +123,73 @@ export default function HeadsDownQuestionDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
-      <button
-        type="button"
-        aria-label="Close heads-down question"
-        onClick={onClose}
-        className="absolute inset-0 h-full w-full cursor-default bg-black/50"
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={item.title}
-        className="relative flex max-h-[85vh] w-[560px] max-w-full flex-col rounded-lg border border-zinc-800 bg-zinc-900 shadow-2xl"
-      >
-        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-800 px-4 py-3">
-          <div className="truncate text-sm font-medium text-zinc-200">Heads down</div>
-          <div className="flex shrink-0 items-center gap-2">
-            {questions && questions.length > 1 && (
-              <span className="text-[11px] text-zinc-500">{questions.length} waiting</span>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              className="text-zinc-500 hover:text-zinc-200"
-            >
-              ✕
-            </button>
-          </div>
-        </header>
-
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-          {error && (
-            <p role="alert" className="mb-3 text-xs text-red-400">
-              {error}
-            </p>
+    <AnswerDialogFrame
+      label={item.title}
+      closeLabel="Close heads-down question"
+      onClose={onClose}
+      canDismiss={canDismiss}
+      focusKey={armingMs ? item.id : null}
+      embedded={embedded}
+      panelClass="w-[560px] border-zinc-800"
+    >
+      <header className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-800 px-4 py-3">
+        <div className="truncate text-sm font-medium text-zinc-200">Heads down</div>
+        <div className="flex shrink-0 items-center gap-2">
+          {questions && questions.length > 1 && (
+            <span className="text-[11px] text-zinc-500">{questions.length} waiting</span>
           )}
-          {!questions && !error && <LoadingIndicator className="text-xs text-zinc-500" />}
-          {questions && !current && (
-            <p className="text-xs text-zinc-500">Heads-down mode isn't waiting on you any more.</p>
-          )}
-          {current && (
-            // Inert until armed, so a click aimed at the last prompt can't answer this one.
-            <div data-testid="heads-down-card" inert={!armed} aria-busy={!armed}>
-              <QuestionCard
-                // A fresh card per question, so a typed answer never carries over.
-                key={current.id}
-                question={current}
-                onAnswered={() => void showNextQuestion()}
-                onAllowTool={async (toolId) => {
-                  await setToolAllowed(toolId, true);
-                }}
-              />
-            </div>
-          )}
-        </div>
-
-        <footer className="flex shrink-0 items-center border-t border-zinc-800 px-4 py-3">
           <button
             type="button"
-            onClick={onOpenPage}
-            className="text-xs text-zinc-400 hover:text-zinc-100"
+            onClick={onClose}
+            disabled={!canDismiss}
+            aria-label="Close"
+            className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
           >
-            Open Heads down
+            ✕
           </button>
-        </footer>
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        {error && (
+          <p role="alert" className="mb-3 text-xs text-red-400">
+            {error}
+          </p>
+        )}
+        {!questions && !error && <LoadingIndicator className="text-xs text-zinc-500" />}
+        {questions && !current && (
+          <p className="text-xs text-zinc-500">Heads-down mode isn't waiting on you any more.</p>
+        )}
+        {current && (
+          // Inert until armed, so a click aimed at the last prompt can't answer this one.
+          <div data-testid="heads-down-card" inert={!armed} aria-busy={!armed}>
+            <QuestionCard
+              // A fresh card per question, so a typed answer never carries over.
+              key={current.id}
+              question={current}
+              onSending={() => onSending?.(true)}
+              onAnswered={() => {
+                onSending?.(false);
+                void showNextQuestion();
+              }}
+              onAllowTool={async (toolId) => {
+                await setToolAllowed(toolId, true);
+              }}
+            />
+          </div>
+        )}
       </div>
-    </div>
+
+      <footer className="flex shrink-0 items-center border-t border-zinc-800 px-4 py-3">
+        <button
+          type="button"
+          onClick={onOpenPage}
+          disabled={!canDismiss}
+          className="text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-50"
+        >
+          Open Heads down
+        </button>
+      </footer>
+    </AnswerDialogFrame>
   );
 }

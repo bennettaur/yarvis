@@ -201,6 +201,24 @@ async fn sync_locked(
     Ok(())
 }
 
+/// The drafts on any PR the reviewer accepted, edited or dropped that changed
+/// since `since`, newest first. Posting a draft or finding it out of date also
+/// counts as a change, so one decided earlier can come back.
+pub async fn decided_drafts_since(
+    db: &PgPool,
+    since: Timestamp,
+    limit: i64,
+) -> sqlx::Result<Vec<ReviewDraft>> {
+    sqlx::query_as(
+        "SELECT * FROM review_drafts WHERE outcome IS NOT NULL AND updated_at >= $1 \
+         ORDER BY updated_at DESC LIMIT $2",
+    )
+    .bind(since)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
 /// Mentions as plain text: a zero-width space after the `@` keeps GitHub from
 /// notifying anyone, or a bot from reading a command addressed to it.
 fn unmention(text: &str) -> String {
@@ -230,6 +248,16 @@ fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Text as a Markdown quote that can't mention anyone, for a comment posted
+/// under the user's account.
+pub(crate) fn quote_unmentioned(text: &str) -> String {
+    one_kind_of_break(&unmention(text))
+        .split('\n')
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A finding as a comment: its title, then what the report said, quoted, and
 /// marked as coming from the report. The same format as the frontend's
 /// `findingCommentBody`. The text is model-written from the PR's code, so
@@ -253,12 +281,7 @@ pub fn draft_comment_body(
     let Some(detail) = detail.filter(|d| !d.trim().is_empty()) else {
         return head;
     };
-    let quoted = one_kind_of_break(&unmention(detail))
-        .split('\n')
-        .map(|line| format!("> {line}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("{head}\n\n{quoted}")
+    format!("{head}\n\n{}", quote_unmentioned(detail))
 }
 
 const FLAG_LABEL: &str = "Looks off";

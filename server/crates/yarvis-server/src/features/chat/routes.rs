@@ -29,6 +29,7 @@ use super::config::{
     MAX_TOOL_RESULT_CHARS_CEILING, MIN_COMPACT_AT_TOKENS, get_chat_budget, get_chat_config,
     save_chat_config,
 };
+use super::meeting::is_meeting;
 use super::service::{
     ChatMessage, ChatSession, Role, create_session, get_messages, list_sessions, rewind_to_message,
 };
@@ -345,15 +346,26 @@ async fn chat_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Res
             ApiError::bad_request(client_error(&error)).with_detail(error_detail(&error))
         },
     )?;
+    let mut source = request.voice.then_some(MessageSource::Voice);
     // After the model resolves, so a request that can't run leaves the
     // history alone.
-    if let Some(message_id) = request.rewind_to
-        && !rewind_to_message(state.db.pool()?, request.session_id, message_id).await?
-    {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            "rewindTo is not a user message in this session",
-        ));
+    if let Some(message_id) = request.rewind_to {
+        let db = state.db.pool()?;
+        // Read here rather than asked of the client: sent again as typed,
+        // other people's speech would get the user's authority.
+        if get_messages(db, request.session_id)
+            .await?
+            .iter()
+            .any(|m| m.id == message_id && is_meeting(m))
+        {
+            source = Some(MessageSource::Meeting);
+        }
+        if !rewind_to_message(db, request.session_id, message_id).await? {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "rewindTo is not a user message in this session",
+            ));
+        }
     }
     let names = server_names(&state).await;
     let budget = get_chat_budget(&state.settings, &ctx, &request.provider, &request.model).await?;
@@ -384,8 +396,8 @@ async fn chat_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Res
         model: request.model,
     });
     params.context = request.context;
-    params.user_metadata = request.voice.then(|| ChatMessageMetadata {
-        source: Some(MessageSource::Voice),
+    params.user_metadata = source.map(|source| ChatMessageMetadata {
+        source: Some(source),
         ..ChatMessageMetadata::default()
     });
     params.server_names = names;

@@ -37,7 +37,7 @@ afterEach(() => {
 afterAll(resetAlarms);
 
 async function mountTakeover(): Promise<HTMLElement> {
-  const mounted = await mountForInteraction(createElement(AlarmTakeover), 50);
+  const mounted = await mountForInteraction(createElement(AlarmTakeover, { armingMs: 0 }), 50);
   unmount = mounted.unmount;
   return mounted.host;
 }

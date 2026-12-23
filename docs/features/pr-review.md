@@ -111,6 +111,27 @@ it can merge.
 - The section reads your 50 newest open PRs, and says so when you have more.
   Azure DevOps PRs aren't covered.
 
+### Approve with a security key
+
+On a GitHub repo with the yarvis GitHub App installed, you can approve a PR,
+your own included, by signing it with a hardware key. Add the key in
+[Settings → Devices](devices.md#security-keys) first. An open GitHub PR's
+header then has an **Approve with key** button, on the address the key was
+added on and on a device with the `admin` scope.
+
+- The dialog shows the PR, the commit and the branch it merges into. Check
+  them, click **Sign and approve**, enter the key's PIN and touch it. If the PR
+  has moved past the commit on your screen, the dialog refuses.
+- Yarvis posts the signature on the PR as a comment. The app's bot then takes
+  the PR out of draft, approves it and turns on squash auto-merge. Afterwards
+  the header says whether the PR merged, will merge once its checks pass, or
+  wasn't set to merge (hover for why).
+- Auto-merge stays off unless a ruleset on the base branch requires a review
+  and dismisses it on a new push. Without one, a later push could merge on
+  your signature.
+- A PR the factory opened is approved from its request on the Factory page
+  instead.
+
 ### Read a diff
 
 - Files open as you scroll toward them. **Collapse all** and **Expand all**
@@ -257,7 +278,7 @@ the background, and the attention bell tells you when they're done.
   **Guided review**, with the model set for guided reviews under **Settings →
   PR review**. Open the bell item to read it in the PRs tab. The bell item
   clears when you move to another step. Until you reach the last step, the
-  review also shows under **In progress** in the attention panel. If the PR already
+  review also shows under **In progress** in the attention bar. If the PR already
   has a guide, the assistant tells you how far you got and whether the PR has
   moved on since. It writes a new one only if you ask, and asks you to approve
   that, because a new guide replaces the old one and your place in it.
@@ -353,10 +374,12 @@ Some limits:
    line you picked in step 1 to the one you shift-click.
 3. Type your question. The answer appears inline, under those lines.
 4. To share an answer with the author, press **Post**. That turns it into a
-   real line comment on the PR. On GitHub, an answer about a line outside the
-   diff goes on the whole file instead, opening with the line it is about, and
-   the answer says so until its list next reloads. An answer can't be posted once
-   a force-push has removed the commit it was asked on.
+   real line comment on the PR: your question quoted, then the answer. Any
+   `@mention` in the quoted question is broken, so it notifies nobody. On
+   GitHub, an answer about a line outside the diff goes on the whole file
+   instead, opening with the line it is about, and the answer says so until its
+   list next reloads. An answer can't be posted once a force-push has removed
+   the commit it was asked on.
 
 Until you press **Post**, answers are your own notes. Nothing reaches the
 author. They are stored against those lines and kept indefinitely.

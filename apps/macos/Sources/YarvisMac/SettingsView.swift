@@ -71,7 +71,7 @@ private struct ApprovalsSection: View {
                 Text("Nothing is waiting.").foregroundStyle(.secondary)
             }
             ForEach(model.approvals) { approval in
-                ApprovalRow(approval: approval) { model.answer(approval, approve: $0, allowForSecs: $1) }
+                ApprovalRow(approval: approval, listed: model.approvals) { model.answer(approval, approve: $0, allowForSecs: $1) }
                 Divider()
             }
         }

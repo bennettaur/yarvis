@@ -15,7 +15,7 @@ import { invalidate, SIDECAR_FRESHNESS, useCachedResource } from "../lib/resourc
 import { inTauri, signOut, signOutThisDevice } from "../lib/server";
 
 const DEVICES_KEY = "server:devices";
-const ME_KEY = "server:devices:me";
+export const DEVICES_ME_KEY = "server:devices:me";
 
 const BUTTON =
   "rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50";
@@ -32,7 +32,7 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * Revoking a device signs it out at once and closes its open connections.
  */
 export default function DevicesSection() {
-  const me = useCachedResource(ME_KEY, getMyDevice, SIDECAR_FRESHNESS);
+  const me = useCachedResource(DEVICES_ME_KEY, getMyDevice, SIDECAR_FRESHNESS);
   const isAdmin = me.data?.scopes.includes("admin") ?? false;
   const devices = useCachedResource(isAdmin ? DEVICES_KEY : null, listDevices, SIDECAR_FRESHNESS);
 

@@ -1,15 +1,24 @@
 import { useEffect, useState } from "react";
 import {
+  APPROVE_OPTION,
   answerFactoryRequest,
+  ENDS_ONE_REPO,
   FACTORY_CACHE_KEYS,
+  FAIL_OPTION,
   type FactoryRequest,
   type FactoryRequestPurpose,
   FIX_AGAIN_OPTION,
+  getFactoryRunDetail,
+  LEAVE_PR_OPTION,
   listFactoryRequests,
   REFINE_AGAIN_OPTION,
   SEND_BACK_OPTION,
+  STOP_RUN_OPTION,
 } from "../../lib/factory";
+import { listRepos } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
+import type { ApprovalSignature } from "../../lib/securityKeys";
+import SignApprovalDialog from "../SignApprovalDialog";
 import { errorText, NO_REQUESTS } from "./board";
 
 /** The option the server refuses without the user's own words, by the app's
@@ -75,6 +84,39 @@ function notePlaceholder(request: FactoryRequest): string {
   }
 }
 
+/**
+ * The PR a security key has to sign before this request can be approved, or
+ * null when the repo doesn't require signatures. Read when the user approves,
+ * since the setting covers requests that were already waiting.
+ */
+async function prToSign(request: FactoryRequest): Promise<number | null> {
+  const required = (await listRepos()).some(
+    (r) =>
+      r.requireSignedApproval &&
+      r.owner.toLowerCase() === request.repoOwner.toLowerCase() &&
+      r.repo.toLowerCase() === request.repoName.toLowerCase(),
+  );
+  if (!required) return null;
+  const { run } = await getFactoryRunDetail(request.runId);
+  // The run's own PR is its first ticket's.
+  const ticket = run.tickets.find((t) => t.id === request.ticketId);
+  const prNumber = ticket ? ticket.prNumber : run.prNumber;
+  if (prNumber === null) throw new Error("The factory hasn't published this run's PR.");
+  return prNumber;
+}
+
+/** The options that end a ticket. They speak of the run, so with several repos
+ *  the card says what else they leave alone. */
+const ENDING_OPTIONS = [FAIL_OPTION, STOP_RUN_OPTION, LEAVE_PR_OPTION];
+
+function endsOneRepo(request: FactoryRequest): boolean {
+  return (
+    Boolean(request.ticketId) &&
+    (request.runTickets ?? 1) > 1 &&
+    request.options.some((o) => ENDING_OPTIONS.includes(o.label))
+  );
+}
+
 /** Builders ask in the background, so the list re-reads on its own. */
 const POLL_MS = 10_000;
 
@@ -88,20 +130,34 @@ export function RequestCard({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [signingPr, setSigningPr] = useState<number | null>(null);
+  const waiting = busy || signingPr !== null;
   const isQuestion = request.kind === "question";
   const label = bodyLabel(request);
+
+  const submit = async (choice?: string, signature?: ApprovalSignature) => {
+    const answer = text.trim();
+    await answerFactoryRequest(request.id, {
+      ...(choice ? { choice } : {}),
+      ...(answer ? { answer } : {}),
+      ...(signature ? { signature } : {}),
+    });
+    setText("");
+    await onAnswered();
+  };
 
   const send = async (choice?: string) => {
     setBusy(true);
     setError(null);
     try {
-      const answer = text.trim();
-      await answerFactoryRequest(request.id, {
-        ...(choice ? { choice } : {}),
-        ...(answer ? { answer } : {}),
-      });
-      setText("");
-      await onAnswered();
+      if (choice === APPROVE_OPTION && request.purpose === "approve_pr") {
+        const prNumber = await prToSign(request);
+        if (prNumber !== null) {
+          setSigningPr(prNumber);
+          return;
+        }
+      }
+      await submit(choice);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -127,13 +183,14 @@ export function RequestCard({
           <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.checkerNotes}</p>
         </div>
       ) : null}
+      {endsOneRepo(request) ? <p className="text-xs text-zinc-400">{ENDS_ONE_REPO}</p> : null}
       {request.options.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {request.options.map((option) => (
             <button
               key={option.label}
               type="button"
-              disabled={busy || (needsText(request, option.label) && !text.trim())}
+              disabled={waiting || (needsText(request, option.label) && !text.trim())}
               className={`rounded-lg border px-2 py-1 text-xs disabled:opacity-50 ${
                 option.recommended
                   ? "border-indigo-700 text-indigo-200 hover:border-indigo-500"
@@ -167,13 +224,26 @@ export function RequestCard({
           <button
             type="submit"
             className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm text-white hover:bg-indigo-500 disabled:opacity-50"
-            disabled={busy || !text.trim()}
+            disabled={waiting || !text.trim()}
           >
             Send
           </button>
         ) : null}
       </form>
       {error ? <p className="text-xs text-red-400">{error}</p> : null}
+      {signingPr !== null ? (
+        <SignApprovalDialog
+          owner={request.repoOwner}
+          repo={request.repoName}
+          number={signingPr}
+          effect="Yarvis approves this commit as you and squash-merges it once its checks pass."
+          onSigned={async (signature) => {
+            await submit(APPROVE_OPTION, signature);
+            setSigningPr(null);
+          }}
+          onClose={() => setSigningPr(null)}
+        />
+      ) : null}
     </li>
   );
 }

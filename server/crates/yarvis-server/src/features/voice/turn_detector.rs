@@ -257,6 +257,7 @@ impl TurnDetector {
                 path.to_string_lossy().into_owned(),
             ],
             env,
+            cwd: path.parent().map(Path::to_path_buf).unwrap_or_default(),
             keep_stdin: true,
         };
 
@@ -447,6 +448,7 @@ mod tests {
         program: String,
         args: Vec<String>,
         env: Vec<(String, String)>,
+        cwd: PathBuf,
         pid: u32,
         sink: ChildSink,
     }
@@ -511,6 +513,7 @@ mod tests {
                         program: request.program,
                         args: request.args,
                         env: request.env,
+                        cwd: request.cwd,
                         pid: *pid,
                         sink,
                     });
@@ -555,6 +558,7 @@ mod tests {
         let child = h.child(0);
         assert_eq!(child.program, "uv");
         assert_eq!(child.args, ["run", "--script", "/tmp/turn_server.py"]);
+        assert_eq!(child.cwd, Path::new("/tmp"));
         assert_eq!(child.env("YARVIS_TURN_TOKEN"), Some("tok en"));
         assert_eq!(child.env("HF_HUB_DISABLE_TELEMETRY"), Some("1"));
         // Built, not inherited: only the allowlist, the speech children's

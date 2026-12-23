@@ -13,6 +13,7 @@ use yarvis_server::features::factory::config::{
     FactoryConfig, get_factory_config, save_factory_config,
 };
 use yarvis_server::features::factory::engine::tick;
+use yarvis_server::features::factory::queue::{QueueDescription, QueueError, queue_description};
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_run};
@@ -43,6 +44,10 @@ where
             "SELECT jsonb_build_object(
                 'run', (SELECT jsonb_build_object('status', status, 'stage', stage, 'error', error)
                         FROM factory_runs WHERE id = $1),
+                'tickets', (SELECT jsonb_agg(jsonb_build_object('status', t.status,
+                                                                'error', t.error)
+                                             ORDER BY t.position)
+                            FROM factory_tickets t WHERE t.run_id = $1),
                 'latestStep', (SELECT jsonb_build_object('kind', kind, 'status', status,
                                                          'summary', summary)
                                FROM factory_steps WHERE run_id = $1
@@ -152,14 +157,18 @@ async fn queue_on(
         &NewRun {
             repo_id,
             source_kind: "github_issue",
-            source_number: number,
+            source_number: Some(number),
             source_title: &format!("Ticket {number}"),
             source_body: "Do the thing.",
-            source_url: &format!("https://github.com/acme/widget/issues/{number}"),
+            source_url: Some(&format!("https://github.com/acme/widget/issues/{number}")),
+            source_key: None,
             priority,
             line,
             repo_private: None,
             fed: None,
+            shaping_run_id: None,
+            accepted: None,
+            more_tickets: &[],
         },
     )
     .await
@@ -216,7 +225,7 @@ async fn tick_to_build_from_refine(api: &Api, run_id: Uuid) -> Uuid {
     // Without `no_background_ticks`, the report's own tick may be the one
     // that starts the build.
     until("the build's workspace", || async {
-        run(api, run_id).await.workspace_id
+        run(api, run_id).await.ticket.workspace_id
     })
     .await
 }
@@ -240,14 +249,18 @@ async fn a_ticket_can_only_be_queued_once_while_live() {
         &NewRun {
             repo_id: repo,
             source_kind: "github_issue",
-            source_number: 1,
+            source_number: Some(1),
             source_title: "Ticket 1",
             source_body: "",
-            source_url: "https://github.com/acme/widget/issues/1",
+            source_url: Some("https://github.com/acme/widget/issues/1"),
+            source_key: None,
             priority: 0,
             line: &line,
             repo_private: None,
             fed: None,
+            shaping_run_id: None,
+            accepted: None,
+            more_tickets: &[],
         },
     )
     .await
@@ -268,7 +281,7 @@ async fn a_tick_starts_only_as_many_builds_as_the_limit() {
     let refining = run(&api, first.id).await;
     assert_eq!(refining.status, "building");
     assert_eq!(refining.stage.as_deref(), Some("refine"));
-    assert_eq!(refining.workspace_id, None);
+    assert_eq!(refining.ticket.workspace_id, None);
     let planner = pending_brief(&api, refining.planning_workspace_id.unwrap()).await;
     assert!(planner.contains("Ticket 1"));
     assert!(planner.contains("You are the planner"));
@@ -333,7 +346,7 @@ async fn a_linked_pr_finishes_the_build_and_sends_it_to_review() {
     let built = run(&api, queued.id).await;
     assert_eq!(built.status, "building");
     assert_eq!(built.stage.as_deref(), Some("pr_review"));
-    assert_eq!(built.pr_number, Some(41));
+    assert_eq!(built.ticket.pr_number, Some(41));
 
     // The PR-ready bell waits for the review to pass.
     let items = list_attention(
@@ -518,7 +531,10 @@ async fn queueing_an_issue_copies_it_and_refuses_it_twice() {
     assert_eq!(queued.status, "queued");
     assert_eq!(queued.source_title, "Add the Devices page to the README");
     assert_eq!(queued.source_body, "The table is missing a row.");
-    assert_eq!(queued.source_url, "https://github.com/acme/widget/issues/5");
+    assert_eq!(
+        queued.source_url.as_deref(),
+        Some("https://github.com/acme/widget/issues/5")
+    );
     assert_eq!(queued.line_id.as_deref(), Some("main"));
     assert_eq!(queued.line_name.as_deref(), Some("Main"));
     // A high line's run outranks the normal default.
@@ -572,7 +588,7 @@ async fn the_assistant_queues_an_issue_by_repo_name_once() {
 }
 
 async fn repo_private(api: &Api, run_id: Uuid) -> Option<bool> {
-    sqlx::query_scalar("SELECT repo_private FROM factory_runs WHERE id = $1")
+    sqlx::query_scalar("SELECT repo_private FROM factory_tickets WHERE run_id = $1")
         .bind(run_id)
         .fetch_one(api.db())
         .await
@@ -728,7 +744,7 @@ async fn a_cancelled_build_ignores_a_later_pr() {
     assert_eq!(tick(&api.state).await.unwrap().built, 0);
     let cancelled = run(&api, queued.id).await;
     assert_eq!(cancelled.status, "cancelled");
-    assert_eq!(cancelled.workspace_id, Some(workspace_id));
+    assert_eq!(cancelled.ticket.workspace_id, Some(workspace_id));
 }
 
 #[tokio::test]
@@ -1063,11 +1079,14 @@ async fn runs_queued_before_lines_build_one_at_a_time() {
     let repo = add_repo(&api).await;
     for number in [1, 2] {
         sqlx::query(
-            "INSERT INTO factory_runs
-                (repo_id, source_kind, source_number, source_title, source_body,
-                 source_url, position)
-             VALUES ($1, 'github_issue', $2, 'Old ticket', 'Do it.',
-                 'https://github.com/acme/widget/issues/' || $2, $2)",
+            "WITH run AS (
+                INSERT INTO factory_runs
+                    (repo_id, source_kind, source_number, source_title, source_body,
+                     source_url, position)
+                VALUES ($1, 'github_issue', $2, 'Old ticket', 'Do it.',
+                    'https://github.com/acme/widget/issues/' || $2, $2)
+                RETURNING id, repo_id)
+             INSERT INTO factory_tickets (run_id, repo_id) SELECT id, repo_id FROM run",
         )
         .bind(repo)
         .bind(number)
@@ -1238,5 +1257,171 @@ async fn an_explicit_priority_overrides_the_lines_within_its_range() {
             .await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         assert_eq!(reply["run"]["priority"], stored, "asked for {asked}");
+    }
+}
+
+async fn issue_links_of(api: &Api, workspace_id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM issue_links WHERE workspace_id = $1")
+        .bind(workspace_id)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_description_queues_and_builds_with_no_issue() {
+    let mut api = Api::new().await;
+    no_background_ticks(&mut api);
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    one_line(&api, repo).await;
+    let body = json!({
+        "lineId": "main",
+        "repoId": repo.to_string(),
+        "title": "  Add a dark theme  ",
+        "description": "People read at night.",
+    });
+
+    let (status, reply) = api.call("POST", "/api/factory/runs", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let id: Uuid = reply["run"]["id"].as_str().unwrap().parse().unwrap();
+    let queued = run(&api, id).await;
+    assert_eq!(queued.source_kind, "description");
+    assert_eq!(queued.source_number, None);
+    assert_eq!(queued.source_url, None);
+    assert_eq!(queued.source_title, "Add a dark theme");
+    assert_eq!(queued.source_body, "People read at night.");
+
+    let workspace_id = tick_to_build(&api, id).await;
+    let brief = pending_brief(&api, workspace_id).await;
+    assert!(
+        brief.contains("A description queued in Yarvis for acme/widget"),
+        "{brief}"
+    );
+    assert!(brief.contains("People read at night."), "{brief}");
+    assert!(!brief.contains("Closes #"), "{brief}");
+    assert_eq!(issue_links_of(&api, workspace_id).await, 0);
+}
+
+#[tokio::test]
+async fn the_enqueue_route_takes_an_issue_or_a_description_not_both() {
+    let api = Api::new().await;
+    let repo = add_repo(&api).await;
+    one_line(&api, repo).await;
+    let repo = repo.to_string();
+    for body in [
+        json!({ "lineId": "main", "repoId": repo, "number": 5, "title": "Both" }),
+        json!({ "lineId": "main", "repoId": repo, "number": 5, "description": "Lost text" }),
+        json!({ "lineId": "main", "repoId": repo }),
+        json!({ "lineId": "main", "repoId": repo, "title": "   " }),
+        json!({ "lineId": "main", "repoId": repo, "title": "Two\nlines" }),
+        json!({ "lineId": "main", "repoId": repo, "title": "x".repeat(257) }),
+    ] {
+        let (status, reply) = api
+            .call("POST", "/api/factory/runs", Some(body.clone()))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body} -> {reply}");
+        assert!(reply["error"].is_string(), "{body} -> {reply}");
+    }
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM factory_runs")
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
+}
+
+#[tokio::test]
+async fn a_description_source_has_one_live_run_at_a_time() {
+    let api = Api::new().await;
+    let repo = add_repo(&api).await;
+    one_line(&api, repo).await;
+    let queue_keyed = || {
+        queue_description(
+            &api.state,
+            QueueDescription {
+                line_id: "main",
+                repo_id: repo,
+                title: "Fix the flaky test",
+                body: "",
+                source_key: Some("slack:C1/123.456"),
+                shaping_run_id: None,
+                accepted: None,
+                priority: None,
+            },
+        )
+    };
+
+    let first = queue_keyed().await.unwrap();
+    assert_eq!(first.source_key.as_deref(), Some("slack:C1/123.456"));
+    assert!(matches!(
+        queue_keyed().await,
+        Err(QueueError::AlreadyQueued(_))
+    ));
+    // Descriptions with no key never collide.
+    for _ in 0..2 {
+        queue_description(
+            &api.state,
+            QueueDescription {
+                line_id: "main",
+                repo_id: repo,
+                title: "Fix the flaky test",
+                body: "",
+                source_key: None,
+                shaping_run_id: None,
+                accepted: None,
+                priority: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    sqlx::query("UPDATE factory_runs SET status = 'cancelled' WHERE id = $1")
+        .bind(first.id)
+        .execute(api.db())
+        .await
+        .unwrap();
+    queue_keyed().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_assistant_queues_a_description() {
+    let mut api = Api::new().await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    one_line(&api, repo).await;
+    let input = json!({
+        "lineId": "main",
+        "repo": "acme/widget",
+        "title": "Add a dark theme",
+        "description": "People read at night.",
+    });
+
+    let queued = call_factory_tool(&api, "factory_enqueue", input)
+        .await
+        .unwrap();
+    let ticket = queued["queued"]["ticket"].as_str().unwrap();
+    assert!(ticket.starts_with("acme/widget description "), "{queued}");
+    let (kind, title, body): (String, String, String) =
+        sqlx::query_as("SELECT source_kind, source_title, source_body FROM factory_runs")
+            .fetch_one(api.db())
+            .await
+            .unwrap();
+    assert_eq!(kind, "description");
+    assert_eq!(title, "Add a dark theme");
+    assert_eq!(body, "People read at night.");
+    // The run's title never names it in the app's own words.
+    assert!(!ticket.contains("dark theme"), "{ticket}");
+    for refused in [
+        json!({ "lineId": "main", "repo": "acme/widget", "number": 5, "title": "x" }),
+        json!({ "lineId": "main", "repo": "acme/widget", "number": 5, "description": "x" }),
+        json!({ "lineId": "main", "repo": "acme/widget" }),
+    ] {
+        assert!(
+            call_factory_tool(&api, "factory_enqueue", refused.clone())
+                .await
+                .is_err(),
+            "{refused}"
+        );
     }
 }

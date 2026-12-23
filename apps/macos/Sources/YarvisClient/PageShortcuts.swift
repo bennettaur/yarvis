@@ -42,7 +42,7 @@ public let macShortcutGroups: [ShortcutGroup] = [
         ShortcutRow("⌘1", "Jump to the first view in the rail (2…9 for the rest)"),
         ShortcutRow("⌘⇧]", "Next view"),
         ShortcutRow("⌘⇧[", "Previous view"),
-        ShortcutRow("⌘⇧A", "Open or close the attention panel"),
+        ShortcutRow("⌘⇧A", "Open or close the attention bar"),
         ShortcutRow("⌘,", "Open Settings"),
         ShortcutRow("⌘⇧U", "Show the web UI"),
         ShortcutRow("⌘/", "Show this cheat sheet"),

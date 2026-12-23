@@ -10,6 +10,7 @@ pub mod otp_gate;
 pub mod security_log;
 pub mod service;
 pub mod state;
+pub mod tailscale;
 pub mod totp;
 
 pub use bot::{BotError, start};

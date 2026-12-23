@@ -70,7 +70,9 @@ struct RealGit {
 impl GitRunner for RealGit {
     fn run(&self, args: Vec<String>, opts: GitRunOptions) -> GitFuture<'_> {
         Box::pin(async move {
-            if args.first().map(String::as_str) == Some("fetch") {
+            // Past the `-c` pair that turns hooks off.
+            let command = args.iter().find(|a| *a != "-c" && !a.contains('='));
+            if command.map(String::as_str) == Some("fetch") {
                 return Ok(GitRunResult::default());
             }
             let adds_worktree =
@@ -189,6 +191,7 @@ impl Fixture {
                 .collect(),
             denied_tools: Vec::new(),
             code_in_container: false,
+            shaping: false,
         });
     }
 

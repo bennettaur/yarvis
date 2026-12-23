@@ -279,15 +279,17 @@ async fn attention_route(
 
 /// Who a permission hook speaks for. The hook can't put these in the body,
 /// which is Claude Code's stdin, so it sends them as headers.
-struct SessionOrigin {
-    session_key: String,
-    workspace_id: Option<Uuid>,
+pub struct SessionOrigin {
+    pub session_key: String,
+    /// The caller's word: check it with [`session_key_belongs_to`] before
+    /// acting on the workspace.
+    pub workspace_id: Option<Uuid>,
 }
 
 /// The session a hook speaks for, from its headers. Every terminal holds the
 /// ingest token; only this one holds its own session token, so a hook can't
 /// act under another terminal's name.
-fn session_origin(state: &AppState, headers: &HeaderMap) -> Result<SessionOrigin, ApiError> {
+pub fn session_origin(state: &AppState, headers: &HeaderMap) -> Result<SessionOrigin, ApiError> {
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     let workspace_id = match header(WORKSPACE_ID_HEADER).filter(|v| !v.is_empty()) {
         Some(raw) if is_uuid(raw) => parse_uuid(raw),

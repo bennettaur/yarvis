@@ -184,8 +184,8 @@ fn skipped(note: String) -> Progress {
 /// part-way through a merge, rebase or cherry-pick, or has something other
 /// than its own branch checked out: merging over those would entangle
 /// uncommitted work, or land the merge where the push wouldn't publish it. A
-/// conflicted merge is left in the worktree for the agent session to resolve,
-/// and that repo isn't pushed.
+/// repo that uses Git LFS is skipped too. A conflicted merge is left in the
+/// worktree for the agent session to resolve, and that repo isn't pushed.
 pub async fn sync_workspace_with_base(
     state: &AppState,
     workspace_id: Uuid,

@@ -128,7 +128,8 @@ It sleeps at least the idle time
 outside your working hours, when there is nothing to push or every stream is
 waiting on you or someone else, when you haven't replied for a while, and after
 a pass that failed. A message from you, an answer, a wake-up a pass
-scheduled, or a workspace that needs attention wakes it early.
+scheduled, a workspace that needs attention, or a ship stream's PR merging
+wakes it early.
 
 ## Coming back later
 
@@ -280,15 +281,18 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   in a review workspace: what you accepted, rejected or rerated, your reasons,
   and what you posted or asked about. It weighs that above the comment
   matching. Sections whose items you keep rejecting, and ratings you keep
-  changing, become suggestions aimed at your reasons. A PR with no
-  verification report is skipped, and a week with fewer than three reports
-  and no feedback has too little to learn from.
+  changing, become suggestions aimed at your reasons. The review comments
+  Yarvis drafted that you accepted, edited or dropped count too, on any PR. A PR with no
+  verification report is skipped, and a week with fewer than three reports,
+  no feedback and no decided drafts has too little to learn from.
 - **generation-reflection**, off by default, weekly in working hours: looks at
   your PRs merged this week and the review comments other people left on them
   (bots are left out), compares them with what verification flagged, and
   suggests changes to the repo's `AGENTS.md`, your Claude instructions, the
   reviewers or verification. Comments that repeat across PRs count; one-offs
-  and style nitpicks don't.
+  and style nitpicks don't. It also reads the root-cause write-ups of
+  the newest five [revert investigations](workspaces.md#revert-investigations)
+  that finished that week, as long as their workspaces aren't archived.
 
 Both end the same way. The pass stores a report, which is a document you can
 open from the attention stream's **General** item ("Review reflection is
@@ -641,7 +645,14 @@ time:
    the same rules as any other merge (see [Merging PRs](#merging-prs)):
    working hours, risk and open feedback. Turning on auto-merge or adding the
    PR to a merge queue counts as merging. The stage only finishes once GitHub
-   shows the PR merged, so it needs a GitHub token.
+   shows the PR merged, so it needs a GitHub token. When someone else merges
+   the PR (you, a teammate, a merge queue or auto-merge) and it is in one of
+   your workspaces, heads-down mode wakes once Yarvis sees the merge, so the
+   deploy starts without waiting out the sleep. Seeing it can take up to 15
+   minutes, how often the PRs of a workspace you don't have open are read
+   (see [The workspace list](workspaces.md#the-workspace-list)). Merges and workspaces that need attention
+   share one early wake per shortest sleep; a merge that comes sooner than
+   that wakes it once the shortest sleep has passed.
 6. **Deploy**: runs the repo's **Deploy** step.
 7. **Watch deploy**: follows the **Monitor the deploy** step until the deploy
    finishes.
@@ -663,7 +674,8 @@ skipped. If the repo isn't registered in Yarvis, nothing is skipped for you,
 and a pass marks one of those stages skipped only once you've said to. Whether a stage passed
 is the pass's judgement, apart from the merge. The Heads down page shows each
 ship stream's stages, which one it is at, which were skipped or failed, what it is waiting
-on, and the last thing it logged.
+on, and the last thing it logged. Once the review gate is checked, the page also
+shows whether it was met or you overrode it, for which commit, and what the pass saw.
 
 Anything that reaches production or other people waits for your approval, as
 elsewhere in heads-down mode. On top of that:
@@ -808,8 +820,8 @@ buttons read **Approve sending it** and **Review, don't send**.
   your working hours, or the session couldn't be reached:** the merge waits
   for you. A modal pops up over whatever page you have open, with the PR and
   each open thread: who left it, where, and what it says. Its buttons wake up
-  a moment after it appears, so a click meant for the page underneath can't
-  answer it. Press **Approve merge** to let a later pass merge it, or
+  a moment after it appears, and Escape waits too, so a click or keypress
+  meant for the page underneath can't answer it. Press **Approve merge** to let a later pass merge it, or
   **Review, don't merge** to stop the merge and open the PR. Anything you
   type in the box first goes to the next pass as your directions, such as
   "ask the session to fix the null check, then try again". Escape puts the
@@ -826,8 +838,8 @@ Every merge pops up an alert over whatever page you have open, with the PR,
 the PR's title, how risky heads-down mode judged it and why it is merging.
 The merge doesn't wait on the alert. Press **Got it** (or Escape) to put it
 away, or **Open PR** to look at the PR. Like a window that opens on its own,
-it ignores clicks for about a second, so a click meant for the page under it
-can't answer it. The alert is also in the attention
+it ignores clicks and Escape for about a second, and no button has keyboard
+focus, so a click or keypress meant for the page under it can't answer it. The alert is also in the attention
 bell. If it merges through an MCP tool, or tells a workspace's session to
 merge, without announcing the merge first, you still get the alert, marked
 **Risk not assessed**.
@@ -848,7 +860,8 @@ One left unanswered gets a reminder in the bell after a while; see
 
 While an approval waits, a card for it also floats in the bottom right of
 every page but Heads down, so it isn't forgotten. **Review** on the card opens
-the same window as the bell.
+the same window as the bell. On the Agent Field page it's
+[a prompt in the field](agent-field.md#answer-agents-from-the-field) instead.
 
 Opening one from the bell answers it in a window over the page you're on,
 rather than taking you to the Heads down page. The window then shows the next

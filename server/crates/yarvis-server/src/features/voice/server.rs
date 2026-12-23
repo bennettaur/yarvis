@@ -700,6 +700,7 @@ impl LocalSpeechServer {
             program: "uvx".into(),
             args,
             env: speech_child_env(),
+            cwd: settings_dir(&self.settings),
             keep_stdin: false,
         };
         match (self.deps.spawn)(request, self.server_sink(id)) {
@@ -902,6 +903,7 @@ impl LocalSpeechServer {
                 .map(String::from)
                 .to_vec(),
             env: speech_child_env(),
+            cwd: settings_dir(&self.settings),
             keep_stdin: false,
         };
         let sink = self.download_sink(model.to_string());
@@ -1036,6 +1038,7 @@ mod tests {
     struct Spawned {
         program: String,
         args: Vec<String>,
+        cwd: PathBuf,
         sink: ChildSink,
     }
 
@@ -1071,6 +1074,7 @@ mod tests {
                         spawned.lock().unwrap().push(Spawned {
                             program: request.program,
                             args: request.args,
+                            cwd: request.cwd,
                             sink,
                         });
                         Ok(pid)
@@ -1132,6 +1136,7 @@ mod tests {
         );
         let first = spawned.lock().unwrap()[0].clone();
         assert_eq!(first.program, "uvx");
+        assert_eq!(first.cwd, env.dir.path());
         let args = first.args;
         assert!(args.contains(&"mlx_audio.server".to_string()));
         let after = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
@@ -1469,6 +1474,7 @@ mod tests {
             DownloadState::Downloading
         );
         let child = spawned.lock().unwrap()[0].clone();
+        assert_eq!(child.cwd, env.dir.path());
         assert_eq!(
             child.args,
             [

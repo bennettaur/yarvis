@@ -77,6 +77,9 @@ pub struct SpawnRequest {
     pub args: Vec<String>,
     /// The child's whole environment; nothing is inherited.
     pub env: Vec<(String, String)>,
+    /// Where the child runs. Never the server's own working directory, which
+    /// can be deleted under it, and `uv` refuses to start in a missing one.
+    pub cwd: PathBuf,
     /// Keeps a pipe to the child's stdin open until it exits, so the child
     /// can treat its closing as the signal to stop.
     pub keep_stdin: bool,
@@ -97,11 +100,20 @@ pub fn spawn_error_message(not_found: bool, message: &str) -> String {
 /// Spawns `request` in its own process group, so stopping it reaches the
 /// Python process `uv` starts.
 pub fn spawn_child(request: SpawnRequest, sink: ChildSink) -> io::Result<Option<u32>> {
+    // A missing folder fails the spawn with NotFound, which callers read as
+    // uv not being installed.
+    if !request.cwd.is_dir() {
+        return Err(io::Error::other(format!(
+            "the folder {} does not exist",
+            request.cwd.display()
+        )));
+    }
     let mut command = tokio::process::Command::new(&request.program);
     command
         .args(&request.args)
         .env_clear()
         .envs(request.env)
+        .current_dir(&request.cwd)
         .process_group(0)
         .stdin(if request.keep_stdin {
             Stdio::piped()
@@ -318,5 +330,55 @@ mod tests {
                 "{key} reached the child"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn runs_the_child_in_the_requested_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let done_tx = Mutex::new(Some(done_tx));
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let sink: ChildSink = {
+            let output = output.clone();
+            Arc::new(move |event| match event {
+                ChildEvent::Stdout(bytes) => output.lock().unwrap().extend(bytes),
+                ChildEvent::Close(_) => {
+                    if let Some(tx) = done_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                }
+                _ => {}
+            })
+        };
+        let request = SpawnRequest {
+            program: "/bin/pwd".into(),
+            args: vec!["-P".into()],
+            env: Vec::new(),
+            cwd: cwd.clone(),
+            keep_stdin: false,
+        };
+        spawn_child(request, sink).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), done_rx)
+            .await
+            .expect("the child exits")
+            .unwrap();
+        let printed = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert_eq!(printed.trim(), cwd.to_string_lossy());
+    }
+
+    #[test]
+    fn reports_a_missing_folder_as_its_own_error_not_as_uv_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = SpawnRequest {
+            program: "/bin/pwd".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            cwd: dir.path().join("gone"),
+            keep_stdin: false,
+        };
+        let error = spawn_child(request, Arc::new(|_| {})).unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("does not exist"));
     }
 }

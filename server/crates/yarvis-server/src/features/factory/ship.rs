@@ -12,6 +12,10 @@
 //! opened is dropped when the run ends early; one it took over is left to
 //! the user.
 //!
+//! In a run with several tickets each one ships its own PR this way, so
+//! "run" below is one ticket and its run. A run the user paused is left as it
+//! is until they resume it.
+//!
 //! Each tick, [`follow_shipping_runs`] reads every shipping run's PR from the
 //! workspace PR poller's cache and its stream:
 //!
@@ -37,19 +41,20 @@ use super::app_identity::approve::{ask_about_unpublished, request_approval};
 use super::engine::tick_soon;
 use super::feeder::requeue_fed;
 use super::pr_review::snapshot::{checked_branch, forge_head};
-use super::queue::{QueueError, QueueTicket, queue_ticket};
-use super::refine::stop_run_sessions;
+use super::queue::{QueueError, QueueTicket, queue_ticket, requeue_description, retry_ticket};
+use super::refine::stop_sessions_of;
 use super::report::ticket;
 use super::requests::{
     ACCEPT_CLOSE_OPTION, AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
     FactoryRequest, KEEP_WAITING_OPTION, LEAVE_PR_OPTION, NewRunRequest, QUEUE_AGAIN_OPTION,
     REVIEW_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose, SHIP_AS_IS_OPTION,
-    STOP_RUN_OPTION, answer_pool, choose_one_of, insert_run_request, record_answer, ring_for,
+    STOP_RUN_OPTION, answer_pool, choose_one_of, insert_run_request, lock_run_of, record_answer,
+    ring_for,
 };
 use super::steps::{StepKind, start_step};
 use super::store::{
-    FactoryRun, ShipEnd, clear_request_bells, end_shipping_run_in, lock_and_get_run, record_event,
-    shipping_runs,
+    FactoryRun, SOURCE_DESCRIPTION, ShipEnd, Stage, clear_request_bells, end_shipping_in,
+    lock_and_get_ticket_run, lock_ticket, record_ticket_event, reopen_shipping, shipping_runs,
 };
 use crate::AppState;
 use crate::features::attention::nav_target::pr_nav_target;
@@ -70,10 +75,10 @@ use crate::features::work_streams::types::{
 pub const SHIP_STALL_LIMIT: chrono::Duration = chrono::Duration::hours(48);
 
 fn pr_url(run: &FactoryRun, number: i32) -> String {
-    run.pr_url.clone().unwrap_or_else(|| {
+    run.ticket.pr_url.clone().unwrap_or_else(|| {
         format!(
             "https://github.com/{}/{}/pull/{number}",
-            run.repo_owner, run.repo_name
+            run.ticket.repo_owner, run.ticket.repo_name
         )
     })
 }
@@ -86,37 +91,43 @@ fn pr_link(run: &FactoryRun, number: i32) -> WorkStreamLinkRef {
 }
 
 /// Opens the ship stream for a shipping run's PR, or takes over an open one
-/// already shipping it, records it on the run, and tells the user the PR is
+/// already shipping it, records it on the ticket, and tells the user the PR is
 /// ready. Does nothing when the run isn't shipping or already has a stream.
 /// An app-identity run gets no stream: its PR waits for the user's approval
-/// instead.
-/// Holds the run lock throughout, so two callers can't both open a stream.
-pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
+/// instead. Holds the run lock throughout, so two callers can't both open a
+/// stream. A paused run is left for the tick after it resumes.
+pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-    let Some(run) = lock_and_get_run(&mut tx, run_id)
+    let Some(run) = lock_and_get_ticket_run(&mut tx, ticket_id)
         .await
         .map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
-    if run.status != "pr_open" || run.work_stream_id.is_some() || run.ship_stage.is_some() {
+    if run.ticket.status != "pr_open"
+        || run.paused_at.is_some()
+        || run.ticket.work_stream_id.is_some()
+        || run.ticket.ship_stage.is_some()
+    {
         return Ok(());
     }
-    if run.github_identity() == GithubIdentity::App {
+    if run.ticket.github_identity() == GithubIdentity::App {
         // No stream: the engine merges the bot's PR once the user approves
         // it, and asks for that approval here, unless the review passed a
         // head the engine didn't publish. The lock is released first, since
         // filing a request takes it again.
         drop(tx);
-        if run.shipped_head_sha.is_some() && run.shipped_head_sha == run.published_head_sha {
+        if run.ticket.shipped_head_sha.is_some()
+            && run.ticket.shipped_head_sha == run.ticket.published_head_sha
+        {
             request_approval(db, &run, None).await;
         } else {
             ask_about_unpublished(db, &run).await;
         }
         return Ok(());
     }
-    let number = run.pr_number.ok_or("the run has no PR")?;
+    let number = run.ticket.pr_number.ok_or("the run has no PR")?;
     let link = pr_link(&run, number);
     let existing = find_streams_linked_to(db, &link)
         .await
@@ -132,19 +143,19 @@ pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
             (stream.id, stage, owned)
         }
         None => {
-            let repo = format!("{}/{}", run.repo_owner, run.repo_name);
+            let repo = format!("{}/{}", run.ticket.repo_owner, run.ticket.repo_name);
             // The app's words only: the ticket's title was written by whoever
             // filed it, and a ship stream's text is read by unattended passes.
             let title = format!("Ship {repo}#{number}");
             let summary = format!(
-                "The factory built ticket #{} and its PR passed review. It stays a draft until you mark it ready, and you merge it.",
-                run.source_number
+                "The factory built {} and its PR passed review. It stays a draft until you mark it ready, and you merge it.",
+                ticket(&run)
             );
             let mut links = vec![LinkToStreamInput {
                 created_by: WorkStreamLinkSource::Factory,
                 ..LinkToStreamInput::new(link)
             }];
-            if let Some(workspace) = run.workspace_id {
+            if let Some(workspace) = run.ticket.workspace_id {
                 links.push(LinkToStreamInput {
                     created_by: WorkStreamLinkSource::Factory,
                     ..LinkToStreamInput::new(WorkStreamLinkRef::Workspace {
@@ -173,19 +184,19 @@ pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
         }
     };
     sqlx::query(
-        "UPDATE factory_runs
+        "UPDATE factory_tickets
          SET work_stream_id = $2, work_stream_owned = $3, ship_stage = $4,
              ship_stage_changed_at = now(), updated_at = now()
          WHERE id = $1",
     )
-    .bind(run_id)
+    .bind(run.ticket.id)
     .bind(stream_id)
     .bind(owned)
     .bind(stage.as_str())
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
-    record_event(&mut *tx, run_id, "shipping", Some(&stream_id.to_string()))
+    record_ticket_event(&mut *tx, &run, "shipping", Some(&stream_id.to_string()))
         .await
         .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
@@ -209,26 +220,27 @@ async fn factory_opened(db: &PgPool, stream_id: Uuid) -> sqlx::Result<bool> {
     .await
 }
 
-/// Rings when the PR is handed to its ship stream. Keyed by run, so ringing
-/// again for the same run (a hand-off retried after a crash) is harmless.
+/// Rings when the PR is handed to its ship stream. Keyed by build, so ringing
+/// again for the same one (a hand-off retried after a crash) is harmless.
 async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sqlx::Result<()> {
     let title = format!(
         "Factory PR ready: {}/{}#{number}",
-        run.repo_owner, run.repo_name
+        run.ticket.repo_owner, run.ticket.repo_name
     );
     raise_attention(
         db,
         RaiseAttention {
             body: Some(format!(
-                "The factory built #{} ({}). The PR is a draft waiting for your review.",
-                run.source_number, run.source_title
+                "The factory built {} ({}). The PR is a draft waiting for your review.",
+                ticket(run),
+                run.source_title
             )),
             nav_target: Some(pr_nav_target(&PrRef::Github {
-                owner: run.repo_owner.clone(),
-                repo: run.repo_name.clone(),
+                owner: run.ticket.repo_owner.clone(),
+                repo: run.ticket.repo_name.clone(),
                 number: i64::from(number),
             })),
-            dedupe_key: Some(format!("factory-pr:{}", run.id)),
+            dedupe_key: Some(format!("factory-pr:{}", run.build_key())),
             ..RaiseAttention::new(AttentionCategory::Review, RaisableKind::Action, title)
         },
     )
@@ -239,7 +251,7 @@ async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sq
 /// What the tick reads about a shipping run besides the run itself.
 #[derive(sqlx::FromRow)]
 struct Followed {
-    id: Uuid,
+    ticket_id: Uuid,
     /// The PR's state as the workspace PR poller last stored it.
     pr_state: Option<String>,
     /// The PR's head as the poller last stored it.
@@ -247,7 +259,7 @@ struct Followed {
     /// `None` when the run has no stream or it was deleted.
     stream_status: Option<WorkStreamStatus>,
     stream_stage: Option<String>,
-    /// The run already has a request open.
+    /// The ticket already has a request open.
     waiting: bool,
     /// What the open request is for, when there is one.
     open_purpose: Option<String>,
@@ -260,34 +272,34 @@ pub(super) async fn follow_shipping_runs(state: &AppState, db: &PgPool) -> sqlx:
     if runs.is_empty() {
         return Ok(());
     }
-    let ids: Vec<Uuid> = runs.iter().map(|r| r.id).collect();
+    let ids: Vec<Uuid> = runs.iter().map(|r| r.ticket.id).collect();
     let followed: Vec<Followed> = sqlx::query_as(
-        "SELECT r.id,
+        "SELECT t.id AS ticket_id,
                 (SELECT p.pr_state FROM workspace_repo_pr p
                  JOIN workspace_repos wr ON wr.id = p.workspace_repo_id
-                 WHERE wr.workspace_id = r.workspace_id AND wr.repo_id = r.repo_id
-                   AND p.pr_number = r.pr_number
+                 WHERE wr.workspace_id = t.workspace_id AND wr.repo_id = t.repo_id
+                   AND p.pr_number = t.pr_number
                  LIMIT 1) AS pr_state,
                 (SELECT p.head_sha FROM workspace_repo_pr p
                  JOIN workspace_repos wr ON wr.id = p.workspace_repo_id
-                 WHERE wr.workspace_id = r.workspace_id AND wr.repo_id = r.repo_id
-                   AND p.pr_number = r.pr_number
+                 WHERE wr.workspace_id = t.workspace_id AND wr.repo_id = t.repo_id
+                   AND p.pr_number = t.pr_number
                  LIMIT 1) AS pr_head_sha,
                 s.status AS stream_status,
                 s.ship->>'stage' AS stream_stage,
                 EXISTS (SELECT 1 FROM factory_requests q
-                        WHERE q.run_id = r.id AND q.status = 'open') AS waiting,
+                        WHERE q.ticket_id = t.id AND q.status = 'open') AS waiting,
                 (SELECT q.purpose FROM factory_requests q
-                 WHERE q.run_id = r.id AND q.status = 'open' LIMIT 1) AS open_purpose
-         FROM factory_runs r
-         LEFT JOIN work_streams s ON s.id = r.work_stream_id
-         WHERE r.id = ANY($1)",
+                 WHERE q.ticket_id = t.id AND q.status = 'open' LIMIT 1) AS open_purpose
+         FROM factory_tickets t
+         LEFT JOIN work_streams s ON s.id = t.work_stream_id
+         WHERE t.id = ANY($1)",
     )
     .bind(&ids)
     .fetch_all(db)
     .await?;
     for run in runs {
-        let Some(facts) = followed.iter().find(|f| f.id == run.id) else {
+        let Some(facts) = followed.iter().find(|f| f.ticket_id == run.ticket.id) else {
             continue;
         };
         if let Err(e) = follow(state, &run, facts).await {
@@ -328,7 +340,7 @@ fn judge(
         _ => {}
     }
     let Some((status, stage)) = stream else {
-        return if run.work_stream_id.is_none() && run.ship_stage.is_none() {
+        return if run.ticket.work_stream_id.is_none() && run.ticket.ship_stage.is_none() {
             Seen::NeedsStream
         } else {
             Seen::StreamDropped
@@ -339,11 +351,11 @@ fn judge(
         return Seen::StreamDropped;
     }
     if let Some(stage) = stage
-        && run.ship_stage.as_deref() != Some(stage.as_str())
+        && run.ticket.ship_stage.as_deref() != Some(stage.as_str())
     {
         return Seen::StageMoved(stage.as_str().to_string());
     }
-    let since = run.ship_stage_changed_at.as_ref().map(|at| at.0);
+    let since = run.ticket.ship_stage_changed_at.as_ref().map(|at| at.0);
     if since.is_none_or(|at| now - at > SHIP_STALL_LIMIT) {
         return Seen::Stalled;
     }
@@ -354,7 +366,7 @@ fn judge(
 /// run ships. Pushes after the review weren't reviewed.
 fn head_moved(run: &FactoryRun, facts: &Followed) -> bool {
     matches!(
-        (facts.pr_head_sha.as_deref(), run.shipped_head_sha.as_deref()),
+        (facts.pr_head_sha.as_deref(), run.ticket.shipped_head_sha.as_deref()),
         (Some(now), Some(shipped)) if now != shipped
     )
 }
@@ -371,21 +383,21 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
     let ask_about = match seen {
         Seen::Nothing if !facts.waiting => return recheck(state, run, false).await,
         Seen::Nothing => return Ok(()),
-        Seen::NeedsStream => return hand_off(state, run.id).await,
+        Seen::NeedsStream => return hand_off(state, run.ticket.id).await,
         Seen::StageMoved(stage) => {
             sqlx::query(
-                "UPDATE factory_runs
+                "UPDATE factory_tickets
                  SET ship_stage = $2, ship_stage_changed_at = now(), updated_at = now()
                  WHERE id = $1 AND status = 'pr_open'",
             )
-            .bind(run.id)
+            .bind(run.ticket.id)
             .bind(&stage)
             .execute(db)
             .await
             .map_err(|e| e.to_string())?;
             return Ok(());
         }
-        Seen::Merged => return end_as_merged(state, run.id).await,
+        Seen::Merged => return end_as_merged(state, run.ticket.id).await,
         Seen::PrClosed => Ask::PrClosed,
         Seen::StreamDropped => Ask::StreamDropped,
         Seen::Stalled => Ask::Stalled,
@@ -397,7 +409,7 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
     }
     let ask_about = match ask_about {
         Ask::StreamDropped => match pr_state_on_github(state, run).await {
-            PrOnGithub::Merged => return end_as_merged(state, run.id).await,
+            PrOnGithub::Merged => return end_as_merged(state, run.ticket.id).await,
             PrOnGithub::Closed => Ask::PrClosed,
             PrOnGithub::Open => Ask::StreamDropped,
             PrOnGithub::Unknown => return Ok(()),
@@ -419,7 +431,7 @@ async fn while_waiting(state: &AppState, run: &FactoryRun, facts: &Followed) -> 
 /// Asks about a head the poller saw move, once GitHub agrees: the poller can
 /// lag a pass, so only GitHub's head says the PR changed.
 async fn confirm_head_changed(state: &AppState, run: &FactoryRun) -> Result<(), String> {
-    let Some(number) = run.pr_number else {
+    let Some(number) = run.ticket.pr_number else {
         return Ok(());
     };
     match forge_head(state, run, number).await {
@@ -448,10 +460,12 @@ const PR_RECHECK: chrono::Duration = chrono::Duration::minutes(10);
 /// Whether GitHub's head or base branch differs from what the run's last
 /// review read.
 fn changed_since_review(run: &FactoryRun, head: &yarvis_forge::types::pr::PrHead) -> bool {
-    run.shipped_head_sha
+    run.ticket
+        .shipped_head_sha
         .as_deref()
         .is_some_and(|sha| sha != head.head_sha)
         || run
+            .ticket
             .shipped_base_ref
             .as_deref()
             .is_some_and(|base| base != head.base_ref)
@@ -465,18 +479,19 @@ fn changed_since_review(run: &FactoryRun, head: &yarvis_forge::types::pr::PrHead
 /// first, since the new one supersedes it.
 async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Result<(), String> {
     let due = run
+        .ticket
         .pr_checked_at
         .as_ref()
         .is_none_or(|at| Utc::now() - at.0 > PR_RECHECK);
-    let Some(number) = run.pr_number else {
+    let Some(number) = run.ticket.pr_number else {
         return Ok(());
     };
     if !due {
         return Ok(());
     }
     let db = state.db.pool().map_err(|e| e.to_string())?;
-    sqlx::query("UPDATE factory_runs SET pr_checked_at = now() WHERE id = $1")
-        .bind(run.id)
+    sqlx::query("UPDATE factory_tickets SET pr_checked_at = now() WHERE id = $1")
+        .bind(run.ticket.id)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
@@ -491,7 +506,7 @@ async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Resu
         }
     };
     let next = if head.merged {
-        return end_as_merged(state, run.id).await;
+        return end_as_merged(state, run.ticket.id).await;
     } else if head.state == "closed" {
         Ask::PrClosed
     } else if changed_since_review(run, &head) {
@@ -504,20 +519,20 @@ async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Resu
     };
     if dropped_open {
         let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-        let Some(locked) = lock_and_get_run(&mut tx, run.id)
+        let Some(locked) = lock_and_get_ticket_run(&mut tx, run.ticket.id)
             .await
             .map_err(|e| e.to_string())?
         else {
             return Ok(());
         };
-        if locked.status != "pr_open" {
+        if locked.ticket.status != "pr_open" || locked.paused_at.is_some() {
             return Ok(());
         }
         let cancelled: Vec<Uuid> = sqlx::query_scalar(
             "UPDATE factory_requests SET status = 'cancelled'
-             WHERE run_id = $1 AND status = 'open' AND purpose = $2 RETURNING id",
+             WHERE ticket_id = $1 AND status = 'open' AND purpose = $2 RETURNING id",
         )
-        .bind(run.id)
+        .bind(run.ticket.id)
         .bind(RequestPurpose::StreamDropped.as_str())
         .fetch_all(&mut *tx)
         .await
@@ -539,7 +554,7 @@ enum PrOnGithub {
 /// refreshing a PR once its build workspace is archived. A stream that ended
 /// may have ended because the PR merged, so this is checked before asking.
 async fn pr_state_on_github(state: &AppState, run: &FactoryRun) -> PrOnGithub {
-    let Some(number) = run.pr_number else {
+    let Some(number) = run.ticket.pr_number else {
         return PrOnGithub::Open;
     };
     match forge_head(state, run, number).await {
@@ -588,17 +603,17 @@ pub async fn factory_merge(
     number: i64,
     head_sha: &str,
 ) -> sqlx::Result<FactoryMerge> {
-    let runs: Vec<(String, bool, bool)> = sqlx::query_as(
-        "SELECT r.status,
-                (r.shipped_head_sha IS NOT NULL AND r.shipped_head_sha <> $4)
+    let tickets: Vec<(String, bool, bool)> = sqlx::query_as(
+        "SELECT t.status,
+                (t.shipped_head_sha IS NOT NULL AND t.shipped_head_sha <> $4)
                   OR EXISTS (SELECT 1 FROM factory_requests q
-                             WHERE q.run_id = r.id AND q.status = 'open' AND q.purpose = $5),
-                r.github_identity = 'app'
-                  AND (r.published_head_sha IS DISTINCT FROM $4
-                       OR r.approval_sha IS DISTINCT FROM $4)
-         FROM factory_runs r JOIN repos p ON p.id = r.repo_id
+                             WHERE q.ticket_id = t.id AND q.status = 'open' AND q.purpose = $5),
+                t.github_identity = 'app'
+                  AND (t.published_head_sha IS DISTINCT FROM $4
+                       OR t.approval_sha IS DISTINCT FROM $4)
+         FROM factory_tickets t JOIN repos p ON p.id = t.repo_id
          WHERE lower(p.owner) = lower($1) AND lower(p.repo) = lower($2)
-           AND r.pr_number = $3",
+           AND t.pr_number = $3",
     )
     .bind(owner)
     .bind(repo)
@@ -607,33 +622,33 @@ pub async fn factory_merge(
     .bind(RequestPurpose::PrHeadChanged.as_str())
     .fetch_all(db)
     .await?;
-    let refusal = runs
+    let refusal = tickets
         .iter()
         .find_map(|(status, changed, unapproved)| match status.as_str() {
-            "building" => Some(STILL_BUILDING),
+            "build" | "pr_review" => Some(STILL_BUILDING),
             "pr_open" if *changed => Some(CHANGED_AFTER_REVIEW),
             "pr_open" if *unapproved => Some(APPROVE_IN_YARVIS),
             _ => None,
         });
     Ok(FactoryMerge {
-        belongs: !runs.is_empty(),
+        belongs: !tickets.is_empty(),
         refusal,
     })
 }
 
 /// Ends a shipping run as merged, under its lock. A merge settles whatever
 /// the run was waiting on, so its open requests close with their bells.
-pub(super) async fn end_as_merged(state: &AppState, run_id: Uuid) -> Result<(), String> {
+pub(super) async fn end_as_merged(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-    if lock_and_get_run(&mut tx, run_id)
+    if lock_ticket(&mut tx, ticket_id)
         .await
         .map_err(|e| e.to_string())?
         .is_none()
     {
         return Ok(());
     }
-    let Some(cancelled) = end_shipping_run_in(&mut tx, run_id, ShipEnd::Merged, None)
+    let Some(cancelled) = end_shipping_in(&mut tx, ticket_id, ShipEnd::Merged, None)
         .await
         .map_err(|e| e.to_string())?
     else {
@@ -706,24 +721,25 @@ pub(super) async fn review_shipping_pr_again(
     review_new_head(state, request, text, via).await
 }
 
-/// Files a shipping request, unless the run already waits on one.
+/// Files a shipping request, unless the run already waits on one or is
+/// paused, when it couldn't be answered.
 async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
-    let number = run.pr_number.unwrap_or_default();
+    let number = run.ticket.pr_number.unwrap_or_default();
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-    let Some(locked) = lock_and_get_run(&mut tx, run.id)
+    let Some(locked) = lock_and_get_ticket_run(&mut tx, run.ticket.id)
         .await
         .map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
-    if locked.status != "pr_open" {
+    if locked.ticket.status != "pr_open" || locked.paused_at.is_some() {
         return Ok(());
     }
     // An answer that landed while GitHub was read may already ship this head.
     if let Ask::HeadChanged { head_sha, base_ref } = &what
-        && locked.shipped_head_sha.as_deref() == Some(head_sha.as_str())
-        && locked.shipped_base_ref.as_deref() == Some(base_ref.as_str())
+        && locked.ticket.shipped_head_sha.as_deref() == Some(head_sha.as_str())
+        && locked.ticket.shipped_base_ref.as_deref() == Some(base_ref.as_str())
     {
         return Ok(());
     }
@@ -733,7 +749,12 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
             RequestPurpose::PrClosed,
             format!("Factory PR closed: {}", ticket(run)),
             format!(
-                "PR #{number} was closed without merging. Accept the close to end the run, or queue the ticket again as a new run on its line."
+                "PR #{number} was closed without merging. {}",
+                if run.has_many_tickets() {
+                    "Accept the close to end this repo's part, or queue it again to build it from scratch in this run."
+                } else {
+                    "Accept the close to end the run, or queue the ticket again as a new run on its line."
+                }
             ),
             [ACCEPT_CLOSE_OPTION, QUEUE_AGAIN_OPTION],
         ),
@@ -756,21 +777,22 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
         ),
         Ask::HeadChanged { head_sha, base_ref } => {
             let read_on = run
+                .ticket
                 .shipped_base_ref
                 .as_deref()
                 .unwrap_or("an unknown branch");
             let now_on = checked_branch(base_ref).unwrap_or("a branch git can't be given");
             let mut body = format!(
                 "PR #{number} changed after its review. The review read {} on {read_on}; the PR is now at {} on {now_on}.",
-                short_sha(run.shipped_head_sha.as_deref()),
+                short_sha(run.ticket.shipped_head_sha.as_deref()),
                 short_sha(Some(head_sha)),
             );
-            if run.shipped_base_ref.as_deref() != Some(base_ref.as_str()) {
+            if run.ticket.shipped_base_ref.as_deref() != Some(base_ref.as_str()) {
                 body.push_str(&format!(
                     " The PR now targets {now_on}, not {read_on}, the branch the run was built against."
                 ));
             }
-            if run.github_identity() == GithubIdentity::App {
+            if run.ticket.github_identity() == GithubIdentity::App {
                 body.push_str(&format!(
                     " Review again sends it back to the PR reviewer. Ship it as is keeps {} on {now_on}, drops your approval and asks you to approve again, or to review again if the head isn't the factory's commit; the factory merges only a commit it published.",
                     short_sha(Some(head_sha)),
@@ -797,6 +819,7 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
         &mut tx,
         &NewRunRequest {
             run_id: run.id,
+            ticket_id: Some(run.ticket.id),
             step_id: None,
             kind: RequestKind::Escalation,
             title: &title,
@@ -876,14 +899,12 @@ async fn end_from_answer(
 ) -> Result<FactoryRun, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = lock_and_get_run(&mut tx, request.run_id)
-        .await?
-        .ok_or(AnswerError::NotFound)?;
+    let run = lock_run_of(&mut tx, request).await?;
     if !record_answer(&mut tx, request.id, text, Some(choice), via).await? {
         return Err(AnswerError::Closed);
     }
     let error = (how == ShipEnd::Failed).then_some(FAILED_BY_USER);
-    let Some(cancelled) = end_shipping_run_in(&mut tx, run.id, how, error).await? else {
+    let Some(cancelled) = end_shipping_in(&mut tx, run.ticket.id, how, error).await? else {
         return Err(AnswerError::Closed);
     };
     tx.commit().await?;
@@ -896,10 +917,10 @@ async fn end_from_answer(
 /// and a ship stream the factory opened is dropped when `drop_stream`. A
 /// stream it took over is left to the user.
 async fn after_ending(state: &AppState, run: &FactoryRun, drop_stream: bool) {
-    stop_run_sessions(state, run.id, [run.planning_workspace_id, run.workspace_id]).await;
+    stop_sessions_of(state, run).await;
     if drop_stream
-        && run.work_stream_owned
-        && let Some(stream) = run.work_stream_id
+        && run.ticket.work_stream_owned
+        && let Some(stream) = run.ticket.work_stream_id
         && let Ok(db) = state.db.pool()
     {
         drop_ship_stream(db, stream).await;
@@ -916,13 +937,11 @@ async fn ship_new_head(
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = lock_and_get_run(&mut tx, request.run_id)
-        .await?
-        .ok_or(AnswerError::NotFound)?;
+    let run = lock_run_of(&mut tx, request).await?;
     if !record_answer(&mut tx, request.id, text, Some(SHIP_AS_IS_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
-    if run.status != "pr_open" {
+    if run.ticket.status != "pr_open" {
         return Err(AnswerError::Closed);
     }
     let shown: (Option<String>, Option<String>) =
@@ -939,9 +958,9 @@ async fn ship_new_head(
     // that moved past it since asks again. An app run's approval was given
     // on what the PR was before, so it goes, and the merge waits a fresh
     // settle time from the next ready mark.
-    let app = run.github_identity() == GithubIdentity::App;
+    let app = run.ticket.github_identity() == GithubIdentity::App;
     sqlx::query(
-        "UPDATE factory_runs SET updated_at = now(), shipped_head_sha = $2, shipped_base_ref = $3,
+        "UPDATE factory_tickets SET updated_at = now(), shipped_head_sha = $2, shipped_base_ref = $3,
              pr_checked_at = NULL,
              approval_review_id = CASE WHEN $4 THEN NULL ELSE approval_review_id END,
              approval_sha = CASE WHEN $4 THEN NULL ELSE approval_sha END,
@@ -949,18 +968,18 @@ async fn ship_new_head(
              pr_ready_at = CASE WHEN $4 THEN NULL ELSE pr_ready_at END
          WHERE id = $1",
     )
-    .bind(run.id)
+    .bind(run.ticket.id)
     .bind(&head_sha)
     .bind(&base_ref)
     .bind(app)
     .execute(&mut *tx)
     .await?;
-    record_event(&mut *tx, run.id, "pr_change_shipped", None).await?;
+    record_ticket_event(&mut *tx, &run, "pr_change_shipped", None).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     if app {
         super::app_identity::approve::dismiss_approval(state, &run).await;
-        if let Some(fresh) = super::store::get_run(db, run.id).await? {
+        if let Some(fresh) = super::store::get_ticket_run(db, run.ticket.id).await? {
             super::app_identity::approve::request_approval(db, &fresh, None).await;
         }
     }
@@ -977,10 +996,8 @@ async fn review_new_head(
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = lock_and_get_run(&mut tx, request.run_id)
-        .await?
-        .ok_or(AnswerError::NotFound)?;
-    let Some(workspace) = run.workspace_id else {
+    let run = lock_run_of(&mut tx, request).await?;
+    let Some(workspace) = run.ticket.workspace_id else {
         return Err(AnswerError::Invalid(
             "the build workspace is gone, so the PR can't be reviewed".into(),
         ));
@@ -988,27 +1005,22 @@ async fn review_new_head(
     if !record_answer(&mut tx, request.id, text, Some(REVIEW_AGAIN_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
-    let moved = sqlx::query(
-        // An approval made before goes with the old head, so it no longer
-        // counts, and only checks after the PR is marked ready again count.
-        "UPDATE factory_runs SET status = 'building', stage = 'pr_review', updated_at = now(),
-             approval_review_id = NULL, approval_sha = NULL, approved_at = NULL,
-             pr_ready_at = NULL
-         WHERE id = $1 AND status = 'pr_open'",
-    )
-    .bind(run.id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if moved != 1 {
+    if !reopen_shipping(&mut tx, &run, Stage::PrReview).await? {
         return Err(AnswerError::Closed);
     }
-    start_step(&mut tx, run.id, StepKind::PrReview, workspace).await?;
-    record_event(&mut *tx, run.id, "pr_review_again", None).await?;
+    start_step(
+        &mut tx,
+        run.id,
+        Some(run.ticket.id),
+        StepKind::PrReview,
+        workspace,
+    )
+    .await?;
+    record_ticket_event(&mut *tx, &run, "pr_review_again", None).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     // The approval Yarvis submitted for an app run was on the old head.
-    if run.github_identity() == GithubIdentity::App {
+    if run.ticket.github_identity() == GithubIdentity::App {
         super::app_identity::approve::dismiss_approval(state, &run).await;
     }
     tick_soon(state);
@@ -1024,19 +1036,17 @@ async fn keep_waiting(
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = lock_and_get_run(&mut tx, request.run_id)
-        .await?
-        .ok_or(AnswerError::NotFound)?;
+    let run = lock_run_of(&mut tx, request).await?;
     if !record_answer(&mut tx, request.id, text, Some(KEEP_WAITING_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
-    if run.status != "pr_open" {
+    if run.ticket.status != "pr_open" {
         return Err(AnswerError::Closed);
     }
     sqlx::query(
-        "UPDATE factory_runs SET ship_stage_changed_at = now(), updated_at = now() WHERE id = $1",
+        "UPDATE factory_tickets SET ship_stage_changed_at = now(), updated_at = now() WHERE id = $1",
     )
-    .bind(run.id)
+    .bind(run.ticket.id)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1067,6 +1077,12 @@ async fn queue_again(
     )
     .await?;
     after_ending(state, &ended, true).await;
+    // One repo's part of a plan is built again in the same run, beside the
+    // others.
+    if ended.has_many_tickets() {
+        let retried = retry_ticket(state, ended.ticket.id).await;
+        return requeued(db, &ended, retried.map(|_| ended.id)).await;
+    }
     let Some(line) = ended.line() else {
         return Ok(Answered::RequeueRefused {
             reason: "the run has no line to queue the ticket on".into(),
@@ -1074,34 +1090,54 @@ async fn queue_again(
     };
     // A fed ticket goes back as the text that was checked and built, never
     // a fresh read of the issue, which nothing has vetted since.
-    let queued = if ended.queued_by == "feeder" {
+    // A description goes back as the same text too: there is nothing to
+    // read again.
+    let queued = if ended.source_kind == SOURCE_DESCRIPTION {
+        requeue_description(state, &ended).await
+    } else if ended.queued_by == "feeder" {
         requeue_fed(state, &ended).await
-    } else {
+    } else if let Some(number) = ended.source_number {
         queue_ticket(
             state,
             QueueTicket {
                 line_id: &line.id,
                 repo_id: ended.repo_id,
-                number: ended.source_number,
+                number,
                 priority: None,
             },
         )
         .await
+    } else {
+        Err(QueueError::Internal(
+            "an issue run has no issue number".into(),
+        ))
     };
+    requeued(db, &ended, queued.map(|run| run.id)).await
+}
+
+/// What queueing an ended ticket again came to, with a refusal noted on its
+/// run.
+async fn requeued(
+    db: &PgPool,
+    ended: &FactoryRun,
+    queued: Result<Uuid, QueueError>,
+) -> Result<Answered, AnswerError> {
     match queued {
-        Ok(queued) => Ok(Answered::Requeued { run_id: queued.id }),
+        Ok(run_id) => Ok(Answered::Requeued { run_id }),
         Err(QueueError::Refused(reason) | QueueError::AlreadyQueued(reason)) => {
             // On the run, since the request it answered is gone from the page.
+            // With several repos, on the one it is about.
             let error = format!("Couldn't queue the ticket again: {reason}");
-            let noted = sqlx::query("UPDATE factory_runs SET error = $2 WHERE id = $1")
-                .bind(ended.id)
-                .bind(&error)
-                .execute(db)
-                .await;
-            if let Err(e) = noted {
-                tracing::warn!("[factory] couldn't note the refused queue on the run: {e}");
+            let noted = if ended.has_many_tickets() {
+                sqlx::query("UPDATE factory_tickets SET error = $2 WHERE id = $1")
+                    .bind(ended.ticket.id)
+            } else {
+                sqlx::query("UPDATE factory_runs SET error = $2 WHERE id = $1").bind(ended.id)
+            };
+            if let Err(e) = noted.bind(&error).execute(db).await {
+                tracing::warn!("[factory] couldn't note the refused queue: {e}");
             }
-            if let Err(e) = record_event(db, ended.id, "requeue_refused", Some(&reason)).await {
+            if let Err(e) = record_ticket_event(db, ended, "requeue_refused", Some(&reason)).await {
                 tracing::warn!("[factory] couldn't record the refused queue: {e}");
             }
             Ok(Answered::RequeueRefused { reason })
@@ -1117,9 +1153,9 @@ mod tests {
     fn shipping_run(stage: Option<&str>, stream: bool, hours_ago: i64) -> FactoryRun {
         let mut run = FactoryRun::for_tests();
         run.status = "pr_open".into();
-        run.ship_stage = stage.map(String::from);
-        run.work_stream_id = stream.then(Uuid::new_v4);
-        run.ship_stage_changed_at = Some(yarvis_db::Timestamp(
+        run.ticket.ship_stage = stage.map(String::from);
+        run.ticket.work_stream_id = stream.then(Uuid::new_v4);
+        run.ticket.ship_stage_changed_at = Some(yarvis_db::Timestamp(
             Utc::now() - chrono::Duration::hours(hours_ago),
         ));
         run

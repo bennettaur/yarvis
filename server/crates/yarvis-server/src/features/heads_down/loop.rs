@@ -100,6 +100,26 @@ struct Flags {
     /// when woken. The timer may be set sooner, for a stop time; kept apart
     /// so moving or clearing that stop time can go back to this.
     sleep_until: Option<DateTime<Utc>>,
+    /// When the timer fires, so a wake for later can tell whether the timer
+    /// already fires as soon (for a stop time, say) and leave it.
+    timer_at: Option<tokio::time::Instant>,
+    /// When something outside the loop (a workspace's attention, a merge)
+    /// last woke it, or will: such wakes come at most once per shortest
+    /// sleep, so a busy workspace can't run a pass every minute.
+    event_wake_at: Option<tokio::time::Instant>,
+    /// A merge wake put off to the end of that window, until a pass starts
+    /// after it. A cycle's own sleep replaces the timer set for it, so a
+    /// cycle that ends before a pass has seen the merge sleeps no later.
+    deferred_wake: Option<tokio::time::Instant>,
+}
+
+/// What an outside event does when one already woke the loop within the
+/// shortest sleep.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WhenThrottled {
+    Drop,
+    /// Wake at the end of that window instead.
+    Defer,
 }
 
 struct Inner {
@@ -142,6 +162,22 @@ impl HeadsDownLoop {
         self.inner.reschedule().await;
     }
 
+    /// Wakes the loop for a workspace raising attention, unless something
+    /// outside the loop already woke it within the shortest sleep. Nothing
+    /// without a run.
+    pub async fn wake_for_attention(&self) {
+        self.inner.wake_for_event(WhenThrottled::Drop).await;
+    }
+
+    /// Wakes the loop for a ship stream's PR merging, so its deploy stages
+    /// start without waiting out the sleep. Shares attention's one wake per
+    /// shortest sleep, but a merge inside that window wakes the loop when it
+    /// ends instead of being dropped: no later event would bring it back.
+    /// Nothing without a run.
+    pub async fn wake_for_merge(&self) {
+        self.inner.wake_for_event(WhenThrottled::Defer).await;
+    }
+
     /// Runs one cycle now and returns when it is done, for tests.
     pub async fn cycle(&self) {
         self.inner.cycle().await;
@@ -154,6 +190,12 @@ impl Inner {
     }
 
     fn set_timer(&self, delay: Duration) {
+        self.set_timer_firing_at(delay, tokio::time::Instant::now() + delay);
+    }
+
+    /// Sets the timer for `delay`, recording `fires_at` as when that is, so
+    /// a wake for the same moment can see it is already set.
+    fn set_timer_firing_at(&self, delay: Duration, fires_at: tokio::time::Instant) {
         let mut flags = self.flags();
         if let Some(timer) = flags.timer.take() {
             timer.abort();
@@ -161,6 +203,7 @@ impl Inner {
         if flags.stopped {
             return;
         }
+        flags.timer_at = Some(fires_at);
         match &self.deps.timer {
             Timer::Recorded(delays) => delays.lock().unwrap().push(delay),
             Timer::Real => {
@@ -194,6 +237,68 @@ impl Inner {
         }
         drop(flags);
         self.schedule(Duration::ZERO, None);
+    }
+
+    /// Wakes the loop at `at`, unless its timer fires as soon. A cycle in
+    /// flight sets its own timer when it ends, no later than
+    /// [`Flags::deferred_wake`].
+    fn wake_at(&self, at: tokio::time::Instant) {
+        let mut flags = self.flags();
+        if flags.running || flags.timer_at.is_some_and(|timer_at| timer_at <= at) {
+            return;
+        }
+        // Also brings `sleep_until` forward, so a reschedule for a stop time
+        // keeps this wake.
+        let left = at.saturating_duration_since(tokio::time::Instant::now());
+        if let Ok(offset) = chrono::Duration::from_std(left) {
+            let wall = Utc::now() + offset;
+            flags.sleep_until = Some(flags.sleep_until.map_or(wall, |until| until.min(wall)));
+        }
+        drop(flags);
+        self.set_timer_firing_at(left, at);
+    }
+
+    /// When an outside event may wake the loop, recording that wake: now
+    /// when the last one was a shortest sleep ago or more. Inside that
+    /// window it is the window's end, or `None` for [`WhenThrottled::Drop`].
+    fn claim_event_wake(
+        &self,
+        min_sleep: Duration,
+        when_throttled: WhenThrottled,
+    ) -> Option<tokio::time::Instant> {
+        let now = tokio::time::Instant::now();
+        let mut flags = self.flags();
+        let at = match flags.event_wake_at {
+            // A wake already put off to then covers this event too.
+            Some(pending) if pending > now => pending,
+            Some(last) if now < last + min_sleep => last + min_sleep,
+            _ => now,
+        };
+        if at > now {
+            if when_throttled == WhenThrottled::Drop {
+                return None;
+            }
+            flags.deferred_wake = Some(at);
+        }
+        flags.event_wake_at = Some(at);
+        Some(at)
+    }
+
+    async fn wake_for_event(&self, when_throttled: WhenThrottled) {
+        match get_active_run(&self.deps.db).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return,
+            Err(e) => {
+                tracing::error!("[heads-down] event wake failed: {e}");
+                return;
+            }
+        }
+        let min_sleep = self.deps.min_sleep().await;
+        match self.claim_event_wake(min_sleep, when_throttled) {
+            Some(at) if at <= tokio::time::Instant::now() => self.wake(),
+            Some(at) => self.wake_at(at),
+            None => {}
+        }
     }
 
     async fn reschedule(&self) {
@@ -295,6 +400,8 @@ impl Inner {
                         .map_err(|e| e.to_string())?;
                     if claimed.is_some() {
                         ran_pass = true;
+                        // The pass sees every merge so far.
+                        self.flags().deferred_wake = None;
                         let outcome = (deps.run_pass)(run, timeout).await;
                         let status = match &outcome {
                             Ok(result) => {
@@ -325,6 +432,19 @@ impl Inner {
         // have seen.
         if self.flags().wake_requested {
             next = next.min(deps.min_sleep().await);
+        }
+        // A merge put off while this cycle ran, or before a cycle that ran no
+        // pass. One whose time came during a pass that started before it
+        // wakes the loop now; one that came while no pass could run is
+        // dropped rather than spinning the loop.
+        let deferred = self.flags().deferred_wake;
+        if let Some(at) = deferred {
+            let left = at.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() && !ran_pass {
+                self.flags().deferred_wake = None;
+            } else {
+                next = next.min(left);
+            }
         }
         // A wake-up a pass scheduled ends the sleep early. Only after a pass,
         // so one that is due but can't run yet (another instance holds the
@@ -373,7 +493,7 @@ pub fn start(state: &AppState) {
     });
     let heads_down = HeadsDownLoop::new(LoopDeps {
         state: state.clone(),
-        db: db.clone(),
+        db,
         run_pass,
         timer: Timer::Real,
         config: None,
@@ -389,7 +509,14 @@ pub fn start(state: &AppState) {
             let loop_ = rescheduler.clone();
             tokio::spawn(async move { loop_.reschedule().await });
         })));
-    tokio::spawn(wake_on_attention(state.clone(), db, heads_down.clone()));
+    let merge_waker = heads_down.clone();
+    state
+        .heads_down
+        .set_merge_wake_handler(Some(Arc::new(move || {
+            let loop_ = merge_waker.clone();
+            tokio::spawn(async move { loop_.wake_for_merge().await });
+        })));
+    tokio::spawn(wake_on_attention(state.clone(), heads_down.clone()));
     heads_down.wake();
 }
 
@@ -397,31 +524,16 @@ pub fn start(state: &AppState) {
 /// is worth a look, but no more often than the shortest sleep. Only a
 /// workspace's own items count: heads-down mode's questions go to the bell
 /// too, and a pass asking one mustn't wake the loop it is part of.
-async fn wake_on_attention(state: AppState, db: PgPool, heads_down: HeadsDownLoop) {
+async fn wake_on_attention(state: AppState, heads_down: HeadsDownLoop) {
     let mut items = state.attention.subscribe(&state.db_notify, &state.db).await;
-    let mut last_wake: Option<tokio::time::Instant> = None;
     loop {
         let frame = match items.recv().await {
             Ok(HubMessage::Frame(frame)) => frame,
             Ok(_) | Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => return,
         };
-        if !is_pending_workspace_item(&frame) {
-            continue;
-        }
-        let min_sleep = minutes(
-            heads_down_config_or_default(&state.settings)
-                .await
-                .min_sleep_minutes,
-        );
-        if last_wake.is_some_and(|at| at.elapsed() < min_sleep) {
-            continue;
-        }
-        last_wake = Some(tokio::time::Instant::now());
-        match get_active_run(&db).await {
-            Ok(Some(_)) => heads_down.wake(),
-            Ok(None) => {}
-            Err(e) => tracing::error!("[heads-down] attention wake failed: {e}"),
+        if is_pending_workspace_item(&frame) {
+            heads_down.wake_for_attention().await;
         }
     }
 }

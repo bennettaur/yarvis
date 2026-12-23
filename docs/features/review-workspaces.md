@@ -145,7 +145,8 @@ markdown, the same way comments do.
 For each draft:
 
 - **Accept** keeps it to post as written.
-- **Edit** opens its text. **Save and accept** keeps your version.
+- **Edit** opens its text, in a box that grows to fit it. **Save and accept**
+  keeps your version.
 - **Drop** removes it from the diff.
 - **Undo** on an accepted draft puts it back to undecided.
 
@@ -165,9 +166,10 @@ or text changed, it goes back to undecided, so you never post words you
 didn't see. A finding it no longer reports is removed if you hadn't touched
 it. If you had edited or accepted it, it stays in the bar as **Stale**, with
 your text, and can only be dropped, since its line may point at different
-code now. After a push, every draft is stale or removed until its check has
-run on the new head, and comes back when the check reports it again. A draft
-you dropped or posted isn't offered again.
+code now. Click its title to read the whole comment. After a push, every
+draft is stale or removed until its check has run on the new head, and comes
+back when the check reports it again. A draft you dropped or posted isn't
+offered again.
 
 Yarvis records what you did with each draft: accepted, edited (with your
 text) or dropped.
@@ -302,7 +304,8 @@ suggests:
   outlier questions, high and medium findings, unfinished work, risk concerns
   (with their suggested fix) and failing CI. The ones a reviewer almost
   always raises start ticked, high risk concerns among them. Tick or untick
-  each one, and edit its text. Those with a line in a result for the
+  each one, and edit its text. The comment and summary boxes grow to show all
+  of their text. Those with a line in a result for the
   current commit are posted on that line. The rest go into the review's
   summary in full, which you can edit too. Mentions in text the report or a
   check wrote are defused, so nothing it says pings anyone. The line comments go first. If one
@@ -814,6 +817,40 @@ setting's own flags (such as `--permission-mode auto`) are left out here. If
 Claude Code can't start (it isn't on your shell's `PATH`, say), the tab closes
 rather than leaving a plain shell behind.
 
+### Workspace session
+
+When the PR in front is connected to a Yarvis [workspace](workspaces.md), the
+PR bar has **Workspace session**. It opens that workspace's own agent session
+as a tab, so you can have the agent change code, run tests or push while you
+read the diff. Put it beside a diff with [Side by side](#side-by-side).
+
+It is the same session the Workspaces page shows, not a copy: what you type in
+one shows in the other. It isn't Ask Claude. **Ask Claude** is a separate,
+read-only session over the review checkouts. The workspace session works in the
+workspace's own folder with the permissions you gave it there. Its tab is
+called **Session:** and the workspace's name and is marked **❯**. While the
+session runs, a green bar above it says it can edit files and run commands.
+
+- Closing the tab, or switching to another one, leaves the session running. To
+  end it, close its tab in the workspace.
+- If no session is running, the tab says so and offers **Start session**, which
+  starts your default agent in the workspace. The tab never starts one by
+  itself.
+- A workspace that is still being created, failed to set up or is archived
+  can't start one.
+- **Open workspace** takes you to the workspace, which starts a session when it
+  opens if none is running.
+- Each connected workspace has one tab, so two PRs from the same workspace
+  share it, and PRs from different workspaces get one each. Removing the PR you
+  last opened it from moves the tab to another PR from the same workspace, or
+  closes it when there is none. The session keeps running either way.
+- A terminal has one size at a time. When the session is also open in
+  another window or on another device, it takes the size of whichever one you
+  typed in last.
+
+A PR with no connected workspace doesn't have the button. Use **Start
+workspace** in the PR bar to make one (not for a PR from a fork).
+
 ### Since last review
 
 For a re-review: what the author did since you last looked, without wading
@@ -1000,7 +1037,8 @@ PR.
 Description, reviewers, checks, comments, since last review and the agent tabs
 stay pinned to the left of the strip, in that order, and each one opens once
 per PR: opening it again brings the open tab forward. Files, diffs (**±**),
-since-review files (**Δ**) and commits (**●**) open to the right of them, and
+since-review files (**Δ**), commits (**●**) and
+[workspace sessions](#workspace-session) (**❯**) open to the right of them, and
 also open only once. Opening a file that is already open jumps to the line
 asked for.
 
@@ -1033,6 +1071,8 @@ places. It comes back if the author asks you to review again. It also has:
 
 - **Guided review**, **Story** and **Ask Claude**, which open those tabs (see
   [Guided review](#guided-review), [Story](#story) and [Ask Claude](#ask-claude)).
+- **Workspace session**, when the PR is connected to a workspace, which opens
+  that workspace's agent session (see [Workspace session](#workspace-session)).
 - **⋯**, with **Update checkout**, which fetches the PR's latest commits,
   **Mark reviewed here**, which records the checkout's commit as where you
   last reviewed (see [Since last review](#since-last-review)),
@@ -1142,8 +1182,7 @@ get a PR ready.
 
 **The review stream.** Review prep keeps at most five PRs (by default) ready
 for you, or being prepared, at once, so you get a steady stream rather than a
-pile. The number is `maxReady` in the `reviewPrep` section of
-`~/.yarvis/settings.json`. Further PRs go into a backlog, oldest first, and
+pile. Change the number in Settings → PR review → Review prep. Further PRs go into a backlog, oldest first, and
 get no workspace until their turn. The backlog is kept in the database, so it
 survives a restart.
 

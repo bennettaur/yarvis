@@ -1,5 +1,6 @@
 import { ensureOk, sidecarFetch } from "./api";
 import type { ShipStage } from "./headsDown";
+import type { ApprovalSignature } from "./securityKeys";
 import type { BuilderIsolation } from "./settings";
 
 /**
@@ -35,6 +36,8 @@ export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "fai
 export interface FactoryStep {
   id: string;
   runId: string;
+  /** The ticket it builds or reviews; null for planning, which is the run's. */
+  ticketId?: string | null;
   kind: FactoryStepKind;
   status: FactoryStepStatus;
   /** Null until the session reports, and on a step the app settled. */
@@ -107,6 +110,7 @@ export interface PrFinding {
 export interface PrReview {
   id: string;
   runId: string;
+  ticketId?: string;
   stepId: string;
   /** Counts the reviews since the user last chose Fix again. */
   round: number;
@@ -144,6 +148,15 @@ export const REFINE_AGAIN_OPTION = "Answer and refine again";
 /** The PR review's option the server refuses without the user's words, on a
  *  `pr_review_unresolved` request. */
 export const FIX_AGAIN_OPTION = "Fix again";
+/** Approves the bot's PR on an `approve_pr` request. */
+export const APPROVE_OPTION = "Approve";
+/** The options that end a run, or one ticket of a run in several repos. */
+export const FAIL_OPTION = "Fail the run";
+export const STOP_RUN_OPTION = "Stop the run";
+export const LEAVE_PR_OPTION = "Leave the PR to me";
+/** The same words as `ENDS_ONE_REPO` in factory/requests.rs. */
+export const ENDS_ONE_REPO =
+  "Ending it here ends only this repo's part of the run. The other repos carry on.";
 
 /** Why the app made a request. Set only by the app, never by a session, so
  *  it is what to key behaviour on, not an option's label. */
@@ -177,6 +190,8 @@ export interface FactoryRequestOption {
 export interface FactoryRequest {
   id: string;
   runId: string;
+  /** The ticket it is about; null for one about the whole run. */
+  ticketId?: string | null;
   stepId: string | null;
   /** `gate` is run gate A: the user approves the criteria before the build. */
   kind: "question" | "escalation" | "gate";
@@ -202,8 +217,54 @@ export interface FactoryRequest {
   answeredVia?: string | null;
   repoOwner: string;
   repoName: string;
-  sourceNumber: number;
+  /** Null for a description run, which has no issue. */
+  sourceNumber: number | null;
   sourceTitle: string;
+  /** How many repos the run builds in. */
+  runTickets?: number;
+}
+
+/** Where a run's ticket is: `waiting` until the criteria pass gate A, then
+ *  the build, the PR review and shipping, and last how it ended. */
+export type FactoryTicketStatus =
+  | "waiting"
+  | "build_queued"
+  | "build"
+  | "pr_review"
+  | "pr_open"
+  | "merged"
+  | "closed"
+  | "handed_off"
+  | "failed"
+  | "cancelled";
+
+/** One pull request's worth of a run's work. */
+export interface FactoryTicket {
+  id: string;
+  repoId: string;
+  repoOwner: string;
+  repoName: string;
+  status: FactoryTicketStatus;
+  /** The criteria this repo's PR has to meet. */
+  criteria: string[];
+  workspaceId: string | null;
+  prNumber: number | null;
+  prUrl: string | null;
+  shipStage: ShipStage | null;
+  /** As `FactoryRun.builderIsolation`. */
+  builderIsolation: BuilderIsolation | null;
+  /** As `FactoryRun.githubIdentity`. */
+  githubIdentity: "user" | "app" | null;
+  /** As `FactoryRun.shippedHeadSha`. */
+  shippedHeadSha: string | null;
+  /** Yarvis holds the user's approval of an `app` ticket's PR. */
+  approved: boolean;
+  /** Yarvis took an approved `app` ticket's PR out of draft. */
+  markedReady: boolean;
+  /** Why it failed, or why it couldn't be queued again. */
+  error: string | null;
+  /** The user built this repo's part again, so a later ticket stands in for it. */
+  replaced: boolean;
 }
 
 export interface FactoryRun {
@@ -211,10 +272,14 @@ export interface FactoryRun {
   repoId: string;
   repoOwner: string;
   repoName: string;
-  sourceKind: string;
-  sourceNumber: number;
+  /** `description` for a ticket written in Yarvis, with no tracker issue. */
+  sourceKind: "github_issue" | "description";
+  /** The issue's number and URL; null for a description. */
+  sourceNumber: number | null;
   sourceTitle: string;
-  sourceUrl: string;
+  sourceUrl: string | null;
+  /** Where a description came from, when its writer said. */
+  sourceKey: string | null;
   /** The line it was queued on; null only for runs queued before lines. */
   lineId: string | null;
   /** The line's name when the run was queued, kept after a rename or delete. */
@@ -231,6 +296,8 @@ export interface FactoryRun {
   refineNotes: string | null;
   /** Who let the criteria through gate A; null before it. */
   gateAPassedBy: "user" | "auto" | "auto_after_checker" | null;
+  /** The criteria came with a shaped plan the user accepted. */
+  criteriaAccepted?: boolean;
   /** Refine said the ticket is too big for one PR. */
   tooBig: boolean;
   priority: number;
@@ -272,12 +339,26 @@ export interface FactoryRun {
   criteriaReviews: CriteriaReview[];
   /** The PR reviewer's attempts, oldest first. */
   prReviews: PrReview[];
+  /** One per repo of the run, and any that were built again. The run's own PR
+   *  and build fields are its first ticket's. */
+  tickets: FactoryTicket[];
 }
 
-/** Whether a run is paused. `pausedAt` outlives a run that went on to ship
- *  or end, and only a queued or building run has anything left to hold. */
+/** The run's tickets, without those a later one stands in for. */
+export function currentTickets(run: Pick<FactoryRun, "tickets">): FactoryTicket[] {
+  return run.tickets.filter((t) => !t.replaced);
+}
+
+/** Whether the run builds in several repos, so what it shows is per ticket. */
+export function hasManyTickets(run: Pick<FactoryRun, "tickets">): boolean {
+  return currentTickets(run).length > 1;
+}
+
+/** Whether a run is paused. One paused while it built stays paused when it goes
+ *  on to ship. Runs that ended under an older server may still have a
+ *  `pausedAt`, and have nothing left to hold. */
 export function isPaused(run: FactoryRun): boolean {
-  return run.pausedAt !== null && (run.status === "queued" || run.status === "building");
+  return run.pausedAt !== null && ["queued", "building", "pr_open"].includes(run.status);
 }
 
 /** The server's limit on a note (`MAX_NOTE_CHARS` in factory/notes.rs). */
@@ -291,6 +372,8 @@ export const NOTE_SAVED =
 export interface FactoryEvent {
   id: string;
   runId: string;
+  /** The ticket it is about; null for one about the whole run. */
+  ticketId?: string | null;
   kind: string;
   detail: string | null;
   createdAt: string;
@@ -332,18 +415,43 @@ export async function listFactoryRuns(): Promise<FactoryRun[]> {
   return runs;
 }
 
-export async function enqueueFactoryRun(input: {
-  lineId: string;
-  repoId: string;
-  number: number;
-  priority?: number;
-}): Promise<FactoryRun> {
+/**
+ * A run's ticket in a few words: `widget#7`, or `widget description 1a2b3c4d`
+ * (the run's short id, as bell items name it) when it has no issue. A run in
+ * several repos names each.
+ */
+export function ticketRef(
+  run: Pick<FactoryRun, "id" | "repoName" | "sourceKind" | "sourceNumber" | "tickets">,
+): string {
+  if (hasManyTickets(run)) {
+    const repos = currentTickets(run).map((t) => t.repoName);
+    return `${repos.join(" + ")} description ${run.id.slice(0, 8)}`;
+  }
+  return run.sourceKind === "description"
+    ? `${run.repoName} description ${run.id.slice(0, 8)}`
+    : `${run.repoName}#${run.sourceNumber}`;
+}
+
+/** An open GitHub issue by number, or a description of work with no issue. */
+export type EnqueueSource = { number: number } | { title: string; description: string };
+
+export async function enqueueFactoryRun(
+  input: { lineId: string; repoId: string; priority?: number } & EnqueueSource,
+): Promise<FactoryRun> {
   const { run } = await request<{ run: FactoryRun }>("/api/factory/runs", "POST", input);
   return run;
 }
 
 export async function cancelFactoryRun(id: string): Promise<void> {
   await request(`/api/factory/runs/${encodeURIComponent(id)}/cancel`, "POST");
+}
+
+/** Builds a failed or closed ticket of a run with several repos again. */
+export async function retryFactoryTicket(runId: string, ticketId: string): Promise<void> {
+  await request(
+    `/api/factory/runs/${encodeURIComponent(runId)}/tickets/${encodeURIComponent(ticketId)}/retry`,
+    "POST",
+  );
 }
 
 export async function moveFactoryRun(id: string, direction: "up" | "down"): Promise<boolean> {
@@ -355,7 +463,7 @@ export async function moveFactoryRun(id: string, direction: "up" | "down"): Prom
   return moved;
 }
 
-/** Pauses or resumes a queued or building run. */
+/** Pauses a queued or building run, or resumes a paused one. */
 export async function setFactoryRunPaused(id: string, paused: boolean): Promise<void> {
   const action = paused ? "pause" : "resume";
   await request(`/api/factory/runs/${encodeURIComponent(id)}/${action}`, "POST");
@@ -427,7 +535,7 @@ export interface FactoryAnswerResult {
 /** Answers a request with one of its options, the user's own words, or both. */
 export async function answerFactoryRequest(
   id: string,
-  answer: { choice?: string; answer?: string },
+  answer: { choice?: string; answer?: string; signature?: ApprovalSignature },
 ): Promise<FactoryAnswerResult> {
   return request(`/api/factory/requests/${encodeURIComponent(id)}/answer`, "POST", answer);
 }

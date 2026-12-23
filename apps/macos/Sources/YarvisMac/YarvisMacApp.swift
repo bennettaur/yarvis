@@ -27,7 +27,10 @@ struct YarvisMacApp: App {
                 .frame(minWidth: 820, minHeight: 520)
                 .task { app.restore() }
         }
-        .commands { AppCommands(app: app, quickChat: quickChat) }
+        .commands {
+            AppCommands(app: app, quickChat: quickChat)
+            TerminalCommands()
+        }
 
         Window("Keyboard Shortcuts", id: "shortcuts") {
             KeyboardShortcutsView()
@@ -103,6 +106,7 @@ struct MainView: View {
         } detail: {
             page
                 .navigationTitle(app.section.title)
+                .attentionPopups()
                 .inspector(isPresented: $app.attentionOpen) {
                     if let attention = app.attention {
                         AttentionView(model: attention)

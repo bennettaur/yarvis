@@ -131,6 +131,10 @@ pub struct Workspace {
     #[serde(skip)]
     #[sqlx(default)]
     pub denied_tools: Vec<String>,
+    /// A shaping run's workspace, whose sessions get the web fetch hooks.
+    #[serde(skip)]
+    #[sqlx(default)]
+    pub shaping: bool,
     /// A container-built factory run's workspace: the code lives in the
     /// run's container, and there is no checkout on the host to open.
     #[sqlx(default)]
