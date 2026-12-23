@@ -35,6 +35,7 @@ mod factory_feeder;
 mod factory_isolation;
 mod factory_pr_review;
 mod factory_refine;
+mod factory_shaping;
 mod factory_steps;
 mod github;
 mod google;

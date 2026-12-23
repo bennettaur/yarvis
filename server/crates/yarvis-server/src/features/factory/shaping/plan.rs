@@ -1,0 +1,475 @@
+//! Accepting a shaped plan: the one way from a session the user watches into
+//! builds that run without them. The session drafts the plan in a file. The
+//! user reviews it beside the requirements doc, can change it, and sends back
+//! the hash of what they were shown, so a session that is still writing can't
+//! change what gets built. Repos Yarvis doesn't know yet are registered, and
+//! each repo gets one build run with the criteria the user accepted for it.
+
+use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::{ShapingDoc, ShapingRun, ShapingStatus, read_doc_file, read_session_file};
+use crate::AppState;
+use crate::error::ApiError;
+use crate::factory_lines::FactoryLine;
+use crate::features::factory::engine::tick_soon;
+use crate::features::factory::lines::{DEFAULT_LINE_ID, current_lines};
+use crate::features::factory::queue::{
+    DescriptionCopy, MAX_DESCRIPTION_BODY_CHARS, QueueError, description_run, line_for,
+    repo_privacy,
+};
+use crate::features::factory::steps::RefineData;
+use crate::features::factory::store::{NewRun, enqueue_in};
+use crate::features::github::github_client;
+use crate::features::workspaces::playbooks::{PlaybookInput, normalize_playbooks};
+use crate::features::workspaces::service::{
+    CreateRepoInput, Repo, WorkspaceStatus, create_repo, find_registered_repo, primary_clone_path,
+};
+
+/// Where the session drafts the plan, in its workspace.
+pub const PLAN_PATH: &str = "docs/plan.json";
+
+/// Each repo is a build of its own.
+const MAX_REPOS: usize = 10;
+
+/// The GitHub clone URLs a plan may name, whole. Anything looser could read as
+/// github.com here and as another host to git, or carry a password.
+static GITHUB_REPO: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9][A-Za-z0-9_-]*)/([A-Za-z0-9_.-]+?)(\.git)?/?$",
+    )
+    .expect("the GitHub clone URL pattern compiles")
+});
+
+/// The plan as the session drafts it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct PlanDraft {
+    title: String,
+    repos: Vec<RepoPlan>,
+}
+
+/// One repo's part of the plan, as drafted and as accepted.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RepoPlan {
+    pub clone_url: String,
+    pub criteria: Vec<String>,
+    /// Playbook text for a repo that isn't registered yet. A registered one
+    /// keeps its own.
+    pub build_and_test: String,
+    pub tooling: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedRepo {
+    #[serde(flatten)]
+    pub plan: RepoPlan,
+    /// The registered repo's `owner/name`.
+    pub registered: Option<String>,
+}
+
+/// A line the plan can go on. `repos` lists what it builds in, as
+/// `owner/name`; `None` for the built-in line, which takes any.
+#[derive(Debug, Clone, Serialize)]
+pub struct LineChoice {
+    pub id: String,
+    pub name: String,
+    pub repos: Option<Vec<String>>,
+}
+
+/// What the user reviews.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanReview {
+    /// Names exactly this doc and draft. `None` when there is no doc to build.
+    pub hash: Option<String>,
+    pub doc: Option<String>,
+    pub title: String,
+    pub repos: Vec<ReviewedRepo>,
+    pub lines: Vec<LineChoice>,
+    /// What stops the plan being accepted, or is wrong with the draft.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcceptPlan {
+    /// [`PlanReview::hash`] of what the user was shown.
+    pub hash: String,
+    pub title: String,
+    pub line_id: String,
+    pub repos: Vec<RepoPlan>,
+}
+
+/// A build run started from a plan.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanBuild {
+    pub id: Uuid,
+    pub repo: String,
+    pub status: String,
+}
+
+pub async fn plan_builds(db: &PgPool, shaping_run_id: Uuid) -> sqlx::Result<Vec<PlanBuild>> {
+    sqlx::query_as(
+        "SELECT f.id, r.owner || '/' || r.repo AS repo, f.status
+         FROM factory_runs f JOIN repos r ON r.id = f.repo_id
+         WHERE f.shaping_run_id = $1 ORDER BY f.created_at, f.position",
+    )
+    .bind(shaping_run_id)
+    .fetch_all(db)
+    .await
+}
+
+/// The two files a plan is made of, as they are now.
+struct Files {
+    doc: ShapingDoc,
+    draft: ShapingDoc,
+}
+
+impl Files {
+    async fn read(run: &ShapingRun) -> Result<Self, ApiError> {
+        let (Some(root), ShapingStatus::Active) = (&run.root_path, run.status) else {
+            return Err(ApiError::conflict("the run is finished"));
+        };
+        if run.workspace_status == Some(WorkspaceStatus::Archiving) {
+            return Err(ApiError::conflict("the run is being finished"));
+        }
+        Ok(Self {
+            doc: read_doc_file(root).await,
+            draft: read_session_file(root, PLAN_PATH).await,
+        })
+    }
+
+    fn doc(&self) -> Option<&str> {
+        self.doc.content.as_deref().filter(|d| !d.trim().is_empty())
+    }
+
+    /// `None` when there is no doc to build from.
+    fn hash(&self) -> Option<String> {
+        // As JSON, so text can't move from one file to the other unnoticed.
+        let both = json!([self.doc()?, self.draft.content, self.draft.problem]);
+        Some(format!("{:x}", Sha256::digest(both.to_string())))
+    }
+
+    fn draft(&self) -> Result<PlanDraft, String> {
+        if let Some(problem) = &self.draft.problem {
+            return Err(format!("{PLAN_PATH} can't be read: {problem}"));
+        }
+        match &self.draft.content {
+            Some(text) => {
+                serde_json::from_str(text).map_err(|e| format!("{PLAN_PATH} isn't a plan: {e}"))
+            }
+            None => Ok(PlanDraft::default()),
+        }
+    }
+}
+
+struct GithubUrl {
+    prefix: String,
+    owner: String,
+    repo: String,
+}
+
+impl GithubUrl {
+    fn parse(url: &str) -> Option<Self> {
+        let parts = GITHUB_REPO.captures(url.trim())?;
+        (!matches!(&parts[3], "." | "..")).then(|| Self {
+            prefix: parts[1].to_string(),
+            owner: parts[2].to_string(),
+            repo: parts[3].to_string(),
+        })
+    }
+
+    fn clone_url(&self) -> String {
+        format!("{}{}/{}.git", self.prefix, self.owner, self.repo)
+    }
+}
+
+pub async fn read_plan(state: &AppState, run: &ShapingRun) -> Result<PlanReview, ApiError> {
+    let db = state.db.pool()?;
+    let files = Files::read(run).await?;
+    let (draft, draft_problem) = match files.draft() {
+        Ok(draft) => (draft, None),
+        Err(problem) => (PlanDraft::default(), Some(problem)),
+    };
+    let mut repos = Vec::new();
+    let too_many = draft.repos.len() > MAX_REPOS;
+    for mut plan in draft.repos {
+        // A URL accepting would refuse stays as drafted, for the user to fix.
+        let registered = match GithubUrl::parse(&plan.clone_url) {
+            Some(url) => {
+                plan.clone_url = url.clone_url();
+                find_registered_repo(db, &plan.clone_url)
+                    .await?
+                    .map(|r| format!("{}/{}", r.owner, r.repo))
+            }
+            None => None,
+        };
+        repos.push(ReviewedRepo { plan, registered });
+    }
+    let title = if draft.title.trim().is_empty() {
+        run.title.clone()
+    } else {
+        draft.title
+    };
+    let problem = match (&files.doc.problem, files.doc()) {
+        (Some(problem), _) => Some(problem.clone()),
+        (None, None) => Some("there is no requirements doc yet".into()),
+        (None, Some(doc)) if doc.chars().count() > MAX_DESCRIPTION_BODY_CHARS => Some(too_long()),
+        _ if too_many => Some(format!(
+            "the plan names more than {MAX_REPOS} repos; drop some, or split the work"
+        )),
+        _ => draft_problem,
+    };
+    Ok(PlanReview {
+        hash: files.hash(),
+        doc: files.doc.content.clone(),
+        title,
+        repos,
+        lines: line_choices(db, &current_lines(state)).await?,
+        problem,
+    })
+}
+
+async fn line_choices(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Vec<LineChoice>> {
+    let mut choices = vec![LineChoice {
+        id: DEFAULT_LINE_ID.into(),
+        name: "Default".into(),
+        repos: None,
+    }];
+    for line in lines {
+        let repos = sqlx::query_scalar(
+            "SELECT owner || '/' || repo FROM repos WHERE id = ANY($1) ORDER BY owner, repo",
+        )
+        .bind(&line.repos)
+        .fetch_all(db)
+        .await?;
+        choices.push(LineChoice {
+            id: line.id.clone(),
+            name: line.name.clone(),
+            repos: Some(repos),
+        });
+    }
+    Ok(choices)
+}
+
+/// A repo of the accepted plan, checked before anything is registered.
+struct CheckedRepo {
+    clone_url: String,
+    /// `owner/name`, for messages.
+    name: String,
+    criteria: Vec<String>,
+    playbooks: serde_json::Value,
+    existing: Option<Repo>,
+}
+
+/// Queues a build per repo from the version the user reviewed, registering
+/// the repos that are new.
+pub async fn accept_plan(
+    state: &AppState,
+    run: &ShapingRun,
+    input: AcceptPlan,
+) -> Result<Vec<PlanBuild>, ApiError> {
+    let db = state.db.pool()?;
+    let files = Files::read(run).await?;
+    let doc = files
+        .doc()
+        .ok_or_else(|| ApiError::conflict("there is no requirements doc to build from"))?;
+    if files.hash().as_deref() != Some(input.hash.as_str()) {
+        return Err(ApiError::conflict(
+            "the session changed the plan while you were reviewing it; review it again",
+        ));
+    }
+    if input.repos.is_empty() || input.repos.len() > MAX_REPOS {
+        return Err(ApiError::bad_request(format!(
+            "a plan needs 1 to {MAX_REPOS} repos"
+        )));
+    }
+    if doc.chars().count() > MAX_DESCRIPTION_BODY_CHARS {
+        return Err(ApiError::bad_request(too_long()));
+    }
+    // One live build per repo of a plan, however often it is accepted.
+    let key = format!("shaping:{}", run.id);
+    let copy = DescriptionCopy::checked(&input.title, doc, Some(&key)).map_err(refused)?;
+    let mut checked: Vec<CheckedRepo> = Vec::new();
+    for (i, repo) in input.repos.into_iter().enumerate() {
+        let repo = check_repo(state, db, i + 1, repo).await?;
+        if checked
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(&repo.name))
+        {
+            return Err(ApiError::bad_request(format!(
+                "{} is in the plan twice",
+                repo.name
+            )));
+        }
+        if let Some(existing) = &repo.existing
+            && is_building(db, existing.id, &key).await?
+        {
+            return Err(already_building(&repo.name));
+        }
+        // Before anything is registered, so a line that can't take one of the
+        // repos leaves nothing behind.
+        if input.line_id != DEFAULT_LINE_ID {
+            let Some(existing) = &repo.existing else {
+                return Err(ApiError::bad_request(format!(
+                    "{} isn't registered yet, so only the Default line can build in it",
+                    repo.name
+                )));
+            };
+            line_for(state, &input.line_id, existing.id, None).map_err(refused)?;
+        }
+        checked.push(repo);
+    }
+
+    let github = github_client(state).await.map_err(ApiError::internal)?;
+    let mut ready = Vec::new();
+    for repo in checked {
+        let row = match repo.existing {
+            Some(row) => row,
+            None => register(state, db, &repo.clone_url, repo.playbooks).await?,
+        };
+        let private = match &github {
+            Some(github) => repo_privacy(github, &row).await,
+            None => None,
+        };
+        let (line, priority) = line_for(state, &input.line_id, row.id, None).map_err(refused)?;
+        ready.push((row, private, line, priority, repo.criteria));
+    }
+
+    let mut tx = db.begin().await?;
+    for (repo, private, line, priority, criteria) in &ready {
+        let new = NewRun {
+            shaping_run_id: Some(run.id),
+            accepted: Some(criteria),
+            ..description_run(line, repo, &copy, *priority, *private)
+        };
+        if enqueue_in(&mut tx, &new).await?.is_none() {
+            return Err(already_building(&format!("{}/{}", repo.owner, repo.repo)));
+        }
+    }
+    tx.commit().await?;
+    tick_soon(state);
+    Ok(plan_builds(db, run.id).await?)
+}
+
+fn too_long() -> String {
+    format!("the requirements doc is over {MAX_DESCRIPTION_BODY_CHARS} characters; shorten it")
+}
+
+fn already_building(name: &str) -> ApiError {
+    ApiError::conflict(format!("this plan is already being built in {name}"))
+}
+
+/// Whether the plan `key` names has a run in the repo that hasn't ended.
+async fn is_building(db: &PgPool, repo_id: Uuid, key: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM factory_runs
+         WHERE repo_id = $1 AND source_key = $2
+           AND status IN ('queued', 'building', 'pr_open'))",
+    )
+    .bind(repo_id)
+    .bind(key)
+    .fetch_one(db)
+    .await
+}
+
+fn refused(e: QueueError) -> ApiError {
+    match e {
+        QueueError::Refused(why) | QueueError::AlreadyQueued(why) => ApiError::bad_request(why),
+        QueueError::Internal(why) => ApiError::internal(why),
+    }
+}
+
+async fn check_repo(
+    state: &AppState,
+    db: &PgPool,
+    place: usize,
+    repo: RepoPlan,
+) -> Result<CheckedRepo, ApiError> {
+    // The URL itself could hold a password, so the refusal names its place.
+    let url = GithubUrl::parse(&repo.clone_url).ok_or_else(|| {
+        ApiError::bad_request(format!(
+            "repo {place}'s clone URL isn't a plain GitHub one, such as \
+             https://github.com/owner/name; the factory can only build in GitHub repos so far"
+        ))
+    })?;
+    let clone_url = url.clone_url();
+    let name = format!("{}/{}", url.owner, url.repo);
+    // The rules refine's own criteria are held to.
+    let criteria = RefineData::parse(&json!({
+        "verdict": "complete",
+        "criteria": repo.criteria,
+    }))
+    .map_err(|e| ApiError::bad_request(format!("{name}'s criteria: {e}")))?
+    .criteria;
+    let playbooks: PlaybookInput = serde_json::from_value(json!({
+        "buildAndTest": repo.build_and_test,
+        "tooling": repo.tooling,
+    }))
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    playbooks
+        .validate()
+        .map_err(|e| ApiError::bad_request(format!("{name}: {e}")))?;
+    let existing = find_registered_repo(db, &clone_url).await?;
+    if existing.is_some() && normalize_playbooks(&playbooks) != json!({}) {
+        return Err(ApiError::bad_request(format!(
+            "{name} is already in Yarvis and keeps its own settings; clear its build notes here, \
+             and change them in Settings if they need it"
+        )));
+    }
+    if existing.is_none() {
+        // A folder already there would be taken for this repo's clone.
+        let folder = primary_clone_path(state.workspaces.root(), &url.owner, &url.repo);
+        if folder_exists(&folder).await {
+            return Err(ApiError::conflict(format!(
+                "{name} would be cloned to {}, which already exists; move it, then try again",
+                folder.display()
+            )));
+        }
+        yarvis_git::remote_exists(state.workspaces.git(), &clone_url)
+            .await
+            .map_err(|e| {
+                ApiError::bad_request(format!("{name} can't be reached with your git login: {e}"))
+            })?;
+    }
+    Ok(CheckedRepo {
+        clone_url,
+        name,
+        criteria,
+        playbooks: normalize_playbooks(&playbooks),
+        existing,
+    })
+}
+
+async fn folder_exists(path: &Path) -> bool {
+    tokio::fs::symlink_metadata(path).await.is_ok()
+}
+
+async fn register(
+    state: &AppState,
+    db: &PgPool,
+    clone_url: &str,
+    playbooks: serde_json::Value,
+) -> Result<Repo, ApiError> {
+    create_repo(
+        db,
+        state.workspaces.root(),
+        CreateRepoInput {
+            clone_url: clone_url.to_string(),
+            playbooks: Some(playbooks),
+            ..CreateRepoInput::default()
+        },
+    )
+    .await
+    .map_err(|e| ApiError::bad_request(e.to_string()))
+}

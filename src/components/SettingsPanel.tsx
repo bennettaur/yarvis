@@ -27,6 +27,7 @@ import PrModelSection from "./PrModelSection";
 import PrReviewSection from "./PrReviewSection";
 import ReposSection from "./ReposSection";
 import SecretBackendSection from "./SecretBackendSection";
+import SecurityKeysSection from "./SecurityKeysSection";
 import SpecialistSection from "./SpecialistSection";
 import TelegramSection from "./TelegramSection";
 import TerminalSection from "./TerminalSection";
@@ -127,6 +128,7 @@ export default function SettingsPanel({
           <ApprovalsList />
           <AccountSection />
           <DevicesSection />
+          <SecurityKeysSection />
         </div>
       )}
       {active === "appearance" && <AppearanceSection />}
