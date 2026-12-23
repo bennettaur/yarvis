@@ -35,6 +35,9 @@ let running = false;
 // shouldn't replay a backlog as fresh alerts.
 let primed = false;
 
+// New items shown while the server is still deciding whether they notify.
+const undecided = new Set<string>();
+
 // Listeners for items raised live, so the app can react to an arrival without
 // diffing snapshots.
 const arrivalListeners = new Set<(item: AttentionItem) => void>();
@@ -48,8 +51,8 @@ function emit(): void {
 
 /**
  * Calls `listener` with each pending item that arrives over the live stream
- * after the first hydrate. Backlog and refreshes of an item already pending
- * don't count. Returns an unsubscribe function.
+ * after the first hydrate. Backlog, refreshes of an item already pending and
+ * items the decision model quieted don't count. Returns an unsubscribe function.
  */
 export function onAttentionArrived(listener: (item: AttentionItem) => void): () => void {
   arrivalListeners.add(listener);
@@ -133,24 +136,22 @@ function isBacklogged(id: string): boolean {
 function hydrateFrom(items: AttentionItem[]): void {
   snapshot = [...items].sort(bySeqDesc);
   backlog.clear();
-  for (const item of items) backlog.add(item.id);
+  // The frame that settled an item may have been missed while disconnected.
+  const settled = items.filter((i) => undecided.has(i.id) && !i.deciding);
+  undecided.clear();
+  for (const item of items) {
+    backlog.add(item.id);
+    if (item.deciding) undecided.add(item.id);
+  }
   emit();
+  for (const item of settled) announce(item);
 }
 
-/**
- * Applies one streamed item to the live snapshot, notifying on genuinely-new
- * items and passing them to arrival listeners. An item whose origin is already
- * on screen doesn't notify — the user is looking straight at it, and the
- * auto-clear pass is about to drop it anyway.
- */
-function applyItem(item: AttentionItem): void {
-  const { list, added, changed } = applyAttentionItem(snapshot, item);
-  if (!changed) return;
-  snapshot = list;
-  // Streamed while the app was watching, so it is no longer backlog.
-  backlog.delete(item.id);
-  emit();
-  if (!added || !primed) return;
+/** Notifies about a new item and passes it to arrival listeners, unless it was quieted. */
+function announce(item: AttentionItem): void {
+  if (!primed || item.quiet) return;
+  // An item whose origin is on screen doesn't notify: the user is looking
+  // straight at it, and the auto-clear pass is about to drop it anyway.
   if (!isInView(getViewedScope(), item)) {
     void notify(item.title, item.body ?? "Wants your attention", () =>
       emitNotificationClicked(item),
@@ -164,6 +165,24 @@ function applyItem(item: AttentionItem): void {
       console.error("[attention] arrival listener failed:", e);
     }
   }
+}
+
+/**
+ * Applies one streamed item to the live snapshot, announcing genuinely-new
+ * items. One still being decided shows at once and is announced by the frame
+ * that settles it.
+ */
+function applyItem(item: AttentionItem): void {
+  const { list, added, changed } = applyAttentionItem(snapshot, item);
+  const isNew = undecided.delete(item.id) || added;
+  if (!changed) return;
+  snapshot = list;
+  // Streamed while the app was watching, so it is no longer backlog.
+  backlog.delete(item.id);
+  emit();
+  if (!isNew || item.status !== "pending") return;
+  if (item.deciding) undecided.add(item.id);
+  else announce(item);
 }
 
 async function hydrate(): Promise<void> {
@@ -205,6 +224,7 @@ function start(): void {
 function stop(): void {
   running = false;
   primed = false;
+  undecided.clear();
   controller?.abort();
   controller = null;
 }

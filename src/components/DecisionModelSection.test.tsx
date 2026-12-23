@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { DEFAULT_DECISION_MODEL_CONFIG } from "../lib/decisionModel";
-import { mountForInteraction } from "../test/render";
+import { mountForInteraction, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import DecisionModelSection from "./DecisionModelSection";
 
@@ -13,6 +13,27 @@ const PROVIDERS = [
     models: [{ id: "jev", capabilities: ["decision"] }],
   },
 ];
+
+const REPORT = {
+  tallies: [
+    { choice: "quiet", outcome: "opened-soon", count: 3 },
+    { choice: null, outcome: "waiting", count: 1 },
+  ],
+  records: [
+    {
+      id: "r1",
+      mode: "trial",
+      choice: "quiet",
+      reason: "routine progress",
+      acted: false,
+      elapsedMs: 120,
+      createdAt: "2026-12-01T10:00:00Z",
+      subject: "Checks finished",
+      detail: "All 40 passed",
+      outcome: "opened-soon",
+    },
+  ],
+};
 
 // Spread over the defaults, as the server always answers with every field.
 let config: Record<string, unknown> = { ...DEFAULT_DECISION_MODEL_CONFIG };
@@ -26,6 +47,12 @@ stubSidecarApi({
     calls.push({ url, method, body: init.body as string | undefined });
     if (url.startsWith("/api/chat/providers")) {
       return new Response(JSON.stringify(PROVIDERS), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.startsWith("/api/decision-records")) {
+      return new Response(JSON.stringify(REPORT), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -196,6 +223,53 @@ describe("DecisionModelSection", () => {
 
     expect(mounted.host.textContent).toContain("failed");
     expect((mounted.host.querySelectorAll("select")[0] as HTMLSelectElement).value).toBe("");
+  });
+
+  it("keeps the uses with a trial mode off until a model is chosen, then saves the mode", async () => {
+    const without = await mountForInteraction(createElement(DecisionModelSection));
+    unmount = without.unmount;
+    const find = (host: HTMLElement) =>
+      host.querySelector<HTMLSelectElement>(
+        "select[aria-label='Keep unimportant notifications quiet']",
+      );
+    expect(find(without.host)?.disabled).toBe(true);
+    expect(find(without.host)?.value).toBe("off");
+    without.unmount();
+
+    config = { ...DEFAULT_DECISION_MODEL_CONFIG, model: SAVED };
+    const mounted = await mountForInteraction(createElement(DecisionModelSection));
+    unmount = mounted.unmount;
+    await waitFor(() => find(mounted.host)?.disabled === false, "the saved model to load");
+    pick(find(mounted.host) as HTMLSelectElement, "trial");
+    await waitFor(() => calls.some((c) => c.method === "PATCH"), "the save");
+    const saved = calls.find((c) => c.method === "PATCH");
+    expect(JSON.parse(saved?.body ?? "{}")).toEqual({ triageAttention: "trial" });
+    await waitFor(() => find(mounted.host)?.value === "trial", "the saved mode");
+  });
+
+  it("compares what it decided with what happened", async () => {
+    const mounted = await mountForInteraction(createElement(DecisionModelSection));
+    unmount = mounted.unmount;
+    const open = [...mounted.host.querySelectorAll("button")].find(
+      (b) => b.textContent === "Compare what it decided",
+    );
+    open?.click();
+    await waitFor(() => mounted.host.textContent?.includes("Checks finished") ?? false, "records");
+    const rows = [...mounted.host.querySelectorAll("tbody tr")].map((r) =>
+      [...r.children].map((c) => c.textContent),
+    );
+    expect(rows).toEqual([
+      ["Keep quiet", "read within 5 minutes", "3"],
+      ["No answer", "still waiting", "1"],
+    ]);
+    const picker = mounted.host.querySelector<HTMLSelectElement>(
+      "select[aria-label='Decisions to show']",
+    );
+    pick(picker as HTMLSelectElement, "memory-save");
+    await waitFor(
+      () => calls.some((c) => c.url === "/api/decision-records?decision=memory-save"),
+      "the other decision's records",
+    );
   });
 
   it("says when the saved model can no longer be used", async () => {

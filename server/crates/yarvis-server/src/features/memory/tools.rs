@@ -20,6 +20,7 @@ use yarvis_llm::generate::{Tool, ToolError};
 use yarvis_llm::schema::typed_tool;
 
 use super::MemoryKind;
+use super::auto::add_or_replace;
 use super::decisions::{
     AnswerCheck, DecisionDetail, DecisionVerdict, Precedent, decision_content, decision_query,
     read_decision, weigh_precedents,
@@ -66,6 +67,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         state: deps.state.clone(),
         session_id: deps.session_id.clone(),
         turn,
+        may_replace: !deps.untrusted_reads.message_is_meeting,
     };
     let scheduled_ok = |tool| FamilyTool {
         scheduled_task_ok: true,
@@ -109,6 +111,9 @@ struct Ctx {
     state: AppState,
     session_id: String,
     turn: u64,
+    /// Off for speech from a meeting: the user approved the memory they were
+    /// shown, not dropping another one for it.
+    may_replace: bool,
 }
 
 impl Ctx {
@@ -235,24 +240,25 @@ fn remember(ctx: Ctx) -> Arc<dyn Tool> {
                 };
                 let store = ctx.store()?;
                 let embedder = ctx.embedder().await?;
-                let record = store
-                    .add(
-                        &embedder,
-                        &input.content,
-                        MemoryWrite {
-                            kind: Some(input.kind.into()),
-                            source_ref: Some(ctx.source_ref()),
-                            valid_from: window.valid_from,
-                            valid_until: window.valid_until,
-                            ..MemoryWrite::default()
-                        },
-                    )
-                    .await
-                    .map_err(failed)?;
-                Ok(with_validity(
-                    json!({ "id": record.id, "kind": record.kind }),
-                    &record,
-                ))
+                let write = MemoryWrite {
+                    kind: Some(input.kind.into()),
+                    source_ref: Some(ctx.source_ref()),
+                    valid_from: window.valid_from,
+                    valid_until: window.valid_until,
+                    ..MemoryWrite::default()
+                };
+                let (record, replaced) = if ctx.may_replace {
+                    add_or_replace(&ctx.state, &store, embedder, &input.content, write).await
+                } else {
+                    let added = store.add(&embedder, &input.content, write).await;
+                    added.map(|record| (record, None))
+                }
+                .map_err(failed)?;
+                let mut out = json!({ "id": record.id, "kind": record.kind });
+                if let Some(id) = replaced {
+                    out["supersededId"] = json!(id);
+                }
+                Ok(with_validity(out, &record))
             }
             .boxed()
         },

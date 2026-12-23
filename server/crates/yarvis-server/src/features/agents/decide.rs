@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -302,6 +303,19 @@ pub async fn consult_decision_specialist(
     if !on {
         return None;
     }
+    ask_specialist(state, &settings, name, request).await?.ok()
+}
+
+/// Asks the named decision specialist whatever the switches say, for a caller
+/// that read its own. `None` when it can't be asked: no usable decision model
+/// is saved, or the specialist is missing or disabled. `Err` says why an
+/// asked question got no answer.
+async fn ask_specialist(
+    state: &AppState,
+    settings: &DecisionModelConfig,
+    name: &str,
+    request: Consult<'_>,
+) -> Option<Result<DecisionAnswer, String>> {
     let ctx = match provider_context(&state.secrets, &state.settings).await {
         Ok(ctx) => ctx,
         Err(e) => {
@@ -329,16 +343,64 @@ pub async fn consult_decision_specialist(
     match answer {
         Ok(answer) => {
             tracing::info!("[decision] {name}: {} ({})", answer.choice, answer.reason);
-            Some(answer)
+            Some(Ok(answer))
         }
         Err(e) => {
-            tracing::warn!(
-                "[decision] {name}: failed, falling back: {}",
-                redact_secrets(&e)
-            );
-            None
+            let e = redact_secrets(&e);
+            tracing::warn!("[decision] {name}: failed, falling back: {e}");
+            Some(Err(e))
         }
     }
+}
+
+/// How long a judgement may hold up a notification or a `remember` call.
+/// Shorter than the decision model's own timeout, since the user is waiting.
+/// Trial mode is held to it too, so it shows what `on` would have done.
+pub const JUDGE_DEADLINE: Duration = Duration::from_secs(8);
+
+/// An answer to record, with how long it took.
+pub struct Judged {
+    pub answer: Result<DecisionAnswer, String>,
+    pub elapsed_ms: i32,
+}
+
+impl Judged {
+    pub fn choice(&self) -> Option<&str> {
+        self.answer.as_ref().ok().map(|a| a.choice.as_str())
+    }
+}
+
+/// [`ask_specialist`] within [`JUDGE_DEADLINE`], for the uses whose answers
+/// are recorded.
+pub async fn judge(
+    state: &AppState,
+    settings: &DecisionModelConfig,
+    name: &str,
+    input: &str,
+    options: Option<Vec<DecisionOption>>,
+) -> Option<Judged> {
+    let started = Instant::now();
+    let request = Consult {
+        input,
+        options,
+        cancel: CancellationToken::new(),
+    };
+    let asked = tokio::time::timeout(
+        JUDGE_DEADLINE,
+        ask_specialist(state, settings, name, request),
+    )
+    .await;
+    let answer = match asked {
+        Ok(answer) => answer?,
+        Err(_) => Err(format!(
+            "the decision model gave no answer within {}s",
+            JUDGE_DEADLINE.as_secs()
+        )),
+    };
+    Some(Judged {
+        answer,
+        elapsed_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),
+    })
 }
 
 /// The first `max` characters of `text`, marked when cut.

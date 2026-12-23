@@ -54,6 +54,7 @@ use crate::features::llm::get_decision_model_config;
 use crate::features::mcp::chat_tools::{
     ApprovalHooks, McpLiveTool, StandingConsent, ToolsetOptions, assemble_agent_toolset,
 };
+use crate::features::memory::auto::{FinishedTurn, MemoryUse, consider_turn};
 use crate::features::scheduled_tasks::message::scheduled_task_model_message;
 use crate::features::web::provenance::{is_user_given_url, urls_in};
 
@@ -962,6 +963,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         return Ok(());
     }
 
+    let memory_use = MemoryUse::of(&activity.entries);
     add_message(
         db,
         NewMessage {
@@ -983,6 +985,18 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         steps,
     })
     .await;
+    // Only what the user typed and could read back: speech can be misheard,
+    // and the other turns carry words that aren't the user's.
+    if policy.may_review() {
+        tokio::spawn(consider_turn(FinishedTurn {
+            state,
+            model,
+            session_id,
+            message_id,
+            message,
+            memory_use,
+        }));
+    }
     Ok(())
 }
 

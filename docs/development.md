@@ -642,7 +642,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       work_streams/  threads of work heads-down mode pushes forward, their links, and watches
       heads_down/    the heads-down loop: passes, its tool policy, questions, messages and routines
       agents/        specialists and bounded delegated runs; decision
-                     specialists (decide.rs) and their playground route
+                     specialists (decide.rs), their playground route and
+                     the record of what they decided
       agent_runs/    headless Claude Code, OpenCode and Pi runs streamed to the
                      UI, and the models.dev catalog OpenCode runs read
       claude_tasks/  tasks the assistant hands to a headless Claude Code run in

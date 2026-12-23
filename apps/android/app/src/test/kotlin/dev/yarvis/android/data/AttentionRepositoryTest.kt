@@ -65,6 +65,26 @@ class AttentionRepositoryTest {
     }
 
     @Test
+    fun `an item being decided shows at once and is announced only if it isn't quieted`() = runTest {
+        val (repo, arrivals) = repository()
+        repo.start()
+        runCurrent()
+
+        api.stream.send(item("hush", 1).copy(deciding = true))
+        api.stream.send(item("ring", 2).copy(deciding = true))
+        runCurrent()
+        assertEquals(listOf("ring", "hush"), repo.state.value.items.map { it.id })
+        assertTrue(arrivals.isEmpty())
+
+        api.stream.send(item("hush", 1).copy(quiet = true))
+        api.stream.send(item("ring", 2))
+        api.stream.send(item("ring", 2).copy(title = "Edited"))
+        runCurrent()
+        assertEquals(listOf("ring"), arrivals.map { it.key })
+        assertEquals(listOf("ring", "hush"), repo.state.value.items.map { it.id })
+    }
+
+    @Test
     fun `a dropped stream reloads, and items that appeared meanwhile are announced`() = runTest {
         val (repo, arrivals) = repository()
         repo.start()

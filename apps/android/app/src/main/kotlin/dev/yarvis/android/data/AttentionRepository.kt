@@ -123,7 +123,9 @@ class AttentionRepository(
     }
 
     private suspend fun noteArrival(item: AttentionItem, announce: Boolean) {
-        if (seen.add(item.id) && announce) _arrivals.emit(Arrival(item.id, item.title, item.body))
+        // Not marked seen, so the copy that settles it is the one announced.
+        if (item.deciding) return
+        if (seen.add(item.id) && announce && !item.quiet) _arrivals.emit(Arrival(item.id, item.title, item.body))
     }
 
     private fun mergeItem(item: AttentionItem) {

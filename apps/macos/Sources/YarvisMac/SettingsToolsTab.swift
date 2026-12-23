@@ -70,6 +70,18 @@ private struct DecisionModelCard: View {
             feature("Pick specialists for delegated work",
                     "The assistant can ask which specialist fits a task, and the decision model picks one from their descriptions. The assistant then names it to run it, so an approval prompt always shows which one. If none clearly fits, the assistant picks for itself. A specialist that acts unattended is never picked; it runs only when named. The task text is sent to the decision model.",
                     model.decision.pickSpecialists) { .pickSpecialists($0) }
+            modeSetting("Keep unimportant notifications quiet",
+                        "The decision model judges each new item in the attention bar, and one that can wait comes in without a notification. It still shows in the bar. Questions, approvals and other things only you can do always notify. A notification may come a few seconds later. The item's title and text are sent to the decision model.",
+                        model.decision.triageAttention) { .triageAttention($0) }
+            modeSetting("Save facts and replace outdated memories",
+                        "After each message you type, the decision model checks whether it holds a fact worth keeping. If the assistant didn't save it, your chat model writes it down as a memory. When the assistant saves a memory, the decision model also checks whether it replaces a similar stored one. The old one is kept, marked as replaced. Your messages and similar memories are sent to the decision model.",
+                        model.decision.decideMemory) { .decideMemory($0) }
+            Text("On trial, the last two only record what they would have decided and change nothing.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button(model.recordsOpen ? "Hide what it decided" : "Compare what it decided") { model.recordsOpen.toggle() }
+                .buttonStyle(.link)
+                .font(.caption)
+            if model.recordsOpen { DecisionRecords(model: model) }
             if selection != nil {
                 Button(model.playgroundOpen ? "Hide the playground" : "Try a decision") { model.playgroundOpen.toggle() }
                     .buttonStyle(.link)
@@ -90,6 +102,94 @@ private struct DecisionModelCard: View {
         }
         .toggleStyle(.checkbox)
         .disabled(model.decision.model == nil)
+    }
+
+    /// A use that can be tried before it acts.
+    private func modeSetting(_ title: String, _ help: String, _ mode: DecisionMode,
+                             _ patch: @escaping (DecisionMode) -> DecisionModelPatch) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                Spacer()
+                Picker("", selection: Binding(get: { mode }, set: { m in Task { await model.saveDecision(patch(m)) } })) {
+                    ForEach(DecisionMode.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityLabel(title)
+            }
+            Text(help).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .disabled(model.decision.model == nil)
+    }
+}
+
+/// What the decision model answered for the uses with a trial mode, beside
+/// what really happened.
+private struct DecisionRecords: View {
+    @Bindable var model: ToolsTabModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Picker("", selection: $model.recordedDecision) {
+                ForEach(RecordedDecision.allCases) { Text($0.label).tag($0) }
+            }
+            .labelsHidden()
+            .accessibilityLabel("Decisions to show")
+            if let report = model.decisionReport {
+                if report.records.isEmpty {
+                    Text("Nothing recorded in the last 30 days. Decisions show here once this is on trial or on.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    tallies(report.tallies)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(report.records) { row($0) }
+                        }
+                    }
+                    .frame(maxHeight: 320)
+                }
+            }
+            ErrorLine(text: model.decisionReportError)
+        }
+        .task(id: model.recordedDecision) { await model.loadDecisionReport() }
+    }
+
+    private func tallies(_ tallies: [DecisionReport.Tally]) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 2) {
+            GridRow {
+                Text("It answered")
+                Text("What happened")
+                Text("Times")
+            }
+            .foregroundStyle(.secondary)
+            ForEach(tallies, id: \.self) { t in
+                GridRow {
+                    Text(DecisionReport.choiceLabel(t.choice))
+                    Text(DecisionReport.outcomeLabel(t.outcome))
+                    Text("\(t.count)").monospacedDigit()
+                }
+            }
+        }
+        .font(.caption)
+    }
+
+    private func row(_ r: DecisionRecord) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Divider()
+            Text(verbatim: r.subject ?? "(no longer stored)")
+            if let detail = r.detail {
+                Text(verbatim: model.recordedDecision == .memoryReplace ? "Stored: \(detail)" : detail)
+                    .foregroundStyle(.secondary)
+            }
+            Text(verbatim: "\(DecisionReport.choiceLabel(r.choice)) · \(DecisionReport.outcomeLabel(r.outcome)) · "
+                + (r.acted ? "acted on" : r.mode == "trial" ? "trial" : "not acted on"))
+            Text(verbatim: "\(r.reason) (\(relativeTime(r.createdAt)), \(r.elapsedMs) ms)").foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

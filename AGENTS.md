@@ -1286,12 +1286,18 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     rule as auto mode: a failed or unsure decision model means the old
     behavior, never a guessed answer. `run_specialist_definition` refuses one, so
     it can't be delegated to or scheduled. A task specialist with `unattended`
-    grants is kept out of both shipped uses: the picker never offers it and
+    grants is kept out of delegation's two uses: the picker never offers it and
     complexity routing never changes its model, because the task text it is
     judged on can be shaped by what other people wrote. The picker only
     suggests: `delegate` with no name returns the pick and runs nothing, so a
     run always takes a call that names its specialist, which is what an
     approval prompt on `delegate` shows.
+    A use with a trial mode (`DecisionMode`) calls `judge` instead and stores
+    every answer in `decision_records`, acted on or not. Attention triage
+    (`attention/triage.rs`) can only set an item's `quiet` flag, and
+    `may_triage` lists the kinds it may judge: a kind that can carry a
+    question or an approval never goes in it. Memory decisions
+    (`memory/auto.rs`) only add or supersede, never delete.
   - A user file with `extends: <built-in>` adds tools to a shipped task
     specialist and appends its body to the prompt (`apply_extension`), keeping
     the rest. It may set only `extends`, `name`, `tools` and `enabled`, so an

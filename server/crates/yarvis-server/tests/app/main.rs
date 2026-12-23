@@ -22,6 +22,7 @@ mod claude_tasks;
 mod clipboard;
 mod core;
 mod custom_providers;
+mod decision_uses;
 mod digest;
 mod events;
 mod factory;

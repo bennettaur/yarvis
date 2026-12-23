@@ -8,7 +8,13 @@ import {
 import { mountForInteraction, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import type { AttentionItem } from "./attention";
-import { markAttention, onAttentionNotificationClicked, useAttentionItems } from "./attentionStore";
+import {
+  getAttentionSnapshot,
+  markAttention,
+  onAttentionArrived,
+  onAttentionNotificationClicked,
+  useAttentionItems,
+} from "./attentionStore";
 
 function item(id: string, seq: number): AttentionItem {
   return {
@@ -113,6 +119,29 @@ describe("clicking an attention item's notification", () => {
     performNotificationAction(id);
 
     expect(seen).toEqual([[raised, false]]);
+  });
+
+  it("shows an item being decided at once and announces it only if it isn't quieted", async () => {
+    await waitFor(() => pushFrame !== undefined, "the live stream to open");
+    const arrived: string[] = [];
+    unsubscribe = onAttentionArrived((i) => arrived.push(i.id));
+    const send = (i: AttentionItem) => pushFrame?.(JSON.stringify({ type: "item", item: i }));
+    send({ ...item("hush", 10), deciding: true });
+    send({ ...item("ring", 11), deciding: true });
+    await waitFor(() => getAttentionSnapshot().length === 2, "both items to show");
+    expect(sentNotifications()).toHaveLength(0);
+
+    send({ ...item("hush", 10), quiet: true });
+    send(item("ring", 11));
+    await waitFor(() => sentNotifications().length > 0, "the notification");
+    expect(sentNotifications().map((n) => n.title)).toEqual(["Workspace ring"]);
+    expect(arrived).toEqual(["ring"]);
+    expect(getAttentionSnapshot().map((i) => i.id)).toEqual(["ring", "hush"]);
+    // A later change to either is no news.
+    send({ ...item("ring", 11), body: "again" });
+    send(item("after", 12));
+    await waitFor(() => arrived.length > 1, "the next item");
+    expect(arrived).toEqual(["ring", "after"]);
   });
 
   it("keeps calling the other listeners when one throws", async () => {

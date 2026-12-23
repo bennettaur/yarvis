@@ -4,6 +4,7 @@
 //!
 //! The chat and MCP tools over memory are in [`tools`].
 
+pub mod auto;
 pub mod debug;
 pub mod decisions;
 pub mod embedder;
