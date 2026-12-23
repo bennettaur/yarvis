@@ -201,6 +201,11 @@ CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
 databases), the frontend and `video/` typechecks, Biome, `bun audit --prod`,
 `cargo fmt --check`, `cargo clippy`, `cargo test` and `cargo audit`.
 
+The server job builds with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, which
+makes the build faster and about half the size. Panics and backtraces still
+show file and line. Only what a debugger needs to show variables is left out.
+Local builds and releases don't use it.
+
 On a pull request, the frontend and server jobs run only the tests the change
 can reach, picked as in [Running tests](#running-tests). A push to main does
 the same for what it changed since the commit main was at before. If that
