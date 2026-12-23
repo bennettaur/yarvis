@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use yarvis_llm::generate::{Tool, ToolContext};
+use yarvis_llm::generate::{Tool, ToolContext, ToolError};
 use yarvis_server::features::chat::tool_family::{
     AttentionState, ToolDeps, ToolFamily, UntrustedReads,
 };
@@ -877,6 +877,7 @@ mod todos {
 }
 
 mod events {
+    use yarvis_db::Timestamp;
     use yarvis_server::features::events::{EventType, NewEvent, record_event, tools};
 
     use super::*;
@@ -912,6 +913,58 @@ mod events {
         let summary = call(&family, "activity_summary", json!({})).await;
         assert_eq!(summary["total"], json!(2));
         assert_eq!(summary["reviewActivity"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn searches_an_exact_date_range() {
+        let api = Api::new().await;
+        for day in ["01", "02", "03"] {
+            record_event(
+                api.db(),
+                &NewEvent {
+                    occurred_at: Timestamp::parse(&format!("2026-01-{day}T12:00:00Z")),
+                    ..NewEvent::new(EventType::PrViewed)
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let family = tools::tools(&deps(&api, ""));
+        // The default one-day window would hide all of these.
+        for (input, want) in [
+            (
+                json!({ "from": "2026-01-02T12:00:00Z", "to": "2026-01-03T12:00:00Z" }),
+                1,
+            ),
+            (
+                json!({ "from": "2026-01-02T00:00:00Z", "sinceHours": 1 }),
+                2,
+            ),
+            (json!({ "to": "2026-01-02T13:00:00+01:00" }), 1),
+            // No offset: read in this machine's time, at most a day from UTC.
+            (
+                json!({ "from": "2025-12-31T00:00", "to": "2026-01-05T00:00" }),
+                3,
+            ),
+        ] {
+            let found = call(&family, "search_events", input.clone()).await;
+            assert_eq!(found["events"].as_array().unwrap().len(), want, "{input}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_a_bad_date_range() {
+        let api = Api::new().await;
+        let family = tools::tools(&deps(&api, ""));
+        for input in [
+            json!({ "from": "2026-01-02T00:00", "to": "2026-01-02T00:00" }),
+            json!({ "from": "last Tuesday" }),
+        ] {
+            let result = named(&family, "search_events")
+                .execute(input.clone(), context())
+                .await;
+            assert!(matches!(result, Err(ToolError::InvalidInput(_))), "{input}");
+        }
     }
 
     #[tokio::test]

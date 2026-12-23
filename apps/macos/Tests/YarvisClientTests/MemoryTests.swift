@@ -99,6 +99,15 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         #expect(try sent(allId).url == "\(sidecar)/api/events?limit=50&offset=100")
     }
 
+    @Test func asksForADateRangeInWholeMinutes() async throws {
+        let (c, id) = client(200, #"{"items":[],"total":0}"#)
+        // 2026-03-03T09:15:30Z: the seconds are not part of the choice.
+        let at = Date(timeIntervalSince1970: 1_772_529_330)
+        _ = try await c.events(types: nil, search: nil, range: EventRange(from: at, to: at), limit: 50, offset: 0)
+        #expect(try sent(id).url == "\(sidecar)/api/events?since=2026%2D03%2D03T09%3A15%3A00Z"
+            + "&before=2026%2D03%2D03T09%3A16%3A00Z&limit=50&offset=0")
+    }
+
     @Test func readsEventTypes() async throws {
         let (c, _) = client(200, #"{"types":["chat.started","pr.viewed"]}"#)
         #expect(try await c.eventTypes() == ["chat.started", "pr.viewed"])
@@ -194,5 +203,35 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         #expect(eventDomains(["pr.viewed", "chat.started", "chat.ended"]) == ["chat", "pr"])
         #expect(eventRangeLabel(offset: 0, pageSize: 50, total: 0) == "no events")
         #expect(eventRangeLabel(offset: 50, pageSize: 50, total: 70) == "51–70 of 70")
+    }
+
+    @Test func coversWholeDaysInAQuickRange() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Toronto"))
+        func at(_ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date? {
+            calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: minute))
+        }
+        // The clocks go forward on 8 March, inside the last seven days.
+        let now = try #require(at(3, 10, 14, 30))
+        func range(_ quick: EventQuickRange) -> EventRange { quick.range(now: now, calendar: calendar) }
+        #expect(range(.today) == EventRange(from: at(3, 10), to: at(3, 10, 23, 59)))
+        #expect(range(.yesterday) == EventRange(from: at(3, 9), to: at(3, 9, 23, 59)))
+        #expect(range(.week) == EventRange(from: at(3, 4), to: at(3, 10, 23, 59)))
+    }
+
+    @Test func fillsAnUnsetEndWithoutReversingTheRange() {
+        let now = Date(timeIntervalSince1970: 1_772_529_330)
+        let week = 7 * 86_400.0
+        let past = EventRange(to: now.addingTimeInterval(-week))
+        #expect(!EventRange(from: past.starting(now: now), to: past.to).isReversed)
+        let future = EventRange(from: now.addingTimeInterval(week))
+        #expect(!EventRange(from: future.from, to: future.ending(now: now)).isReversed)
+    }
+
+    @Test func refusesOnlyAnEndBeforeTheStart() {
+        let start = Date(timeIntervalSince1970: 600)
+        #expect(!EventRange(from: start, to: start.addingTimeInterval(30)).isReversed)
+        #expect(EventRange(from: start, to: start.addingTimeInterval(-60)).isReversed)
+        #expect(!EventRange(from: start).isReversed)
     }
 }

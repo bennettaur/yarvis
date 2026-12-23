@@ -147,10 +147,11 @@ Native:
   `PROVIDER_FRESHNESS`.
 - Memory: the web's Memories, Activity, Artifacts and
   Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
-  model pick. An activity row's payload line lists its keys sorted,
-  since `JSONDecoder` doesn't keep the server's order. Deleting a
-  memory or one artifact asks first; the web deletes
-  those on the first click.
+  model pick. The activity date range is `EventRange`, sent as `since`
+  (inclusive) and `before` (exclusive) on `/api/events`. An activity
+  row's payload line lists its keys sorted, since `JSONDecoder` doesn't
+  keep the server's order. Deleting a memory or one artifact asks first;
+  the web deletes those on the first click.
 - Calendar: agenda, week, month and day views, and meeting alarms.
   `CalendarEvent` also decodes `location` and `htmlLink` for the
   event popover. `/api/calendar/events` sends no guest list or

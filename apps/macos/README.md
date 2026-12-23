@@ -320,10 +320,10 @@ Native:
   recaps (summarized with the chat's last model pick), quick notes,
   ingesting a URL or pasted text, and the list with a kind filter,
   search, paging and delete (which asks first). Activity pages through the event log with
-  a domain filter and search, and marks events not yet summarized.
-  Artifacts can be read, deleted one at a time or several at once (each with a
-  confirm), and opened
-  beside the chat, and Projects shows each project's tickets and open
+  a domain filter, search and a From and To date range (with Today,
+  Yesterday and Last 7 days), and marks events not yet summarized.
+  Artifacts can be read, deleted one at a time or several at once (each
+  with a confirm), and opened beside the chat, and Projects shows each project's tickets and open
   tasks, with its status and Done on a ticket. An event's payload line
   lists its keys in sorted order, not the server's.
 - **Calendar.** Agenda, week, month and day views of the connected
