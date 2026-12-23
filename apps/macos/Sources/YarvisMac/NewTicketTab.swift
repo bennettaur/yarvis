@@ -90,7 +90,7 @@ struct NewTicketTab: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
-                    Text("Drafts from this workspace’s brief, commits, changed files and session. Check it before you file it.")
+                    Text(TicketTarget.draftNote(repos: form.targets?.count ?? 1))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()

@@ -15,6 +15,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::DateTime;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -333,9 +334,11 @@ async fn draft_route(
     let material = draft_material(&state, &detail, repo, &held)
         .await
         .ok_or_else(|| {
-            ApiError::bad_request(
-                "there's nothing to draft from yet: no brief, commits, changed files or session",
-            )
+            ApiError::bad_request(if covers_several_repos(&detail) {
+                "there's nothing to draft from yet: no commits or changed files in this repo"
+            } else {
+                "there's nothing to draft from yet: no brief, commits, changed files or session"
+            })
         })?;
     let run = run_specialist(
         &state,
@@ -353,20 +356,37 @@ async fn draft_route(
         .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "the model returned no draft"))
 }
 
+fn covers_several_repos(detail: &WorkspaceDetail) -> bool {
+    detail.repos.len() > 1
+}
+
 /// What the workspace knows about the work, with secrets masked. A source that
-/// can't be read is left out; `None` when there are none. Commits and files come
-/// from this repo's branch alone, but the brief and recap cover the whole
-/// workspace, so the drafter is told to keep to this repo.
+/// can't be read is left out; `None` when there are none.
+///
+/// The workspace's name, brief and recap cover every repo in it. With several
+/// repos they never reach the model, since a ticket in a public repo could
+/// then mention a private one's work.
 async fn draft_material(
     state: &AppState,
     detail: &WorkspaceDetail,
     repo: &WorkspaceRepoDetail,
     held: &HeldSecrets,
 ) -> Option<String> {
+    let several = covers_several_repos(detail);
     let (brief, (commits, files), recap) = tokio::join!(
-        read_brief(detail),
+        async {
+            if several {
+                return None;
+            }
+            read_brief(detail).await
+        },
         read_branch(state, repo.row.id),
-        read_recap(state, &detail.workspace.root_path),
+        async {
+            if several {
+                return None;
+            }
+            read_recap(state, detail).await
+        },
     );
     // Masked before it is cut: half a token no longer looks like one.
     let part = |heading: &str, text: Option<String>, max: usize| {
@@ -385,10 +405,11 @@ async fn draft_material(
     if parts.is_empty() {
         return None;
     }
-    let heading = held.mask(&format!(
-        "Workspace: {}\nRepo: {}",
-        detail.workspace.name, repo.repo.name
-    ));
+    let mut heading = format!("Repo: {}", repo.repo.name);
+    if !several {
+        heading = format!("Workspace: {}\n{heading}", detail.workspace.name);
+    }
+    let heading = held.mask(&heading);
     Some(format!("{heading}\n\n{}", parts.join("\n\n")))
 }
 
@@ -465,9 +486,19 @@ fn file_list(files: &[ChangedFile]) -> String {
         .join("\n")
 }
 
-async fn read_recap(state: &AppState, root_path: &str) -> Option<String> {
-    match recap_workspace_session(state, root_path, None).await {
-        Ok(session) => session?.recap,
+/// Archiving a workspace frees its folder's name but leaves its session behind,
+/// so a session that ended before this workspace existed isn't its own. That one
+/// may have covered other repos.
+async fn read_recap(state: &AppState, detail: &WorkspaceDetail) -> Option<String> {
+    let workspace = &detail.workspace;
+    match recap_workspace_session(state, &workspace.root_path, None).await {
+        Ok(session) => {
+            let session = session?;
+            let ended = DateTime::parse_from_rfc3339(session.last_activity_at.as_deref()?).ok()?;
+            (ended >= workspace.created_at.0)
+                .then_some(session.recap)
+                .flatten()
+        }
         Err(e) => {
             tracing::warn!("[tickets] drafting without a session recap: {e}");
             None

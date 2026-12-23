@@ -498,9 +498,9 @@ few prompts and the end of the agent's reply to the low complexity tier's
 model to write the recap, with credential-shaped strings such as API keys and
 tokens removed first. The recap isn't saved as a memory. It's kept in memory
 only until the session moves on. **Draft ticket** in a workspace's
-[Link work dialog](workspaces.md#linking-work) makes the same recap, then sends it
-to the medium complexity tier's model with the rest of what the draft is written
-from.
+[Link work dialog](workspaces.md#linking-work) makes the same recap when the
+workspace has one repo, then sends it to the medium complexity tier's model with
+the rest of what the draft is written from.
 
 ## What it asks before doing
 

@@ -215,6 +215,17 @@ describe("NewTicketTab", () => {
     expect(filings[1]).toMatchObject({ provider: "jira", destination: "PROJ", issueType: "Task" });
   });
 
+  it("says what the draft is written from, which is less with several repos", async () => {
+    const one = await openTab();
+    expect(one.host.textContent).toContain("brief, commits, changed files and session");
+    targets = [github, jira];
+    const several = await openTab();
+    expect(several.host.textContent).toContain(
+      "uses only the chosen repo’s commits and changed files",
+    );
+    expect(several.host.textContent).not.toContain("brief");
+  });
+
   it("files in the tracker of the repo picked", async () => {
     targets = [github, jira];
     const { host, press } = await drafted();

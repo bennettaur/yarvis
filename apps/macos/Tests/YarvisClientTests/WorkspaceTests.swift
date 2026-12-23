@@ -1201,6 +1201,13 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
         ]))
     }
 
+    @Test func theDraftNoteLeavesOutTheBriefWithSeveralRepos() {
+        #expect(TicketTarget.draftNote(repos: 1).contains("brief, commits, changed files and session"))
+        let several = TicketTarget.draftNote(repos: 2)
+        #expect(several.contains("only the chosen repo’s commits and changed files"))
+        #expect(!several.contains("brief"))
+    }
+
     @Test func draftingWaitsForTheModelAndFilingSendsWhatTheUserSaw() async throws {
         let (session, id) = StubProtocol.session { req, _ in
             guard req.url?.path.hasSuffix("/ticket") == true else {

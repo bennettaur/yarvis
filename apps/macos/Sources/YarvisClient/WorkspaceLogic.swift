@@ -392,6 +392,15 @@ public struct TicketTarget: Codable, Sendable, Equatable, Identifiable {
     /// The picker's label, naming the repo and where its tickets go.
     public var label: String { destination.map { "\(repoName) → \($0)" } ?? repoName }
 
+    /// What a draft is written from. The server leaves the brief and the session
+    /// out when the workspace has several repos, since they cover all of them.
+    public static func draftNote(repos: Int) -> String {
+        let source = repos > 1
+            ? "This workspace has several repos, so the draft uses only the chosen repo’s commits and changed files."
+            : "Drafts from this workspace’s brief, commits, changed files and session."
+        return "\(source) Check it before you file it."
+    }
+
     public init(workspaceRepoId: String, repoName: String, provider: String?, destination: String?,
                 private isPrivate: Bool? = nil, types: [String] = [], defaultType: String? = nil,
                 problem: String? = nil) {

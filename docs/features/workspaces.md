@@ -551,8 +551,9 @@ from one of its repos, or a JIRA ticket by key or URL.
    its own issues.
 2. Press **Draft ticket**. A model writes a title and description from the
    workspace's brief, that repo's commit messages and list of changed files,
-   and a recap of the Claude Code session if there is one. It isn't given the
-   code itself.
+   and a recap of the Claude Code session if there is one. In a workspace with
+   several repos it gets only the chosen repo's commit messages and list of
+   changed files. It isn't given the code itself.
 3. Edit the draft. You can also skip the draft and write it yourself.
 4. Press **File ticket**. Nothing is filed before that. The new ticket is linked
    to the workspace.
@@ -563,9 +564,9 @@ before the model sees them. A ticket that holds a stored secret or a common toke
 format, such as a GitHub or AWS key, is refused. Neither check catches
 everything, so read the draft first.
 
-In a workspace with several repos, the brief and the recap cover all of them. The
-model is told to write only about the repo you picked, but check that a public
-ticket doesn't mention a private repo's work.
+The brief and the recap cover every repo in a workspace. They are left out when
+there are several, so a ticket in a public repo can't pick up a private repo's
+work from them.
 
 If the ticket is filed but can't be linked, the dialog shows the ticket and a
 **Try linking again** button, which doesn't file it a second time. If the tracker

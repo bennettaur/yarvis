@@ -202,8 +202,10 @@ export default function NewTicketTab({
           {warning && <p className="text-xs text-amber-400">{warning}</p>}
           <div className="flex items-center justify-between gap-3">
             <p className="text-xs text-zinc-500">
-              Drafts from this workspace’s brief, commits, changed files and session. Check it
-              before you file it.
+              {targets.length > 1
+                ? "This workspace has several repos, so the draft uses only the chosen repo’s commits and changed files."
+                : "Drafts from this workspace’s brief, commits, changed files and session."}{" "}
+              Check it before you file it.
             </p>
             <button
               type="button"

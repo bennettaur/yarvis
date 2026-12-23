@@ -110,6 +110,16 @@ impl Env {
     /// Leaves a Claude Code session at the workspace's root whose user typed
     /// `prompt`.
     async fn write_session(&self, workspace: Uuid, prompt: &str) {
+        self.write_session_at(workspace, prompt, chrono::Utc::now())
+            .await;
+    }
+
+    async fn write_session_at(
+        &self,
+        workspace: Uuid,
+        prompt: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) {
         let (root,): (String,) = sqlx::query_as("SELECT root_path FROM workspaces WHERE id = $1")
             .bind(workspace)
             .fetch_one(self.api.db())
@@ -123,7 +133,7 @@ impl Env {
         std::fs::create_dir_all(&folder).unwrap();
         let line = json!({
             "type": "user",
-            "timestamp": "2026-01-01T00:00:00.000Z",
+            "timestamp": at.to_rfc3339(),
             "message": { "role": "user", "content": prompt },
         });
         std::fs::write(
@@ -659,10 +669,10 @@ async fn masks_a_held_secret_before_the_session_is_recapped() {
 }
 
 #[tokio::test]
-async fn drafts_from_the_brief_and_only_the_chosen_repos_branch_and_files_nothing() {
+async fn drafts_from_the_brief_and_the_branch_and_files_nothing() {
     let mut env = env().await;
     let calls = filing_github(&mut env.api).await;
-    let (ws, repos) = env.workspace(&[WIDGET, GADGET]).await;
+    let (ws, repos) = env.workspace(&[WIDGET]).await;
     env.api.state.workspaces = env
         .api
         .state
@@ -698,11 +708,95 @@ async fn drafts_from_the_brief_and_only_the_chosen_repos_branch_and_files_nothin
     ] {
         assert!(material.contains(expected), "{expected}: {material}");
     }
-    assert!(!prompt.contains("gadget"), "{prompt}");
     assert!(sent[0].get("tools").is_none_or(|t| t == &json!([])));
 
     assert!(calls.lines().is_empty());
     assert!(env.links(ws).await.is_empty());
+}
+
+/// Drafts for the first repo of a workspace holding a brief and a session, and
+/// returns every request the model got.
+async fn sent_when_drafting(clone_urls: &[&str]) -> Vec<Value> {
+    let mut env = env().await;
+    let (ws, repos) = env.workspace(clone_urls).await;
+    env.api.state.workspaces = env
+        .api
+        .state
+        .workspaces
+        .clone()
+        .with_git(Arc::new(BranchGit));
+    env.write_brief(ws, "Written in the brief.").await;
+    env.write_session(ws, "Typed in the session.").await;
+    let bodies = env.model("Recapped from the session").await;
+    let (status, body) = env.draft(ws, repos[0]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    bodies.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn a_one_repo_draft_is_given_the_brief_and_the_session_recap() {
+    let sent = sent_when_drafting(&[WIDGET]).await;
+    assert_eq!(sent.len(), 2, "a recap, then the draft");
+    assert!(sent[0].to_string().contains("Typed in the session."));
+    let draft = sent[1].to_string();
+    for expected in [
+        "Written in the brief.",
+        "Recapped from the session",
+        "Workspace: Login work",
+        "Fix the widget timeout",
+    ] {
+        assert!(draft.contains(expected), "{expected}: {draft}");
+    }
+}
+
+#[tokio::test]
+async fn leaves_out_the_session_of_an_archived_workspace_that_had_the_same_folder() {
+    let env = env().await;
+    let (ws, repos) = env.workspace(&[WIDGET]).await;
+    env.write_brief(ws, "Written in the brief.").await;
+    let before = chrono::Utc::now() - chrono::Duration::days(1);
+    env.write_session_at(ws, "Typed long ago.", before).await;
+    let bodies = env.model("Recapped from the session").await;
+    let (status, body) = env.draft(ws, repos[0]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let draft = bodies.lock().unwrap().last().unwrap().to_string();
+    assert!(draft.contains("Written in the brief."), "{draft}");
+    assert!(!draft.contains("Recapped from the session"), "{draft}");
+}
+
+#[tokio::test]
+async fn a_draft_in_a_workspace_with_several_repos_is_given_only_the_chosen_repos_branch() {
+    let sent = sent_when_drafting(&[WIDGET, GADGET]).await;
+    assert_eq!(sent.len(), 1, "the session is not even recapped");
+    let draft = sent[0].to_string();
+    for expected in ["Fix the widget timeout", "modified src/widget.rs (+3 -1)"] {
+        assert!(draft.contains(expected), "{expected}: {draft}");
+    }
+    for left_out in [
+        "Written in the brief.",
+        "Typed in the session.",
+        "Login work",
+        "gadget",
+    ] {
+        assert!(!draft.contains(left_out), "{left_out}: {draft}");
+    }
+}
+
+#[tokio::test]
+async fn a_brief_alone_is_nothing_to_draft_from_with_several_repos() {
+    let env = env().await;
+    let bodies = env.model("Made up").await;
+    let (ws, repos) = env.workspace(&[WIDGET, GADGET]).await;
+    env.write_brief(ws, "Written in the brief.").await;
+    let (status, body) = env.draft(ws, repos[0]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("no commits or changed files in this repo")
+    );
+    assert!(bodies.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
