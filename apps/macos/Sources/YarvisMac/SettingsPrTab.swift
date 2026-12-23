@@ -159,6 +159,12 @@ private struct PrModelSection: View {
                             VerificationChecks(value: verification) { patch in
                                 Task { await saveVerification(patch) }
                             }
+                            if let second = verification.secondOpinion {
+                                Divider()
+                                SecondOpinionSettings(value: verification, config: second) { patch in
+                                    Task { await saveVerification(patch) }
+                                }
+                            }
                         }
                     }
                 }
@@ -320,34 +326,96 @@ private struct VerificationChecks: View {
             } ?? "Each check's Claude model and effort.")
                 + " A run started from the checklist or the assistant can override them for that run.")
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
-                ForEach(value.sectionDefaults ?? [], id: \.section) { check in
-                    let saved = value.sections?[check.section] ?? RunChoice()
-                    GridRow {
-                        Text(check.label).font(.caption).foregroundStyle(.secondary)
-                        Picker("\(check.label) model", selection: Binding(
-                            get: { saved.model ?? "" },
-                            set: { m in save(check.section, RunChoice(model: m.isEmpty ? nil : m, effort: saved.effort)) })) {
-                            Text("Default (\(PrSettingsRules.verificationModelLabel(check.model)))").tag("")
-                            ForEach(PrSettingsRules.verificationModels, id: \.self) {
-                                Text(PrSettingsRules.verificationModelLabel($0)).tag($0)
-                            }
-                        }
-                        Picker("\(check.label) effort", selection: Binding(
-                            get: { saved.effort ?? "" },
-                            set: { e in save(check.section, RunChoice(model: saved.model, effort: e.isEmpty ? nil : e)) })) {
-                            Text("Default (\(check.effort) effort)").tag("")
-                            ForEach(PrSettingsRules.verificationEfforts, id: \.self) { Text("\($0) effort").tag($0) }
-                        }
-                    }
-                    .labelsHidden()
-                    .controlSize(.small)
+                ForEach((value.sectionDefaults ?? []).filter { $0.section != "secondOpinion" }, id: \.section) { check in
+                    SectionRunRow(check: check, value: value, onSave: onSave)
                 }
             }
         }
     }
+}
+
+/// One check's model and effort pickers, as a row of the grid around it.
+private struct SectionRunRow: View {
+    let check: VerificationRunConfig.SectionDefault
+    let value: VerificationRunConfig
+    let onSave: (VerificationRunConfigPatch) -> Void
+
+    var body: some View {
+        let saved = value.sections?[check.section] ?? RunChoice()
+        GridRow {
+            Text(check.label).font(.caption).foregroundStyle(.secondary)
+            Picker("\(check.label) model", selection: Binding(
+                get: { saved.model ?? "" },
+                set: { m in save(check.section, RunChoice(model: m.isEmpty ? nil : m, effort: saved.effort)) })) {
+                Text("Default (\(PrSettingsRules.verificationModelLabel(check.model)))").tag("")
+                ForEach(PrSettingsRules.verificationModels, id: \.self) {
+                    Text(PrSettingsRules.verificationModelLabel($0)).tag($0)
+                }
+            }
+            Picker("\(check.label) effort", selection: Binding(
+                get: { saved.effort ?? "" },
+                set: { e in save(check.section, RunChoice(model: saved.model, effort: e.isEmpty ? nil : e)) })) {
+                Text("Default (\(check.effort) effort)").tag("")
+                ForEach(PrSettingsRules.verificationEfforts, id: \.self) { Text("\($0) effort").tag($0) }
+            }
+        }
+        .labelsHidden()
+        .controlSize(.small)
+    }
 
     private func save(_ section: String, _ choice: RunChoice) {
         onSave(VerificationRunConfigPatch(sections: [section: choice]))
+    }
+}
+
+/// The second opinion's own switch, harness and model. It judges what the
+/// other checks found, so running on one of their models is called out.
+private struct SecondOpinionSettings: View {
+    let value: VerificationRunConfig
+    let config: SecondOpinionConfig
+    let onSave: (VerificationRunConfigPatch) -> Void
+
+    var body: some View {
+        let picked = value.harnesses.first { $0.id == config.harness }
+        let missing = picked == nil ? config.harness : nil
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Second opinion", isOn: Binding(
+                get: { config.enabled },
+                set: { onSave(VerificationRunConfigPatch(secondOpinionEnabled: $0)) }))
+                .font(.caption)
+            SettingsHint("Adds a check that challenges what the others found and looks for what they missed. Run it from the checklist once they have finished. It costs about as much as another check.")
+            if config.enabled {
+                if value.harnesses.count > 1 || missing != nil {
+                    Picker("Run it with", selection: Binding(
+                        get: { config.harness ?? "" },
+                        set: { id in
+                            let harness: String? = id.isEmpty ? nil : id
+                            onSave(VerificationRunConfigPatch(secondOpinionHarness: .some(harness)))
+                        })) {
+                        Text("Same as the checks").tag("")
+                        ForEach(value.harnesses, id: \.id) { Text($0.name).tag($0.id) }
+                        if let missing { Text("\(missing) (no longer saved; the check fails)").tag(missing) }
+                    }
+                    .font(.caption)
+                }
+                // The checks' own harness has its models above.
+                if let picked, picked.id != value.harness, let kind = picked.kind,
+                   let cli = PrSettingsRules.tierCliName(kind) {
+                    HarnessTierModels(cli: cli, kind: kind, harness: picked.id,
+                                      models: value.harnessModels?[picked.id] ?? [:], onSave: onSave)
+                        .id(picked.id)
+                }
+                if let check = value.sectionDefaults?.first(where: { $0.section == "secondOpinion" }) {
+                    Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
+                        SectionRunRow(check: check, value: value, onSave: onSave)
+                    }
+                }
+                if let warning = secondOpinionSameModelText(value.secondOpinionSameModel ?? []) {
+                    Text("\(warning) Pick another model or harness for a more independent view.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+        }
     }
 }
 

@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod decide;
 pub mod frontmatter;
 mod playground;
+pub mod research;
 mod routes;
 pub mod run;
 pub mod state;

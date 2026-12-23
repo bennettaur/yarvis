@@ -25,33 +25,38 @@ use yarvis_git::runner::exit;
 /// A public address, so a check needs no DNS.
 const PUBLIC: &str = "http://93.184.216.34";
 
-struct Shaping {
-    api: Api,
-    id: String,
+pub(crate) struct Shaping {
+    pub(crate) api: Api,
+    pub(crate) id: String,
     workspace_id: Uuid,
     root: PathBuf,
     /// What each session was told first.
     started: Arc<Mutex<Vec<Option<String>>>>,
-    _workspaces: tempfile::TempDir,
+    pub(crate) _workspaces: tempfile::TempDir,
 }
 
 /// A started run whose session "launched" and whose workspace is ready.
 async fn shaping(pitch: &str) -> Shaping {
-    let mut api = Api::new().await;
+    let git = FakeGitRunner::new(|args| {
+        let reachable = args.first().is_some_and(|a| a == "ls-remote")
+            && !args.iter().any(|a| a.contains("missing"));
+        if reachable {
+            exit(0, "")
+        } else {
+            exit(1, "offline")
+        }
+    });
+    shaping_on(Api::new().await, git, pitch).await
+}
+
+/// [`shaping`] on `api`, with `git` answering every workspace's git.
+pub(crate) async fn shaping_on(mut api: Api, git: FakeGitRunner, pitch: &str) -> Shaping {
     no_background_ticks(&mut api);
     let workspaces = tempfile::tempdir().unwrap();
     let started = Arc::new(Mutex::new(Vec::new()));
     let seen = started.clone();
     api.state.workspaces = State::with_root(workspaces.path())
-        .with_git(Arc::new(FakeGitRunner::new(|args| {
-            let reachable = args.first().is_some_and(|a| a == "ls-remote")
-                && !args.iter().any(|a| a.contains("missing"));
-            if reachable {
-                exit(0, "")
-            } else {
-                exit(1, "offline")
-            }
-        })))
+        .with_git(Arc::new(git))
         .with_starter(move |request| {
             seen.lock().unwrap().push(request.instruction);
             Box::pin(async { Ok(()) })
@@ -102,7 +107,7 @@ impl Shaping {
         body
     }
 
-    fn write_doc(&self, text: &str) {
+    pub(crate) fn write_doc(&self, text: &str) {
         std::fs::create_dir_all(self.root.join("docs")).unwrap();
         std::fs::write(self.root.join("docs/requirements.md"), text).unwrap();
     }
@@ -292,6 +297,56 @@ async fn a_refused_archive_leaves_the_run_open() {
 }
 
 #[tokio::test]
+async fn finishing_twice_right_after_a_refused_archive_archives_once() {
+    let run = shaping("x").await;
+    run.write_doc("# Requirements");
+    // Holds the refused archive at raising its alert, after it saved why.
+    let mut held = run.api.db().begin().await.unwrap();
+    sqlx::query("LOCK TABLE attention_items IN EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let archive = format!("/api/workspaces/{}/archive", run.workspace_id);
+    let body = Some(json!({ "force": false }));
+    run.api.call("POST", &archive, body).await;
+    until("the archive to be refused", async || {
+        run.detail().await["run"]["workspaceError"]
+            .is_string()
+            .then_some(())
+    })
+    .await;
+
+    let finish = format!("{}/finish", run.path());
+    let release = async {
+        // Long enough for a finish that doesn't wait to have answered.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        held.rollback().await.unwrap();
+    };
+    let (first, second, ()) = tokio::join!(
+        run.api.call("POST", &finish, None),
+        run.api.call("POST", &finish, None),
+        release
+    );
+    for (status, body) in [first, second] {
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    until("the run to finish", async || {
+        (run.detail().await["run"]["status"] == "done").then_some(())
+    })
+    .await;
+    let archived = until("the archive to be logged", async || {
+        let events: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events WHERE type = 'workspace.archived'")
+                .fetch_one(run.api.db())
+                .await
+                .unwrap();
+        (events > 0).then_some(events)
+    })
+    .await;
+    assert_eq!(archived, 1);
+}
+
+#[tokio::test]
 async fn an_unreadable_doc_is_never_taken_for_a_missing_one() {
     let run = shaping("x").await;
     std::fs::create_dir_all(run.root.join("docs")).unwrap();
@@ -399,14 +454,19 @@ impl Shaping {
         std::fs::write(self.root.join("docs/plan.json"), text).unwrap();
     }
 
-    async fn plan(&self) -> Value {
+    pub(crate) async fn plan(&self) -> Value {
         let (status, body) = self.api.get(&format!("{}/plan", self.path())).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body
     }
 
     /// Accepts version `hash` for `repos` on `line`.
-    async fn accept(&self, hash: &Value, line: &str, repos: Value) -> (StatusCode, Value) {
+    pub(crate) async fn accept(
+        &self,
+        hash: &Value,
+        line: &str,
+        repos: Value,
+    ) -> (StatusCode, Value) {
         self.api
             .call(
                 "POST",
@@ -450,7 +510,7 @@ fn plain_plan(clone_url: &str) -> Value {
 }
 
 #[tokio::test]
-async fn accepting_a_plan_registers_new_repos_and_queues_a_build_for_each() {
+async fn accepting_a_plan_registers_new_repos_and_queues_one_run_with_a_ticket_for_each() {
     let shaping = shaping("Refunds take days.").await;
     let known = add_repo_named(&shaping.api, "api").await;
     let api_url = "https://github.com/Acme/api";
@@ -472,6 +532,8 @@ async fn accepting_a_plan_registers_new_repos_and_queues_a_build_for_each() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["builds"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(body["builds"][0]["id"], body["builds"][1]["id"], "{body}");
+    assert_eq!(shaping.counts().await, (2, 1));
     assert_eq!(shaping.detail().await["builds"], body["builds"]);
 
     let (id, playbooks): (Uuid, Value) =
@@ -489,8 +551,9 @@ async fn accepting_a_plan_registers_new_repos_and_queues_a_build_for_each() {
     assert_eq!(kept, json!({}));
 
     let (body, criteria, accepted, line): (String, Value, bool, Value) = sqlx::query_as(
-        "SELECT source_body, criteria, criteria_accepted, line_config
-         FROM factory_runs WHERE repo_id = $1 AND status = 'queued'",
+        "SELECT f.source_body, t.criteria, f.criteria_accepted, f.line_config
+         FROM factory_tickets t JOIN factory_runs f ON f.id = t.run_id
+         WHERE t.repo_id = $1 AND f.status = 'queued'",
     )
     .bind(id)
     .fetch_one(shaping.api.db())
@@ -632,7 +695,7 @@ async fn a_line_takes_a_plan_only_when_it_builds_in_every_repo() {
 }
 
 #[tokio::test]
-async fn a_plan_is_built_once_at_a_time_in_each_repo() {
+async fn a_plan_is_built_once_at_a_time() {
     let shaping = shaping("Refunds take days.").await;
     shaping.write_doc("# Problem");
     let (status, body) = shaping.accept_now(json!([repo_plan(WIDGET)])).await;

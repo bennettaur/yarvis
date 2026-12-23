@@ -218,6 +218,7 @@ async fn a_new_schema_gets_the_baseline_and_migrating_again_is_a_no_op() {
             "factory_requests_notify_change",
             "factory_runs_notify_change",
             "factory_steps_notify_change",
+            "factory_tickets_notify_change",
         ]
     );
     db.migrate().await.unwrap();

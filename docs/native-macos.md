@@ -147,10 +147,11 @@ Native:
   `PROVIDER_FRESHNESS`.
 - Memory: the web's Memories, Activity, Artifacts and
   Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
-  model pick. An activity row's payload line lists its keys sorted,
-  since `JSONDecoder` doesn't keep the server's order. Deleting a
-  memory or one artifact asks first; the web deletes
-  those on the first click.
+  model pick. The activity date range is `EventRange`, sent as `since`
+  (inclusive) and `before` (exclusive) on `/api/events`. An activity
+  row's payload line lists its keys sorted, since `JSONDecoder` doesn't
+  keep the server's order. Deleting a memory or one artifact asks first;
+  the web deletes those on the first click.
 - Calendar: agenda, week, month and day views, and meeting alarms.
   `CalendarEvent` also decodes `location` and `htmlLink` for the
   event popover. `/api/calendar/events` sends no guest list or
@@ -180,8 +181,10 @@ Native:
   (`ccSessionRows`, which also does the client-side search), so a reload
   that adds a session doesn't shift the rows below it.
 - Heads-down mode: the run and the model it uses, questions and
-  approvals, then the web's Overview, Routines, History and Settings
-  tabs, and the merge pop-ups. The live pass comes from
+  approvals, then the web's Overview, Conversation, Routines, History and
+  Settings tabs, and the merge pop-ups. The Conversation tab reads
+  `/api/heads-down/conversation`, only while it is open; a reply's tool
+  calls come from `/passes/:id` when it is opened. The live pass comes from
   `/api/heads-down/stream`, which only sends what happens after it
   connects, so the lists are read again on each connect. A drop keeps
   the live pass; the read after the reconnect drops it once the pass

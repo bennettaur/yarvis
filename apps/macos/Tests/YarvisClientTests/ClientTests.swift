@@ -107,6 +107,22 @@ final class Recorder: @unchecked Sendable {
         #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer secret-token")
     }
 
+    @Test func deletesAChatAndTakesAMissingOneAsDone() async throws {
+        for (status, body) in [(204, ""), (404, #"{"error":"This chat was already deleted."}"#)] {
+            let (session, id) = StubProtocol.session { _, _ in (status, json(body)) }
+            try await YarvisClient(baseURL: base, token: "t", session: session).deleteChatSession(id: "s1")
+            let req = try #require(StubProtocol.recorded(id).first?.0)
+            #expect(req.httpMethod == "DELETE")
+            #expect(req.url?.path == "/api/sidecar/api/chat/sessions/s1")
+        }
+        let refusal = "A reply is still running in this chat."
+        let (session, _) = StubProtocol.session { _, _ in (409, json(#"{"error":"\#(refusal)"}"#)) }
+        let client = YarvisClient(baseURL: base, token: "t", session: session)
+        await #expect(throws: YarvisError.http(status: 409, error: refusal, detail: nil)) {
+            try await client.deleteChatSession(id: "s1")
+        }
+    }
+
     @Test func a401SignsOut() async throws {
         let (session, _) = StubProtocol.session { _, _ in (401, json(#"{"error":"sign in first"}"#)) }
         let lost = Counter()
@@ -503,6 +519,15 @@ final class NeverEndingSSE: URLProtocol, @unchecked Sendable {
         t.apply(.toolResult(id: "c1", status: "ok", result: "3 hits", durationMs: 4))
         t.apply(.toolResult(id: "nope", status: "error", result: nil, durationMs: nil))
         #expect(t.tools == [ToolActivity(id: "c1", name: "recall", status: "ok", result: "3 hits", durationMs: 4)])
+    }
+
+    @Test func onlyADelegationThatAsksForTheBrowserSaysSo() {
+        func reads(_ toolId: String, _ args: JSONValue) -> Bool {
+            ToolApprovalRequest(id: "a", toolId: toolId, name: "delegate", args: args).readsBrowser
+        }
+        #expect(reads("delegate", .object(["browser": .bool(true)])))
+        #expect(!reads("delegate", .object(["browser": .bool(false)])))
+        #expect(!reads("mcp:x:delegate", .object(["browser": .bool(true)])))
     }
 
     @Test func aSavedTurnKeepsItsReplyUntilReloaded() {

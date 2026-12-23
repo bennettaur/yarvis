@@ -15,6 +15,7 @@ export type SecretKey =
   | "azure_devops_token"
   | "jira_api_token"
   | "google_client_secret"
+  | "parallel_api_key"
   | "verify_agent_signing_key"
   | "factory_github_app_private_key"
   | "factory_anthropic_api_key"
@@ -81,6 +82,12 @@ export const SECRETS: SecretMeta[] = [
     label: "Google client secret",
     placeholder: "GOCSPX-...",
     help: "OAuth client secret paired with the Google client id, set below under Settings.",
+  },
+  {
+    key: "parallel_api_key",
+    label: "Parallel API key",
+    placeholder: "Parallel API key",
+    help: "Lets the assistant and the deep-researcher specialist search the web through parallel.ai. Create one at platform.parallel.ai. Searches are billed to that account.",
   },
   {
     key: "verify_agent_signing_key",

@@ -155,6 +155,31 @@ mod auto_approve_reason {
     }
 
     #[tokio::test]
+    async fn leaves_a_tool_to_the_user_while_a_call_to_it_waits_for_them() {
+        let api = Api::new().await;
+        user_approves_others(api.db()).await;
+        let waiting = ask_question(
+            api.db(),
+            &QuestionInput {
+                kind: QuestionKind::Approval,
+                action: Some(TOOL.into()),
+                tool_args: Some(args()),
+                ..QuestionInput::question(approval_question(TOOL))
+            },
+        )
+        .await
+        .unwrap();
+        let deps = FakeDeps::new(true);
+        // The same call again, and one that words the post differently.
+        assert_eq!(reason(&api, deps.clone(), TOOL, args()).await, None);
+        assert_eq!(reason(&api, deps.clone(), TOOL, for_pr(12)).await, None);
+        assert!(deps.calls().is_empty());
+
+        answer(api.db(), waiting.id, "approve").await;
+        assert!(reason(&api, deps, TOOL, for_pr(12)).await.is_some());
+    }
+
+    #[tokio::test]
     async fn never_settles_a_built_in_whose_answer_must_come_from_the_user() {
         let api = Api::new().await;
         let args = json!({ "workspaceId": "w1" });

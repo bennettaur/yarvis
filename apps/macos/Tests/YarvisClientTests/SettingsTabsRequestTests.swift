@@ -144,6 +144,23 @@ private let specialistJSON = #"{"name":"pm","description":"d","kind":"task","pro
         #expect(cleared.harnessModels == ["oc": ["opus": "a/b"]])
         #expect(VerificationRunConfigPatch().applied(to: config) == config)
     }
+
+    @Test func theSecondOpinionSavesOnlyTheFieldChanged() async throws {
+        let saved = #"{"maxBudgetUsd":2,"harnesses":[],"secondOpinion":{"enabled":true,"harness":"oc"},"secondOpinionSameModel":["risk","malice"]}"#
+        let (c, id) = client(200, saved)
+        let config = try await c.saveVerificationRunConfig(VerificationRunConfigPatch(secondOpinionEnabled: true))
+        #expect(try sent(id).body == .object(["secondOpinion": .object(["enabled": .bool(true)])]))
+        #expect(config.secondOpinion == SecondOpinionConfig(enabled: true, harness: "oc"))
+        #expect(secondOpinionSameModelText(config.secondOpinionSameModel ?? [])
+            == "Same model as Risk, Malicious intent, so it may share their blind spots.")
+        #expect(secondOpinionSameModelText([]) == nil)
+
+        let (c2, id2) = client(200, saved)
+        let back = VerificationRunConfigPatch(secondOpinionHarness: .some(nil))
+        _ = try await c2.saveVerificationRunConfig(back)
+        #expect(try sent(id2).body == .object(["secondOpinion": .object(["harness": .null])]))
+        #expect(back.applied(to: config).secondOpinion == SecondOpinionConfig(enabled: true, harness: nil))
+    }
 }
 
 @Suite struct TelegramVoiceAppearanceRequestTests {

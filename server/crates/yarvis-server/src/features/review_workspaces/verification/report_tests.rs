@@ -1794,3 +1794,39 @@ fn a_failed_repo_command_is_a_medium_finding_sorted_in_and_sets_issues() {
     assert_eq!(clean["status"], "pass");
     assert_eq!(clean["findings"], json!([]));
 }
+
+#[test]
+fn the_second_opinion_never_replaces_what_another_check_said() {
+    let same = |detail: &str| {
+        finding(
+            "Migration locks the users table",
+            json!({ "detail": detail, "path": "src/a.ts", "line": 4 }),
+        )
+    };
+    let mut report = report_with(json!({
+        "risk": risk_with(json!({ "concerns": [same("Every login waits.")] })),
+        "improvements": { "status": "issues", "findings": [same("Batch it.")] },
+        "secondOpinion": { "status": "issues", "findings": [same("Already handled, harmless.")] },
+        "claims": { "items": [{
+            "claim": "Migration locks the users table briefly", "source": "description",
+            "status": "partial", "evidence": "e", "path": "src/a.ts", "line": 4,
+        }], "gaps": [] },
+    }))
+    .as_object()
+    .unwrap()
+    .clone();
+    let deduped = dedupe_findings(&report, &mut ReportAudit::default());
+    assert_eq!(
+        deduped["improvements"]["findings"][0]["detail"],
+        "Batch it."
+    );
+    assert_eq!(titles(&deduped, "secondOpinion").len(), 1);
+    assert!(deduped["claims"]["items"][0].get("coveredBy").is_none());
+
+    // Without the improvement, the concern has nothing left to fold into.
+    report.remove("improvements");
+    let deduped = dedupe_findings(&report, &mut ReportAudit::default());
+    let concern = &deduped["risk"]["concerns"][0];
+    assert_eq!(concern["detail"], "Every login waits.");
+    assert!(concern.get("alsoIn").is_none());
+}

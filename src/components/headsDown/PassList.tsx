@@ -10,7 +10,7 @@ import type { LivePass } from "./useLivePass";
 const STOPPED_BY_USER = "stopped by you";
 const REACHED_STOP_TIME = "reached the stop time";
 
-function describeSleep(pass: HeadsDownPass): string | null {
+export function describeSleep(pass: HeadsDownPass): string | null {
   if (pass.sleepReason === STOPPED_BY_USER) return "Stopped by you";
   if (pass.sleepReason === REACHED_STOP_TIME) return "Stopped at the stop time";
   if (pass.sleepMinutes === null) return null;
@@ -20,9 +20,12 @@ function describeSleep(pass: HeadsDownPass): string | null {
 function describeCalls(pass: HeadsDownPass): string | null {
   if (!pass.callCount) return null;
   const failed = pass.failedCalls?.filter((c) => !c.noResult).length ?? 0;
-  const noResult = (pass.failedCalls?.length ?? 0) - failed;
+  return callTally(pass.callCount, failed, (pass.failedCalls?.length ?? 0) - failed);
+}
+
+export function callTally(count: number, failed: number, noResult: number): string {
   return [
-    `${pass.callCount} tool call${pass.callCount === 1 ? "" : "s"}`,
+    `${count} tool call${count === 1 ? "" : "s"}`,
     failed > 0 ? `${failed} failed` : null,
     noResult > 0 ? `${noResult} with no result` : null,
   ]
@@ -146,6 +149,41 @@ function LatestThought({ text, isThinking }: { text: string; isThinking: boolean
   );
 }
 
+/** The pass in flight: its calls, its latest thought and what it has written so far. */
+export function LivePassCard({
+  live,
+  workspaceNames,
+}: {
+  live: LivePass;
+  workspaceNames: WorkspaceNames;
+}) {
+  return (
+    <div className="rounded-lg border border-indigo-500/40 bg-indigo-500/5 p-3">
+      <div className="mb-2 flex items-center gap-2 text-xs font-medium text-indigo-300">
+        <AgentMark state="working" className="h-5 w-5" />
+        Working now
+        {live.activity.length > 0 && (
+          <span className="font-normal text-zinc-500">
+            · {live.activity.length} tool call{live.activity.length === 1 ? "" : "s"}
+          </span>
+        )}
+      </div>
+      {live.error && (
+        <p className="mb-2 text-xs text-amber-300">
+          {live.retrying ? `${live.error} Trying again shortly.` : live.error}
+        </p>
+      )}
+      {live.thought && <LatestThought text={live.thought} isThinking={live.isThinking} />}
+      <TurnActivity activity={live.activity} running />
+      {live.text && (
+        <Markdown className="text-sm text-zinc-200" workspaceNames={workspaceNames}>
+          {live.text}
+        </Markdown>
+      )}
+    </div>
+  );
+}
+
 /** What heads-down mode has been doing: the pass in flight, live, and the ones before it. */
 export default function PassList({
   passes,
@@ -169,31 +207,7 @@ export default function PassList({
   const workspaceNames = useWorkspaceNames();
   return (
     <div className="space-y-2">
-      {live && (
-        <div className="rounded-lg border border-indigo-500/40 bg-indigo-500/5 p-3">
-          <div className="mb-2 flex items-center gap-2 text-xs font-medium text-indigo-300">
-            <AgentMark state="working" className="h-5 w-5" />
-            Working now
-            {live.activity.length > 0 && (
-              <span className="font-normal text-zinc-500">
-                · {live.activity.length} tool call{live.activity.length === 1 ? "" : "s"}
-              </span>
-            )}
-          </div>
-          {live.error && (
-            <p className="mb-2 text-xs text-amber-300">
-              {live.retrying ? `${live.error} Trying again shortly.` : live.error}
-            </p>
-          )}
-          {live.thought && <LatestThought text={live.thought} isThinking={live.isThinking} />}
-          <TurnActivity activity={live.activity} running />
-          {live.text && (
-            <Markdown className="text-sm text-zinc-200" workspaceNames={workspaceNames}>
-              {live.text}
-            </Markdown>
-          )}
-        </div>
-      )}
+      {live && <LivePassCard live={live} workspaceNames={workspaceNames} />}
       {finished.length === 0 && !live ? (
         <p className="text-sm text-zinc-500">{loading ? "Loading…" : "No passes yet."}</p>
       ) : (

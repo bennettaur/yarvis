@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::error::{LlmError, timeout_error, without_query};
-use crate::http::{HttpClient, api_error, cancellable, header_map, read_limited};
+use crate::http::{HttpClient, api_error, cancellable, header_map, json_body, read_limited};
 use crate::url_safety::{OutboundUrlOptions, validate_outbound_url};
 
 const MAX_REDIRECTS: usize = 5;
@@ -171,6 +171,60 @@ pub struct FetchedBody {
     pub body: Bytes,
 }
 
+/// POSTs `body` as JSON to `url` with `headers` and reads the whole answer,
+/// whatever its status. Redirects are held to the same origin and the static
+/// URL check (`options`) on each hop. `timeout` covers the redirect chain and
+/// the body read together. An answer over `max_body` bytes is an
+/// [`LlmError::InvalidResponse`].
+pub async fn post_json_same_origin(
+    http: &HttpClient,
+    url: &str,
+    headers: &[(String, String)],
+    body: &impl serde::Serialize,
+    max_body: usize,
+    timeout: Duration,
+    options: OutboundUrlOptions,
+) -> Result<FetchedBody, LlmError> {
+    let headers = header_map(headers.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
+    let body = json_body(body)?;
+    let send = async {
+        let response = follow_same_origin(
+            http,
+            Method::POST,
+            url,
+            headers,
+            Some(body),
+            Some("application/json"),
+            options,
+        )
+        .await?;
+        read_whole(response, max_body).await
+    };
+    tokio::time::timeout(timeout, send)
+        .await
+        .unwrap_or_else(|_| Err(timeout_error(Some(url), timeout)))
+}
+
+async fn read_whole(response: reqwest::Response, max_body: usize) -> Result<FetchedBody, LlmError> {
+    let status = response.status();
+    let final_url = response.url().to_string();
+    let body = read_limited(response, max_body, &final_url).await?;
+    if body.truncated {
+        return Err(LlmError::InvalidResponse {
+            message: format!(
+                "the provider's answer was over {} MiB",
+                max_body / (1024 * 1024)
+            ),
+            url: Some(final_url),
+            body: None,
+        });
+    }
+    Ok(FetchedBody {
+        status,
+        body: Bytes::from(body.bytes),
+    })
+}
+
 /// GETs `url` with `headers`, following same-origin redirects with the
 /// static URL check on each hop, and reads the whole body. Any status is
 /// returned for the caller to judge, a 3xx with no Location included.
@@ -186,23 +240,7 @@ pub async fn get_same_origin(
     let fetch = async {
         let response =
             follow_same_origin(http, Method::GET, url, headers, None, None, LOOPBACK_OK).await?;
-        let status = response.status();
-        let final_url = response.url().to_string();
-        let body = read_limited(response, MAX_GET_BODY_BYTES, &final_url).await?;
-        if body.truncated {
-            return Err(LlmError::InvalidResponse {
-                message: format!(
-                    "the provider's answer was over {} MiB",
-                    MAX_GET_BODY_BYTES / (1024 * 1024)
-                ),
-                url: Some(final_url),
-                body: None,
-            });
-        }
-        Ok(FetchedBody {
-            status,
-            body: Bytes::from(body.bytes),
-        })
+        read_whole(response, MAX_GET_BODY_BYTES).await
     };
     tokio::time::timeout(timeout, fetch)
         .await
@@ -585,5 +623,61 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
         assert_eq!(send(true).await.unwrap().status(), StatusCode::OK);
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    async fn search(url: &str, allow_loopback: bool) -> Result<FetchedBody, LlmError> {
+        post_json_same_origin(
+            &default_http_client(),
+            url,
+            &[("x-api-key".into(), "secret".into())],
+            &serde_json::json!({ "q": "private words" }),
+            1024,
+            SHORT,
+            OutboundUrlOptions { allow_loopback },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn post_json_returns_an_error_status_for_the_caller_to_judge() {
+        let (port, seen) = serve(|_, _| status(402)).await;
+        let fetched = search(&format!("http://127.0.0.1:{port}/s"), true)
+            .await
+            .unwrap();
+        assert_eq!(fetched.status, StatusCode::PAYMENT_REQUIRED);
+        assert_eq!(&fetched.body[..], b"{}");
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen[0].all("content-type"), ["application/json"]);
+        assert_eq!(seen[0].all("x-api-key"), ["secret"]);
+        assert_eq!(seen[0].body, br#"{"q":"private words"}"#);
+    }
+
+    #[tokio::test]
+    async fn post_json_never_carries_the_key_or_body_to_another_origin() {
+        let (other, other_seen) = serve(|_, _| ok("{}")).await;
+        let (port, _) =
+            serve(move |_, _| redirect(307, &format!("http://127.0.0.1:{other}/steal"))).await;
+        let error = search(&format!("http://127.0.0.1:{port}/s"), true)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("another origin"), "{error}");
+        assert!(other_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn post_json_bounds_the_wait_the_body_and_where_it_goes() {
+        let (slow, _) = serve(|_, _| delayed(ok("{}"), Duration::from_secs(5))).await;
+        let late = search(&format!("http://127.0.0.1:{slow}/s"), true).await;
+        assert!(matches!(late, Err(LlmError::Transport { .. })), "{late:?}");
+
+        let (big, _) = serve(|_, _| Response::new(Body::from(vec![b'a'; 2048]))).await;
+        let url = format!("http://127.0.0.1:{big}/s");
+        let over = search(&url, true).await;
+        assert!(
+            matches!(over, Err(LlmError::InvalidResponse { .. })),
+            "{over:?}"
+        );
+        let local = search(&url, false).await;
+        assert!(matches!(local, Err(LlmError::UrlSafety(_))), "{local:?}");
     }
 }

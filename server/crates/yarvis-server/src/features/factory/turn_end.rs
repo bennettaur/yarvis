@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use super::protocol::{
     REMINDER, TURNS_BEFORE_ESCALATING, send_to_session, unreported_escalation_body,
 };
-use super::report::ReportError;
+use super::report::{ReportError, step_ticket};
 use super::requests::{
     BodySource, NewRequest, RequestKind, RequestPurpose, escalation_options, insert_request,
     ring_for,
@@ -23,7 +23,7 @@ use super::steps::{
     FactoryStep, StepStatus, close_held_turn, count_unreported_turn, hold_step,
     live_step_for_session, lock_run, resume_step,
 };
-use super::store::{get_run, record_event};
+use super::store::{get_run_for, insert_event};
 use crate::AppState;
 
 /// The factory's own tools. Calling them is reporting, not working, so it
@@ -69,7 +69,7 @@ pub async fn on_turn_end(state: &AppState, session_key: &str) -> Result<TurnEnd,
         // A turn ended after the one that went waiting: the session worked.
         resume_for_activity(db, &step).await?;
     }
-    if get_run(db, step.run_id)
+    if get_run_for(db, step.run_id, step.ticket_id)
         .await?
         .is_some_and(|run| run.paused_at.is_some())
     {
@@ -88,7 +88,7 @@ pub async fn on_turn_end(state: &AppState, session_key: &str) -> Result<TurnEnd,
         } else {
             "not delivered"
         };
-        record_event(db, step.run_id, "reminded", Some(detail)).await?;
+        insert_event(db, step.run_id, step.ticket_id, "reminded", Some(detail)).await?;
         return Ok(TurnEnd::Reminded { delivered });
     }
     escalate(db, &step).await
@@ -96,7 +96,7 @@ pub async fn on_turn_end(state: &AppState, session_key: &str) -> Result<TurnEnd,
 
 /// Holds the step and asks the user. App text only.
 async fn escalate(db: &PgPool, step: &FactoryStep) -> Result<TurnEnd, ReportError> {
-    let Some(run) = get_run(db, step.run_id).await? else {
+    let Some(run) = get_run_for(db, step.run_id, step.ticket_id).await? else {
         return Ok(TurnEnd::NotBound);
     };
     let mut tx = db.begin().await?;
@@ -105,7 +105,11 @@ async fn escalate(db: &PgPool, step: &FactoryStep) -> Result<TurnEnd, ReportErro
     {
         return Ok(TurnEnd::NotBound);
     }
-    let title = format!("Factory {} needs you: {}", step.kind, run.ticket_label());
+    let title = format!(
+        "Factory {} needs you: {}",
+        step.kind,
+        step_ticket(step.ticket_id, &run)
+    );
     let body = unreported_escalation_body();
     let request = insert_request(
         &mut tx,
@@ -122,7 +126,14 @@ async fn escalate(db: &PgPool, step: &FactoryStep) -> Result<TurnEnd, ReportErro
     )
     .await?;
     tx.commit().await?;
-    record_event(db, run.id, "escalated", Some("unreported turns")).await?;
+    insert_event(
+        db,
+        run.id,
+        step.ticket_id,
+        "escalated",
+        Some("unreported turns"),
+    )
+    .await?;
     if let Some(id) = request {
         ring_for(db, id).await;
     }
@@ -163,9 +174,10 @@ async fn resume_for_activity(db: &PgPool, step: &FactoryStep) -> Result<bool, Re
     let resumed = resume_step(&mut tx, step.id, false).await?;
     tx.commit().await?;
     if resumed {
-        record_event(
+        insert_event(
             db,
             step.run_id,
+            step.ticket_id,
             "resumed",
             Some("the builder is working again"),
         )

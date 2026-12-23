@@ -7,6 +7,7 @@ pub mod config;
 pub mod destructive_tools;
 pub mod meeting;
 pub mod routes;
+pub mod running;
 pub mod service;
 pub mod system_prompt;
 pub mod tool_family;
