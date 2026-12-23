@@ -26,9 +26,10 @@ use super::{
 use crate::AppState;
 use crate::features::core::{Core, SpawnAgentSession};
 use crate::features::events::{EventType, NewEvent, emit_event};
+use crate::features::factory::shaping;
 use crate::features::workspaces::brief::write_workspace_brief;
 use crate::features::workspaces::claude_assets::sync_claude_assets;
-use crate::features::workspaces::harnesses::harness_still_startable;
+use crate::features::workspaces::harnesses::{harness_still_startable, list_agent_harnesses};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(
@@ -716,13 +717,32 @@ async fn launch_kick_off_session(state: &AppState, detail: &WorkspaceDetail, rem
             "[workspaces] the kick-off's harness {stored:?} can no longer be started; using the default"
         );
     }
-    let harness = if fell_back { None } else { stored.clone() };
+    let harness = if detail.shaping {
+        let Some(harness) = shaping::shaping_harness(&list_agent_harnesses(state)) else {
+            tracing::error!(
+                "[workspaces] no Claude Code harness left to start the shaping run with"
+            );
+            return;
+        };
+        harness
+    } else if fell_back {
+        None
+    } else {
+        stored.clone()
+    };
     let request = SpawnAgentSession {
         workspace_id: detail.id.to_string(),
         cwd: detail.root_path.clone(),
         name: detail.name.clone(),
         remote_control,
-        instruction: Some(AGENT_KICKOFF_INSTRUCTION.to_string()),
+        instruction: Some(
+            if detail.shaping {
+                shaping::SHAPING_KICKOFF_INSTRUCTION
+            } else {
+                AGENT_KICKOFF_INSTRUCTION
+            }
+            .to_string(),
+        ),
         harness: harness.clone(),
     };
     if let Err(e) = start_session(state, request).await {

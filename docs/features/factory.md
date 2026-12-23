@@ -8,6 +8,55 @@ reviewer checks the PR against the criteria and sends what it finds back to
 the builder. Once the review passes, the factory hands the PR to a ship
 stream on the Work page, tells you it is ready, and starts the next ticket.
 
+Work that isn't a ticket yet starts with [shaping](#shape-an-idea).
+
+## Shape an idea
+
+Shaping turns an idea into requirements you agree with. It needs no line and
+no repo, and you don't have to build what comes out of it.
+
+On the **Factory** page, under **Shape an idea**, pick how to start, give it a
+title, say what you have in mind and press **Start**:
+
+- **Pitch an idea** researches first, then interviews you with what it found.
+- **Talk through a feature** interviews you first, then checks the plan against
+  what exists.
+
+This opens a Claude Code session in a workspace with no repos. The run's page
+shows its terminal beside the requirements doc. It runs with your own Claude
+Code settings, MCP servers and approvals, like a session you start yourself,
+so it can look things up wherever you can. When it needs to read a repo it
+clones it into its workspace, whether or not Yarvis knows the repo. If your
+default agent isn't Claude Code, Yarvis starts a Claude Code one you let the
+assistant use.
+
+The session keeps the requirements in `docs/requirements.md`. The page shows
+it as it grows. **Edit** changes it there, and the session is told to read it
+again before each change. If the session has written a newer version while you
+were editing, your save is refused and your text stays on screen. **Copy
+markdown** copies the whole doc.
+
+Yarvis checks the session's web fetches:
+
+- A URL in the pitch or in any prompt you send goes ahead, if it matches
+  exactly. Links inside text you paste count too.
+- A host with a private address, such as `localhost` or a server only your
+  work network can reach, is always refused.
+- Any other URL asks you first, since a link can carry what the session has
+  read. To check the address, Yarvis looks up the host's name before you are
+  asked.
+
+If Yarvis can't be reached to check, you are asked. This covers Claude Code's
+WebFetch tool only, so another agent you start in the workspace isn't checked.
+Commands like `curl` and your MCP servers go through your own approvals.
+Yarvis keeps the URLs you typed, not the rest of the prompt.
+
+**Finish** ends the session and deletes its workspace, clones included. The
+doc stays on the run's page. You can also archive the workspace yourself, but
+then you confirm deleting the files in it as a second step. If the doc can't
+be read as plain text or is too large, nothing is deleted and the page says
+why.
+
 ## Lines
 
 Every ticket is queued on a line. A line is a named profile that says:
@@ -1356,6 +1405,7 @@ Only the Yarvis instance that runs background workers starts builds. See
 The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
+- building from a shaped requirements doc. For now you take the doc from there;
 - feeding tickets in from a tracker other than GitHub;
 - breaking a ticket refine found too big into smaller ones, and review steps
   between them;
