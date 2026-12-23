@@ -368,7 +368,7 @@ async fn a_container_session_starts_only_for_its_runs_container_build() {
         let refused = Core::new(&api.state)
             .spawn_container_agent_session(SpawnContainerSession {
                 workspace_id,
-                run_id,
+                build_key: run_id,
                 resume: false,
             })
             .await
@@ -883,7 +883,7 @@ async fn a_container_build_runs_claude_code_through_the_bridge() {
 
     let name = container_name(run.id);
     let _cleanup = Remove(name.clone());
-    launch::start(&api.state, run.id, workspace.id, "Change README.md.".into());
+    launch::start(&api.state, &run, workspace.id, "Change README.md.".into());
     slowly("the build to start in its container", || async {
         let (instance, status, error): (Option<String>, String, Option<String>) = sqlx::query_as(
             "SELECT t.builder_instance, f.status, f.error

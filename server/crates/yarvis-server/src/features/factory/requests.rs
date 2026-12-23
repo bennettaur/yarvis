@@ -15,12 +15,15 @@ use super::feeder::answer_fed;
 use super::notes::send_step_message;
 use super::pr_review::answer_pr_review;
 use super::protocol::resume_message;
-use super::refine::{answer_gate, answer_vague, stop_run_sessions};
+use super::refine::{answer_gate, answer_vague, stop_sessions_of};
 use super::ship::answer_ship;
 use super::steps::{
     StepKind, StepStatus, get_step, lock_run, lock_step, reset_unreported_turns, resume_step,
 };
-use super::store::{clear_request_bells, fail_run_in, record_event};
+use super::store::{
+    FactoryRun, clear_request_bells, fail_run_in, fail_ticket_in, get_run_for, insert_event,
+    lock_and_get_run_for,
+};
 use crate::AppState;
 use crate::features::attention::nav_target::AttentionNavTarget;
 use crate::features::attention::raise::{
@@ -273,6 +276,8 @@ pub struct RequestOption {
 pub struct FactoryRequest {
     pub id: Uuid,
     pub run_id: Uuid,
+    /// The ticket it holds up; `None` when it holds up the whole run.
+    pub ticket_id: Option<Uuid>,
     pub step_id: Option<Uuid>,
     pub kind: RequestKind,
     /// `open`, `answered` or `cancelled`.
@@ -297,7 +302,8 @@ pub struct FactoryRequest {
     pub answered_via: Option<String>,
     pub created_at: Timestamp,
     pub answered_at: Option<Timestamp>,
-    /// The run's repo and ticket, for display.
+    /// The repo of the ticket it is about (the run's first repo when it is
+    /// about the whole run) and what the run builds, for display.
     pub repo_owner: String,
     pub repo_name: String,
     pub source_number: Option<i32>,
@@ -321,7 +327,8 @@ macro_rules! select_request {
                     f.source_number, f.source_title
              FROM factory_requests q
              JOIN factory_runs f ON f.id = q.run_id
-             JOIN repos r ON r.id = f.repo_id ",
+             LEFT JOIN factory_tickets t ON t.id = q.ticket_id
+             JOIN repos r ON r.id = COALESCE(t.repo_id, f.repo_id) ",
             $rest
         )
     };
@@ -472,7 +479,8 @@ pub async fn insert_request(
     .await
 }
 
-/// A request held between steps, when the run has no live step: a run gate,
+/// A request held between steps, when nothing it is about has a live step: a
+/// run gate,
 /// or the escalation for a ticket too vague to refine.
 pub struct NewRunRequest<'a> {
     pub run_id: Uuid,
@@ -490,16 +498,16 @@ pub struct NewRunRequest<'a> {
     pub options: &'a [RequestOption],
 }
 
-/// Files a request on a building or shipping run that has no live step. The
-/// caller holds the run lock. `None` when the run already has an open
-/// request.
+/// Files a request on a building or shipping run, or on one of its tickets,
+/// that has no live step. The caller holds the run lock. `None` when that
+/// ticket, or the run as a whole, already has an open request.
 pub async fn insert_run_request(
     conn: &mut PgConnection,
     input: &NewRunRequest<'_>,
 ) -> sqlx::Result<Option<Uuid>> {
     // The step is only recorded, so a finished one doesn't trip the one open
-    // request per step index; the guard below holds one per run instead. The
-    // indexes on open requests filed with no step, one per ticket and one per
+    // request per step index; the guard below holds one per ticket instead,
+    // and none beside one about the whole run. The indexes on open requests filed with no step, one per ticket and one per
     // run, back that guard up, so a second one of those is skipped rather
     // than failing.
     sqlx::query_scalar(
@@ -509,10 +517,16 @@ pub async fn insert_run_request(
          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
          WHERE EXISTS (SELECT 1 FROM factory_runs
                        WHERE id = $1 AND status IN ('building', 'pr_open'))
+           AND ($10::uuid IS NULL
+                OR EXISTS (SELECT 1 FROM factory_tickets
+                           WHERE id = $10 AND run_id = $1
+                             AND status IN ('build_queued', 'build', 'pr_review', 'pr_open')))
            AND NOT EXISTS (SELECT 1 FROM factory_requests
-                           WHERE run_id = $1 AND status = 'open')
+                           WHERE run_id = $1 AND status = 'open'
+                             AND (ticket_id IS NULL OR $10::uuid IS NULL OR ticket_id = $10))
            AND NOT EXISTS (SELECT 1 FROM factory_steps
-                           WHERE run_id = $1 AND status IN ('running', 'waiting'))
+                           WHERE run_id = $1 AND status IN ('running', 'waiting')
+                             AND (ticket_id IS NULL OR $10::uuid IS NULL OR ticket_id = $10))
          ON CONFLICT DO NOTHING
          RETURNING id",
     )
@@ -530,17 +544,28 @@ pub async fn insert_run_request(
     .await
 }
 
-/// Cancels a run's open requests, returning their ids so the caller can clear
-/// their bell items once the transaction commits.
-pub async fn cancel_open_requests(
-    conn: &mut PgConnection,
-    run_id: Uuid,
-) -> sqlx::Result<Vec<Uuid>> {
+/// Cancels a run's open requests, its tickets' included, returning their ids
+/// so the caller can clear their bell items once the transaction commits.
+pub async fn cancel_run_requests(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Vec<Uuid>> {
     sqlx::query_scalar(
         "UPDATE factory_requests SET status = 'cancelled'
          WHERE run_id = $1 AND status = 'open' RETURNING id",
     )
     .bind(run_id)
+    .fetch_all(conn)
+    .await
+}
+
+/// [`cancel_run_requests`] for one ticket's.
+pub async fn cancel_ticket_requests(
+    conn: &mut PgConnection,
+    ticket_id: Uuid,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "UPDATE factory_requests SET status = 'cancelled'
+         WHERE ticket_id = $1 AND status = 'open' RETURNING id",
+    )
+    .bind(ticket_id)
     .fetch_all(conn)
     .await
 }
@@ -682,7 +707,7 @@ pub enum Answered {
     Restarted,
     /// The user approved the run's criteria at a gate; the build starts.
     Approved,
-    /// The user failed the run.
+    /// The user failed the run, or the ticket the request was about.
     Failed,
     /// The PR goes to its ship stream.
     Shipped,
@@ -891,22 +916,13 @@ pub async fn answer_request(
     }
 
     if !question && choice == Some(FAIL_OPTION) {
-        let cancelled = fail_run_in(&mut tx, request.run_id, FAILED_BY_USER)
+        let mut bells = fail_for_request(&mut tx, &request, FAILED_BY_USER)
             .await?
             .unwrap_or_default();
         tx.commit().await?;
-        let mut bells = cancelled;
         bells.push(id);
         clear_request_bells(db, &bells).await;
-        // Ended like Cancel, so the session doesn't carry on.
-        if let Some(run) = super::store::get_run(db, request.run_id).await? {
-            stop_run_sessions(
-                state,
-                run.id,
-                [run.ticket.workspace_id, run.planning_workspace_id],
-            )
-            .await;
-        }
+        stop_after_failing(state, &request).await?;
         tick_soon(state);
         return Ok(Answered::Failed);
     }
@@ -952,7 +968,14 @@ pub async fn answer_request(
             } else {
                 "not delivered"
             };
-            if let Err(e) = record_event(db, request.run_id, "answer_sent", Some(detail)).await {
+            let recorded = insert_event(
+                db,
+                request.run_id,
+                request.ticket_id,
+                "answer_sent",
+                Some(detail),
+            );
+            if let Err(e) = recorded.await {
                 tracing::warn!("[factory] couldn't record the answer's delivery: {e}");
             }
             delivered
@@ -960,6 +983,43 @@ pub async fn answer_request(
         None => false,
     };
     Ok(Answered::Resumed { delivered })
+}
+
+/// Fails what a request holds up: its ticket, or the whole run for one about
+/// the plan. Under the caller's run lock. Returns the requests it cancelled, or
+/// `None` when it had already moved on.
+pub(super) async fn fail_for_request(
+    conn: &mut PgConnection,
+    request: &FactoryRequest,
+    error: &str,
+) -> sqlx::Result<Option<Vec<Uuid>>> {
+    match request.ticket_id {
+        Some(ticket) => fail_ticket_in(conn, ticket, error).await,
+        None => fail_run_in(conn, request.run_id, error).await,
+    }
+}
+
+/// Stops the sessions of what [`fail_for_request`] failed, as Cancel does, so
+/// they don't carry on.
+pub(super) async fn stop_after_failing(
+    state: &AppState,
+    request: &FactoryRequest,
+) -> sqlx::Result<()> {
+    let db = super::review_run::pool(state)?;
+    if let Some(run) = get_run_for(db, request.run_id, request.ticket_id).await? {
+        stop_sessions_of(state, &run).await;
+    }
+    Ok(())
+}
+
+/// Locks a request's run and reads it from the request's ticket.
+pub(super) async fn lock_run_of(
+    conn: &mut PgConnection,
+    request: &FactoryRequest,
+) -> Result<FactoryRun, AnswerError> {
+    lock_and_get_run_for(conn, request.run_id, request.ticket_id)
+        .await?
+        .ok_or(AnswerError::NotFound)
 }
 
 #[cfg(test)]

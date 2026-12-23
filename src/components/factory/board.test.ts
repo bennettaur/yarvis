@@ -16,6 +16,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     status: "building",
     stage: null,
     prReviews: [],
+    tickets: [],
     shipStage: null,
     pausedAt: null,
     ...over,

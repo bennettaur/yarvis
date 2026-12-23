@@ -414,7 +414,7 @@ mod tests {
     #[test]
     fn the_prompt_says_the_builder_wrote_what_it_reads() {
         let mut run = crate::features::factory::store::FactoryRun::for_tests();
-        run.criteria = Some(sqlx::types::Json(vec![
+        run.ticket.criteria = Some(sqlx::types::Json(vec![
             "Lists devices".into(),
             "Has an empty state".into(),
         ]));

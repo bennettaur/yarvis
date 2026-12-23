@@ -31,7 +31,7 @@ use crate::AppState;
 use crate::features::factory::pr_review::snapshot::{
     published_ref, run_git, snapshot_lock, snapshot_repo,
 };
-use crate::features::factory::store::record_event;
+use crate::features::factory::store::{build_key_sql, has_ended, insert_event};
 
 /// How long an instance may go unseen before its in-flight containers count
 /// as orphaned. Long enough for a laptop that was shut for a night.
@@ -60,8 +60,10 @@ impl ListedContainer {
         self.labels.get(key).map(String::as_str)
     }
 
-    /// The run its label names, when the label is a run id.
-    fn run_id(&self) -> Option<Uuid> {
+    /// The build its label names ([`FactoryRun::build_key`]).
+    ///
+    /// [`FactoryRun::build_key`]: crate::features::factory::store::FactoryRun::build_key
+    fn build_key(&self) -> Option<Uuid> {
         self.label(LABEL_RUN)
             .and_then(|id| Uuid::parse_str(id).ok())
     }
@@ -106,12 +108,15 @@ fn parse_list(json: &str) -> Result<Vec<ListedContainer>, String> {
         .collect())
 }
 
-/// What the reconcile knows of a container's run.
-#[derive(Debug, Clone)]
-struct RunState {
+/// What the reconcile knows of a container's ticket.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct TicketState {
+    build: Uuid,
+    run_id: Uuid,
+    ticket_id: Uuid,
     repo_id: Uuid,
     status: String,
-    /// Whether the run's build workspace is archived or being archived.
+    /// Whether the ticket's build workspace is archived or being archived.
     archived: bool,
 }
 
@@ -139,28 +144,23 @@ impl Removal {
     }
 }
 
-/// Whether a run in `status` can still need its builder.
-fn in_flight(status: &str) -> bool {
-    matches!(status, "queued" | "building" | "pr_open")
-}
-
-/// Why a container of `run`, labelled with `instance`, goes, as seen by
+/// Why a container of `ticket`, labelled with `instance`, goes, as seen by
 /// `own_instance`; `None` keeps it. `unseen_for` is how long since each
 /// instance's heartbeat, and `age` the container's own.
 fn removal_for(
-    run: Option<&RunState>,
+    ticket: Option<&TicketState>,
     instance: Option<&str>,
     own_instance: &str,
     unseen_for: &HashMap<String, chrono::Duration>,
     age: Option<chrono::Duration>,
 ) -> Option<Removal> {
-    let Some(run) = run else {
+    let Some(ticket) = ticket else {
         return Some(Removal::NoRun);
     };
-    if !in_flight(&run.status) {
+    if has_ended(&ticket.status) {
         return Some(Removal::Ended);
     }
-    if run.archived {
+    if ticket.archived {
         return Some(Removal::Archived);
     }
     if instance == Some(own_instance) {
@@ -236,30 +236,22 @@ async fn list_ours(state: &AppState, database: &str) -> Result<Vec<ListedContain
         .collect())
 }
 
-async fn load_runs(db: &PgPool, run_ids: &[Uuid]) -> Result<HashMap<Uuid, RunState>, String> {
-    let rows: Vec<(Uuid, Uuid, String, bool)> = sqlx::query_as(
-        "SELECT r.id, t.repo_id, r.status, COALESCE(w.status IN ('archiving', 'archived'), false)
-         FROM factory_runs r JOIN factory_tickets t ON t.run_id = r.id
-         LEFT JOIN workspaces w ON w.id = t.workspace_id
-         WHERE r.id = ANY($1)",
-    )
-    .bind(run_ids)
+/// The tickets `builds` name, by build key.
+async fn load_tickets(db: &PgPool, builds: &[Uuid]) -> Result<HashMap<Uuid, TicketState>, String> {
+    let rows: Vec<TicketState> = sqlx::query_as(concat!(
+        "SELECT ",
+        build_key_sql!(),
+        " AS build, t.run_id, t.id AS ticket_id, t.repo_id, t.status,
+                COALESCE(w.status IN ('archiving', 'archived'), false) AS archived
+         FROM factory_tickets t LEFT JOIN workspaces w ON w.id = t.workspace_id
+         WHERE (t.run_id = ANY($1) AND t.position = 0)
+            OR (t.id = ANY($1) AND t.position > 0)"
+    ))
+    .bind(builds)
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, repo_id, status, archived)| {
-            (
-                id,
-                RunState {
-                    repo_id,
-                    status,
-                    archived,
-                },
-            )
-        })
-        .collect())
+    Ok(rows.into_iter().map(|t| (t.build, t)).collect())
 }
 
 /// How long since each instance's heartbeat, and the time now, both by the
@@ -291,9 +283,9 @@ async fn load_heartbeats(
     Ok((unseen, now))
 }
 
-/// Deletes run `run_id`'s published ref from the snapshot repo. A publish
+/// Deletes a build's published ref from the snapshot repo. A publish
 /// fetches it again before reading it, so dropping it early costs a fetch.
-async fn forget_published(state: &AppState, repo_id: Uuid, run_id: Uuid) -> Result<(), String> {
+async fn forget_published(state: &AppState, repo_id: Uuid, build: Uuid) -> Result<(), String> {
     let snapshot = snapshot_repo(state, repo_id);
     if !snapshot.join(".git").is_dir() {
         return Ok(());
@@ -306,23 +298,23 @@ async fn forget_published(state: &AppState, repo_id: Uuid, run_id: Uuid) -> Resu
     run_git(
         state.workspaces.git(),
         &snapshot,
-        &["update-ref", "-d", &published_ref(run_id)],
+        &["update-ref", "-d", &published_ref(build)],
         None,
     )
     .await
     .map(|_| ())
 }
 
-/// What the listing shows of each run's container. Only a container named
-/// for its run counts as that run's, so a label can't make another
+/// What the listing shows of each build's container. Only a container named
+/// for its build counts as that build's, so a label can't make another
 /// container stand in for it.
 fn seen_of(containers: &[ListedContainer]) -> HashMap<Uuid, Seen> {
     containers
         .iter()
         .filter_map(|c| {
-            let run = c.run_id().filter(|id| c.name == container_name(*id))?;
+            let build = c.build_key().filter(|id| c.name == container_name(*id))?;
             Some((
-                run,
+                build,
                 if c.running {
                     Seen::Running
                 } else {
@@ -333,7 +325,7 @@ fn seen_of(containers: &[ListedContainer]) -> HashMap<Uuid, Seen> {
         .collect()
 }
 
-/// What the machine's container listing shows of each run's container now.
+/// What the machine's container listing shows of each build's container now.
 pub(super) async fn seen_containers(
     state: &AppState,
     db: &PgPool,
@@ -366,21 +358,21 @@ pub async fn reconcile(state: &AppState, db: &PgPool) -> Result<usize, String> {
     if containers.is_empty() {
         return Ok(0);
     }
-    let run_ids: Vec<Uuid> = containers
+    let builds: Vec<Uuid> = containers
         .iter()
-        .filter_map(ListedContainer::run_id)
+        .filter_map(ListedContainer::build_key)
         .collect();
-    let runs = load_runs(db, &run_ids).await?;
+    let tickets = load_tickets(db, &builds).await?;
     let (unseen_for, now) = load_heartbeats(db).await?;
     let own_instance = state.instance.name.as_str();
     let runner = state.factory_containers.runner();
     let mut removed = 0;
     for container in containers {
-        let run_id = container.run_id();
-        let run = run_id.and_then(|id| runs.get(&id));
+        let build = container.build_key();
+        let ticket = build.and_then(|id| tickets.get(&id));
         let instance = container.label(LABEL_INSTANCE);
         let age = container.created.map(|created| now - created);
-        let Some(removal) = removal_for(run, instance, own_instance, &unseen_for, age) else {
+        let Some(removal) = removal_for(ticket, instance, own_instance, &unseen_for, age) else {
             continue;
         };
         let reason = removal.reason();
@@ -395,32 +387,41 @@ pub async fn reconcile(state: &AppState, db: &PgPool) -> Result<usize, String> {
                 container.name
             );
         }
-        // Transcripts are kept for a known run only, and only from the
+        // Transcripts are kept for a known build only, and only from the
         // container named for it, so a label can't point the copy at
-        // another run's archive. One copy is enough: a container whose
+        // another build's archive. One copy is enough: a container whose
         // removal keeps failing isn't copied every minute.
-        let keeps_transcripts = run_id.filter(|id| {
-            run.is_some()
-                && container.name == container_name(*id)
-                && !transcript_archive(state, *id).exists()
+        let keeps_transcripts = ticket.filter(|t| {
+            container.name == container_name(t.build)
+                && !transcript_archive(state, t.build).exists()
         });
-        if let Some(run_id) = keeps_transcripts
-            && let Err(e) = copy_transcripts(state, runner, run_id).await
+        if let Some(t) = keeps_transcripts
+            && let Err(e) = copy_transcripts(state, runner, t.build).await
         {
             tracing::warn!("[factory] {e}");
-            let _ = record_event(db, run_id, "transcripts_not_kept", Some(&e)).await;
+            let _ = insert_event(
+                db,
+                t.run_id,
+                Some(t.ticket_id),
+                "transcripts_not_kept",
+                Some(&e),
+            )
+            .await;
         }
-        if let Some(run_id) = run_id {
-            forget(state, run_id).await;
+        if let Some(build) = build {
+            forget(state, build).await;
         }
         match remove(runner, &container.name).await {
             Ok(()) => removed += 1,
             Err(e) => tracing::warn!("[factory] {e}"),
         }
-        if let (Some(run_id), Some(run)) = (run_id, run)
-            && let Err(e) = forget_published(state, run.repo_id, run_id).await
+        if let Some(t) = ticket
+            && let Err(e) = forget_published(state, t.repo_id, t.build).await
         {
-            tracing::warn!("[factory] couldn't drop run {run_id}'s published ref: {e}");
+            tracing::warn!(
+                "[factory] couldn't drop build {}'s published ref: {e}",
+                t.build
+            );
         }
     }
     Ok(removed)
@@ -430,8 +431,11 @@ pub async fn reconcile(state: &AppState, db: &PgPool) -> Result<usize, String> {
 mod tests {
     use super::*;
 
-    fn running(status: &str) -> RunState {
-        RunState {
+    fn running(status: &str) -> TicketState {
+        TicketState {
+            build: Uuid::nil(),
+            run_id: Uuid::nil(),
+            ticket_id: Uuid::nil(),
             repo_id: Uuid::nil(),
             status: status.into(),
             archived: false,
@@ -463,17 +467,16 @@ mod tests {
                 "{ended}"
             );
         }
-        let archived = RunState {
-            repo_id: Uuid::nil(),
-            status: "building".into(),
+        let archived = TicketState {
             archived: true,
+            ..running("build")
         };
         assert_eq!(
             removal_for(Some(&archived), Some("main"), "main", &seen, now),
             Some(Removal::Archived)
         );
         assert_eq!(
-            removal_for(Some(&running("building")), Some("main"), "main", &seen, now),
+            removal_for(Some(&running("build")), Some("main"), "main", &seen, now),
             None
         );
         assert_eq!(
@@ -488,7 +491,7 @@ mod tests {
         let mut seen = HashMap::new();
         seen.insert("dev".to_string(), hours(23));
         seen.insert("old".to_string(), hours(25));
-        let run = running("building");
+        let run = running("build");
         let young = Some(hours(1));
         let old = Some(hours(30));
         assert_eq!(

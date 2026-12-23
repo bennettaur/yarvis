@@ -165,6 +165,7 @@ async fn queue_on(
             fed: None,
             shaping_run_id: None,
             accepted: None,
+            more_tickets: &[],
         },
     )
     .await
@@ -256,6 +257,7 @@ async fn a_ticket_can_only_be_queued_once_while_live() {
             fed: None,
             shaping_run_id: None,
             accepted: None,
+            more_tickets: &[],
         },
     )
     .await
@@ -583,7 +585,7 @@ async fn the_assistant_queues_an_issue_by_repo_name_once() {
 }
 
 async fn repo_private(api: &Api, run_id: Uuid) -> Option<bool> {
-    sqlx::query_scalar("SELECT repo_private FROM factory_runs WHERE id = $1")
+    sqlx::query_scalar("SELECT repo_private FROM factory_tickets WHERE run_id = $1")
         .bind(run_id)
         .fetch_one(api.db())
         .await

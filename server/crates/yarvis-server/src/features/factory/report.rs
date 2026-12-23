@@ -17,8 +17,9 @@ use super::protocol::{
     APP_BUILD_TASK, BUILD_TASK, NEXT_AFTER_APP_BUILD, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED,
     NEXT_AFTER_BUILD, NEXT_AFTER_PUBLISH_FAILED, NEXT_AFTER_WAITING, NO_LINKED_PR, NO_LONGER_LIVE,
     NO_OPEN_QUESTION, NOTHING_TO_PUBLISH, OPEN_QUESTION_BLOCKS_DONE, PUBLISH_BUSY, PUBLISH_PAUSED,
-    QUESTION_ALREADY_OPEN, REFINE_ACCEPTED_TASK, REFINE_REVISE_TASK, REFINE_TASK, STEP_WAITING,
-    not_on_published_message, pr_not_linked, question_rounds_used, wrong_pr_for_fix,
+    QUESTION_ALREADY_OPEN, REFINE_ACCEPTED_TASK, REFINE_REVISE_TASK, REFINE_TASK,
+    SEVERAL_REPOS_REPORT, STEP_WAITING, not_on_published_message, pr_not_linked,
+    question_rounds_used, wrong_pr_for_fix,
 };
 use super::refine::{question_rounds_allowed, question_rounds_asked, report_refine_done};
 use super::requests::{
@@ -30,7 +31,8 @@ use super::steps::{
     lock_step, record_report,
 };
 use super::store::{
-    FactoryRun, clear_request_bells, fail_run_in, finish_build_in, get_run, record_event,
+    FactoryRun, clear_request_bells, fail_run_in, fail_ticket_in, finish_build_in, get_run_for,
+    insert_event, record_ticket_event,
 };
 use crate::AppState;
 use crate::features::issues::service::TicketTextFence;
@@ -63,7 +65,7 @@ fn require_running(step: BoundStep) -> Result<(), ReportError> {
 }
 
 async fn run_of(db: &PgPool, step: BoundStep) -> Result<FactoryRun, ReportError> {
-    get_run(db, step.run_id)
+    get_run_for(db, step.run_id, step.ticket_id)
         .await?
         .ok_or_else(|| caller(NO_LONGER_LIVE))
 }
@@ -83,6 +85,16 @@ pub(super) async fn lock_live(conn: &mut PgConnection, step: BoundStep) -> Resul
 
 pub(super) fn ticket(run: &FactoryRun) -> String {
     run.ticket_label()
+}
+
+/// What a step works on as titles name it: its ticket, or for the planner
+/// every repo of the run.
+fn step_ticket(step: BoundStep, run: &FactoryRun) -> String {
+    if step.ticket_id.is_some() {
+        run.ticket_label()
+    } else {
+        run.plan_label()
+    }
 }
 
 /// Whose words a step's session writes, for labelling them.
@@ -118,7 +130,8 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
         StepKind::Refine | StepKind::CriteriaReview | StepKind::PrReview => Vec::new(),
     };
     let fence = TicketTextFence::new();
-    let has_plan_criteria = run.shaping_run_id.is_some() && !run.criteria().is_empty();
+    let planning_many = step.kind == StepKind::Refine && run.has_many_tickets();
+    let has_plan_criteria = run.shaping_run_id.is_some() && run.criteria_count() > 0;
     let mut step_json = json!({
         "id": step.id,
         "kind": step.kind.as_str(),
@@ -135,19 +148,39 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
             let left = question_rounds_allowed(&run).saturating_sub(asked);
             step_json["questionRoundsLeft"] = json!(left);
             if run.criteria_accepted || has_plan_criteria {
-                step_json["acceptanceCriteria"] = json!(fenced_criteria(&run, &fence));
+                step_json["acceptanceCriteria"] = if planning_many {
+                    json!(
+                        run.plan_criteria()
+                            .iter()
+                            .map(|t| json!({
+                                "repo": t.repo,
+                                "criteria": fenced_criteria(&t.criteria, &fence),
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                } else {
+                    json!(fenced_criteria(run.criteria(), &fence))
+                };
+            }
+            if planning_many {
+                let task = step_json["task"].as_str().unwrap_or_default();
+                step_json["task"] = json!(format!("{task} {SEVERAL_REPOS_REPORT}"));
             }
         }
         // Never bound to a terminal, so no session asks for its context.
         StepKind::CriteriaReview | StepKind::PrReview => {}
         StepKind::Build => {
-            step_json["acceptanceCriteria"] = json!(fenced_criteria(&run, &fence));
+            step_json["acceptanceCriteria"] = json!(fenced_criteria(run.criteria(), &fence));
         }
     }
     Ok(json!({
         "run": {
             "id": run.id,
-            "repo": format!("{}/{}", run.repo_owner, run.repo_name),
+            "repo": if planning_many {
+                run.repo_list()
+            } else {
+                format!("{}/{}", run.ticket.repo_owner, run.ticket.repo_name)
+            },
             "line": run.line_name,
             "ticket": {
                 "kind": run.source_kind,
@@ -168,8 +201,8 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
 }
 
 /// A session wrote these from the ticket, so they are fenced like it.
-fn fenced_criteria(run: &FactoryRun, fence: &TicketTextFence) -> Vec<String> {
-    run.criteria().iter().map(|c| fence.fence_text(c)).collect()
+fn fenced_criteria(criteria: &[String], fence: &TicketTextFence) -> Vec<String> {
+    criteria.iter().map(|c| fence.fence_text(c)).collect()
 }
 
 fn task(kind: StepKind, identity: GithubIdentity) -> &'static str {
@@ -271,7 +304,8 @@ pub async fn complete_step(
         StepOutcome::WaitingForHuman => report_waiting(db, step, &report).await?,
         StepOutcome::Blocked => report_blocked(db, step, &run, &report).await?,
     };
-    if let Err(e) = record_event(db, run.id, "step_reported", Some(input.outcome.as_str())).await {
+    let reported = Some(input.outcome.as_str());
+    if let Err(e) = insert_event(db, run.id, step.ticket_id, "step_reported", reported).await {
         tracing::warn!("[factory] couldn't record the report: {e}");
     }
     Ok(reply)
@@ -304,7 +338,7 @@ async fn report_done(
         return Err(caller(NO_LONGER_LIVE));
     }
     let Some(cancelled) =
-        finish_build_in(&mut tx, run.id, pr.number, pr.url.as_deref(), None).await?
+        finish_build_in(&mut tx, run.ticket.id, pr.number, pr.url.as_deref(), None).await?
     else {
         return Err(caller(NO_LONGER_LIVE));
     };
@@ -393,7 +427,7 @@ async fn report_app_done(
     }
     let Some(cancelled) = finish_build_in(
         &mut tx,
-        run.id,
+        run.ticket.id,
         published.pr_number,
         Some(&published.pr_url),
         None,
@@ -509,7 +543,7 @@ async fn hold_for_publish_failure(
     )
     .await?;
     tx.commit().await?;
-    if let Err(e) = record_event(db, run.id, "publish_failed", Some(why)).await {
+    if let Err(e) = record_ticket_event(db, run, "publish_failed", Some(why)).await {
         tracing::warn!("[factory] couldn't record the failed publish: {e}");
     }
     if let Some(id) = request {
@@ -531,7 +565,11 @@ async fn report_failed(
         return Err(caller(NO_LONGER_LIVE));
     }
     let error = format!("the {} reported that it failed", session_role(step.kind));
-    let Some(cancelled) = fail_run_in(&mut tx, run.id, &error).await? else {
+    let failed = match step.ticket_id {
+        Some(ticket) => fail_ticket_in(&mut tx, ticket, &error).await?,
+        None => fail_run_in(&mut tx, run.id, &error).await?,
+    };
+    let Some(cancelled) = failed else {
         return Err(caller(NO_LONGER_LIVE));
     };
     tx.commit().await?;
@@ -568,7 +606,11 @@ async fn report_blocked(
     if !record_report(&mut tx, report).await? {
         return Err(caller(NO_LONGER_LIVE));
     }
-    let title = format!("Factory {} blocked: {}", step.kind.as_str(), ticket(run));
+    let title = format!(
+        "Factory {} blocked: {}",
+        step.kind.as_str(),
+        step_ticket(step, run)
+    );
     let request = insert_request(
         &mut tx,
         &NewRequest {
@@ -611,7 +653,7 @@ pub async fn ask_human(
     }
     check_options(&input.options).map_err(caller)?;
     let run = run_of(db, step).await?;
-    let title = format!("Factory question: {}", ticket(&run));
+    let title = format!("Factory question: {}", step_ticket(step, &run));
     let mut tx = db.begin().await?;
     // Under the run and step locks, so a run ending now either sees this
     // request and cancels it or runs after and finds the step gone.

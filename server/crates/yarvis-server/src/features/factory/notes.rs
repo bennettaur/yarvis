@@ -9,11 +9,12 @@
 //! - with the message that starts another step in an existing session, which
 //!   carries the notes it hasn't had ([`send_step_message`]).
 //!
-//! `notes_read_through` records how far the run's sessions have been given
-//! the notes. It moves only once a send was delivered or a step started from
-//! a brief, so a failed send leaves its notes for the next one. A note no
-//! later step picks up, say because the PR passes review and ships, stays
-//! undelivered, and the run's page says so ([`unread_note_ids`]).
+//! `notes_read_through` records how far a session has been given the notes:
+//! the planner's on the run, and each builder's on its ticket. It moves only
+//! once a send was delivered or a step started from a brief, so a failed send
+//! leaves its notes for the next one. A note no later step picks up, say
+//! because the PR passes review and ships, stays undelivered, and the run's
+//! page says so ([`unread_note_ids`]).
 
 use std::future::Future;
 
@@ -41,7 +42,7 @@ const NOTE_TAG: &str = "user-note";
 /// What leaving a note did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NoteOutcome {
-    /// Typed into the session of the step working now.
+    /// Typed into at least one session working now.
     Delivered,
     /// Kept for the next step: no session could take it now.
     Saved,
@@ -62,7 +63,7 @@ impl From<sqlx::Error> for NoteError {
 }
 
 /// Keeps a note for a queued, building or shipping run, and types it into
-/// the working session when there is one.
+/// every session working now: the planner's, or each ticket's builder's.
 pub async fn add_note(
     state: &AppState,
     run_id: Uuid,
@@ -80,7 +81,7 @@ pub async fn add_note_with<F, Fut>(
     state: &AppState,
     run_id: Uuid,
     text: &str,
-    send: F,
+    mut send: F,
 ) -> Result<NoteOutcome, NoteError>
 where
     F: FnMut(Uuid, String) -> Fut,
@@ -112,10 +113,10 @@ where
     // between choosing its session and typing into it.
     let mut tx = db.begin().await?;
     lock_run(&mut tx, run_id).await?;
-    let delivered = match live_session(&mut tx, run_id).await? {
-        Some(workspace) => deliver_unread(&mut tx, run_id, workspace, None, send).await?,
-        None => false,
-    };
+    let mut delivered = false;
+    for workspace in live_sessions(&mut tx, run_id).await? {
+        delivered |= deliver_unread(&mut tx, run_id, workspace, None, &mut send).await?;
+    }
     tx.commit().await?;
     Ok(if delivered {
         NoteOutcome::Delivered
@@ -140,23 +141,23 @@ async fn insert_note(conn: &mut PgConnection, run_id: Uuid, text: &str) -> sqlx:
     Ok(())
 }
 
-/// The workspace of a step whose own session is working with no question
+/// The workspaces of steps whose own session is working with no question
 /// open: a refine or a build, never a review, which runs apart from the
 /// session it shares a workspace with. A step with an open question could
 /// take the note for its answer, and one still waiting for its opening
 /// message would get the note ahead of it.
-async fn live_session(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Option<Uuid>> {
+async fn live_sessions(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Vec<Uuid>> {
     sqlx::query_scalar(
         "SELECT s.workspace_id FROM factory_steps s
          WHERE s.run_id = $1 AND s.status = 'running' AND NOT s.awaiting_message
            AND s.session_key IS NOT NULL AND s.workspace_id IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM factory_requests q
-                           WHERE q.step_id = s.id AND q.status = 'open')",
+                           WHERE q.step_id = s.id AND q.status = 'open')
+         ORDER BY s.created_at, s.id",
     )
     .bind(run_id)
-    .fetch_optional(conn)
+    .fetch_all(conn)
     .await
-    .map(Option::flatten)
 }
 
 /// Lets live notes reach the running step in `workspace` again, once its
@@ -207,7 +208,7 @@ where
     let begun = async {
         let mut tx = pool(state)?.begin().await?;
         lock_run(&mut tx, run_id).await?;
-        let notes = unread(&mut tx, run_id).await?;
+        let notes = unread(&mut tx, run_id, workspace).await?;
         Ok::<_, sqlx::Error>((tx, notes))
     }
     .await;
@@ -266,7 +267,7 @@ pub async fn notes_started(
         let mut tx = pool(state)?.begin().await?;
         lock_run(&mut tx, run_id).await?;
         if let Some(through) = through {
-            mark_read(&mut tx, run_id, through).await?;
+            mark_read(&mut tx, run_id, workspace, through).await?;
         }
         message_sent(&mut tx, run_id, workspace).await?;
         let send = |workspace, message: String| async move {
@@ -285,9 +286,14 @@ pub async fn notes_started(
 /// page's "not delivered" mark.
 pub async fn unread_note_ids(db: &PgPool, run_id: Uuid) -> sqlx::Result<Vec<Uuid>> {
     sqlx::query_scalar(
-        "SELECT e.id FROM factory_events e JOIN factory_runs f ON f.id = e.run_id
+        // GREATEST and max skip the nulls of sessions that read none.
+        "SELECT e.id FROM factory_events e
          WHERE e.run_id = $1 AND e.kind = $2
-           AND (f.notes_read_through IS NULL OR e.created_at > f.notes_read_through)
+           AND e.created_at > COALESCE(
+               (SELECT GREATEST(f.notes_read_through,
+                                (SELECT max(t.notes_read_through) FROM factory_tickets t
+                                 WHERE t.run_id = f.id))
+                FROM factory_runs f WHERE f.id = e.run_id), '-infinity')
          ORDER BY e.created_at, e.id",
     )
     .bind(run_id)
@@ -296,11 +302,11 @@ pub async fn unread_note_ids(db: &PgPool, run_id: Uuid) -> sqlx::Result<Vec<Uuid
     .await
 }
 
-/// The notes after the run's read mark, as one fenced block; empty when
-/// there are none.
-pub async fn unread_notes(db: &PgPool, run_id: Uuid) -> sqlx::Result<String> {
+/// The notes the session in `workspace` hasn't had, as one fenced block; empty
+/// when there are none.
+pub async fn unread_notes(db: &PgPool, run_id: Uuid, workspace: Uuid) -> sqlx::Result<String> {
     let mut conn = db.acquire().await?;
-    let notes = unread(&mut conn, run_id).await?;
+    let notes = unread(&mut conn, run_id, workspace).await?;
     Ok(if notes.texts.is_empty() {
         String::new()
     } else {
@@ -321,13 +327,18 @@ impl Notes {
     }
 }
 
-async fn unread(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Notes> {
-    let read: Option<Timestamp> =
-        sqlx::query_scalar("SELECT notes_read_through FROM factory_runs WHERE id = $1")
-            .bind(run_id)
-            .fetch_optional(&mut *conn)
-            .await?
-            .flatten();
+async fn unread(conn: &mut PgConnection, run_id: Uuid, workspace: Uuid) -> sqlx::Result<Notes> {
+    let read: Option<Timestamp> = sqlx::query_scalar(
+        "SELECT CASE WHEN t.id IS NULL THEN f.notes_read_through ELSE t.notes_read_through END
+         FROM factory_runs f
+         LEFT JOIN factory_tickets t ON t.run_id = f.id AND t.workspace_id = $2
+         WHERE f.id = $1",
+    )
+    .bind(run_id)
+    .bind(workspace)
+    .fetch_optional(&mut *conn)
+    .await?
+    .flatten();
     notes_after(conn, run_id, read).await
 }
 
@@ -364,7 +375,7 @@ where
     F: FnMut(Uuid, String) -> Fut,
     Fut: Future<Output = bool>,
 {
-    let notes = unread(conn, run_id).await?;
+    let notes = unread(conn, run_id, workspace).await?;
     Ok(send_notes(conn, run_id, workspace, message, notes, send).await)
 }
 
@@ -427,7 +438,7 @@ where
             // A message that went with the first notes was still delivered.
             return message.is_some() && n > 0;
         }
-        record_delivered(conn, run_id, notes.times[end - 1]).await;
+        record_delivered(conn, run_id, workspace, notes.times[end - 1]).await;
     }
     true
 }
@@ -435,10 +446,15 @@ where
 /// Records notes up to `through` as read, in a savepoint: a failure here
 /// leaves the caller's transaction, and the note it may have inserted,
 /// intact. The notes went, so a failure only means they may go again.
-async fn record_delivered(conn: &mut PgConnection, run_id: Uuid, through: Timestamp) {
+async fn record_delivered(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    workspace: Uuid,
+    through: Timestamp,
+) {
     let recorded = async {
         let mut savepoint = conn.begin().await?;
-        mark_read(&mut savepoint, run_id, through).await?;
+        mark_read(&mut savepoint, run_id, workspace, through).await?;
         record_event(&mut *savepoint, run_id, "note_delivered", None).await?;
         savepoint.commit().await
     }
@@ -448,8 +464,28 @@ async fn record_delivered(conn: &mut PgConnection, run_id: Uuid, through: Timest
     }
 }
 
-/// Moves how far the run's sessions have read the notes, never back.
-async fn mark_read(conn: &mut PgConnection, run_id: Uuid, through: Timestamp) -> sqlx::Result<()> {
+/// Moves how far the session in `workspace` has read the notes, never back.
+async fn mark_read(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    workspace: Uuid,
+    through: Timestamp,
+) -> sqlx::Result<()> {
+    let builder = sqlx::query(
+        "UPDATE factory_tickets
+         SET notes_read_through = GREATEST(notes_read_through, $3)
+         WHERE run_id = $1 AND workspace_id = $2",
+    )
+    .bind(run_id)
+    .bind(workspace)
+    .bind(through)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected()
+        > 0;
+    if builder {
+        return Ok(());
+    }
     sqlx::query(
         "UPDATE factory_runs
          SET notes_read_through = GREATEST(notes_read_through, $2)

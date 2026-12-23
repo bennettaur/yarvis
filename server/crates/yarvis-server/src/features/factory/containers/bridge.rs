@@ -145,15 +145,15 @@ pub async fn start(
     else {
         return Err("`container exec` started without its pipes".into());
     };
-    tokio::spawn(log_stderr(stderr, run.id));
+    tokio::spawn(log_stderr(stderr, run.build_key()));
     start_on_pipe(stdout, stdin, config, Some(child)).await
 }
 
 /// Logs what the container end prints: its protocol errors and the reason
 /// it exited.
-async fn log_stderr(stderr: impl AsyncRead + Unpin, run: uuid::Uuid) {
+async fn log_stderr(stderr: impl AsyncRead + Unpin, build: uuid::Uuid) {
     read_stderr(stderr, |line| {
-        tracing::warn!("[factory] run {run}'s bridge: {line}")
+        tracing::warn!("[factory] build {build}'s bridge: {line}")
     })
     .await;
 }
@@ -242,6 +242,7 @@ pub(crate) async fn host_config(
         return Err("the step isn't a build step at work".into());
     }
     if step.run_id != run.id
+        || step.ticket_id != Some(run.ticket.id)
         || run.ticket.workspace_id != Some(workspace)
         || session_key_workspace(session_key) != Some(workspace)
     {
@@ -378,6 +379,7 @@ mod tests {
         let step = FactoryStep {
             id: Uuid::new_v4(),
             run_id: run.id,
+            ticket_id: Some(run.ticket.id),
             kind: "build".into(),
             status: StepStatus::Running,
             outcome: None,
@@ -709,6 +711,7 @@ mod real_container {
         let step = FactoryStep {
             id: Uuid::new_v4(),
             run_id: run.id,
+            ticket_id: Some(run.ticket.id),
             kind: "build".into(),
             status: StepStatus::Running,
             outcome: None,

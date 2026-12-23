@@ -221,7 +221,9 @@ pub struct CompleteStepArgs {
     /// The step's own result fields. For a build step: prNumber, the pull
     /// request you opened and linked. For a refine step reporting done:
     /// verdict (complete, gaps, vague or too_big), criteria (1 to 20 one-line
-    /// acceptance criteria, needed unless the verdict is vague) and notes
+    /// acceptance criteria, needed unless the verdict is vague) and notes. A
+    /// run that changes several repos takes repos instead of criteria: an
+    /// entry of repo (owner/name) and criteria for each
     pub data: Option<serde_json::Map<String, Value>>,
 }
 

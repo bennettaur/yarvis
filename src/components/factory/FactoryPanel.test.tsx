@@ -7,6 +7,7 @@ import {
   type FactoryRun,
   type FactoryRunMetrics,
   type FactoryStep,
+  type FactoryTicket,
   NOTE_SAVED,
   type PrReview,
 } from "../../lib/factory";
@@ -255,6 +256,44 @@ function step(over: Partial<FactoryStep>): FactoryStep {
     ...over,
   };
 }
+
+function ticket(over: Partial<FactoryTicket>): FactoryTicket {
+  return {
+    id: "t1",
+    repoId: "r1",
+    repoOwner: "acme",
+    repoName: "widget",
+    status: "build",
+    criteria: ["Widget one", "Widget two"],
+    workspaceId: null,
+    prNumber: null,
+    prUrl: null,
+    shipStage: null,
+    error: null,
+    replaced: false,
+    ...over,
+  };
+}
+
+const GADGET = { id: "t2", repoId: "r2", repoName: "gadget", criteria: ["Gadget one"] };
+
+/** A run of an accepted plan for two repos. */
+function planRun(over: Partial<FactoryRun>): FactoryRun {
+  return run({
+    sourceKind: "description",
+    sourceNumber: null,
+    sourceUrl: null,
+    sourceTitle: "Link them",
+    status: "building",
+    stage: "build",
+    gateAPassedBy: "auto",
+    criteriaAccepted: true,
+    ...over,
+  });
+}
+
+const labelled = (host: HTMLElement, label: string) =>
+  host.querySelector(`[aria-label="${label}"]`);
 
 async function typeInto(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -1525,6 +1564,132 @@ describe("FactoryRunPage pause and notes", () => {
     expect(host.querySelector("textarea")).toBeNull();
     expect(buttonNamed(host, "Pause this run")).toBeUndefined();
     expect(buttonNamed(host, "Cancel")).toBeUndefined();
+    unmount();
+  });
+});
+
+describe("a run in several repos", () => {
+  it("is one card that lists each ticket's stage and PR", async () => {
+    runs = [
+      planRun({
+        prUrl: "https://github.com/acme/widget/pull/41",
+        prNumber: 41,
+        prReviews: [{ id: "v1", ticketId: "t1", round: 1, verdict: "pass" } as PrReview],
+        tickets: [
+          ticket({
+            status: "pr_open",
+            shipStage: "ci",
+            prNumber: 41,
+            prUrl: "https://github.com/acme/widget/pull/41",
+          }),
+          ticket({ ...GADGET, id: "t0", status: "failed", replaced: true }),
+          ticket(GADGET),
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => labelled(host, "Tickets") !== null, "the tickets");
+    // Only widget's PR was reviewed, so gadget's first build is no fix round.
+    const card = labelled(host, "Building");
+    expect(card?.textContent).toContain("widget + gadget description f1");
+    const items = [...(labelled(host, "Tickets")?.querySelectorAll("li") ?? [])];
+    expect(items.map((li) => li.textContent)).toEqual([
+      "widget: Shipping (CI)PR #41",
+      "gadget: Building",
+    ]);
+    expect(card?.querySelectorAll('a[href$="/pull/41"]')).toHaveLength(1);
+    unmount();
+  });
+
+  it("groups steps, reviews, requests and the PR by ticket on its page", async () => {
+    runs = [
+      planRun({
+        tickets: [ticket({ status: "merged" }), ticket({ ...GADGET, status: "pr_review" })],
+        steps: [
+          step({ id: "s0", kind: "refine", status: "done", ticketId: null }),
+          step({ id: "s1", ticketId: "t1", summary: "widget built" }),
+          step({ id: "s2", ticketId: "t2", summary: "gadget built" }),
+        ],
+        prReviews: [
+          {
+            id: "v2",
+            ticketId: "t2",
+            prNumber: 9,
+            round: 1,
+            verdict: "fix",
+            findings: [{ kind: "unmet", criterion: 1, location: null, detail: "no gadget" }],
+          } as PrReview,
+        ],
+      }),
+    ];
+    requests = [request({ id: "q2", ticketId: "t2", title: "Factory question: acme/gadget" })];
+    events = [
+      {
+        id: "e1",
+        runId: "f1",
+        ticketId: "t2",
+        kind: "building",
+        detail: null,
+        createdAt: "2026-12-13T10:00:00Z",
+      },
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => labelled(host, "acme/gadget ticket") !== null, "the ticket sections");
+    const widget = labelled(host, "acme/widget ticket")?.textContent ?? "";
+    const gadget = labelled(host, "acme/gadget ticket")?.textContent ?? "";
+    expect(widget).toContain("widget built");
+    expect(widget).not.toContain("gadget built");
+    expect(widget).not.toContain("Factory question");
+    expect(gadget).toContain("gadget built");
+    expect(gadget).toContain("Factory question: acme/gadget");
+    // The page numbers criteria through every repo, and gadget's come third.
+    expect(gadget).toContain("criterion 3");
+    expect(host.querySelector('ol[start="3"]')?.textContent).toBe("Gadget one");
+    expect(host.textContent).toContain("gadget: Build started");
+    expect(host.textContent?.match(/Waiting on you/g)).toHaveLength(1);
+    unmount();
+  });
+
+  it("builds only the failed ticket again", async () => {
+    runs = [
+      planRun({
+        status: "failed",
+        stage: null,
+        error: "it broke",
+        tickets: [
+          ticket({ status: "merged" }),
+          ticket({ ...GADGET, status: "failed", error: "it broke" }),
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => labelled(host, "acme/gadget ticket") !== null, "the ticket sections");
+    expect(labelled(host, "acme/gadget ticket")?.textContent).toContain("it broke");
+    const retries = [...host.querySelectorAll("button")].filter(
+      (b) => b.textContent === "Build it again",
+    );
+    expect(retries).toHaveLength(1);
+    retries[0].click();
+    await waitFor(() => posts.length === 1, "the retry");
+    expect(posts[0].path).toBe("/api/factory/runs/f1/tickets/t2/retry");
+    await waitFor(() => !retries[0].disabled, "the page to re-read");
+    unmount();
+  });
+
+  it("offers no retry when the plan itself failed", async () => {
+    runs = [
+      planRun({
+        status: "failed",
+        stage: null,
+        gateAPassedBy: null,
+        tickets: [ticket({ status: "failed" }), ticket({ ...GADGET, status: "failed" })],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => labelled(host, "acme/gadget ticket") !== null, "the ticket sections");
+    expect(host.textContent).not.toContain("Build it again");
     unmount();
   });
 });

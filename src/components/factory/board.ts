@@ -1,9 +1,12 @@
 import {
+  currentTickets,
   type FactoryRequest,
   type FactoryRequestPurpose,
   type FactoryRun,
   type FactoryRunStatus,
   type FactoryStage,
+  type FactoryTicket,
+  hasManyTickets,
   isPaused,
 } from "../../lib/factory";
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
@@ -77,21 +80,67 @@ export function appPrLabel(run: FactoryRun): string {
   return run.prReadyAt === null ? "Approved, marking ready" : "Approved, merging once CI passes";
 }
 
+/** False for a run in several repos, whose tickets may each wait on something
+ *  else. */
 function isAppPr(run: FactoryRun): boolean {
-  return run.status === "pr_open" && run.githubIdentity === "app";
+  return !hasManyTickets(run) && run.status === "pr_open" && run.githubIdentity === "app";
 }
 
 export function statusLabel(run: FactoryRun): string {
   if (run.status === "building" && run.stage) return STAGE_LABEL[run.stage];
   if (isAppPr(run)) return appPrLabel(run);
-  if (run.status === "pr_open" && run.shipStage) {
+  if (run.status === "pr_open" && run.shipStage && !hasManyTickets(run)) {
     return `Shipping (${SHIP_STAGE_LABEL[run.shipStage]})`;
   }
   return STATUS_LABEL[run.status];
 }
 
-/** The PR reviewer's latest round, once it has sent the PR back. */
+/** Where one ticket of a run with several repos is. */
+export function ticketLabel(ticket: FactoryTicket): string {
+  if (ticket.replaced) return `${STATUS_LABEL[endedStatus(ticket)]}, building again`;
+  switch (ticket.status) {
+    case "waiting":
+      return "Waiting for the criteria";
+    case "build_queued":
+    case "build":
+    case "pr_review":
+      return STAGE_LABEL[ticket.status];
+    case "pr_open":
+      return ticket.shipStage
+        ? `Shipping (${SHIP_STAGE_LABEL[ticket.shipStage]})`
+        : STATUS_LABEL.pr_open;
+    default:
+      return STATUS_LABEL[ticket.status];
+  }
+}
+
+function endedStatus(ticket: FactoryTicket): FactoryRunStatus {
+  return ticket.status === "closed" ? "closed" : "failed";
+}
+
+export function ticketClass(ticket: FactoryTicket): string {
+  switch (ticket.status) {
+    case "waiting":
+      return STATUS_CLASS.queued;
+    case "build_queued":
+    case "build":
+    case "pr_review":
+      return STATUS_CLASS.building;
+    default:
+      return STATUS_CLASS[ticket.status];
+  }
+}
+
+/** The PR reviewer's latest round, once it has sent the PR back. A run in
+ *  several repos has one only when every ticket still building is being fixed. */
 function fixRound(run: FactoryRun): number | null {
+  if (hasManyTickets(run)) {
+    const building = currentTickets(run).filter((t) => t.status === "build");
+    const rounds = building.map((t) =>
+      Math.max(0, ...run.prReviews.filter((r) => r.ticketId === t.id).map((r) => r.round)),
+    );
+    return rounds.length > 0 && rounds.every((r) => r > 0) ? Math.max(...rounds) : null;
+  }
   if (run.prReviews.length === 0) return null;
   return Math.max(...run.prReviews.map((r) => r.round));
 }
@@ -174,7 +223,9 @@ export function waitingOn(run: FactoryRun, open: FactoryRequest[]): string {
       return `Builder fixing, round ${round}`;
     case "shipping":
       if (isAppPr(run)) return appPrLabel(run);
-      return run.shipStage ? `Ship stream: ${SHIP_STAGE_LABEL[run.shipStage]}` : "Shipping";
+      return run.shipStage && !hasManyTickets(run)
+        ? `Ship stream: ${SHIP_STAGE_LABEL[run.shipStage]}`
+        : "Shipping";
     case "finished":
       return STATUS_LABEL[run.status];
   }

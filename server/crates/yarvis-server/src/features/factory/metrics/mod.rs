@@ -3,8 +3,9 @@
 //!
 //! Runs end in many places (a failure, a cancel, a merge, a hand-off), so the
 //! engine's tick records every ended run without a row instead of each of
-//! them calling in. The row is written once and never updated: an ended run
-//! doesn't change.
+//! them calling in. A run with several tickets has one row that adds them
+//! up. The row is never updated: an ended run doesn't change, and one the user
+//! reopens by queueing a ticket again loses its row until it ends again.
 
 pub mod transcript;
 
@@ -108,7 +109,8 @@ struct Ended {
     error: Option<String>,
     builder_isolation: Option<String>,
     github_identity: Option<String>,
-    workspace_root: Option<String>,
+    /// Its build workspaces' folders, one per ticket that got one.
+    workspace_roots: Vec<String>,
     /// When the first build step started, as Unix seconds.
     build_started: Option<f64>,
     build_seconds: Option<f64>,
@@ -140,9 +142,9 @@ pub async fn record_run(db: &PgPool, claude_home: &Path, run_id: Uuid) -> sqlx::
     .fetch_all(db)
     .await?;
     let projects = claude_home.join("projects");
-    let root = ended.workspace_root.clone();
+    let roots = ended.workspace_roots.clone();
     let read = tokio::task::spawn_blocking(move || {
-        tally_files(&transcript_files(&projects, root.as_deref(), &session_ids))
+        tally_files(&transcript_files(&projects, &roots, &session_ids))
     });
     // A read that times out keeps running on the blocking pool until it ends,
     // which the file and line caps bound.
@@ -163,7 +165,10 @@ pub async fn record_run(db: &PgPool, claude_home: &Path, run_id: Uuid) -> sqlx::
 async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
     sqlx::query_as(
         "SELECT f.status, f.error, t.builder_isolation, t.github_identity,
-                w.root_path AS workspace_root,
+                ARRAY(SELECT w.root_path FROM factory_tickets a
+                      JOIN workspaces w ON w.id = a.workspace_id
+                      WHERE a.run_id = f.id AND w.root_path IS NOT NULL
+                      ORDER BY a.position) AS workspace_roots,
                 extract(epoch FROM b.started)::float8 AS build_started,
                 b.seconds AS build_seconds,
                 CASE WHEN f.status = 'merged'
@@ -178,8 +183,7 @@ async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
                  WHERE r.run_id = f.id AND r.body_source = 'builder') AS bell_items,
                 f.finished_at > now() - make_interval(days => $3) AS recent
          FROM factory_runs f
-         JOIN factory_tickets t ON t.run_id = f.id
-         LEFT JOIN workspaces w ON w.id = t.workspace_id
+         JOIN factory_tickets t ON t.run_id = f.id AND t.position = 0
          LEFT JOIN LATERAL (
              SELECT min(s.created_at) AS started,
                     sum(extract(epoch FROM COALESCE(s.finished_at, f.finished_at)
@@ -195,20 +199,20 @@ async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
     .await
 }
 
-/// Every transcript file of the build workspace's sessions. Claude Code
+/// Every transcript file of the build workspaces' sessions. Claude Code
 /// names a project folder after the real path it started in, which can
 /// differ from the stored one by a symlink, so both are tried.
-fn transcript_files(projects: &Path, root: Option<&str>, session_ids: &[String]) -> Vec<PathBuf> {
-    let Some(root) = root else {
-        return Vec::new();
-    };
-    let mut dirs = vec![cc_project_dir_for(root)];
-    if let Ok(real) = std::fs::canonicalize(root)
-        && let Some(real) = real.to_str()
-    {
-        let real = cc_project_dir_for(real);
-        if !dirs.contains(&real) {
-            dirs.push(real);
+fn transcript_files(projects: &Path, roots: &[String], session_ids: &[String]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for root in roots {
+        dirs.push(cc_project_dir_for(root));
+        if let Ok(real) = std::fs::canonicalize(root)
+            && let Some(real) = real.to_str()
+        {
+            let real = cc_project_dir_for(real);
+            if !dirs.contains(&real) {
+                dirs.push(real);
+            }
         }
     }
     let mut files = Vec::new();

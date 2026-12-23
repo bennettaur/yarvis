@@ -851,8 +851,8 @@ pub(crate) async fn accept_criteria(refine: &Refine, criteria: &[&str]) {
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE factory_runs SET criteria = $2, criteria_accepted = true, shaping_run_id = $3
-         WHERE id = $1",
+        "WITH ticket AS (UPDATE factory_tickets SET criteria = $2 WHERE run_id = $1)
+         UPDATE factory_runs SET criteria_accepted = true, shaping_run_id = $3 WHERE id = $1",
     )
     .bind(refine.run_id)
     .bind(json!(criteria))

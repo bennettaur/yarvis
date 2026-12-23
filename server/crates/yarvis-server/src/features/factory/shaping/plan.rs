@@ -3,7 +3,8 @@
 //! user reviews it beside the requirements doc, can change it, and sends back
 //! the hash of what they were shown, so a session that is still writing can't
 //! change what gets built. Repos Yarvis doesn't know yet are registered, and
-//! each repo gets one build run with the criteria the user accepted for it.
+//! one build run gets a ticket per repo, with the criteria the user accepted
+//! for it.
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -12,7 +13,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::{ShapingDoc, ShapingRun, ShapingStatus, read_doc_file, read_session_file};
@@ -26,7 +27,7 @@ use crate::features::factory::queue::{
     repo_privacy,
 };
 use crate::features::factory::steps::RefineData;
-use crate::features::factory::store::{NewRun, enqueue_in};
+use crate::features::factory::store::{NewRun, NewTicket, enqueue_in};
 use crate::features::github::github_client;
 use crate::features::workspaces::playbooks::{PlaybookInput, normalize_playbooks};
 use crate::features::workspaces::service::{
@@ -36,8 +37,11 @@ use crate::features::workspaces::service::{
 /// Where the session drafts the plan, in its workspace.
 pub const PLAN_PATH: &str = "docs/plan.json";
 
-/// Each repo is a build of its own.
-const MAX_REPOS: usize = 10;
+/// Each repo is a ticket of its own, and every ticket of a run has to fit in
+/// the factory's [`MAX_FACTORY_IN_FLIGHT`] at once.
+///
+/// [`MAX_FACTORY_IN_FLIGHT`]: crate::features::factory::store::MAX_FACTORY_IN_FLIGHT
+pub const MAX_REPOS: usize = 10;
 
 /// The GitHub clone URLs a plan may name, whole. Anything looser could read as
 /// github.com here and as another host to git, or carry a password.
@@ -109,20 +113,27 @@ pub struct AcceptPlan {
     pub repos: Vec<RepoPlan>,
 }
 
-/// A build run started from a plan.
+/// One repo's build in a run started from a plan.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanBuild {
+    /// The run's.
     pub id: Uuid,
     pub repo: String,
+    /// In a run's words: its own while the plan or this repo's part is worked
+    /// on, then how this part ended.
     pub status: String,
 }
 
 pub async fn plan_builds(db: &PgPool, shaping_run_id: Uuid) -> sqlx::Result<Vec<PlanBuild>> {
     sqlx::query_as(
-        "SELECT f.id, r.owner || '/' || r.repo AS repo, f.status
-         FROM factory_runs f JOIN repos r ON r.id = f.repo_id
-         WHERE f.shaping_run_id = $1 ORDER BY f.created_at, f.position",
+        "SELECT f.id, r.owner || '/' || r.repo AS repo,
+                CASE WHEN t.status IN ('waiting', 'build_queued', 'build', 'pr_review')
+                     THEN f.status ELSE t.status END AS status
+         FROM factory_runs f
+         JOIN factory_tickets t ON t.run_id = f.id AND t.replaced_at IS NULL
+         JOIN repos r ON r.id = t.repo_id
+         WHERE f.shaping_run_id = $1 ORDER BY f.created_at, f.position, t.position",
     )
     .bind(shaping_run_id)
     .fetch_all(db)
@@ -272,7 +283,7 @@ struct CheckedRepo {
     existing: Option<Repo>,
 }
 
-/// Queues a build per repo from the version the user reviewed, registering
+/// Queues one run with a ticket per repo from the version the user reviewed, registering
 /// the repos that are new.
 pub async fn accept_plan(
     state: &AppState,
@@ -297,9 +308,12 @@ pub async fn accept_plan(
     if doc.chars().count() > MAX_DESCRIPTION_BODY_CHARS {
         return Err(ApiError::bad_request(too_long()));
     }
-    // One live build per repo of a plan, however often it is accepted.
+    // One live run per plan, however often it is accepted.
     let key = format!("shaping:{}", run.id);
     let copy = DescriptionCopy::checked(&input.title, doc, Some(&key)).map_err(refused)?;
+    if is_building(&mut *db.acquire().await?, &key).await? {
+        return Err(already_building());
+    }
     let mut checked: Vec<CheckedRepo> = Vec::new();
     for (i, repo) in input.repos.into_iter().enumerate() {
         let repo = check_repo(state, db, i + 1, repo).await?;
@@ -311,11 +325,6 @@ pub async fn accept_plan(
                 "{} is in the plan twice",
                 repo.name
             )));
-        }
-        if let Some(existing) = &repo.existing
-            && is_building(db, existing.id, &key).await?
-        {
-            return Err(already_building(&repo.name));
         }
         // Before anything is registered, so a line that can't take one of the
         // repos leaves nothing behind.
@@ -343,19 +352,38 @@ pub async fn accept_plan(
             None => None,
         };
         let (line, priority) = line_for(state, &input.line_id, row.id, None).map_err(refused)?;
-        ready.push((row, private, line, priority, repo.criteria));
+        let ticket = NewTicket {
+            repo_id: row.id,
+            criteria: repo.criteria,
+            repo_private: private,
+        };
+        ready.push((row, line, priority, ticket));
+    }
+    let mut ready = ready.into_iter();
+    let Some((first, mut line, priority, ticket)) = ready.next() else {
+        return Err(ApiError::internal("an accepted plan has no repos"));
+    };
+    let more: Vec<NewTicket> = ready.map(|(_, _, _, ticket)| ticket).collect();
+    // The Default line is made for one repo; this run's snapshot takes them all.
+    for ticket in &more {
+        if !line.repos.contains(&ticket.repo_id) {
+            line.repos.push(ticket.repo_id);
+        }
     }
 
     let mut tx = db.begin().await?;
-    for (repo, private, line, priority, criteria) in &ready {
-        let new = NewRun {
-            shaping_run_id: Some(run.id),
-            accepted: Some(criteria),
-            ..description_run(line, repo, &copy, *priority, *private)
-        };
-        if enqueue_in(&mut tx, &new).await?.is_none() {
-            return Err(already_building(&format!("{}/{}", repo.owner, repo.repo)));
-        }
+    lock_plan(&mut tx, run.id).await?;
+    if is_building(&mut tx, &key).await? {
+        return Err(already_building());
+    }
+    let new = NewRun {
+        shaping_run_id: Some(run.id),
+        accepted: Some(&ticket.criteria),
+        more_tickets: &more,
+        ..description_run(&line, &first, &copy, priority, ticket.repo_private)
+    };
+    if enqueue_in(&mut tx, &new).await?.is_none() {
+        return Err(already_building());
     }
     tx.commit().await?;
     tick_soon(state);
@@ -366,20 +394,28 @@ fn too_long() -> String {
     format!("the requirements doc is over {MAX_DESCRIPTION_BODY_CHARS} characters; shorten it")
 }
 
-fn already_building(name: &str) -> ApiError {
-    ApiError::conflict(format!("this plan is already being built in {name}"))
+fn already_building() -> ApiError {
+    ApiError::conflict("this plan is already being built; wait for its run to end, or cancel it")
 }
 
-/// Whether the plan `key` names has a run in the repo that hasn't ended.
-async fn is_building(db: &PgPool, repo_id: Uuid, key: &str) -> sqlx::Result<bool> {
+/// Holds off anything else that would start a run of this plan until the
+/// transaction ends. Taken before any run's lock.
+pub async fn lock_plan(conn: &mut PgConnection, shaping_run_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM factory_shaping_runs WHERE id = $1 FOR UPDATE")
+        .bind(shaping_run_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Whether the plan `key` names has a run that hasn't ended.
+async fn is_building(conn: &mut PgConnection, key: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM factory_runs
-         WHERE repo_id = $1 AND source_key = $2
-           AND status IN ('queued', 'building', 'pr_open'))",
+         WHERE source_key = $1 AND status IN ('queued', 'building', 'pr_open'))",
     )
-    .bind(repo_id)
     .bind(key)
-    .fetch_one(db)
+    .fetch_one(conn)
     .await
 }
 

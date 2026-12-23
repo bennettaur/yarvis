@@ -3,8 +3,9 @@
 //! review by the criteria checker or the PR reviewer, which have no session.
 //! Requests, what a run waits on the user for, are in `requests.rs`.
 //!
-//! A building run's `stage` says where it is: its own up to gate A, then its
-//! ticket's status (`store::FactoryTicket`). Gate A is the user's approval
+//! A building run's `stage` says where it is: its own up to gate A, then the
+//! status of each of its tickets (`store::FactoryTicket`), which are built,
+//! reviewed and shipped apart, one per repo. Gate A is the user's approval
 //! of the criteria before anything is built; it is "A" because the factory's
 //! design adds gates B and C later in a run.
 //!
@@ -24,7 +25,7 @@
 //! |                 |                     | the engine settled it after a quiet turn    |
 //! | pr_review       | build               | the reviewer asked for a fix, rounds left,  |
 //! |                 |                     | or the user chose Fix again                 |
-//! | pr_review       | (run is pr_open)    | the reviewer passed, or the user chose      |
+//! | pr_review       | (it is pr_open)     | the reviewer passed, or the user chose      |
 //! |                 |                     | Ship it as is                               |
 //! | pr_review       | (waits)             | the reviewer wants a person, or still wants |
 //! |                 |                     | a fix after the line's `fixRounds`          |
@@ -34,19 +35,24 @@
 //! the PR reviewer failed twice, on an unresolved PR review, and while
 //! shipping (`ship.rs`). Those requests are filed with `insert_run_request`.
 //!
+//! Past gate A the changes below are a ticket's. The run is `building` while
+//! any ticket is still built or reviewed, then `pr_open` while any ships, and
+//! ends once all have, as the one that went worst (failed, closed, handed off,
+//! merged). Failing in a planning stage ends the run with every ticket.
+//!
 //! Who moves each status:
 //!
 //! | What    | Change                       | Moved by                                            |
 //! |---------|------------------------------|-----------------------------------------------------|
 //! | run     | queued → building            | the engine's claim (`store::claim_next`)            |
-//! | run     | building → pr_open           | the PR reviewer passing, or the user shipping it    |
+//! | ticket  | building → pr_open           | the PR reviewer passing, or the user shipping it    |
 //! |         |                              | from the unresolved review's request                |
-//! | run     | building → failed            | the session reporting failed; the engine (workspace |
+//! | either  | building → failed            | the session reporting failed; the engine (workspace |
 //! |         |                              | error, archived, time limit); the user failing it   |
 //! |         |                              | from an escalation                                  |
-//! | run     | pr_open → merged             | the tick following the PR (`ship.rs`) seeing it     |
+//! | ticket  | pr_open → merged             | the tick following the PR (`ship.rs`) seeing it     |
 //! |         |                              | merged                                              |
-//! | run     | pr_open → closed/handed_off/ | the user, from a shipping request (`ship.rs`)       |
+//! | ticket  | pr_open → closed/handed_off/ | the user, from a shipping request (`ship.rs`)       |
 //! |         | failed                       |                                                     |
 //! | run     | queued/building/pr_open →    | the user's Cancel                                   |
 //! |         | cancelled                    |                                                     |
@@ -54,13 +60,13 @@
 //! | step    | running → waiting            | the session reporting waiting_for_human or blocked, |
 //! |         |                              | or a second turn end without a report               |
 //! | step    | waiting → running            | the user's answer, or the session working again     |
-//! | step    | running → done/failed        | the session's report, with the run                  |
-//! | step    | live → done/failed/cancelled | the run ending (`store::end_building_run`)          |
+//! | step    | running → done/failed        | the session's report, with its ticket or run        |
+//! | step    | live → done/failed/cancelled | its ticket or run ending                            |
 //! | request | → open                       | factory_ask_human, a blocked report, an escalation  |
 //! | request | open → answered              | the user                                            |
-//! | request | open → cancelled             | the run ending                                      |
+//! | request | open → cancelled             | its ticket or run ending                            |
 //!
-//! A run never ends without its live step ending in the same transaction. A
+//! A run or ticket never ends without its live step ending in the same transaction. A
 //! step can move between running and waiting while its run stays building.
 //! Every transaction that changes a run and its step locks the run row first
 //! ([`lock_run`]), so two of them can't deadlock.
@@ -74,17 +80,20 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_llm::schema::InputValidator;
 
+use super::shaping::plan::MAX_REPOS;
 use crate::features::workspaces::poller::MAX_PR_NUMBER;
 
 /// Longest summary a session may report. It shows on the run's row.
 pub const MAX_SUMMARY_CHARS: usize = 2000;
 
-/// The most acceptance criteria refine may write for one run.
+/// The most acceptance criteria refine may write for one repo.
 pub const MAX_CRITERIA: usize = 20;
 /// Longest single criterion. Each is one checkable outcome on one line.
 pub const MAX_CRITERION_CHARS: usize = 500;
 /// Longest note refine may leave beside its criteria.
 pub const MAX_REFINE_NOTES_CHARS: usize = 2000;
+/// Longest `owner/name` a report may carry.
+const MAX_REPO_NAME_CHARS: usize = 200;
 
 /// What a step does. Each kind has its own schema for the `data` a session
 /// reports.
@@ -179,10 +188,35 @@ impl RefineVerdict {
 #[serde(rename_all = "camelCase")]
 pub struct RefineData {
     pub verdict: RefineVerdict,
+    /// For a run in one repo.
     #[serde(default)]
     pub criteria: Vec<String>,
+    /// For a run in several: each repo's own.
+    #[serde(default)]
+    pub repos: Vec<RepoCriteria>,
     #[serde(default)]
     pub notes: Option<String>,
+}
+
+/// One repo's part of a refine report.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoCriteria {
+    /// `owner/name`, as the planner's brief lists it.
+    pub repo: String,
+    pub criteria: Vec<String>,
+}
+
+/// Trims each criterion and refuses one that isn't a line of text.
+fn clean_criteria(criteria: &[String]) -> Result<Vec<String>, String> {
+    let criteria: Vec<String> = criteria.iter().map(|c| c.trim().to_string()).collect();
+    if criteria.iter().any(|c| c.is_empty()) {
+        return Err("a criterion can't be empty".into());
+    }
+    if criteria.iter().any(|c| c.chars().any(char::is_control)) {
+        return Err("each criterion is one line, with no line breaks".into());
+    }
+    Ok(criteria)
 }
 
 impl RefineData {
@@ -192,20 +226,9 @@ impl RefineData {
     pub fn parse(data: &Value) -> Result<Self, String> {
         REFINE_DATA.validate(data)?;
         let mut parsed: Self = serde_json::from_value(data.clone()).map_err(|e| e.to_string())?;
-        parsed.criteria = parsed
-            .criteria
-            .iter()
-            .map(|c| c.trim().to_string())
-            .collect();
-        if parsed.criteria.iter().any(|c| c.is_empty()) {
-            return Err("a criterion can't be empty".into());
-        }
-        if parsed
-            .criteria
-            .iter()
-            .any(|c| c.chars().any(char::is_control))
-        {
-            return Err("each criterion is one line, with no line breaks".into());
+        parsed.criteria = clean_criteria(&parsed.criteria)?;
+        for repo in &mut parsed.repos {
+            repo.criteria = clean_criteria(&repo.criteria)?;
         }
         parsed.notes = parsed
             .notes
@@ -216,7 +239,10 @@ impl RefineData {
                 Err("a vague verdict needs notes saying what is missing".into())
             }
             RefineVerdict::Vague => Ok(parsed),
-            _ if parsed.criteria.is_empty() => {
+            _ if parsed.criteria.is_empty()
+                && (parsed.repos.is_empty()
+                    || parsed.repos.iter().any(|r| r.criteria.is_empty())) =>
+            {
                 Err("write at least one acceptance criterion".into())
             }
             _ => Ok(parsed),
@@ -235,9 +261,26 @@ static REFINE_DATA: LazyLock<InputValidator> = LazyLock::new(|| {
                 "maxItems": MAX_CRITERIA,
                 "items": { "type": "string", "maxLength": MAX_CRITERION_CHARS },
             },
+            "repos": {
+                "type": "array",
+                "maxItems": MAX_REPOS,
+                "items": {
+                    "type": "object",
+                    "required": ["repo", "criteria"],
+                    "properties": {
+                        "repo": { "type": "string", "maxLength": MAX_REPO_NAME_CHARS },
+                        "criteria": {
+                            "type": "array",
+                            "maxItems": MAX_CRITERIA,
+                            "items": { "type": "string", "maxLength": MAX_CRITERION_CHARS },
+                        },
+                    },
+                    "propertyNames": { "enum": ["repo", "criteria"] },
+                },
+            },
             "notes": { "type": "string", "maxLength": MAX_REFINE_NOTES_CHARS },
         },
-        "propertyNames": { "enum": ["verdict", "criteria", "notes"] },
+        "propertyNames": { "enum": ["verdict", "criteria", "repos", "notes"] },
     }))
     .expect("the refine data schema compiles")
 });
@@ -303,6 +346,8 @@ pub fn step_status_after(outcome: StepOutcome) -> StepStatus {
 pub struct FactoryStep {
     pub id: Uuid,
     pub run_id: Uuid,
+    /// The ticket a build or PR review is for; `None` for a step of the plan.
+    pub ticket_id: Option<Uuid>,
     pub kind: String,
     pub status: StepStatus,
     /// What the session reported. Null until it reports, and on a step the
@@ -330,9 +375,12 @@ pub struct FactoryStep {
 pub struct BoundStep {
     pub id: Uuid,
     pub run_id: Uuid,
+    /// As [`FactoryStep::ticket_id`].
+    pub ticket_id: Option<Uuid>,
     pub kind: StepKind,
     pub status: StepStatus,
-    /// The run's repo was private when queued. Unknown counts as public.
+    /// The repo the step is in was private when queued, or for the planner,
+    /// every repo of its run. Unknown counts as public.
     pub private_repo: bool,
 }
 
@@ -343,7 +391,7 @@ pub fn agent_session_key(workspace_id: Uuid) -> String {
     format!("{AGENT_SESSION_PREFIX}{workspace_id}")
 }
 
-/// Locks a run's row and its ticket's for the rest of the transaction and
+/// Locks a run's row and its tickets' for the rest of the transaction and
 /// returns the run's status. Taken first by every transaction that changes a
 /// run or ticket and its step: a step or event row's foreign key also locks
 /// the run, so a transaction that took the ticket first could deadlock.
@@ -352,7 +400,7 @@ pub async fn lock_run(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Opt
         .bind(run_id)
         .fetch_optional(&mut *conn)
         .await?;
-    sqlx::query("SELECT 1 FROM factory_tickets WHERE run_id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM factory_tickets WHERE run_id = $1 ORDER BY id FOR UPDATE")
         .bind(run_id)
         .execute(conn)
         .await?;
@@ -398,28 +446,34 @@ pub async fn start_step(
 
 /// The live step `session_key` is bound to.
 pub async fn bound_step(db: &PgPool, session_key: &str) -> sqlx::Result<Option<BoundStep>> {
-    let row: Option<(Uuid, Uuid, String, StepStatus, Option<bool>)> = sqlx::query_as(
-        "SELECT s.id, s.run_id, s.kind, s.status, f.repo_private
-         FROM factory_steps s JOIN factory_runs f ON f.id = s.run_id
+    type Row = (Uuid, Uuid, Option<Uuid>, String, StepStatus, Option<bool>);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT s.id, s.run_id, s.ticket_id, s.kind, s.status,
+                (SELECT bool_and(COALESCE(t.repo_private, false)) FROM factory_tickets t
+                 WHERE t.run_id = s.run_id AND (s.ticket_id IS NULL OR t.id = s.ticket_id))
+         FROM factory_steps s
          WHERE s.session_key = $1 AND s.status IN ('running', 'waiting')",
     )
     .bind(session_key)
     .fetch_optional(db)
     .await?;
-    Ok(row.and_then(|(id, run_id, kind, status, private)| {
-        StepKind::parse(&kind).map(|kind| BoundStep {
-            id,
-            run_id,
-            kind,
-            status,
-            private_repo: private == Some(true),
-        })
-    }))
+    Ok(
+        row.and_then(|(id, run_id, ticket_id, kind, status, private)| {
+            StepKind::parse(&kind).map(|kind| BoundStep {
+                id,
+                run_id,
+                ticket_id,
+                kind,
+                status,
+                private_repo: private == Some(true),
+            })
+        }),
+    )
 }
 
 /// Whether any of `workspace_ids` is the planning or build workspace of a run
-/// still in flight (building, or shipping its PR), and if so whether every
-/// such run's repo is known to be private. A planner's terminal keeps its
+/// still in flight (building, or shipping its PRs), and if so whether every
+/// repo such a workspace holds is known to be private. A planner's terminal keeps its
 /// session between steps (at gate A, in review), and a builder's while its
 /// PR ships, so their tool limits follow the run, not only a live step.
 pub async fn in_flight_run_workspace(
@@ -430,7 +484,7 @@ pub async fn in_flight_run_workspace(
         return Ok(None);
     }
     let private: Vec<Option<bool>> = sqlx::query_scalar(
-        "SELECT f.repo_private FROM factory_runs f JOIN factory_tickets t ON t.run_id = f.id
+        "SELECT t.repo_private FROM factory_runs f JOIN factory_tickets t ON t.run_id = f.id
          WHERE f.status IN ('building', 'pr_open')
            AND (f.planning_workspace_id = ANY($1) OR t.workspace_id = ANY($1))",
     )
@@ -479,21 +533,42 @@ pub async fn steps_for_runs(db: &PgPool, run_ids: &[Uuid]) -> sqlx::Result<Vec<F
         .await
 }
 
-/// Ends a run's live step with `status`. Code settling a step leaves
+/// Ends every live step of a run with `status`. Code settling a step leaves
 /// `outcome` alone and adds `summary` only when the session wrote none.
-pub async fn end_live_step(
+pub async fn end_run_steps(
     conn: &mut PgConnection,
     run_id: Uuid,
     status: StepStatus,
     summary: Option<&str>,
 ) -> sqlx::Result<()> {
+    end_steps(conn, Some(run_id), None, status, summary).await
+}
+
+/// [`end_run_steps`] for one ticket's live step.
+pub async fn end_ticket_step(
+    conn: &mut PgConnection,
+    ticket_id: Uuid,
+    status: StepStatus,
+    summary: Option<&str>,
+) -> sqlx::Result<()> {
+    end_steps(conn, None, Some(ticket_id), status, summary).await
+}
+
+async fn end_steps(
+    conn: &mut PgConnection,
+    run_id: Option<Uuid>,
+    ticket_id: Option<Uuid>,
+    status: StepStatus,
+    summary: Option<&str>,
+) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE factory_steps
-         SET status = $2, summary = COALESCE(summary, $3),
+         SET status = $3, summary = COALESCE(summary, $4),
              finished_at = now(), updated_at = now()
-         WHERE run_id = $1 AND status IN ('running', 'waiting')",
+         WHERE (run_id = $1 OR ticket_id = $2) AND status IN ('running', 'waiting')",
     )
     .bind(run_id)
+    .bind(ticket_id)
     .bind(status)
     .bind(summary)
     .execute(conn)
@@ -664,12 +739,20 @@ mod tests {
                 .is_ok()
         );
         assert!(RefineData::parse(&json!({ "verdict": "vague" })).is_err());
+        let repos = RefineData::parse(&json!({
+            "verdict": "complete",
+            "repos": [{ "repo": "o/a", "criteria": [" x "] }, { "repo": "o/b", "criteria": ["y"] }],
+        }))
+        .unwrap();
+        assert_eq!(repos.repos[0].criteria, ["x"]);
         let bad = [
             json!({ "verdict": "complete", "criteria": ["two\nlines"] }),
             json!({ "verdict": "complete", "criteria": ["  "] }),
             json!({ "verdict": "maybe", "criteria": ["x"] }),
             json!({ "verdict": "complete", "criteria": ["x"], "extra": 1 }),
             json!({ "verdict": "complete", "criteria": vec!["x"; MAX_CRITERIA + 1] }),
+            json!({ "verdict": "complete", "repos": [{ "repo": "o/a", "criteria": [] }] }),
+            json!({ "verdict": "complete", "repos": [{ "repo": "o/a", "criteria": ["a\nb"] }] }),
         ];
         for data in bad {
             assert!(RefineData::parse(&data).is_err(), "{data} was accepted");

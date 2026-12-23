@@ -60,7 +60,8 @@ use super::report::ticket;
 use super::requests::{
     AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FIX_AGAIN_OPTION,
     FactoryRequest, NewRunRequest, REVIEW_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose,
-    SHIP_AS_IS_OPTION, answer_pool, choose_one_of, insert_run_request, record_answer, ring_for,
+    SHIP_AS_IS_OPTION, answer_pool, choose_one_of, insert_run_request, lock_run_of, record_answer,
+    ring_for,
 };
 use super::review_run::{
     ALLOWED_TOOLS, ATTEMPTS_PER_ROUND, Attempt, DISALLOWED_TOOLS, EndedStep, HEAD_MOVED, Review,
@@ -71,8 +72,8 @@ use super::review_run::{
 use super::ship::hand_off;
 use super::steps::{StepKind, StepStatus, start_step};
 use super::store::{
-    FactoryRun, Stage, clear_request_bells, fail_run_in, get_run, lock_and_get_run,
-    pass_pr_review_in, record_event, set_stage,
+    FactoryRun, Stage, back_to_build, clear_request_bells, fail_ticket_in, get_ticket_run,
+    lock_and_get_ticket_run, pass_pr_review_in, record_ticket_event,
 };
 use crate::AppState;
 use crate::factory_lines::DEFAULT_FIX_ROUNDS;
@@ -102,6 +103,7 @@ pub const BUILD_WORKSPACE_GONE: &str = "The build workspace is gone, so the PR c
 pub struct PrReview {
     pub id: Uuid,
     pub run_id: Uuid,
+    pub ticket_id: Uuid,
     pub step_id: Uuid,
     pub round: i32,
     pub pr_number: i32,
@@ -144,15 +146,15 @@ fn fix_rounds(run: &FactoryRun) -> i32 {
     i32::try_from(rounds).unwrap_or(i32::MAX)
 }
 
-/// Starts or settles the reviewer for every run in PR review.
+/// Starts or settles the reviewer for every ticket in PR review.
 pub(super) async fn advance_all(state: &AppState, db: &PgPool) -> sqlx::Result<()> {
     let ids: Vec<Uuid> =
-        sqlx::query_scalar("SELECT run_id FROM factory_tickets WHERE status = 'pr_review'")
+        sqlx::query_scalar("SELECT id FROM factory_tickets WHERE status = 'pr_review'")
             .fetch_all(db)
             .await?;
     for id in ids {
         if let Err(e) = advance(state, id).await {
-            tracing::warn!("[factory] couldn't move the PR review of run {id} on: {e}");
+            tracing::warn!("[factory] couldn't move the PR review of ticket {id} on: {e}");
         }
     }
     Ok(())
@@ -164,22 +166,22 @@ enum Due {
     Start { step_id: Uuid, workspace: Uuid },
 }
 
-/// Starts an attempt when the run's review step has none in flight, and
+/// Starts an attempt when the ticket's review step has none in flight, and
 /// settles one that ended. Safe to call any number of times.
-pub async fn advance(state: &AppState, run_id: Uuid) -> Result<(), String> {
+pub async fn advance(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
     // A failed start settles as a failed attempt, which may start another.
     // A head that moved starts a fresh step, so it gets a turn too.
     for _ in 0..ATTEMPTS_PER_ROUND + 2 {
-        match settle_latest_attempt(state, run_id)
+        match settle_latest_attempt(state, ticket_id)
             .await
             .map_err(|e| e.to_string())?
         {
             Due::Nothing => return Ok(()),
             Due::Start { step_id, workspace } => {
-                let Some(review_id) = claim_attempt(state, run_id, step_id).await? else {
+                let Some(review_id) = claim_attempt(state, ticket_id, step_id).await? else {
                     return Ok(());
                 };
-                if let Err(e) = launch(state, run_id, review_id, workspace).await {
+                if let Err(e) = launch(state, ticket_id, review_id, workspace).await {
                     tracing::warn!("[factory] couldn't start the PR reviewer: {e}");
                     let error = format!("couldn't start: {e}");
                     fail_attempt_row(state, Review::Pr, review_id, &error).await?;
@@ -205,25 +207,25 @@ struct CheckedHead {
 /// under the lock; this only decides whether GitHub is worth asking.
 async fn head_for_pending_pass(
     state: &AppState,
-    run_id: Uuid,
+    ticket_id: Uuid,
 ) -> sqlx::Result<Option<CheckedHead>> {
     let db = pool(state)?;
     let pending: Option<(Uuid, Option<Timestamp>)> = sqlx::query_as(
         "SELECT r.id, a.finished_at FROM factory_pr_reviews r
          JOIN factory_steps s ON s.id = r.step_id
          JOIN agent_runs a ON a.id = r.agent_run_id
-         WHERE r.run_id = $1 AND s.status IN ('running', 'waiting')
+         WHERE r.ticket_id = $1 AND s.status IN ('running', 'waiting')
            AND r.verdict IS NULL AND r.error IS NULL
            AND a.status = 'succeeded' AND a.result->>'verdict' = 'pass'
          ORDER BY r.created_at DESC, r.id DESC LIMIT 1",
     )
-    .bind(run_id)
+    .bind(ticket_id)
     .fetch_optional(db)
     .await?;
     let Some((attempt_id, passed_at)) = pending else {
         return Ok(None);
     };
-    let Some(run) = get_run(db, run_id).await? else {
+    let Some(run) = get_ticket_run(db, ticket_id).await? else {
         return Ok(None);
     };
     let head = match run.ticket.pr_number {
@@ -304,11 +306,11 @@ struct Read {
 /// and says whether a new one is due. Recovers what a server that died left
 /// behind: an attempt whose run never registered, one whose run outlived its
 /// timeout, and one marked failed but never settled.
-async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<Due> {
-    let checked = head_for_pending_pass(state, run_id).await?;
+async fn settle_latest_attempt(state: &AppState, ticket_id: Uuid) -> sqlx::Result<Due> {
+    let checked = head_for_pending_pass(state, ticket_id).await?;
     let db = pool(state)?;
     let mut tx = db.begin().await?;
-    let Some(run) = lock_and_get_run(&mut tx, run_id).await? else {
+    let Some(run) = lock_and_get_ticket_run(&mut tx, ticket_id).await? else {
         return Ok(Due::Nothing);
     };
     // A paused run waits with its result unsettled: settling could start a
@@ -317,16 +319,16 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
         return Ok(Due::Nothing);
     }
     let Some(workspace) = run.ticket.workspace_id else {
-        let cancelled = fail_run_in(&mut tx, run.id, BUILD_WORKSPACE_GONE)
+        let cancelled = fail_ticket_in(&mut tx, ticket_id, BUILD_WORKSPACE_GONE)
             .await?
             .unwrap_or_default();
         tx.commit().await?;
-        cancel_reviewer(state, run.id).await;
+        cancel_reviewer(state, &run).await;
         clear_request_bells(db, &cancelled).await;
         tick_soon(state);
         return Ok(Due::Nothing);
     };
-    let Some(step_id) = live_review_step(&mut tx, Review::Pr, run_id).await? else {
+    let Some(step_id) = live_review_step(&mut tx, Review::Pr, &run).await? else {
         // Held for the user after the reviewer failed twice or stayed
         // unresolved.
         return Ok(Due::Nothing);
@@ -415,7 +417,7 @@ async fn review_new_head(
         },
     )
     .await?;
-    record_event(&mut *tx, run.id, "pr_head_moved", None).await?;
+    record_ticket_event(&mut *tx, run, "pr_head_moved", None).await?;
     let step_id = start_step(
         &mut tx,
         run.id,
@@ -452,13 +454,13 @@ async fn answered_rounds(conn: &mut PgConnection, ticket_id: Uuid) -> sqlx::Resu
 /// one. `None` when the run moved on or an attempt is already in flight.
 async fn claim_attempt(
     state: &AppState,
-    run_id: Uuid,
+    ticket_id: Uuid,
     step_id: Uuid,
 ) -> Result<Option<Uuid>, String> {
     let db = pool(state).map_err(|e| e.to_string())?;
     let claimed = async {
         let mut tx = db.begin().await?;
-        let Some(run) = lock_and_get_run(&mut tx, run_id).await? else {
+        let Some(run) = lock_and_get_ticket_run(&mut tx, ticket_id).await? else {
             return Ok(None);
         };
         let Some(pr_number) = run.ticket.pr_number else {
@@ -466,7 +468,7 @@ async fn claim_attempt(
         };
         if run.status != "building"
             || run.stage() != Some(Stage::PrReview)
-            || live_review_step(&mut tx, Review::Pr, run_id).await? != Some(step_id)
+            || live_review_step(&mut tx, Review::Pr, &run).await? != Some(step_id)
             || attempt_in_flight(&mut tx, Review::Pr, step_id).await?
         {
             return Ok(None);
@@ -476,7 +478,7 @@ async fn claim_attempt(
             "INSERT INTO factory_pr_reviews (run_id, ticket_id, step_id, round, pr_number, criteria)
              VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         )
-        .bind(run_id)
+        .bind(run.id)
         .bind(run.ticket.id)
         .bind(step_id)
         .bind(round)
@@ -495,12 +497,12 @@ async fn claim_attempt(
 /// settles it when the run ends.
 async fn launch(
     state: &AppState,
-    run_id: Uuid,
+    ticket_id: Uuid,
     review_id: Uuid,
     workspace: Uuid,
 ) -> Result<(), String> {
     let db = pool(state).map_err(|e| e.to_string())?;
-    let run = super::store::get_run(db, run_id)
+    let run = super::store::get_ticket_run(db, ticket_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
@@ -560,8 +562,8 @@ async fn launch(
     .await
     .map_err(|e| e.to_string())?;
     if !head.node_id.is_empty() {
-        sqlx::query("UPDATE factory_tickets SET pr_node_id = $2 WHERE run_id = $1")
-            .bind(run_id)
+        sqlx::query("UPDATE factory_tickets SET pr_node_id = $2 WHERE id = $1")
+            .bind(ticket_id)
             .bind(&head.node_id)
             .execute(db)
             .await
@@ -584,7 +586,7 @@ async fn launch(
     );
     let options = ClaudeRunOptions {
         kind: PR_REVIEW_RUN_KIND.into(),
-        target_key: format!("factory-run:{run_id}"),
+        target_key: format!("factory-run:{}", run.build_key()),
         cwd: context
             .path()
             .join(EXPORT_DIR)
@@ -604,7 +606,7 @@ async fn launch(
         finish_output: None,
         plugins: Vec::new(),
         timeout: PR_REVIEW_TIMEOUT,
-        meta: json!({ "factoryRunId": run_id, "prReviewId": review_id }),
+        meta: json!({ "factoryRunId": run.id, "prReviewId": review_id }),
     };
     let handle = start_claude_run(state, options, RunDeps::default()).await?;
     // The attempt may have been closed while the run started (the run was
@@ -620,7 +622,7 @@ async fn launch(
     tokio::spawn(async move {
         let _ = handle.done.await;
         drop(context);
-        advance_boxed(state, run_id).await;
+        advance_boxed(state, ticket_id).await;
     });
     Ok(())
 }
@@ -664,10 +666,10 @@ async fn secret_flag(
 
 /// [`advance`] behind a named future type, so a run that ends can settle
 /// itself: `advance` starts runs, and a future can't contain itself.
-fn advance_boxed(state: AppState, run_id: Uuid) -> BoxFuture<'static, ()> {
+fn advance_boxed(state: AppState, ticket_id: Uuid) -> BoxFuture<'static, ()> {
     Box::pin(async move {
-        if let Err(e) = advance(&state, run_id).await {
-            tracing::warn!("[factory] couldn't settle the PR review of run {run_id}: {e}");
+        if let Err(e) = advance(&state, ticket_id).await {
+            tracing::warn!("[factory] couldn't settle the PR review of ticket {ticket_id}: {e}");
         }
     })
 }
@@ -728,27 +730,21 @@ async fn settle_answer(
         },
     )
     .await?;
-    record_event(
-        &mut *tx,
-        run.id,
-        "pr_reviewed",
-        Some(answer.verdict.as_str()),
-    )
-    .await?;
+    record_ticket_event(&mut *tx, run, "pr_reviewed", Some(answer.verdict.as_str())).await?;
 
     let needs_person = answer.needs_human || ctx.app_flag.is_some();
     let fix = answer.verdict == PrVerdict::Fix;
     if !needs_person && !fix {
-        if !pass_pr_review_in(&mut tx, run.id).await? {
+        if !pass_pr_review_in(&mut tx, run.ticket.id).await? {
             return Ok(());
         }
         tx.commit().await?;
-        hand_off_and_notify(state, run.id).await;
+        hand_off_and_notify(state, run.ticket.id).await;
         return Ok(());
     }
     // Round N's fix is the Nth send-back, so N rounds allow N send-backs.
     if fix && !needs_person && ctx.attempt.round <= fix_rounds(run) {
-        if !set_stage(&mut tx, run.id, Stage::PrReview, Stage::Build).await? {
+        if !back_to_build(&mut tx, run).await? {
             return Ok(());
         }
         start_step(
@@ -772,7 +768,7 @@ async fn settle_answer(
         } else {
             "not delivered"
         };
-        if let Err(e) = record_event(db, run.id, "pr_sent_back", Some(detail)).await {
+        if let Err(e) = record_ticket_event(db, run, "pr_sent_back", Some(detail)).await {
             tracing::warn!("[factory] couldn't record the PR reviewer's send-back: {e}");
         }
         return Ok(());
@@ -863,9 +859,9 @@ fn unresolved_request(
 /// After a run's review passed: its PR goes to a ship stream, which tells
 /// the user it is ready. A failed hand-off is logged: the tick hands off a
 /// `pr_open` run with no stream on its next pass.
-async fn hand_off_and_notify(state: &AppState, run_id: Uuid) {
-    if let Err(e) = hand_off(state, run_id).await {
-        tracing::warn!("[factory] couldn't hand run {run_id}'s PR to a ship stream: {e}");
+async fn hand_off_and_notify(state: &AppState, ticket_id: Uuid) {
+    if let Err(e) = hand_off(state, ticket_id).await {
+        tracing::warn!("[factory] couldn't hand ticket {ticket_id}'s PR to a ship stream: {e}");
     }
     tick_soon(state);
 }
@@ -936,16 +932,16 @@ async fn settle_failure(
     Ok(Due::Nothing)
 }
 
-/// For a run that ended: closes its reviewer attempts in flight and stops
+/// For a ticket that ended: closes its reviewer attempts in flight and stops
 /// their runs here.
-pub async fn cancel_reviewer(state: &AppState, run_id: Uuid) {
-    cancel_attempts(state, Review::Pr, run_id).await;
+pub async fn cancel_reviewer(state: &AppState, run: &FactoryRun) {
+    cancel_attempts(state, Review::Pr, run).await;
     let Ok(db) = pool(state) else {
         return;
     };
     let attempts: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM factory_pr_reviews WHERE run_id = $1")
-            .bind(run_id)
+        sqlx::query_scalar("SELECT id FROM factory_pr_reviews WHERE ticket_id = $1")
+            .bind(run.ticket.id)
             .fetch_all(db)
             .await
             .unwrap_or_default();
@@ -983,9 +979,7 @@ async fn take_answer(
     via: AnswerVia,
     choice: &str,
 ) -> Result<FactoryRun, AnswerError> {
-    let run = lock_and_get_run(tx, request.run_id)
-        .await?
-        .ok_or(AnswerError::NotFound)?;
+    let run = lock_run_of(tx, request).await?;
     if !record_answer(tx, request.id, text, Some(choice), via).await? {
         return Err(AnswerError::Closed);
     }
@@ -1044,7 +1038,7 @@ async fn fix_again(
             "the build workspace is gone, so nothing can fix the PR; fail the run instead".into(),
         ));
     };
-    if !set_stage(&mut tx, run.id, Stage::PrReview, Stage::Build).await? {
+    if !back_to_build(&mut tx, &run).await? {
         return Err(AnswerError::Closed);
     }
     start_step(
@@ -1078,12 +1072,12 @@ async fn ship_as_is(
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
     let run = take_answer(&mut tx, request, text, via, SHIP_AS_IS_OPTION).await?;
-    if !pass_pr_review_in(&mut tx, run.id).await? {
+    if !pass_pr_review_in(&mut tx, run.ticket.id).await? {
         return Err(AnswerError::Closed);
     }
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
-    hand_off_and_notify(state, run.id).await;
+    hand_off_and_notify(state, run.ticket.id).await;
     Ok(Answered::Shipped)
 }
 

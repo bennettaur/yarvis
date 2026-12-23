@@ -36,6 +36,8 @@ export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "fai
 export interface FactoryStep {
   id: string;
   runId: string;
+  /** The ticket it builds or reviews; null for planning, which is the run's. */
+  ticketId?: string | null;
   kind: FactoryStepKind;
   status: FactoryStepStatus;
   /** Null until the session reports, and on a step the app settled. */
@@ -108,6 +110,7 @@ export interface PrFinding {
 export interface PrReview {
   id: string;
   runId: string;
+  ticketId?: string;
   stepId: string;
   /** Counts the reviews since the user last chose Fix again. */
   round: number;
@@ -180,6 +183,8 @@ export interface FactoryRequestOption {
 export interface FactoryRequest {
   id: string;
   runId: string;
+  /** The ticket it is about; null for one about the whole run. */
+  ticketId?: string | null;
   stepId: string | null;
   /** `gate` is run gate A: the user approves the criteria before the build. */
   kind: "question" | "escalation" | "gate";
@@ -231,10 +236,16 @@ export interface FactoryTicket {
   repoOwner: string;
   repoName: string;
   status: FactoryTicketStatus;
+  /** The criteria this repo's PR has to meet. */
+  criteria: string[];
   workspaceId: string | null;
   prNumber: number | null;
   prUrl: string | null;
   shipStage: ShipStage | null;
+  /** Why it failed. */
+  error: string | null;
+  /** The user built this repo's part again, so a later ticket stands in for it. */
+  replaced: boolean;
 }
 
 export interface FactoryRun {
@@ -309,8 +320,19 @@ export interface FactoryRun {
   criteriaReviews: CriteriaReview[];
   /** The PR reviewer's attempts, oldest first. */
   prReviews: PrReview[];
-  /** Exactly one per run. The run's own PR and build fields are this ticket's. */
+  /** One per repo of the run, and any that were built again. The run's own PR
+   *  and build fields are its first ticket's. */
   tickets: FactoryTicket[];
+}
+
+/** The run's tickets, without those a later one stands in for. */
+export function currentTickets(run: Pick<FactoryRun, "tickets">): FactoryTicket[] {
+  return run.tickets.filter((t) => !t.replaced);
+}
+
+/** Whether the run builds in several repos, so what it shows is per ticket. */
+export function hasManyTickets(run: Pick<FactoryRun, "tickets">): boolean {
+  return currentTickets(run).length > 1;
 }
 
 /** Whether a run is paused. `pausedAt` outlives a run that went on to ship
@@ -330,6 +352,8 @@ export const NOTE_SAVED =
 export interface FactoryEvent {
   id: string;
   runId: string;
+  /** The ticket it is about; null for one about the whole run. */
+  ticketId?: string | null;
   kind: string;
   detail: string | null;
   createdAt: string;
@@ -373,11 +397,16 @@ export async function listFactoryRuns(): Promise<FactoryRun[]> {
 
 /**
  * A run's ticket in a few words: `widget#7`, or `widget description 1a2b3c4d`
- * (the run's short id, as bell items name it) when it has no issue.
+ * (the run's short id, as bell items name it) when it has no issue. A run in
+ * several repos names each.
  */
 export function ticketRef(
-  run: Pick<FactoryRun, "id" | "repoName" | "sourceKind" | "sourceNumber">,
+  run: Pick<FactoryRun, "id" | "repoName" | "sourceKind" | "sourceNumber" | "tickets">,
 ): string {
+  if (hasManyTickets(run)) {
+    const repos = currentTickets(run).map((t) => t.repoName);
+    return `${repos.join(" + ")} description ${run.id.slice(0, 8)}`;
+  }
   return run.sourceKind === "description"
     ? `${run.repoName} description ${run.id.slice(0, 8)}`
     : `${run.repoName}#${run.sourceNumber}`;
@@ -395,6 +424,14 @@ export async function enqueueFactoryRun(
 
 export async function cancelFactoryRun(id: string): Promise<void> {
   await request(`/api/factory/runs/${encodeURIComponent(id)}/cancel`, "POST");
+}
+
+/** Builds a failed or closed ticket of a run with several repos again. */
+export async function retryFactoryTicket(runId: string, ticketId: string): Promise<void> {
+  await request(
+    `/api/factory/runs/${encodeURIComponent(runId)}/tickets/${encodeURIComponent(ticketId)}/retry`,
+    "POST",
+  );
 }
 
 export async function moveFactoryRun(id: string, direction: "up" | "down"): Promise<boolean> {
