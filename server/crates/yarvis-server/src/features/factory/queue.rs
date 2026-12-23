@@ -8,7 +8,7 @@ use yarvis_forge::github::GithubClient;
 use super::config::get_factory_config;
 use super::engine::tick_soon;
 use super::feeder::file_start_request;
-use super::lines::current_lines;
+use super::lines::{DEFAULT_LINE_ID, current_lines, default_line};
 use super::notes::send_step_message_with;
 use super::protocol::RESUMED_PUBLISH;
 use super::protocol::send_to_session;
@@ -60,6 +60,10 @@ pub struct QueueDescription<'a> {
     /// Where the description came from, such as a feeder's source. A source
     /// that already has a live run is refused.
     pub source_key: Option<&'a str>,
+    /// The shaping run whose plan this builds, and the criteria the user
+    /// accepted with it.
+    pub shaping_run_id: Option<Uuid>,
+    pub accepted: Option<&'a [String]>,
     /// The line's priority when `None`.
     pub priority: Option<i32>,
 }
@@ -111,7 +115,19 @@ pub async fn queue_description(
         .await?
         .ok_or_else(|| QueueError::Refused("repo not found".into()))?;
     let github = github_client(state).await.map_err(QueueError::Internal)?;
-    let run = enqueue_description(state, github.as_ref(), &line, &repo, &copy, priority).await?;
+    let repo_private = match &github {
+        Some(github) => repo_privacy(github, &repo).await,
+        None => None,
+    };
+    let run = NewRun {
+        shaping_run_id: input.shaping_run_id,
+        accepted: input.accepted,
+        ..description_run(&line, &repo, &copy, priority, repo_private)
+    };
+    let run = enqueue_new(state, &run, || {
+        "that source already has a run queued, building or shipping its PR".into()
+    })
+    .await?;
     tick_soon(state);
     Ok(run)
 }
@@ -134,6 +150,8 @@ pub(super) async fn requeue_description(
             title: &ended.source_title,
             body: &ended.source_body,
             source_key: ended.source_key.as_deref(),
+            shaping_run_id: ended.shaping_run_id,
+            accepted: ended.criteria_accepted.then(|| ended.criteria()),
             priority: None,
         },
     )
@@ -142,12 +160,17 @@ pub(super) async fn requeue_description(
 
 /// The line named `line_id` as it is now, if it builds in `repo_id`, and
 /// the priority a run queued on it gets.
-fn line_for(
+pub(super) fn line_for(
     state: &AppState,
     line_id: &str,
     repo_id: Uuid,
     priority: Option<i32>,
 ) -> Result<(FactoryLine, i32), QueueError> {
+    if line_id == DEFAULT_LINE_ID {
+        let line = default_line(state, repo_id).map_err(QueueError::Refused)?;
+        let priority = priority.unwrap_or_else(|| line.priority.run_priority());
+        return Ok((line, clamped(priority)));
+    }
     let lines = current_lines(state);
     if lines.is_empty() {
         return Err(QueueError::Refused(
@@ -165,18 +188,17 @@ fn line_for(
             line.name
         )));
     }
-    // Held to the range the line priorities map onto, so a request can't jump
-    // every line's queue.
-    let priority = priority.map_or_else(
-        || line.priority.run_priority(),
-        |p| {
-            p.clamp(
-                LinePriority::Low.run_priority(),
-                LinePriority::Urgent.run_priority(),
-            )
-        },
-    );
-    Ok((line, priority))
+    let priority = priority.unwrap_or_else(|| line.priority.run_priority());
+    Ok((line, clamped(priority)))
+}
+
+/// Holds a priority to the range the line priorities map onto, so a request
+/// can't jump every line's queue.
+fn clamped(priority: i32) -> i32 {
+    priority.clamp(
+        LinePriority::Low.run_priority(),
+        LinePriority::Urgent.run_priority(),
+    )
 }
 
 /// Copies an open issue and queues it on `line`. The caller has checked that
@@ -267,21 +289,16 @@ impl<'a> DescriptionCopy<'a> {
     }
 }
 
-/// Queues a checked description on `line`. The caller has checked that the
-/// line builds in `repo`.
-pub(super) async fn enqueue_description(
-    state: &AppState,
-    github: Option<&GithubClient>,
-    line: &FactoryLine,
+/// The row for a checked description on `line`. The caller has checked that
+/// the line builds in `repo`.
+pub(super) fn description_run<'a>(
+    line: &'a FactoryLine,
     repo: &Repo,
-    copy: &DescriptionCopy<'_>,
+    copy: &DescriptionCopy<'a>,
     priority: i32,
-) -> Result<FactoryRun, QueueError> {
-    let repo_private = match github {
-        Some(github) => repo_privacy(github, repo).await,
-        None => None,
-    };
-    let run = NewRun {
+    repo_private: Option<bool>,
+) -> NewRun<'a> {
+    NewRun {
         repo_id: repo.id,
         source_kind: SOURCE_DESCRIPTION,
         source_number: None,
@@ -293,17 +310,15 @@ pub(super) async fn enqueue_description(
         line,
         repo_private,
         fed: None,
-    };
-    enqueue_new(state, &run, || {
-        "that source already has a run queued, building or shipping its PR".into()
-    })
-    .await
+        shaping_run_id: None,
+        accepted: None,
+    }
 }
 
 /// Whether the repo is private, snapshotted so a builder on a public repo is
 /// kept from the user's memories. A failed read leaves it unknown, which
 /// counts as public.
-async fn repo_privacy(github: &GithubClient, repo: &Repo) -> Option<bool> {
+pub(super) async fn repo_privacy(github: &GithubClient, repo: &Repo) -> Option<bool> {
     match github.repo_is_private(&repo.owner, &repo.repo).await {
         Ok(private) => private,
         Err(e) => {
@@ -341,6 +356,8 @@ pub(super) async fn enqueue_copy(
         line,
         repo_private: repo_privacy(github, repo).await,
         fed,
+        shaping_run_id: None,
+        accepted: None,
     };
     enqueue_new(state, &run, || {
         format!("issue #{number} is already queued, building or shipping its PR")

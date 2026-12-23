@@ -13,7 +13,7 @@ Work that isn't a ticket yet starts with [shaping](#shape-an-idea).
 ## Shape an idea
 
 Shaping turns an idea into requirements you agree with. It needs no line and
-no repo, and you don't have to build what comes out of it.
+no repo. You can have the factory build the result, or just keep it.
 
 On the **Factory** page, under **Shape an idea**, pick how to start, give it a
 title, say what you have in mind and press **Start**:
@@ -50,6 +50,53 @@ If Yarvis can't be reached to check, you are asked. This covers Claude Code's
 WebFetch tool only, so another agent you start in the workspace isn't checked.
 Commands like `curl` and your MCP servers go through your own approvals.
 Yarvis keeps the URLs you typed, not the rest of the prompt.
+
+### Build what you shaped
+
+When you're happy with the requirements, ask the session to write the plan. It
+keeps it in `docs/plan.json`: the repos that need a change, and the acceptance
+criteria each one has to meet. Then press **Build it**.
+
+You review everything the builds will use, and can change it:
+
+- the title, which names each build and its PR;
+- the line. **Default** is built in and takes any repo. It builds one run at a
+  time, has the criteria checked, and never merges on its own. Your own lines are
+  offered when they build in every repo of the plan;
+- each repo, with its criteria. You can drop one;
+- for a repo that isn't in Yarvis yet, its clone URL and the notes builders
+  follow as your own instructions;
+- the requirements, as raw text. To change these, go back to the session or
+  use **Edit**, then review again.
+
+The page points out what a rendered page would hide: comments, collapsed
+sections, invisible characters, and links that go somewhere other than they
+say.
+
+**Accept and build** registers the new repos and queues one build per repo. A
+new repo is cloned when its first build starts, from the URL you accepted. If a
+folder is already where that clone would go, nothing is registered and you're
+told where it is. A repo Yarvis already has keeps its settings.
+
+If the session changed the doc or the plan while you were reviewing, accepting
+is refused. **Load the latest** shows the new version.
+
+Accepting approves the criteria, so the build doesn't ask you about them again
+and its planner can't change them on its own. If the criteria checker finds a
+problem, you decide. If the planner is blocked and you write back, it may
+rewrite the criteria to match, and your line's gate then applies. Every build gets the whole doc, fenced
+as text to read and not as instructions, and builds only its own criteria.
+
+The run's page links to the builds. The session stays open, so you can carry on
+shaping. A plan has one build at a time in each repo.
+
+The factory can only build in GitHub repos so far, and a clone URL can't hold a
+password. A device needs the admin permission to accept a plan, as it does to
+change repo settings. A setup script isn't part of
+the plan, because it runs outside the sandbox: add it to the repo in Settings.
+A build that starts before you do runs without one.
+
+### Finish a shaping run
 
 **Finish** ends the session and deletes its workspace, clones included. The
 doc stays on the run's page. You can also archive the workspace yourself, but
@@ -1237,7 +1284,8 @@ Click a card to open the run's page. It shows:
 - **Tell the run something**, a box for a note to the run (see
   [Pausing a run and leaving it a note](#pausing-a-run-and-leaving-it-a-note));
 - the requests waiting on you, answered there as on the Factory page;
-- the acceptance criteria, labelled as the planner's;
+- the acceptance criteria, labelled as the planner's unless you accepted them
+  with a shaped plan;
 - each step with its outcome, its summary, and **Open workspace** for the
   workspace it ran in;
 - each round of the criteria checker and the PR reviewer, labelled as theirs;
@@ -1405,7 +1453,7 @@ Only the Yarvis instance that runs background workers starts builds. See
 The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
-- building from a shaped requirements doc. For now you take the doc from there;
+- one build that spans several repos. A shaped plan makes a build per repo;
 - feeding tickets in from a tracker other than GitHub;
 - breaking a ticket refine found too big into smaller ones, and review steps
   between them;

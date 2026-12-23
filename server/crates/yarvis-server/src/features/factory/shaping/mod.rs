@@ -6,6 +6,7 @@
 //! The doc is a file the session writes in its workspace. The run row gets a
 //! copy when the workspace is archived, which is what ends a run.
 
+pub mod plan;
 pub mod routes;
 pub mod web_fetch;
 
@@ -219,14 +220,19 @@ pub async fn read_doc(run: &ShapingRun) -> ShapingDoc {
 }
 
 async fn read_doc_file(root: &str) -> ShapingDoc {
+    read_session_file(root, DOC_PATH).await
+}
+
+/// A text file the session keeps in its workspace, at `file`.
+async fn read_session_file(root: &str, file: &'static str) -> ShapingDoc {
     let problem = |why: &str| ShapingDoc {
         problem: Some(why.to_string()),
         ..ShapingDoc::default()
     };
-    let path = Path::new(root).join(DOC_PATH);
+    let path = Path::new(root).join(file);
     let root = root.to_string();
     let read =
-        tokio::task::spawn_blocking(move || read_worktree_file(Path::new(&root), DOC_PATH)).await;
+        tokio::task::spawn_blocking(move || read_worktree_file(Path::new(&root), file)).await;
     match read {
         Ok(Ok(file)) => match file.unreadable {
             // Postgres can't store a NUL.
@@ -412,9 +418,35 @@ edits. Give it these sections:
 - **Repos and services**: what the work touches. For each repo, its clone URL
   and whether you cloned it here.
 
-When the user is happy with it, tell them they can finish the run on the
-Factory page. That deletes this workspace and keeps the doc.
-"
+## The plan
+
+When the user is happy with the doc, ask whether they want Yarvis's factory to
+build it. If they do, write `{plan}`:
+
+```json
+{{
+  \"title\": \"One line naming the work\",
+  \"repos\": [
+    {{
+      \"cloneUrl\": \"the repo's clone URL\",
+      \"criteria\": [\"The acceptance criteria this repo has to meet\"],
+      \"buildAndTest\": \"How to build and test it, from what you read there\",
+      \"tooling\": \"Anything else a builder there should know\"
+    }}
+  ]
+}}
+```
+
+List each GitHub repo that needs a change, once. Every acceptance criterion in
+the doc belongs to at least one repo, and each is one line that can be checked
+in that repo alone. Leave out `buildAndTest` and `tooling` when you don't know.
+Keep the plan in step with the doc. Then tell the user to press **Build it** on
+this run's page, where they review the doc and the plan and can change them.
+
+If they don't want it built, tell them they can press **Finish**. That deletes
+this workspace and keeps the doc.
+",
+        plan = plan::PLAN_PATH,
     )
 }
 

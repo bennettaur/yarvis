@@ -23,9 +23,9 @@ use super::criteria_review::cancel_checker;
 use super::engine::{Started, tick_soon};
 use super::notes::{brief_with_notes, notes_started, send_step_message};
 use super::protocol::{
-    NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP, NEXT_AFTER_VAGUE, NO_LONGER_LIVE,
-    OPEN_QUESTION_BLOCKS_DONE, PLANNER_PREAMBLE, planner_steps, refine_again_message,
-    send_back_message, ticket_heading,
+    ACCEPTED_IS_NEVER_VAGUE, NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP, NEXT_AFTER_VAGUE,
+    NO_LONGER_LIVE, OPEN_QUESTION_BLOCKS_DONE, PLANNER_PREAMBLE, accepted_criteria_steps,
+    planner_steps, refine_again_message, send_back_message, ticket_heading,
 };
 use super::report::{ReportError, lock_live, ticket};
 use super::requests::{
@@ -85,7 +85,12 @@ impl RefineSettings {
     pub(super) fn of(run: &FactoryRun) -> Self {
         match run.line() {
             Some(line) => Self {
-                max_question_rounds: line.max_question_rounds,
+                // The user settled the plan before accepting it.
+                max_question_rounds: if run.criteria_accepted {
+                    0
+                } else {
+                    line.max_question_rounds
+                },
                 on_vague: line.on_vague,
                 gate_a: line.gate_a,
                 criteria_review: line.criteria_review,
@@ -194,7 +199,11 @@ Title: {title}
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),
-        steps = planner_steps(question_rounds),
+        steps = if run.criteria_accepted {
+            accepted_criteria_steps(&fence.fence_text(&numbered(run.criteria())))
+        } else {
+            planner_steps(question_rounds)
+        },
     )
 }
 
@@ -220,12 +229,20 @@ pub(super) async fn report_refine_done(
     {
         return Err(ReportError::Caller(OPEN_QUESTION_BLOCKS_DONE.into()));
     }
+    if run.criteria_accepted && refined.verdict == RefineVerdict::Vague {
+        return Err(ReportError::Caller(ACCEPTED_IS_NEVER_VAGUE.into()));
+    }
     if !record_report(&mut tx, report).await? {
         return Err(ReportError::Caller(NO_LONGER_LIVE.into()));
     }
     let result = RefineResult {
         verdict: refined.verdict,
-        criteria: &refined.criteria,
+        // The planner can't change what the user accepted.
+        criteria: if run.criteria_accepted {
+            run.criteria()
+        } else {
+            &refined.criteria
+        },
         notes: refined.notes.as_deref(),
     };
     record_refine_result(&mut tx, run.id, &result).await?;
@@ -360,9 +377,12 @@ pub(super) async fn gate_or_build(
     reason: &GateReason,
     step_id: Option<Uuid>,
 ) -> sqlx::Result<Option<Next>> {
-    let ask = reason.forces_gate() || RefineSettings::of(run).gate_a == GateMode::Ask;
+    // Accepting the plan was gate A for its criteria.
+    let ask = reason.forces_gate()
+        || (!run.criteria_accepted && RefineSettings::of(run).gate_a == GateMode::Ask);
     if !ask {
         let by = match reason {
+            _ if run.criteria_accepted => GateAPassedBy::User,
             GateReason::Line => GateAPassedBy::Auto,
             _ => GateAPassedBy::AutoAfterChecker,
         };
@@ -441,6 +461,15 @@ fn vague_options() -> Vec<RequestOption> {
     ]
 }
 
+/// Criteria as a numbered list, one per line.
+fn numbered(criteria: &[String]) -> String {
+    criteria
+        .iter()
+        .enumerate()
+        .map(|(i, criterion)| format!("{}. {criterion}\n", i + 1))
+        .collect()
+}
+
 /// The gate's body: the planner's verdict, criteria and notes. Shown labelled
 /// as the planner's words.
 fn gate_body(refined: &RefineResult<'_>) -> String {
@@ -448,9 +477,7 @@ fn gate_body(refined: &RefineResult<'_>) -> String {
         "Verdict: {}\n\nAcceptance criteria:\n",
         refined.verdict.as_str()
     );
-    for (i, criterion) in refined.criteria.iter().enumerate() {
-        body.push_str(&format!("{}. {criterion}\n", i + 1));
-    }
+    body.push_str(&numbered(refined.criteria));
     if let Some(notes) = refined.notes {
         body.push_str(&format!("\nNotes: {notes}\n"));
     }
@@ -561,6 +588,11 @@ async fn refine_again(
     if !in_refine {
         return Err(AnswerError::Closed);
     }
+    // The user asked for different criteria, so the planner may write them.
+    sqlx::query("UPDATE factory_runs SET criteria_accepted = false WHERE id = $1")
+        .bind(run.id)
+        .execute(&mut *tx)
+        .await?;
     start_step(&mut tx, run.id, StepKind::Refine, planning).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;

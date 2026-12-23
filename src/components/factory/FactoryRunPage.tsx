@@ -50,7 +50,9 @@ function Criteria({ run }: { run: FactoryRun }) {
         <p className="text-zinc-400">{GATE_A_PASSED_BY[run.gateAPassedBy]}</p>
       ) : null}
       <p className="text-zinc-500">
-        Acceptance criteria, as the planner wrote them
+        {run.criteriaAccepted
+          ? "Acceptance criteria, as you accepted them with the plan"
+          : "Acceptance criteria, as the planner wrote them"}
         {run.refineVerdict ? ` (it judged the ticket ${VERDICT_LABEL[run.refineVerdict]})` : ""}:
       </p>
       {criteria.length > 0 ? (

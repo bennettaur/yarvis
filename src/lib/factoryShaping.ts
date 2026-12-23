@@ -29,6 +29,35 @@ export interface ShapingDoc {
   problem: string | null;
 }
 
+/** One repo's part of a plan. */
+export interface RepoPlan {
+  cloneUrl: string;
+  criteria: string[];
+  /** Playbook text for a repo that isn't registered yet. */
+  buildAndTest: string;
+  tooling: string;
+}
+
+/** Everything the user reviews before accepting a plan. */
+export interface PlanReview {
+  /** Names exactly this version. Null when there is no doc to build. */
+  hash: string | null;
+  doc: string | null;
+  title: string;
+  /** `registered` is the `owner/name` of a repo Yarvis already has. */
+  repos: (RepoPlan & { registered: string | null })[];
+  /** `repos` is null for the built-in line, which builds in any repo. */
+  lines: { id: string; name: string; repos: string[] | null }[];
+  problem: string | null;
+}
+
+/** A build run started from a plan. */
+export interface PlanBuild {
+  id: string;
+  repo: string;
+  status: string;
+}
+
 export const SHAPING_CACHE_KEYS = {
   runs: "factory:shaping",
   run: (id: string) => `factory:shaping:${id}`,
@@ -54,7 +83,15 @@ export const startShapingRun = async (input: { kind: ShapingKind; title: string;
   (await request<{ run: ShapingRun }>(BASE, "POST", input)).run;
 
 export const getShapingRun = (id: string) =>
-  request<{ run: ShapingRun; doc: ShapingDoc }>(runPath(id));
+  request<{ run: ShapingRun; doc: ShapingDoc; builds: PlanBuild[] }>(runPath(id));
+
+export const getShapingPlan = (id: string) => request<PlanReview>(`${runPath(id)}/plan`);
+
+/** Starts a build per repo. Refused when the plan is no longer version `hash`. */
+export const acceptShapingPlan = (
+  id: string,
+  plan: { hash: string; title: string; lineId: string; repos: RepoPlan[] },
+) => request<{ builds: PlanBuild[] }>(`${runPath(id)}/accept`, "POST", plan);
 
 export const saveShapingDoc = (id: string, content: string, hash: string) =>
   request<{ hash: string }>(`${runPath(id)}/doc`, "PUT", { content, hash });
