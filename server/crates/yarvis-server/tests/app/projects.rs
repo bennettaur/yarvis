@@ -8,6 +8,8 @@ use yarvis_server::features::projects::*;
 use yarvis_server::features::tasks::{NewTask, TaskScope, create_task};
 use yarvis_server::features::todos::Priority;
 
+use yarvis_server::features::todos::{NewTodo, create_todo};
+
 use crate::common::features::Api;
 
 const MISSING: &str = "00000000-0000-4000-8000-000000000000";
@@ -283,6 +285,12 @@ async fn reads_a_project_with_its_items_and_the_users_open_tasks_for_it() {
     create_task(api.db(), NewTask::new("unrelated", TaskScope::Daily))
         .await
         .unwrap();
+    let yarviss = NewTodo {
+        title: "chase the review".into(),
+        project_id: Some(project.id),
+        ..NewTodo::default()
+    };
+    create_todo(api.db(), yarviss).await.unwrap();
 
     let overview = project_overview(api.db(), project.id)
         .await

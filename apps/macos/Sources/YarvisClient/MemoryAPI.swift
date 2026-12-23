@@ -1,7 +1,7 @@
 import Foundation
 
 /// The Memory page's routes: memories, the activity log, the assistant's
-/// todos, its artifacts and the projects it tracks.
+/// artifacts and the projects it tracks.
 extension YarvisClient {
     // MARK: Memories
 
@@ -58,22 +58,6 @@ extension YarvisClient {
         if let search, !search.isEmpty { params.append("q=\(encodeQueryValue(search))") }
         params += ["limit=\(limit)", "offset=\(offset)"]
         return try await get(ListPage<EventRecord>.self, Self.sidecar("/api/events?\(params.joined(separator: "&"))"))
-    }
-
-    // MARK: Agent todos
-
-    public func agentTodos(statuses: [TodoStatus]) async throws -> [AgentTodo] {
-        let query = statuses.map { "status=\($0.rawValue)" }.joined(separator: "&")
-        return try await get([AgentTodo].self, Self.sidecar("/api/todos\(query.isEmpty ? "" : "?\(query)")"))
-    }
-
-    public func setAgentTodoStatus(id: String, _ status: TodoStatus) async throws {
-        try await send("PATCH", Self.sidecar("/api/todos/\(encodePathSegment(id))"),
-                       body: .object(["status": .string(status.rawValue)]))
-    }
-
-    public func deleteAgentTodo(id: String) async throws {
-        try await send("DELETE", Self.sidecar("/api/todos/\(encodePathSegment(id))"))
     }
 
     // MARK: Artifacts

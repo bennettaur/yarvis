@@ -115,6 +115,7 @@ async fn workspace_service(api: &Api, name: &str, repo_ids: Vec<Uuid>) -> servic
             factory_app_builder: false,
             factory_builder_isolation: None,
             code_in_container: false,
+            shaping: false,
         },
     )
     .await
@@ -1081,6 +1082,7 @@ async fn create_err(api: &Api, name: &str, repo_ids: Vec<Uuid>) -> String {
             factory_app_builder: false,
             factory_builder_isolation: None,
             code_in_container: false,
+            shaping: false,
         },
     )
     .await

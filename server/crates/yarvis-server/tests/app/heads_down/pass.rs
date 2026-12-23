@@ -33,9 +33,11 @@ use yarvis_server::features::scheduled_tasks::service::{
     ScheduleTaskInput, list_pending_wakes, schedule_task,
 };
 use yarvis_server::features::work_streams::service::{
-    CreateStreamInput, WatchFields, create_stream, get_stream,
+    CreateStreamInput, LinkToStreamInput, WatchFields, create_stream, get_stream, link_to_stream,
 };
-use yarvis_server::features::work_streams::types::WorkStreamStatus;
+use yarvis_server::features::work_streams::types::{
+    PrProvider, WorkStreamLinkRef, WorkStreamStatus,
+};
 
 use uuid::Uuid;
 
@@ -1206,6 +1208,17 @@ mod a_heads_down_pass {
         )
         .await
         .unwrap();
+        let pr = "https://github.com/acme/billing/pull/40";
+        link_to_stream(
+            db,
+            due.id,
+            LinkToStreamInput::new(WorkStreamLinkRef::Pr {
+                provider: PrProvider::Github,
+                url: pr.into(),
+            }),
+        )
+        .await
+        .unwrap();
         let model = PassModel::new(vec![
             parts(vec![
                 call_part(
@@ -1231,6 +1244,7 @@ mod a_heads_down_pass {
 
         let prompt = model.prompt(0);
         assert!(prompt.contains(&format!("- [{}]", due.id)), "{prompt}");
+        assert!(prompt.contains(&format!("PR {pr}")), "{prompt}");
         assert!(!prompt.contains(&format!("- [{}]", expired.id)));
         let status = |id| async move { get_stream(db, id).await.unwrap().unwrap().stream.status };
         assert_eq!(status(expired.id).await, WorkStreamStatus::Dropped);

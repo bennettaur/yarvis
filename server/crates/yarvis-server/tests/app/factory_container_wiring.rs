@@ -55,6 +55,7 @@ async fn container_workspace(api: &Api, repo: Uuid) -> service::Workspace {
                 yarvis_server::factory_lines::BuilderIsolation::Container,
             ),
             code_in_container: true,
+            shaping: false,
         },
     )
     .await

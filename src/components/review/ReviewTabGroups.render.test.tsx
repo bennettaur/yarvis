@@ -9,6 +9,7 @@ import ReviewTabGroups, { tabPanelId } from "./ReviewTabGroups";
 import {
   closeTab,
   emptyLayout,
+  focusTab,
   moveActiveToOtherGroup,
   openTab,
   type TabLayout,
@@ -69,5 +70,21 @@ describe("ReviewTabGroups", () => {
     await act(async () => change((l) => closeTab(l, "reviewers:a")));
     expect(panel("reviewers:b")).toBe(survivor);
     expect(survivor?.isConnected).toBe(true);
+  });
+
+  it("keeps a hidden tab's body mounted", async () => {
+    primeCache(prDetailKey(ref(1)), { reviewers: [] } as unknown as PrDetail);
+    primeCache(prDetailKey(ref(2)), { reviewers: [] } as unknown as PrDetail);
+    const initial = [
+      { kind: "reviewers" as const, prId: "a" },
+      { kind: "reviewers" as const, prId: "b" },
+    ].reduce((l, spec) => openTab(l, spec), emptyLayout());
+    const mounted = await mountForInteraction(createElement(Harness, { initial }));
+    unmount = mounted.unmount;
+    const body = () => mounted.host.querySelector(`#${tabPanelId("reviewers:b")}`)?.firstChild;
+    const before = body();
+    expect(before).toBeTruthy();
+    await act(async () => change((l) => focusTab(l, "reviewers:a")));
+    expect(body()).toBe(before);
   });
 });

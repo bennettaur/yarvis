@@ -565,6 +565,23 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(try sent(id2).body == .object(["sections": .object(["risk": .object(["effort": .string("high")])])]))
     }
 
+    @Test func savesHowManyPrsReviewPrepKeepsReady() async throws {
+        let (c, id) = client(200, #"{"maxConcurrentVerifications":2,"maxReady":8}"#)
+        #expect(try await c.saveReviewPrepConfig(ReviewPrepConfig(maxReady: 8)).maxReady == 8)
+        let r = try sent(id)
+        #expect(r.method == "PATCH" && r.path == "/api/sidecar/api/review-prep/config")
+        #expect(r.body == .object(["maxReady": .number(8)]))
+    }
+
+    @Test func thePrsReadyLimitFollowsTheServers() {
+        #expect(PrSettingsRules.commitMaxReady("5", saved: 5) == nil)
+        #expect(PrSettingsRules.commitMaxReady(" 50 ", saved: 5) == .success(50))
+        for raw in ["0", "51", "2.5", ""] {
+            #expect(PrSettingsRules.commitMaxReady(raw, saved: 5)
+                == .failure(.init(message: "PRs ready at once must be a whole number from 1 to 50.")))
+        }
+    }
+
     @Test func mutationNumbersFollowTheServersLimits() {
         let saved = MutationTestingConfig.defaults
         #expect(PrSettingsRules.commit("12", .maxMutants, saved: saved) == nil)

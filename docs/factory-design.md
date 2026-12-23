@@ -236,10 +236,10 @@ Yarvis yet. The doc's list of repos says which ones it cloned and which are
 registered.
 
 Registering happens when you accept the plan. A clone the session made is
-only for reading. Registering clones the repo fresh, from the accepted URL and
-base branch, into a folder that must not exist yet, and records the commit. It
-never adopts a folder the session wrote. A build always works in a registered
-repo's own workspace.
+only for reading. Registering takes the accepted URL, and is refused if the
+folder the clone would go in already exists. The first build clones it, on the
+remote's default branch. A build always works in a registered repo's own
+workspace.
 
 The session's clones are deleted when its workspace is archived, and neither
 they nor the typed URLs go into a config export.
@@ -270,7 +270,7 @@ You can export it as markdown.
   target differs from their text called out, since the rendered page can hide
   those;
 - each repo to register, drafted by the session (clone URL with its owner or
-  organization shown plainly, clone path, base branch, and playbook text such
+  organization shown plainly, and playbook text such
   as `buildAndTest` and `tooling`, shown the same raw way), which you can edit
   or drop;
 - the line to build on;
@@ -291,18 +291,19 @@ This is the boundary between a session you watch and work that runs
 unattended, so a few rules apply to what crosses it:
 
 - **The exact version.** The session keeps running while you review, so the
-  page sends back a hash of the exact plan it showed: the doc, the repo drafts
-  and the line. The server refuses the accept if any of it changed since, and
+  page sends back a hash of the doc and the repo drafts it showed, along with
+  the repos, criteria and line you settled on. The server refuses the accept if any of it changed since, and
   the build run starts from a copy of that version, as the feeder copies a
   ticket's text. A later edit needs a new accept.
-- **Findings stay fenced.** The requirements and criteria reach the build run
-  as your words. The findings quote web pages, other people's tickets and
-  code, so they reach it fenced with a per-request nonce, like ticket text.
+- **The doc stays fenced.** It quotes web pages, other people's tickets and
+  code, so the whole doc reaches the build run fenced with a per-request nonce,
+  like ticket text. The criteria are fenced too, and the planner is told you
+  accepted them.
 - **Repo settings are yours once accepted.** Yarvis follows playbook text as
   your own words (see [Per-repo configuration](#per-repo-configuration)), which
-  is why it is part of what you review. A draft setup script is shown but
-  never saved for you, since it runs unsandboxed in every build workspace: you
-  type it yourself, or leave it empty. Once registered, a repo's skills,
+  is why it is part of what you review. A setup script isn't part of the plan,
+  since it runs unsandboxed in every build workspace: you add it in Settings.
+  Once registered, a repo's skills,
   agents and `CLAUDE.md` load in the build sessions that work on it, and the
   review says so.
 
@@ -318,9 +319,8 @@ Building needs a line and registered repos, and the hand-off fills in what's
 missing instead of failing:
 
 - A repo the doc names that isn't registered is in the plan you accept.
-- With no line to pick, the run goes on the built-in **default** line (see
-  [Lines](#lines)). The session can suggest a line in the plan, and you pick
-  it when you accept.
+- You pick the line when you accept. The built-in **default** line (see
+  [Lines](#lines)) is always there to pick.
 - A registered repo with empty playbook keys still builds. The builder gets
   the doc's findings for that repo, fenced, and asks you when it is stuck.
 
@@ -1068,8 +1068,8 @@ either with the same code plus a WebAuthn wrapper.
    token that can edit the repo's rulesets or environments, which an owner's
    classic `repo` token can.
 
-The server side of steps 2 to 4 and the Action are built. No client can sign
-yet, and the status isn't required until the setup in
+The server side of steps 2 to 4, the Action and the web UI are built. The Mac
+and Android apps can't sign yet, and the status isn't required until the setup in
 [development.md](development.md#signed-approvals) is done.
 
 Factory PRs: one needs a signature only on a repo set to require one

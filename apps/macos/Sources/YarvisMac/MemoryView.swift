@@ -1,8 +1,8 @@
 import SwiftUI
 import YarvisClient
 
-/// The Memory page: a tab strip over the memories, activity log, agent
-/// todos, artifacts and projects.
+/// The Memory page: a tab strip over the memories, activity log,
+/// artifacts and projects.
 struct MemoryView: View {
     @Bindable var model: MemoryModel
 
@@ -17,7 +17,6 @@ struct MemoryView: View {
             switch model.tab {
             case .memories: MemoryLibraryView(model: model.library)
             case .events: MemoryEventsView(model: model.events)
-            case .todos: AgentTodosView(model: model.todos)
             case .artifacts: MemoryArtifactsView(model: model.artifacts)
             case .projects: MemoryProjectsView(model: model.projects)
             }

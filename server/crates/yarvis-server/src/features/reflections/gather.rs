@@ -16,7 +16,9 @@ use yarvis_llm::error::redact_secrets;
 
 use crate::AppState;
 use crate::features::github::github_client;
+use crate::features::revert_investigation::service::finished_write_ups;
 use crate::features::review_workspaces::checklist::stored_report_for;
+use crate::features::review_workspaces::drafts::{ReviewDraft, decided_drafts_since};
 use crate::features::review_workspaces::feedback::{FeedbackSince, ReportFeedback, feedback_since};
 use crate::features::review_workspaces::verification::CHECK_SECTIONS;
 use crate::features::review_workspaces::verification::report::Report;
@@ -35,6 +37,10 @@ const MAX_FEEDBACK: i64 = 120;
 /// The report's own text is only context for the user's verdict, so it is
 /// kept short.
 const FEEDBACK_ITEM_CHARS: usize = 300;
+const MAX_DRAFTS: i64 = 60;
+const MAX_ROOT_CAUSES: i64 = 5;
+/// Room for a whole write-up, since its last section says what has to change.
+const ROOT_CAUSE_CHARS: usize = 12_000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Flag {
@@ -127,9 +133,16 @@ pub struct ReflectionWindow {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftOutcome {
-    pub ref_key: String,
-    pub path: Option<String>,
-    pub line: Option<i64>,
+    pub pr: String,
+    /// Which part of the report the draft came from.
+    pub label: String,
+    pub path: String,
+    pub line: i32,
+    pub title: String,
+    /// The comment as drafted.
+    pub body: String,
+    /// The user's wording, when they changed it.
+    pub edited_body: Option<String>,
     /// `accepted`, `edited` or `dropped`.
     pub outcome: String,
 }
@@ -137,6 +150,8 @@ pub struct DraftOutcome {
 /// A root-cause write-up from a revert investigation.
 #[derive(Debug, Clone, Serialize)]
 pub struct RootCauseNote {
+    /// The PR that was reverted.
+    pub pr: String,
     pub title: String,
     pub text: String,
 }
@@ -150,7 +165,7 @@ pub struct ReviewReflection {
     pub unmatched_comments: usize,
     /// Verified PRs only: flags with no comment of the user's near them.
     pub flags_without_comment: usize,
-    /// Empty until draft outcomes are recorded anywhere.
+    /// What the user did with drafted comments in the window, on any PR.
     pub draft_outcomes: Vec<DraftOutcome>,
     /// The user's item-by-item feedback on reports in the window, on any PR.
     pub report_feedback: Vec<ItemFeedback>,
@@ -165,7 +180,7 @@ pub struct GenerationReflection {
     pub prs: Vec<ReflectedPr>,
     pub unmatched_comments: usize,
     pub flags_without_comment: usize,
-    /// Empty until revert investigations record their write-ups anywhere.
+    /// The write-ups of revert investigations that finished in the window.
     pub root_causes: Vec<RootCauseNote>,
     pub unavailable: Vec<String>,
 }
@@ -364,14 +379,109 @@ async fn load_feedback(
             since.feedback.into_iter().map(item_feedback_of).collect()
         }
         Err(e) => {
-            tracing::error!(
-                "[reflection] could not read report feedback: {}",
-                redact_secrets(&e)
-            );
-            unavailable.push("report feedback".into());
+            note_failed_read("report feedback", &e, unavailable);
             Vec::new()
         }
     }
+}
+
+/// Logs a database read that failed and names what is missing from the result.
+fn note_failed_read(what: &str, error: &str, unavailable: &mut Vec<String>) {
+    tracing::error!(
+        "[reflection] could not read {what}: {}",
+        redact_secrets(error)
+    );
+    unavailable.push(what.into());
+}
+
+/// The drafted comments the user accepted, edited or dropped since `from`,
+/// newest first.
+async fn load_draft_outcomes(
+    state: &AppState,
+    from: DateTime<Utc>,
+    unavailable: &mut Vec<String>,
+) -> Vec<DraftOutcome> {
+    let loaded = match state.db.pool() {
+        Ok(db) => decided_drafts_since(db, Timestamp(from), MAX_DRAFTS + 1)
+            .await
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    let mut drafts = match loaded {
+        Ok(drafts) => drafts,
+        Err(e) => {
+            note_failed_read("draft comments", &e, unavailable);
+            return Vec::new();
+        }
+    };
+    if drafts.len() as i64 > MAX_DRAFTS {
+        drafts.truncate(MAX_DRAFTS as usize);
+        unavailable.push("older draft comments (only the newest are read)".into());
+    }
+    drafts.into_iter().filter_map(draft_outcome_of).collect()
+}
+
+fn draft_outcome_of(draft: ReviewDraft) -> Option<DraftOutcome> {
+    let outcome = draft.outcome?;
+    Some(DraftOutcome {
+        pr: pr_label_of_ref_key(&draft.ref_key),
+        label: clip(&draft.label, FEEDBACK_ITEM_CHARS),
+        path: clip(&draft.path, FEEDBACK_ITEM_CHARS),
+        line: draft.line,
+        title: clip(&draft.title, FEEDBACK_ITEM_CHARS),
+        body: clip(&draft.body, COMMENT_CHARS),
+        // A draft that was edited and then dropped still holds the edit.
+        edited_body: draft
+            .edited_body
+            .filter(|_| outcome == "edited")
+            .map(|body| clip(&body, COMMENT_CHARS)),
+        outcome,
+    })
+}
+
+/// The write-ups of revert investigations that finished since `from`, newest
+/// first.
+async fn load_root_causes(
+    state: &AppState,
+    from: DateTime<Utc>,
+    unavailable: &mut Vec<String>,
+) -> Vec<RootCauseNote> {
+    let loaded = match state.db.pool() {
+        Ok(db) => finished_write_ups(db, Timestamp(from), MAX_ROOT_CAUSES + 1)
+            .await
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    let mut write_ups = match loaded {
+        Ok(write_ups) => write_ups,
+        Err(e) => {
+            note_failed_read("root causes", &e, unavailable);
+            return Vec::new();
+        }
+    };
+    if write_ups.len() as i64 > MAX_ROOT_CAUSES {
+        write_ups.truncate(MAX_ROOT_CAUSES as usize);
+        unavailable.push("older root causes (only the newest are read)".into());
+    }
+    let mut notes = Vec::new();
+    for write_up in write_ups {
+        let pr = pr_label(
+            &write_up.owner,
+            &write_up.repo,
+            write_up.original_number.into(),
+        );
+        match write_up.text {
+            Some(text) => notes.push(RootCauseNote {
+                pr,
+                title: clip(&write_up.original_title, FEEDBACK_ITEM_CHARS),
+                text: clip(&text, ROOT_CAUSE_CHARS),
+            }),
+            None => unavailable.push(format!(
+                "the root cause of {pr} (its file is gone or unreadable)"
+            )),
+        }
+    }
+    notes
 }
 
 /// The report's findings, claim gaps and risk concerns as flat flags.
@@ -537,12 +647,13 @@ pub async fn gather_review_reflection(
     let mut unavailable = Vec::new();
     let report_feedback = load_feedback(state, from, deps, &mut unavailable).await;
     let feedback_by_section = tally_feedback(&report_feedback);
+    let draft_outcomes = load_draft_outcomes(state, from, &mut unavailable).await;
     let mut reflection = ReviewReflection {
         window,
         prs: Vec::new(),
         unmatched_comments: 0,
         flags_without_comment: 0,
-        draft_outcomes: Vec::new(),
+        draft_outcomes,
         report_feedback,
         feedback_by_section,
         unavailable,
@@ -627,13 +738,15 @@ pub async fn gather_generation_reflection(
     deps: &ReflectionDeps,
 ) -> Result<GenerationReflection, String> {
     let (from, window) = window_of(deps.now(), days);
+    let mut unavailable = Vec::new();
+    let root_causes = load_root_causes(state, from, &mut unavailable).await;
     let mut reflection = GenerationReflection {
         window,
         prs: Vec::new(),
         unmatched_comments: 0,
         flags_without_comment: 0,
-        root_causes: Vec::new(),
-        unavailable: Vec::new(),
+        root_causes,
+        unavailable,
     };
     let Some(github) = deps.client(state).await? else {
         reflection.unavailable.push("github (not signed in)".into());
