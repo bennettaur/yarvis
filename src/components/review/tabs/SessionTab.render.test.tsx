@@ -7,7 +7,7 @@ import { resetPtyApi, stubPtyApi } from "../../../test/ptyApi";
 import { mountForInteraction, textOf, waitFor } from "../../../test/render";
 import { resetWorkspacesApi, stubWorkspacesApi } from "../../../test/workspacesApi";
 import ReviewTabGroups from "../ReviewTabGroups";
-import { emptyLayout, focusTab, openTab, type TabLayout } from "./tabLayout";
+import { emptyLayout, focusTab, openTab, rehomeSessions, type TabLayout } from "./tabLayout";
 import type { TabContext, TabSpec } from "./types";
 
 const ref = { provider: "github" as const, owner: "octo", repo: "repo", number: 7 };
@@ -160,7 +160,7 @@ async function mountTabs() {
     return createElement(ReviewTabGroups, {
       layout,
       onChange: setLayout,
-      contextFor: () => ctx,
+      contextFor: (prId) => (prId === "removed" ? null : ctx),
       ownerOf: () => null,
       showOwner: false,
       empty: null,
@@ -206,6 +206,34 @@ describe("SessionTab", () => {
     await act(async () => change((l) => focusTab(l, "session:yws")));
     await waitFor(() => attached.length === 2, "the terminal to attach again");
     expect(kills).toEqual([]);
+  });
+
+  /** The session tab's PR leaves the review workspace, and another PR takes the tab over. */
+  async function moveToAnotherPr() {
+    await act(async () => change((l) => openTab(l, { ...session, prId: "removed" })));
+    await act(async () => change((l) => rehomeSessions(l, [{ prId: "pr2", workspaceId: "yws" }])));
+  }
+
+  it("goes back to the same running session when the tab moves to another PR", async () => {
+    await mountTabs();
+    await waitFor(() => attached.length > 0, "the terminal to attach");
+    await moveToAnotherPr();
+    await waitFor(() => attached.length === 2 && listening === 1, "the terminal to attach again");
+    expect(new Set(attached)).toEqual(new Set(["ws-claude:yws"]));
+    expect(kills).toEqual([]);
+    expect(starts).toEqual([]);
+  });
+
+  it("doesn't start a stopped session when the tab moves to another PR", async () => {
+    live = false;
+    const host = await mountTabs();
+    await waitFor(() => buttonNamed(host, "Start session") !== undefined, "the offer");
+    const before = checks;
+    await moveToAnotherPr();
+    await waitFor(() => checks > before, "the moved tab's check");
+    await waitFor(() => buttonNamed(host, "Start session") !== undefined, "the offer again");
+    expect(starts).toEqual([]);
+    expect(attached).toEqual([]);
   });
 
   it("offers to start a session that isn't running, and starts it only when asked", async () => {

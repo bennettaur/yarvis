@@ -38,11 +38,11 @@ import {
   loadLayout,
   moveActiveToOtherGroup,
   openTab,
-  pruneTabs,
   saveLayout,
   type TabLayout,
 } from "./tabs/tabLayout";
 import { type StaticTabKind, type TabContext, type TabSpec, tabId } from "./tabs/types";
+import { usePrunedTabs } from "./usePrunedTabs";
 
 const DIFF_MODE_KEY = "yarvis.review.diffMode";
 
@@ -195,20 +195,8 @@ export default function ReviewWorkspaceView({
     return () => clearInterval(timer);
   }, [settling, refresh]);
 
-  // A PR removed elsewhere takes its tabs with it, and an empty layout opens on
-  // the first PR's description so there is always something to read at once.
-  const loaded = ws !== null;
+  usePrunedTabs(ws ? prs : null, layout, update);
   const prIds = prs.map((p) => p.id).join(",");
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on which PRs there are, not on every poll's fresh rows
-  useEffect(() => {
-    if (!loaded) return;
-    update((l) => {
-      const pruned = pruneTabs(l, new Set(prs.map((p) => p.id)));
-      const first = [...prs].sort((a, b) => a.position - b.position)[0];
-      const isEmpty = pruned.groups.every((g) => g.tabs.length === 0);
-      return isEmpty && first ? openTab(pruned, { kind: "description", prId: first.id }) : pruned;
-    });
-  }, [loaded, prIds, update]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-checked when the PRs change, since the one asked for may arrive late
   useEffect(() => {

@@ -165,6 +165,30 @@ private func open(_ specs: ReviewTabSpec...) -> ReviewTabLayout {
         #expect(ids(layout.pruning(keeping: [])) == [])
     }
 
+    @Test func holdsARemovedPrsSessionTabUntilItsWorkspaceIsLookedUp() {
+        let layout = open(desc("b"), .session(prId: "a", workspaceId: "w1", workspaceName: "Parser tabs"))
+        #expect(!layout.hasOrphanedSession(keeping: ["a", "b"]))
+        let pruned = layout.pruning(keeping: ["b"])
+        #expect(ids(pruned) == ["description:b", "session:w1"])
+        #expect(pruned.hasOrphanedSession(keeping: ["b"]))
+        #expect(ids(layout.pruning(keeping: [])) == [])
+    }
+
+    @Test func movesAnOrphanedSessionTabToTheFirstPrOnItsWorkspace() {
+        let layout = open(desc("b"), .session(prId: "a", workspaceId: "w1", workspaceName: "Parser tabs"))
+            .rehomingSessions(keeping: ["b", "c", "d"], workspaceByPr: ["b": "w2", "c": "w1", "d": "w1"])
+        #expect(ids(layout) == ["description:b", "session:w1"])
+        #expect(layout.activeTab?.id == "session:w1")
+        #expect(layout.activeTab?.prId == "c")
+    }
+
+    @Test func closesAnOrphanedSessionTabNoRemainingPrShares() {
+        let layout = open(.session(prId: "a", workspaceId: "w1", workspaceName: "Parser tabs"),
+                          .session(prId: "b", workspaceId: "w3", workspaceName: "Other"))
+            .rehomingSessions(keeping: ["b"], workspaceByPr: ["b": "w2"])
+        #expect(ids(layout) == ["session:w3"])
+    }
+
     @Test func foldsASplitWhoseGroupHeldOnlyTheRemovedPrsTabs() {
         let pruned = open(desc("a"), desc("b")).movingActiveToOtherGroup().pruning(keeping: ["a"])
         #expect(pruned.groups.count == 1)

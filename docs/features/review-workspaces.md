@@ -842,9 +842,11 @@ session runs, a green bar above it says it can edit files and run commands.
   opens if none is running.
 - Each connected workspace has one tab, so two PRs from the same workspace
   share it, and PRs from different workspaces get one each. Removing the PR you
-  last opened it from closes the tab.
+  last opened it from moves the tab to another PR from the same workspace, or
+  closes it when there is none. The session keeps running either way.
 - A terminal has one size at a time. When the session is also open in
-  another window or on another device, it takes the size of whichever one you typed in last.
+  another window or on another device, it takes the size of whichever one you
+  typed in last.
 
 A PR with no connected workspace doesn't have the button. Use **Start
 workspace** in the PR bar to make one (not for a PR from a fork).

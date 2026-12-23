@@ -216,6 +216,8 @@ public struct ReviewTabLayout: Sendable, Equatable {
     /// Drops the tabs of PRs no longer in the workspace. The Ask Claude tab
     /// is the workspace's, so it moves to a PR still there instead of closing
     /// with the one that opened it. `prIds` is in nav order; the first heirs it.
+    /// While PRs remain, a session tab stays: only a lookup can say whether one
+    /// of them shares its Yarvis workspace, and `rehomingSessions` takes the answer.
     public func pruning(keeping prIds: [String]) -> ReviewTabLayout {
         let keep = Set(prIds)
         var next = self
@@ -227,8 +229,32 @@ public struct ReviewTabLayout: Sendable, Equatable {
                 }
             }
         }
-        for tab in next.allTabs where !keep.contains(tab.prId) {
+        for tab in next.allTabs where !keep.contains(tab.prId) && (tab.kind != .session || prIds.isEmpty) {
             next = next.closing(tab.id)
+        }
+        return next
+    }
+
+    /// Whether a session tab was opened from a PR no longer in the workspace.
+    public func hasOrphanedSession(keeping prIds: [String]) -> Bool {
+        allTabs.contains { $0.kind == .session && !prIds.contains($0.prId) }
+    }
+
+    /// Moves each orphaned session tab to the first remaining PR connected to
+    /// the same Yarvis workspace, or closes it when there is none. `prIds` is
+    /// every PR still in the review workspace, in nav order.
+    public func rehomingSessions(keeping prIds: [String], workspaceByPr: [String: String]) -> ReviewTabLayout {
+        var next = self
+        for tab in allTabs where tab.kind == .session && !prIds.contains(tab.prId) {
+            guard let heir = prIds.first(where: { workspaceByPr[$0] == tab.sessionWorkspaceId }) else {
+                next = next.closing(tab.id)
+                continue
+            }
+            for g in next.groups.indices {
+                for t in next.groups[g].tabs.indices where next.groups[g].tabs[t].id == tab.id {
+                    next.groups[g].tabs[t].prId = heir
+                }
+            }
         }
         return next
     }

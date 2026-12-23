@@ -11,6 +11,7 @@ import {
   openTab,
   parseLayout,
   pruneTabs,
+  rehomeSessions,
   reorderInGroup,
   saveLayout,
   serializeLayout,
@@ -126,6 +127,24 @@ describe("openTab", () => {
       "session:w1",
       "session:w2",
     ]);
+  });
+
+  it("holds a removed PR's session tab until its workspace is looked up, unless no PR is left", () => {
+    const layout = open(desc("b"), session("a"));
+    expect(ids(pruneTabs(layout, new Set(["b"])))).toEqual(["description:b", "session:w1"]);
+    expect(ids(pruneTabs(layout, new Set()))).toEqual([]);
+  });
+
+  it("moves an orphaned session tab to the first PR on its workspace and leaves the rest", () => {
+    const layout = rehomeSessions(
+      open(session("a", "w1"), session("a", "w2"), session("b", "w3")),
+      [
+        { prId: "b", workspaceId: null },
+        { prId: "c", workspaceId: "w1" },
+        { prId: "d", workspaceId: "w1" },
+      ],
+    );
+    expect(layout.groups[0]!.tabs).toEqual([session("c", "w1"), session("b", "w3")]);
   });
 
   it("keeps one Claude tab for the workspace, whichever PR opens it", () => {
