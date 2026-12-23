@@ -681,7 +681,8 @@ the agent is done:
   its setup ran with your consent on this commit. Setup isn't sandboxed.
 - If the repo has no setup script, **without asking you first**. Ticking repo
   verification for such a repo is what allows it. They still don't run on a PR
-  whose code you declined to run.
+  whose code you declined to run, or when [review prep](#review-prep) started
+  the check: re-run it from the **Verification** tab to run them.
 - Always in a scratch copy of the checkout, inside a macOS sandbox. If the
   sandbox can't start or fails its startup check, nothing runs.
 - Only as one of the commands Yarvis knows: the test runners mutation testing
@@ -700,7 +701,8 @@ is listed with how it went, why, and the end of its output:
 - **Passed**: it exited with code 0, unless its output says it ran no tests.
   `npm test` and the like run the PR's own script, which the PR can change, so
   a pass is only as good as the PR's code.
-- **Failed**: it adds a finding of its own.
+- **Failed**: anything else, including one that was stopped or that ended the
+  run. It adds a finding of its own.
 - **Couldn't run**: a tool or package isn't installed, or it needed the
   network. Nothing is installed for a repo with no setup script, so expect
   this for one that needs its packages first. Yarvis reads it from output the
@@ -718,15 +720,21 @@ included. The sandbox stops it from:
 - reaching the network or looking up names, and reaching Yarvis, its
   database, or a local service that was listening when the commands started;
 - writing outside the scratch copy and a temp folder, which are deleted after;
-- reading your home folder, apart from your toolchains' folders without their
-  known credential files, or your other checkouts;
+- reading your home folder, apart from your toolchains' folders (without their
+  known credential files) and folders of yours on `PATH`, or your other review
+  checkouts;
 - using the keychain, opening apps, or starting background jobs.
 
-Commands run at low priority and end at a time limit. They are also stopped
-when they use most of the Mac's memory or its last free disk space, and
-anything they leave running is killed. The sandbox doesn't stop a PR from:
+Commands run at low priority. Each ends at a time limit (5 minutes, or
+`testTimeoutCapSeconds` in [settings](../configuration.md)), and all of a
+check's commands together at 30 minutes. They are also stopped
+when they use most of the Mac's memory or its last free disk space. Yarvis
+then kills what they left running, as far as it can find it. The sandbox doesn't stop a PR from:
 
 - using a lot of CPU until the time limit;
+- leaving a process running, if it tries hard to hide from that cleanup. Such
+  a process stays in the sandbox, but can use CPU and memory until you end it;
+- filling shared memory, which isn't counted and lasts until a restart;
 - reading files outside your home folder that your account can read, and
   toolchain configuration such as a secret under `[env]` in mise's
   `config.toml`;
@@ -1112,7 +1120,9 @@ its colour for as long as it stays in the workspace.
 
 ### Running the setup script
 
-Nothing from a PR runs on your machine until you say so. When the PR's repo
+A PR's setup script runs only when you say so. (Repo verification can run a
+PR's tests and linters in a sandbox without asking; see
+[Repo and playbook verification](#repo-and-playbook-verification).) When the PR's repo
 is registered and has a setup script, the PR's group in the nav says **Setup
 hasn't run · review the script…**. That opens a prompt showing the PR's author,
 its branch (with the fork's owner for a PR from a fork) and commit, and the
@@ -1187,7 +1197,8 @@ not verified, and the item says **Review prep needs your go-ahead**; run the
 checks from the workspace. A PR in a repo you haven't registered gets no
 workspace and no item: whoever asked for it is told, and it is left to you. Review prep never runs the repo's setup script, since that
 runs the PR's code: the item says so when there is one, and you run it from
-the workspace as usual. It posts nothing to the PR.
+the workspace as usual. On a repo with no setup script, it doesn't run repo
+verification's commands either. It posts nothing to the PR.
 
 The [review-prep routine](heads-down.md#routines) runs it for the PRs the
 `review-scout` specialist picks, and the assistant runs it when you ask it to

@@ -310,6 +310,7 @@ impl Env {
                     check_sandbox: Some(Arc::new(|_, _, _| Box::pin(async { Ok(()) }))),
                     kill_strays: Some(Arc::new(|_, _| Box::pin(async { Vec::new() }))),
                     make_temp_dir: None,
+                    preflight: Some(Arc::new(|| Ok(Vec::new()))),
                 },
                 config: Some(settings()),
                 ..MutationTestingDeps::default()
@@ -854,6 +855,21 @@ mod a_pass {
     }
 
     #[tokio::test]
+    async fn wont_run_a_build_or_a_linter() {
+        let env = Env::new().await;
+        let mut building = plan();
+        building["testCommands"][0]["argv"] = json!(["cargo", "build"]);
+        env.write_answers(&building, &findings());
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        let row = env.finished(&run_id(&body)).await;
+        let problem = row["execution"]["baselines"][0]["problem"].to_string();
+        assert!(problem.contains("is not an allowed test runner"), "{row}");
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    #[tokio::test]
     async fn skips_the_explanation_when_nothing_survives() {
         let env = Env::new().await;
         let mut only_m2 = plan();
@@ -1352,6 +1368,7 @@ mod repo_commands {
             workspace_id: p.ws.clone(),
             pr_id: p.pr.clone(),
             head_sha: head_sha.into(),
+            user_asked: true,
         }
     }
 
@@ -1518,6 +1535,45 @@ mod repo_commands {
     }
 
     #[tokio::test]
+    async fn runs_nothing_without_the_sandbox_and_blocks_the_ports_in_use() {
+        let (mut env, p) = without_setup_script().await;
+        env.mutation_deps().exec.preflight = Some(Arc::new(|| {
+            Err(SandboxError::Unavailable("sandbox-exec not found".into()))
+        }));
+        let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+        assert_eq!(results[0]["status"], "not-run", "{results:?}");
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+
+        env.mutation_deps().exec.preflight = Some(Arc::new(|| Ok(vec![51234])));
+        run_commands(&env, &p, &[&["bun", "test"]]).await;
+        let calls = env.runner.lock().unwrap().calls.clone();
+        assert!(calls[0].sandbox.extra_blocked_ports.contains(&51234));
+    }
+
+    #[tokio::test]
+    async fn runs_nothing_for_a_run_review_prep_started() {
+        let (env, p) = without_setup_script().await;
+        let run = CommandsRun {
+            user_asked: false,
+            ..commands_run(&p, &p.head_sha)
+        };
+        let results = run_repo_commands(
+            &env.api.state,
+            &run,
+            &[CommandRequest {
+                argv: vec!["bun".into(), "test".into()],
+                why: "AGENTS.md".into(),
+            }],
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        let result = json!(results[0]);
+        assert_eq!(result["status"], "not-run", "{result}");
+        assert!(result["reason"].as_str().unwrap().contains("review prep"));
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    #[tokio::test]
     async fn runs_nothing_once_the_user_declined_the_prs_code() {
         let (env, p) = without_setup_script().await;
         sqlx::query(
@@ -1619,9 +1675,11 @@ mod repo_commands {
                 })
             })
         }));
-        let argvs: &[&[&str]] = &[&["bun", "test"], &["bun", "run", "build"]];
+        let argvs: &[&[&str]] = &[&["bun", "test"], &["bun", "run", "build"], &["go", "vet"]];
         let results = run_commands(&env, &p, argvs).await;
         assert_eq!(results[0]["status"], "failed", "{results:?}");
-        assert_eq!(results[1]["status"], "not-run", "{results:?}");
+        // The one that ended the session isn't excused as never started.
+        assert_eq!(results[1]["status"], "failed", "{results:?}");
+        assert_eq!(results[2]["status"], "not-run", "{results:?}");
     }
 }

@@ -1011,7 +1011,7 @@ pub fn risk_fallback() -> Value {
 
 /// The repo check with the commands it asked for: each failed one is a
 /// medium finding of the server's own, and the status follows the findings.
-/// With none, a command that didn't run leaves the check `incomplete`, since
+/// With no findings, a command that didn't run leaves the check `incomplete`, since
 /// the PR's code can decide that a command couldn't run.
 pub fn with_command_results(
     check: &mut Map<String, Value>,

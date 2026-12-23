@@ -301,6 +301,28 @@ struct ReviewReportView: View {
 
     // MARK: Checks
 
+    @ViewBuilder private func repoVerifyDetails(_ check: RepoVerifyCheck) -> some View {
+        ForEach(Array((check.commands ?? []).enumerated()), id: \.offset) { _, c in
+            ReviewFold(title: "\(c.statusLabel) \(c.argv.joined(separator: " "))\(c.reason.map { " (\($0))" } ?? "")") {
+                if let why = c.why { Text(verbatim: why).font(.caption).foregroundStyle(.secondary) }
+                if let output = c.output, !output.isEmpty {
+                    ScrollView {
+                        Text(verbatim: output).font(.caption.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 190)
+                }
+            }
+        }
+        if let skipped = check.skipped, !skipped.isEmpty {
+            ReviewFold(title: "\(skipped.count) \(skipped.count == 1 ? "step" : "steps") left for you") {
+                ForEach(Array(skipped.enumerated()), id: \.offset) { _, s in
+                    Text(verbatim: "\(s.step) \(s.reason)").font(.caption).textSelection(.enabled)
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var checksSection: some View {
         let present = VerificationSections.checks.filter { report.check($0) != nil }
         if !present.isEmpty {
@@ -319,12 +341,7 @@ struct ReviewReportView: View {
                                                 findings: check.findings)
                         }
                     }
-                    if key == "repoVerify", let commands = report.repoVerify?.commands {
-                        ForEach(Array(commands.enumerated()), id: \.offset) { _, c in
-                            Text("\(c.statusLabel): \(c.argv.joined(separator: " "))\(c.reason.map { " (\($0))" } ?? "")")
-                                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                        }
-                    }
+                    if key == "repoVerify", let repo = report.repoVerify { repoVerifyDetails(repo) }
                     if key == "malice", let tripwires = report.malice?.tripwires, !tripwires.isEmpty {
                         let omitted = report.malice?.tripwiresOmitted ?? 0
                         ReviewFold(title: "\(tripwires.count + omitted) tripwire\(tripwires.count + omitted == 1 ? "" : "s") to confirm") {

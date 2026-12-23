@@ -344,7 +344,7 @@ pub fn sandbox_profile(
     let outbound_rules = ports.chunks(PORTS_PER_RULE).map(|chunk| {
         let filters: Vec<String> = chunk
             .iter()
-            .map(|port| format!("(remote ip \"localhost:{port}\")"))
+            .map(|port| format!("(remote tcp \"localhost:{port}\")"))
             .collect();
         format!("(allow network-outbound {})", filters.join(" "))
     });
@@ -618,8 +618,8 @@ pub fn assert_sandbox_available() -> Result<(), SandboxError> {
 }
 
 /// The session helper is what sweeps up after a command and enforces the
-/// memory and disk limits, so a run nobody agreed to first needs it, not the
-/// sandbox-per-command fallback.
+/// memory and disk limits. Repo verification may run unasked, so the
+/// sandbox-per-command fallback isn't enough for it.
 pub fn assert_session_helper_available() -> Result<(), SandboxError> {
     assert_sandbox_available()?;
     if !Path::new(PERL).exists() {
@@ -699,7 +699,7 @@ fn limit_resources(process_limit: Option<u64>) {
 struct UsageLimits {
     memory_kb: u64,
     /// Free space that must remain on the disk the copy is on.
-    disk_floor: u64,
+    disk_floor_bytes: u64,
 }
 
 /// Free space a session leaves alone, unless less than twice this is free.
@@ -732,10 +732,10 @@ fn physical_memory_kb() -> Option<u64> {
 }
 
 impl UsageLimits {
-    fn for_disk(path: &Path) -> Self {
+    fn for_run_in(path: &Path) -> Self {
         Self {
             memory_kb: physical_memory_kb().map_or(u64::MAX, |kb| kb / 4 * 3),
-            disk_floor: free_disk(path).map_or(0, |free| DISK_FLOOR.min(free / 2)),
+            disk_floor_bytes: free_disk(path).map_or(0, |free| DISK_FLOOR.min(free / 2)),
         }
     }
 
@@ -743,7 +743,7 @@ impl UsageLimits {
         if memory_kb > self.memory_kb {
             return Some("it was stopped for using too much memory".into());
         }
-        if free.is_some_and(|free| free < self.disk_floor) {
+        if free.is_some_and(|free| free < self.disk_floor_bytes) {
             return Some("it was stopped because the disk was filling up".into());
         }
         None
@@ -1410,13 +1410,22 @@ impl SandboxSession {
 /// Starts one sandboxed helper for a pass, so the profile is compiled once.
 /// Returns once the helper is running, so the first command's timeout doesn't
 /// also have to cover the compile. Falls back to a sandbox per command
-/// ([`run_sandboxed`]) when perl is missing; the protection is the same either
-/// way, only slower. Errs with [`SandboxError::Unavailable`] when the helper
+/// ([`run_sandboxed`]) when perl is missing: the same profile, but no memory
+/// or disk limits and a weaker cleanup. Errs with [`SandboxError::Unavailable`] when the helper
 /// dies or doesn't answer before it is ready.
 pub async fn open_sandbox_session(
     cwd: &Path,
     temp_dir: &Path,
     paths: &SandboxPaths,
+) -> Result<SandboxSession, SandboxError> {
+    open_limited_session(cwd, temp_dir, paths, UsageLimits::for_run_in(temp_dir)).await
+}
+
+async fn open_limited_session(
+    cwd: &Path,
+    temp_dir: &Path,
+    paths: &SandboxPaths,
+    limits: UsageLimits,
 ) -> Result<SandboxSession, SandboxError> {
     assert_sandbox_available()?;
     if !Path::new(PERL).exists() {
@@ -1459,7 +1468,7 @@ pub async fn open_sandbox_session(
         broken: Mutex::default(),
         ready: Mutex::new(Some(ready_tx)),
         members: Mutex::default(),
-        limits: UsageLimits::for_disk(temp_dir),
+        limits,
         over_limit: Mutex::default(),
         running: AtomicUsize::new(0),
         poller: Mutex::default(),

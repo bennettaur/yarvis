@@ -130,11 +130,11 @@ fn the_profile_denies_by_default_and_opens_only_what_tests_need() {
     let profile = sandbox_profile(&paths, &f.cwd, &f.temp_dir).unwrap();
     assert!(profile.contains("(deny default)"));
     assert!(profile.contains("(deny file-link)"));
-    assert!(profile.contains("(remote ip \"localhost:49152\")"));
-    assert!(profile.contains("(remote ip \"localhost:65535\")"));
-    assert!(!profile.contains("(remote ip \"localhost:50000\")"));
-    assert!(!profile.contains("(remote ip \"localhost:5432\")"));
-    assert!(!profile.contains("(remote ip \"localhost:*\")"));
+    assert!(profile.contains("(remote tcp \"localhost:49152\")"));
+    assert!(profile.contains("(remote tcp \"localhost:65535\")"));
+    assert!(!profile.contains("(remote tcp \"localhost:50000\")"));
+    assert!(!profile.contains("(remote tcp \"localhost:5432\")"));
+    assert!(!profile.contains("(remote tcp \"localhost:*\")"));
     for absent in [
         "com.apple.SecurityServer",
         "com.apple.coreservices.launchservicesd",
@@ -190,7 +190,7 @@ tcp4       0      0  10.0.0.2.60000         1.2.3.4.443            ESTABLISHED
 fn stops_a_command_that_takes_too_much_memory_or_disk() {
     let limits = UsageLimits {
         memory_kb: 1_000,
-        disk_floor: 500,
+        disk_floor_bytes: 500,
     };
     assert_eq!(limits.exceeded(1_000, Some(500)), None);
     assert_eq!(limits.exceeded(0, None), None);
@@ -530,6 +530,26 @@ mod running_a_command {
 #[cfg(target_os = "macos")]
 mod a_sandbox_session {
     use super::*;
+
+    #[tokio::test]
+    async fn stops_a_running_command_that_goes_over_its_limits() {
+        let f = Fixture::new();
+        let limits = UsageLimits {
+            memory_kb: 1,
+            disk_floor_bytes: 0,
+        };
+        let session = open_limited_session(&f.cwd, &f.temp_dir, &f.sandbox(), limits)
+            .await
+            .unwrap();
+        let run = (session.runner)(f.command(&["/bin/sleep", "30"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            run.over_limit.as_deref(),
+            Some("it was stopped for using too much memory")
+        );
+        assert!(run.duration_ms < 25_000, "{}", run.duration_ms);
+    }
 
     async fn open(f: &Fixture) -> SandboxSession {
         open_sandbox_session(&f.cwd, &f.temp_dir, &f.sandbox())

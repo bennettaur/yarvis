@@ -370,6 +370,7 @@ printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
                     check_sandbox: Some(Arc::new(|_, _, _| Box::pin(async { Ok(()) }))),
                     kill_strays: Some(Arc::new(|_, _| Box::pin(async { Vec::new() }))),
                     make_temp_dir: None,
+                    preflight: Some(Arc::new(|| Ok(Vec::new()))),
                 },
                 config: Some(MutationTestingConfig::default()),
                 ..MutationTestingDeps::default()
@@ -850,6 +851,7 @@ async fn passes_a_command_on_exit_code_0_unless_it_ran_no_tests() {
         workspace_id: ws,
         pr_id: pr.clone(),
         head_sha: v.head_sha(&pr).await,
+        user_asked: true,
     };
     let results = run_repo_commands(
         &v.env.api.state,
@@ -874,6 +876,7 @@ async fn runs_nothing_on_a_head_other_than_the_one_the_check_read() {
         workspace_id: ws,
         pr_id: pr,
         head_sha: "0".repeat(40),
+        user_asked: true,
     };
     let results = run_repo_commands(
         &v.env.api.state,

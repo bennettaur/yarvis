@@ -720,8 +720,12 @@ fn positional_problem(family: Family, arg: &str) -> Option<String> {
     let refused = match family {
         // Another task could publish or install.
         Family::Gradle => arg != "test" && !arg.ends_with(":test"),
-        // `@file` reads more flags from a file, and `--noEmit false` emits.
-        Family::Tsc => arg.starts_with('@') || arg == "true" || arg == "false",
+        // `@file` reads more flags from a file, and `--noEmit false`
+        // and `--noEmit null` emit.
+        Family::Tsc => {
+            arg.starts_with('@')
+                || ["true", "false", "null"].contains(&arg.to_ascii_lowercase().as_str())
+        }
         // The script's tool could read it as a subcommand.
         Family::CheckScript => true,
         _ => false,
@@ -752,6 +756,24 @@ fn takes_next(spec: Spec) -> bool {
     matches!(spec, Value | OneOf(_))
 }
 
+/// The argument at `i` as the value of the flag before it. Many parsers read
+/// one that looks like a flag as a flag, so it is never taken as a value.
+fn next_value(args: &[String], i: usize) -> Option<&str> {
+    args.get(i)
+        .map(String::as_str)
+        .filter(|value| !value.starts_with('-'))
+}
+
+/// Tools that read more flags from a file given as `@file`. Clippy passes its
+/// arguments to rustc, which does.
+const READS_FLAG_FILES: [Family; 5] = [
+    Family::Clippy,
+    Family::RuffCheck,
+    Family::RuffFormat,
+    Family::Pytest,
+    Family::Dotnet,
+];
+
 /// Why the arguments after the runner prefix aren't allowed, or `None`.
 /// Arguments not starting with `-` are positional (test paths, filters) and
 /// mostly checked as paths elsewhere; every flag must be on the runner's list, with
@@ -759,6 +781,13 @@ fn takes_next(spec: Spec) -> bool {
 /// letter by letter.
 fn flag_problem(family: Family, argv: &[String], prefix_length: usize) -> Option<String> {
     let args = &argv[prefix_length..];
+    if READS_FLAG_FILES.contains(&family)
+        && let Some(file) = args.iter().find(|arg| arg.starts_with('@'))
+    {
+        return Some(format!(
+            "`{file}` isn't an allowed argument for this command"
+        ));
+    }
     let (before, after) = &FLAGS[&family];
     let mut allowed = before;
     let mut given: Vec<&str> = Vec::new();
@@ -788,7 +817,7 @@ fn flag_problem(family: Family, argv: &[String], prefix_length: usize) -> Option
             };
             let mut value = inline;
             if value.is_none() && takes_next(spec) {
-                value = args.get(i).map(String::as_str);
+                value = next_value(args, i);
                 i += 1;
             }
             if let Some(problem) = check_value(arg, spec, value) {
@@ -809,7 +838,7 @@ fn flag_problem(family: Family, argv: &[String], prefix_length: usize) -> Option
             let rest = rest.strip_prefix('=').unwrap_or(rest);
             let mut value = (!rest.is_empty()).then_some(rest);
             if value.is_none() && takes_next(spec) {
-                value = args.get(i).map(String::as_str);
+                value = next_value(args, i);
                 i += 1;
             }
             if let Some(problem) = check_value(arg, spec, value) {
@@ -829,17 +858,30 @@ fn flag_problem(family: Family, argv: &[String], prefix_length: usize) -> Option
     None
 }
 
+/// Why [`resolve_test_command`] won't start a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unresolved {
+    NotInstalled(String),
+    Refused(String),
+}
+
 /// The argv to start once [`AllowedCommands::problem`] has passed it, or why
 /// it can't run. `npx`/`bunx` would download a package that isn't installed,
 /// so they are replaced by the copy's own `node_modules/.bin/<tool>`, which
 /// must exist and stay inside the copy. SwiftPM wraps its compiles in a
 /// sandbox of its own, which can't be applied inside this one, so it is told
-/// not to.
-pub fn resolve_test_command(argv: &[String], copy_root: &Path) -> Result<Vec<String>, String> {
-    if let Some((prefix_length, Family::SwiftBuild | Family::SwiftTest)) =
-        AllowedCommands::RepoChecks.runner_of(argv)
-    {
-        let flag = format!("--{SWIFT_NO_SANDBOX}");
+/// not to. Ruff is told not to fix files, which a repo's config can turn on.
+pub fn resolve_test_command(argv: &[String], copy_root: &Path) -> Result<Vec<String>, Unresolved> {
+    let added = AllowedCommands::RepoChecks
+        .runner_of(argv)
+        .and_then(|(prefix_length, family)| match family {
+            Family::SwiftBuild | Family::SwiftTest => {
+                Some((prefix_length, format!("--{SWIFT_NO_SANDBOX}")))
+            }
+            Family::RuffCheck => Some((prefix_length, "--no-fix".into())),
+            _ => None,
+        });
+    if let Some((prefix_length, flag)) = added {
         let mut resolved = argv.to_vec();
         if !resolved.contains(&flag) {
             resolved.insert(prefix_length, flag);
@@ -852,13 +894,19 @@ pub fn resolve_test_command(argv: &[String], copy_root: &Path) -> Result<Vec<Str
     if !PACKAGE_LAUNCHERS.contains(&launcher.as_str()) {
         return Ok(argv.to_vec());
     }
-    let missing = || format!("{tool} isn't installed in the copy (no node_modules/.bin/{tool})");
+    let missing = || {
+        Unresolved::NotInstalled(format!(
+            "{tool} isn't installed in the copy (no node_modules/.bin/{tool})"
+        ))
+    };
     let root = std::fs::canonicalize(copy_root).map_err(|_| missing())?;
     let bin: PathBuf = root.join("node_modules").join(".bin").join(tool);
     std::fs::symlink_metadata(&bin).map_err(|_| missing())?;
     let target = std::fs::canonicalize(&bin).map_err(|_| missing())?;
     if !target.starts_with(&root) {
-        return Err(format!("node_modules/.bin/{tool} leads outside the copy"));
+        return Err(Unresolved::Refused(format!(
+            "node_modules/.bin/{tool} leads outside the copy"
+        )));
     }
     let mut resolved = vec![bin.to_string_lossy().into_owned()];
     resolved.extend(argv[2..].iter().cloned());
@@ -940,8 +988,8 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
     rspec: re(r"([0-9]+) examples?, ([0-9]+) failures?"),
     mix: re(r"([0-9]+) tests?, ([0-9]+) failures?"),
     dotnet: re(r"Failed:\s+([0-9]+),\s+Passed:\s+([0-9]+),.*?Total:\s+([0-9]+)"),
-    nextest: re(r"(?m)^\s*Summary \[[^\]]*\]\s+(?:[0-9]+/)?([0-9]+) tests? run:(.*)$"),
-    nextest_failed: re(r"([0-9]+) (?:failed|timed out)"),
+    nextest: re(r"(?m)^\s*Summary \[[^\]]*\]\s+([0-9]+)(?:/[0-9]+)? tests? run:(.*)$"),
+    nextest_failed: re(r"([0-9]+) (?:exec failed|failed|timed out)"),
     xctest: re(r"Executed ([0-9]+) tests?, with (?:[0-9]+ tests? skipped and )?([0-9]+) failures?"),
     swift_testing: re(r"Test run with ([0-9]+) tests?"),
     swift_testing_issues: re(r"Test run with .* with ([0-9]+) issues?"),
@@ -1026,7 +1074,11 @@ fn parse_family(family: Family, output: &str) -> Option<TestCounts> {
             let line = last(output, &p.nextest)?;
             Some(TestCounts {
                 total: line[1].parse().ok()?,
-                failed: count_in(&line[2], &p.nextest_failed).unwrap_or(0),
+                failed: p
+                    .nextest_failed
+                    .captures_iter(&line[2])
+                    .filter_map(|c| c[1].parse::<u64>().ok())
+                    .sum(),
             })
         }
         Family::SwiftTest => {
@@ -1334,16 +1386,14 @@ mod tests {
     #[test]
     fn refuses_a_tool_that_isnt_installed_or_whose_link_leaves_the_copy() {
         let copy = copy_with_bins();
-        assert!(
-            resolve_test_command(&argv(&["npx", "jest"]), copy.path())
-                .unwrap_err()
-                .contains("isn't installed")
-        );
-        assert!(
-            resolve_test_command(&argv(&["bunx", "escape"]), copy.path())
-                .unwrap_err()
-                .contains("outside the copy")
-        );
+        assert!(matches!(
+            resolve_test_command(&argv(&["npx", "jest"]), copy.path()),
+            Err(Unresolved::NotInstalled(why)) if why.contains("isn't installed")
+        ));
+        assert!(matches!(
+            resolve_test_command(&argv(&["bunx", "escape"]), copy.path()),
+            Err(Unresolved::Refused(why)) if why.contains("outside the copy")
+        ));
     }
 
     #[test]
@@ -1579,6 +1629,11 @@ mod tests {
             &["./gradlew", "test", "publish"][..],
             &["npx", "tsc", "@args.txt", "--noEmit"],
             &["npx", "tsc", "--noEmit", "false"],
+            &["npx", "tsc", "--noEmit", "null"],
+            &["cargo", "clippy", "--", "@flags.txt"],
+            &["cargo", "clippy", "--", "-D", "@flags.txt"],
+            &["ruff", "check", "@args.txt"],
+            &["pytest", "@args.txt"],
             &["npm", "run", "build", "deploy"],
         ] {
             let got = repo_problem(a);
@@ -1630,7 +1685,23 @@ mod tests {
     }
 
     #[test]
-    fn swift_commands_start_without_swiftpms_own_sandbox() {
+    fn a_flag_is_never_taken_as_another_flags_value() {
+        for a in [
+            &["npx", "jest", "-t", "--config=./other.js"][..],
+            &["npx", "vitest", "run", "-t", "--config=./other.ts"],
+            &["./gradlew", "test", "--tests", "--init-script=x.gradle"],
+            &["./gradlew", "test", "--tests", "-x", "test"],
+            &["ruff", "format", "--exclude", "--check", "."],
+            &["cargo", "fmt", "-p", "--check"],
+        ] {
+            let got = repo_problem(a);
+            assert!(got.contains("needs a value"), "{a:?}: {got}");
+        }
+        assert_eq!(repo_problem(&["npx", "jest", "-t=-1 of 2"]), "");
+    }
+
+    #[test]
+    fn some_tools_start_with_a_flag_of_ours() {
         let copy = copy_with_bins();
         for (given, started) in [
             (
@@ -1640,6 +1711,10 @@ mod tests {
             (
                 &["swift", "build", "--disable-sandbox"],
                 &["swift", "build", "--disable-sandbox"],
+            ),
+            (
+                &["uv", "run", "ruff", "check", "src"],
+                &["uv", "run", "ruff", "check", "--no-fix", "src"],
             ),
         ] {
             assert_eq!(
@@ -1661,6 +1736,11 @@ mod tests {
                 nextest,
                 "     Summary [   0.012s] 5 tests run: 4 passed, 1 failed, 2 skipped\n".into(),
                 tc(5, 1),
+            ),
+            (
+                nextest,
+                "     Summary [   0.012s] 2/9 tests run: 0 passed, 1 failed, 1 timed out\n".into(),
+                tc(2, 2),
             ),
             (
                 nextest,

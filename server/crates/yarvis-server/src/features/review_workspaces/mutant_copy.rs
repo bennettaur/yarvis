@@ -394,24 +394,52 @@ pub async fn remove_mutant_copy(
     remove_locked(path).await.map_err(|e| e.to_string())
 }
 
+const UNLOCK_ROUNDS: usize = 3;
+
 /// Removes a folder a PR's commands wrote in. They can leave read-only folders
-/// behind (Go's module cache, for one, is written read-only) or flag files
-/// immutable, and neither can be deleted until that is undone.
+/// behind (Go's module cache, for one, is written read-only), lock files with
+/// an access list or flag them immutable, and none of those can be deleted
+/// until that is undone.
 pub async fn remove_locked(path: &Path) -> std::io::Result<()> {
     let first = match remove_any(path) {
         Ok(()) => return Ok(()),
         Err(e) => e,
     };
     let path_arg = path.to_string_lossy().into_owned();
+    // None of these follows a link out of the folder.
     #[cfg(target_os = "macos")]
-    {
-        // -h and -P: change links themselves, never what they point to.
-        let unlock = ["chflags", "-R", "-P", "-h", "nouchg,nouappnd", &path_arg];
-        let _ = run(&unlock.map(String::from), RunOptions::default()).await;
+    let unlock: [&[&str]; 4] = [
+        &["chflags", "-R", "-P", "nouchg,nouappnd", &path_arg],
+        &[
+            "find",
+            "-P",
+            &path_arg,
+            "-type",
+            "l",
+            "-exec",
+            "chflags",
+            "-h",
+            "nouchg,nouappnd",
+            "{}",
+            "+",
+        ],
+        &["chmod", "-R", "-P", "-N", &path_arg],
+        &["chmod", "-R", "-P", "u+rwX", &path_arg],
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let unlock: [&[&str]; 1] = [&["chmod", "-R", "u+rwX", &path_arg]];
+    // An unreadable folder hides what is locked inside it, so one round can
+    // uncover more to unlock.
+    for _ in 0..UNLOCK_ROUNDS {
+        for command in unlock {
+            let argv: Vec<String> = command.iter().map(|arg| arg.to_string()).collect();
+            let _ = run(&argv, RunOptions::default()).await;
+        }
+        if remove_any(path).is_ok() {
+            return Ok(());
+        }
     }
-    let writable = ["chmod", "-R", "u+w", &path_arg];
-    let _ = run(&writable.map(String::from), RunOptions::default()).await;
-    remove_any(path).map_err(|_| first)
+    Err(first)
 }
 
 /// Removes the mutant copies no run is using any more: their run finished, or

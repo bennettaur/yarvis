@@ -193,6 +193,8 @@ pub struct StartVerificationOptions {
     pub choice: RunChoice,
     /// The harness every section this call starts runs with, over the user's setting.
     pub harness: Option<String>,
+    /// The user asked for this run, rather than review prep starting it.
+    pub user_asked: bool,
 }
 
 /// The PR's head, once its checkout is ready for agents to read.
@@ -396,6 +398,7 @@ struct RunInputs<'a> {
     tickets: Option<LinkedTickets>,
     /// The tickets the reviewer named, kept on the run so the tab can offer them again.
     named_tickets: Vec<String>,
+    user_asked: bool,
     settings: VerificationRunConfig,
     repo: RepoVerificationSettings,
 }
@@ -492,6 +495,7 @@ pub async fn start_verification(
             detail,
             tickets,
             named_tickets: options.named_tickets,
+            user_asked: options.user_asked,
             settings,
             repo,
         };
@@ -787,6 +791,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         let head_sha = head_sha.clone();
         let run_id_cell = run_id_cell.clone();
         let requested = requested.clone();
+        let user_asked = inputs.user_asked;
         Box::new(move |mut report: Value, cancel| {
             Box::pin(async move {
                 let asked = std::mem::take(&mut *requested.lock().expect("requested lock"));
@@ -802,6 +807,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                     workspace_id: pr.workspace_id.to_string(),
                     pr_id: pr.id.to_string(),
                     head_sha,
+                    user_asked,
                 };
                 let results = run_repo_commands(&state, &run, &asked, cancel).await;
                 with_command_results(check, &results);

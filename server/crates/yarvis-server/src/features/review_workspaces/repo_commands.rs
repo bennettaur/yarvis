@@ -7,7 +7,7 @@
 //! through the mutation executor with no mutants), and only as one of the
 //! commands `AllowedCommands::RepoChecks` lists. On a repo with a setup script
 //! the user must first agree to run the PR's code; on one without, they run
-//! without asking (`repo_commands_gate`). A command outside those limits is
+//! without asking, but only in a run the user asked for (`repo_commands_gate`). A command outside those limits is
 //! recorded as not run, with the reason.
 
 use std::collections::HashSet;
@@ -198,6 +198,8 @@ pub struct CommandsRun {
     pub workspace_id: String,
     pub pr_id: String,
     pub head_sha: String,
+    /// The user asked for the run, rather than review prep starting it.
+    pub user_asked: bool,
 }
 
 /// Runs what a repo verification asked for, against the commit it read.
@@ -228,8 +230,14 @@ pub async fn run_repo_commands(
 /// setup script runs outside the sandbox, so a repo with one still needs the
 /// user's consent to it, and so do the commands after it. With no script,
 /// everything the PR controls stays in the sandbox and nobody is asked, unless
-/// the user already said no to this PR's code.
-fn repo_commands_gate(pr: &ReviewWorkspacePr, has_setup_script: bool) -> Result<String, Blocked> {
+/// the user already said no to this PR's code. Review prep starts runs with
+/// nobody watching, heads-down passes included, on the promise that it never
+/// runs a PR's code, so its runs don't get that.
+fn repo_commands_gate(
+    pr: &ReviewWorkspacePr,
+    has_setup_script: bool,
+    user_asked: bool,
+) -> Result<String, Blocked> {
     let gated = GatedPr::from(pr);
     if has_setup_script {
         return mutation_testing_gate(gated, false);
@@ -238,6 +246,9 @@ fn repo_commands_gate(pr: &ReviewWorkspacePr, has_setup_script: bool) -> Result<
         (Some("declined"), _) => Some("you declined to run this pull request's code"),
         (_, Some("running")) => Some("setup is still running"),
         (_, Some("failed")) => Some("setup failed, so the commands can't be trusted to run"),
+        _ if !user_asked => {
+            Some("review prep doesn't run a PR's code; run this check from the Verification tab")
+        }
         _ => None,
     };
     match refused {
@@ -278,8 +289,8 @@ async fn execute(
         .setup_script_for(&pr.pr_ref)
         .await
         .map_err(|e| Refusal::Failed(e.to_string()))?;
-    let head_sha =
-        repo_commands_gate(&pr, setup_script.is_some()).map_err(|b| Refusal::NotRun(b.reason))?;
+    let head_sha = repo_commands_gate(&pr, setup_script.is_some(), run.user_asked)
+        .map_err(|b| Refusal::NotRun(b.reason))?;
     if head_sha != run.head_sha {
         return Err(Refusal::NotRun(
             "the PR has moved to a new commit since the check read it".into(),
@@ -287,13 +298,14 @@ async fn execute(
     }
     let mutation = &state.review_workspaces.mutation;
     let mut blocked_ports = local_service_ports(state);
-    // A test's fake runner stands in for the sandbox, so only the real one
-    // has to be available.
-    if mutation.deps.exec.runner.is_none() {
-        let unavailable = |e: SandboxError| Refusal::NotRun(e.to_string());
-        assert_session_helper_available().map_err(unavailable)?;
-        blocked_ports.extend(listening_ephemeral_ports().await.map_err(unavailable)?);
-    }
+    let listening = match &mutation.deps.exec.preflight {
+        Some(preflight) => preflight(),
+        None => match assert_session_helper_available() {
+            Ok(()) => listening_ephemeral_ports().await,
+            Err(e) => Err(e),
+        },
+    };
+    blocked_ports.extend(listening.map_err(|e| Refusal::NotRun(e.to_string()))?);
     let settings = match &mutation.deps.config {
         Some(config) => config.clone(),
         None => get_mutation_testing_config(&state.settings)

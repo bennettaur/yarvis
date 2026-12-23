@@ -28,8 +28,11 @@ public struct VerificationCheck: Codable, Sendable, Equatable {
 /// "passed", "failed", "not-run" or "couldnt-run".
 public struct RepoCommand: Codable, Sendable, Equatable {
     public var argv: [String]
+    public var why: String?
     public var status: String
     public var reason: String?
+    /// Written by the PR's code: shown as plain text.
+    public var output: String?
 
     /// It says nothing for the PR either way.
     public var hasNoResult: Bool { status == "not-run" || status == "couldnt-run" }
@@ -44,11 +47,18 @@ public struct RepoCommand: Codable, Sendable, Equatable {
     }
 }
 
+/// A step the repo's instructions gave that a read-only run couldn't take.
+public struct SkippedStep: Codable, Sendable, Equatable {
+    public var step: String
+    public var reason: String
+}
+
 /// The check that follows the repo's own instructions.
 public struct RepoVerifyCheck: Codable, Sendable, Equatable {
     public var status: String
     public var findings: [VerificationFinding]
     public var commands: [RepoCommand]?
+    public var skipped: [SkippedStep]?
 }
 
 /// The malicious-intent check, plus what the server's fixed rules found.

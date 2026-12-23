@@ -159,6 +159,7 @@ impl VerificationStarter for ReviewWorkspaces {
                 rerun: request.rerun,
                 quiet: false,
                 choice: request.run_choice,
+                user_asked: true,
             };
             let result = kick_off_verification(&self.0, &pr, options)
                 .await

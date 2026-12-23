@@ -19,6 +19,7 @@ use super::test_sandbox::SandboxedRun;
 /// The shell's exit code for a program that doesn't exist, and the sandbox
 /// helper's for one it can't start.
 const COMMAND_NOT_FOUND: i32 = 127;
+const PACKAGE_SCRIPTS: [&str; 5] = ["test", "typecheck", "lint", "check", "build"];
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 fn re(pattern: &str) -> Regex {
@@ -28,7 +29,9 @@ fn re(pattern: &str) -> Regex {
 /// Messages naming a tool that isn't installed. The first group is its name.
 static MISSING_TOOL: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     vec![
-        re(r"(?m)(?:^|: )([\w@./+-]{1,80}): (?:command )?not found\s*$"),
+        re(
+            r"(?m)^(?:\S*/)?(?:ba|da|z)?sh: (?:line \d+: |\d+: )?([\w@./+-]{1,80}): (?:command )?not found\s*$",
+        ),
         re(r#"(?m)Command "([\w@./+-]{1,80})" not found"#),
         re(r"(?m)^error: no such command: `([\w-]{1,80})`"),
         re(r"(?m)^error: '([\w.-]{1,80})' is not installed for the toolchain"),
@@ -36,6 +39,11 @@ static MISSING_TOOL: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         re(r"(?m)^\S*python[\d.]*: No module named ([\w-]{1,80})\s*$"),
     ]
 });
+
+/// The same without the shell's name, which a test's own message could match,
+/// so it counts only with the shell's exit code.
+static NOT_FOUND: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?m)(?:^|: )([\w@./+-]{1,80}): (?:command )?not found\s*$"));
 
 /// Messages naming a tool or set of dependencies without a name to quote.
 const MISSING_SETUP: &[(&str, &str)] = &[
@@ -99,11 +107,16 @@ pub fn what_was_missing(argv: &[String], run: &SandboxedRun, copy_root: &Path) -
     if let Some(tool) = MISSING_TOOL
         .iter()
         .find_map(|pattern| pattern.captures(output))
+        // Package managers say the same of a script the PR took away.
+        .filter(|tool| !PACKAGE_SCRIPTS.contains(&&tool[1]))
     {
         return Some(format!("`{}` isn't installed", &tool[1]));
     }
     if exit_code == COMMAND_NOT_FOUND {
-        return Some("a program it needs isn't installed".into());
+        return Some(match NOT_FOUND.captures(output) {
+            Some(tool) => format!("`{}` isn't installed", &tool[1]),
+            None => "a program it needs isn't installed".into(),
+        });
     }
     if let Some((_, reason)) = MISSING_SETUP
         .iter()
@@ -322,6 +335,14 @@ mod tests {
         for (argv, code, output) in [
             // Passed.
             ("npm run build", 0, "sh: tsc: command not found\n"),
+            // The PR has no such script.
+            ("yarn lint", 1, "error Command \"lint\" not found.\n"),
+            // A test's own message.
+            (
+                "go test ./...",
+                1,
+                "--- FAIL: TestLoad (0.00s)\n    store_test.go:12: user: not found\nFAIL\n",
+            ),
             (
                 "bun test",
                 1,

@@ -55,6 +55,8 @@ pub struct KickoffOptions {
     pub quiet: bool,
     /// A model or effort for every section started, over the user's settings.
     pub choice: RunChoice,
+    /// The user asked for this run, rather than review prep starting it.
+    pub user_asked: bool,
 }
 
 /// What a kickoff and the queue need beyond the state: the review and
@@ -483,6 +485,7 @@ async fn start_report(
         StartVerificationOptions {
             sections: Some(pending),
             choice: options.choice,
+            user_asked: options.user_asked,
             ..StartVerificationOptions::default()
         },
     )

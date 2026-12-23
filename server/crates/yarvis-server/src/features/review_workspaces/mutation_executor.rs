@@ -21,7 +21,7 @@ use super::mutants::{
     RevertError, prepare_edit, with_edit,
 };
 use super::mutation_report::{BaselineResult, MutantOutcome, MutantResult, MutationExecution};
-use super::test_commands::{AllowedCommands, parse_test_counts, resolve_test_command};
+use super::test_commands::{AllowedCommands, Unresolved, parse_test_counts, resolve_test_command};
 use super::test_sandbox::{
     OnSpawn, ProbeDirs, SandboxError, SandboxPaths, SandboxRunner, SandboxSession,
     SandboxedCommand, SandboxedRun, check_sandbox, default_run_temp_dir, kill_strays,
@@ -95,9 +95,13 @@ pub struct ExecutorDeps {
     pub runner: Option<SandboxRunner>,
     pub check_sandbox: Option<SandboxCheck>,
     pub kill_strays: Option<StrayKiller>,
+    /// Replaces repo verification's check that the sandbox helper can run,
+    /// which gives the ports something is listening on.
+    pub preflight: Option<Preflight>,
     pub make_temp_dir: Option<Arc<dyn Fn() -> std::io::Result<PathBuf> + Send + Sync>>,
 }
 
+pub type Preflight = Arc<dyn Fn() -> Result<Vec<u16>, SandboxError> + Send + Sync>;
 pub type OnEvent = Arc<dyn Fn(ExecutionEvent) + Send + Sync>;
 pub type OnUpdate = Arc<dyn Fn(MutationExecution) -> BoxFuture<'static, ()> + Send + Sync>;
 
@@ -163,6 +167,9 @@ pub fn classify(run: &SandboxedRun, argv: &[String], baseline_count: Option<u64>
             MutantOutcome::Timeout,
             "The tests ran past their time limit.".into(),
         );
+    }
+    if let Some(why) = &run.over_limit {
+        return scored(MutantOutcome::Error, format!("The test run failed: {why}."));
     }
     if let Some(counts) = &counts {
         if run.exit_code != Some(0) && counts.failed > 0 {
@@ -325,17 +332,6 @@ impl Executor {
         .await?)
     }
 
-    /// Runs one test command, then cleans up after it.
-    async fn run_settled(
-        &self,
-        argv: &[String],
-        timeout: Duration,
-    ) -> Result<SandboxedRun, ExecutorError> {
-        let ran = self.run_command(argv, timeout).await;
-        self.clean_up().await?;
-        ran
-    }
-
     /// Applies an edit, runs one command's tests against it, reverts. `None`
     /// when cancelled.
     async fn try_edit(
@@ -459,7 +455,7 @@ impl Executor {
             }
             let problem = self.input.allowed.problem(&command.argv);
             let resolution = match &problem {
-                Some(problem) => Err(problem.clone()),
+                Some(problem) => Err(Unresolved::Refused(problem.clone())),
                 None => resolve_test_command(&command.argv, &self.input.copy_root),
             };
             let blank = |problem: String| BaselineResult {
@@ -474,15 +470,30 @@ impl Executor {
                 excerpt: String::new(),
                 missing: None,
             };
+            let mut cleaned = Ok(());
             let baseline = match resolution {
-                Err(why) if problem.is_none() => BaselineResult {
+                Err(Unresolved::NotInstalled(why)) => BaselineResult {
                     missing: Some(why.clone()),
                     ..blank(why)
                 },
-                Err(why) => blank(why),
+                Err(Unresolved::Refused(why)) => blank(why),
                 Ok(argv) => {
-                    let ran = self.run_settled(&argv, self.input.timeout_cap).await?;
+                    let ran = self.run_command(&argv, self.input.timeout_cap).await;
+                    // Checked once the result is reported, so a command that
+                    // can't be cleaned up after still shows how it went.
+                    cleaned = self.clean_up().await;
+                    let interrupted = ran.as_ref().map_or(true, |ran| ran.aborted);
+                    if interrupted && self.input.allowed == AllowedCommands::RepoChecks {
+                        // The command may have ended the run itself, so it
+                        // isn't left out as one that never started.
+                        emit(ExecutionEvent::Baseline(BaselineResult {
+                            duration_ms: 1,
+                            ..blank("the run ended while it was running".into())
+                        }));
+                    }
+                    let ran = ran?;
                     if ran.aborted {
+                        cleaned?;
                         return Ok(execution);
                     }
                     let why = baseline_problem(&ran, &command.argv);
@@ -509,6 +520,7 @@ impl Executor {
             self.baselines.insert(command.id.clone(), baseline.clone());
             execution.baselines.push(baseline.clone());
             emit(ExecutionEvent::Baseline(baseline));
+            cleaned?;
             self.update(&execution).await;
         }
 
