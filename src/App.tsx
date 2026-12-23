@@ -4,6 +4,7 @@ import AlarmsPanel from "./components/AlarmsPanel";
 import AlarmTakeover from "./components/AlarmTakeover";
 import AttentionAutoClear from "./components/attention/AttentionAutoClear";
 import AttentionPanel from "./components/attention/AttentionPanel";
+import AttentionToasts from "./components/attention/AttentionToasts";
 import PermissionRequestModal from "./components/attention/PermissionRequestModal";
 import QuestionDialog from "./components/attention/QuestionDialog";
 import { type OpenedBy, useAnswerDialogs } from "./components/attention/useAnswerDialogs";
@@ -14,6 +15,7 @@ import Dashboard from "./components/Dashboard";
 import FloatingApprovals from "./components/FloatingApprovals";
 import FactoryPanel from "./components/factory/FactoryPanel";
 import AgentFieldPanel from "./components/field/AgentFieldPanel";
+import FieldPrompts, { isFieldPrompt } from "./components/field/FieldPrompts";
 import HeadsDownPanel from "./components/headsDown/HeadsDownPanel";
 import HeadsDownQuestionDialog from "./components/headsDown/HeadsDownQuestionDialog";
 import MergeAlert from "./components/headsDown/MergeAlert";
@@ -72,8 +74,10 @@ import { shouldAutoOpenSetupGuide } from "./lib/onboarding";
 import type { PrSummary } from "./lib/pr/types";
 import type { SettingsTabKey } from "./lib/settingsTabs";
 import { AUTO_OPEN_ARMING_MS } from "./lib/useArmed";
+import { useAttentionBarOpen } from "./lib/useAttentionBarOpen";
 import { useTelegramSecurityAlerts } from "./lib/useTelegramSecurityAlerts";
-import { getWip, type WipItem } from "./lib/wip";
+import { useWip } from "./lib/useWip";
+import type { WipItem } from "./lib/wip";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>(() => {
@@ -91,12 +95,14 @@ export default function App() {
   const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const closeQuickSwitch = useCallback(() => setQuickSwitchOpen(false), []);
   const [attention, setAttention] = useState<string | null>(null);
-  const [attentionPanelOpen, setAttentionPanelOpen] = useState(false);
-  const closeAttentionPanel = useCallback(() => setAttentionPanelOpen(false), []);
-  const dialogs = useAnswerDialogs({ onOpen: closeAttentionPanel });
+  const {
+    open: attentionBarOpen,
+    setOpen: setAttentionBarOpen,
+    collapseIfCoveringPage,
+  } = useAttentionBarOpen();
+  const dialogs = useAnswerDialogs();
   const { questionItem, headsDownItem, permissionItem } = dialogs;
-  const [wip, setWip] = useState<WipItem[]>([]);
-  const [wipLoading, setWipLoading] = useState(false);
+  const { wip, loading: wipLoading } = useWip(attentionBarOpen);
   // A PR another view (workspaces, omni) has asked us to open. PrsPanel reads
   // this on mount/change, selects the PR, and we clear it. One-shot, not
   // persisted — refreshing the app drops it.
@@ -251,20 +257,6 @@ export default function App() {
     setOmniChatOpen(true);
   }, []);
 
-  // Opening the panel refreshes the work-in-progress roll-up (the attention
-  // items are already live via the store's SSE subscription).
-  const openAttentionPanel = useCallback(() => {
-    setAttentionPanelOpen(true);
-    setWipLoading(true);
-    getWip()
-      .then(setWip)
-      .catch((e) => {
-        console.error("[wip] failed to load the work-in-progress list:", e);
-        setWip([]);
-      })
-      .finally(() => setWipLoading(false));
-  }, []);
-
   // Routes a nav target to the right tab/overlay, selecting the exact item where
   // the destination supports it. `title` (when known) seeds the detail view's
   // header until it re-fetches. Shared by both panel streams.
@@ -276,7 +268,7 @@ export default function App() {
           console.error("[app] focus_main_window failed:", e);
         });
       }
-      setAttentionPanelOpen(false);
+      collapseIfCoveringPage();
       switch (target.type) {
         case "workspace-claude":
         case "workspace":
@@ -381,7 +373,7 @@ export default function App() {
           break;
       }
     },
-    [openOmniChat, handleOpenReview, handleOpenArtifact],
+    [openOmniChat, handleOpenReview, handleOpenArtifact, collapseIfCoveringPage],
   );
 
   const openDialog = dialogs.open;
@@ -399,36 +391,38 @@ export default function App() {
   // A prompt or question from the workspace on screen opens straight away,
   // unless an overlay is already open. Opening would replace or close it while
   // the user is in it; the item still waits on the bell.
+  const overlayOpen =
+    dialogs.anyOpen ||
+    omniChatOpen ||
+    clipboardOpen ||
+    quickSwitchOpen ||
+    setupGuideOpen ||
+    tourOpen;
   const overlayOpenRef = useRef(false);
   useEffect(() => {
-    overlayOpenRef.current =
-      dialogs.anyOpen ||
-      omniChatOpen ||
-      attentionPanelOpen ||
-      clipboardOpen ||
-      quickSwitchOpen ||
-      setupGuideOpen ||
-      tourOpen;
-  }, [
-    dialogs.anyOpen,
-    omniChatOpen,
-    attentionPanelOpen,
-    clipboardOpen,
-    quickSwitchOpen,
-    setupGuideOpen,
-    tourOpen,
-  ]);
+    overlayOpenRef.current = overlayOpen;
+  }, [overlayOpen]);
+  const autoOpenedId = useRef<string | null>(null);
+
+  // The toasts ask this about the same arrival, before or after the effect
+  // below has opened its dialog, so an item already opened still counts.
+  const opensItself = useCallback(
+    (item: AttentionItem) =>
+      autoOpenedId.current === item.id ||
+      (!overlayOpenRef.current && shouldAutoOpen(getViewedScope(), item)),
+    [],
+  );
 
   useEffect(
     () =>
       onAttentionArrived((item) => {
-        if (overlayOpenRef.current) return;
-        if (!shouldAutoOpen(getViewedScope(), item)) return;
+        if (!opensItself(item)) return;
         // Claimed now: a second item can arrive before the state change commits.
         overlayOpenRef.current = true;
+        autoOpenedId.current = item.id;
         openAttentionItem(item, "auto");
       }),
-    [openAttentionItem],
+    [openAttentionItem, opensItself],
   );
 
   // Clicking an item's OS notification opens it as clicking its row in the
@@ -451,6 +445,22 @@ export default function App() {
       navigateTo(item.navTarget, item.title);
     },
     [navigateTo, closeQuestion],
+  );
+
+  const openPermissionSession = useCallback(
+    (item: AttentionItem) => {
+      void markAttention(item.id, "read");
+      navigateTo(item.navTarget, item.title);
+    },
+    [navigateTo],
+  );
+
+  const openHeadsDownPage = useCallback(() => navigateTo({ type: "heads-down" }), [navigateTo]);
+
+  // The Agent Field shows prompts on the page, so nothing else pops up for them there.
+  const shownOnPage = useCallback(
+    (item: AttentionItem) => tab === "field" && isFieldPrompt(item),
+    [tab],
   );
 
   const openWipItem = useCallback(
@@ -492,10 +502,43 @@ export default function App() {
         onTabChange={setTab}
         onOpenOmniChat={openOmniChat}
         onOpenClipboard={() => setClipboardOpen(true)}
-        onOpenAttention={openAttentionPanel}
+        attentionBarOpen={attentionBarOpen}
+        onToggleAttentionBar={() => setAttentionBarOpen(!attentionBarOpen)}
         onOpenSetupGuide={openSetupGuide}
         onStartTour={startTour}
         attentionPending={attention !== null || ringingAlarms.length > 0}
+        attentionBar={
+          <AttentionPanel
+            open={attentionBarOpen}
+            onCollapse={() => setAttentionBarOpen(false)}
+            onOpenAttention={openAttentionItem}
+            wip={wip}
+            wipLoading={wipLoading}
+            onOpenWip={openWipItem}
+            onOpenAlarms={() => {
+              setTab("alarms");
+              collapseIfCoveringPage();
+            }}
+          />
+        }
+        floating={
+          <>
+            <AttentionToasts
+              barOpen={attentionBarOpen}
+              covered={overlayOpen}
+              opensItself={opensItself}
+              shownOnPage={shownOnPage}
+              onOpen={openAttentionItem}
+            />
+            {/* Shown only while something waits on an answer, from whichever tab is open. */}
+            {tab !== "field" && (
+              <FloatingApprovals
+                hideHeadsDown={tab === "heads-down"}
+                onOpenHeadsDown={openAttentionItem}
+              />
+            )}
+          </>
+        }
       >
         {/* Chat stays mounted while another tab is showing, so a turn keeps
             streaming instead of being cancelled by the unmount. */}
@@ -540,7 +583,17 @@ export default function App() {
           <ReviewPanel requested={requestedReview} onRequestConsumed={clearRequestedReview} />
         ) : tab === "field" ? (
           // Full bleed: the field draws edge to edge and has no scroll.
-          <AgentFieldPanel />
+          <AgentFieldPanel
+            prompts={
+              <FieldPrompts
+                openInDialog={questionItem ?? headsDownItem ?? permissionItem}
+                covered={overlayOpen || ringingAlarms.length > 0}
+                onOpenQuestionSession={openQuestionSession}
+                onOpenPermissionSession={openPermissionSession}
+                onOpenHeadsDown={openHeadsDownPage}
+              />
+            }
+          />
         ) : tab === "issues" ? (
           // Issues owns its scroll so the issue detail view can pin a header and
           // scroll only its body, matching the PRs tab.
@@ -587,27 +640,6 @@ export default function App() {
 
       <QuickSwitcher open={quickSwitchOpen} onClose={closeQuickSwitch} />
 
-      {/* Shown only while something waits on an answer, from whichever tab is open. */}
-      <div className="fixed right-4 bottom-4 z-40 flex w-96 max-w-[92vw] flex-col gap-2">
-        <FloatingApprovals
-          hideHeadsDown={tab === "heads-down"}
-          onOpenHeadsDown={openAttentionItem}
-        />
-      </div>
-
-      <AttentionPanel
-        open={attentionPanelOpen}
-        onClose={() => setAttentionPanelOpen(false)}
-        onOpenAttention={openAttentionItem}
-        wip={wip}
-        wipLoading={wipLoading}
-        onOpenWip={openWipItem}
-        onOpenAlarms={() => {
-          setTab("alarms");
-          setAttentionPanelOpen(false);
-        }}
-      />
-
       <QuestionDialog
         item={questionItem}
         onClose={dialogs.closeQuestion}
@@ -622,7 +654,7 @@ export default function App() {
         armingMs={dialogs.armingMs}
         onOpenPage={() => {
           dialogs.closeHeadsDown();
-          navigateTo({ type: "heads-down" });
+          openHeadsDownPage();
         }}
       />
 
@@ -635,8 +667,7 @@ export default function App() {
         onGoToSession={() => {
           if (!permissionItem) return;
           dialogs.closePermission();
-          void markAttention(permissionItem.id, "read");
-          navigateTo(permissionItem.navTarget, permissionItem.title);
+          openPermissionSession(permissionItem);
         }}
       />
 

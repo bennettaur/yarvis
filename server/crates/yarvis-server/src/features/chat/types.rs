@@ -40,6 +40,9 @@ pub enum MessageSource {
     Voice,
     /// The Chrome side panel: typed, but it carries the page's own text.
     Browser,
+    /// Speech the Chrome side panel captured from a tab, such as a meeting:
+    /// transcribed, and mostly said by people other than the user.
+    Meeting,
     /// A pass of the heads-down loop, which runs with nobody watching.
     HeadsDown,
     /// A scheduled task's turn, which the assistant wrote for itself.

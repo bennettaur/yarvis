@@ -17,14 +17,13 @@ use super::protocol::{
     APP_BUILD_TASK, BUILD_TASK, NEXT_AFTER_APP_BUILD, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED,
     NEXT_AFTER_BUILD, NEXT_AFTER_PUBLISH_FAILED, NEXT_AFTER_WAITING, NO_LINKED_PR, NO_LONGER_LIVE,
     NO_OPEN_QUESTION, NOTHING_TO_PUBLISH, OPEN_QUESTION_BLOCKS_DONE, PUBLISH_BUSY, PUBLISH_PAUSED,
-    QUESTION_ALREADY_OPEN, REFINE_TASK, STEP_WAITING, not_on_published_message, pr_not_linked,
-    question_rounds_used, wrong_pr_for_fix,
+    QUESTION_ALREADY_OPEN, REFINE_ACCEPTED_TASK, REFINE_REVISE_TASK, REFINE_TASK, STEP_WAITING,
+    not_on_published_message, pr_not_linked, question_rounds_used, wrong_pr_for_fix,
 };
 use super::refine::{question_rounds_allowed, question_rounds_asked, report_refine_done};
 use super::requests::{
     BodySource, MAX_REQUEST_BODY_CHARS, NewRequest, RequestKind, RequestOption, RequestPurpose,
     check_options, escalation_options, insert_request, open_request_for_step, ring_for,
-    ticket_label,
 };
 use super::steps::{
     BoundStep, MAX_SUMMARY_CHARS, RefineData, Report, StepKind, StepOutcome, StepStatus, lock_run,
@@ -83,7 +82,7 @@ pub(super) async fn lock_live(conn: &mut PgConnection, step: BoundStep) -> Resul
 }
 
 pub(super) fn ticket(run: &FactoryRun) -> String {
-    ticket_label(&run.repo_owner, &run.repo_name, run.source_number)
+    run.ticket_label()
 }
 
 /// Whose words a step's session writes, for labelling them.
@@ -119,25 +118,30 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
         StepKind::Refine | StepKind::CriteriaReview | StepKind::PrReview => Vec::new(),
     };
     let fence = TicketTextFence::new();
+    let has_plan_criteria = run.shaping_run_id.is_some() && !run.criteria().is_empty();
     let mut step_json = json!({
         "id": step.id,
         "kind": step.kind.as_str(),
         "status": step.status,
-        "task": task(step.kind, run.github_identity()),
+        "task": match step.kind {
+            StepKind::Refine if run.criteria_accepted => REFINE_ACCEPTED_TASK,
+            StepKind::Refine if has_plan_criteria => REFINE_REVISE_TASK,
+            kind => task(kind, run.github_identity()),
+        },
     });
     match step.kind {
         StepKind::Refine => {
             let asked = question_rounds_asked(db, run.id).await?;
             let left = question_rounds_allowed(&run).saturating_sub(asked);
             step_json["questionRoundsLeft"] = json!(left);
+            if run.criteria_accepted || has_plan_criteria {
+                step_json["acceptanceCriteria"] = json!(fenced_criteria(&run, &fence));
+            }
         }
         // Never bound to a terminal, so no session asks for its context.
         StepKind::CriteriaReview | StepKind::PrReview => {}
         StepKind::Build => {
-            // The planner wrote these from the ticket, so they are fenced too.
-            let criteria: Vec<String> =
-                run.criteria().iter().map(|c| fence.fence_text(c)).collect();
-            step_json["acceptanceCriteria"] = json!(criteria);
+            step_json["acceptanceCriteria"] = json!(fenced_criteria(&run, &fence));
         }
     }
     Ok(json!({
@@ -146,6 +150,7 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
             "repo": format!("{}/{}", run.repo_owner, run.repo_name),
             "line": run.line_name,
             "ticket": {
+                "kind": run.source_kind,
                 "number": run.source_number,
                 "url": run.source_url,
                 "warning": fence.warning(),
@@ -160,6 +165,11 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
             .collect::<Vec<_>>(),
         "openRequest": open.map(|r| json!({ "id": r.id, "kind": r.kind })),
     }))
+}
+
+/// A session wrote these from the ticket, so they are fenced like it.
+fn fenced_criteria(run: &FactoryRun, fence: &TicketTextFence) -> Vec<String> {
+    run.criteria().iter().map(|c| fence.fence_text(c)).collect()
 }
 
 fn task(kind: StepKind, identity: GithubIdentity) -> &'static str {

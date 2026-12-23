@@ -1,5 +1,5 @@
 import { sidecarFetch } from "./api";
-import type { Priority } from "./todos";
+import type { TaskPriority } from "./tasks";
 
 /** Client for the projects the assistant tracks work against. */
 
@@ -22,7 +22,7 @@ export interface ProjectItem {
   kind: "jira" | "github" | "pr" | "note";
   externalKey: string | null;
   title: string;
-  priority: Priority;
+  priority: TaskPriority;
   note: string | null;
   doneAt: string | null;
 }
@@ -61,5 +61,5 @@ export const updateProject = (
 
 export const updateProjectItem = (
   itemId: string,
-  patch: { priority?: Priority; done?: boolean; note?: string },
+  patch: { priority?: TaskPriority; done?: boolean; note?: string },
 ) => request<ProjectItem>(`/api/projects/items/${itemId}`, "PATCH", patch);

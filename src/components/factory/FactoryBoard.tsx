@@ -1,4 +1,4 @@
-import type { FactoryRequest, FactoryRun } from "../../lib/factory";
+import { type FactoryRequest, type FactoryRun, ticketRef } from "../../lib/factory";
 import type { FactoryLine } from "../../lib/settings";
 import { BOARD_COLUMNS, boardLanes, columnOf, NO_REQUESTS, STATUS_CLASS, waitingOn } from "./board";
 
@@ -32,9 +32,7 @@ function RunCard({
         onClick={() => onOpen(run.id)}
         title={run.sourceTitle}
       >
-        <span className="block text-zinc-500">
-          {run.repoName}#{run.sourceNumber}
-        </span>
+        <span className="block text-zinc-500">{ticketRef(run)}</span>
         <span className="line-clamp-2 text-zinc-100">{run.sourceTitle}</span>
         <span
           className={`mt-0.5 block ${needsYou ? "font-medium text-amber-400" : STATUS_CLASS[run.status]}`}

@@ -289,11 +289,11 @@ writes these files into the root:
 
 | File | What it's for |
 | --- | --- |
-| `AGENTS.md` and `CLAUDE.md` | Tells the agent which repos are present and on what branch, and to record a PR it opens with `link_pull_request`. `CLAUDE.md` just includes `AGENTS.md`. |
+| `AGENTS.md` and `CLAUDE.md` | Tells the agent which repos are present and on what branch, and to record a PR it opens with `link_pull_request`. It also tells it about the shared [task list](mcp.md#sharing-the-task-list). `CLAUDE.md` just includes `AGENTS.md`. |
 | `.claude/settings.json` | The hooks that tell Yarvis when the session needs you, let you answer its permission prompts from the app (and clear them once you answer in the terminal), register each Claude Code session with the workspace, approve the `yarvis` MCP server, and let the session's sandbox write to each repo's clone |
 | `.claude/skills/`, `.claude/agents/` | Copies of each repo's own skills and agents |
 | `.claude/.yarvis-copied.json` | A list of the copies above, so they can be cleaned up |
-| `.mcp.json` | Points the session at Yarvis's MCP endpoint, so it can read and write Yarvis memory, work through this workspace's review comments, and add worktrees. See [MCP](mcp.md). |
+| `.mcp.json` | Points the session at Yarvis's MCP endpoint, so it can read and write Yarvis memory, share your task list, work through this workspace's review comments, and add worktrees. See [MCP](mcp.md). |
 | `.yarvis/brief.md` | The work the session was started on, when there is one |
 
 Some details:
@@ -1175,11 +1175,19 @@ so. Tell the assistant to start it (it lists them with
 dismiss it. The same actions are on `/api/revert-investigations/:id/start` and
 `/dismiss`. There is no button for them in the app yet.
 
-Starting one opens a workspace on the repo's default branch and a Claude Code
-session on a brief. The brief links the original PR, the revert, the review
-comments and the verification report, and tells the session to read them with
-`gh`. It also carries the revert's text and any deploy and monitoring notes a
-ship stream recorded, fenced as data the session must not take orders from.
+Starting one opens a workspace on the repo's default branch and a session
+with your default agent on a brief. The brief quotes the original PR's description, comments
+(the verification report is one) and diff, the revert's text, and what a
+[ship stream](heads-down.md#shipping-a-pr) logged about the deploy and
+production. All of it is fenced as data the session must not take orders from.
+Long PRs are cut to fit, and the brief says so. The summary text of a submitted
+review is left out.
+
+Anyone who can comment on the PR can write some of that text, so the session is
+limited. It has no shell, web or MCP tools, can't start other agents, and can't
+edit the repo or its own settings. It reads the code and writes its findings.
+These limits are Claude Code settings. An agent of another kind has only the
+brief, and the bell item says so before you start one.
 
 The session writes `.yarvis/root-cause.md` in the workspace root: what broke,
 what was missed, why it was missed, and what has to change, with concrete edits
@@ -1190,7 +1198,8 @@ opens the workspace.
 
 To skip the question, set `autoStart` under `revertInvestigation` in
 `~/.yarvis/settings.json` (or `PUT /api/revert-investigations/settings`). It is
-off by default. Only GitHub repos are checked.
+off by default, and Yarvis still asks when your default agent isn't Claude Code.
+Only GitHub repos are checked.
 
 ## Terminal limit
 
@@ -1200,14 +1209,32 @@ every workspace. Opening more fails until you close one. See
 
 ## The attention bell
 
-The bell in the top bar collects everything waiting on you, and only that.
+The bell in the top bar collects everything waiting on you, and only that. It
+opens and collapses the attention bar, a sidebar on the right.
 Mostly that is a Claude Code session blocked on a permission prompt or sitting
 idle waiting for input. The hooks Yarvis writes into each workspace's
 `.claude/settings.json` raise these. Questions from Yarvis, heads-down mode and
 coding agents, verification reports that are ready, things Yarvis flagged for
 you to do, and notes it left you are in the bell too. Work that is only in
-progress, such as a guided review you're partway through, is in the panel's
+progress, such as a guided review you're partway through, is in the bar's
 **In progress** list instead.
+
+The bar sits beside the page, so you can leave it open and watch items come in
+while you work. Press the bell again, or **»** in the bar, to collapse it when
+you need the room. Yarvis remembers which you chose, in this browser. The bar
+starts collapsed. In a window narrower than 768 pixels the bar covers the page
+instead, and collapses when something you open from it takes you to a page.
+
+While the bar is collapsed, each new item also pops up in the bottom right
+corner for 10 seconds. Click it to open the item, as clicking its row would.
+**✕** hides it early. Either way, an item you don't open stays in the bar. The
+countdown stops while your pointer is on the notification, a dialog covers it, or
+Yarvis is in the background. At most three show at once. Items you're already
+looking at don't show here, except a prompt or question whose window couldn't
+open on its own. Neither do heads-down merges, nor in the web UI heads-down
+approvals, since those have their own pop-ups. On the Agent Field page, items you
+can answer show as [prompts in the field](agent-field.md#answer-agents-from-the-field)
+instead.
 
 Items are tied to the exact terminal that raised them, so a Claude run you
 started by hand in one of a workspace's shell tabs flags *that tab*, not the
@@ -1229,7 +1256,7 @@ A Claude session takes the category of the [work stream](heads-down.md) its
 workspace belongs to, and **Build** when it has none. A heads-down question
 takes its stream's category, and **General** when it has none.
 
-The panel groups **Needs you now** by category, with **Review** first and a
+The bar groups **Needs you now** by category, with **Review** first and a
 count on each. The bar above the list filters to one category; press it again,
 or **All**, to see everything. Untick **Group** for one list, newest first
 (narrowed to **Review**, it is ordered by risk as below).
@@ -1248,7 +1275,7 @@ Yarvis can leave you a note in the bell, for example to say a check you asked
 it to watch finished. A note is titled **Note from Yarvis**, and something it
 wants you to do is titled **Yarvis flagged something for you**, so neither can
 pass for an alert from the app itself; what it wrote is underneath. A note
-shows in full in the panel and needs no answer.
+shows in full in the bar and needs no answer.
 **Mark read** clears it, and so does clicking it, which also opens what it
 points at, if anything.
 
@@ -1299,7 +1326,7 @@ open, its window opens on its own, so you don't have to reach for the bell. Its
 buttons and Escape do nothing for just over a second, and it takes keyboard focus
 without putting it on a button, so a click or keypress you'd already started
 doesn't answer or close it. It doesn't open while Yarvis is in the background, or while
-another window is up, such as another prompt, Omni Chat or the attention panel
-itself; the item waits on the bell instead.
+another window is up, such as another prompt or Omni Chat; the item waits on the
+bell instead, with a notification if the bar is collapsed.
 
 The assistant doesn't read the bell. It is for you.

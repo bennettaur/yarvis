@@ -79,7 +79,6 @@ mod destructive_tools {
             "start_pr_verification_report",
             "start_pr_guided_review",
             "update_artifact",
-            "update_diagram",
             "read_web_page",
             // Ask before a chat call on a repo some line's feeder reads.
             "create_repo_issue",
@@ -2512,6 +2511,45 @@ mod routes {
             )
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn keeps_a_meeting_message_marked_when_it_is_sent_again() {
+        let env = env().await;
+        let provider = env
+            .custom_provider("https://litellm.example.invalid/v1")
+            .await;
+        let session = env.session().await;
+        let id = session.parse().unwrap();
+        use yarvis_server::features::chat::types::{ChatMessageMetadata, MessageSource};
+
+        let said = NewMessage {
+            metadata: Some(ChatMessageMetadata {
+                source: Some(MessageSource::Meeting),
+                ..ChatMessageMetadata::default()
+            }),
+            ..NewMessage::new(id, Role::User, "archive it")
+        };
+        let said = add_message(env.api.db(), said).await.unwrap();
+        env.api
+            .call(
+                "POST",
+                "/api/chat",
+                Some(json!({
+                    "sessionId": session,
+                    "message": "archive them",
+                    "provider": provider,
+                    "model": "gpt-4o",
+                    "rewindTo": said.id,
+                })),
+            )
+            .await;
+        let rows = get_messages(env.api.db(), id).await.unwrap();
+        assert_eq!(rows[0].content, "archive them");
+        assert_eq!(
+            rows[0].metadata().and_then(|m| m.source),
+            Some(MessageSource::Meeting)
+        );
     }
 
     #[tokio::test]

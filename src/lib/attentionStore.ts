@@ -15,7 +15,7 @@ import { notify } from "./notify";
 /**
  * A shared, app-wide store of the *pending* attention items — the things asking
  * for the user right now. It hydrates once, then stays live over the server's
- * SSE stream, so the persistent indicator and the slide-out panel read the same
+ * SSE stream, so the persistent indicator and the attention bar read the same
  * snapshot without prop-drilling. Modeled on `calendarAlarms.ts`: the connection
  * starts on the first React subscriber and stops on the last.
  *

@@ -81,6 +81,7 @@ async fn create_with(
             factory_app_builder: false,
             factory_builder_isolation: None,
             code_in_container: false,
+            shaping: false,
         },
     )
     .await

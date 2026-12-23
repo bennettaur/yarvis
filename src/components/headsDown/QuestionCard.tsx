@@ -17,10 +17,13 @@ import WorkspaceMentionText from "../WorkspaceMentionText";
  */
 export default function QuestionCard({
   question,
+  onSending,
   onAnswered,
   onAllowTool,
 }: {
   question: HeadsDownQuestion;
+  /** Called as an answer is sent, before it is known to have arrived. */
+  onSending?: () => void;
   onAnswered: () => void;
   /**
    * Lets the loop call this MCP tool without asking from now on, and approves
@@ -37,6 +40,7 @@ export default function QuestionCard({
   const send = async (input: { choice?: string; answer?: string }) => {
     setBusy(true);
     setError(null);
+    onSending?.();
     try {
       await answerQuestion(question.id, input);
       onAnswered();
@@ -50,6 +54,7 @@ export default function QuestionCard({
   const dismiss = async () => {
     setBusy(true);
     setError(null);
+    onSending?.();
     try {
       await dismissQuestion(question.id);
       onAnswered();
@@ -67,6 +72,7 @@ export default function QuestionCard({
     if (!mcpTool || !onAllowTool) return;
     setBusy(true);
     setError(null);
+    onSending?.();
     try {
       await onAllowTool(mcpTool);
       await answerQuestion(question.id, { choice: "approve" });
