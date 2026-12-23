@@ -237,7 +237,7 @@ mod handle_unlock {
         .await
         .unwrap();
         assert_eq!(client.deleted(), [(CHAT, 7)]);
-        assert!(client.last().contains("Invalid code"));
+        assert!(client.last().contains("Invalid or already used code"));
     }
 
     #[tokio::test]
@@ -255,6 +255,200 @@ mod handle_unlock {
         .unwrap();
         assert!(client.last().contains("Usage: /unlock"));
         assert!(client.deleted().is_empty());
+    }
+}
+
+mod tailscale {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use yarvis_server::features::telegram::tailscale::Tailscale;
+
+    /// A CLI that starts disconnected, connects on `up`, and records its calls.
+    /// Files in `dir` change it: `up` starts it connected, `needs_login` signed
+    /// out, and `serve_fails` makes publishing fail.
+    fn fake_cli(dir: &Path, serve_status: &str) -> Tailscale {
+        let dir_path = dir.display();
+        let temp = dir.join("tailscale.tmp");
+        std::fs::write(
+            &temp,
+            format!(
+                r#"#!/bin/sh
+echo "$*" >> '{dir_path}/calls'
+case "$*" in
+  "status --json")
+    state=Stopped
+    [ -e '{dir_path}/up' ] && state=Running
+    [ -e '{dir_path}/needs_login' ] && state=NeedsLogin
+    echo "{{\"BackendState\":\"$state\",\"Self\":{{\"DNSName\":\"mac.tail1.ts.net.\"}}}}" ;;
+  up) touch '{dir_path}/up' ;;
+  "serve status --json") echo '{serve_status}' ;;
+  "serve --bg "*) [ -e '{dir_path}/serve_fails' ] && {{ echo 'no HTTPS here' >&2; exit 1; }} ;;
+esac
+exit 0
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = dir.join("tailscale");
+        std::fs::rename(&temp, &cli).unwrap();
+        Tailscale::with_candidates(vec![cli])
+    }
+
+    fn calls(dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    async fn bot_with_cli(gate: Option<OtpGate>, dir: &Path, serve_status: &str) -> Bot {
+        let mut bot = bot(gate).await;
+        bot.state.telegram.tailscale = fake_cli(dir, serve_status);
+        bot
+    }
+
+    fn command(at: i64) -> String {
+        format!("/tailscale {}", totp_now(SECRET, at).unwrap())
+    }
+
+    #[tokio::test]
+    async fn connects_and_serves_the_servers_port_with_a_code_while_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = FakeClient::default();
+        let mut bot = bot_with_cli(Some(gate()), dir.path(), "{}").await;
+        let mut config = Config::default();
+        config.server.bind.set_port(7421);
+        bot.state.config = config.into();
+        handle_message(&bot, &client, &msg_with_id(&command(now()), 42)).await;
+
+        assert_eq!(
+            calls(dir.path()),
+            [
+                "serve status --json",
+                "status --json",
+                "up",
+                "status --json",
+                "serve --bg 7421"
+            ]
+        );
+        assert!(client.last().contains("https://mac.tail1.ts.net"));
+        // The default config doesn't list that address.
+        assert!(client.last().contains("server.toml"));
+        assert_eq!(client.deleted(), [(CHAT, 42)]);
+        assert!(!bot.otp_gate.as_ref().unwrap().is_unlocked(CHAT, now()));
+        let events = bot.state.telegram.security_events_since(0.0);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, SecurityEventType::Tailscale);
+    }
+
+    #[tokio::test]
+    async fn doesnt_reconnect_a_connected_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("up"), "").unwrap();
+        let client = FakeClient::default();
+        let bot = bot_with_cli(Some(gate()), dir.path(), "{}").await;
+        handle_message(&bot, &client, &msg(&command(now()))).await;
+        assert_eq!(
+            calls(dir.path()),
+            ["serve status --json", "status --json", "serve --bg 7878"]
+        );
+    }
+
+    #[tokio::test]
+    async fn asks_the_user_to_sign_in_rather_than_waiting_on_up() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("needs_login"), "").unwrap();
+        let client = FakeClient::default();
+        let bot = bot_with_cli(Some(gate()), dir.path(), "{}").await;
+        handle_message(&bot, &client, &msg(&command(now()))).await;
+        assert!(client.last().contains("sign in"));
+        assert_eq!(calls(dir.path()), ["serve status --json", "status --json"]);
+    }
+
+    #[tokio::test]
+    async fn reports_the_clis_error_when_serving_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("serve_fails"), "").unwrap();
+        let client = FakeClient::default();
+        let bot = bot_with_cli(Some(gate()), dir.path(), "{}").await;
+        handle_message(&bot, &client, &msg(&command(now()))).await;
+        assert_eq!(
+            client.last(),
+            "⚠️ `tailscale serve --bg 7878` failed: no HTTPS here"
+        );
+    }
+
+    #[tokio::test]
+    async fn doesnt_connect_while_a_saved_funnel_would_go_public() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = FakeClient::default();
+        let funnel = r#"{"AllowFunnel":{"mac.tail1.ts.net:8443":true}}"#;
+        let bot = bot_with_cli(Some(gate()), dir.path(), funnel).await;
+        handle_message(&bot, &client, &msg(&command(now()))).await;
+        assert!(client.last().contains("Funnel"));
+        assert_eq!(calls(dir.path()), ["serve status --json"]);
+    }
+
+    #[tokio::test]
+    async fn leaves_out_the_origin_warning_when_the_address_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = FakeClient::default();
+        let mut bot = bot_with_cli(Some(gate()), dir.path(), "{}").await;
+        let mut config = Config::default();
+        config.auth.origins = vec!["https://mac.tail1.ts.net".into()];
+        bot.state.config = config.into();
+        handle_message(&bot, &client, &msg(&command(now()))).await;
+        assert_eq!(
+            client.last(),
+            "✅ Yarvis is on your tailnet at https://mac.tail1.ts.net"
+        );
+    }
+
+    #[tokio::test]
+    async fn asks_for_a_code_even_while_unlocked_and_refuses_the_one_that_unlocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = FakeClient::default();
+        let bot = bot_with_cli(Some(gate()), dir.path(), "{}").await;
+        let code = totp_now(SECRET, now()).unwrap();
+        handle_message(&bot, &client, &msg(&format!("/unlock {code}"))).await;
+
+        handle_message(&bot, &client, &msg("/tailscale")).await;
+        assert!(client.last().contains("Usage: /tailscale"));
+        handle_message(&bot, &client, &msg(&format!("/tailscale {code}"))).await;
+        assert!(client.last().contains("Invalid or already used code"));
+        assert!(calls(dir.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn is_refused_when_otp_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = FakeClient::default();
+        let bot = bot_with_cli(None, dir.path(), "{}").await;
+        handle_message(&bot, &client, &msg("/tailscale 123456")).await;
+        assert!(client.last().contains("Turn on two-factor unlock"));
+        assert!(calls(dir.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn never_replaces_something_else_already_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = FakeClient::default();
+        let taken = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"mac.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}"#;
+        let bot = bot_with_cli(Some(gate()), dir.path(), taken).await;
+        handle_message(&bot, &client, &msg(&command(now()))).await;
+        assert!(
+            client
+                .last()
+                .contains("already serves http://127.0.0.1:3000")
+        );
+        assert!(
+            !calls(dir.path())
+                .iter()
+                .any(|c| c.starts_with("serve --bg"))
+        );
     }
 }
 

@@ -233,6 +233,16 @@ mod parsing_one_definition {
             "cannot exceed 30",
         );
     }
+
+    #[tokio::test]
+    async fn bounds_the_time_limit_a_file_may_ask_for() {
+        let parse = parser().await;
+        let file = |line: &str| format!("---\nname: a\ndescription: d\n{line}\n---\np");
+        assert_eq!(parse(&file("enabled: true")).unwrap()["maxMinutes"], 2);
+        assert_eq!(parse(&file("maxMinutes: 15")).unwrap()["maxMinutes"], 15);
+        assert_fails(parse(&file("maxMinutes: 16")), "cannot exceed 15");
+        assert_fails(parse(&file("maxMinutes: 0")), "positive whole number");
+    }
 }
 
 mod parsing_a_decision_specialist {
@@ -348,6 +358,7 @@ mod the_catalogue {
             [
                 "activity-consolidator",
                 "complexity-router",
+                "deep-researcher",
                 "merge-reviewer",
                 "offload-agent",
                 "planner",
@@ -376,6 +387,10 @@ mod the_catalogue {
         assert_eq!(
             granted,
             [
+                (
+                    "deep-researcher",
+                    &["web_search".to_string(), "read_web_page".to_string()][..]
+                ),
                 ("merge-reviewer", &["post_merge_review".to_string()][..]),
                 ("project-manager", &["jira_create_issue".to_string()][..]),
             ]
@@ -1566,7 +1581,7 @@ mod the_delegate_tool {
             .iter()
             .find(|t| t.tool.spec().name == "delegate")
             .unwrap();
-        assert!(matches!(delegate.confirm, Confirm::Destructive));
+        assert!(matches!(delegate.confirm, Confirm::DestructiveOr(_)));
     }
 }
 

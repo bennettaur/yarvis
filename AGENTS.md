@@ -432,7 +432,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   saved voice's clip is sent as a file path only to a provider on loopback;
   anywhere else gets the audio, since the path names the user's home folder.
 - Outbound calls to a URL the server doesn't fully trust — speech providers,
-  Ollama decision calls, URL ingest, `read_web_page` — go through `yarvis-llm`,
+  Ollama decision calls, web search, URL ingest, `read_web_page` — go through `yarvis-llm`,
   never a bare HTTP client. Both paths re-run the SSRF guard on every redirect
   hop rather than only the first, since following a redirect unchecked would
   hand a custom provider's own auth headers to whatever host it named.
@@ -442,8 +442,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   address connected to; checking first and resolving again leaves a
   DNS-rebinding host room to answer differently. A redirect to another origin
   keeps only headers that say nothing about who is asking. A call that carries
-  a provider's credentials or a private body (speech providers, Ollama and the
-  decision model's review, which carries the conversation) goes through
+  a provider's credentials or a private body (speech providers, web search,
+  Ollama and the decision model's review, which carries the conversation) goes through
   `guarded.rs` instead. It refuses a redirect to another origin, since a
   redirect replays the body and every custom header, and holds each hop to the
   same static check the provider's base URL got when saved rather than a
@@ -570,7 +570,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   ask before acting on a PR only the factory linked. The PR stays a draft
   and the user merges it. On a repo that builds as the yarvis GitHub App
   (`factory/app_identity/`) there is no ship stream: the engine publishes
-  the builder's commits as the bot, read from a bare repo it keeps per run
+  the builder's commits as the bot, read from a bare repo it keeps per ticket
   (`factory/quarantine/`, filled from the clone through `upload-pack` so
   every object is hashed again, or for a container run from the snapshot
   repo and the builder's checked bundle, as below), the same reviewer
@@ -649,10 +649,21 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   run first (`keep_doc`), and an error there stops the archive. The run ends
   once the folder is gone.
   Accepting its plan (`shaping/plan.rs`) is the only way from there into a
-  build: the page sends back a hash of the files it showed, and each repo gets
-  a run with `criteria_accepted` set. Refine and the checker still run on it,
+  build: the page sends back a hash of the files it showed, and the plan gets
+  one run with `criteria_accepted` set and a ticket per repo. Refine and the checker still run on it,
   but can't change its criteria, and gate A opens only when the checker objects
   or wants a person to look.
+  A run (`factory_runs`) holds one ticket (`factory_tickets`) per repo. The
+  run owns the planning, gate A, pausing and cancelling. Everything about one
+  PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
+  and merge, and the steps, requests and events that name it. `FactoryRun` is
+  a run seen from one of its tickets, so code past gate A takes a ticket id
+  (`get_ticket_run`) and never writes `WHERE run_id = $1` to a ticket's
+  columns. A build session is bound to its ticket's repo, and an approval to
+  its ticket's published commit. A planner reads every repo of its run, so its
+  run counts as private only when they all are. Containers, quarantine repos
+  and private refs are named by `FactoryRun::build_key`, which is the run's id
+  for its first ticket.
   The container runtime (`factory/containers/`) starts every program,
   `container` included, through `ContainerRunner`, as argv and never a
   shell line. It builds the base image (`base.Containerfile`, embedded,
@@ -683,7 +694,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   container end runs as its own user, not the builder. `Cargo.image.lock`
   is the workspace lock cut to the bridge, and a test fails when they
   drift.
-  Each run built that way gets its own container (`containers/builder.rs`,
+  Each ticket built that way gets its own container (`containers/builder.rs`,
   started by `containers/launch.rs`), with `--network none` and an init
   that reaps. Its idle process runs as root, by absolute path with only
   the system folders in `PATH` (the image's `PATH` is the same; the
@@ -709,7 +720,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   recovery already under way starts no session, and its Start hands the
   run back to the keep-alive's recovery (`launch::user_stopped` and
   `user_resumed`). The tick keeps a build going (`launch::keep_alive`):
-  only the instance that started it (`factory_runs.builder_instance`)
+  only the instance that started it (`factory_tickets.builder_instance`)
   restarts a stopped container, a dead bridge or session, or recreates a
   missing container from the last published commit, at most three times
   an hour.
@@ -722,8 +733,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `git bundle verify`, a fetch with `fsckObjects` on and `.git`, `.` and
   `..` tree entries as errors, and `git fsck --strict` after it.
   Treat everything a container prints, its exit status included, as the
-  builder's word. The factory's tick removes a container once its run
-  ends, its workspace is archived or it belongs to no run
+  builder's word. The factory's tick removes a container once its ticket
+  ends, its workspace is archived or it belongs to no ticket
   (`containers/reconcile.rs`), after copying its transcripts out of a
   running one into a capped archive that is never unpacked. It touches
   only containers labelled with this database's id (a database restored
@@ -1363,11 +1374,29 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     itself. A tool that writes where other people can see it sits between those
     two cases: available, but only to a definition that also names it under
     `unattended:`, which Settings flags on the row as "acts unattended".
-    Two shipped definitions have a grant, each because the action is the job:
-    `project-manager` files tickets, and `merge-reviewer` posts a signed
-    approval a repo's CI can merge on. The second is narrowed again at the
+    Three shipped definitions have a grant, each because the action is the job:
+    `project-manager` files tickets, `deep-researcher` searches and reads the
+    web (next bullet), and `merge-reviewer` posts a signed
+    approval a repo's CI can merge on. The last is narrowed again at the
     tool: `post_merge_review` re-reads the PR and its report itself, and posts
     only for a current report whose verdict asked for an agent.
+  - A specialist granted `web_search` is a research run (`does_research` in
+    `agents/run.rs`). Its limits are code, in `WebUse` (`features/web/usage.rs`),
+    since nobody approves its calls: caps on searches, pages and browser
+    reads, and it may fetch only a URL it was given, found or read. Browser
+    tools are left out unless the user approved `delegate` with
+    `browser: true` for that run.
+    `delegate` also asks when the task holds a link the user didn't type, since
+    the chat model writes the task and the run would fetch it. Any browser
+    tool sets a flag before it runs that refuses every later search,
+    and in a research run every fetch. A chat keeps that flag for good, read
+    back from its stored tool calls and side-panel messages, because replies
+    written from a page stay in the chat. An artifact written after a read
+    carries it in `from_browser`, and reading one sets the flag again.
+    Something new that sends model-written text out checks the same flag. The
+    app, not the model, saves the report (`agents/research.rs`), dropping links
+    the run never saw. A new search provider is another
+    `SearchProvider` in `features/web/search/`.
 - Heads-down routines (`features/heads_down/routines.rs`) follow the same
   files-not-rows shape: shipped ones in `heads_down/routines/`, embedded, and
   `~/.yarvis/routines/*.md` beside them, winning on a name. The body goes into

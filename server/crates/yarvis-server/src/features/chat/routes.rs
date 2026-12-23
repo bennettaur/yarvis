@@ -12,7 +12,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::{FutureExt, StreamExt};
 use serde::Deserialize;
@@ -31,7 +31,8 @@ use super::config::{
 };
 use super::meeting::is_meeting;
 use super::service::{
-    ChatMessage, ChatSession, Role, create_session, get_messages, list_sessions, rewind_to_message,
+    ChatMessage, ChatSession, DeleteOutcome, Role, create_session, delete_session, get_messages,
+    list_sessions, rewind_to_message,
 };
 use super::types::{ChatMessageMetadata, MessageSource};
 use crate::AppState;
@@ -64,6 +65,7 @@ pub fn router() -> Router<AppState> {
             "/sessions",
             get(list_sessions_route).post(create_session_route),
         )
+        .route("/sessions/{id}", delete(delete_session_route))
         .route("/sessions/{id}/messages", get(messages_route))
         .route("/approvals/{tool_call_id}", post(approval_route))
 }
@@ -170,6 +172,33 @@ async fn create_session_route(
     )?;
     let session = create_session(db, body.title.as_deref(), false).await?;
     Ok((StatusCode::CREATED, Json(session)))
+}
+
+/// The user's own action: no agent tool deletes a chat.
+async fn delete_session_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let db = state.db.pool()?;
+    let id = parse_uuid(&id).ok_or_else(|| ApiError::bad_request("invalid session id"))?;
+    match delete_session(db, &state.running_turns, id).await? {
+        DeleteOutcome::Deleted => {
+            state.mounted_tools.unmount_all(&id.to_string());
+            Ok(StatusCode::NO_CONTENT)
+        }
+        DeleteOutcome::NotFound => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "This chat was already deleted.",
+        )),
+        DeleteOutcome::Running => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "A reply is still running in this chat. Stop it or let it finish, then delete the chat.",
+        )),
+        DeleteOutcome::HeadsDown => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "This chat belongs to a heads-down pass, so it can't be deleted.",
+        )),
+    }
 }
 
 /// Compaction summaries are `system` rows meant for the model, not the thread.

@@ -31,6 +31,9 @@ struct Inner {
     /// Teardowns in flight, by workspace id, so a second request joins the
     /// running archive instead of racing it over the same worktrees.
     archivals: Mutex<HashMap<Uuid, ArchiveHandle>>,
+    /// Held while a teardown is started, by workspace id, so two requests
+    /// can't both find none running.
+    archive_starts: KeyedLock,
 }
 
 impl Default for State {
@@ -75,6 +78,7 @@ impl State {
                 repo_locks: KeyedLock::new(),
                 provisioning: Mutex::default(),
                 archivals: Mutex::default(),
+                archive_starts: KeyedLock::new(),
             }),
         }
     }
@@ -156,6 +160,10 @@ impl State {
     /// Whether a provisioning run is in flight for the workspace.
     pub fn is_provisioning(&self, workspace_id: Uuid) -> bool {
         self.provisioning().contains_key(&workspace_id)
+    }
+
+    pub(crate) fn archive_starts(&self) -> &KeyedLock {
+        &self.inner.archive_starts
     }
 
     pub(crate) fn archivals(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, ArchiveHandle>> {

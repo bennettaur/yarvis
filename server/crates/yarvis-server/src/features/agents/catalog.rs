@@ -71,6 +71,8 @@ pub struct SpecialistDefinition {
     /// with a complexity tier, it overrides the tier's own effort.
     pub effort: Option<ReasoningEffort>,
     pub max_steps: u64,
+    /// How long a run may take. A scheduled job uses its own limit instead.
+    pub max_minutes: u64,
     pub enabled: bool,
     pub source: SpecialistSource,
     /// Absolute path for a user definition; the module-relative name for a
@@ -105,6 +107,12 @@ const DEFAULT_MAX_STEPS: u64 = 8;
 /// Upper bound on a step budget a file may ask for.
 pub const MAX_STEPS_CEILING: u64 = 30;
 
+const DEFAULT_MAX_MINUTES: u64 = 2;
+
+/// Upper bound on a time limit a file may ask for: a chat turn waits for the
+/// run it delegated.
+pub const MAX_MINUTES_CEILING: u64 = 15;
+
 macro_rules! definition {
     ($name:literal) => {
         (
@@ -124,6 +132,7 @@ const BUILTIN_FILES: &[(&str, &str)] = &[
     definition!("workspace-recap"),
     definition!("planner"),
     definition!("yarvis-guide"),
+    definition!("deep-researcher"),
     definition!("merge-reviewer"),
     definition!("complexity-router"),
     definition!("specialist-picker"),
@@ -160,6 +169,7 @@ const KNOWN_KEYS: &[&str] = &[
     "complexity",
     "effort",
     "maxSteps",
+    "maxMinutes",
     "enabled",
     "extends",
 ];
@@ -172,7 +182,14 @@ const EXTENSION_KEYS: &[&str] = &["extends", "name", "tools", "enabled"];
 /// Keys that configure a delegated run. A decision specialist refuses them,
 /// so a file that sets one isn't read as having tools or a model it will
 /// never get.
-const TASK_ONLY_KEYS: &[&str] = &["tools", "unattended", "model", "complexity", "maxSteps"];
+const TASK_ONLY_KEYS: &[&str] = &[
+    "tools",
+    "unattended",
+    "model",
+    "complexity",
+    "maxSteps",
+    "maxMinutes",
+];
 
 fn problem(path: &str, message: impl Into<String>) -> FrontmatterError {
     FrontmatterError::new(path, message, Some(1))
@@ -346,6 +363,14 @@ pub fn parse_specialist(
         ));
     }
 
+    let max_minutes = as_integer(path, data, "maxMinutes")?.unwrap_or(DEFAULT_MAX_MINUTES);
+    if max_minutes > MAX_MINUTES_CEILING {
+        return Err(problem(
+            path,
+            format!("'maxMinutes' cannot exceed {MAX_MINUTES_CEILING}"),
+        ));
+    }
+
     Ok(SpecialistDefinition {
         name,
         description,
@@ -359,6 +384,7 @@ pub fn parse_specialist(
         complexity_tier,
         effort,
         max_steps,
+        max_minutes,
         enabled: as_boolean(path, data, "enabled")?.unwrap_or(true),
         source,
         path: path.to_string(),

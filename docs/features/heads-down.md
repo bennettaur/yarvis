@@ -893,6 +893,9 @@ tool you haven't allowed, it goes ahead without asking if both of these hold:
 - The decision model, judging the call against your focus and messages for
   this run, says it fits and isn't risky or destructive.
 
+While a call to that tool is already waiting for you, every other call to it
+waits too, so a message saying "yes" can't stand in for your answer.
+
 Calls approved this way are listed under **Approved on its own**, with the
 decision model's reason and the exact arguments. They never count as your
 approval next time, so it can't talk itself into more. Built-in actions, like
@@ -908,10 +911,40 @@ of priority, or a standing instruction such as "when Alex asks if the billing
 PR is ready, send him the link". The next pass acts on it, and later passes
 keep it in mind for the rest of this run.
 
+A message is direction, not approval. Writing "yes, go ahead" here doesn't
+let a call through that is waiting for you. Answer that under **Needs you**.
+
 You can also add a work stream from anywhere with one line. In Omni Chat,
 switch to **Send to heads down**, type something like "get this PR merged",
 and check the stream it proposes before saving. See
 [Send to heads down](quick-chat.md#send-to-heads-down).
+
+## Conversation
+
+The **Conversation** tab shows what you and Yarvis said to each other across
+the passes of the current run, or of the last one when heads-down mode is off:
+
+- your messages, and whether a pass has read each one,
+- what Yarvis wrote in each pass, with its tool calls folded to a count. Open
+  the count to see each call and what came back,
+- its questions and approvals, with what you answered. They are only shown
+  here; answer them under **Needs you**. Calls it approved on its own are
+  listed under **Approved on its own** instead,
+- where each pass ended, how long it slept, and its notes for the next pass.
+
+Ask it something, like "find out if PR 12 merged", and a later pass answers
+here. When you're waiting on the answer it can also leave a note in the
+attention bell. What it writes shows live while a pass runs.
+
+The box under the conversation works like **Tell it something**: the next
+pass reads what you send, and a reply doesn't approve anything waiting for
+you. A pass sees the last five things Yarvis told you in this run, so you can
+reply to them; for anything older, name the PR or ticket you mean. With heads-down mode off,
+your message waits for the next run.
+
+A long run shows its latest 50 passes. **Clear old work** deletes your
+messages, so they leave the conversation too. What Yarvis wrote stays until
+the next run starts.
 
 ## What it has been doing
 
@@ -936,8 +969,9 @@ The Yarvis logo at the top of the page shows what it is doing: a spinning ring
 while a pass runs, dimmed while it sleeps until the next one, and grey when
 heads-down mode is off.
 
-The page has four tabs. **Overview** has the work streams, the latest passes,
-**Tell it something** and the review stream. **Routines** is described
+The page has five tabs. **Overview** has the work streams, the latest passes,
+**Tell it something** and the review stream. **Conversation** is described
+[above](#conversation). **Routines** is described
 [above](#the-routines-tab). **History** has every pass. **Settings** has
 everything under [Pace and working hours](#pace-and-working-hours). Questions
 that need you show above the tabs, whichever one is open. The header names

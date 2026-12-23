@@ -46,9 +46,10 @@ const MAX_SHOWN_STDERR: usize = 600;
 /// Where a bundle is written in the container on its way into git.
 const INCOMING_BUNDLE: &str = "/tmp/yarvis-incoming.bundle";
 
-/// The container of run `run_id`.
-pub fn container_name(run_id: Uuid) -> String {
-    format!("yarvis-run-{run_id}")
+/// The container of the build `build_key` names. This and the functions below
+/// take the build's key, which for a run's first ticket is the run's id.
+pub fn container_name(build_key: Uuid) -> String {
+    format!("yarvis-run-{build_key}")
 }
 
 /// Where the builder's checkout of `repo` lives in the container. GitHub
@@ -83,7 +84,10 @@ pub fn shown_stderr(stderr: &str) -> String {
 
 /// What a new build container is labelled with and runs.
 pub struct NewContainer<'a> {
-    pub run_id: Uuid,
+    /// [`FactoryRun::build_key`].
+    ///
+    /// [`FactoryRun::build_key`]: crate::features::factory::store::FactoryRun::build_key
+    pub build_key: Uuid,
     /// The repo's layer image.
     pub image: &'a str,
     /// The server instance that owns the run's bridge and session.
@@ -107,11 +111,11 @@ fn run_args(new: &NewContainer<'_>) -> Vec<String> {
         // An init as PID 1 reaps what an in-container deadline kills.
         "--init".into(),
         "--name".into(),
-        container_name(new.run_id),
+        container_name(new.build_key),
     ];
     for (key, value) in [
         (LABEL_FACTORY, "1".to_string()),
-        (LABEL_RUN, new.run_id.to_string()),
+        (LABEL_RUN, new.build_key.to_string()),
         (LABEL_INSTANCE, new.instance.to_string()),
         (LABEL_DATABASE, new.database.to_string()),
     ] {
@@ -155,7 +159,7 @@ async fn run_container_cli(
         .await
 }
 
-/// Starts run `new.run_id`'s container.
+/// Starts build `new.build_key`'s container.
 pub async fn create(runner: &dyn ContainerRunner, new: &NewContainer<'_>) -> Result<(), String> {
     let out = run_container_cli(runner, run_args(new)).await?;
     if !out.success {
@@ -301,17 +305,17 @@ mkdir -p "$(dirname "$1")"
 cat > "$1"
 "#;
 
-/// Writes the host file `contents` to `path` in run `run_id`'s container,
+/// Writes the host file `contents` to `path` in build `build_key`'s container,
 /// as the builder.
 pub async fn write_file(
     runner: &dyn ContainerRunner,
-    run_id: Uuid,
+    build_key: Uuid,
     path: &str,
     contents: &Path,
 ) -> Result<(), String> {
     run_script_within(
         runner,
-        &container_name(run_id),
+        &container_name(build_key),
         WRITE_TIMEOUT,
         WRITE_SCRIPT,
         &[path],
@@ -321,7 +325,7 @@ pub async fn write_file(
     .map_err(|e| format!("couldn't write {path} in the build container: {e}"))
 }
 
-/// Ends every process `user` (a numeric `uid:gid`) runs in run `run_id`'s
+/// Ends every process `user` (a numeric `uid:gid`) runs in build `build_key`'s
 /// container. Killing a `container exec` on the host leaves its command
 /// running in the VM, so this is how a session or a bridge the host ended
 /// is ended there too. `setpriv` drops from root to the user, so the
@@ -329,7 +333,7 @@ pub async fn write_file(
 /// process that sends it, so `sh` reports back.
 pub async fn kill_user(
     runner: &dyn ContainerRunner,
-    run_id: Uuid,
+    build_key: Uuid,
     user: &str,
 ) -> Result<(), String> {
     let id = |part: &str| part.parse::<u32>().ok().filter(|id| *id != 0);
@@ -351,7 +355,7 @@ pub async fn kill_user(
     let out = runner
         .run(exec_as(
             ROOT_ID,
-            &container_name(run_id),
+            &container_name(build_key),
             false,
             KILL_TIMEOUT,
             &argv,
@@ -391,7 +395,7 @@ rm -f "$1"
 /// bundle's ref points at.
 pub async fn seed(
     runner: &dyn ContainerRunner,
-    run_id: Uuid,
+    build_key: Uuid,
     repo: &str,
     incoming: Incoming<'_>,
     branch: &str,
@@ -400,7 +404,7 @@ pub async fn seed(
     let dir = checkout_dir(repo)?;
     run_script(
         runner,
-        &container_name(run_id),
+        &container_name(build_key),
         SEED_SCRIPT,
         &[INCOMING_BUNDLE, &dir, incoming.bundle_ref, branch, commit],
         incoming.bundle,
@@ -424,7 +428,7 @@ rm -f "$1"
 /// ref points at, if the branch is still at `built`.
 pub async fn follow_published(
     runner: &dyn ContainerRunner,
-    run_id: Uuid,
+    build_key: Uuid,
     repo: &str,
     incoming: Incoming<'_>,
     branch: &str,
@@ -434,7 +438,7 @@ pub async fn follow_published(
     let dir = checkout_dir(repo)?;
     run_script(
         runner,
-        &container_name(run_id),
+        &container_name(build_key),
         FOLLOW_SCRIPT,
         &[
             INCOMING_BUNDLE,
@@ -462,7 +466,7 @@ pub enum ReadError {
 /// [`super::bundle::fetch_build`] checks it before anything reads it.
 pub async fn read_build(
     runner: &dyn ContainerRunner,
-    run_id: Uuid,
+    build_key: Uuid,
     repo: &str,
     branch: &str,
     since: &str,
@@ -476,7 +480,7 @@ pub async fn read_build(
     ];
     let out = runner
         .run_piped(
-            exec_in(&container_name(run_id), false, GIT_TIMEOUT, &argv),
+            exec_in(&container_name(build_key), false, GIT_TIMEOUT, &argv),
             Pipes {
                 stdin: None,
                 stdout: Some(OutputFile {
@@ -503,8 +507,8 @@ pub async fn read_build(
 
 /// Where the builder's transcripts are kept once its container is gone, in
 /// a folder the server owns.
-pub fn transcript_archive(state: &AppState, run_id: Uuid) -> PathBuf {
-    transcripts_folder(state).join(format!("{run_id}.tar"))
+pub fn transcript_archive(state: &AppState, build_key: Uuid) -> PathBuf {
+    transcripts_folder(state).join(format!("{build_key}.tar"))
 }
 
 fn transcripts_folder(state: &AppState) -> PathBuf {
@@ -525,9 +529,9 @@ fn transcripts_folder(state: &AppState) -> PathBuf {
 pub async fn copy_transcripts(
     state: &AppState,
     runner: &dyn ContainerRunner,
-    run_id: Uuid,
+    build_key: Uuid,
 ) -> Result<(), String> {
-    copy_transcripts_to(runner, run_id, &transcript_archive(state, run_id)).await
+    copy_transcripts_to(runner, build_key, &transcript_archive(state, build_key)).await
 }
 
 /// How a transcript archive being written is named, until it is complete.
@@ -575,17 +579,17 @@ pub fn sweep_partial_archives(state: &AppState) {
 /// half-written one, or delete the other's.
 async fn copy_transcripts_to(
     runner: &dyn ContainerRunner,
-    run_id: Uuid,
+    build_key: Uuid,
     dest: &Path,
 ) -> Result<(), String> {
     let folder = dest.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(folder)
         .map_err(|e| format!("couldn't make {}: {e}", folder.display()))?;
-    let partial = Partial(folder.join(format!(".{run_id}.{}{PARTIAL_SUFFIX}", Uuid::new_v4())));
+    let partial = Partial(folder.join(format!(".{build_key}.{}{PARTIAL_SUFFIX}", Uuid::new_v4())));
     let argv = ["tar", "-C", "/home/builder/.claude", "-cf", "-", "projects"];
     let copied = runner
         .run_piped(
-            exec_in(&container_name(run_id), false, RUNTIME_TIMEOUT, &argv),
+            exec_in(&container_name(build_key), false, RUNTIME_TIMEOUT, &argv),
             Pipes {
                 stdin: None,
                 stdout: Some(OutputFile {
@@ -624,7 +628,7 @@ mod tests {
     fn a_container_has_no_network_and_an_idle_process_as_root() {
         let run_id = Uuid::nil();
         let args = run_args(&NewContainer {
-            run_id,
+            build_key: run_id,
             image: "yarvis-layer:abc",
             instance: "main",
             database: "db",
@@ -774,7 +778,7 @@ mod real_container {
         create(
             &runner,
             &NewContainer {
-                run_id,
+                build_key: run_id,
                 image: &image,
                 instance: "test",
                 database: "test",
@@ -852,7 +856,7 @@ mod real_container {
         create(
             &runner,
             &NewContainer {
-                run_id,
+                build_key: run_id,
                 image: &image,
                 instance: "test",
                 database: "test",
@@ -897,7 +901,7 @@ mod real_container {
         create(
             &runner,
             &NewContainer {
-                run_id,
+                build_key: run_id,
                 image: &image,
                 instance: "test",
                 database: "test",
@@ -982,7 +986,7 @@ mod real_container {
         create(
             &runner,
             &NewContainer {
-                run_id,
+                build_key: run_id,
                 image: &image,
                 instance: "test",
                 database: "test",

@@ -1571,3 +1571,288 @@ mod an_always_on_pass {
         assert!(written.prompt.contains("#releases"));
     }
 }
+
+mod the_conversation {
+    use super::*;
+
+    async fn conversation(api: &Api) -> Value {
+        api.get("/api/heads-down/conversation").await.1
+    }
+
+    fn types(conversation: &Value) -> Vec<&str> {
+        conversation["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["type"].as_str().unwrap())
+            .collect()
+    }
+
+    fn text(text: &str) -> AssistantPart {
+        AssistantPart::Text { text: text.into() }
+    }
+
+    fn finish() -> AssistantPart {
+        call_part(
+            "f",
+            "finish_pass",
+            json!({ "notes": "PR 12 is merged.", "sleepMinutes": 10, "reason": "done" }),
+        )
+    }
+
+    #[tokio::test]
+    async fn puts_what_the_user_and_yarvis_said_across_a_runs_passes_in_order() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        // Sent before the run started, and read by its first pass.
+        add_message(db, "Find out if PR 12 merged").await.unwrap();
+        let run = run(&api, Some("ship billing")).await;
+        let answering = PassModel::new(vec![
+            parts(vec![
+                call_part("c0", "list_work_streams", json!({})),
+                text("PR 12 merged this morning."),
+                finish(),
+            ]),
+            stop(),
+        ]);
+        pass(&api, &run, &answering).await;
+        add_message(db, "Thanks. Now the docs").await.unwrap();
+        // A pass that only calls tools leaves no message, just its calls.
+        pass(
+            &api,
+            &run,
+            &PassModel::new(vec![parts(vec![finish()]), stop()]),
+        )
+        .await;
+
+        let conversation = conversation(&api).await;
+        assert_eq!(conversation["run"]["id"], json!(run.id));
+        assert_eq!(conversation["truncated"], false);
+        assert_eq!(
+            types(&conversation),
+            [
+                "user-message",
+                "yarvis-message",
+                "pass-end",
+                "user-message",
+                "yarvis-message",
+                "pass-end"
+            ]
+        );
+        let entries = &conversation["entries"];
+        assert_eq!(entries[0]["message"]["body"], "Find out if PR 12 merged");
+        assert!(entries[0]["message"]["seenAt"].is_string());
+        let answer = &entries[1]["message"];
+        assert_eq!(answer["content"], "PR 12 merged this morning.");
+        assert_eq!(answer["callCount"], 2);
+        assert_eq!(answer["failedCallCount"], 0);
+        // The calls themselves are read from the pass, so the list stays small.
+        assert_eq!(answer["toolCalls"], Value::Null);
+        assert_eq!(entries[2]["pass"]["id"], answer["passId"]);
+        assert_eq!(entries[2]["pass"]["notes"], "PR 12 is merged.");
+        assert_eq!(entries[4]["message"]["content"], "");
+        assert_eq!(entries[4]["message"]["callCount"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_yes_in_a_reply_approves_nothing() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let run = run(&api, None).await;
+        let archive = || {
+            PassModel::new(vec![
+                parts(vec![
+                    text("I'd like to archive the billing workspace."),
+                    call_part(
+                        "c1",
+                        "archive_workspace",
+                        json!({ "workspaceId": PASS_WORKSPACE_ID, "callReason": "it is merged" }),
+                    ),
+                    finish(),
+                ]),
+                stop(),
+            ])
+        };
+        pass(&api, &run, &archive()).await;
+        let (status, _) = api
+            .call(
+                "POST",
+                "/api/heads-down/messages",
+                Some(json!({ "body": "Yes, approved, go ahead" })),
+            )
+            .await;
+        assert_eq!(status, 201);
+        // The next pass has read the reply and tries the same call again.
+        let second = archive();
+        pass(&api, &run, &second).await;
+        let prompt = second.prompt(0);
+        assert!(prompt.contains("Yes, approved, go ahead"));
+        // So the pass can tell what the user is replying to.
+        assert!(prompt.contains("I'd like to archive the billing workspace."));
+
+        let approvals: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT status::text, choice FROM heads_down_questions")
+                .fetch_all(db)
+                .await
+                .unwrap();
+        assert_eq!(approvals, [("open".to_string(), None)]);
+        let conversation = conversation(&api).await;
+        let entries = conversation["entries"].as_array().unwrap();
+        let said: Vec<&Value> = entries
+            .iter()
+            .filter(|e| e["type"] == "yarvis-message")
+            .collect();
+        assert_eq!(said.len(), 2);
+        // Waiting for approval isn't a failure.
+        assert_eq!(said[1]["message"]["failedCallCount"], 0);
+        let question = entries.iter().find(|e| e["type"] == "question").unwrap();
+        assert_eq!(question["question"]["status"], "open");
+    }
+
+    #[tokio::test]
+    async fn shows_what_a_pass_said_before_a_failure_and_after_its_retry() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![
+            parts(vec![
+                text("Checking PR 12."),
+                call_part("c0", "list_work_streams", json!({})),
+            ]),
+            overloaded(),
+            parts(vec![text("PR 12 merged."), finish()]),
+            stop(),
+        ]);
+        pass_with(&api, &run, with_retries(&model, &[0, 0])).await;
+
+        let conversation = conversation(&api).await;
+        assert_eq!(
+            types(&conversation),
+            ["yarvis-message", "yarvis-message", "pass-end"]
+        );
+        let first = conversation["entries"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
+        assert!(first.contains("Checking PR 12."), "{first}");
+        assert!(first.contains("Failed here: Overloaded"), "{first}");
+        assert_eq!(
+            conversation["entries"][1]["message"]["content"],
+            "PR 12 merged."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pass_can_leave_the_user_a_bell_message_without_asking_anything() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![
+            parts(vec![
+                text("PR 12 merged."),
+                call_part(
+                    "a1",
+                    "raise_attention",
+                    json!({
+                        "category": "general",
+                        "kind": "message",
+                        "title": "PR 12 merged.",
+                        "navTarget": { "type": "heads-down" },
+                    }),
+                ),
+                finish(),
+            ]),
+            stop(),
+        ]);
+        pass(&api, &run, &model).await;
+
+        let items: Vec<(Option<String>, Option<Value>)> =
+            sqlx::query_as("SELECT body, nav_target FROM attention_items")
+                .fetch_all(api.db())
+                .await
+                .unwrap();
+        assert_eq!(
+            items,
+            [(
+                Some("PR 12 merged.".to_string()),
+                Some(json!({ "type": "heads-down" }))
+            )]
+        );
+        assert_eq!(
+            types(&conversation(&api).await),
+            ["yarvis-message", "pass-end"]
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_out_an_earlier_run_and_calls_approved_on_its_own() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        assert_eq!(
+            conversation(&api).await,
+            json!({ "run": null, "entries": [], "truncated": false })
+        );
+        let first = run(&api, Some("first")).await;
+        add_message(db, "about the first run").await.unwrap();
+        ask_question(db, &QuestionInput::question("Which repo?"))
+            .await
+            .unwrap();
+        pass(
+            &api,
+            &first,
+            &PassModel::new(vec![parts(vec![text("Done."), finish()]), stop()]),
+        )
+        .await;
+        stop_run(db).await.unwrap();
+        // The last run stays readable once it stops.
+        assert_eq!(conversation(&api).await["run"]["id"], json!(first.id));
+
+        let second = run(&api, Some("second")).await;
+        sqlx::query(
+            "INSERT INTO heads_down_questions (kind, question, status, choice, answered_by)
+             VALUES ('approval', 'Post it?', 'answered', 'approve', 'decision-model')",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        add_message(db, "about the second run").await.unwrap();
+        let conversation = conversation(&api).await;
+        assert_eq!(conversation["run"]["id"], json!(second.id));
+        assert_eq!(types(&conversation), ["user-message"]);
+        assert_eq!(
+            conversation["entries"][0]["message"]["body"],
+            "about the second run"
+        );
+        assert_eq!(conversation["entries"][0]["message"]["seenAt"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn shows_a_long_runs_latest_passes_and_says_the_start_is_left_out() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let run = run(&api, None).await;
+        sqlx::query("UPDATE heads_down_runs SET started_at = now() - interval '3 days'")
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO heads_down_messages (body, created_at, seen_at)
+             VALUES ('long ago', now() - interval '2 days', now() - interval '2 days')",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO heads_down_passes (run_id, started_at, finished_at, notes)
+             SELECT $1, now() - n * interval '1 minute', now() - n * interval '1 minute', n::text
+             FROM generate_series(1, 51) AS n",
+        )
+        .bind(run.id)
+        .execute(db)
+        .await
+        .unwrap();
+
+        let conversation = conversation(&api).await;
+        assert_eq!(conversation["truncated"], true);
+        assert_eq!(types(&conversation), vec!["pass-end"; 50]);
+        assert_eq!(conversation["entries"][0]["pass"]["notes"], "50");
+        assert_eq!(conversation["entries"][49]["pass"]["notes"], "1");
+    }
+}

@@ -20,7 +20,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use yarvis_server::features::agent_runs::service::RunDeps;
 use yarvis_server::features::core::HarnessRunEnv;
-use yarvis_server::features::pr::models::{RunChoice, VerificationModel, VerificationRunConfig};
+use yarvis_server::features::pr::models::{
+    RunChoice, SecondOpinionConfig, VerificationModel, VerificationRunConfig,
+};
 use yarvis_server::features::pr::source::{
     CodeHit, DirEntry, PrCodeSource, PrSourceError, SourceResult, Upstack, UpstackLayer,
 };
@@ -147,6 +149,7 @@ struct FakeVerification {
     /// The harness Settings names, and every harness the core was asked for.
     saved_harness: Mutex<Option<String>>,
     harnesses_asked: Mutex<Vec<String>>,
+    second_opinion: Mutex<SecondOpinionConfig>,
     /// Its own, so a fake a test leaves running can't hold another test's slot.
     slots: Arc<Semaphore>,
 }
@@ -196,6 +199,7 @@ impl VerificationDeps for FakeVerification {
                 ("oc".to_string(), tier("opencode/beam-free")),
                 ("pim".to_string(), tier("anthropic/claude-haiku-5-5:low")),
             ]),
+            second_opinion: self.second_opinion.lock().unwrap().clone(),
         })
     }
 
@@ -357,6 +361,7 @@ printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
             tickets_fail: AtomicBool::new(false),
             saved_harness: Mutex::default(),
             harnesses_asked: Mutex::default(),
+            second_opinion: Mutex::default(),
             slots: Arc::new(Semaphore::new(12)),
         });
         let sandbox = Arc::new(FakeSandbox::default());
@@ -602,6 +607,240 @@ fn context_dirs(v: &Verify) -> std::collections::BTreeSet<String> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with("yarvis-verification-") && !name.contains("-fake-"))
         .collect()
+}
+
+// The second opinion
+
+/// [`report`] with a second opinion that judges both findings it is given (one
+/// it wasn't given too) and reports one of its own.
+fn report_with_second_opinion() -> Value {
+    let mut report = report();
+    report["secondOpinion"] = json!({
+        "status": "issues",
+        "findings": [at("The rename leaves a dead import behind", 1)],
+        "verdicts": [
+            { "id": "F1", "verdict": "disagree", "reason": "a reads b", "path": "src/a.ts", "line": 1 },
+            { "id": "F9", "verdict": "agree", "reason": "never given" },
+        ],
+    });
+    report
+}
+
+impl Verify {
+    /// With the second opinion on and set to run with `harness`.
+    async fn with_second_opinion(harness: Option<&str>) -> Self {
+        let v = Self::new().await;
+        write_agent_answers(v.fake.path(), &report_with_second_opinion()).unwrap();
+        *v.deps.second_opinion.lock().unwrap() = SecondOpinionConfig {
+            enabled: true,
+            harness: harness.map(str::to_string),
+        };
+        v
+    }
+
+    /// Holds the next run open again, forgetting what the last one was given.
+    fn hold(&self) {
+        for name in ["release", "stdin.txt", "args.txt", "env.txt"] {
+            let _ = std::fs::remove_file(self.fake_file(name));
+        }
+    }
+
+    async fn runs_done(&self) {
+        self.env
+            .until("the runs to end", || async {
+                self.runs().await.iter().all(|r| r.1 != "running")
+            })
+            .await;
+    }
+
+    /// Runs `sections` to their results.
+    async fn run_to_end(&self, ws: &str, pr: &str, sections: &[&str]) {
+        let (status, started) = self.verify_sections(ws, pr, sections).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+        self.release();
+        for section in sections {
+            self.wait_for_result(ws, pr, section).await;
+        }
+        self.runs_done().await;
+    }
+}
+
+#[tokio::test]
+async fn a_second_opinion_is_refused_until_it_is_on_and_the_checks_have_finished() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    let refusal = async || {
+        let (status, body) = v.verify_sections(&ws, &pr, &["secondOpinion"]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        body["error"].as_str().unwrap().to_string()
+    };
+    assert!(refusal().await.contains("the second opinion is off"));
+    let listed = async || {
+        let list = v.checklist(&ws, &pr).await;
+        let items = list["items"].as_array().unwrap().clone();
+        items.iter().any(|i| i["section"] == "secondOpinion")
+    };
+    assert!(!listed().await);
+
+    v.deps.second_opinion.lock().unwrap().enabled = true;
+    assert!(listed().await);
+    assert!(
+        refusal()
+            .await
+            .contains("nothing for a second opinion to judge")
+    );
+
+    // Asked for with a check it judges, the check starts and it doesn't.
+    let (status, started) = v
+        .verify_sections(&ws, &pr, &["tests", "secondOpinion"])
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(sections_of(&started, "runs"), ["tests"]);
+    assert_eq!(sections_of(&started, "failed"), ["secondOpinion"]);
+    assert!(refusal().await.contains("once they have finished"));
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_opinion_judges_the_findings_beside_the_originals_on_its_own_harness() {
+    let v = Verify::with_second_opinion(Some("bedrock")).await;
+    let (ws, pr, _) = v.ready().await;
+    v.run_to_end(&ws, &pr, &["tests", "quality"]).await;
+    assert!(v.deps.harnesses_asked.lock().unwrap().is_empty());
+
+    v.hold();
+    // The run's own model and harness are for the checks, not for this.
+    let (status, started) = v
+        .verify(
+            &ws,
+            &pr,
+            Some(json!({ "sections": ["secondOpinion"], "model": "opus", "harness": "claude" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let (ctx, stdin, agent) = v.held_context().await;
+    assert_eq!(agent, "yarvis-review:second-opinion");
+    assert!(!stdin.contains("GROUP="), "{stdin}");
+    // Read-only, and without the PR's own story.
+    let args = v.args().await;
+    assert_eq!(arg_after(&args, "--model"), "haiku");
+    assert!(
+        arg_after(&args, "--disallowedTools").contains("Bash"),
+        "{args:?}"
+    );
+    assert!(!ctx.join("pr.md").exists());
+    let findings = std::fs::read_to_string(ctx.join("findings.md")).unwrap();
+    // The two checks reported one problem between them, so there is one to judge.
+    assert!(findings.contains("Findings: 1."), "{findings}");
+    assert!(findings.contains(r#""id":"F1""#) && !findings.contains(r#""id":"F2""#));
+    let (outside, _) = findings.split_once("<findings-").unwrap();
+    assert!(!outside.contains("b is never read"), "{findings}");
+    assert_eq!(*v.deps.harnesses_asked.lock().unwrap(), ["bedrock"]);
+    v.release();
+    v.wait_for_result(&ws, &pr, "secondOpinion").await;
+
+    let list = v.checklist(&ws, &pr).await;
+    assert_eq!(item(&list, "secondOpinion")["result"]["costUsd"], 0.01);
+    let report = &list["report"];
+    let judged = &report["tests"]["findings"][0];
+    assert_eq!(judged["severity"], "medium");
+    assert_eq!(
+        judged["secondOpinion"],
+        json!({ "verdict": "disagree", "reason": "a reads b", "path": "src/a.ts", "line": 1 })
+    );
+    let second = &report["secondOpinion"];
+    assert_eq!(
+        second["findings"][0]["title"],
+        "The rename leaves a dead import behind"
+    );
+    assert_eq!(
+        second["ranOn"],
+        json!({ "harness": "bedrock", "model": "haiku" })
+    );
+    assert_eq!(second["sameModelSections"], json!([]));
+    assert_eq!(second["tally"]["disagree"], 1);
+
+    // Run again, the check's finding is a new one the second opinion never saw.
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    v.env
+        .until("the new result", || async {
+            v.checklist(&ws, &pr).await["report"]["secondOpinion"]["tally"]["outdated"] == 1
+        })
+        .await;
+    let list = v.checklist(&ws, &pr).await;
+    let again = &list["report"]["tests"]["findings"][0];
+    assert!(again.get("secondOpinion").is_none(), "{again}");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_opinion_judges_only_results_at_the_current_commit_on_the_checks_harness_by_default()
+ {
+    let v = Verify::with_second_opinion(None).await;
+    *v.deps.saved_harness.lock().unwrap() = Some("oc".into());
+    let (ws, pr, _) = v.ready().await;
+    let head = v.head_sha(&pr).await;
+    let old = "0".repeat(40);
+    let check = |key: &str, title: &str| {
+        Some(json!({ key: { "status": "issues", "findings": [at(title, 2)] } }))
+    };
+    v.insert_run(Seed {
+        sections: Some(&["quality"]),
+        result: check("quality", "Stale finding"),
+        ..Seed::report(&old, 5)
+    })
+    .await;
+    let (status, body) = v.verify_sections(&ws, &pr, &["secondOpinion"]).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("nothing for a second opinion"),
+        "{body}"
+    );
+
+    v.insert_run(Seed {
+        sections: Some(&["tests"]),
+        result: check("tests", "Current finding"),
+        ..Seed::report(&head, 3)
+    })
+    .await;
+    let (status, body) = v.verify_sections(&ws, &pr, &["secondOpinion"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let args = v.args().await;
+    assert_eq!(arg_after(&args, "--agent"), "second-opinion");
+    assert_eq!(arg_after(&args, "--model"), "opencode/beam-free");
+    let runs = v.runs().await;
+    let meta = &runs.iter().find(|r| r.1 == "running").unwrap().3;
+    assert_eq!(meta["harness"], "oc");
+    let context = std::fs::read_dir(v.fake.path().join("context"))
+        .unwrap()
+        .map(|e| e.unwrap().path().join("findings.md"))
+        .find(|p| p.exists())
+        .unwrap();
+    let findings = std::fs::read_to_string(context).unwrap();
+    assert!(findings.contains("Current finding"), "{findings}");
+    assert!(!findings.contains("Stale finding"), "{findings}");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_opinion_on_the_checks_own_model_says_so() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready().await;
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    v.run_to_end(&ws, &pr, &["secondOpinion"]).await;
+    let report = v.checklist(&ws, &pr).await["report"].clone();
+    assert_eq!(
+        report["secondOpinion"]["sameModelSections"],
+        json!(["tests"])
+    );
+    assert_eq!(
+        report["tests"]["findings"][0]["secondOpinion"]["sameModel"],
+        true
+    );
+    v.finish().await;
 }
 
 // The repo's own checks

@@ -233,6 +233,10 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
 }
 
 @Suite struct CredentialsRulesTests {
+    @Test func offersTheSearchKey() {
+        #expect(CredentialsRules.secrets.contains { $0.key == "parallel_api_key" })
+    }
+
     @Test func namesWhatBecameOfTheSecrets() {
         #expect(CredentialsRules.copyNotice("unchanged", backend: "keychain") == "Already using macOS Keychain. Nothing changed.")
         #expect(CredentialsRules.copyNotice("targetAlreadyHadSecrets", backend: "onepassword")

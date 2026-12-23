@@ -49,7 +49,14 @@ class FakeChatApi : ChatApi {
     var created = 0
 
     override suspend fun providers() = providerList
-    override suspend fun sessions() = emptyList<ChatSession>()
+    val sessionList = mutableListOf<ChatSession>()
+    var deleteError: Exception? = null
+
+    override suspend fun sessions() = sessionList.toList()
+    override suspend fun deleteSession(sessionId: String) {
+        deleteError?.let { throw it }
+        sessionList.removeAll { it.id == sessionId }
+    }
     override suspend fun createSession(): ChatSession {
         created++
         return ChatSession("new-$created", null, "", "")

@@ -104,6 +104,7 @@ impl HeldSecrets {
             })?;
         let tokens = &state.session_tokens;
         let session = run
+            .ticket
             .workspace_id
             .map(|ws| session_token(&tokens.signing_key, &agent_session_key(ws)));
         let mut held = Self::from_root(&root);

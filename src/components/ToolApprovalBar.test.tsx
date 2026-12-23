@@ -94,6 +94,23 @@ describe("ToolApprovalBar", () => {
     expect(textOf(html)).toContain(target);
   });
 
+  it("says when a delegated run may read the signed-in browser", async () => {
+    const note = "This run may read the pages open in your signed-in Chrome.";
+    const shown = async (args: unknown) =>
+      textOf(
+        await renderToHtml(
+          <ToolApprovalBar
+            approvals={[approval({ toolId: "delegate", name: "delegate", server: "", args })]}
+            onRespond={() => {}}
+          />,
+        ),
+      );
+    expect(await shown({ specialist: "deep-researcher", task: "x", browser: true })).toContain(
+      note,
+    );
+    expect(await shown({ specialist: "planner", task: "x" })).not.toContain(note);
+  });
+
   it("shows why the assistant says it is making the call", async () => {
     const html = await renderToHtml(
       <ToolApprovalBar

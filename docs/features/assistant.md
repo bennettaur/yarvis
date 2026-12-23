@@ -290,7 +290,14 @@ artifacts will ask. Spoken turns always ask before rewriting a document. Like pa
 text, what an artifact says isn't replayed into later turns, and an untrusted
 artifact's title stays out of the activity log.
 
-Only reading a web page or an untrusted artifact, or writing from the side
+An artifact written after your signed-in browser was read, in a chat or a
+[research run](#deep-research), is remembered as such. Reading it turns
+[web search](#searching-the-web) off for that chat, so nothing it quotes can
+end up in a query. Its title is left out of the list the assistant sees until
+it opens the artifact.
+
+Only reading the web (a page, search results or a research report), an
+untrusted artifact or a workspace session's reply, or writing from the side
 panel, marks a chat turn's artifacts untrusted. Text a typed chat turn reads
 from your browser tabs, a ticket, a pull request or an MCP tool doesn't, so an
 artifact written from it is shown as trusted. The same limit already applies to
@@ -443,7 +450,12 @@ one exception is review verdicts: approvals and change requests you give on
 github.com are copied in every hour by the GitHub review sync (source
 `github-sync`). Comments you leave on github.com still don't show up.
 
-Browse and search it under **Memory → Activity**.
+Browse and search it under **Memory → Activity**. Besides the search box and
+the type filter, you can limit it to a date and time range with **From** and
+**To**, in your own time zone. Each end includes the whole minute you pick, and
+either one can be left empty. **Today**, **Yesterday** and **Last 7 days** (today
+and the six days before it) fill in both, and **Clear** drops the range. The
+assistant can search an exact date range too.
 
 ## What it can see
 
@@ -532,7 +544,13 @@ your keys there are meant for the page you're on. On the Agent Field page it's
 - **Reading a web page** asks when the link isn't one you typed in the
   conversation, such as a link the assistant found on a page. A link can carry
   data out in its address, so you see the exact URL first.
-- **After it reads a web page**, the rest of that turn asks before anything
+- **Searching the web** asks every time, and shows the queries. They go to an
+  outside search service. A research run doesn't ask for each search, see
+  [Deep research](#deep-research).
+- **Handing work to a specialist** asks when it could read your signed-in
+  browser. It also asks when the task holds a link you didn't type and the
+  specialist would open it on its own, as `deep-researcher` does.
+- **After it reads the web** (a page, search results or a research report), the rest of that turn asks before anything
   irreversible, the same list as spoken turns below, and auto-approved MCP
   tools ask again too. The page may have been written to steer it.
 - **Spoken turns** ask before anything irreversible: deleting a task, archiving
@@ -623,7 +641,7 @@ Loaded on demand:
 - **Alarms.** List your alarms, set one for a time or for a calendar meeting,
   and cancel one. In heads-down mode it can only set meeting alarms, and can't
   cancel any.
-- **Web.** Read a public web page you link to.
+- **Web.** Read a public web page you link to, and search the web.
 - **Claude Code tasks.** Hand a self-contained task to Claude Code without
   starting a workspace, and check on it. See
   [Handing a task to Claude Code](#handing-a-task-to-claude-code).
@@ -663,11 +681,72 @@ Fetching a link you typed doesn't ask. Any other link asks first, and so does
 anything irreversible for the rest of the turn (see
 [What it asks before doing](#what-it-asks-before-doing)). On Telegram, where
 it can't ask, those calls are refused instead. Specialists and scheduled jobs
-can't read web pages unless you grant it to them.
+can't read web pages unless you grant it to them. The shipped `deep-researcher`
+has that grant.
 
 Requests go straight to the site's address after it is checked, which keeps a
 site from passing the check and then pointing its name at your local network.
 That also means they don't go through an HTTP proxy set in your environment.
+
+### Searching the web
+
+Web search goes through [parallel.ai](https://parallel.ai) and needs a key: add
+it in **Settings → Credentials → Parallel API key**. Searches are billed to
+your Parallel account (about US$1 per 1,000 when this was written). Without a
+key the assistant can still read links you give it.
+
+The assistant shows you its queries and asks before each search. Results are
+screened and marked as untrusted the way a page is, and they count as reading a
+web page for the rest of the turn. One turn can make up to 12 searches.
+Telegram can't show the approval, so searching there works only through
+[deep research](#deep-research).
+
+Search and deep research are off for the rest of a chat once it has seen your
+signed-in Chrome, since what it read could end up in a query. That covers
+reading a tab with the [browser](browser.md) tools, using the chat from the
+side panel, and opening a report or artifact that may quote your browser. Start
+a new chat to search. Memories and tasks aren't tracked this way: something
+saved to one from a signed-in page can still turn up in a later chat's search.
+
+### Deep research
+
+Ask for research, a comparison or anything else that needs several sources, and
+the assistant hands it to the `deep-researcher` specialist. It searches, reads
+the best pages, and saves a report with links to its sources as an
+[artifact](#artifacts). It takes a few minutes. The reply links the report and
+says what the run used, and the end of the report says it too. A run that found
+nothing to read saves no artifact.
+
+One run is limited to 12 searches, 15 pages, 8 looks at your browser, 30 steps
+and 10 minutes. The last quarter of the time and the last steps are kept for
+writing the report. A run that still runs out of time saves nothing, but says
+what it used. It doesn't ask for each search or page, so these rules are
+enforced in code:
+
+- It opens only links in the task it was given, links from its search results,
+  and links on pages it has read. It can't make up an address. The assistant
+  writes the task, so if it adds a link you didn't type, you are asked first.
+- A link in the report that the run never saw is removed, and the report says
+  how many were. A `#fragment` it never saw is cut from the link.
+- Images in the report are turned into links, so nothing loads by itself.
+
+You don't see its search queries first. It is told to keep private details out
+of them, but nothing checks that, so leave out of your question what you
+wouldn't type into a search engine.
+
+The report is a model's account of what it read. Check the sources before you
+rely on it.
+
+**Without a Parallel key**, it works from the links you give it and says that
+search is missing.
+
+**Pages behind your login.** Say so when you ask, and open the tabs first. The
+approval bar then asks you to allow it for that run. It can list your open
+tabs, read them and scroll them, but not click or load another page. Once it
+has looked at your browser, that run can't search or open web pages any more,
+so what it saw can't leave in a query. The report can quote what it read there.
+Scheduled jobs never get your browser, and a heads-down pass has to ask you
+first. Telegram can't show the approval, so a run started there never gets it.
 
 ### Handing a task to Claude Code
 
@@ -713,6 +792,7 @@ The shipped specialists:
 | `planner` | Three suggestions for what to work on, each with why now and a first step. Prefers finishing over starting, and includes a review when you've done few. | You, via chat |
 | `work-scout` | A short ranked list of everything outstanding, with one next action each. Reports only. | You, via chat |
 | `review-scout` | Finds pull requests worth your review now: review requests, plus PRs in repos, by people or for teams you name. Skips drafts, PRs with two or more approvals (unless your review was requested), ones you last approved, ones already in a review workspace or being prepared, and ones over 3000 changed lines unless your review was requested. Picks at most five and says why for each pick and skip. Reports only; never comments or approves. Extend it to change those rules. | You, via chat, and the [review-prep routine](heads-down.md#routines) |
+| `deep-researcher` | Searches the web, reads the sources and saves a report with cited links. See [Deep research](#deep-research). | You, via chat |
 | `project-manager` | Reconciles a project's tracked tickets against JIRA. Files new tickets only when asked. | You, via chat |
 | `activity-consolidator` | Summarizes a window of events into prose. | The background jobs |
 | `session-summarizer` | Summarizes one Claude Code transcript into work, decisions and feedback. Has no tools, on purpose. | The transcript digest |
@@ -726,10 +806,11 @@ A delegated run has limits:
 
 - It gets no MCP tools, because it can't stop and ask for approval.
 - It can't delegate further.
-- A tool that writes where other people can see it (filing a JIRA ticket, say)
-  is available only if the definition grants it by name. `project-manager` is
-  the only shipped specialist with such a grant. Settings marks it "acts
-  unattended".
+- A tool that writes where other people can see it (filing a JIRA ticket, say),
+  or sends something out (searching the web, opening a page), is available only
+  if the definition grants it by name. `project-manager`, `merge-reviewer` and
+  `deep-researcher` have such a grant. Settings marks them "acts unattended".
+- It stops after 2 minutes, unless its definition sets `maxMinutes`.
 
 ### Writing your own specialist
 
@@ -753,6 +834,7 @@ tools:
 model: anthropic/claude-sonnet-5   # optional; or complexity: low|medium|max
 effort: medium                      # optional; minimal|low|medium|high|xhigh
 maxSteps: 8                         # optional, default 8, hard cap 30
+maxMinutes: 2                       # optional, default 2, hard cap 15
 ---
 
 You write release notes from a developer's own activity.
@@ -776,8 +858,13 @@ The fields:
 - `effort` is optional: how hard the model thinks, for a model tagged
   `reasoning`. With `complexity`, it overrides the effort saved for that tier.
 - `maxSteps` is optional: default 8, hard cap 30.
+- `maxMinutes` is optional: default 2, hard cap 15. A scheduled job has its own
+  limit instead.
 - `enabled: false` turns a specialist off, including a shipped one.
-- `unattended:` lists write tools the specialist may use without approval.
+- `unattended:` lists the tools that write, or send something out, which the
+  specialist may use without approval. One
+  that grants `web_search` is a research run: it gets the limits, link rules and
+  saved report described under [Deep research](#deep-research).
 
 A misspelled key is an error too. `tool:` instead of `tools:` would otherwise
 give a specialist with no tools and no warning.
@@ -804,7 +891,8 @@ Also list issues assigned to me in the repos I work on.
   model, the step budget or an `unattended:` grant, replace the specialist
   with a file of the same name instead. A tool that needs an `unattended:`
   grant does nothing when added this way.
-- A specialist that acts unattended (`project-manager`, `merge-reviewer`)
+- A specialist that acts unattended (`project-manager`, `merge-reviewer`,
+  `deep-researcher`)
   can't be extended. Tools added to it would run in the same unattended run
   as its grant, so changing one takes a full replacement, where you write the
   grant yourself.

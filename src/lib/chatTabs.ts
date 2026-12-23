@@ -1,3 +1,23 @@
+import type { ChatSession } from "./chat";
+
+const OLDER_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
+
+/**
+ * Splits the chat history into recent chats and ones with no activity for two
+ * weeks, which the sidebar folds under "Older". Each part keeps its order.
+ */
+export function splitByAge(
+  sessions: ChatSession[],
+  now: number = Date.now(),
+): { recent: ChatSession[]; older: ChatSession[] } {
+  const recent: ChatSession[] = [];
+  const older: ChatSession[] = [];
+  for (const s of sessions) {
+    (now - Date.parse(s.updatedAt) >= OLDER_AFTER_MS ? older : recent).push(s);
+  }
+  return { recent, older };
+}
+
 /** localStorage key under which the Chat tab's open tabs are kept. */
 export const CHAT_TABS_KEY = "yarvis.chat.tabs";
 
