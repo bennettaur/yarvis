@@ -48,6 +48,14 @@ export default function VoiceControls({
       />
 
       {status && <span className="text-xs text-zinc-400">{status}</span>}
+      {voice.starting && voice.startingDetail && (
+        <span
+          className="min-w-0 truncate font-mono text-xs text-zinc-500"
+          title={voice.startingDetail}
+        >
+          {voice.startingDetail}
+        </span>
+      )}
 
       {!compact && (
         <label
