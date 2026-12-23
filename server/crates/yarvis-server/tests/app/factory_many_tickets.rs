@@ -3,11 +3,18 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use uuid::Uuid;
-use yarvis_server::factory_lines::MAX_FACTORY_IN_FLIGHT;
+use yarvis_server::factory_lines::{FactoryLine, MAX_FACTORY_IN_FLIGHT};
+use yarvis_server::features::factory::app_identity::publish::quarantine_repo;
+use yarvis_server::features::factory::containers::builder::container_name;
 use yarvis_server::features::factory::engine::tick;
+use yarvis_server::features::factory::notes::{NoteOutcome, add_note_with, unread_note_ids};
+use yarvis_server::features::factory::queue::retry_ticket;
+use yarvis_server::features::factory::steps::lock_run;
 use yarvis_server::features::factory::store::{
-    FactoryRun, NewRun, NewTicket, TicketSummary, enqueue,
+    FactoryRun, NewRun, NewTicket, TicketSummary, claim_next, enqueue, fail_run, fail_ticket,
+    get_ticket_run, ticket_of_build,
 };
 
 use crate::agent_runs::{fake_claude, lines, result_line};
@@ -19,6 +26,7 @@ use crate::factory::{
 use crate::factory_pr_review::{Forge, HEAD};
 use crate::factory_shaping::shaping_on;
 use crate::factory_steps::call_factory_tool;
+use crate::factory_tickets::until_waiting;
 use crate::github::{json_reply, setup};
 use crate::issues::offline_workspaces;
 use crate::mcp_server::Mcp;
@@ -273,6 +281,71 @@ impl Plan {
             .unwrap();
     }
 
+    fn db(&self) -> &PgPool {
+        self.api().db()
+    }
+
+    /// The builder of `repo` gives up on its ticket.
+    async fn fail(&self, repo: &str) {
+        let workspace = self.ticket(repo).await.workspace_id.unwrap();
+        assert_eq!(self.complete(workspace, "failed", json!({})).await, None);
+        assert_eq!(self.status_of(repo).await, "failed");
+    }
+
+    async fn retry(&self, ticket: Uuid) -> (StatusCode, Value) {
+        self.post(&format!("tickets/{ticket}/retry")).await
+    }
+
+    /// Closes a PR and waits for the request that asks about it.
+    async fn close(&self, number: i32) -> Value {
+        sqlx::query("UPDATE workspace_repo_pr SET pr_state = 'closed' WHERE pr_number = $1")
+            .bind(number)
+            .execute(self.db())
+            .await
+            .unwrap();
+        self.closed_request().await
+    }
+
+    /// Ticks, then waits for the request about a closed PR.
+    async fn closed_request(&self) -> Value {
+        self.tick().await;
+        until_run(
+            self.api(),
+            self.run_id,
+            "the closed PR's request",
+            || async {
+                let open = self.open_requests().await;
+                open.into_iter().find(|r| r["purpose"] == "pr_closed")
+            },
+        )
+        .await
+    }
+
+    async fn answer(&self, request: &Value, choice: &str) -> (StatusCode, Value) {
+        let path = format!(
+            "/api/factory/requests/{}/answer",
+            request["id"].as_str().unwrap()
+        );
+        self.api()
+            .call("POST", &path, Some(json!({ "choice": choice })))
+            .await
+    }
+
+    async fn branch(&self, repo: &str) -> String {
+        sqlx::query_scalar("SELECT branch FROM workspace_repos WHERE workspace_id = $1")
+            .bind(self.ticket(repo).await.workspace_id)
+            .fetch_one(self.db())
+            .await
+            .unwrap()
+    }
+
+    /// Whether the session in `workspace` is offered the user's memories.
+    async fn has_recall(&self, workspace: Uuid) -> bool {
+        let terminal = self.mcp.terminal_of(&workspace.to_string());
+        let tools = self.mcp.list_tools(&terminal).await;
+        tools.iter().any(|t| t == "recall")
+    }
+
     async fn post(&self, action: &str) -> (StatusCode, Value) {
         self.api()
             .call(
@@ -311,6 +384,9 @@ async fn an_accepted_plan_is_planned_once_then_becomes_a_pr_in_each_repo() {
     let widget_part = at("The widget shows the refund");
     assert!(at("acme/widget:") < widget_part && widget_part < at("acme/gadget:"));
     assert!(at("acme/gadget:") < at("The gadget posts the refund"));
+    // Numbered through every repo, as the run page and the checker do.
+    at("1. The widget shows the refund");
+    at("2. The gadget posts the refund");
 
     // Its own wording doesn't replace what the user accepted.
     assert_eq!(plan.complete(planning, "done", refined()).await, None);
@@ -322,6 +398,16 @@ async fn an_accepted_plan_is_planned_once_then_becomes_a_pr_in_each_repo() {
     let widget = plan.hold_build("widget").await;
     let gadget = plan.hold_build("gadget").await;
     assert_ne!(widget, gadget);
+    for (workspace, told) in [(widget, false), (gadget, true)] {
+        let brief: String =
+            sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
+                .bind(workspace)
+                .fetch_one(plan.db())
+                .await
+                .unwrap();
+        let numbering = brief.contains("your criterion 1 is criterion 2.");
+        assert_eq!(numbering, told, "{brief}");
+    }
     for (workspace, repo, own, other) in [
         (widget, "widget", "The widget shows", "The gadget posts"),
         (gadget, "gadget", "The gadget posts", "The widget shows"),
@@ -558,6 +644,65 @@ async fn a_builder_acts_only_on_its_own_ticket() {
     );
 }
 
+/// Queues a run on `line` for an issue of `acme/r0`, with a ticket in each of
+/// `repos`.
+async fn queue_in(api: &Api, line: &FactoryLine, number: i32, repos: &[Uuid]) -> Uuid {
+    let more: Vec<NewTicket> = repos[1..]
+        .iter()
+        .map(|repo_id| NewTicket {
+            repo_id: *repo_id,
+            criteria: vec!["It works".into()],
+            repo_private: None,
+        })
+        .collect();
+    let url = format!("https://github.com/acme/r0/issues/{number}");
+    enqueue(
+        api.db(),
+        &NewRun {
+            repo_id: repos[0],
+            source_kind: "github_issue",
+            source_number: Some(number),
+            source_title: "Ticket",
+            source_body: "Do the thing.",
+            source_url: Some(&url),
+            source_key: None,
+            priority: 0,
+            line,
+            repo_private: None,
+            fed: None,
+            shaping_run_id: None,
+            accepted: None,
+            more_tickets: &more,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .id
+}
+
+#[tokio::test]
+async fn a_lines_limit_admits_that_many_runs_however_many_repos_each_has() {
+    // Two runs of two repos on a line of two, then two that fill the factory.
+    for (repos, limit) in [(2, 2), (MAX_FACTORY_IN_FLIGHT as usize / 2, 3)] {
+        let mut api = Api::new().await;
+        no_background_ticks(&mut api);
+        let mut ids = Vec::new();
+        for n in 0..repos {
+            ids.push(add_repo_named(&api, &format!("r{n}")).await);
+        }
+        let lines = set_lines(&api, vec![line_json("main", &ids, "hold", limit)]).await;
+        let first = queue_in(&api, &lines[0], 1, &ids).await;
+        let second = queue_in(&api, &lines[0], 2, &ids).await;
+        queue_in(&api, &lines[0], 3, &ids[..1]).await;
+        let mut claimed = Vec::new();
+        while let Some(run) = claim_next(api.db(), &lines).await.unwrap() {
+            claimed.push(run.id);
+        }
+        assert_eq!(claimed, [first, second], "{repos} repos, limit {limit}");
+    }
+}
+
 #[tokio::test]
 async fn the_factorys_limit_counts_tickets_and_a_lines_counts_runs() {
     let mut api = Api::new().await;
@@ -570,44 +715,10 @@ async fn the_factorys_limit_counts_tickets_and_a_lines_counts_runs() {
     let line = set_lines(&api, vec![line_json("main", &repos, "hold", 3)])
         .await
         .remove(0);
-    let queue = async |number: i32, repos: &[Uuid]| {
-        let more: Vec<NewTicket> = repos[1..]
-            .iter()
-            .map(|repo_id| NewTicket {
-                repo_id: *repo_id,
-                criteria: vec!["It works".into()],
-                repo_private: None,
-            })
-            .collect();
-        let url = format!("https://github.com/acme/r0/issues/{number}");
-        enqueue(
-            api.db(),
-            &NewRun {
-                repo_id: repos[0],
-                source_kind: "github_issue",
-                source_number: Some(number),
-                source_title: "Ticket",
-                source_body: "Do the thing.",
-                source_url: Some(&url),
-                source_key: None,
-                priority: 0,
-                line: &line,
-                repo_private: None,
-                fed: None,
-                shaping_run_id: None,
-                accepted: None,
-                more_tickets: &more,
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .id
-    };
     assert!(repos.len() * 2 > MAX_FACTORY_IN_FLIGHT as usize);
-    let first = queue(1, &repos).await;
-    let second = queue(2, &repos).await;
-    let small = queue(3, &repos[..1]).await;
+    let first = queue_in(&api, &line, 1, &repos).await;
+    let second = queue_in(&api, &line, 2, &repos).await;
+    let small = queue_in(&api, &line, 3, &repos[..1]).await;
     tick(&api.state).await.unwrap();
     let mut statuses = Vec::new();
     for id in [first, second, small] {
@@ -638,4 +749,447 @@ async fn a_run_with_one_ticket_has_nothing_to_retry() {
     );
     let (status, body) = api.call("POST", &path, None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn a_build_that_cant_start_fails_only_its_own_ticket() {
+    let plan = Plan::planned().await;
+    // Its repo can't be built the way it asks to be.
+    sqlx::query("UPDATE repos SET min_builder_isolation = 'container' WHERE repo = 'widget'")
+        .execute(plan.db())
+        .await
+        .unwrap();
+    plan.tick().await;
+    plan.hold_build("gadget").await;
+    let widget = plan.ticket("widget").await;
+    assert_eq!(widget.status, "failed");
+    assert!(widget.error.unwrap().contains("container"));
+    assert_eq!(plan.status_of("gadget").await, "build");
+    let run = plan.run().await;
+    assert_eq!((run.status.as_str(), run.error), ("building", None));
+}
+
+#[tokio::test]
+async fn a_pause_outlasts_the_last_build_and_holds_what_ships() {
+    let plan = Plan::building().await;
+    plan.ship("widget", WIDGET_PR).await;
+    let (status, body) = plan.post("pause").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    plan.fail("gadget").await;
+    let run = plan.run().await;
+    assert_eq!(run.status, "pr_open");
+    assert!(run.paused_at.is_some());
+
+    // The closed PR would be asked about, and the answer refused.
+    sqlx::query("UPDATE workspace_repo_pr SET pr_state = 'closed'")
+        .execute(plan.db())
+        .await
+        .unwrap();
+    plan.tick().await;
+    assert_eq!(plan.status_of("widget").await, "pr_open");
+    assert!(plan.open_requests().await.is_empty());
+
+    let (status, body) = plan.post("resume").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(plan.run().await.paused_at.is_none());
+    // With only a PR left, there is nothing a new pause could hold.
+    let (status, body) = plan.post("pause").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    plan.closed_request().await;
+}
+
+#[tokio::test]
+async fn the_runs_end_lifts_its_pause() {
+    let plan = Plan::building().await;
+    plan.post("pause").await;
+    for repo in ["widget", "gadget"] {
+        plan.fail(repo).await;
+    }
+    let run = plan.run().await;
+    assert_eq!(run.status, "failed");
+    assert!(run.paused_at.is_none());
+}
+
+#[tokio::test]
+async fn findings_the_user_reads_number_criteria_as_the_run_page_does() {
+    let plan = Plan::building().await;
+    std::fs::write(
+        plan._claude.path().join("answer.jsonl"),
+        lines(&[result_line(json!({ "structured_output": {
+            "verdict": "fix",
+            "needsHuman": true,
+            "needsHumanReason": "It is unclear.",
+            "findings": [{ "kind": "unmet", "criterion": 1, "location": null,
+                           "detail": "No refund." }],
+            "criteria": [{ "n": 1, "met": false, "evidence": "none" }],
+        } }))]),
+    )
+    .unwrap();
+    plan.link_pr("gadget", GADGET_PR).await;
+    let gadget = plan.ticket("gadget").await.workspace_id.unwrap();
+    assert_eq!(plan.complete(gadget, "done", json!({})).await, None);
+    plan.tick().await;
+    let request = until_run(plan.api(), plan.run_id, "the findings", || async {
+        plan.open_requests().await.into_iter().next()
+    })
+    .await;
+    // The gadget's only criterion is the plan's second.
+    let request = request.to_string();
+    assert!(request.contains("(criterion 2): No refund."), "{request}");
+}
+
+#[tokio::test]
+async fn a_first_ticket_built_again_shares_nothing_with_its_old_build() {
+    let plan = Plan::building().await;
+    let old = plan.ticket("widget").await;
+    let old_branch = plan.branch("widget").await;
+    plan.fail("widget").await;
+    // Frees the workspace's name, while its branch may still be on GitHub.
+    sqlx::query("UPDATE workspaces SET status = 'archived' WHERE id = $1")
+        .bind(old.workspace_id)
+        .execute(plan.db())
+        .await
+        .unwrap();
+    let (status, body) = plan.retry(old.id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    plan.tick().await;
+    plan.hold_build("widget").await;
+    let new = plan.ticket("widget").await;
+    assert_ne!(plan.branch("widget").await, old_branch);
+
+    let key = async |ticket: Uuid| {
+        let run = get_ticket_run(plan.db(), ticket).await.unwrap();
+        run.unwrap().build_key()
+    };
+    let (before, after) = (key(old.id).await, key(new.id).await);
+    // The published ref is named by the key alone, as these are.
+    assert_eq!((before, after), (plan.run_id, new.id));
+    assert_ne!(container_name(before), container_name(after));
+    let state = &plan.api().state;
+    assert_ne!(
+        quarantine_repo(state, before),
+        quarantine_repo(state, after)
+    );
+    for (key, ticket) in [(before, old.id), (after, new.id)] {
+        let found = ticket_of_build(plan.db(), key).await.unwrap();
+        assert_eq!(found, Some(ticket));
+    }
+}
+
+#[tokio::test]
+async fn a_closed_pr_is_queued_again_in_the_same_run() {
+    let plan = Plan::building().await;
+    let gadget = plan.ticket("gadget").await;
+    plan.ship("widget", WIDGET_PR).await;
+    let old = plan.ticket("widget").await.id;
+    let request = plan.close(WIDGET_PR).await;
+    let (status, body) = plan.answer(&request, "Queue it again").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM factory_runs")
+        .fetch_one(plan.db())
+        .await
+        .unwrap();
+    assert_eq!(runs, 1);
+    let run = plan.run().await;
+    assert_eq!(run.status, "building");
+    let replaced: Vec<Uuid> = run
+        .tickets
+        .iter()
+        .filter(|t| t.replaced)
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(replaced, [old]);
+    assert_eq!(plan.status_of("widget").await, "build_queued");
+    let sibling = plan.ticket("gadget").await;
+    assert_eq!(
+        (sibling.id, sibling.status.as_str(), sibling.workspace_id),
+        (gadget.id, "build", gadget.workspace_id)
+    );
+}
+
+/// Adds a building run with `count` tickets to the factory.
+async fn fill_factory(db: &PgPool, count: u32) {
+    sqlx::query(
+        "WITH repo AS (
+            INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+            SELECT 'f' || n, 'acme', 'f' || n, 'git@github.com:acme/f' || n || '.git', '/tmp/f' || n
+            FROM generate_series(1, $1) n RETURNING id),
+         run AS (
+            INSERT INTO factory_runs
+                (repo_id, source_kind, source_number, source_title, source_body, source_url,
+                 position, status, stage)
+            SELECT id, 'github_issue', 99, 't', 'b', 'u', 99, 'building', 'gate_a'
+            FROM repo LIMIT 1 RETURNING id)
+         INSERT INTO factory_tickets (run_id, repo_id, position)
+         SELECT run.id, repo.id, row_number() OVER () - 1 FROM run, repo",
+    )
+    .bind(count as i32)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_full_factory_refuses_a_retry_and_says_so_on_the_ticket() {
+    let plan = Plan::building().await;
+    plan.ship("widget", WIDGET_PR).await;
+    let closed = plan.close(WIDGET_PR).await;
+    // The gadget is still being built, so this takes every place left.
+    fill_factory(plan.db(), MAX_FACTORY_IN_FLIGHT - 1).await;
+    let (_, body) = plan.answer(&closed, "Queue it again").await;
+    assert!(body.to_string().contains("as much as it can"), "{body}");
+    let widget = plan.ticket("widget").await;
+    assert_eq!(widget.status, "closed");
+    let error = widget.error.unwrap();
+    assert!(
+        error.starts_with("Couldn't queue the ticket again"),
+        "{error}"
+    );
+    assert_eq!(plan.run().await.error, None);
+
+    let (status, body) = plan.retry(widget.id).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // The run says why it failed, not why the closed ticket wasn't queued.
+    plan.fail("gadget").await;
+    let run = plan.run().await;
+    let gadget = plan.ticket("gadget").await;
+    assert_eq!((run.status.as_str(), &run.error), ("failed", &gadget.error));
+    assert!(run.error.is_some());
+    sqlx::query(
+        "UPDATE factory_tickets SET status = 'failed'
+         WHERE id = (SELECT id FROM factory_tickets WHERE run_id <> $1 LIMIT 1)",
+    )
+    .bind(plan.run_id)
+    .execute(plan.db())
+    .await
+    .unwrap();
+    let (status, body) = plan.retry(widget.id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_cancelled_run_or_one_whose_planning_failed_has_nothing_to_retry() {
+    let plan = Plan::building().await;
+    plan.fail("widget").await;
+    let failed = plan.ticket("widget").await.id;
+    plan.post("cancel").await;
+    let (status, body) = plan.retry(failed).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(plan.run().await.status, "cancelled");
+
+    let plan = Plan::accepted().await;
+    plan.tick().await;
+    assert!(
+        fail_run(plan.db(), plan.run_id, "the planner gave up")
+            .await
+            .unwrap()
+    );
+    let failed = plan.ticket("widget").await;
+    assert_eq!(failed.status, "failed");
+    let (status, body) = plan.retry(failed.id).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(plan.run().await.status, "failed");
+}
+
+#[tokio::test]
+async fn each_builder_recalls_only_when_its_own_repo_is_private() {
+    let plan = Plan::accepted().await;
+    let visibility = async |repo: &str, private: Option<bool>| {
+        sqlx::query("UPDATE factory_tickets SET repo_private = $2 WHERE id = $1")
+            .bind(plan.ticket(repo).await.id)
+            .bind(private)
+            .execute(plan.db())
+            .await
+            .unwrap();
+    };
+    visibility("gadget", Some(false)).await;
+    plan.tick().await;
+    let planning = plan.run().await.planning_workspace_id.unwrap();
+    assert!(
+        !plan.has_recall(planning).await,
+        "a public repo in the plan"
+    );
+    visibility("gadget", None).await;
+    assert!(!plan.has_recall(planning).await, "one that may be public");
+    assert_eq!(plan.complete(planning, "done", refined()).await, None);
+
+    plan.tick().await;
+    let widget = plan.hold_build("widget").await;
+    let gadget = plan.hold_build("gadget").await;
+    for shipping in [false, true] {
+        if shipping {
+            plan.ship("widget", WIDGET_PR).await;
+            plan.ship("gadget", GADGET_PR).await;
+        }
+        for private in [Some(false), None] {
+            visibility("gadget", private).await;
+            assert!(plan.has_recall(widget).await, "shipping: {shipping}");
+            assert!(!plan.has_recall(gadget).await, "shipping: {shipping}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_tickets_that_end_at_once_end_the_run() {
+    let plan = Plan::building().await;
+    let mut tx = plan.db().begin().await.unwrap();
+    lock_run(&mut tx, plan.run_id).await.unwrap();
+    let mut ends = Vec::new();
+    for repo in ["widget", "gadget"] {
+        let (pool, ticket) = (plan.db().clone(), plan.ticket(repo).await.id);
+        ends.push(tokio::spawn(async move {
+            fail_ticket(&pool, ticket, "it broke").await
+        }));
+    }
+    until_waiting(plan.db(), 2).await;
+    tx.commit().await.unwrap();
+    for end in ends {
+        assert!(end.await.unwrap().unwrap());
+    }
+    let run = plan.run().await;
+    assert_eq!(run.status, "failed");
+    assert!(run.finished_at.is_some());
+}
+
+#[tokio::test]
+async fn two_retries_of_one_ticket_at_once_build_it_once() {
+    let plan = Plan::building().await;
+    plan.fail("widget").await;
+    let failed = plan.ticket("widget").await.id;
+    let mut tx = plan.db().begin().await.unwrap();
+    lock_run(&mut tx, plan.run_id).await.unwrap();
+    let mut retries = Vec::new();
+    for _ in 0..2 {
+        let state = plan.api().state.clone();
+        retries.push(tokio::spawn(
+            async move { retry_ticket(&state, failed).await },
+        ));
+    }
+    until_waiting(plan.db(), 2).await;
+    tx.commit().await.unwrap();
+    let mut queued = 0;
+    for retry in retries {
+        queued += usize::from(retry.await.unwrap().is_ok());
+    }
+    assert_eq!(queued, 1);
+    assert_eq!(plan.run().await.tickets.len(), 3);
+}
+
+#[tokio::test]
+async fn a_note_reaches_each_builder_once_and_counts_when_all_have_it() {
+    let plan = Plan::building().await;
+    let widget = plan.ticket("widget").await.workspace_id.unwrap();
+    let gadget = plan.ticket("gadget").await.workspace_id.unwrap();
+    let sent = std::sync::Mutex::new(Vec::new());
+    let note = async |text: &str, refuses: Option<Uuid>| {
+        let send = |workspace, message: String| {
+            let takes = Some(workspace) != refuses;
+            if takes {
+                sent.lock().unwrap().push((workspace, message));
+            }
+            std::future::ready(takes)
+        };
+        let state = &plan.api().state;
+        add_note_with(state, plan.run_id, text, send).await.unwrap()
+    };
+    let unread = async || {
+        let ids = unread_note_ids(plan.db(), plan.run_id).await;
+        ids.unwrap().len()
+    };
+
+    assert_eq!(note("Use v2.", Some(gadget)).await, NoteOutcome::Saved);
+    assert_eq!(unread().await, 1, "the gadget's builder hasn't had it");
+    assert_eq!(note("Skip docs.", None).await, NoteOutcome::Delivered);
+    assert_eq!(unread().await, 0);
+
+    // A builder with a question open isn't sent notes, so it hasn't had this.
+    sqlx::query(
+        "INSERT INTO factory_requests (run_id, ticket_id, step_id, kind, title, purpose)
+         SELECT run_id, ticket_id, id, 'question', 'q', 'question' FROM factory_steps
+         WHERE workspace_id = $1 AND status = 'running'",
+    )
+    .bind(gadget)
+    .execute(plan.db())
+    .await
+    .unwrap();
+    assert_eq!(note("Hold on.", None).await, NoteOutcome::Saved);
+    assert_eq!(unread().await, 1);
+    let delivered: Vec<(Option<Uuid>, i64)> = sqlx::query_as(
+        "SELECT e.ticket_id, count(*) FROM factory_events e JOIN factory_tickets t
+             ON t.id = e.ticket_id
+         WHERE e.kind = 'note_delivered' GROUP BY e.ticket_id, t.position ORDER BY t.position",
+    )
+    .fetch_all(plan.db())
+    .await
+    .unwrap();
+    let (first, second) = (plan.ticket("widget").await, plan.ticket("gadget").await);
+    assert_eq!(delivered, [(Some(first.id), 3), (Some(second.id), 1)]);
+
+    let sent = sent.lock().unwrap();
+    for workspace in [widget, gadget] {
+        let got: String = sent
+            .iter()
+            .filter(|(to, _)| *to == workspace)
+            .map(|(_, message)| message.as_str())
+            .collect();
+        for text in ["Use v2.", "Skip docs."] {
+            assert_eq!(got.matches(text).count(), 1, "{got}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_drops_the_shipping_stream_and_leaves_a_merged_ticket_merged() {
+    let plan = Plan::building().await;
+    plan.ship("widget", WIDGET_PR).await;
+    plan.ship("gadget", GADGET_PR).await;
+    plan.merge(WIDGET_PR).await;
+    plan.tick_until("widget", "merged").await;
+    let (status, body) = plan.post("cancel").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(plan.run().await.status, "cancelled");
+    assert_eq!(plan.status_of("widget").await, "merged");
+    assert_eq!(plan.status_of("gadget").await, "cancelled");
+    let stream: String = sqlx::query_scalar(
+        "SELECT s.status::text FROM work_streams s JOIN factory_tickets t
+             ON t.work_stream_id = s.id
+         WHERE t.id = $1",
+    )
+    .bind(plan.ticket("gadget").await.id)
+    .fetch_one(plan.db())
+    .await
+    .unwrap();
+    assert_eq!(stream, "dropped");
+}
+
+#[tokio::test]
+async fn the_list_names_the_request_that_has_waited_longest() {
+    let plan = Plan::building().await;
+    for (repo, purpose, minutes) in [("widget", "question", 1), ("gadget", "blocked", 5)] {
+        sqlx::query(
+            "INSERT INTO factory_requests (run_id, ticket_id, kind, title, purpose, created_at)
+             VALUES ($1, $2, 'question', 't', $3, now() - make_interval(mins => $4))",
+        )
+        .bind(plan.run_id)
+        .bind(plan.ticket(repo).await.id)
+        .bind(purpose)
+        .bind(minutes)
+        .execute(plan.db())
+        .await
+        .unwrap();
+    }
+    let (_, body) = plan.api().get("/api/factory/runs").await;
+    assert_eq!(body["runs"][0]["openRequestPurpose"], "blocked", "{body}");
+
+    let read = call_factory_tool(
+        plan.api(),
+        "factory_run_status",
+        json!({ "runId": plan.run_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read["where"], "building in 2 repos: see tickets", "{read}");
+    assert!(read.to_string().contains("(and 1 more repo)"), "{read}");
 }

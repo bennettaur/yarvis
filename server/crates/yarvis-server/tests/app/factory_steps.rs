@@ -1478,6 +1478,16 @@ async fn a_shipping_or_unknown_run_cant_be_paused() {
         )
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+
+    // One paused while it built is still paused, and can be resumed.
+    sqlx::query("UPDATE factory_runs SET paused_at = now()")
+        .execute(build.db())
+        .await
+        .unwrap();
+    let (status, body) = build.post("resume", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = build.post("resume", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
 #[tokio::test]
@@ -2001,13 +2011,14 @@ async fn the_run_page_shows_pause_hides_the_note_mark_and_keeps_cancelled_reques
 
     build.ask(json!({ "question": "Which?" })).await;
     assert_eq!(build.post("pause", None).await.0, StatusCode::OK);
-    build.cancel().await;
-    let (status, body) = build
-        .api()
-        .get(&format!("/api/factory/runs/{}", build.run_id))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let path = format!("/api/factory/runs/{}", build.run_id);
+    let (_, body) = build.api().get(&path).await;
     assert!(body["run"]["pausedAt"].is_string(), "{body}");
+    build.cancel().await;
+    let (status, body) = build.api().get(&path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // An ended run has nothing left to hold.
+    assert!(body["run"]["pausedAt"].is_null(), "{body}");
     assert!(body["run"].get("notesReadThrough").is_none());
     assert_eq!(body["requests"][0]["status"], "cancelled");
 }

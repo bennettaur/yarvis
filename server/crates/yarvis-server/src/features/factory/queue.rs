@@ -468,7 +468,7 @@ pub async fn abandon_run(state: &AppState, id: Uuid) -> sqlx::Result<bool> {
     Ok(true)
 }
 
-/// Pauses or resumes a queued or building run: the one path for the run
+/// Pauses a queued or building run, or resumes a paused one: the one path for the run
 /// page's button and the assistant's `factory_pause_run`. A resumed run is
 /// picked up on the next tick, so it ticks soon. `false` when nothing
 /// changed.
@@ -520,12 +520,11 @@ where
 /// Why pausing or resuming a run changed nothing, for the route and the
 /// assistant's tool.
 pub fn pause_refusal(paused: bool) -> String {
-    let state = if paused {
-        "already paused"
+    if paused {
+        "no such run, it is finished or shipping, or it is already paused".into()
     } else {
-        "not paused"
-    };
-    format!("no such run, it is finished or shipping, or it is {state}")
+        "no such run, it is finished, or it is not paused".into()
+    }
 }
 
 #[cfg(test)]

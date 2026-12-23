@@ -283,8 +283,8 @@ struct CheckedRepo {
     existing: Option<Repo>,
 }
 
-/// Queues one run with a ticket per repo from the version the user reviewed, registering
-/// the repos that are new.
+/// Queues one run with a ticket per repo from the version the user reviewed,
+/// registering the repos that are new.
 pub async fn accept_plan(
     state: &AppState,
     run: &ShapingRun,

@@ -12,6 +12,9 @@ import {
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import type { FactoryLine } from "../../lib/settings";
 
+/** A stable empty list, so a run with no open requests doesn't re-render. */
+export const NO_REQUESTS: FactoryRequest[] = [];
+
 /** The Factory board's columns, in the order a run moves through them. */
 export const BOARD_COLUMNS = [
   { id: "queued", label: "Queued" },
@@ -74,10 +77,18 @@ const APP_REQUEST_LABEL: Partial<Record<FactoryRequestPurpose, string>> = {
 /** An `app` run has no ship stream: Yarvis merges it once the user approves
  *  and CI passes, so its label says which of those it waits on. */
 export function appPrLabel(run: FactoryRun): string {
-  const asked = run.openRequestPurpose ? APP_REQUEST_LABEL[run.openRequestPurpose] : undefined;
+  return appPrState(run.openRequestPurpose, run.approvalReviewId !== null, run.prReadyAt !== null);
+}
+
+function appPrState(
+  open: FactoryRequestPurpose | null | undefined,
+  approved: boolean,
+  markedReady: boolean,
+): string {
+  const asked = open ? APP_REQUEST_LABEL[open] : undefined;
   if (asked) return asked;
-  if (run.approvalReviewId === null) return "Waiting for your approval";
-  return run.prReadyAt === null ? "Approved, marking ready" : "Approved, merging once CI passes";
+  if (!approved) return "Waiting for your approval";
+  return markedReady ? "Approved, merging once CI passes" : "Approved, marking ready";
 }
 
 /** False for a run in several repos, whose tickets may each wait on something
@@ -95,9 +106,9 @@ export function statusLabel(run: FactoryRun): string {
   return STATUS_LABEL[run.status];
 }
 
-/** Where one ticket of a run with several repos is. */
-export function ticketLabel(ticket: FactoryTicket): string {
-  if (ticket.replaced) return `${STATUS_LABEL[endedStatus(ticket)]}, building again`;
+/** Where one ticket of a run with several repos is, given its open requests. */
+export function ticketLabel(ticket: FactoryTicket, open: FactoryRequest[] = NO_REQUESTS): string {
+  if (ticket.replaced) return `${STATUS_LABEL[endedStatus(ticket)]}, replaced`;
   switch (ticket.status) {
     case "waiting":
       return "Waiting for the criteria";
@@ -106,6 +117,9 @@ export function ticketLabel(ticket: FactoryTicket): string {
     case "pr_review":
       return STAGE_LABEL[ticket.status];
     case "pr_open":
+      if (ticket.githubIdentity === "app") {
+        return appPrState(open[0]?.purpose, ticket.approved, ticket.markedReady);
+      }
       return ticket.shipStage
         ? `Shipping (${SHIP_STAGE_LABEL[ticket.shipStage]})`
         : STATUS_LABEL.pr_open;
@@ -259,6 +273,3 @@ export function boardLanes(runs: FactoryRun[], lines: FactoryLine[]): BoardLane[
 export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
-
-/** A stable empty list, so a run with no open requests doesn't re-render. */
-export const NO_REQUESTS: FactoryRequest[] = [];

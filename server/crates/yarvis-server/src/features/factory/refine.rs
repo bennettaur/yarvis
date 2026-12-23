@@ -516,17 +516,20 @@ fn vague_options() -> Vec<RequestOption> {
     ]
 }
 
-/// Criteria as a numbered list, one per line.
-fn numbered(criteria: &[String]) -> String {
-    criteria
-        .iter()
-        .enumerate()
-        .map(|(i, criterion)| format!("{}. {criterion}\n", i + 1))
-        .collect()
-}
-
-/// [`numbered`] for one repo, and a list under each repo's name for several.
+/// Criteria as a numbered list, one per line, with a list under each repo's
+/// name for several. The numbers run straight through every repo's, so
+/// "criterion 3" names one criterion of the run.
 pub(super) fn numbered_by_repo(plan: &[TicketCriteria]) -> String {
+    let mut n = 0;
+    let mut numbered = |criteria: &[String]| -> String {
+        criteria
+            .iter()
+            .map(|criterion| {
+                n += 1;
+                format!("{n}. {criterion}\n")
+            })
+            .collect()
+    };
     if let [only] = plan {
         return numbered(&only.criteria);
     }
@@ -817,7 +820,7 @@ mod tests {
     fn several_repos_criteria_are_listed_under_each_repo() {
         assert_eq!(
             numbered_by_repo(&[part("o/a", &["One", "Two"]), part("o/b", &["Three"])]),
-            "o/a:\n1. One\n2. Two\n\no/b:\n1. Three\n"
+            "o/a:\n1. One\n2. Two\n\no/b:\n3. Three\n"
         );
     }
 

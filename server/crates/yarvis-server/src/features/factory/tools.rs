@@ -39,10 +39,10 @@ use super::queue::{
 };
 use super::requests::{
     Answer, AnswerError, AnswerVia, FactoryRequest, PAUSED_REFUSAL, answer_request, open_requests,
-    run_requests, ticket_label,
+    run_requests,
 };
 use super::store::{
-    Direction, FactoryRun, TicketSummary, get_run_detail, list_events, list_runs, move_run,
+    Direction, FactoryRun, Stage, TicketSummary, get_run_detail, list_events, list_runs, move_run,
 };
 use crate::AppState;
 use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
@@ -116,12 +116,14 @@ impl ResultFence {
 /// Where a run is, in a few words. Past gate A, a run with several tickets
 /// says how many repos it builds in, and each ticket says where it is.
 fn where_it_is(run: &FactoryRun) -> String {
-    let building = run.status == "building" && matches!(run.stage(), Some(s) if s.on_ticket());
-    if run.has_many_tickets() && (building || run.status == "pr_open") {
-        return format!(
-            "building in {} repos: see tickets",
-            run.current_tickets().count()
-        );
+    if run.has_many_tickets() {
+        let repos = run.current_tickets().count();
+        if run.status == "building" && run.stage().is_some_and(Stage::on_ticket) {
+            return format!("building in {repos} repos: see tickets");
+        }
+        if run.status == "pr_open" {
+            return "shipping: see tickets".into();
+        }
     }
     let ship_stage = run.ticket.ship_stage.as_deref();
     place(
@@ -172,12 +174,7 @@ fn request_json(request: &FactoryRequest, quoted: &ResultFence) -> Value {
     json!({
         "id": request.id,
         "runId": request.run_id,
-        "ticket": ticket_label(
-            &request.repo_owner,
-            &request.repo_name,
-            request.source_number,
-            request.run_id,
-        ),
+        "ticket": request.label(),
         "kind": request.kind,
         "purpose": request.purpose,
         "status": request.status,
@@ -192,6 +189,7 @@ fn request_json(request: &FactoryRequest, quoted: &ResultFence) -> Value {
         "choice": quoted.opt(request.choice.as_deref()),
         "answer": quoted.opt(request.answer.as_deref()),
         "answeredVia": request.answered_via,
+        "endingIt": request.ending_note(),
         "createdAt": request.created_at,
     })
 }
@@ -199,7 +197,7 @@ fn request_json(request: &FactoryRequest, quoted: &ResultFence) -> Value {
 fn run_summary(run: &FactoryRun, waiting: &[Uuid], quoted: &ResultFence) -> Map<String, Value> {
     let mut map = Map::new();
     map.insert("id".into(), json!(run.id));
-    map.insert("ticket".into(), json!(run.ticket_label()));
+    map.insert("ticket".into(), json!(run.plan_label()));
     map.insert("title".into(), json!(quoted.text(&run.source_title)));
     map.insert("line".into(), json!(run.line_name));
     map.insert("status".into(), json!(run.status));
@@ -240,14 +238,16 @@ fn about_repo(run: &FactoryRun, ticket_id: Option<Uuid>) -> Value {
     json!(ticket.map(TicketSummary::repo))
 }
 
-/// `criteria` as a numbered list.
-fn numbered(criteria: &[String]) -> String {
-    let lines: Vec<String> = (1..)
+/// `criteria` as a numbered list, carrying on after the `before` that other
+/// repos' lists hold.
+fn numbered(criteria: &[String], before: usize) -> String {
+    let lines: Vec<String> = (before + 1..)
         .zip(criteria)
         .map(|(n, line)| format!("{n}. {line}"))
         .collect();
     lines.join("\n")
 }
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct QueueInput {
@@ -362,12 +362,15 @@ fn factory_run_status(state: AppState) -> Arc<dyn Tool> {
                     let by_repo: Map<String, Value> = run
                         .plan_criteria()
                         .into_iter()
-                        .map(|t| (t.repo, json!(quoted.text(&numbered(&t.criteria)))))
+                        .map(|t| {
+                            let before = run.criteria_before(t.ticket_id);
+                            (t.repo, json!(quoted.text(&numbered(&t.criteria, before))))
+                        })
                         .collect();
                     Value::Object(by_repo)
                 } else {
                     let own = run.ticket.criteria.as_ref();
-                    json!(own.map(|c| quoted.text(&numbered(&c.0))))
+                    json!(own.map(|c| quoted.text(&numbered(&c.0, 0))))
                 };
                 map.insert("criteria".into(), criteria);
                 map.insert(
@@ -426,10 +429,15 @@ fn factory_run_status(state: AppState) -> Arc<dyn Tool> {
                     run.pr_reviews
                         .iter()
                         .map(|r| {
-                            let findings = r
-                                .findings
-                                .as_ref()
-                                .map(|f| serde_json::to_string(&f.0).unwrap_or_default());
+                            // Numbered as the criteria above are.
+                            let before = run.criteria_before(r.ticket_id) as u32;
+                            let findings = r.findings.as_ref().map(|f| {
+                                let mut found = f.0.clone();
+                                for n in found.iter_mut().filter_map(|f| f.criterion.as_mut()) {
+                                    *n += before;
+                                }
+                                serde_json::to_string(&found).unwrap_or_default()
+                            });
                             json!({
                                 "round": r.round,
                                 "repo": about_repo(&run, Some(r.ticket_id)),
@@ -710,7 +718,7 @@ struct PauseInput {
 fn factory_pause_run(state: AppState) -> Arc<dyn Tool> {
     typed_tool::<PauseInput, _>(
         "factory_pause_run",
-        "Pause or resume a queued or building factory run. A paused run starts no step, build, review, fix round or ship hand-off, settles no review, and takes no answers to its requests; its step's time limit stops. A session already running carries on. A paused queued run lets the next run go ahead of it. Always asks the user to confirm first.",
+        "Pause a queued or building factory run, or resume a paused one. A run that is only shipping can't be paused, but one paused before that stays paused until it is resumed. A paused run starts no step, build, review, fix round or ship hand-off, settles no review, merges nothing, and takes no answers to its requests; its step's time limit stops. A session already running carries on. A paused queued run lets the next run go ahead of it. Always asks the user to confirm first.",
         move |input, _| {
             let state = state.clone();
             async move {

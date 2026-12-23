@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
+use yarvis_db::Timestamp;
 
 use crate::AppState;
 use crate::features::cc::cc_project_dir_for;
@@ -107,6 +108,7 @@ pub async fn record_ended_runs(state: &AppState, db: &PgPool) -> Result<usize, S
 struct Ended {
     status: String,
     error: Option<String>,
+    finished_at: Timestamp,
     builder_isolation: Option<String>,
     github_identity: Option<String>,
     /// Its build workspaces' folders, one per ticket that got one.
@@ -164,7 +166,7 @@ pub async fn record_run(db: &PgPool, claude_home: &Path, run_id: Uuid) -> sqlx::
 
 async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
     sqlx::query_as(
-        "SELECT f.status, f.error, t.builder_isolation, t.github_identity,
+        "SELECT f.status, f.error, f.finished_at, t.builder_isolation, t.github_identity,
                 ARRAY(SELECT w.root_path FROM factory_tickets a
                       JOIN workspaces w ON w.id = a.workspace_id
                       WHERE a.run_id = f.id AND w.root_path IS NOT NULL
@@ -234,6 +236,9 @@ fn seconds(value: Option<f64>) -> Option<i32> {
     value.map(|s| s.round().clamp(0.0, f64::from(i32::MAX)) as i32)
 }
 
+/// Writes the row, unless the run was reopened since `ended` was read: a
+/// ticket queued again takes the run's old numbers back. Locking the run
+/// makes this wait for a retry under way.
 async fn insert(db: &PgPool, run_id: Uuid, ended: &Ended, tally: &Tally) -> sqlx::Result<bool> {
     let read = tally.complete();
     let first_commit_seconds = match (tally.first_commit_at, ended.build_started) {
@@ -248,7 +253,8 @@ async fn insert(db: &PgPool, run_id: Uuid, ended: &Ended, tally: &Tally) -> sqlx
              ci_fix_rounds, build_seconds, first_commit_seconds, merge_seconds, input_tokens,
              output_tokens, cache_read_tokens, cache_write_tokens, transcripts,
              sandbox_denials, missing_tool_commands, bell_items)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+         SELECT f.id, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+         FROM factory_runs f WHERE f.id = $1 AND f.finished_at = $18 FOR SHARE
          ON CONFLICT (run_id) DO NOTHING",
     )
     .bind(run_id)
@@ -268,6 +274,7 @@ async fn insert(db: &PgPool, run_id: Uuid, ended: &Ended, tally: &Tally) -> sqlx
     .bind(read.then_some(tally.sandbox_denials))
     .bind(read.then_some(tally.missing_tool_commands))
     .bind(ended.bell_items as i32)
+    .bind(ended.finished_at)
     .execute(db)
     .await?
     .rows_affected();

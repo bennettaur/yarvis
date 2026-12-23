@@ -29,6 +29,7 @@ import {
 } from "../../lib/factory";
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import { useCachedResource } from "../../lib/resourceCache";
+import type { BuilderIsolation } from "../../lib/settings";
 import { formatRelativeTime } from "../../lib/time";
 import RefreshingIndicator from "../RefreshingIndicator";
 import { errorText, STATUS_CLASS, statusLabel, ticketClass, ticketLabel } from "./board";
@@ -453,7 +454,11 @@ function TicketSection({
     >
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <h2 className="text-sm font-semibold text-zinc-200">{repo}</h2>
-        <span className={`font-medium ${ticketClass(ticket)}`}>{ticketLabel(ticket)}</span>
+        <span className={`font-medium ${ticketClass(ticket)}`}>{ticketLabel(ticket, open)}</span>
+        {ticket.builderIsolation ? <IsolationLabel mode={ticket.builderIsolation} /> : null}
+        {ticket.status === "pr_open" && ticket.shippedHeadSha ? (
+          <ReviewedAt sha={ticket.shippedHeadSha} />
+        ) : null}
         <span className="ml-auto flex gap-2">
           {ticket.prUrl ? <PrLink url={ticket.prUrl} number={ticket.prNumber} /> : null}
           {ticket.shipStage ? (
@@ -472,6 +477,21 @@ function TicketSection({
       <PrReviews reviews={reviews} offset={criteriaBefore} />
     </section>
   );
+}
+
+function IsolationLabel({ mode }: { mode: BuilderIsolation }) {
+  return (
+    <span
+      className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400"
+      title="How the builder was isolated from your credentials"
+    >
+      Builder: {mode}
+    </span>
+  );
+}
+
+function ReviewedAt({ sha }: { sha: string }) {
+  return <span className="text-zinc-500">Reviewed at {sha.slice(0, 7)}</span>;
 }
 
 function PrLink({ url, number }: { url: string; number: number | null }) {
@@ -660,8 +680,15 @@ function ActionButton({
   );
 }
 
+/** A run in several repos, each with its own owner. */
+function severalRepos(run: FactoryRun): string {
+  const repos = currentTickets(run).map((t) => `${t.repoOwner}/${t.repoName}`);
+  return `${repos.join(" + ")} description ${run.id.slice(0, 8)}`;
+}
+
 const LIVE: FactoryRun["status"][] = ["queued", "building", "pr_open"];
-/** A shipping run has nothing left for the engine to start, so only these pause. */
+/** A run that is only shipping can't be paused, but one paused while it built
+ *  stays paused until it is resumed. */
 const PAUSABLE: FactoryRun["status"][] = ["queued", "building"];
 
 /**
@@ -755,20 +782,13 @@ export default function FactoryRunPage({
             </a>
           ) : (
             <span className="text-zinc-500">
-              {run.repoOwner}/{ticketRef(run)}
+              {many ? severalRepos(run) : `${run.repoOwner}/${ticketRef(run)}`}
             </span>
           )}
           {run.lineName ? (
             <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">{run.lineName}</span>
           ) : null}
-          {run.builderIsolation ? (
-            <span
-              className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400"
-              title="How the builder was isolated from your credentials"
-            >
-              Builder: {run.builderIsolation}
-            </span>
-          ) : null}
+          {run.builderIsolation && !many ? <IsolationLabel mode={run.builderIsolation} /> : null}
           {run.tooBig ? (
             <span className="rounded bg-amber-950 px-1.5 py-0.5 text-amber-300">
               Too big for one PR
@@ -784,7 +804,7 @@ export default function FactoryRunPage({
             </ActionButton>
           ) : null}
           {run.status === "pr_open" && run.shippedHeadSha && !many ? (
-            <span className="text-zinc-500">Reviewed at {run.shippedHeadSha.slice(0, 7)}</span>
+            <ReviewedAt sha={run.shippedHeadSha} />
           ) : null}
           <span className="ml-auto flex gap-2">
             {run.status === "queued" ? (
@@ -803,7 +823,7 @@ export default function FactoryRunPage({
                 </ActionButton>
               </>
             ) : null}
-            {PAUSABLE.includes(run.status) ? (
+            {paused || PAUSABLE.includes(run.status) ? (
               <ActionButton
                 disabled={busy}
                 onClick={() => void act(() => setFactoryRunPaused(run.id, !paused))}

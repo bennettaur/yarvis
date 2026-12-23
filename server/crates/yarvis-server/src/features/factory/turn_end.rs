@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use super::protocol::{
     REMINDER, TURNS_BEFORE_ESCALATING, send_to_session, unreported_escalation_body,
 };
-use super::report::ReportError;
+use super::report::{ReportError, step_ticket};
 use super::requests::{
     BodySource, NewRequest, RequestKind, RequestPurpose, escalation_options, insert_request,
     ring_for,
@@ -105,12 +105,11 @@ async fn escalate(db: &PgPool, step: &FactoryStep) -> Result<TurnEnd, ReportErro
     {
         return Ok(TurnEnd::NotBound);
     }
-    let label = if step.ticket_id.is_some() {
-        run.ticket_label()
-    } else {
-        run.plan_label()
-    };
-    let title = format!("Factory {} needs you: {label}", step.kind);
+    let title = format!(
+        "Factory {} needs you: {}",
+        step.kind,
+        step_ticket(step.ticket_id, &run)
+    );
     let body = unreported_escalation_body();
     let request = insert_request(
         &mut tx,

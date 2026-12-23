@@ -44,7 +44,10 @@ where
             "SELECT jsonb_build_object(
                 'run', (SELECT jsonb_build_object('status', status, 'stage', stage, 'error', error)
                         FROM factory_runs WHERE id = $1),
-                'ticket', (SELECT status FROM factory_tickets WHERE run_id = $1),
+                'tickets', (SELECT jsonb_agg(jsonb_build_object('status', t.status,
+                                                                'error', t.error)
+                                             ORDER BY t.position)
+                            FROM factory_tickets t WHERE t.run_id = $1),
                 'latestStep', (SELECT jsonb_build_object('kind', kind, 'status', status,
                                                          'summary', summary)
                                FROM factory_steps WHERE run_id = $1

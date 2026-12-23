@@ -89,8 +89,8 @@ pub(super) fn ticket(run: &FactoryRun) -> String {
 
 /// What a step works on as titles name it: its ticket, or for the planner
 /// every repo of the run.
-fn step_ticket(step: BoundStep, run: &FactoryRun) -> String {
-    if step.ticket_id.is_some() {
+pub(super) fn step_ticket(ticket_id: Option<Uuid>, run: &FactoryRun) -> String {
+    if ticket_id.is_some() {
         run.ticket_label()
     } else {
         run.plan_label()
@@ -609,7 +609,7 @@ async fn report_blocked(
     let title = format!(
         "Factory {} blocked: {}",
         step.kind.as_str(),
-        step_ticket(step, run)
+        step_ticket(step.ticket_id, run)
     );
     let request = insert_request(
         &mut tx,
@@ -653,7 +653,7 @@ pub async fn ask_human(
     }
     check_options(&input.options).map_err(caller)?;
     let run = run_of(db, step).await?;
-    let title = format!("Factory question: {}", step_ticket(step, &run));
+    let title = format!("Factory question: {}", step_ticket(step.ticket_id, &run));
     let mut tx = db.begin().await?;
     // Under the run and step locks, so a run ending now either sees this
     // request and cancels it or runs after and finds the step gone.

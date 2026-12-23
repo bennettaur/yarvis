@@ -314,11 +314,21 @@ once, then each ticket is built, reviewed and shipped on its own:
   shows as failed if one failed, else as closed if one was closed, and keeps
   the others' PRs.
 - **Build it again** on a failed or closed ticket builds just that repo's part
-  again, with the same criteria and a fresh workspace and PR. The earlier
-  ticket stays on the run's page. It isn't offered when the planning failed or
-  you cancelled the run.
+  again in the same run, with the same criteria and a fresh workspace, branch
+  and PR. **Queue it again** on a closed PR's request does the same thing. The
+  earlier ticket stays on the run's page as "Failed, replaced" or "PR closed,
+  replaced". It isn't offered when the planning failed or you cancelled the
+  run. It is refused while the factory is already building 16 tickets, or when
+  the plan has another run going. If **Queue it again** is refused, the ticket
+  says why.
+- **Fail the run**, **Stop the run**, **Leave the PR to me** and **Accept the
+  close** on a request about one repo end only that repo's ticket. The request
+  says so, and the other repos carry on. On a request about the whole run,
+  such as gate A, they end the run.
 - **Cancel**, **Pause this run** and **Resume this run** act on every ticket.
 - **Tell the run something** reaches every builder: each reads the note once.
+  The note is marked delivered once every builder at work has it, and the
+  timeline names the repo of each builder that got it.
 
 Requests and bell items name the repo they are about. Tickets don't wait for
 each other yet: if one repo's change has to land first, merge its PR first.
@@ -1128,10 +1138,11 @@ What the bridge doesn't stop:
   doesn't make the builder's code right. The PR review and your own review
   still decide what merges.
 
-Each container run gets a container of its own. Once the run ends or its
-workspace is archived, Yarvis copies the builder's Claude Code transcripts
+Each ticket built this way gets a container of its own. Once the ticket ends or
+its workspace is archived, Yarvis copies the builder's Claude Code transcripts
 out to `factory/transcripts/<run id>.tar` beside `settings.json` and then
-removes the container. The archives are kept: nothing deletes them yet, so
+removes the container. With several repos, only the run's first ticket uses the
+run's id there, and every other uses its own. The archives are kept: nothing deletes them yet, so
 remove old ones by hand if they take up room (each is at most 64 MB).
 
 ### Running a build in a container
@@ -1272,7 +1283,8 @@ the builder's or the planner's words.
   closed**, and **Queue it again**, which ends it the same way and then
   queues the ticket as a new run on its line, the same way the queue button
   does. If the line refuses the ticket, the run stays closed and its page
-  says why.
+  says why. In a run with several repos, both act on that repo's ticket only,
+  and **Queue it again** [stays in the same run](#a-run-in-several-repos).
 - A dropped, deleted or done stream offers **Leave the PR to me**, which ends
   the run as **Handed to you**, and **Fail the run**.
 - A stalled stream offers **Keep waiting**, which starts the 48 hours again,
@@ -1322,12 +1334,16 @@ Click a card to open the run's page. It shows:
   workspace it ran in;
 - each round of the criteria checker and the PR reviewer, labelled as theirs;
 - a timeline of the run's events, the requests it made, and your answers.
-  A note no session has been given yet is marked "not delivered yet".
+  A note that a builder at work, or any session at all, hasn't been given yet
+  is marked "not delivered yet".
 
 With several repos, the page has a section for each ticket with its state, PR,
-requests, build and review steps, and PR reviews. What is about the whole run,
+reviewed commit, builder isolation, requests, build and review steps, and PR
+reviews. What is about the whole run,
 such as the planner's steps and gate A, stays outside them. Criteria are listed
-by repo and numbered through from the first repo to the last.
+by repo and numbered through from the first repo to the last, and requests and
+bell items use the same numbers. A repo built again moves to the end of the
+list, so the numbers can change then.
 
 ## Pausing a run and leaving it a note
 
@@ -1345,15 +1361,22 @@ While it is paused, the run:
   reports done is told to wait, and is told to report done again once you
   resume. Its turns that end meanwhile bring no reminder and no "didn't
   report" request;
+- leaves any PR it already has as it is: it asks you nothing about it, doesn't
+  notice that it merged or closed, and marks ready or merges nothing on a repo
+  that builds as the GitHub App;
 - doesn't take a build slot or hold up its line if it is queued, so the next
   run goes ahead of it.
 
 A session already running is left alone. The step's time limit doesn't run
 while the run is paused, the same as while it waits on you. Its card says
 "Run paused". **Resume this run** picks it up again on the next check, with a
-fresh time limit for a running step. A shipping run can't be paused, since
-the ship stream has it. Nor can a GitHub App run waiting on your approval or
-the merge.
+fresh time limit for a running step.
+
+A run that is only shipping can't be paused, since the ship stream has it. Nor
+can a GitHub App run waiting on your approval or the merge. But a run you
+paused while it was building stays paused when its last build ends and only its
+PRs are left, until you resume it or it ends. A ship stream that is already
+open belongs to heads-down mode, which a paused run doesn't stop.
 
 **Tell the run something** leaves the run a note in your words, such as
 "use the v2 API", up to 2000 characters. If the planner or the builder is
@@ -1365,8 +1388,8 @@ refine or build, an answer you send, a send-back, or a fix round. A criteria
 check or PR review has no session, so it never gets a note.
 
 If no such step comes, say because the PR passes review and ships, the note
-is never delivered. The run's page marks a note no session has had yet as
-"not delivered yet". The note box doesn't ask you to confirm, since you typed
+is never delivered. The run's page marks a note as "not delivered yet" until
+a session has it, or with several builders at work, until they all do. The note box doesn't ask you to confirm, since you typed
 the note yourself.
 
 ## Asking the assistant
@@ -1463,7 +1486,8 @@ has.
 Across every line, the factory never builds more than 16 tickets at once, to
 protect the machine. Here a run in several repos counts each ticket still
 being planned, built or reviewed. A run waits until all its tickets fit,
-whatever its line allows, and the runs behind it wait with it.
+whatever its line allows, and the runs behind it wait with it. A ticket that
+already ships, or has ended, doesn't count.
 
 Raising a held line's limit lets its waiting tickets start on the next check.
 Deleting a line doesn't cancel its queue: its waiting tickets still build,

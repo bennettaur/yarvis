@@ -150,6 +150,13 @@ export const REFINE_AGAIN_OPTION = "Answer and refine again";
 export const FIX_AGAIN_OPTION = "Fix again";
 /** Approves the bot's PR on an `approve_pr` request. */
 export const APPROVE_OPTION = "Approve";
+/** The options that end a run, or one ticket of a run in several repos. */
+export const FAIL_OPTION = "Fail the run";
+export const STOP_RUN_OPTION = "Stop the run";
+export const LEAVE_PR_OPTION = "Leave the PR to me";
+/** The same words as `ENDS_ONE_REPO` in factory/requests.rs. */
+export const ENDS_ONE_REPO =
+  "Ending it here ends only this repo's part of the run. The other repos carry on.";
 
 /** Why the app made a request. Set only by the app, never by a session, so
  *  it is what to key behaviour on, not an option's label. */
@@ -213,6 +220,8 @@ export interface FactoryRequest {
   /** Null for a description run, which has no issue. */
   sourceNumber: number | null;
   sourceTitle: string;
+  /** How many repos the run builds in. */
+  runTickets?: number;
 }
 
 /** Where a run's ticket is: `waiting` until the criteria pass gate A, then
@@ -242,7 +251,17 @@ export interface FactoryTicket {
   prNumber: number | null;
   prUrl: string | null;
   shipStage: ShipStage | null;
-  /** Why it failed. */
+  /** As `FactoryRun.builderIsolation`. */
+  builderIsolation: BuilderIsolation | null;
+  /** As `FactoryRun.githubIdentity`. */
+  githubIdentity: "user" | "app" | null;
+  /** As `FactoryRun.shippedHeadSha`. */
+  shippedHeadSha: string | null;
+  /** Yarvis holds the user's approval of an `app` ticket's PR. */
+  approved: boolean;
+  /** Yarvis took an approved `app` ticket's PR out of draft. */
+  markedReady: boolean;
+  /** Why it failed, or why it couldn't be queued again. */
   error: string | null;
   /** The user built this repo's part again, so a later ticket stands in for it. */
   replaced: boolean;
@@ -335,10 +354,11 @@ export function hasManyTickets(run: Pick<FactoryRun, "tickets">): boolean {
   return currentTickets(run).length > 1;
 }
 
-/** Whether a run is paused. `pausedAt` outlives a run that went on to ship
- *  or end, and only a queued or building run has anything left to hold. */
+/** Whether a run is paused. One paused while it built stays paused when it goes
+ *  on to ship. Runs that ended under an older server may still have a
+ *  `pausedAt`, and have nothing left to hold. */
 export function isPaused(run: FactoryRun): boolean {
-  return run.pausedAt !== null && (run.status === "queued" || run.status === "building");
+  return run.pausedAt !== null && ["queued", "building", "pr_open"].includes(run.status);
 }
 
 /** The server's limit on a note (`MAX_NOTE_CHARS` in factory/notes.rs). */
@@ -443,7 +463,7 @@ export async function moveFactoryRun(id: string, direction: "up" | "down"): Prom
   return moved;
 }
 
-/** Pauses or resumes a queued or building run. */
+/** Pauses a queued or building run, or resumes a paused one. */
 export async function setFactoryRunPaused(id: string, paused: boolean): Promise<void> {
   const action = paused ? "pause" : "resume";
   await request(`/api/factory/runs/${encodeURIComponent(id)}/${action}`, "POST");

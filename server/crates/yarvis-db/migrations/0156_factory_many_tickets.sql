@@ -26,12 +26,14 @@ SET criteria = f.criteria,
     notes_read_through = f.notes_read_through
 FROM factory_runs f WHERE f.id = t.run_id;
 
+-- A pause now holds a run's shipping PRs, and one left on a run that had
+-- already gone on to ship was never meant to.
+UPDATE factory_runs SET paused_at = NULL
+WHERE paused_at IS NOT NULL AND status NOT IN ('queued', 'building');
+
 ALTER TABLE factory_runs DROP COLUMN criteria, DROP COLUMN repo_private;
 
 DROP INDEX factory_tickets_run_idx;
 CREATE UNIQUE INDEX factory_tickets_run_position_idx ON factory_tickets (run_id, position);
 CREATE UNIQUE INDEX factory_tickets_run_repo_idx ON factory_tickets (run_id, repo_id)
     WHERE replaced_at IS NULL;
-
--- Events about one ticket name it, so the run's page can say whose they are.
-CREATE INDEX factory_events_ticket_idx ON factory_events (ticket_id);

@@ -44,8 +44,8 @@ use crate::features::factory::publish_scan::{HeldSecrets, scan};
 use crate::features::factory::refine::stop_sessions_of;
 use crate::features::factory::requests::{
     APPROVE_OPTION, AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
-    FIX_AGAIN_OPTION, FactoryRequest, NewRunRequest, REVIEW_AGAIN_OPTION, RequestKind,
-    RequestOption, RequestPurpose, SHIP_AS_IS_OPTION, answer_pool, choose_one_of,
+    FIX_AGAIN_OPTION, FactoryRequest, NewRunRequest, PAUSED_REFUSAL, REVIEW_AGAIN_OPTION,
+    RequestKind, RequestOption, RequestPurpose, SHIP_AS_IS_OPTION, answer_pool, choose_one_of,
     insert_run_request, record_answer, ring_for,
 };
 use crate::features::factory::ship::{
@@ -81,6 +81,21 @@ const READY_SETTLE_MINUTES: i64 = 2;
 /// time out well within it.
 const FOLLOW_CLAIM_SECONDS: i32 = 120;
 
+/// How long a GitHub call may take while it holds a run's lock, which a pause,
+/// a cancel and the rest of the tick wait on.
+const LOCKED_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Waits for a GitHub call made under a run's lock. One that times out may
+/// still have landed, so the caller must be safe to run again.
+async fn under_lock<T, E: std::fmt::Display>(
+    call: impl Future<Output = Result<T, E>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(LOCKED_CALL_TIMEOUT, call).await {
+        Ok(answer) => answer.map_err(|e| e.to_string()),
+        Err(_) => Err("GitHub took too long to answer".to_string()),
+    }
+}
+
 /// Refuses an approval with no signature on a repo that requires one. The
 /// chat assistant can't send one.
 const SIGNATURE_NEEDED: &str = "this repo requires approvals signed with a hardware security key: send one with the answer to this request";
@@ -110,7 +125,7 @@ fn awaits_approval(run: &FactoryRun) -> bool {
 }
 
 /// Files a request about a ticket's PR under the run's lock and rings its bell.
-/// Nothing when the ticket already has an open request.
+/// Nothing when the ticket already has an open request, or its run is paused.
 async fn file_request(
     db: &PgPool,
     ticket_id: Uuid,
@@ -120,7 +135,10 @@ async fn file_request(
 ) {
     let filed = async {
         let mut tx = db.begin().await?;
-        let Some(run) = lock_and_get_ticket_run(&mut tx, ticket_id).await? else {
+        let Some(run) = lock_and_get_ticket_run(&mut tx, ticket_id)
+            .await?
+            .filter(|run| run.paused_at.is_none())
+        else {
             return Ok(None);
         };
         let Some((title, body, options)) = compose(&run) else {
@@ -362,11 +380,17 @@ impl ApproveError {
 /// request in the UI. On a repo that requires signed approvals it also needs
 /// a hardware security key's `signature` over this PR and commit. One given
 /// on any other repo is checked and posted the same way.
-pub async fn approve_pr(
+///
+/// Returns the transaction that recorded it, still holding the run's lock,
+/// for the caller to record the answer in and commit. The lock is taken
+/// before the approval is submitted, so a pause or a cancel either stops it
+/// or waits until both are recorded.
+async fn approve_pr(
     state: &AppState,
     ticket_id: Uuid,
+    request_id: Uuid,
     signature: Option<UncheckedApproval>,
-) -> Result<(), ApproveError> {
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApproveError> {
     let refused = |why: &str| ApproveError::Refused(why.to_string());
     let failed = |e: String| ApproveError::Failed(e);
     let db = state.db.pool().map_err(|e| failed(e.to_string()))?;
@@ -433,10 +457,40 @@ pub async fn approve_pr(
         }
         signed.post(state, &engine).await.map_err(from_api)?;
     }
-    let review = user
-        .approve_pull_request(owner, repo, number, &published)
+    let mut tx = db.begin().await.map_err(|e| failed(e.to_string()))?;
+    let locked = lock_and_get_ticket_run(&mut tx, ticket_id)
         .await
-        .map_err(|e| failed(format!("GitHub refused the approval: {e}")))?;
+        .map_err(|e| failed(e.to_string()))?
+        .ok_or_else(|| refused("the run no longer exists"))?;
+    if locked.paused_at.is_some() {
+        return Err(refused(PAUSED_REFUSAL));
+    }
+    if !awaits_approval(&locked)
+        || locked.ticket.published_head_sha.as_deref() != Some(published.as_str())
+    {
+        return Err(refused("the run changed while the approval was being made"));
+    }
+    let open: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM factory_requests WHERE id = $1 AND status = 'open'")
+            .bind(request_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+    if open.is_none() {
+        return Err(refused("this request was already answered"));
+    }
+    let review = under_lock(user.approve_pull_request(owner, repo, number, &published))
+        .await
+        .map_err(|e| {
+            failed(format!(
+                "GitHub didn't confirm the approval, so check the PR and approve again: {e}"
+            ))
+        })?;
+    // Names the review if recording it fails and it is left on GitHub.
+    tracing::info!(
+        "[factory] approved {owner}/{repo}#{number} as review {}",
+        review.id
+    );
     if review.commit_id != published {
         return Err(refused("GitHub recorded the approval on another commit"));
     }
@@ -448,17 +502,17 @@ pub async fn approve_pr(
     .bind(run.ticket.id)
     .bind(review.id)
     .bind(&published)
-    .execute(db)
+    .execute(&mut *tx)
     .await
     .map_err(|e| failed(e.to_string()))?
     .rows_affected();
     if recorded != 1 {
         return Err(refused("the run changed while the approval was being made"));
     }
-    if let Err(e) = record_ticket_event(db, &run, "approved", Some(&review.id.to_string())).await {
-        tracing::warn!("[factory] couldn't record the approval: {e}");
-    }
-    Ok(())
+    record_ticket_event(&mut *tx, &run, "approved", Some(&review.id.to_string()))
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    Ok(tx)
 }
 
 /// The ticket a request about a PR is for.
@@ -483,19 +537,17 @@ pub(in crate::features::factory) async fn answer_approval(
         _ => return Err(choose_one_of(request)),
     }
     // Checked before GitHub, since the approval can't be taken back once
-    // submitted; record_answer checks again under the lock.
+    // submitted; approve_pr checks again under the lock.
     let paused = get_run(answer_pool(state)?, request.run_id)
         .await?
         .is_some_and(|run| run.paused_at.is_some());
     if paused {
         return Err(AnswerError::Paused);
     }
-    approve_pr(state, about_ticket(request)?, signature)
+    let mut tx = approve_pr(state, about_ticket(request)?, request.id, signature)
         .await
         .map_err(|e| AnswerError::Invalid(e.message()))?;
     let db = answer_pool(state)?;
-    let mut tx = db.begin().await?;
-    lock_run(&mut tx, request.run_id).await?;
     let answered = record_answer(&mut tx, request.id, text, choice, via).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
@@ -1060,26 +1112,7 @@ async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), S
             }
             Ok(())
         }
-        Next::MarkReady => {
-            if pr.is_draft {
-                engine
-                    .mark_ready(owner, repo, number)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
-            // The merge waits a settle time from here, so CI that starts on
-            // ready-for-review registers first.
-            sqlx::query(
-                "UPDATE factory_tickets SET pr_ready_at = now(), updated_at = now()
-                 WHERE id = $1 AND status = 'pr_open'",
-            )
-            .bind(run.ticket.id)
-            .execute(db)
-            .await
-            .map_err(|e| e.to_string())?;
-            let _ = record_ticket_event(db, run, "marked_ready", None).await;
-            Ok(())
-        }
+        Next::MarkReady => mark_ready_now(db, run, &engine, number, pr.is_draft).await,
         Next::Settling => Ok(()),
         Next::WaitForChecks | Next::NoChecks | Next::NotClean(_) => {
             let grace = if next == Next::WaitForChecks {
@@ -1138,9 +1171,47 @@ async fn clear_approval(db: &PgPool, run: &FactoryRun) -> Result<bool, String> {
     Ok(cleared == 1)
 }
 
+/// Takes an approved PR out of draft and starts the settle time the merge
+/// waits, so CI that starts on ready-for-review registers first. Holds the
+/// run's lock across the call, as [`merge_now`] does.
+async fn mark_ready_now(
+    db: &PgPool,
+    run: &FactoryRun,
+    engine: &GithubClient,
+    number: i64,
+    is_draft: bool,
+) -> Result<(), String> {
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    let Some(locked) = lock_and_get_ticket_run(&mut tx, run.ticket.id)
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(());
+    };
+    if locked.ticket.status != "pr_open"
+        || locked.paused_at.is_some()
+        || locked.ticket.approval_sha != run.ticket.approval_sha
+    {
+        return Ok(());
+    }
+    if is_draft {
+        under_lock(engine.mark_ready(&run.ticket.repo_owner, &run.ticket.repo_name, number))
+            .await?;
+    }
+    sqlx::query("UPDATE factory_tickets SET pr_ready_at = now(), updated_at = now() WHERE id = $1")
+        .bind(run.ticket.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    record_ticket_event(&mut *tx, run, "marked_ready", None)
+        .await
+        .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
 /// Merges the approved head through the app, with a commit message the app
-/// writes. The run's lock is held across the merge call, so a cancel or an
-/// answer that lands meanwhile either wins before it (nothing merges) or
+/// writes. The run's lock is held across the merge call, so a cancel, a pause
+/// or an answer that lands meanwhile either wins before it (nothing merges) or
 /// waits and finds the run merged.
 async fn merge_now(
     state: &AppState,
@@ -1174,6 +1245,7 @@ async fn merge_now(
         return Ok(());
     };
     if locked.ticket.status != "pr_open"
+        || locked.paused_at.is_some()
         || locked.ticket.approval_sha != run.ticket.approval_sha
         || locked.ticket.shipped_base_ref != run.ticket.shipped_base_ref
     {
@@ -1181,25 +1253,24 @@ async fn merge_now(
     }
     // A retarget since the tick read the PR would merge into a branch the
     // review never read. The next tick asks about it.
-    let fresh = engine
-        .factory_pr_state(owner, repo, number)
-        .await
-        .map_err(|e| e.to_string())?;
+    let fresh = under_lock(engine.factory_pr_state(owner, repo, number)).await?;
     if fresh.base_ref.is_none() || fresh.base_ref != run.ticket.shipped_base_ref {
         return Ok(());
     }
     let approved = run.ticket.approval_sha.as_deref().unwrap_or_default();
-    let merged = engine
-        .merge_pull_request_with_message(
-            owner,
-            repo,
-            number,
-            MergeMethod::Squash,
-            approved,
-            &headline,
-            &body,
-        )
-        .await;
+    let merge = engine.merge_pull_request_with_message(
+        owner,
+        repo,
+        number,
+        MergeMethod::Squash,
+        approved,
+        &headline,
+        &body,
+    );
+    // A merge that timed out may have landed: the next tick reads the PR.
+    let merged = tokio::time::timeout(LOCKED_CALL_TIMEOUT, merge)
+        .await
+        .map_err(|_| "GitHub took too long to answer the merge".to_string())?;
     match merged {
         Ok(()) => {
             let cancelled = end_shipping_in(&mut tx, run.ticket.id, ShipEnd::Merged, None)

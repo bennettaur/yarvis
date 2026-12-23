@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement, useState } from "react";
 import {
+  ENDS_ONE_REPO,
   type FactoryEvent,
   type FactoryFeedSkip,
   type FactoryRequest,
@@ -269,6 +270,11 @@ function ticket(over: Partial<FactoryTicket>): FactoryTicket {
     prNumber: null,
     prUrl: null,
     shipStage: null,
+    builderIsolation: null,
+    githubIdentity: null,
+    shippedHeadSha: null,
+    approved: false,
+    markedReady: false,
     error: null,
     replaced: false,
     ...over,
@@ -838,6 +844,54 @@ describe("FactoryPanel", () => {
         },
       });
       await waitFor(() => host.querySelector('[role="dialog"]') === null, "the dialog closed");
+    } finally {
+      unmount();
+      key.restore();
+      stubReposApi({ listRepos: async () => [REPO, OTHER_REPO] });
+    }
+  });
+
+  it("signs for the PR of the ticket the request is about", async () => {
+    const key = stubSecurityKey();
+    stubReposApi({
+      listRepos: async () => [REPO, { ...OTHER_REPO, requireSignedApproval: true }],
+    });
+    runs = [
+      planRun({
+        status: "pr_open",
+        stage: null,
+        prNumber: 41,
+        tickets: [
+          ticket({ status: "pr_open", prNumber: 41 }),
+          ticket({ ...GADGET, status: "pr_open", prNumber: 9 }),
+        ],
+      }),
+    ];
+    requests = [
+      request({
+        ticketId: "t2",
+        repoOwner: OTHER_REPO.owner,
+        repoName: OTHER_REPO.repo,
+        runTickets: 2,
+        kind: "gate",
+        purpose: "approve_pr",
+        options: [
+          { label: "Approve", recommended: true },
+          { label: "Fail the run", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const button = (text: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === text);
+    try {
+      await waitFor(() => button("Approve (recommended)") !== undefined, "the request");
+      expect(host.textContent).toContain(ENDS_ONE_REPO);
+      button("Approve (recommended)")?.click();
+      await waitFor(() => button("Sign and approve") !== undefined, "the signing dialog");
+      expect(posts[0].body).toMatchObject({ number: 9 });
     } finally {
       unmount();
       key.restore();
@@ -1545,15 +1599,23 @@ describe("FactoryRunPage pause and notes", () => {
   });
 
   it("offers no pause on a shipping run, but still takes a note", async () => {
-    runs = [
-      run({ status: "pr_open", sourceTitle: "Shipping it", pausedAt: "2026-12-13T10:00:00Z" }),
-    ];
+    runs = [run({ status: "pr_open", sourceTitle: "Shipping it" })];
     const { host, unmount } = await mountForInteraction(runPage());
     await waitFor(() => host.textContent?.includes("Shipping it") ?? false, "the run");
     expect(buttonNamed(host, "Pause this run")).toBeUndefined();
     expect(buttonNamed(host, "Resume this run")).toBeUndefined();
     expect(host.textContent).not.toContain("Paused");
     expect(host.textContent).toContain("Tell the run something");
+    unmount();
+  });
+
+  it("resumes a run that was paused before it went on to ship", async () => {
+    runs = [run({ status: "pr_open", pausedAt: "2026-12-13T10:00:00Z" })];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => buttonNamed(host, "Resume this run") !== undefined, "Resume");
+    expect(host.textContent).toContain("Paused");
+    buttonNamed(host, "Resume this run")?.click();
+    await waitFor(() => posts.some((p) => p.path === "/api/factory/runs/f1/resume"), "the resume");
     unmount();
   });
 
@@ -1649,6 +1711,36 @@ describe("a run in several repos", () => {
     expect(host.querySelector('ol[start="3"]')?.textContent).toBe("Gadget one");
     expect(host.textContent).toContain("gadget: Build started");
     expect(host.textContent?.match(/Waiting on you/g)).toHaveLength(1);
+    unmount();
+  });
+
+  it("shows each ticket's isolation, reviewed commit and refusal, and every owner", async () => {
+    runs = [
+      planRun({
+        builderIsolation: "host",
+        tickets: [
+          ticket({ status: "pr_open", builderIsolation: "host", shippedHeadSha: "0123456789" }),
+          ticket({
+            ...GADGET,
+            repoOwner: "other",
+            status: "closed",
+            builderIsolation: "container",
+            error: "Couldn't queue the ticket again: full",
+          }),
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => labelled(host, "other/gadget ticket") !== null, "the ticket sections");
+    const widget = labelled(host, "acme/widget ticket")?.textContent ?? "";
+    const gadget = labelled(host, "other/gadget ticket")?.textContent ?? "";
+    expect(widget).toContain("Builder: host");
+    expect(widget).toContain("Reviewed at 0123456");
+    expect(gadget).toContain("Builder: container");
+    expect(gadget).toContain("Couldn't queue the ticket again: full");
+    const header = host.querySelector("header")?.textContent ?? "";
+    expect(header).toContain("acme/widget + other/gadget description f1");
+    expect(header).not.toContain("Builder:");
     unmount();
   });
 

@@ -25,7 +25,7 @@ use yarvis_db::Timestamp;
 use super::protocol::send_to_session;
 use super::review_run::pool;
 use super::steps::lock_run;
-use super::store::{lock_and_get_run, record_event};
+use super::store::{insert_event, lock_and_get_run};
 use crate::AppState;
 use crate::features::fencing::{fence, new_nonce};
 
@@ -64,6 +64,7 @@ impl From<sqlx::Error> for NoteError {
 
 /// Keeps a note for a queued, building or shipping run, and types it into
 /// every session working now: the planner's, or each ticket's builder's.
+/// Delivered only when every builder at work has it.
 pub async fn add_note(
     state: &AppState,
     run_id: Uuid,
@@ -113,12 +114,14 @@ where
     // between choosing its session and typing into it.
     let mut tx = db.begin().await?;
     lock_run(&mut tx, run_id).await?;
-    let mut delivered = false;
-    for workspace in live_sessions(&mut tx, run_id).await? {
-        delivered |= deliver_unread(&mut tx, run_id, workspace, None, &mut send).await?;
+    let sessions = live_sessions(&mut tx, run_id).await?;
+    let any = !sessions.is_empty();
+    for workspace in sessions {
+        deliver_unread(&mut tx, run_id, workspace, None, &mut send).await?;
     }
     tx.commit().await?;
-    Ok(if delivered {
+    // A builder with a question open wasn't sent it, so the marks decide.
+    Ok(if any && unread_note_ids(db, run_id).await?.is_empty() {
         NoteOutcome::Delivered
     } else {
         NoteOutcome::Saved
@@ -282,18 +285,23 @@ pub async fn notes_started(
     }
 }
 
-/// The run's notes no session has been given, by event id, for the run
-/// page's "not delivered" mark.
+/// The run's notes still to be delivered, by event id, for the run page's
+/// "not delivered" mark: ones a builder at work hasn't been given, and ones
+/// no session has.
 pub async fn unread_note_ids(db: &PgPool, run_id: Uuid) -> sqlx::Result<Vec<Uuid>> {
     sqlx::query_scalar(
         // GREATEST and max skip the nulls of sessions that read none.
         "SELECT e.id FROM factory_events e
          WHERE e.run_id = $1 AND e.kind = $2
-           AND e.created_at > COALESCE(
-               (SELECT GREATEST(f.notes_read_through,
-                                (SELECT max(t.notes_read_through) FROM factory_tickets t
-                                 WHERE t.run_id = f.id))
-                FROM factory_runs f WHERE f.id = e.run_id), '-infinity')
+           AND (e.created_at > COALESCE(
+                    (SELECT GREATEST(f.notes_read_through,
+                                     (SELECT max(t.notes_read_through) FROM factory_tickets t
+                                      WHERE t.run_id = f.id))
+                     FROM factory_runs f WHERE f.id = e.run_id), '-infinity')
+                OR EXISTS (SELECT 1 FROM factory_tickets t
+                           WHERE t.run_id = e.run_id AND t.workspace_id IS NOT NULL
+                             AND t.status IN ('build', 'pr_review')
+                             AND e.created_at > COALESCE(t.notes_read_through, '-infinity')))
          ORDER BY e.created_at, e.id",
     )
     .bind(run_id)
@@ -455,7 +463,14 @@ async fn record_delivered(
     let recorded = async {
         let mut savepoint = conn.begin().await?;
         mark_read(&mut savepoint, run_id, workspace, through).await?;
-        record_event(&mut *savepoint, run_id, "note_delivered", None).await?;
+        let ticket: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM factory_tickets WHERE run_id = $1 AND workspace_id = $2",
+        )
+        .bind(run_id)
+        .bind(workspace)
+        .fetch_optional(&mut *savepoint)
+        .await?;
+        insert_event(&mut *savepoint, run_id, ticket, "note_delivered", None).await?;
         savepoint.commit().await
     }
     .await;

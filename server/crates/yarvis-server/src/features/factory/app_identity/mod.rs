@@ -373,7 +373,7 @@ pub async fn claim_ticket(
              SELECT id FROM factory_runs
              WHERE id = (SELECT run_id FROM factory_tickets WHERE id = $1)
                AND status IN ('building', 'pr_open')
-               AND (paused_at IS NULL OR status NOT IN ('queued', 'building'))
+               AND paused_at IS NULL
              FOR UPDATE)
          UPDATE factory_tickets t SET app_claimed_until = now() + make_interval(secs => $3)
          FROM run

@@ -13,7 +13,8 @@
 //! the user.
 //!
 //! In a run with several tickets each one ships its own PR this way, so
-//! "run" below is one ticket and its run.
+//! "run" below is one ticket and its run. A run the user paused is left as it
+//! is until they resume it.
 //!
 //! Each tick, [`follow_shipping_runs`] reads every shipping run's PR from the
 //! workspace PR poller's cache and its stream:
@@ -93,8 +94,8 @@ fn pr_link(run: &FactoryRun, number: i32) -> WorkStreamLinkRef {
 /// already shipping it, records it on the ticket, and tells the user the PR is
 /// ready. Does nothing when the run isn't shipping or already has a stream.
 /// An app-identity run gets no stream: its PR waits for the user's approval
-/// instead.
-/// Holds the run lock throughout, so two callers can't both open a stream.
+/// instead. Holds the run lock throughout, so two callers can't both open a
+/// stream. A paused run is left for the tick after it resumes.
 pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
@@ -105,6 +106,7 @@ pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
         return Ok(());
     };
     if run.ticket.status != "pr_open"
+        || run.paused_at.is_some()
         || run.ticket.work_stream_id.is_some()
         || run.ticket.ship_stage.is_some()
     {
@@ -523,7 +525,7 @@ async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Resu
         else {
             return Ok(());
         };
-        if locked.ticket.status != "pr_open" {
+        if locked.ticket.status != "pr_open" || locked.paused_at.is_some() {
             return Ok(());
         }
         let cancelled: Vec<Uuid> = sqlx::query_scalar(
@@ -719,7 +721,8 @@ pub(super) async fn review_shipping_pr_again(
     review_new_head(state, request, text, via).await
 }
 
-/// Files a shipping request, unless the run already waits on one.
+/// Files a shipping request, unless the run already waits on one or is
+/// paused, when it couldn't be answered.
 async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let number = run.ticket.pr_number.unwrap_or_default();
@@ -730,7 +733,7 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
     else {
         return Ok(());
     };
-    if locked.ticket.status != "pr_open" {
+    if locked.ticket.status != "pr_open" || locked.paused_at.is_some() {
         return Ok(());
     }
     // An answer that landed while GitHub was read may already ship this head.
@@ -1123,14 +1126,16 @@ async fn requeued(
         Ok(run_id) => Ok(Answered::Requeued { run_id }),
         Err(QueueError::Refused(reason) | QueueError::AlreadyQueued(reason)) => {
             // On the run, since the request it answered is gone from the page.
+            // With several repos, on the one it is about.
             let error = format!("Couldn't queue the ticket again: {reason}");
-            let noted = sqlx::query("UPDATE factory_runs SET error = $2 WHERE id = $1")
-                .bind(ended.id)
-                .bind(&error)
-                .execute(db)
-                .await;
-            if let Err(e) = noted {
-                tracing::warn!("[factory] couldn't note the refused queue on the run: {e}");
+            let noted = if ended.has_many_tickets() {
+                sqlx::query("UPDATE factory_tickets SET error = $2 WHERE id = $1")
+                    .bind(ended.ticket.id)
+            } else {
+                sqlx::query("UPDATE factory_runs SET error = $2 WHERE id = $1").bind(ended.id)
+            };
+            if let Err(e) = noted.bind(&error).execute(db).await {
+                tracing::warn!("[factory] couldn't note the refused queue: {e}");
             }
             if let Err(e) = record_ticket_event(db, ended, "requeue_refused", Some(&reason)).await {
                 tracing::warn!("[factory] couldn't record the refused queue: {e}");

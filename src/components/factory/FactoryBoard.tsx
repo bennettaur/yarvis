@@ -60,7 +60,13 @@ function RunCard({
         <ul aria-label="Tickets" className="mt-1 space-y-0.5 border-zinc-800 border-t pt-1">
           {currentTickets(run).map((ticket) => (
             <li key={ticket.id} className="text-zinc-400">
-              {ticket.repoName}: <span className={ticketClass(ticket)}>{ticketLabel(ticket)}</span>
+              {ticket.repoName}:{" "}
+              <span className={ticketClass(ticket)}>
+                {ticketLabel(
+                  ticket,
+                  open.filter((r) => r.ticketId === ticket.id),
+                )}
+              </span>
               {ticket.prUrl ? (
                 <a
                   href={ticket.prUrl}

@@ -1642,7 +1642,7 @@ it.
 
 - **Inside, with toolchains in the image.** The builder compiles and runs a
   single test as often as it likes, as on the host. Costs image size and a
-  cold first build per run.
+  cold first build per ticket.
 - **Outside, through an MCP tool** (`run_checks`: run the repo's **Build and
   test** command on the commit the engine last published, under
   `test_sandbox.rs`, and return the output). The builder would have to publish
@@ -1672,11 +1672,14 @@ macOS check.
   changes.
 - **No shared writable caches between runs.** A cargo or Bun cache volume
   shared across runs would let one builder plant something the next one
-  runs. Dependencies come from the image, and the build output is per run.
+  runs. Dependencies come from the image, and the build output is per ticket.
   The Rust cold build is slow on the yarvis repo. If it hurts, the layer can
   build at the base commit too, so `target/` starts warm.
 
 **Lifecycle.**
+
+Each ticket of a run gets its own container. `<runId>` below is the run's id
+for its first ticket, and the ticket's own id for any other.
 
 - **Create** at build start: `container run -d --name yarvis-run-<runId>
   --label yarvis.factory=1 --label yarvis.run=<runId> --label
@@ -1692,6 +1695,7 @@ macOS check.
 - **Crash recovery.** The startup sweep, behind `instance.rs`, lists
   `container ls -a -l yarvis.factory=1`. It removes containers whose run has
   ended or that belong to no run, and leaves those whose run is in flight.
+  "Run" here is the ticket the container was made for.
   For those, the engine restarts the bridge and the session.
 - **A container that's gone** (after a reboot, if they don't survive one) is
   recreated from the last published commit. Unpublished work is lost unless
@@ -1969,7 +1973,8 @@ New tables in the `public` schema:
   version's text and hash), typed_urls jsonb (for the web fetch hook),
   build_run_ids, created_at, updated_at`.
 - `factory_events`: append-only. `run_id, kind, entity, entity_id, before,
-  after, at`.
+  after, at`. As built it also has a `ticket_id`, null when the event is about
+  the whole run.
 
 Changes to existing tables:
 

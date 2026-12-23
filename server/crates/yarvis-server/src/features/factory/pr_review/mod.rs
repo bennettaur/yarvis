@@ -775,7 +775,7 @@ async fn settle_answer(
     }
 
     let request = unresolved_request(run, ctx.app_flag, &answer);
-    let notes = answer.request_notes();
+    let notes = answer.request_notes(run.criteria_before(run.ticket.id));
     let options = [FIX_AGAIN_OPTION, SHIP_AS_IS_OPTION, FAIL_OPTION].map(|label| RequestOption {
         label: label.into(),
         recommended: label == request.recommended,

@@ -12,7 +12,7 @@ use yarvis_db::Timestamp;
 use super::criteria_review::{CriteriaReview, reviews_for_runs};
 use super::pr_review::{PrReview, pr_reviews_for_runs};
 use super::requests::{
-    cancel_run_requests, cancel_ticket_requests, request_dedupe_key, ticket_label,
+    cancel_run_requests, cancel_ticket_requests, plan_label, request_dedupe_key, ticket_label,
 };
 use super::steps::{
     FactoryStep, RefineVerdict, StepKind, StepStatus, end_run_steps, end_ticket_step, lock_run,
@@ -245,7 +245,17 @@ pub struct TicketSummary {
     pub pr_number: Option<i32>,
     pub pr_url: Option<String>,
     pub ship_stage: Option<String>,
-    /// Why the ticket failed.
+    /// [`FactoryTicket::builder_isolation`].
+    pub builder_isolation: Option<String>,
+    /// `app` or `user`; null before the build starts.
+    pub github_identity: Option<String>,
+    /// [`FactoryTicket::shipped_head_sha`]: the commit the review passed.
+    pub shipped_head_sha: Option<String>,
+    /// Yarvis holds the user's approval of the bot's PR.
+    pub approved: bool,
+    /// The engine took the bot's PR out of draft, and merges it once CI passes.
+    pub marked_ready: bool,
+    /// Why the ticket failed, or why it couldn't be queued again.
     pub error: Option<String>,
     /// The user queued this repo's part again, so a later ticket stands in
     /// for this one and it no longer counts toward the run.
@@ -348,20 +358,32 @@ impl FactoryRun {
     /// The whole run as a title about its plan names it: its repo, or for
     /// several, the first and how many more.
     pub fn plan_label(&self) -> String {
-        let more = self.current_tickets().count().saturating_sub(1);
-        if more == 0 {
-            return self.ticket_label();
-        }
-        let label = ticket_label(
+        plan_label(
             &self.repo_owner,
             &self.repo_name,
             self.source_number,
             self.id,
-        );
-        format!(
-            "{label} (and {more} more {})",
-            if more == 1 { "repo" } else { "repos" }
+            self.current_tickets().count(),
         )
+    }
+
+    /// How many of the plan's criteria come before a ticket's own. Its
+    /// builder and reviewer number only theirs, from 1; wherever the plan's
+    /// criteria are listed together, they are numbered straight through. A
+    /// replaced ticket counts as the one that took its place.
+    pub fn criteria_before(&self, ticket_id: Uuid) -> usize {
+        if !self.has_many_tickets() {
+            return 0;
+        }
+        let repo = self
+            .tickets
+            .iter()
+            .find(|t| t.id == ticket_id)
+            .map(|t| t.repo_id);
+        self.current_tickets()
+            .take_while(|t| Some(t.repo_id) != repo)
+            .map(|t| t.criteria.len())
+            .sum()
     }
 
     /// The run's repos as a prompt lists them: `a/b, c/d and e/f`.
@@ -421,6 +443,11 @@ impl TicketSummary {
             pr_number: None,
             pr_url: None,
             ship_stage: None,
+            builder_isolation: None,
+            github_identity: None,
+            shipped_head_sha: None,
+            approved: false,
+            marked_ready: false,
             error: None,
             replaced: false,
         }
@@ -583,7 +610,13 @@ macro_rules! select_run {
                                 'criteria', COALESCE(a.criteria, '[]'::jsonb),
                                 'workspaceId', a.workspace_id,
                                 'prNumber', a.pr_number, 'prUrl', a.pr_url,
-                                'shipStage', a.ship_stage, 'error', a.error,
+                                'shipStage', a.ship_stage,
+                                'builderIsolation', a.builder_isolation,
+                                'githubIdentity', a.github_identity,
+                                'shippedHeadSha', a.shipped_head_sha,
+                                'approved', a.approval_review_id IS NOT NULL,
+                                'markedReady', a.pr_ready_at IS NOT NULL,
+                                'error', a.error,
                                 'replaced', a.replaced_at IS NOT NULL)
                               ORDER BY a.position)
                      FROM factory_tickets a JOIN repos ar ON ar.id = a.repo_id
@@ -817,7 +850,8 @@ pub async fn ticket_of_build(db: &PgPool, key: Uuid) -> sqlx::Result<Option<Uuid
 /// [`follow_app_prs`]: super::app_identity::approve::follow_app_prs
 pub async fn shipping_runs(db: &PgPool) -> sqlx::Result<Vec<FactoryRun>> {
     sqlx::query_as(select_run!(
-        "WHERE t.status = 'pr_open' AND t.github_identity IS DISTINCT FROM 'app'"
+        "WHERE t.status = 'pr_open' AND t.github_identity IS DISTINCT FROM 'app'
+           AND f.paused_at IS NULL"
     ))
     .fetch_all(db)
     .await
@@ -867,9 +901,12 @@ async fn fill_children(db: &PgPool, runs: &mut [FactoryRun]) -> sqlx::Result<()>
     for review in pr_reviews_for_runs(db, &ids).await? {
         pr_reviews.entry(review.run_id).or_default().push(review);
     }
+    // Newest first, so collecting keeps each run's oldest open request: the
+    // one the user is asked to answer first.
     let mut open: HashMap<Uuid, String> = sqlx::query_as(
         "SELECT run_id, purpose FROM factory_requests
-         WHERE run_id = ANY($1) AND status = 'open' AND purpose IS NOT NULL",
+         WHERE run_id = ANY($1) AND status = 'open' AND purpose IS NOT NULL
+         ORDER BY created_at DESC, id DESC",
     )
     .bind(&ids)
     .fetch_all(db)
@@ -1225,16 +1262,16 @@ async fn follow_tickets(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<(
     .await?;
     let status = status_from_tickets(&tickets);
     sqlx::query(
-        // Shipping runs can't be paused or resumed, so a pause can't carry into
-        // pr_open and hold its requests there.
+        // A pause outlasts the last build and holds the PRs that ship: only the
+        // user's Resume or the run's end lifts it.
         "UPDATE factory_runs f
          SET status = $2, stage = NULL, updated_at = now(),
-             paused_at = CASE WHEN $2 <> 'pr_open' THEN paused_at END,
+             paused_at = CASE WHEN NOT $3 THEN paused_at END,
              finished_at = CASE WHEN $3 THEN COALESCE(finished_at, now()) END,
              error = CASE WHEN $3 THEN COALESCE(
                  (SELECT t.error FROM factory_tickets t
                   WHERE t.run_id = f.id AND t.replaced_at IS NULL AND t.error IS NOT NULL
-                  ORDER BY t.position LIMIT 1), error) END
+                  ORDER BY (t.status = $2) DESC, t.position LIMIT 1), error) END
          WHERE id = $1",
     )
     .bind(run_id)
@@ -1546,7 +1583,8 @@ pub async fn fail_run_in(
 ) -> sqlx::Result<Option<Vec<Uuid>>> {
     let rows = sqlx::query(
         "UPDATE factory_runs
-         SET status = 'failed', stage = NULL, error = $2, finished_at = now(), updated_at = now()
+         SET status = 'failed', stage = NULL, error = $2, paused_at = NULL,
+             finished_at = now(), updated_at = now()
          WHERE id = $1 AND status = 'building'",
     )
     .bind(id)
@@ -1830,7 +1868,8 @@ pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Vec<Factor
     .await?;
     let cancelled = sqlx::query(
         "UPDATE factory_runs
-         SET status = 'cancelled', stage = NULL, finished_at = now(), updated_at = now()
+         SET status = 'cancelled', stage = NULL, paused_at = NULL,
+             finished_at = now(), updated_at = now()
          WHERE id = $1 AND status IN ('queued', 'building', 'pr_open')",
     )
     .bind(id)
@@ -2003,10 +2042,11 @@ pub async fn building_progress(db: &PgPool) -> sqlx::Result<Vec<BuildProgress>> 
     .await
 }
 
-/// Pauses or resumes a queued or building run. Resuming gives a running step
-/// a fresh clock, as an answer does, so the pause doesn't count toward its
-/// time limit. False when the run is unknown, finished or shipping, or
-/// already paused or running as asked.
+/// Pauses a queued or building run, or resumes a paused one, which may have
+/// gone on to ship. Resuming gives a running step and a ship stream's stall
+/// limit a fresh clock, as an answer does, so the pause counts toward
+/// neither. False when the run is unknown or finished, when a pause finds it
+/// only shipping, or when it is already paused or running as asked.
 pub async fn set_paused(db: &PgPool, id: Uuid, paused: bool) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
     if lock_run(&mut tx, id).await?.is_none() {
@@ -2015,7 +2055,8 @@ pub async fn set_paused(db: &PgPool, id: Uuid, paused: bool) -> sqlx::Result<boo
     let changed = sqlx::query(
         "UPDATE factory_runs
          SET paused_at = CASE WHEN $2 THEN now() END, updated_at = now()
-         WHERE id = $1 AND status IN ('queued', 'building')
+         WHERE id = $1
+           AND (status IN ('queued', 'building') OR (status = 'pr_open' AND NOT $2))
            AND (paused_at IS NULL) = $2",
     )
     .bind(id)
@@ -2031,6 +2072,13 @@ pub async fn set_paused(db: &PgPool, id: Uuid, paused: bool) -> sqlx::Result<boo
         sqlx::query(
             "UPDATE factory_steps SET running_since = now(), updated_at = now()
              WHERE run_id = $1 AND status = 'running'",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE factory_tickets SET ship_stage_changed_at = now(), updated_at = now()
+             WHERE run_id = $1 AND status = 'pr_open' AND ship_stage_changed_at IS NOT NULL",
         )
         .bind(id)
         .execute(&mut *tx)
