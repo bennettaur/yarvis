@@ -15,6 +15,7 @@ use yarvis_git::runner::{exit, stdout};
 use yarvis_server::auth::Scope;
 use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::pr_review::{BUILD_WORKSPACE_GONE, advance};
+use yarvis_server::features::factory::protocol::ticket_heading;
 use yarvis_server::features::factory::report::{CompleteInput, ReportError, complete_step};
 use yarvis_server::features::factory::requests::FAILED_BY_USER;
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
@@ -1091,16 +1092,27 @@ async fn queueing_a_fed_ticket_again_uses_the_text_it_was_built_from() {
     assert_eq!(purpose, "fed_confirm");
 }
 
-#[tokio::test]
-async fn queueing_a_description_again_queues_the_same_text() {
+/// A closed build of a shaped plan, queued again.
+async fn plan_queued_again(accepted: bool) -> (Uuid, FactoryRun) {
     let review = Review::start(2, vec![pass()]).await;
+    let plan: Uuid = sqlx::query_scalar(
+        "INSERT INTO factory_shaping_runs (kind, title, pitch) VALUES ('pitch', 'T', 'P')
+         RETURNING id",
+    )
+    .fetch_one(review.db())
+    .await
+    .unwrap();
     sqlx::query(
         "UPDATE factory_runs SET source_kind = 'description', source_number = NULL,
                 source_url = NULL, source_key = 'slack:C1/1.2',
-                source_title = 'Add a dark theme', source_body = 'People read at night.'
+                source_title = 'Add a dark theme', source_body = 'People read at night.',
+                criteria = $2, criteria_accepted = $4, shaping_run_id = $3
          WHERE id = $1",
     )
     .bind(review.run_id)
+    .bind(json!(["The page has a dark theme"]))
+    .bind(plan)
+    .bind(accepted)
     .execute(review.db())
     .await
     .unwrap();
@@ -1112,13 +1124,35 @@ async fn queueing_a_description_again_queues_the_same_text() {
         .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     let again: Uuid = reply["requeuedRunId"].as_str().unwrap().parse().unwrap();
-    let again = run(&review.api, again).await;
+    (plan, run(&review.api, again).await)
+}
+
+#[tokio::test]
+async fn queueing_a_description_again_queues_the_same_text() {
+    let (plan, again) = plan_queued_again(true).await;
     assert_eq!(again.status, "queued");
     assert_eq!(again.source_kind, "description");
     assert_eq!(again.source_number, None);
     assert_eq!(again.source_title, "Add a dark theme");
     assert_eq!(again.source_body, "People read at night.");
     assert_eq!(again.source_key.as_deref(), Some("slack:C1/1.2"));
+    // A plan the user accepted stays accepted.
+    assert_eq!(again.shaping_run_id, Some(plan));
+    assert!(again.criteria_accepted);
+    assert_eq!(again.criteria(), ["The page has a dark theme"]);
+}
+
+#[tokio::test]
+async fn queueing_a_changed_plan_again_keeps_it_to_its_own_repo() {
+    let (plan, again) = plan_queued_again(false).await;
+    assert_eq!(again.shaping_run_id, Some(plan));
+    assert!(!again.criteria_accepted);
+    assert!(again.criteria().is_empty());
+    let heading = ticket_heading(&again);
+    assert!(
+        heading.contains("only for the part that changes"),
+        "{heading}"
+    );
 }
 
 #[tokio::test]

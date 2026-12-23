@@ -294,6 +294,14 @@ mod tests {
     }
 
     #[test]
+    fn a_shaped_plan_s_other_repos_arent_missing_criteria() {
+        let mut run = FactoryRun::for_tests();
+        assert!(!checker_prompt(&run, None).contains("other repos"));
+        run.shaping_run_id = Some(uuid::Uuid::nil());
+        assert!(checker_prompt(&run, None).contains("other repos' parts are built separately"));
+    }
+
+    #[test]
     fn an_answer_is_trimmed_to_what_the_criteria_can_carry() {
         let long = "x".repeat(500);
         let answer = CheckerAnswer::checked(
