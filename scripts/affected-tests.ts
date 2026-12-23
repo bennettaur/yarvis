@@ -8,6 +8,10 @@
  *   bun run test:affected --base HEAD~1   # changes since another commit
  *   bun run test:affected --all           # everything
  *
+ * CI builds the server's tests once and splits the run over several jobs:
+ * --archive names the nextest archive to run instead of building, and
+ * --partition the part of it, such as slice:1/3.
+ *
  * The base defaults to where the branch left origin/main, so commits that
  * landed on main since don't pull in their tests. A base that isn't a commit
  * git has, such as CI's empty one on a nightly run, runs everything.
@@ -27,6 +31,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import {
   type Change,
   nextestFilter,
@@ -145,6 +150,10 @@ export interface Options {
   all: boolean;
   /** `undefined` when not given, which is not the same as given but empty. */
   base: string | undefined;
+  /** A nextest archive of the server's tests, to run without building. */
+  archive?: string;
+  /** Which part of the server's tests to run, as nextest's --partition takes it. */
+  partition?: string;
 }
 
 export function parseArgs(argv: string[]): Options {
@@ -155,10 +164,15 @@ export function parseArgs(argv: string[]): Options {
     else if (arg === "--base") {
       options.base = argv[++i];
       if (options.base === undefined) throw new Error("--base needs a git ref");
+    } else if (arg === "--archive" || arg === "--partition") {
+      const value = argv[++i];
+      if (!value) throw new Error(`${arg} needs a value`);
+      if (arg === "--archive") options.archive = resolve(value);
+      else options.partition = value;
     } else if (SUITE_NAMES.includes(arg)) options.suites.push(arg);
     else {
       throw new Error(
-        `usage: affected-tests.ts [${SUITE_NAMES.join("|")}]... [--base <ref>] [--all]`,
+        `usage: affected-tests.ts [${SUITE_NAMES.join("|")}]... [--base <ref>] [--all] [--archive <file>] [--partition <part>]`,
       );
     }
   }
@@ -199,8 +213,22 @@ function runBunSuite(name: string, base: string | null, changes: Change[]): bool
   return affected && always;
 }
 
-function runServer(base: string | null, changes: Change[]): boolean {
-  const command = ["cargo", "nextest", "run", "--workspace", "--all-targets"];
+/** The nextest command for the server's tests, run from `server/`. */
+export function nextestCommand({
+  archive,
+  partition,
+}: Pick<Options, "archive" | "partition">): string[] {
+  const command = ["cargo", "nextest", "run"];
+  // The tests have paths to the server binary and their fixtures compiled in,
+  // so the archive is unpacked where the build left it, in server/target.
+  if (archive) command.push("--archive-file", archive, "--extract-to", ".");
+  else command.push("--workspace", "--all-targets");
+  if (partition) command.push("--partition", partition);
+  return command;
+}
+
+function runServer(base: string | null, changes: Change[], options: Options): boolean {
+  const command = nextestCommand(options);
   if (process.env.CI) command.push("--profile", "ci");
   if (base === null) {
     console.info("server: running the whole suite.");
@@ -254,7 +282,7 @@ if (import.meta.main) {
   const base = resolveBase(options);
   const changes = base === null ? [] : changesSince(base);
   const runSuite = (name: string) => {
-    if (name === "server") return runServer(base, changes);
+    if (name === "server") return runServer(base, changes, options);
     if (name in FOLDER_SUITES) return runFolderSuite(name, base, changes);
     return runBunSuite(name, base, changes);
   };
