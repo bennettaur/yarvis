@@ -204,6 +204,9 @@ public func canRevealSavedTakes(server: URL) -> Bool {
 
 // MARK: Recording a clip
 
+public let noSpeechMessage =
+    "Didn't hear anything, so the recording was dropped. Check your microphone in Settings → Voice."
+
 /// One clip recording: mono samples at the input's rate, how loud it was, and
 /// when it hits the length cap. The app feeds it microphone buffers.
 public struct ClipRecording: Sendable {
@@ -215,6 +218,18 @@ public struct ClipRecording: Sendable {
         case discard
     }
 
+    public enum Outcome: Sendable, Equatable {
+        /// The clip as 16 kHz mono WAV.
+        case clip(Data)
+        /// The microphone picked up nothing worth keeping, so the user should be told.
+        case silent
+        case discarded
+    }
+
+    /// RMS some buffer has to reach for the recording to have sound in it. Far
+    /// below quiet speech, so it only catches a muted, unrouted or wrong mic.
+    static let silenceLevel: Float = 0.001
+
     /// RMS above which the user counts as speaking (0..1).
     static let speechLevel: Float = 0.04
 
@@ -224,6 +239,7 @@ public struct ClipRecording: Sendable {
     public private(set) var heardSpeech = false
     /// The last buffer's RMS, for a level meter.
     public private(set) var level: Float = 0
+    private var loudest: Float = 0
 
     public init(sampleRate: Double, maxSeconds: Double = maxClipSeconds) {
         self.sampleRate = sampleRate
@@ -239,16 +255,17 @@ public struct ClipRecording: Sendable {
         let kept = buffer.prefix(room)
         samples.append(contentsOf: kept)
         level = rms(kept)
+        loudest = max(loudest, level)
         if level >= Self.speechLevel { heardSpeech = true }
     }
 
-    /// The clip as 16 kHz mono WAV, or nil when there's nothing to keep. A
-    /// recording the cap ended with no speech heard is dropped, since nobody
-    /// was talking; one the user stopped is always kept.
-    public func finish(_ reason: EndReason) -> Data? {
-        if reason == .discard || samples.isEmpty { return nil }
-        if reason == .cap && !heardSpeech { return nil }
-        return wavFromSamples(samples, sampleRate: sampleRate)
+    /// A recording the cap ended with no speech heard is dropped, since nobody
+    /// was talking. One the user stopped is kept unless it is silent.
+    public func finish(_ reason: EndReason) -> Outcome {
+        if reason == .discard { return .discarded }
+        if reason == .cap && !heardSpeech { return .silent }
+        if loudest < Self.silenceLevel { return .silent }
+        return .clip(wavFromSamples(samples, sampleRate: sampleRate))
     }
 }
 

@@ -44,7 +44,7 @@ function Toggle({
 }
 
 /**
- * Configures the work-in-progress roll-up shown in the attention panel: which
+ * Configures the work-in-progress roll-up shown in the attention bar: which
  * sources are included, and the GitHub issue labels that drive the "labeled
  * issues" source (open issues assigned to you, across issue-tracked repos,
  * carrying any of these labels). Persisted to the database via /api/wip/config.
@@ -106,7 +106,7 @@ export default function WipSection() {
       <div>
         <h2 className="mb-1 text-sm font-medium uppercase tracking-wide text-zinc-500">Sources</h2>
         <p className="mb-2 text-xs text-zinc-500">
-          Which streams feed the "In progress" list in the attention panel.
+          Which streams feed the "In progress" list in the attention bar.
         </p>
         <div className="divide-y divide-zinc-800/70">
           {SOURCE_FIELDS.map((f) => (

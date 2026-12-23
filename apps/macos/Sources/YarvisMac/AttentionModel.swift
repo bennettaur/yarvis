@@ -14,7 +14,20 @@ final class AttentionModel {
     private(set) var inbox = AttentionInbox() {
         // A notification for something no longer waiting, answered here or
         // elsewhere, is taken back.
-        didSet { Notifier.remove(ids: oldValue.pendingIds.subtracting(inbox.pendingIds)) }
+        didSet {
+            Notifier.remove(ids: oldValue.pendingIds.subtracting(inbox.pendingIds))
+            toasts.keep(ids: inbox.pendingIds)
+        }
+    }
+    /// What has just come in, shown over the page while the bar is collapsed.
+    private(set) var toasts = AttentionToasts()
+    /// The Agent Field shows some items to be answered on the page, so they get no toast there.
+    var visibleToasts: [AttentionToast] {
+        guard app.section == .field else { return toasts.shown }
+        return toasts.shown.filter {
+            if case .item(let item) = $0.subject { return !item.isFieldPrompt }
+            return true
+        }
     }
     var items: [AttentionItem] { inbox.items }
     var groups: [AttentionGroup] { groupAttention(inbox.items) }
@@ -23,9 +36,10 @@ final class AttentionModel {
     var count: Int { inbox.rowCount }
     var error: String?
 
-    /// The In progress list, read each time the panel opens, as on the web.
+    /// The In progress list, read when the bar opens and every few minutes while it stays open, as on the web.
     private(set) var wip: [WipItem] = []
     private(set) var wipLoading = false
+    private var wipLoadedAt = ContinuousClock.now
     private(set) var wipError: String?
     /// The item whose answer sheet is open.
     var answering: AttentionItem?
@@ -44,6 +58,9 @@ final class AttentionModel {
     private static let pollInterval: Duration = .seconds(30)
     /// How often Telegram unlock attempts are checked, as on the web.
     private static let telegramPollInterval: Duration = .seconds(15)
+
+    /// The In progress list searches GitHub, so it isn't reloaded too often.
+    private static let wipRefreshInterval: Duration = .seconds(300)
 
     init(app: AppModel, client: YarvisClient) {
         self.app = app
@@ -153,8 +170,29 @@ final class AttentionModel {
     }
 
     private func announce(_ item: AttentionItem) {
+        if wantsAttentionToast(item, viewedWorkspaceId: NSApp.isActive ? viewedWorkspaceId : nil) {
+            showToastIfCollapsed(AttentionToast(item))
+        }
         Notifier.post(id: item.id, title: item.title, body: item.body ?? "", subject: .item,
                       thread: attentionNotificationThread(item))
+    }
+
+    private func showToastIfCollapsed(_ toast: AttentionToast) {
+        guard !app.attentionOpen else { return }
+        toasts.show(toast)
+    }
+
+    func hideToast(id: String) { toasts.hide(id: id) }
+    func clearToasts() { toasts.clear() }
+
+    /// An item opens as its row would. An approval is answered in the bar,
+    /// which shows all of what it covers.
+    func open(_ toast: AttentionToast) {
+        toasts.hide(id: toast.id)
+        switch toast.subject {
+        case .item(let item): open(item)
+        case .approval: app.attentionOpen = true
+        }
     }
 
     func reloadApprovals() {
@@ -164,6 +202,7 @@ final class AttentionModel {
     private func loadApprovals() async {
         do {
             for a in inbox.loadApprovals(try await client.approvals()) {
+                showToastIfCollapsed(AttentionToast(a))
                 // The kind in the title, so Approve is never pressed blind.
                 Notifier.post(id: a.id, title: "Approval needed: \(a.kind)", body: a.summary, subject: .approval,
                               thread: "approvals", category: Notifier.approvalCategory)
@@ -208,8 +247,6 @@ final class AttentionModel {
         case .showPanel:
             app.attentionOpen = true
         case .open(let item):
-            // The answer sheet hangs off the panel, so the panel has to show.
-            if item.kind == "question" || item.isHookPermission { app.attentionOpen = true }
             open(item)
         }
     }
@@ -246,7 +283,12 @@ final class AttentionModel {
 
     // MARK: In progress
 
+    func reloadWipIfStale() {
+        if ContinuousClock.now - wipLoadedAt >= Self.wipRefreshInterval { reloadWip() }
+    }
+
     func reloadWip() {
+        wipLoadedAt = .now
         wipLoading = true
         Task {
             defer { wipLoading = false }
@@ -293,7 +335,6 @@ final class AttentionModel {
         }
         if item.isHeadsDown, let headsDown = app.headsDown {
             headsDown.openQuestions(from: item)
-            app.attentionOpen = false
             return
         }
         inbox.remove(itemId: item.id)
@@ -304,7 +345,7 @@ final class AttentionModel {
     /// Closes the answer sheet and jumps to the session that asked, without
     /// answering. A permission prompt is marked read on the way, as on the web.
     func goToSession(_ item: AttentionItem) {
-        answering = nil
+        closeSheet(for: item)
         if item.isHookPermission {
             inbox.remove(itemId: item.id)
             perform { [client] in try await client.setAttentionStatus(id: item.id, "read") }
@@ -369,13 +410,17 @@ final class AttentionModel {
         default:
             app.showWebUI()
         }
-        app.attentionOpen = false
     }
 
     /// Called after a question or prompt is answered elsewhere in the app.
     func markAnswered(_ item: AttentionItem) {
         inbox.remove(itemId: item.id)
-        answering = nil
+        closeSheet(for: item)
+    }
+
+    /// Leaves a sheet for another item open: an Agent Field card can finish behind it.
+    private func closeSheet(for item: AttentionItem) {
+        if answering?.id == item.id { answering = nil }
     }
 
     func perform(_ action: @escaping @Sendable () async throws -> Void) {

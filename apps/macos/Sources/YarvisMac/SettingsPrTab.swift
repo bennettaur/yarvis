@@ -1,7 +1,7 @@
 import SwiftUI
 import YarvisClient
 
-/// Settings → PR review: the "Needs review" search, the review models and mutation testing.
+/// Settings → PR review: the "Needs review" search, the review models, review prep and mutation testing.
 struct SettingsPrTab: View {
     let client: YarvisClient
 
@@ -10,6 +10,8 @@ struct SettingsPrTab: View {
             PrReviewSearchSection(client: client)
             Divider()
             PrModelSection(client: client)
+            Divider()
+            ReviewPrepSection(client: client)
             Divider()
             MutationTestingSection(client: client)
         }
@@ -415,6 +417,58 @@ private struct HarnessTierModels: View {
         next[tier] = draft.isEmpty ? nil : draft
         let harness = harness
         onSave(VerificationRunConfigPatch(harnessModels: [harness: next]))
+    }
+}
+
+private struct ReviewPrepSection: View {
+    let client: YarvisClient
+    @State private var saved: Int?
+    @State private var draft = ""
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SettingsSectionHeader(title: "Review prep", blurb: "Review prep checks out and verifies pull requests before you review them. Past this many ready or being prepared, further PRs wait in a backlog. A stack is prepared whole even past it.")
+            SettingsCard {
+                HStack(spacing: 12) {
+                    Text(PrSettingsRules.maxReadyLabel).font(.callout)
+                    TextField(PrSettingsRules.maxReadyLabel, text: $draft)
+                        .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 70)
+                        .onSubmitOrBlur(draft) { commit() }
+                        .disabled(saved == nil)
+                }
+            }
+            ErrorLine(text: error)
+        }
+        .task {
+            do { show(try await client.reviewPrepConfig()) } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func show(_ config: ReviewPrepConfig) {
+        saved = config.maxReady
+        draft = String(config.maxReady)
+    }
+
+    private func commit() {
+        guard let saved else { return }
+        switch PrSettingsRules.commitMaxReady(draft, saved: saved) {
+        case .success(let value)?: Task { await save(value, previous: saved) }
+        case .failure(let problem)?:
+            draft = String(saved)
+            error = problem.message
+        case nil: break
+        }
+    }
+
+    private func save(_ value: Int, previous: Int) async {
+        do {
+            show(try await client.saveReviewPrepConfig(ReviewPrepConfig(maxReady: value)))
+            error = nil
+        } catch {
+            draft = String(previous)
+            self.error = error.localizedDescription
+        }
     }
 }
 

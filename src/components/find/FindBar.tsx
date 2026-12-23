@@ -44,7 +44,7 @@ export default function FindBar({ find }: { find: FindController }) {
   return (
     <search
       aria-label="Find on page"
-      className="fixed right-4 top-14 z-40 flex items-center gap-1 border border-zinc-700 bg-zinc-900 px-2 py-1.5 shadow-2xl"
+      className="absolute right-4 top-2 z-40 flex items-center gap-1 border border-zinc-700 bg-zinc-900 px-2 py-1.5 shadow-2xl"
     >
       <input
         ref={inputRef}

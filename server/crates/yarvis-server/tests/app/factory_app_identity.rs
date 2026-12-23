@@ -484,7 +484,7 @@ fn origin_ref(origin: &Path) -> Option<String> {
 
 /// The session token the core gives a terminal: an HMAC of its key.
 /// `pty::env::session_token` makes the real one, but isn't public.
-fn session_token(signing_key: &str, session_key: &str) -> String {
+pub fn session_token(signing_key: &str, session_key: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(signing_key.as_bytes()).unwrap();
     mac.update(format!("session:{session_key}").as_bytes());
     mac.finalize()

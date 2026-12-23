@@ -4,6 +4,7 @@ import { clearResourceCache } from "../../lib/resourceCache";
 import type { LocalModelStatus, SpeechServerStatus } from "../../lib/speechServer";
 import { DEFAULT_VOICE_CONFIG, type VoiceConfig } from "../../lib/voiceConfig";
 import type { VoiceProfile } from "../../lib/voiceProfiles";
+import { installFakeMicrophone } from "../../test/fakeMicrophone";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import SpeechServerSection from "./SpeechServerSection";
@@ -60,6 +61,9 @@ async function fakeSidecar(path: string, init: RequestInit = {}): Promise<Respon
     // page, so the test sees what the page itself does.
     voices = voices.filter((v) => v.id !== voice[1]);
     return json(null, 204);
+  }
+  if (/^\/api\/voice\/voices\/[^/]+\/clip$/.test(path) && method === "PUT") {
+    return json({ ...NARRATOR, hasClip: true });
   }
   if (/^\/api\/voice\/voices\/[^/]+\/clip$/.test(path) && method === "GET") {
     return new Response(CLIP_BYTES, { headers: { "content-type": "audio/wav" } });
@@ -211,6 +215,126 @@ describe("Voices section", () => {
       expect(played[0]).toStartWith("blob:");
     } finally {
       globalThis.Audio = realAudio;
+    }
+  });
+
+  /** An Audio that plays until something stops it. */
+  function installEndlessAudio() {
+    const realAudio = globalThis.Audio;
+    const audio = { playing: false, restore: () => {} };
+    audio.restore = () => {
+      globalThis.Audio = realAudio;
+    };
+    globalThis.Audio = class {
+      play() {
+        audio.playing = true;
+        return Promise.resolve();
+      }
+      pause() {
+        audio.playing = false;
+      }
+    } as unknown as typeof Audio;
+    return audio;
+  }
+
+  for (const action of ["Stop clip", "Delete", "Record clip"]) {
+    it(`${action} silences a clip that is playing`, async () => {
+      voices = [{ ...NARRATOR, hasClip: true }];
+      const audio = installEndlessAudio();
+      const mic = installFakeMicrophone();
+      try {
+        const mounted = await mountForInteraction(createElement(VoicePanel));
+        unmount = mounted.unmount;
+
+        button(mounted.host, "Play clip", "Narrator").click();
+        await waitFor(() => audio.playing, "the clip to play");
+        button(mounted.host, action, "Narrator").click();
+        await waitFor(() => !audio.playing, "the clip to stop");
+        await waitFor(
+          () => !mounted.host.textContent?.includes("Stop clip"),
+          "the Stop clip button to go",
+        );
+        // Recording starts after the clip stops, and needs the fake microphone until then.
+        if (action === "Record clip") {
+          await waitFor(
+            () => mounted.host.textContent?.includes("Stop recording") ?? false,
+            "the recording to start",
+          );
+        }
+      } finally {
+        mic.restore();
+        audio.restore();
+      }
+    });
+  }
+
+  it("silences a clip when the page goes away", async () => {
+    voices = [{ ...NARRATOR, hasClip: true }];
+    const audio = installEndlessAudio();
+    try {
+      const mounted = await mountForInteraction(createElement(VoicePanel));
+      unmount = mounted.unmount;
+      button(mounted.host, "Play clip", "Narrator").click();
+      await waitFor(() => audio.playing, "the clip to play");
+
+      mounted.unmount();
+      unmount = null;
+      await waitFor(() => !audio.playing, "the clip to stop");
+    } finally {
+      audio.restore();
+    }
+  });
+
+  /** Records a clip for Narrator and stops it, with the microphone hearing `amplitude`. */
+  async function recordClip(amplitude: number, outcome: string): Promise<void> {
+    const mic = installFakeMicrophone({ amplitude });
+    try {
+      const mounted = await mountForInteraction(createElement(VoicePanel));
+      unmount = mounted.unmount;
+      const shows = (text: string) =>
+        waitFor(() => mounted.host.textContent?.includes(text) ?? false, text);
+      button(mounted.host, "Record clip", "Narrator").click();
+      await shows("Stop recording");
+      button(mounted.host, "Stop recording", "Narrator").click();
+      await shows(outcome);
+    } finally {
+      mic.restore();
+    }
+  }
+
+  const clipUploads = () => requests.filter((r) => r.method === "PUT" && r.path.endsWith("/clip"));
+
+  it("saves a recorded clip to the voice it was recorded for", async () => {
+    await recordClip(0.1, "Saved the clip.");
+    expect(clipUploads().map((r) => r.path)).toEqual([`/api/voice/voices/${NARRATOR.id}/clip`]);
+  });
+
+  it("says so instead of saving a silent clip", async () => {
+    await recordClip(0, "Didn't hear anything");
+    expect(clipUploads()).toHaveLength(0);
+  });
+
+  it("offers Record clip again when a recording ends without a clip", async () => {
+    const mic = installFakeMicrophone();
+    try {
+      const mounted = await mountForInteraction(createElement(VoicePanel));
+      unmount = mounted.unmount;
+
+      button(mounted.host, "Record clip", "Narrator").click();
+      await waitFor(
+        () => mounted.host.textContent?.includes("Stop recording") ?? false,
+        "the Stop recording button",
+      );
+
+      mic.fail();
+      await waitFor(
+        () => mounted.host.textContent?.includes("Record clip") ?? false,
+        "the Record clip button",
+      );
+      expect(mounted.host.textContent).toContain("recording failed");
+      expect(button(mounted.host, "Record clip", "Narrator").disabled).toBe(false);
+    } finally {
+      mic.restore();
     }
   });
 

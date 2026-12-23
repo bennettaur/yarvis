@@ -18,7 +18,7 @@ The app is laid out like the web UI: a sidebar with every page in the
 web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
 Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Voice and
 Agent Field), Dashboard and Settings at the bottom, and the attention
-bell as a panel.
+bar on the right, opened from the toolbar bell.
 `AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
 returns nothing while a client exists, and `connect` stops the old
 connection's sockets and tasks before replacing its models. The shortcut
@@ -84,11 +84,13 @@ Native:
   failed or overtaken one, can auto-start the agent. The agent activity
   indicator reads `/api/workspaces/agent-activity` every 5 seconds while the
   page is visible, as the web does.
-- Tasks: the open tasks (`/api/tasks?status=open`) grouped as
+- Tasks: the open and recently done tasks of the user, Yarvis or both
+  (`/api/tasks`, one read per owner and status), grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
-  chips (`describeTaskDate`), adding, completing, deleting, and opening
-  the New workspace form for a task. Today is the UTC date, as the web's
-  `todayIso` takes it.
+  chips (`describeTaskDate`), adding, completing, reopening, deleting, and
+  opening the New workspace form for a task. Deleting one of Yarvis's tasks
+  asks first; the web deletes it on the first click. Today is the UTC date, as
+  the web's `todayIso` takes it.
 - PRs: the web's PRs page, read from the provider with no checkout.
   `GET /api/github/viewer` and `/api/azure/viewer` decide which
   providers show; a refusal is read from the server's `{ error, reason }`
@@ -123,7 +125,9 @@ Native:
   highlighting instead of Monaco, so code navigation is the server's
   text search only. The verification Flow diagram is Mermaid in a
   locked-down `WKWebView` (bundled by `make-app.sh` from
-  `node_modules`); the guide's flow graph is drawn natively. Azure's
+  `node_modules`); the guide's flow graph is drawn natively. A session tab attaches to the
+  connected workspace's `ws-claude:` PTY only while it is on screen, so a
+  hidden tab doesn't hold the terminal's size. Azure's
   viewed files are kept on this Mac per server. Merge and auto-merge
   send the `headSha` the PR bar is showing (`resolveMergePin`), and
   ask first. While `GET {PR}` reads `mergeable: UNKNOWN` the conflict
@@ -141,11 +145,11 @@ Native:
   as the web's probes do. Lists are kept on the model and read again
   when the page comes back after a minute, as the web's
   `PROVIDER_FRESHNESS`.
-- Memory: the web's Memories, Activity, Agent todos, Artifacts and
+- Memory: the web's Memories, Activity, Artifacts and
   Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
   model pick. An activity row's payload line lists its keys sorted,
   since `JSONDecoder` doesn't keep the server's order. Deleting a
-  memory, an agent todo or one artifact asks first; the web deletes
+  memory or one artifact asks first; the web deletes
   those on the first click.
 - Calendar: agenda, week, month and day views, and meeting alarms.
   `CalendarEvent` also decodes `location` and `htmlLink` for the
@@ -208,9 +212,10 @@ Native:
   the last status for the port but labels it Unknown and holds back Use
   for voice (`SpeechServerCheck`), so a server that died doesn't stay
   Running. The web page keeps showing the last status.
-  Voice in chat (the mic,
-  Speak replies, Continuous and the turn detector socket) is still web
-  only.
+  The microphone picked in Settings → Voice is kept in `UserDefaults`
+  (`Microphones.swift`), not on the server.
+  Voice in chat (the mic, Speak replies, Continuous and the turn detector
+  socket) is still web only.
 - Agent Field: the visualizer and its chiptune, from the
   `/api/activity/stream` SSE. `AgentField` in `YarvisClient` is
   `components/field/engine.ts` ported: the simulation, the step
@@ -218,7 +223,10 @@ Native:
   scales up without smoothing. `ChipSynth` stands in for the Web Audio
   graph and plays through `AVAudioEngine`; a `tanh` limiter takes the
   compressor's place. F makes the window full screen rather than only the
-  field.
+  field. `FieldPromptsView` places `AnswerSheet`, the heads-down question
+  card and `ToolApprovalBar` over it as cards; which items get one and where
+  they go is `FieldPrompts.swift` in `YarvisClient`, the web's
+  `promptLayout.ts` ported.
 - Dashboard: the System card from `/health`, `/api/status` and
   `/api/db/health`, polled every 5 seconds while it shows, with a
   spinner until the first read answers.
@@ -258,7 +266,8 @@ Native:
   (`WipAPI.swift`); its PR and issue rows open natively through
   `prRef(navTarget:)` and `issueSeed(navTarget:title:)`. New attention items
   and approvals post a macOS notification when the app runs as `Yarvis.app`,
-  threaded by `attentionNotificationThread`; `NotificationClicks` (a
+  threaded by `attentionNotificationThread`, and show in the window while the
+  attention bar is collapsed (`AttentionToasts`, `wantsAttentionToast`); `NotificationClicks` (a
   `UNUserNotificationCenterDelegate`) hands a click to
   `routeNotificationTap`, which opens the item, answers a still-pending
   approval, or holds the click until the first load, and a notification is removed once its id leaves

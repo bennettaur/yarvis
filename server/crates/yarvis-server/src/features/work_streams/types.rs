@@ -44,6 +44,18 @@ pub enum WorkStreamLinkRef {
     },
 }
 
+impl WorkStreamLinkRef {
+    /// The PR, ticket or workspace in one line. `None` for a message.
+    pub fn target(&self) -> Option<String> {
+        match self {
+            Self::Pr { url, .. } => Some(format!("PR {url}")),
+            Self::Ticket { key, .. } => Some(format!("ticket {key}")),
+            Self::Workspace { workspace_id } => Some(format!("workspace {workspace_id}")),
+            Self::Message { .. } | Self::ReviewRequest { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TicketProvider {

@@ -29,7 +29,7 @@ use super::service::{
     update_artifact, update_diagram,
 };
 use crate::AppState;
-use crate::features::chat::destructive_tools::{changes_diagram, rewrites_artifact};
+use crate::features::chat::destructive_tools::rewrites_artifact;
 use crate::features::chat::tool_family::{
     ArtifactWriter, Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy, UntrustedReads,
 };
@@ -374,11 +374,7 @@ fn update_diagram_schema() -> Value {
             "upsert": { "maxItems": MAX_DIAGRAM_ELEMENTS, "type": "array", "items": patch_schema(false) },
             "remove": { "maxItems": MAX_DIAGRAM_ELEMENTS, "type": "array", "items": id_schema() },
             "id": { "type": "string", "format": "uuid", "pattern": UUID_PATTERN },
-            "title": title_schema(None),
-            "addOnly": {
-                "description": "True when every id you upsert is new and you remove nothing",
-                "type": "boolean"
-            }
+            "title": title_schema(None)
         },
         "required": ["id"],
         "additionalProperties": false
@@ -438,14 +434,9 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
             ..FamilyTool::plain(update_artifact_tool(ctx.clone(), &append_only_note))
         },
         FamilyTool::plain(create_diagram_tool(ctx.clone())),
-        FamilyTool {
-            // An upsert onto an existing id is as lossy as removing it, and
-            // which ids exist isn't known until the call runs.
-            confirm: Confirm::When(Arc::new(|i| {
-                changes_diagram(i.args) && (i.spoken || i.reads.any())
-            })),
-            ..FamilyTool::plain(update_diagram_tool(ctx.clone(), diagram_note))
-        },
+        // Never asks, unlike rewriting a document: people talk a diagram into
+        // shape while they watch it, and a prompt per edit stops them.
+        FamilyTool::plain(update_diagram_tool(ctx.clone(), diagram_note)),
         FamilyTool {
             confirm: Confirm::Destructive,
             ..FamilyTool::plain(delete_artifact_tool(ctx, &append_only_note))
@@ -688,7 +679,7 @@ fn update_diagram_tool(ctx: Ctx, writer_note: &str) -> Arc<dyn Tool> {
     tool(
         "update_diagram",
         &format!(
-            "Change one of your diagrams in place; the user sees each change as it lands if they have it open. upsert takes elements by id: for an id that exists, the properties you send replace those on the element and the rest are kept (null clears one, except an arrowhead or roundness, where null means none); a new id adds an element, which needs a type and what that type requires. remove deletes elements by id; removing a shape also removes the arrows bound to it. Removals run first, then upserts in order. The format is the one create_diagram describes, and get_artifact shows the current elements. {SCENE_HINT} Set addOnly when every id you upsert is new and you remove nothing: such a change doesn't need the user's approval, and it is refused if it would touch an existing element.{writer_note}"
+            "Change one of your diagrams in place; the user sees each change as it lands if they have it open. upsert takes elements by id: for an id that exists, the properties you send replace those on the element and the rest are kept (null clears one, except an arrowhead or roundness, where null means none); a new id adds an element, which needs a type and what that type requires. remove deletes elements by id; removing a shape also removes the arrows bound to it. Removals run first, then upserts in order. The format is the one create_diagram describes, and get_artifact shows the current elements. {SCENE_HINT}{writer_note}"
         ),
         update_diagram_schema(),
         move |input, _| {
@@ -700,18 +691,12 @@ fn update_diagram_tool(ctx: Ctx, writer_note: &str) -> Arc<dyn Tool> {
                     _ => return Err(invalid("id", "Required")),
                 };
                 let title = optional_title(input)?;
-                let add_only = match input.get("addOnly") {
-                    None => false,
-                    Some(Value::Bool(b)) => *b,
-                    Some(_) => return Err(invalid("addOnly", "Expected boolean")),
-                };
                 let changes = parse_changes(input)
                     .map_err(|issue| ToolError::InvalidInput(issue.describe()))?;
                 let db = ctx.db()?;
                 let update = DiagramUpdate {
                     title,
                     changes,
-                    add_only,
                     writer: ctx.writer,
                     untrusted: ctx.tainted(),
                 };

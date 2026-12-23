@@ -9,17 +9,19 @@ type Health = "checking" | "ok" | "down";
 /**
  * Thin top bar: current view title on the left; a persistent attention indicator
  * and live server status on the right. The indicator shows the pending count and
- * opens the attention panel. While anything is pending, an amber band sweeps
+ * opens and collapses the attention bar. While anything is pending, an amber band sweeps
  * across the bar and the bell rings every few seconds (see `index.css`). Both
  * can be turned off in Settings → Appearance; the count badge shows regardless.
  */
 export default function TopBar({
   title,
-  onOpenAttention,
+  attentionBarOpen,
+  onToggleAttentionBar,
   children,
 }: {
   title: string;
-  onOpenAttention: () => void;
+  attentionBarOpen: boolean;
+  onToggleAttentionBar: () => void;
   /** Extra controls shown left of the attention bell. */
   children?: React.ReactNode;
 }) {
@@ -77,7 +79,8 @@ export default function TopBar({
         {children}
         <button
           type="button"
-          onClick={onOpenAttention}
+          onClick={onToggleAttentionBar}
+          aria-expanded={attentionBarOpen}
           title={count > 0 ? `${count} needing attention` : "Attention"}
           aria-label={count > 0 ? `Attention: ${count} pending` : "Attention"}
           className="relative flex h-7 w-7 items-center justify-center text-zinc-400 transition-colors hover:text-zinc-100"

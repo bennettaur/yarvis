@@ -6,6 +6,7 @@ pub mod chat;
 pub mod chat_runtime;
 pub mod discovery;
 pub mod host;
+pub mod listen;
 pub mod routes;
 pub mod tools;
 

@@ -138,6 +138,7 @@ import Testing
         #expect(chatMessageLabel(role: "You", metadata: nil) == "You")
         #expect(chatMessageLabel(role: "You", metadata: .init(source: "voice")) == "You · spoken")
         #expect(chatMessageLabel(role: "You", metadata: .init(source: "browser")) == "You · Chrome")
+        #expect(chatMessageLabel(role: "You", metadata: .init(source: "meeting")) == "Meeting")
         #expect(chatMessageLabel(role: "You", metadata: .init(source: "scheduled-task")) == "Yarvis · scheduled task")
         #expect(chatMessageLabel(role: "You", metadata: .init(source: "telegram", telegramUserId: 42,
                                                               telegramUsername: "mo", telegramFirstName: "Mo"))
