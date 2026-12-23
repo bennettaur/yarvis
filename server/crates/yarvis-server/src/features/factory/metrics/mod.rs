@@ -131,7 +131,7 @@ pub async fn record_run(db: &PgPool, claude_home: &Path, run_id: Uuid) -> sqlx::
     }
     let session_ids: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT s.claude_session_id FROM workspace_agent_sessions s
-         JOIN factory_runs f ON f.workspace_id = s.workspace_id WHERE f.id = $1
+         JOIN factory_tickets t ON t.workspace_id = s.workspace_id WHERE t.run_id = $1
          ORDER BY s.claude_session_id
          LIMIT $2",
     )
@@ -162,7 +162,7 @@ pub async fn record_run(db: &PgPool, claude_home: &Path, run_id: Uuid) -> sqlx::
 
 async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
     sqlx::query_as(
-        "SELECT f.status, f.error, f.builder_isolation, f.github_identity,
+        "SELECT f.status, f.error, t.builder_isolation, t.github_identity,
                 w.root_path AS workspace_root,
                 extract(epoch FROM b.started)::float8 AS build_started,
                 b.seconds AS build_seconds,
@@ -178,7 +178,8 @@ async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
                  WHERE r.run_id = f.id AND r.body_source = 'builder') AS bell_items,
                 f.finished_at > now() - make_interval(days => $3) AS recent
          FROM factory_runs f
-         LEFT JOIN workspaces w ON w.id = f.workspace_id
+         JOIN factory_tickets t ON t.run_id = f.id
+         LEFT JOIN workspaces w ON w.id = t.workspace_id
          LEFT JOIN LATERAL (
              SELECT min(s.created_at) AS started,
                     sum(extract(epoch FROM COALESCE(s.finished_at, f.finished_at)

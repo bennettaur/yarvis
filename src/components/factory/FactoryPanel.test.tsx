@@ -70,6 +70,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     gateAPassedBy: null,
     criteriaReviews: [],
     prReviews: [],
+    tickets: [],
     shipStage: null,
     githubIdentity: null,
     approvalReviewId: null,

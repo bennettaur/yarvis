@@ -490,7 +490,7 @@ async fn done_needs_an_open_linked_pr_then_sends_it_to_review() {
         (
             finished.status.as_str(),
             finished.stage.as_deref(),
-            finished.pr_number
+            finished.ticket.pr_number
         ),
         ("building", Some("pr_review"), Some(41))
     );
@@ -1342,12 +1342,16 @@ impl Build {
     }
 
     async fn set_status(&self, status: &str) {
-        sqlx::query("UPDATE factory_runs SET status = $2, stage = NULL WHERE id = $1")
-            .bind(self.run_id)
-            .bind(status)
-            .execute(self.db())
-            .await
-            .unwrap();
+        sqlx::query(
+            "WITH run AS (UPDATE factory_runs SET status = $2, stage = NULL WHERE id = $1)
+             UPDATE factory_tickets
+             SET status = CASE $2 WHEN 'queued' THEN 'waiting' ELSE $2 END WHERE run_id = $1",
+        )
+        .bind(self.run_id)
+        .bind(status)
+        .execute(self.db())
+        .await
+        .unwrap();
     }
 }
 
@@ -1901,8 +1905,9 @@ async fn the_run_status_fences_everything_other_people_wrote() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO factory_pr_reviews (run_id, step_id, round, pr_number, criteria, findings, error)
-         VALUES ($1, $2, 1, 41, '[]', $3, $4)",
+        "INSERT INTO factory_pr_reviews
+            (run_id, ticket_id, step_id, round, pr_number, criteria, findings, error)
+         VALUES ($1, (SELECT id FROM factory_tickets WHERE run_id = $1), $2, 1, 41, '[]', $3, $4)",
     )
     .bind(build.run_id)
     .bind(step)

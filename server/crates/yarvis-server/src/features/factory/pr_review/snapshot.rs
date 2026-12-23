@@ -95,7 +95,11 @@ pub async fn forge_head(
         .await?
         .ok_or("GitHub token not configured")?;
     github
-        .pr_head(&run.repo_owner, &run.repo_name, i64::from(pr_number))
+        .pr_head(
+            &run.ticket.repo_owner,
+            &run.ticket.repo_name,
+            i64::from(pr_number),
+        )
         .await
         .map_err(|e| format!("couldn't read PR #{pr_number} from GitHub: {e}"))
 }

@@ -238,8 +238,9 @@ async fn list_ours(state: &AppState, database: &str) -> Result<Vec<ListedContain
 
 async fn load_runs(db: &PgPool, run_ids: &[Uuid]) -> Result<HashMap<Uuid, RunState>, String> {
     let rows: Vec<(Uuid, Uuid, String, bool)> = sqlx::query_as(
-        "SELECT r.id, r.repo_id, r.status, COALESCE(w.status IN ('archiving', 'archived'), false)
-         FROM factory_runs r LEFT JOIN workspaces w ON w.id = r.workspace_id
+        "SELECT r.id, t.repo_id, r.status, COALESCE(w.status IN ('archiving', 'archived'), false)
+         FROM factory_runs r JOIN factory_tickets t ON t.run_id = r.id
+         LEFT JOIN workspaces w ON w.id = t.workspace_id
          WHERE r.id = ANY($1)",
     )
     .bind(run_ids)
@@ -347,7 +348,7 @@ pub async fn reconcile(state: &AppState, db: &PgPool) -> Result<usize, String> {
     // A database that never built in a container has nothing to look for,
     // and most machines have no `container` to ask.
     let ever_built_in_container: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM factory_runs WHERE builder_isolation = 'container')",
+        "SELECT EXISTS (SELECT 1 FROM factory_tickets WHERE builder_isolation = 'container')",
     )
     .fetch_one(db)
     .await

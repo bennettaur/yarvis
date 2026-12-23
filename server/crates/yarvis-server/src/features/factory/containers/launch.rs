@@ -128,14 +128,17 @@ struct Checkout {
 }
 
 async fn load_checkout(db: &PgPool, run: &FactoryRun) -> Result<Checkout, String> {
-    let workspace = run.workspace_id.ok_or("the run has no build workspace")?;
+    let workspace = run
+        .ticket
+        .workspace_id
+        .ok_or("the run has no build workspace")?;
     let row: Option<(String, String, String, String)> = sqlx::query_as(
         "SELECT r.repo, wr.branch, wr.base_branch, r.clone_url
          FROM workspace_repos wr JOIN repos r ON r.id = wr.repo_id
          WHERE wr.workspace_id = $1 AND wr.repo_id = $2",
     )
     .bind(workspace)
-    .bind(run.repo_id)
+    .bind(run.ticket.repo_id)
     .fetch_optional(db)
     .await
     .map_err(|e| e.to_string())?;
@@ -202,7 +205,7 @@ async fn launch(
         .await
         .map_err(|e| format!("couldn't write the brief: {e}"))?;
     // From here keep_alive can bring the run back from the host brief.
-    sqlx::query("UPDATE factory_runs SET builder_instance = $2 WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET builder_instance = $2 WHERE run_id = $1")
         .bind(run_id)
         .bind(&state.instance.name)
         .execute(db)
@@ -227,7 +230,7 @@ async fn bring_up(
     brief: &str,
 ) -> Result<(), String> {
     let checkout = load_checkout(db, run).await?;
-    let image = layer_image(state, db, run.repo_id).await?;
+    let image = layer_image(state, db, run.ticket.repo_id).await?;
     let database = database_id(db).await?;
     let runner = state.factory_containers.runner();
     set_seeded(db, run.id, false).await?;
@@ -242,7 +245,10 @@ async fn bring_up(
     )
     .await?;
     seed_checkout(state, run, &checkout, seed).await?;
-    let workspace = run.workspace_id.ok_or("the run has no build workspace")?;
+    let workspace = run
+        .ticket
+        .workspace_id
+        .ok_or("the run has no build workspace")?;
     let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
     for (index, (path, contents)) in home_files(workspace, brief)?.into_iter().enumerate() {
         let file = folder.path().join(index.to_string());
@@ -255,9 +261,9 @@ async fn bring_up(
 /// Records whether the run's container has its checkout and home folder.
 async fn set_seeded(db: &PgPool, run_id: Uuid, seeded: bool) -> Result<(), String> {
     sqlx::query(
-        "UPDATE factory_runs
+        "UPDATE factory_tickets
          SET container_seeded_at = CASE WHEN $2 THEN now() END
-         WHERE id = $1",
+         WHERE run_id = $1",
     )
     .bind(run_id)
     .bind(seeded)
@@ -319,7 +325,7 @@ async fn seed_checkout(
         return Err("the repo has no remote URL git can be given".into());
     }
     let published = match seed {
-        Seed::LastPublished => run.published_head_sha.clone(),
+        Seed::LastPublished => run.ticket.published_head_sha.clone(),
         Seed::Base => None,
     };
     let local = match published {
@@ -332,7 +338,7 @@ async fn seed_checkout(
         base_branch
     };
     let runner = state.workspaces.git();
-    let snapshot = snapshot_repo(state, run.repo_id);
+    let snapshot = snapshot_repo(state, run.ticket.repo_id);
     let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
     let bundle = folder.path().join("seed.bundle");
     let bundle_path = bundle.to_str().ok_or("the temp folder's path isn't text")?;
@@ -340,7 +346,7 @@ async fn seed_checkout(
         let _lock = state
             .workspaces
             .repo_locks()
-            .lock(&snapshot_lock(run.repo_id))
+            .lock(&snapshot_lock(run.ticket.repo_id))
             .await;
         ensure_repo(runner, &snapshot).await?;
         let spec = format!("+refs/heads/{remote_branch}:{local}");
@@ -404,7 +410,10 @@ async fn seed_checkout(
 /// Starts the run's bridge, after ending whatever an earlier one left in
 /// the container. Needs the run's build step at work.
 async fn start_bridge(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), String> {
-    let workspace = run.workspace_id.ok_or("the run has no build workspace")?;
+    let workspace = run
+        .ticket
+        .workspace_id
+        .ok_or("the run has no build workspace")?;
     let step = live_step_for_session(db, &format!("ws-claude:{workspace}"))
         .await
         .map_err(|e| e.to_string())?
@@ -446,7 +455,10 @@ async fn write_registry_ca(state: &AppState, run_id: Uuid) -> Result<(), String>
 /// Starts the run's session, after ending whatever an earlier one left in
 /// the container. Starts nothing once the user has stopped it.
 async fn spawn_session(state: &AppState, run: &FactoryRun, resume: bool) -> Result<(), String> {
-    let workspace = run.workspace_id.ok_or("the run has no build workspace")?;
+    let workspace = run
+        .ticket
+        .workspace_id
+        .ok_or("the run has no build workspace")?;
     let db = state.db.pool().map_err(|e| e.to_string())?;
     // A recovery can take minutes, and the user may stop the session while
     // it runs.
@@ -481,7 +493,7 @@ async fn spawn_session(state: &AppState, run: &FactoryRun, resume: bool) -> Resu
 /// Whether the user stopped run `run_id`'s session from its agent tab.
 async fn user_stopped_at(db: &PgPool, run_id: Uuid) -> Result<bool, String> {
     sqlx::query_scalar(
-        "SELECT container_session_stopped_at IS NOT NULL FROM factory_runs WHERE id = $1",
+        "SELECT container_session_stopped_at IS NOT NULL FROM factory_tickets WHERE run_id = $1",
     )
     .bind(run_id)
     .fetch_one(db)
@@ -543,15 +555,15 @@ async fn owned_runs(
     only: Option<Uuid>,
 ) -> Result<Vec<Owned>, String> {
     sqlx::query_as(
-        "SELECT f.id, f.workspace_id, f.container_seeded_at IS NOT NULL AS seeded
-         FROM factory_runs f
-         JOIN workspaces w ON w.id = f.workspace_id
-         WHERE f.builder_isolation = 'container' AND f.builder_instance = $1
-           AND f.container_session_stopped_at IS NULL
-           AND ($2::uuid IS NULL OR f.id = $2)
+        "SELECT t.run_id AS id, t.workspace_id, t.container_seeded_at IS NOT NULL AS seeded
+         FROM factory_tickets t
+         JOIN workspaces w ON w.id = t.workspace_id
+         WHERE t.builder_isolation = 'container' AND t.builder_instance = $1
+           AND t.container_session_stopped_at IS NULL
+           AND ($2::uuid IS NULL OR t.run_id = $2)
            AND w.code_in_container AND w.status NOT IN ('archiving', 'archived')
            AND EXISTS (SELECT 1 FROM factory_steps s
-                       WHERE s.run_id = f.id AND s.kind = 'build'
+                       WHERE s.ticket_id = t.id AND s.kind = 'build'
                          AND s.status IN ('running', 'waiting'))",
     )
     .bind(&state.instance.name)
@@ -727,7 +739,7 @@ pub async fn user_stopped(state: &AppState, workspace_id: Uuid) -> Result<bool, 
     // Recorded before the kill: a recovery that spawns after reading the
     // stop as unset checks it again once its session is up.
     sqlx::query(
-        "UPDATE factory_runs SET container_session_stopped_at = now()
+        "UPDATE factory_tickets SET container_session_stopped_at = now()
          WHERE workspace_id = $1 AND builder_isolation = 'container'",
     )
     .bind(workspace_id)
@@ -752,10 +764,10 @@ pub async fn user_resumed(state: &AppState, workspace_id: Uuid) -> Result<bool, 
     }
     // Only the instance that started the build restarts it, as on a tick.
     let run_id: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE factory_runs SET container_session_stopped_at = NULL
+        "UPDATE factory_tickets SET container_session_stopped_at = NULL
          WHERE workspace_id = $1 AND builder_isolation = 'container'
-           AND status IN ('building', 'pr_open') AND builder_instance = $2
-         RETURNING id",
+           AND status IN ('build', 'pr_review', 'pr_open') AND builder_instance = $2
+         RETURNING run_id",
     )
     .bind(workspace_id)
     .bind(&state.instance.name)
@@ -795,9 +807,9 @@ pub async fn user_resumed(state: &AppState, workspace_id: Uuid) -> Result<bool, 
 /// Why no run of `workspace_id` could be resumed by this instance.
 async fn why_not_resumed(db: &PgPool, workspace_id: Uuid) -> Result<TabError, TabError> {
     let instance: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT builder_instance FROM factory_runs
+        "SELECT builder_instance FROM factory_tickets
          WHERE workspace_id = $1 AND builder_isolation = 'container'
-           AND status IN ('building', 'pr_open')",
+           AND status IN ('build', 'pr_review', 'pr_open')",
     )
     .bind(workspace_id)
     .fetch_optional(db)

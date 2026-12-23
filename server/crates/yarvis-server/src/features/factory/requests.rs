@@ -454,10 +454,9 @@ pub async fn insert_request(
     let source = input.body_source.as_str();
     sqlx::query_scalar(
         "INSERT INTO factory_requests
-            (run_id, step_id, kind, title, body, body_source, options, purpose)
-         SELECT $1, $2, $3, $4, $5, $6, $7, $8
-         WHERE EXISTS (SELECT 1 FROM factory_steps
-                       WHERE id = $2 AND status IN ('running', 'waiting'))
+            (run_id, ticket_id, step_id, kind, title, body, body_source, options, purpose)
+         SELECT $1, s.ticket_id, s.id, $3, $4, $5, $6, $7, $8
+         FROM factory_steps s WHERE s.id = $2 AND s.status IN ('running', 'waiting')
          ON CONFLICT (step_id) WHERE status = 'open' DO NOTHING
          RETURNING id",
     )
@@ -477,6 +476,8 @@ pub async fn insert_request(
 /// or the escalation for a ticket too vague to refine.
 pub struct NewRunRequest<'a> {
     pub run_id: Uuid,
+    /// The ticket it is about; `None` when it is about the whole run.
+    pub ticket_id: Option<Uuid>,
     /// The finished step it is about, for the record.
     pub step_id: Option<Uuid>,
     pub kind: RequestKind,
@@ -498,19 +499,21 @@ pub async fn insert_run_request(
 ) -> sqlx::Result<Option<Uuid>> {
     // The step is only recorded, so a finished one doesn't trip the one open
     // request per step index; the guard below holds one per run instead. The
-    // index on open requests filed with no step backs that guard up, so a
-    // second one of those is skipped rather than failing.
+    // indexes on open requests filed with no step, one per ticket and one per
+    // run, back that guard up, so a second one of those is skipped rather
+    // than failing.
     sqlx::query_scalar(
         "INSERT INTO factory_requests
-            (run_id, step_id, kind, title, body, body_source, options, purpose, checker_notes)
-         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
+            (run_id, step_id, kind, title, body, body_source, options, purpose, checker_notes,
+             ticket_id)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
          WHERE EXISTS (SELECT 1 FROM factory_runs
                        WHERE id = $1 AND status IN ('building', 'pr_open'))
            AND NOT EXISTS (SELECT 1 FROM factory_requests
                            WHERE run_id = $1 AND status = 'open')
            AND NOT EXISTS (SELECT 1 FROM factory_steps
                            WHERE run_id = $1 AND status IN ('running', 'waiting'))
-         ON CONFLICT (run_id) WHERE status = 'open' AND step_id IS NULL DO NOTHING
+         ON CONFLICT DO NOTHING
          RETURNING id",
     )
     .bind(input.run_id)
@@ -522,6 +525,7 @@ pub async fn insert_run_request(
     .bind(Json(input.options))
     .bind(input.purpose.as_str())
     .bind(input.checker_notes)
+    .bind(input.ticket_id)
     .fetch_optional(conn)
     .await
 }
@@ -896,7 +900,12 @@ pub async fn answer_request(
         clear_request_bells(db, &bells).await;
         // Ended like Cancel, so the session doesn't carry on.
         if let Some(run) = super::store::get_run(db, request.run_id).await? {
-            stop_run_sessions(state, run.id, [run.workspace_id, run.planning_workspace_id]).await;
+            stop_run_sessions(
+                state,
+                run.id,
+                [run.ticket.workspace_id, run.planning_workspace_id],
+            )
+            .await;
         }
         tick_soon(state);
         return Ok(Answered::Failed);

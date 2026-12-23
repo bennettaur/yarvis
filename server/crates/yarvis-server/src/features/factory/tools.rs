@@ -124,7 +124,7 @@ fn where_it_is(run: &FactoryRun) -> String {
         ),
         ("building", Some("build")) => "the builder is building".into(),
         ("building", Some("pr_review")) => "the PR reviewer is reviewing the PR".into(),
-        ("pr_open", _) => match run.ship_stage.as_deref() {
+        ("pr_open", _) => match run.ticket.ship_stage.as_deref() {
             Some(stage) => format!("shipping: the ship stream is at {stage}"),
             None => "shipping".into(),
         },
@@ -171,7 +171,7 @@ fn run_summary(run: &FactoryRun, waiting: &[Uuid], quoted: &ResultFence) -> Map<
     map.insert("where".into(), json!(where_it_is(run)));
     map.insert("waitingOnUser".into(), json!(waiting));
     map.insert("paused".into(), json!(run.paused_at.is_some()));
-    map.insert("prUrl".into(), json!(run.pr_url));
+    map.insert("prUrl".into(), json!(run.ticket.pr_url));
     map.insert("error".into(), quoted.opt(run.error.as_deref()));
     map
 }
@@ -299,13 +299,13 @@ fn factory_run_status(state: AppState) -> Arc<dyn Tool> {
                     quoted.opt(run.refine_notes.as_deref()),
                 );
                 map.insert("gateAPassedBy".into(), json!(run.gate_a_passed_by));
-                map.insert("workspaceId".into(), json!(run.workspace_id));
+                map.insert("workspaceId".into(), json!(run.ticket.workspace_id));
                 map.insert(
                     "planningWorkspaceId".into(),
                     json!(run.planning_workspace_id),
                 );
-                map.insert("shipStage".into(), json!(run.ship_stage));
-                map.insert("shippedHeadSha".into(), json!(run.shipped_head_sha));
+                map.insert("shipStage".into(), json!(run.ticket.ship_stage));
+                map.insert("shippedHeadSha".into(), json!(run.ticket.shipped_head_sha));
                 map.insert(
                     "steps".into(),
                     run.steps
@@ -757,10 +757,8 @@ mod tests {
             where_it_is(&fixing),
             "the builder is fixing what the PR reviewer found (round 2)"
         );
-        let shipping = FactoryRun {
-            ship_stage: Some("ci".into()),
-            ..at("pr_open", None)
-        };
+        let mut shipping = at("pr_open", None);
+        shipping.ticket.ship_stage = Some("ci".into());
         assert_eq!(where_it_is(&shipping), "shipping: the ship stream is at ci");
     }
 }

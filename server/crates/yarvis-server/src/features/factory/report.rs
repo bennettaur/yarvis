@@ -126,7 +126,7 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
         "task": match step.kind {
             StepKind::Refine if run.criteria_accepted => REFINE_ACCEPTED_TASK,
             StepKind::Refine if has_plan_criteria => REFINE_REVISE_TASK,
-            kind => task(kind, run.github_identity()),
+            kind => task(kind, run.ticket.github_identity()),
         },
     });
     match step.kind {
@@ -190,15 +190,15 @@ struct LinkedPr {
     usable: bool,
 }
 
-/// The PRs linked to the step's workspace for the run's repo, lowest first.
+/// The PRs linked to the step's workspace for its ticket's repo, lowest first.
 async fn linked_prs(db: &PgPool, step_id: Uuid) -> sqlx::Result<Vec<LinkedPr>> {
     let rows: Vec<(i32, Option<String>, Option<String>, bool)> = sqlx::query_as(
         "SELECT p.pr_number, p.pr_url, p.pr_state,
                 COALESCE(p.pr_state, 'open') = 'open'
                     AND (p.head_branch IS NULL OR p.head_branch = wr.branch)
          FROM factory_steps s
-         JOIN factory_runs f ON f.id = s.run_id
-         JOIN workspace_repos wr ON wr.workspace_id = s.workspace_id AND wr.repo_id = f.repo_id
+         JOIN factory_tickets t ON t.id = s.ticket_id
+         JOIN workspace_repos wr ON wr.workspace_id = s.workspace_id AND wr.repo_id = t.repo_id
          JOIN workspace_repo_pr p ON p.workspace_repo_id = wr.id
          WHERE s.id = $1 AND NOT p.dismissed
          ORDER BY p.pr_number",
@@ -261,7 +261,8 @@ pub async fn complete_step(
             report_refine_done(state, step, &run, &report, &refined).await?
         }
         StepOutcome::Done
-            if step.kind == StepKind::Build && run.github_identity() == GithubIdentity::App =>
+            if step.kind == StepKind::Build
+                && run.ticket.github_identity() == GithubIdentity::App =>
         {
             report_app_done(state, step, &run, &report).await?
         }
@@ -295,7 +296,7 @@ async fn report_done(
     }
     let linked = linked_prs(db, step.id).await?;
     let wanted = report.data.get("prNumber").and_then(Value::as_i64);
-    let pr = match run.pr_number {
+    let pr = match run.ticket.pr_number {
         Some(run_pr) => fix_round_pr(&linked, run_pr, wanted)?,
         None => first_build_pr(&linked, wanted)?,
     };
@@ -420,14 +421,14 @@ async fn link_published_pr(
     run: &FactoryRun,
     published: &Published,
 ) -> sqlx::Result<()> {
-    let Some(workspace_id) = run.workspace_id else {
+    let Some(workspace_id) = run.ticket.workspace_id else {
         return Ok(());
     };
     let row: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT id, branch FROM workspace_repos WHERE workspace_id = $1 AND repo_id = $2",
     )
     .bind(workspace_id)
-    .bind(run.repo_id)
+    .bind(run.ticket.repo_id)
     .fetch_optional(db)
     .await?;
     let Some((workspace_repo_id, branch)) = row else {

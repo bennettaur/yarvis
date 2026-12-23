@@ -146,11 +146,10 @@ fn fix_rounds(run: &FactoryRun) -> i32 {
 
 /// Starts or settles the reviewer for every run in PR review.
 pub(super) async fn advance_all(state: &AppState, db: &PgPool) -> sqlx::Result<()> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM factory_runs WHERE status = 'building' AND stage = 'pr_review'",
-    )
-    .fetch_all(db)
-    .await?;
+    let ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT run_id FROM factory_tickets WHERE status = 'pr_review'")
+            .fetch_all(db)
+            .await?;
     for id in ids {
         if let Err(e) = advance(state, id).await {
             tracing::warn!("[factory] couldn't move the PR review of run {id} on: {e}");
@@ -227,7 +226,7 @@ async fn head_for_pending_pass(
     let Some(run) = get_run(db, run_id).await? else {
         return Ok(None);
     };
-    let head = match run.pr_number {
+    let head = match run.ticket.pr_number {
         Some(number) => forge_head(state, &run, number)
             .await
             .map(|h| (h.head_sha, h.base_ref)),
@@ -317,7 +316,7 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
     if run.status != "building" || run.stage() != Some(Stage::PrReview) || run.paused_at.is_some() {
         return Ok(Due::Nothing);
     }
-    let Some(workspace) = run.workspace_id else {
+    let Some(workspace) = run.ticket.workspace_id else {
         let cancelled = fail_run_in(&mut tx, run.id, BUILD_WORKSPACE_GONE)
             .await?
             .unwrap_or_default();
@@ -417,7 +416,14 @@ async fn review_new_head(
     )
     .await?;
     record_event(&mut *tx, run.id, "pr_head_moved", None).await?;
-    let step_id = start_step(&mut tx, run.id, StepKind::PrReview, workspace).await?;
+    let step_id = start_step(
+        &mut tx,
+        run.id,
+        Some(run.ticket.id),
+        StepKind::PrReview,
+        workspace,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Due::Start { step_id, workspace })
 }
@@ -425,17 +431,17 @@ async fn review_new_head(
 /// The reviews that answered since the user last asked for another round of
 /// fixes. The next review's round is one past them, so the user's Fix again
 /// gives the reviewer its full rounds again.
-async fn answered_rounds(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<i32> {
+async fn answered_rounds(conn: &mut PgConnection, ticket_id: Uuid) -> sqlx::Result<i32> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM factory_pr_reviews r
-         WHERE r.run_id = $1 AND r.verdict IS NOT NULL
+         WHERE r.ticket_id = $1 AND r.verdict IS NOT NULL
            AND r.created_at > COALESCE(
                (SELECT max(q.answered_at) FROM factory_requests q
-                WHERE q.run_id = $1 AND q.status = 'answered'
+                WHERE q.ticket_id = $1 AND q.status = 'answered'
                   AND q.purpose = 'pr_review_unresolved' AND q.choice = $2),
                '-infinity')",
     )
-    .bind(run_id)
+    .bind(ticket_id)
     .bind(FIX_AGAIN_OPTION)
     .fetch_one(conn)
     .await?;
@@ -455,7 +461,7 @@ async fn claim_attempt(
         let Some(run) = lock_and_get_run(&mut tx, run_id).await? else {
             return Ok(None);
         };
-        let Some(pr_number) = run.pr_number else {
+        let Some(pr_number) = run.ticket.pr_number else {
             return Ok(None);
         };
         if run.status != "building"
@@ -465,12 +471,13 @@ async fn claim_attempt(
         {
             return Ok(None);
         }
-        let round = answered_rounds(&mut tx, run_id).await? + 1;
+        let round = answered_rounds(&mut tx, run.ticket.id).await? + 1;
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO factory_pr_reviews (run_id, step_id, round, pr_number, criteria)
-             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+            "INSERT INTO factory_pr_reviews (run_id, ticket_id, step_id, round, pr_number, criteria)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         )
         .bind(run_id)
+        .bind(run.ticket.id)
         .bind(step_id)
         .bind(round)
         .bind(pr_number)
@@ -497,7 +504,7 @@ async fn launch(
         .await
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
-    let pr_number = run.pr_number.ok_or("the run has no PR")?;
+    let pr_number = run.ticket.pr_number.ok_or("the run has no PR")?;
     type Row = (String, String, String, String, bool);
     let (worktree, clone, target_branch, remote_url, code_in_container): Row = sqlx::query_as(
         "SELECT wr.worktree_path, r.primary_clone_path, wr.base_branch, r.clone_url,
@@ -508,7 +515,7 @@ async fn launch(
              WHERE wr.workspace_id = $1 AND wr.repo_id = $2 LIMIT 1",
     )
     .bind(workspace)
-    .bind(run.repo_id)
+    .bind(run.ticket.repo_id)
     .fetch_optional(db)
     .await
     .map_err(|e| e.to_string())?
@@ -520,7 +527,7 @@ async fn launch(
         .tempdir()
         .map_err(|e| format!("couldn't make the review's context folder: {e}"))?;
     let head = forge_head(state, &run, pr_number).await?;
-    let repo = snapshot::snapshot_repo(state, run.repo_id);
+    let repo = snapshot::snapshot_repo(state, run.ticket.repo_id);
     let checkout = snapshot::Checkout {
         repo: &repo,
         remote_url: &remote_url,
@@ -528,7 +535,7 @@ async fn launch(
         clone: Path::new(&clone),
         worktree: Path::new(&worktree),
         code_in_container,
-        repo_lock: snapshot::snapshot_lock(run.repo_id),
+        repo_lock: snapshot::snapshot_lock(run.ticket.repo_id),
     };
     let read = snapshot::take(state, &checkout, pr_number, &head, context.path()).await?;
     let app_flag =
@@ -553,7 +560,7 @@ async fn launch(
     .await
     .map_err(|e| e.to_string())?;
     if !head.node_id.is_empty() {
-        sqlx::query("UPDATE factory_runs SET pr_node_id = $2 WHERE id = $1")
+        sqlx::query("UPDATE factory_tickets SET pr_node_id = $2 WHERE run_id = $1")
             .bind(run_id)
             .bind(&head.node_id)
             .execute(db)
@@ -630,7 +637,7 @@ async fn secret_flag(
     context: &Path,
     diff_truncated: bool,
 ) -> Result<Option<String>, String> {
-    if run.github_identity() == GithubIdentity::App {
+    if run.ticket.github_identity() == GithubIdentity::App {
         return Ok(None);
     }
     let held = HeldSecrets::read(state, run).await?;
@@ -744,13 +751,20 @@ async fn settle_answer(
         if !set_stage(&mut tx, run.id, Stage::PrReview, Stage::Build).await? {
             return Ok(());
         }
-        start_step(&mut tx, run.id, StepKind::Build, ctx.workspace).await?;
+        start_step(
+            &mut tx,
+            run.id,
+            Some(run.ticket.id),
+            StepKind::Build,
+            ctx.workspace,
+        )
+        .await?;
         tx.commit().await?;
-        let pr_number = run.pr_number.unwrap_or_default();
+        let pr_number = run.ticket.pr_number.unwrap_or_default();
         let message = pr_fix_message(
             pr_number,
             &fenced_findings(&answer.findings),
-            run.github_identity(),
+            run.ticket.github_identity(),
         );
         let delivered = send_step_message(state, run.id, ctx.workspace, &message).await;
         let detail = if delivered {
@@ -774,6 +788,7 @@ async fn settle_answer(
         &mut tx,
         &NewRunRequest {
             run_id: run.id,
+            ticket_id: Some(run.ticket.id),
             step_id: Some(ctx.step_id),
             kind: RequestKind::Escalation,
             title: &request.title,
@@ -808,7 +823,7 @@ fn unresolved_request(
     app_flag: Option<&str>,
     answer: &ReviewerAnswer,
 ) -> Unresolved {
-    let ship = if run.github_identity() == GithubIdentity::App {
+    let ship = if run.ticket.github_identity() == GithubIdentity::App {
         "Ship it as is asks for your approval of the PR; the factory merges it once you approve \
          and CI passes."
     } else {
@@ -889,6 +904,7 @@ async fn settle_failure(
         &mut tx,
         &NewRunRequest {
             run_id: run.id,
+            ticket_id: Some(run.ticket.id),
             step_id: Some(step_id),
             kind: RequestKind::Escalation,
             title: &title,
@@ -989,12 +1005,19 @@ async fn review_again(
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
     let run = take_answer(&mut tx, request, text, via, REVIEW_AGAIN_OPTION).await?;
-    let Some(workspace) = run.workspace_id else {
+    let Some(workspace) = run.ticket.workspace_id else {
         return Err(AnswerError::Invalid(
             "the build workspace is gone, so the PR can't be reviewed; fail the run instead".into(),
         ));
     };
-    start_step(&mut tx, run.id, StepKind::PrReview, workspace).await?;
+    start_step(
+        &mut tx,
+        run.id,
+        Some(run.ticket.id),
+        StepKind::PrReview,
+        workspace,
+    )
+    .await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     tick_soon(state);
@@ -1016,7 +1039,7 @@ async fn fix_again(
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
     let run = take_answer(&mut tx, request, text, via, FIX_AGAIN_OPTION).await?;
-    let (Some(workspace), Some(pr_number)) = (run.workspace_id, run.pr_number) else {
+    let (Some(workspace), Some(pr_number)) = (run.ticket.workspace_id, run.ticket.pr_number) else {
         return Err(AnswerError::Invalid(
             "the build workspace is gone, so nothing can fix the PR; fail the run instead".into(),
         ));
@@ -1024,14 +1047,21 @@ async fn fix_again(
     if !set_stage(&mut tx, run.id, Stage::PrReview, Stage::Build).await? {
         return Err(AnswerError::Closed);
     }
-    start_step(&mut tx, run.id, StepKind::Build, workspace).await?;
+    start_step(
+        &mut tx,
+        run.id,
+        Some(run.ticket.id),
+        StepKind::Build,
+        workspace,
+    )
+    .await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     let delivered = send_step_message(
         state,
         run.id,
         workspace,
-        &user_fix_message(pr_number, answer, run.github_identity()),
+        &user_fix_message(pr_number, answer, run.ticket.github_identity()),
     )
     .await;
     tick_soon(state);
@@ -1074,12 +1104,12 @@ mod tests {
     #[test]
     fn an_app_runs_escalation_says_the_factory_merges_after_approval() {
         let mut run = FactoryRun::for_tests();
-        run.github_identity = Some("app".into());
+        run.ticket.github_identity = Some("app".into());
         let body = unresolved_request(&run, None, &needs_human()).body;
         assert!(body.contains("asks for your approval"), "{body}");
         assert!(!body.contains("ship stream"), "{body}");
 
-        run.github_identity = None;
+        run.ticket.github_identity = None;
         let body = unresolved_request(&run, None, &needs_human()).body;
         assert!(body.contains("you still merge it"), "{body}");
     }

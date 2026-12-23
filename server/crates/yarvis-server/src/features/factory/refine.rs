@@ -266,6 +266,7 @@ pub(super) async fn report_refine_done(
                     &mut tx,
                     &NewRunRequest {
                         run_id: run.id,
+                        ticket_id: None,
                         step_id: Some(step.id),
                         kind: RequestKind::Escalation,
                         title: &title,
@@ -292,7 +293,7 @@ pub(super) async fn report_refine_done(
         if !set_stage(&mut tx, run.id, Stage::Refine, Stage::CriteriaReview).await? {
             return Err(ReportError::Caller(NO_LONGER_LIVE.into()));
         }
-        start_step(&mut tx, run.id, StepKind::CriteriaReview, planning).await?;
+        start_step(&mut tx, run.id, None, StepKind::CriteriaReview, planning).await?;
         tx.commit().await?;
         // The tick starts the checker, on the instance that runs the factory.
         tick_soon(state);
@@ -411,6 +412,7 @@ pub(super) async fn gate_or_build(
         conn,
         &NewRunRequest {
             run_id: run.id,
+            ticket_id: None,
             step_id,
             kind: RequestKind::Gate,
             title: &title,
@@ -593,7 +595,7 @@ async fn refine_again(
         .bind(run.id)
         .execute(&mut *tx)
         .await?;
-    start_step(&mut tx, run.id, StepKind::Refine, planning).await?;
+    start_step(&mut tx, run.id, None, StepKind::Refine, planning).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     let message = if send_back {
@@ -640,7 +642,12 @@ pub(super) async fn fail_from_request(
     tx.commit().await?;
     bells.push(request.id);
     clear_request_bells(db, &bells).await;
-    stop_run_sessions(state, run.id, [run.workspace_id, run.planning_workspace_id]).await;
+    stop_run_sessions(
+        state,
+        run.id,
+        [run.ticket.workspace_id, run.planning_workspace_id],
+    )
+    .await;
     // An app-identity run may already have the bot's PR open: it goes too.
     if ended_here {
         super::app_identity::approve::retire_bot_pr(

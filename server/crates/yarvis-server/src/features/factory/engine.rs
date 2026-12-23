@@ -348,20 +348,21 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
         return Ok(Started::Refused(reason));
     }
     let source_key = format!("{}/{}", run.repo_owner, run.repo_name);
-    let notes = repo_notes(db, run.repo_id)
+    let notes = repo_notes(db, run.ticket.repo_id)
         .await
         .map_err(|e| format!("couldn't read the repo's playbooks: {e}"))?;
     // Before the workspace exists, so its session launches with the
     // identity's credentials and the brief matches them.
-    let identity = snapshot_identity(db, run.id)
+    let identity = snapshot_identity(db, run.ticket.id)
         .await
         .map_err(|e| format!("couldn't record the run's GitHub identity: {e}"))?;
     // Fails the run on a mode it can't build with, before any workspace.
-    let isolation = match snapshot_isolation(db, run.id, run.line_config.as_ref(), identity).await {
-        Ok(mode) => mode,
-        Err(IsolationError::Refused(reason)) => return Ok(Started::Refused(reason)),
-        Err(IsolationError::Failed(e)) => return Err(e),
-    };
+    let isolation =
+        match snapshot_isolation(db, run.ticket.id, run.line_config.as_ref(), identity).await {
+            Ok(mode) => mode,
+            Err(IsolationError::Refused(reason)) => return Ok(Started::Refused(reason)),
+            Err(IsolationError::Failed(e)) => return Err(e),
+        };
     let in_container = isolation == BuilderIsolation::Container;
     let (brief, notes_through) = brief_with_notes(db, run.id, builder_brief(run, &notes, identity))
         .await
@@ -370,7 +371,7 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
         state,
         CreateWorkspaceInput {
             name: run.source_title.clone(),
-            repo_ids: vec![run.repo_id],
+            repo_ids: vec![run.ticket.repo_id],
             // A container build's brief goes into its container, and no
             // host session is ever started on it.
             brief: (!in_container).then(|| brief.clone()),

@@ -677,7 +677,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   recovery already under way starts no session, and its Start hands the
   run back to the keep-alive's recovery (`launch::user_stopped` and
   `user_resumed`). The tick keeps a build going (`launch::keep_alive`):
-  only the instance that started it (`factory_runs.builder_instance`)
+  only the instance that started it (`factory_tickets.builder_instance`)
   restarts a stopped container, a dead bridge or session, or recreates a
   missing container from the last published commit, at most three times
   an hour.

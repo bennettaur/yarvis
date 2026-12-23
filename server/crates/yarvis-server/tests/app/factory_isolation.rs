@@ -18,7 +18,7 @@ use crate::factory::{
 use crate::issues::offline_workspaces;
 
 async fn recorded_isolation(api: &Api, run_id: Uuid) -> Option<String> {
-    sqlx::query_scalar("SELECT builder_isolation FROM factory_runs WHERE id = $1")
+    sqlx::query_scalar("SELECT builder_isolation FROM factory_tickets WHERE run_id = $1")
         .bind(run_id)
         .fetch_one(api.db())
         .await
@@ -120,7 +120,7 @@ async fn a_locked_floor_on_a_repo_that_builds_as_the_user_fails_the_run_before_i
     .await;
     let error = failed.error.unwrap_or_default();
     assert!(error.contains("GitHub App"), "{error}");
-    assert_eq!(failed.workspace_id, None);
+    assert_eq!(failed.ticket.workspace_id, None);
 }
 
 #[tokio::test]
@@ -158,14 +158,14 @@ async fn a_refused_build_fails_only_its_own_run() {
     assert_eq!(failed.status, "failed", "{:?}", failed.stage);
     let error = failed.error.unwrap_or_default();
     assert!(error.contains("GitHub App"), "{error}");
-    assert_eq!(failed.workspace_id, None);
+    assert_eq!(failed.ticket.workspace_id, None);
     let started = until("the second build's workspace", || async {
         let r = run(&api, second.id).await;
-        r.workspace_id.is_some().then_some(r)
+        r.ticket.workspace_id.is_some().then_some(r)
     })
     .await;
     assert_eq!(started.status, "building", "{:?}", started.error);
-    assert_eq!(started.builder_isolation.as_deref(), Some("host"));
+    assert_eq!(started.ticket.builder_isolation.as_deref(), Some("host"));
 }
 
 // ---- per-run metrics ----
@@ -406,7 +406,7 @@ async fn a_line_snapshot_this_build_cant_read_fails_the_run_before_its_build() {
     .await;
     let error = failed.error.unwrap_or_default();
     assert!(error.contains("line settings can't be read"), "{error}");
-    assert_eq!(failed.workspace_id, None);
+    assert_eq!(failed.ticket.workspace_id, None);
     assert_eq!(recorded_isolation(&api, queued.id).await, None);
 }
 
