@@ -177,6 +177,8 @@ public struct HeadsDownMessage: Codable, Sendable, Identifiable, Equatable {
     public var body: String
     public var createdAt: String
     public var seenAt: String?
+    /// The work stream it was left on. Only the conversation sends it.
+    public var streamTitle: String?
 }
 
 public struct WorkingHours: Codable, Sendable, Equatable {
@@ -557,6 +559,9 @@ public struct WorkStream: Decodable, Sendable, Identifiable, Equatable {
     public var pausedAt: String?
     public var updatedAt: String
     public var links: [WorkStreamLink]
+    /// What the user said about this stream, newest first. Nil from a server
+    /// that has no comments.
+    public var comments: [HeadsDownMessage]?
 }
 
 /// A pass's transcript row: the prompt it started from, or what it did and said.

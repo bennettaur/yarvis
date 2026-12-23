@@ -936,7 +936,12 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   consent from its own answers. The precedent is read from the approval rows
   the page writes, not from decision memory: a chat turn and a pass's own
   `ask_user` question can both add decision memories, and neither is the user
-  approving a tool.
+  approving a tool. The user's work stream comments can only take such an
+  approval back (`heads_down/comment_veto.rs`): they are checked only
+  after the review approved. When a pass in the run has read a comment, the
+  review must also approve without the comments and what passes wrote, such as
+  notes and messages. When the call's stream can't be told, any comment on a
+  live stream leaves the call to the user.
 - A pop-up that opens on its own ignores clicks and Escape until armed, and
   focuses the dialog, never a button (`src/lib/useArmed.ts`), so input already
   on its way can't answer it.

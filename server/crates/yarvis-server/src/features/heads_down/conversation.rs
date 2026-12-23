@@ -38,10 +38,21 @@ pub struct YarvisMessage {
     pub no_result_call_count: i64,
 }
 
+/// What the user said, to the whole run or on one work stream.
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct UserMessage {
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub message: HeadsDownMessage,
+    /// The stream it was left on; `None` when it is for the whole run.
+    pub stream_title: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ConversationEntry {
-    UserMessage { message: HeadsDownMessage },
+    UserMessage { message: UserMessage },
     YarvisMessage { message: YarvisMessage },
     Question { question: HeadsDownQuestion },
     PassEnd { pass: HeadsDownPass },
@@ -50,7 +61,7 @@ pub enum ConversationEntry {
 impl ConversationEntry {
     fn at(&self) -> Timestamp {
         match self {
-            Self::UserMessage { message } => message.created_at,
+            Self::UserMessage { message } => message.message.created_at,
             Self::YarvisMessage { message } => message.created_at,
             Self::Question { question } => question.created_at,
             Self::PassEnd { pass } => pass.finished_at.unwrap_or(pass.started_at),
@@ -155,13 +166,12 @@ pub async fn last_said(db: &PgPool, run_id: Uuid, limit: i64) -> sqlx::Result<Ve
 /// A message belongs to the run whose pass read it, so one sent before the
 /// run started still shows. One no pass has read yet is waiting for this run
 /// or the next, and is all that shows when `since` is `None`.
-async fn user_messages(
-    db: &PgPool,
-    since: Option<Timestamp>,
-) -> sqlx::Result<Vec<HeadsDownMessage>> {
+async fn user_messages(db: &PgPool, since: Option<Timestamp>) -> sqlx::Result<Vec<UserMessage>> {
     sqlx::query_as(
-        "SELECT * FROM heads_down_messages WHERE seen_at IS NULL OR seen_at >= $1
-         ORDER BY created_at DESC LIMIT $2",
+        "SELECT m.*, s.title AS stream_title
+         FROM heads_down_messages m LEFT JOIN work_streams s ON s.id = m.stream_id
+         WHERE m.seen_at IS NULL OR m.seen_at >= $1
+         ORDER BY m.created_at DESC LIMIT $2",
     )
     .bind(since)
     .bind(MAX_USER_MESSAGES)

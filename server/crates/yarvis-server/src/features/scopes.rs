@@ -517,6 +517,7 @@ mod tests {
             (Method::POST, "/api/pr/resolve-conflicts"),
             (Method::POST, "/api/issues/github/start-work"),
             (Method::POST, "/api/heads-down/messages"),
+            (Method::DELETE, "/api/heads-down/messages/m1"),
         ] {
             assert_eq!(required_scope(&method, path), Scope::Chat, "{path}");
         }

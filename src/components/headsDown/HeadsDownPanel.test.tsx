@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { clearResourceCache } from "../../lib/resourceCache";
-import { mountForInteraction, renderToHtml, textOf, waitFor } from "../../test/render";
+import { mountForInteraction, renderToHtml, textOf, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import type { LivePass } from "./useLivePass";
 
@@ -77,6 +77,7 @@ const STREAM = {
       observedAt: "2026-10-19T10:00:00.000Z",
     },
   ],
+  comments: [] as unknown[],
 };
 
 const WATCH = {
@@ -306,6 +307,8 @@ let passCounts = { passesToday: 4, maxPassesPerDay: null as number | null };
 /** Writes the page made, in order, with their bodies. */
 const writes: { method: string; path: string; body: unknown }[] = [];
 let streamsAnswer: unknown[] = [STREAM, WATCH];
+/** Why sending a message or comment fails; null lets it through. */
+let messageError: string | null = null;
 
 let conversationAnswer: unknown = CONVERSATION;
 /** Paths the page read, in order. */
@@ -352,6 +355,9 @@ stubSidecarApi({
       }
       if (path === "/api/heads-down/config") return json(body);
       if (path.startsWith("/api/heads-down/allowed-tools/")) return json({ ok: true });
+      if (path === "/api/heads-down/messages" && messageError) {
+        return json({ error: messageError }, 400);
+      }
       return json({ ...QUESTION, status: "answered" });
     }
     reads.push(path);
@@ -422,6 +428,7 @@ afterEach(() => {
   for (const unmount of mounted.splice(0)) unmount();
   clearResourceCache();
   writes.length = 0;
+  messageError = null;
   reads.length = 0;
   conversationAnswer = CONVERSATION;
   streamsAnswer = [STREAM, WATCH];
@@ -636,6 +643,24 @@ describe("HeadsDownPanel", () => {
     expect(host.textContent).toContain("Trying once more.");
     expect(host.textContent).toContain("Find out if PR 12 merged");
     expect(host.textContent).not.toContain("PR 12 merged this morning.");
+  });
+
+  it("names the work stream a comment was left on", async () => {
+    const said = { body: "Hi", createdAt: PASS.startedAt, seenAt: null };
+    conversationAnswer = {
+      ...CONVERSATION,
+      entries: [
+        { type: "user-message", message: { ...said, id: "m1", streamId: null, streamTitle: null } },
+        {
+          type: "user-message",
+          message: { ...said, id: "m2", streamId: "s1", streamTitle: "Invoice export" },
+        },
+      ],
+    };
+    const host = await mount();
+    await openTab(host, "Conversation");
+    await waitForText(host, "You on Invoice export ·");
+    expect(host.textContent).toContain("You ·");
   });
 
   it("says a reply waits for the next run while heads-down mode is off", async () => {
@@ -1040,6 +1065,56 @@ describe("HeadsDownPanel pausing", () => {
       path: "/api/work-streams/s1",
       body: { paused: true },
     });
+  });
+
+  it("shows a stream's comments, and deletes one no pass has read", async () => {
+    const comment = {
+      id: "m1",
+      body: "Ask Sam",
+      createdAt: "2026-10-19T10:00:00.000Z",
+      seenAt: null as string | null,
+    };
+    const read = { ...comment, id: "m2", body: "Not Alex", seenAt: "2026-10-19T10:01:00.000Z" };
+    streamsAnswer = [
+      { ...STREAM, comments: [comment, read] },
+      { ...WATCH, pausedAt: "2026-10-19T09:00:00.000Z", comments: [{ ...comment, id: "m3" }] },
+    ];
+    const host = await mount();
+    await waitForText(host, "Not Alex");
+    const [first, second] = [...host.querySelectorAll('ul[aria-label^="Comments on"]')];
+    const lines = [...(first?.querySelectorAll("li") ?? [])].map((li) => li.textContent ?? "");
+    expect(lines[0]).toContain("not read yet");
+    expect(lines[1]).toContain("· read");
+    expect(lines[1]).not.toContain("Delete");
+    expect(second?.textContent).toContain("waits until you resume this");
+
+    first?.querySelector("button")?.click();
+    await waitForWrite("DELETE", "/api/heads-down/messages/m1");
+  });
+
+  it("leaves a comment on one stream", async () => {
+    const host = await mount();
+    await waitForText(host, "Add a comment");
+    buttonNamed(host, "Add a comment").click();
+    await waitFor(() => host.querySelector("form textarea") !== null, "the comment box");
+    const box = host.querySelector<HTMLTextAreaElement>("form textarea");
+    if (!box) throw new Error("no comment box");
+    typeInto(box, " Ask Sam ");
+    await waitFor(() => !buttonNamed(host, "Send comment").disabled, "Send comment enabled");
+    messageError = "too long";
+    buttonNamed(host, "Send comment").click();
+    await waitFor(() => host.textContent?.includes("too long") === true, "the error");
+    expect(box.value).toBe(" Ask Sam ");
+    messageError = null;
+    await waitFor(() => !buttonNamed(host, "Send comment").disabled, "Send comment enabled again");
+    buttonNamed(host, "Send comment").click();
+    await waitFor(() => writes.length === 2, "the second try");
+    expect(writes[1]).toEqual({
+      method: "POST",
+      path: "/api/heads-down/messages",
+      body: { body: "Ask Sam", streamId: "s1" },
+    });
+    await waitFor(() => host.querySelector("form textarea") === null, "the box to close");
   });
 
   it("marks a ship stream's PR safe to ship, and takes the mark back", async () => {
