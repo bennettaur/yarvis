@@ -280,11 +280,11 @@ Those runs may be working from a ticket or message someone else wrote, so their
 artifacts are marked untrusted. So is anything written in a chat turn after it
 read a web page or an untrusted artifact, and anything written from the Chrome
 side panel, whose messages carry the open tab's text. Once a chat turn reads an
-untrusted artifact, actions that can't be undone, rewriting an artifact among
+untrusted artifact, actions that can't be undone, rewriting a document among
 them, ask for your approval for the rest of that turn, as they do after reading
 a web page. Listing artifacts counts as reading the untrusted ones' titles, so
 once heads-down mode or a specialist has written one, most turns that use
-artifacts will ask. Spoken turns always ask before rewriting one. Like page
+artifacts will ask. Spoken turns always ask before rewriting a document. Like page
 text, what an artifact says isn't replayed into later turns, and an untrusted
 artifact's title stays out of the activity log.
 
@@ -323,13 +323,13 @@ zoom it yourself. Diagrams are view-only: you can pan, zoom and save one as an
 image, but only the assistant edits them. Text is drawn in Helvetica, since
 the app can't load Excalidraw's hand-drawn font.
 
+Changing a diagram never asks for approval, spoken turns included, so you can
+talk it into shape while you watch. Yarvis doesn't keep the earlier
+version, so ask for a new diagram if you want to keep the old one. Deleting a
+diagram still asks when deleting any artifact would.
+
 A heads-down pass or specialist can only add to a diagram you asked for in a
-chat. Changing a diagram asks for approval under the same conditions as
-rewriting a document: on a spoken turn, and once a turn has read a web page or
-an untrusted artifact. A change that only adds new elements doesn't ask, the
-way adding to the end of a document doesn't: the assistant marks it as adding
-only, and the change is refused if it would touch anything already drawn.
-Adding can still make a diagram misleading without changing what is there: a
+chat. Adding can still make a diagram misleading without changing what is there: a
 new box can be drawn over yours, and a new arrow can join two of your boxes
 with a label of its own. Nothing already drawn is changed or lost, and what a
 pass or specialist adds marks the diagram as written by an agent. In Memory → Artifacts a diagram shows only a note; use
@@ -552,6 +552,9 @@ your keys there are meant for the page you're on.
   session, handing a task to Claude Code, starting a guided review or
   verification report, forgetting a memory, or delegating.
   A transcript can be misheard, or picked up from the room.
+- **Meeting turns**, sent as people on a call talk, ask before the same list,
+  and before saving or correcting a memory or taking a note, since anyone there
+  can ask for one. See [Listen to a meeting](browser.md#listen-to-a-meeting).
 - **Scheduled tasks** can't ask, because nobody is watching them. They only
   get tools that read. See [Scheduled tasks](#scheduled-tasks).
 

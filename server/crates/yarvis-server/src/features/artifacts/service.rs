@@ -454,16 +454,10 @@ pub async fn create_diagram(
     .await
 }
 
-/// Worded for the model, which reads it back as the tool's error.
-const ADD_ONLY_BROKEN: &str = "addOnly is set, but this change renames the diagram, removes something, or changes an element that already exists. Leave addOnly out to make that change.";
-
 #[derive(Debug, Clone)]
 pub struct DiagramUpdate {
     pub title: Option<String>,
     pub changes: DiagramChanges,
-    /// The caller promised the change only adds; refused if it touches
-    /// anything already there.
-    pub add_only: bool,
     pub writer: ArtifactWriter,
     pub untrusted: bool,
     pub from_browser: bool,
@@ -474,7 +468,6 @@ impl DiagramUpdate {
         Self {
             title: None,
             changes,
-            add_only: false,
             writer: ArtifactWriter::Chat,
             untrusted: false,
             from_browser: false,
@@ -489,9 +482,6 @@ impl DiagramUpdate {
 /// turn created, the diagram version of append-only, and only up to
 /// `CHAT_ARTIFACT_RUN_LIMIT` characters. What it adds can still be drawn over
 /// what the chat drew; the write marks the diagram untrusted.
-///
-/// `add_only` is checked here, under the lock, because the approval that
-/// `addOnly` skips is decided before the call can see which ids exist.
 pub async fn update_diagram(
     db: &PgPool,
     hub: &ArtifactsHub,
@@ -522,9 +512,6 @@ pub async fn update_diagram(
     }
     let diagram = parse_diagram(&current.content)?;
     let adds = input.title.is_none() && only_adds(&diagram, &input.changes);
-    if input.add_only && !adds {
-        return Err(DiagramError(ADD_ONLY_BROKEN.into()).into());
-    }
     let edits_chat_diagram = !by_chat && current.created_by == ArtifactWriter::Chat;
     if edits_chat_diagram && !adds {
         return Err(ArtifactError::AppendOnly);

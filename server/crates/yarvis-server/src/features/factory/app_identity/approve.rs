@@ -46,7 +46,7 @@ use crate::features::factory::requests::{
     APPROVE_OPTION, AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
     FIX_AGAIN_OPTION, FactoryRequest, NewRunRequest, REVIEW_AGAIN_OPTION, RequestKind,
     RequestOption, RequestPurpose, SHIP_AS_IS_OPTION, answer_pool, choose_one_of,
-    insert_run_request, record_answer, ring_for, ticket_label,
+    insert_run_request, record_answer, ring_for,
 };
 use crate::features::factory::ship::{
     ask_about_changed_pr, ask_about_closed_pr, review_shipping_pr_again,
@@ -97,10 +97,6 @@ fn options(labels: &[&str]) -> Vec<RequestOption> {
             recommended: i == 0,
         })
         .collect()
-}
-
-fn ticket(run: &FactoryRun) -> String {
-    ticket_label(&run.repo_owner, &run.repo_name, run.source_number)
 }
 
 /// Whether `run` is waiting for the user's approval: shipping on the app
@@ -198,7 +194,7 @@ pub async fn request_approval(db: &PgPool, run: &FactoryRun, note: Option<&str>)
                 "The factory built {} ({}) and opened PR #{number} as the yarvis bot, and {how}. \
              Approving submits your GitHub approval on the commit the factory published; the \
              factory merges the PR once CI passes. Fail the run to close the PR instead.",
-                ticket(run),
+                run.ticket_label(),
                 run.source_title
             );
             if let Some(note) = note {
@@ -226,7 +222,10 @@ pub(in crate::features::factory) async fn ask_about_unpublished(db: &PgPool, run
             let number = run.pr_number?;
             (run.status == "pr_open").then(|| {
                 (
-                    format!("Factory PR has commits it didn't publish: {}", ticket(run)),
+                    format!(
+                        "Factory PR has commits it didn't publish: {}",
+                        run.ticket_label()
+                    ),
                     format!(
                         "PR #{number} has commits the factory didn't publish, so it can't be \
                          approved or merged from Yarvis. Review again sends the PR as it is \
@@ -311,7 +310,7 @@ async fn ask_about_blocked_merge(db: &PgPool, run: &FactoryRun, block: MergeBloc
             let number = i64::from(run.pr_number?);
             (run.status == "pr_open").then(|| {
                 (
-                    format!("Factory PR not merged: {}", ticket(run)),
+                    format!("Factory PR not merged: {}", run.ticket_label()),
                     format!(
                         "{}. The factory hasn't merged it. Fix again sends the builder back \
                          to fix it; the PR is then reviewed and needs your approval again. \

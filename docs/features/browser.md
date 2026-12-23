@@ -47,9 +47,62 @@ them when a question needs them.
   and **Deny**. Because every message carries text the page wrote, the panel
   asks before anything that can't be undone, the same as when you speak, and
   that includes clicking or loading a page.
+- **Listening to a meeting.** The panel can listen to the tab beside it and
+  turn what is said into messages. See
+  [Listen to a meeting](#listen-to-a-meeting).
 - **Watching what it does.** The side panel's **Activity** view lists every
   command Yarvis sent, its arguments and the full result. The log is kept in
   memory and is gone when Chrome quits.
+
+## Listen to a meeting
+
+Yarvis can hear a meeting that runs in a Chrome tab, such as Google Meet: the
+tab's sound plus your microphone, so everyone on the call. You could talk
+through a design together while Yarvis draws the diagram.
+
+1. Set up **Speech to text** under **Settings → Voice** in Yarvis, and install
+   [uv](https://docs.astral.sh/uv/). It's the same setup as
+   [continuous mode](voice.md#continuous-mode).
+2. Go to the meeting's tab, click the Yarvis icon in the toolbar, and open the
+   side panel. Chrome only lets an extension capture a tab where you've clicked
+   its icon.
+3. Pick a chat, or start a new one.
+4. Press **Listen to this tab**. The first time, Chrome asks for the microphone
+   in a tab of its own. Allow it, go back to the meeting and press Listen again.
+   The first start also downloads the turn detector, which can take a few
+   minutes.
+5. Press **Stop listening** when you're done. What was being said is still
+   transcribed. Closing the side panel also stops it, and drops that last part.
+
+- **Continuous** decides what happens to each turn once someone finishes
+  talking. Off, which is the default, it is added to the message box for you to
+  edit and send. On, it is sent right away. Turns that finish while Yarvis is
+  replying are queued and go together as the next message. **Stop** ends the
+  reply and drops the queue, but keeps listening. You can keep typing
+  meanwhile: what you send goes next, ahead of the queue.
+- **Include my microphone** adds your side, which the tab doesn't play. It keeps
+  hearing you when you mute yourself in the meeting, so untick it before you
+  start if you don't want that.
+- You keep hearing the meeting as usual, and switching to another tab doesn't
+  stop the capture.
+
+To watch a diagram take shape, open the same chat in the Yarvis app and click the
+diagram's link. The pane beside the chat redraws with each change.
+
+In continuous mode, Yarvis is told the words came from a meeting, not from you,
+and the chat marks them "Meeting". The tab isn't shared with those turns. Once a
+chat holds meeting speech, Yarvis also asks before anything that can't be undone
+on the messages you type there. Text you send from the message box counts as
+your own words, even if someone else said it, so read it before you send it.
+
+Changing a diagram never asks for approval, so people can talk it into shape.
+Other changes that can't be undone still ask, and so does saving a memory or a
+note, since anyone on the call can ask for one. Those wait for **Allow** in the
+panel.
+Yarvis isn't told who said what.
+
+Nobody else on the call is told that Yarvis is listening. Tell them, and check
+whether you need their consent.
 
 ## Sites it knows
 
@@ -85,6 +138,10 @@ Chatting from the side panel sends the tab's title, address (without its query
 string) and any selected text with each message, unless **Share this tab** is
 unticked. The page's text is only sent when Yarvis reads it.
 
+While you listen to a meeting, its sound goes to the Yarvis server, which finds
+the turns itself and sends each one to your speech-to-text provider. No audio is
+saved. The text is kept in the chat like any other message.
+
 What Yarvis reads from a page goes into the chat, so it reaches your model
 provider and is kept in the chat history like any other tool result. Page
 addresses are shared without their query strings. Leave the extension off in
@@ -101,6 +158,11 @@ allow it for that run.
 - **"No browser is connected."** Check the extension's popup. If it says the
   helper isn't running, rerun `bun run browser:install` with the extension id
   and reload the extension.
+- **Listening does nothing after an update.** Restart Yarvis, then reload the
+  extension in `chrome://extensions`: both need the new version.
+- **"Click the Yarvis icon in the toolbar on this tab."** Chrome hasn't been told
+  you want Yarvis on this tab, or the tab moved to another site since. Click the
+  icon there once, then press Listen again.
 - **A click changes nothing.** Some sites only react to particular elements.
   Ask Yarvis to try again; it can inspect how that part of the page is built
   and click something more specific.

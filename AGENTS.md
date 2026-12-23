@@ -1458,6 +1458,19 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the panel can; it is as scoped as the user's own account, not narrower. The
   tab it sends as context is fenced like any
   screen context.
+  The panel can also capture a tab's sound and the microphone
+  (`extension/listen.js`), which reaches the server as small posts through the
+  same host (`browser/listen.rs`) and comes back as text from continuous mode's
+  turn detector and the configured speech-to-text provider. Only the user can
+  start a capture; there is no tool for it, and no audio is stored. Text sent
+  as it is heard has the source `meeting`, since anyone on the call may have said
+  it: it reaches the model fenced on its own turn and every later one
+  (`chat/meeting.rs`), asks like a `browser` turn, and never counts as something
+  the user typed (auto mode's request, the URLs a turn may fetch unasked). Saving a memory or a
+  note asks on such a turn. A retry or resend
+  keeps the source, decided by the server from the stored row, and later typed
+  turns in that chat still ask before the destructive tools.
+  Anything new that reads user rows as the user's own words owes the same check.
 - `read_web_page` (`features/web/`) reads a public page as an anonymous
   visitor: no cookies, the SSRF guard on every redirect hop, and the deadline
   covering the body read. Before the model sees a page, `web/extract.rs` drops

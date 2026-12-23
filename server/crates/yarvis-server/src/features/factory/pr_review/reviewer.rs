@@ -319,14 +319,12 @@ pub fn reviewer_prompt(run: &FactoryRun, pr_number: i32, diff: &DiffNote<'_>) ->
          dependency or a network endpoint, deletes or weakens a test or a check, or changes \
          anything outside this repository. Set it whatever your verdict is. Otherwise set \
          needsHuman to false and needsHumanReason to null.\n\n\
-         The ticket is {owner}/{repo} issue #{number}. {warning}\n\n\
+         The ticket is {ticket}. {warning}\n\n\
          Title: {title}\n\n{body}\n\n{criteria}",
         dir = diff.context_dir,
         changes = CHANGES_FILE,
         diff_file = DIFF_FILE,
-        owner = run.repo_owner,
-        repo = run.repo_name,
-        number = run.source_number,
+        ticket = run.ticket_name(),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),

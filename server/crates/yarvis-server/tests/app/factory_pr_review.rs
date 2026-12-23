@@ -1092,6 +1092,36 @@ async fn queueing_a_fed_ticket_again_uses_the_text_it_was_built_from() {
 }
 
 #[tokio::test]
+async fn queueing_a_description_again_queues_the_same_text() {
+    let review = Review::start(2, vec![pass()]).await;
+    sqlx::query(
+        "UPDATE factory_runs SET source_kind = 'description', source_number = NULL,
+                source_url = NULL, source_key = 'slack:C1/1.2',
+                source_title = 'Add a dark theme', source_body = 'People read at night.'
+         WHERE id = $1",
+    )
+    .bind(review.run_id)
+    .execute(review.db())
+    .await
+    .unwrap();
+    review.review_until_shipping().await;
+    review.set_pr_state("closed").await;
+    let request = review.request_until("pr_closed").await;
+    let (status, reply) = review
+        .answer(&request, json!({ "choice": "Queue it again" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let again: Uuid = reply["requeuedRunId"].as_str().unwrap().parse().unwrap();
+    let again = run(&review.api, again).await;
+    assert_eq!(again.status, "queued");
+    assert_eq!(again.source_kind, "description");
+    assert_eq!(again.source_number, None);
+    assert_eq!(again.source_title, "Add a dark theme");
+    assert_eq!(again.source_body, "People read at night.");
+    assert_eq!(again.source_key.as_deref(), Some("slack:C1/1.2"));
+}
+
+#[tokio::test]
 async fn a_stalled_stream_asks_and_keep_waiting_restarts_the_clock() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;

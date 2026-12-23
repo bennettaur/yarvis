@@ -151,8 +151,6 @@ export const REPLIES: Reply[] = [
       name: "update_diagram",
       args: {
         id: "{{artifactId}}",
-        callReason: "The user asked to add a receipts queue to the diagram.",
-        addOnly: true,
         upsert: [
           {
             ...box("queue", "Receipts queue", 300, 220, "#ffd8a8"),

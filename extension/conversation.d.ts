@@ -13,5 +13,7 @@ export function tabContext(
   selection: string | undefined,
   profileName: string,
 ): TabContext | null;
+export const MAX_MESSAGE_CHARS: number;
+export function joinHeldTurns(turns: string[]): { message: string; rest: string[] };
 export function titleFor(message: string): string;
 export function sessionLabel(session: { title: string | null; updatedAt: string }): string;

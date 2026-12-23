@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+use super::listen::Listeners;
+
 /// A command for the extension, as `extension/` reads it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -199,6 +201,8 @@ pub struct BrowserBridge {
     /// answered on `/browser/chat/approvals/:id`, so the browser token can't
     /// decide an approval the in-app chat is waiting on.
     panel_approvals: Arc<Mutex<HashSet<String>>>,
+    /// The side panel's audio captures in progress.
+    pub(super) listeners: Listeners,
 }
 
 impl BrowserBridge {

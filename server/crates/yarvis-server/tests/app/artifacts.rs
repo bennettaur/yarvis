@@ -800,13 +800,6 @@ async fn change(
     update_diagram(db, &api.state.artifacts, id, update).await
 }
 
-fn diagram_error(result: ArtifactResult<Option<Artifact>>) -> String {
-    match result {
-        Err(ArtifactError::Diagram(DiagramError(message))) => message,
-        other => panic!("expected a diagram error, got {other:?}"),
-    }
-}
-
 mod diagrams {
     use super::*;
 
@@ -981,49 +974,6 @@ mod diagrams {
     }
 
     #[tokio::test]
-    async fn refuses_an_add_only_change_that_touches_what_is_there_and_keeps_the_diagram() {
-        let api = Api::new().await;
-        let created = diagram(&api, "Architecture", flow(), ArtifactWriter::Chat).await;
-        let touches = [
-            (
-                None,
-                json!({ "upsert": [shape("new", 0, 200), { "id": "api", "x": 9 }] }),
-            ),
-            (None, json!({ "remove": ["api-db"] })),
-            (Some("Renamed".to_string()), json!({})),
-        ];
-        for (title, c) in touches {
-            let update = DiagramUpdate {
-                title,
-                add_only: true,
-                ..DiagramUpdate::new(changes(c))
-            };
-            let message = diagram_error(change(&api, api.db(), created.id, update).await);
-            assert!(message.contains("addOnly is set"));
-        }
-        assert_eq!(
-            fetch(&api, created.id).await.unwrap().content,
-            created.content
-        );
-        let added = change(
-            &api,
-            api.db(),
-            created.id,
-            DiagramUpdate {
-                add_only: true,
-                ..DiagramUpdate::new(changes(json!({ "upsert": [
-                    shape("queue", 0, 200),
-                    { "id": "api-queue", "type": "arrow", "start": { "id": "api" }, "end": { "id": "queue" } },
-                ] })))
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(element_ids(&added.content).contains(&"api-queue".to_string()));
-    }
-
-    #[tokio::test]
     async fn refuses_a_passs_rename_of_a_chat_turns_diagram_and_growth_past_the_run_limit() {
         let api = Api::new().await;
         let created = diagram(&api, "Architecture", flow(), ArtifactWriter::Chat).await;
@@ -1191,15 +1141,10 @@ mod diagram_tools {
         let parsed = tools
             .run(
                 "update_diagram",
-                json!({ "id": id, "addOnly": true, "upsert": [{ "id": "b", "label": null }] }),
+                json!({ "id": id, "upsert": [{ "id": "b", "label": null }] }),
             )
             .await;
         assert_eq!(parsed, json!({ "error": "no artifact with that id" }));
-        assert!(invalid(
-            tools
-                .call("update_diagram", json!({ "id": id, "addOnly": "yes" }))
-                .await
-        ));
         assert!(invalid(
             tools
                 .call("update_diagram", json!({ "id": "not-a-uuid" }))
@@ -1284,14 +1229,6 @@ mod diagram_tools {
             )
             .await;
         assert!(error_of(&dangling).contains("not a rectangle, ellipse or diamond"));
-
-        let broken_promise = tools
-            .run(
-                "update_diagram",
-                json!({ "id": id, "addOnly": true, "upsert": [{ "id": "a", "x": 9 }] }),
-            )
-            .await;
-        assert!(error_of(&broken_promise).contains("Leave addOnly out"));
 
         let as_text = tools
             .run("update_artifact", json!({ "id": id, "append": "oops" }))
