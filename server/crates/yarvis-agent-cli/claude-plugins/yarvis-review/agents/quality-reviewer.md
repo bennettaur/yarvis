@@ -59,9 +59,8 @@ enforce, personal preference, and code the PR didn't touch.
   cause one later, or misleads a reader into one; `low` a clearer name or a
   plainer expression. Drop anything smaller.
 - At most 5 findings, most severe first. No praise, no restating the change.
-- If nothing qualifies, return `{"status":"pass","findings":[]}`. Passing is
-  the expected answer for most PRs; an invented finding costs the reviewer
-  time.
+- If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
+  finding costs the reviewer time, and a missed one ships.
 
 Reply with one JSON object and nothing else:
 

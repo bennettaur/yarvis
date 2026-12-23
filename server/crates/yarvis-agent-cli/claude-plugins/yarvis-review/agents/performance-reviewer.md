@@ -45,9 +45,8 @@ once at startup or over a handful of items, and code the PR didn't touch.
   `medium` will degrade as data grows; `low` a cheap win on a warm path. Drop
   anything smaller.
 - At most 5 findings, most severe first. No praise, no restating the change.
-- If nothing qualifies, return `{"status":"pass","findings":[]}`. Passing is
-  the expected answer for most PRs; an invented finding costs the reviewer
-  time.
+- If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
+  finding costs the reviewer time, and a missed one ships.
 
 Reply with one JSON object and nothing else:
 

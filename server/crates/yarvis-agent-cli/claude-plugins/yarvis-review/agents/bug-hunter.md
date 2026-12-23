@@ -71,8 +71,8 @@ A real bug that also has a security angle is yours on the same terms.
   `low` when it is only a trap for a future change.
 - At most 5 findings, most severe first. No praise, no restating the change.
 - If you found nothing you can trigger, return
-  `{"status":"pass","findings":[]}`. That is the expected answer for most
-  PRs; an invented bug costs the reviewer time.
+  `{"status":"pass","findings":[]}`. An invented bug costs the reviewer time,
+  and a missed one ships.
 
 Reply with one JSON object and nothing else:
 
