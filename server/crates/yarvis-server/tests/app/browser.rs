@@ -1086,6 +1086,84 @@ mod browser_host {
     }
 
     #[tokio::test]
+    async fn passes_viewed_pages_to_the_primary_instance_and_no_other() {
+        yarvis_llm::http::ensure_crypto_provider();
+        let (main, branch) = (Api::new().await, Api::new().await);
+        let dir = tempfile::tempdir().unwrap();
+        let write = async |name: &str, api: &Api| {
+            let entry = InstanceDiscovery {
+                name: name.into(),
+                port: serve(&api.state).await,
+                token: token(&api.state),
+                pid: std::process::id(),
+            };
+            write_entry(dir.path(), &entry).unwrap();
+        };
+        write("a-branch", &branch).await;
+
+        let (to_host, host_stdin) = tokio::io::duplex(1 << 20);
+        let (host_stdout, from_host) = tokio::io::duplex(1 << 20);
+        let _host = tokio::spawn(run_with(
+            host_stdin,
+            host_stdout,
+            dir.path().to_path_buf(),
+            my_uid(),
+        ));
+        let mut extension = Extension {
+            to_host,
+            from_host,
+            decoder: FrameDecoder::default(),
+            received: Vec::new(),
+        };
+        let connected = |count: usize| {
+            move |m: &Value| {
+                m["type"] == "status"
+                    && m["instances"].as_array().is_some_and(|all| {
+                        all.iter().filter(|i| i["connected"] == true).count() == count
+                    })
+            }
+        };
+        let history = |id: &str| {
+            json!({ "type": "history", "id": id, "visits": [{
+                "id": Uuid::new_v4(),
+                "url": "https://docs.example/a",
+                "title": "A",
+                "startedAt": chrono::Utc::now().to_rfc3339(),
+                "seconds": 60,
+            }] })
+        };
+        let stored = async |api: &Api| -> Vec<String> {
+            sqlx::query_scalar("SELECT profile_name FROM browser_visits")
+                .fetch_all(api.db())
+                .await
+                .unwrap()
+        };
+
+        extension
+            .send(json!({ "type": "hello", "profileId": "p1", "name": "work" }))
+            .await;
+        extension.expect("the branch", connected(1)).await;
+        extension.send(history("h1")).await;
+        let reply = extension
+            .expect("the first reply", |m| m["id"] == "h1")
+            .await;
+        assert_eq!(
+            reply,
+            json!({ "type": "history_reply", "id": "h1", "ok": false })
+        );
+
+        write("main", &main).await;
+        extension.expect("both instances", connected(2)).await;
+        extension.send(history("h2")).await;
+        let reply = extension
+            .expect("the second reply", |m| m["id"] == "h2")
+            .await;
+        assert_eq!(reply["ok"], true);
+        assert_eq!(stored(&main).await, ["work"]);
+        assert!(stored(&branch).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn refuses_a_panel_request_it_doesnt_know_and_one_for_no_instance() {
         yarvis_llm::http::ensure_crypto_provider();
         let dir = tempfile::tempdir().unwrap();

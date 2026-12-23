@@ -95,6 +95,8 @@ pub struct UntrustedReads {
     pub has_read_untrusted_artifact: AtomicBool,
     /// A workspace session's reply, which it may have written from what it read.
     pub has_read_session_reply: AtomicBool,
+    /// Page titles from the browsing history, which the pages wrote.
+    pub has_read_browsing_history: AtomicBool,
     /// The message itself quotes a page (side panel). Set when the turn starts.
     pub message_quotes_page: AtomicBool,
     /// The message is what people said in a meeting.
@@ -113,6 +115,13 @@ impl UntrustedReads {
     /// Whether the turn's next request may come from something it read rather
     /// than from the user.
     pub fn any(&self) -> bool {
+        self.has_read_browsing_history.load(Ordering::Relaxed)
+            || self.any_besides_browsing_history()
+    }
+
+    /// [`any`](Self::any) without the browsing history, so a second search of
+    /// it in one turn doesn't ask because of the first.
+    pub fn any_besides_browsing_history(&self) -> bool {
         self.has_read_web_page.load(Ordering::Relaxed)
             || self.has_read_untrusted_artifact.load(Ordering::Relaxed)
             || self.has_read_session_reply.load(Ordering::Relaxed)
@@ -178,8 +187,8 @@ pub enum Confirm {
     /// (`regenerate`), and `create_repo_issue` and `update_repo_issue` (a repo
     /// some line's feeder reads).
     DestructiveOr(ConfirmWhen),
-    /// Asks when `when` holds. Used for `update_artifact` and
-    /// `read_web_page`, whose conditions read `spoken` and `reads`
+    /// Asks when `when` holds. Used for `update_artifact`,
+    /// `read_web_page` and `search_browsing_history`, whose conditions read `spoken` and `reads`
     /// themselves.
     When(ConfirmWhen),
 }

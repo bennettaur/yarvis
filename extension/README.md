@@ -76,9 +76,29 @@ back on the stream (`features/browser/listen.rs`).
   once for the whole extension.
 - The capture lives in the panel, so closing the panel ends it.
 
+### Browsing history
+
+Off until the user ticks it in the popup, per Chrome profile. `history.js` holds
+what decides whether a page may be recorded (the switch, the excluded sites,
+cutting the address down) and `history-recorder.js` watches the active tab with
+the `tabs` permission the extension already has.
+
+- Everything is filtered here, before it leaves the browser. The server cuts the
+  address again but doesn't know the excluded sites.
+- A visit is sent after its first minute at the latest, and again each minute
+  under the same id, as a `history` message. The host posts it to
+  `/browser/history` on the instance named `main` only and answers
+  `history_reply`. Until then it waits in session storage, which is never written
+  to disk.
+- Noticing that the user walked away would need the `idle` permission, so time in
+  front includes it.
+- `features/browser/history.rs` stores the visits in `browser_visits`, apart from
+  the activity log, and `search_browsing_history` is the only thing that reads
+  them.
+
 The popup shows whether the helper is running and which Yarvis instances it can
 reach, with a dot for whether each one is answering. The badge on the icon is
-the number of connected instances.
+the number of connected instances, or REC while browsing history is recording.
 
 Repeat step 1 in each profile you want Yarvis to see, adding each id to the
 install command (they differ per profile only if loaded from a different path).
@@ -154,7 +174,7 @@ Page text is fenced as untrusted data before it reaches the model.
 
 ## Privacy
 
-Page text a tool reads goes into the chat turn, so it reaches your LLM provider
+Browsing history is recorded only once it is turned on. Page text a tool reads goes into the chat turn, so it reaches your LLM provider
 and is kept in the chat history like any other tool result. Listed URLs drop
 their query string and fragment. The extension is not allowed in incognito unless
 you turn that on for it in `chrome://extensions`; leave it off.

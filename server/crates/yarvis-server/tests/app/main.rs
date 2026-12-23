@@ -15,6 +15,7 @@ mod attention_ingest;
 mod azure;
 mod azure_boards;
 mod browser;
+mod browser_history;
 mod cc;
 mod channel;
 mod chat;

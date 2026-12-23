@@ -8,7 +8,8 @@
 //! network half here means the extension needs no host permission for
 //! localhost and never sees a server's port or token: both come from the
 //! discovery files each server writes on launch. The side panel's chat goes
-//! the other way through the same process (see `chat`).
+//! the other way through the same process (see `chat`), and so do the pages
+//! the user viewed, when they turned that on.
 //!
 //! Stdout is the channel to Chrome, so nothing else may write to it.
 
@@ -31,6 +32,7 @@ use self::frames::{FrameDecoder, FrameError, encode_frame};
 use self::instances::{Instance, owned_by_me, read_trusted_entry};
 use super::bridge::BrowserProfile;
 use super::discovery::{alive, instances_dir};
+use crate::instance::PRIMARY;
 
 const RETRY: Duration = Duration::from_secs(3);
 const RESCAN: Duration = Duration::from_secs(3);
@@ -38,6 +40,8 @@ const WAIT_FOR_PROFILE: Duration = Duration::from_millis(250);
 
 /// A reply that never comes (the tab hung) must not hold its route forever.
 const PENDING_TTL: Duration = Duration::from_secs(60);
+
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Runs the host on this process's stdio until Chrome closes stdin. Returns
 /// the exit code.
@@ -219,6 +223,10 @@ impl Host {
                 let host = self.clone();
                 tokio::spawn(async move { host.handle_chat(id, message).await });
             }
+            Some("history") => {
+                let host = self.clone();
+                tokio::spawn(async move { host.send_history(id, message).await });
+            }
             Some("chat_cancel") => {
                 if let Some(cancel) = self.lock().chat_aborts.get(&id) {
                     cancel.cancel();
@@ -243,6 +251,36 @@ impl Host {
             .json(message)
             .send()
             .await;
+    }
+
+    /// Passes viewed pages to the primary instance and tells the extension
+    /// whether they were stored, so it knows to send them again. No other
+    /// instance gets them: one started to test a branch can have a database of
+    /// its own, where the user wouldn't think to look for their history.
+    async fn send_history(&self, id: String, message: Value) {
+        let instance = self
+            .lock()
+            .pollers
+            .values()
+            .find(|p| p.connected && p.instance.name == PRIMARY)
+            .map(|p| p.instance.clone());
+        let profile = self.profile.borrow().clone();
+        let stored = match (instance, profile) {
+            (Some(instance), Some(profile)) => self
+                .http
+                .post(format!(
+                    "http://127.0.0.1:{}/browser/history",
+                    instance.port
+                ))
+                .bearer_auth(&instance.token)
+                .json(&json!({ "profile": profile, "visits": message.get("visits") }))
+                .timeout(HISTORY_TIMEOUT)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success()),
+            _ => false,
+        };
+        let _ = self.send(&json!({ "type": "history_reply", "id": id, "ok": stored }));
     }
 
     /// The named instance, or the only one connected when the panel didn't say.

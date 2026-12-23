@@ -50,6 +50,8 @@ them when a question needs them.
 - **Listening to a meeting.** The panel can listen to the tab beside it and
   turn what is said into messages. See
   [Listen to a meeting](#listen-to-a-meeting).
+- **Asking what you were doing.** Yarvis can remember the pages you view, if you
+  turn that on. See [Browsing history](#browsing-history).
 - **Watching what it does.** The side panel's **Activity** view lists every
   command Yarvis sent, its arguments and the full result. The log is kept in
   memory and is gone when Chrome quits.
@@ -104,6 +106,52 @@ Yarvis isn't told who said what.
 Nobody else on the call is told that Yarvis is listening. Tell them, and check
 whether you need their consent.
 
+## Browsing history
+
+Yarvis can remember which pages you view, so you can ask "what was I doing
+before lunch?" or "what was that doc I had open yesterday?". It is off until you
+turn it on.
+
+1. Click the extension's icon in the Chrome profile you want recorded.
+2. Under **Browsing history**, tick **Remember the pages I view in this
+   profile**. Each profile has its own switch.
+
+While it records, the extension's icon shows a red **REC** in place of the
+connection count. **Pause** in the popup stops it until you press **Resume**,
+and stays paused if Chrome restarts.
+
+- **What is kept.** The page's title, its address without anything after a `?`
+  or `#`, the profile's name, when you opened it and how long it was in front.
+  Never what the page says.
+- **What isn't.** Incognito windows, pages in front for under 5 seconds, tabs in
+  the background, and the sites on your list.
+- **Sites to leave out.** The popup has a list, one site per line, that starts
+  with common banks, health sites, password managers and sign-in pages. No list
+  covers every bank or clinic, so add yours. `example.com` covers its
+  subdomains, `*` stands for anything, `example.com/private` is one part of a
+  site, and `*/login` is that page on any site. Editing the list doesn't delete
+  pages Yarvis already stored.
+- **Time in front** is while the tab is the active one in the Chrome window you
+  are using. It keeps counting if you walk away and leave the page open, but not
+  while the Mac sleeps.
+- **How long it's kept.** 30 days. Change it under **Settings → Assistant →
+  Browsing history**, from 1 to 365 days.
+- **Deleting it.** **Delete everything** in the same place removes every stored
+  page, from all profiles. Turning recording off doesn't. What Yarvis already
+  told you in a chat stays in that chat until you delete the chat.
+
+Pages go only to your main Yarvis, not to one started with
+`bun run dev:instance`. If Yarvis isn't running, Chrome holds up to 500 visits in
+memory and sends them once it is. They are lost if Chrome quits first.
+
+Yarvis looks at this only in a chat in the app or in Chrome's side panel, when
+you ask. Telegram chats, scheduled tasks, specialists, heads-down mode, and
+Claude Code sessions connected to Yarvis can't read it, and it isn't summarized
+into memories. When it answers you, the matching titles and addresses go to the
+model that chat uses. If the message also carries text from a page or a meeting,
+such as in the side panel with **Share this tab** on, Yarvis asks you before
+looking.
+
 ## Sites it knows
 
 On these sites the same tools return tidier results:
@@ -144,7 +192,8 @@ saved. The text is kept in the chat like any other message.
 
 What Yarvis reads from a page goes into the chat, so it reaches your model
 provider and is kept in the chat history like any other tool result. Page
-addresses are shared without their query strings. Leave the extension off in
+addresses are shared without their query strings. The pages you view are only
+recorded if you turn on [Browsing history](#browsing-history). Leave the extension off in
 incognito, which is Chrome's default.
 
 ## Troubleshooting
@@ -157,6 +206,9 @@ incognito, which is Chrome's default.
 - **"Click the Yarvis icon in the toolbar on this tab."** Chrome hasn't been told
   you want Yarvis on this tab, or the tab moved to another site since. Click the
   icon there once, then press Listen again.
+- **Browsing history stays empty.** Check that the popup says it is recording,
+  that the site isn't on the list, and that Yarvis is connected. After an update,
+  restart Yarvis and reload the extension: both need the new version.
 - **A click changes nothing.** Some sites only react to particular elements.
   Ask Yarvis to try again; it can inspect how that part of the page is built
   and click something more specific.

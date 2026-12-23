@@ -14,10 +14,15 @@
 // host who it is: a random id kept for good, and a name the user sets in the
 // popup. That name is what an agent passes to reach "the work profile".
 //
+// When the user turns it on in the popup, this worker also records which pages
+// they view (history-recorder.js) and passes them to the host.
+//
 // The side panel's chat also goes through here: the panel holds a port to this
 // worker, and each request it makes is passed to the host and answered by id.
 
 import { recordActivity } from "./activity.js";
+import { HISTORY_KEY, isRecording, loadHistoryConfig } from "./history.js";
+import { createRecorder, watch } from "./history-recorder.js";
 import { loadProfile, PROFILE_KEY } from "./profile.js";
 import { BLOCKED_LABEL_SOURCE, BLOCKED_PATH_SOURCE, isBlockedPath, sameOrigin } from "./site.js";
 
@@ -35,6 +40,14 @@ const SETTLE_MS = 900;
 const LOAD_TIMEOUT_MS = 10_000;
 
 let port = null;
+
+const recorder = createRecorder({
+  post: (message) => {
+    port?.postMessage(message);
+    return port !== null;
+  },
+});
+watch(recorder);
 
 function connect() {
   if (port) return;
@@ -70,14 +83,32 @@ function setStatus(status) {
   chrome.storage.session.set({ status }).catch(() => {
     // The badge below still tells the truth if the popup's copy can't be written.
   });
-  const connected = status.instances.filter((instance) => instance.connected).length;
-  chrome.action.setBadgeText({ text: connected > 0 ? String(connected) : "" });
-  chrome.action.setBadgeBackgroundColor({ color: "#2e7d32" });
+  connectedCount = status.instances.filter((instance) => instance.connected).length;
+  void showBadge();
+}
+
+let connectedCount = 0;
+
+/** Recording shows on the toolbar the whole time it is on, in place of the count. */
+async function showBadge() {
+  const history = await loadHistoryConfig();
+  const recording = isRecording(history);
+  const count = connectedCount > 0 ? String(connectedCount) : "";
+  chrome.action.setBadgeText({ text: recording ? "REC" : count });
+  chrome.action.setBadgeBackgroundColor({ color: recording ? "#c62828" : "#2e7d32" });
+  let title = "Yarvis";
+  if (recording) title = "Yarvis is recording the pages you view";
+  else if (history.enabled) title = "Yarvis: browsing history is paused";
+  chrome.action.setTitle({ title });
 }
 
 async function onMessage(message) {
   if (message?.type === "status") {
     setStatus({ hostConnected: true, instances: message.instances ?? [] });
+    return;
+  }
+  if (message?.type === "history_reply") {
+    void recorder.onReply(message);
     return;
   }
   if (message?.type === "chat_event" || message?.type === "chat_reply") {
@@ -430,7 +461,9 @@ chrome.declarativeNetRequest.getSessionRules().then((rules) =>
 // A rename in the popup reaches the host, which re-polls every instance under
 // the new name.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes[PROFILE_KEY]) sayHello();
+  if (area !== "local") return;
+  if (changes[PROFILE_KEY]) sayHello();
+  if (changes[HISTORY_KEY]) void showBadge();
 });
 
 // Opening the popup is the moment someone wants a fresh answer.
@@ -442,6 +475,9 @@ chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
 chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === RECONNECT_ALARM) connect();
+  if (alarm.name !== RECONNECT_ALARM) return;
+  connect();
+  void recorder.observe();
 });
 connect();
+void showBadge();

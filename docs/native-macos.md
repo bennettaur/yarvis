@@ -242,6 +242,8 @@ Native:
   `DiagnosticsAPI.swift`). The Keep awake switch in the sidebar and its
   settings (in Assistant and on the Heads down page) use
   `/api/keep-awake` and `/api/keep-awake/config` through `KeepAwakeAPI.swift`.
+  Browsing history (in Assistant) uses `/api/browser-history` through
+  `BrowserHistoryAPI.swift`.
   The server uses a saved secret from its next call, so a secret change
   only reloads the pages that read answers given under the old one, and an
   MCP server's secret reconnects that server. MCP OAuth and GitHub sign-in

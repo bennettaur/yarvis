@@ -5,6 +5,8 @@ pub mod bridge;
 pub mod chat;
 pub mod chat_runtime;
 pub mod discovery;
+pub mod history;
+pub mod history_tools;
 pub mod host;
 pub mod listen;
 pub mod routes;
