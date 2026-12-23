@@ -24,6 +24,7 @@ use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::workspaces::files::read_worktree_file;
 use crate::features::workspaces::service::{
     CreateWorkspaceInput, ProvisionOptions, Repo, WorkspaceStatus, create_workspace, get_workspace,
     provision_and_wait,
@@ -675,6 +676,65 @@ pub async fn list_investigations(db: &PgPool) -> sqlx::Result<Vec<RevertInvestig
     sqlx::query_as("SELECT * FROM revert_investigations")
         .fetch_all(db)
         .await
+}
+
+/// A finished investigation's write-up, as its workspace holds it.
+#[derive(Debug, Clone)]
+pub struct WriteUp {
+    pub owner: String,
+    pub repo: String,
+    pub original_number: i32,
+    pub original_title: String,
+    /// `None` when the file can't be read, such as after its workspace was
+    /// archived.
+    pub text: Option<String>,
+}
+
+/// The write-ups of investigations that finished since `since`, newest first.
+pub async fn finished_write_ups(
+    db: &PgPool,
+    since: Timestamp,
+    limit: i64,
+) -> sqlx::Result<Vec<WriteUp>> {
+    let rows: Vec<(String, String, i32, String, Option<String>)> = sqlx::query_as(
+        "SELECT r.owner, r.repo, i.original_number, i.original_title, w.root_path
+         FROM revert_investigations i
+         JOIN repos r ON r.id = i.repo_id
+         LEFT JOIN workspaces w ON w.id = i.workspace_id
+         WHERE i.status = 'ready' AND i.ready_at >= $1
+         ORDER BY i.ready_at DESC LIMIT $2",
+    )
+    .bind(since)
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+    let mut write_ups = Vec::with_capacity(rows.len());
+    for (owner, repo, original_number, original_title, root_path) in rows {
+        let text = match root_path {
+            Some(root_path) => read_root_cause(root_path).await,
+            None => None,
+        };
+        write_ups.push(WriteUp {
+            owner,
+            repo,
+            original_number,
+            original_title,
+            text,
+        });
+    }
+    Ok(write_ups)
+}
+
+/// The session can write its workspace folder, so the file is read the way a
+/// worktree's is, which refuses a link out of the folder.
+async fn read_root_cause(root_path: String) -> Option<String> {
+    tokio::task::spawn_blocking(move || {
+        read_worktree_file(Path::new(&root_path), ROOT_CAUSE_FILE)
+            .ok()?
+            .content
+    })
+    .await
+    .ok()?
 }
 
 /// Tells the user about each started investigation whose session has written

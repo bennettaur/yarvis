@@ -281,7 +281,8 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   in a review workspace: what you accepted, rejected or rerated, your reasons,
   and what you posted or asked about. It weighs that above the comment
   matching. Sections whose items you keep rejecting, and ratings you keep
-  changing, become suggestions aimed at your reasons. A PR with no
+  changing, become suggestions aimed at your reasons. The review comments
+  Yarvis drafted that you accepted, edited or dropped count too, on any PR. A PR with no
   verification report is skipped, and a week with fewer than three reports
   and no feedback has too little to learn from.
 - **generation-reflection**, off by default, weekly in working hours: looks at
@@ -289,7 +290,9 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   (bots are left out), compares them with what verification flagged, and
   suggests changes to the repo's `AGENTS.md`, your Claude instructions, the
   reviewers or verification. Comments that repeat across PRs count; one-offs
-  and style nitpicks don't.
+  and style nitpicks don't. It also reads the root-cause write-up of each
+  [revert investigation](workspaces.md#revert-investigations) that finished
+  that week, as long as its workspace isn't archived.
 
 Both end the same way. The pass stores a report, which is a document you can
 open from the attention stream's **General** item ("Review reflection is

@@ -201,6 +201,23 @@ async fn sync_locked(
     Ok(())
 }
 
+/// The drafts on any PR the reviewer accepted, edited or dropped since `since`,
+/// newest first.
+pub async fn decided_drafts_since(
+    db: &PgPool,
+    since: Timestamp,
+    limit: i64,
+) -> sqlx::Result<Vec<ReviewDraft>> {
+    sqlx::query_as(
+        "SELECT * FROM review_drafts WHERE outcome IS NOT NULL AND updated_at >= $1 \
+         ORDER BY updated_at DESC LIMIT $2",
+    )
+    .bind(since)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
 /// Mentions as plain text: a zero-width space after the `@` keeps GitHub from
 /// notifying anyone, or a bot from reading a command addressed to it.
 fn unmention(text: &str) -> String {
