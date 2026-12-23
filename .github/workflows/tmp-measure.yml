@@ -4,53 +4,71 @@ on:
     branches: [yarvis/server-ci-speed]
 permissions:
   contents: read
-env:
-  RUST_BACKTRACE: short
 jobs:
-  build:
-    name: tmp build ${{ matrix.debug }} ${{ matrix.rep }}
+  paired:
+    name: tmp paired ${{ matrix.rep }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        debug: ["full", "line-tables-only"]
-        rep: [1, 2, 3]
-    env:
-      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.debug }}
+        include:
+          - { rep: 1, a: full, b: line-tables-only }
+          - { rep: 2, a: line-tables-only, b: full }
+          - { rep: 3, a: full, b: line-tables-only }
+          - { rep: 4, a: line-tables-only, b: full }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        id: cache
-        with:
-          workspaces: server
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
           tool: cargo-nextest@0.9.152
-      - name: tmp clippy
+      - name: free disk
+        run: sudo rm -rf /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/dotnet; df -h /
+      - name: cold ${{ matrix.a }}
         working-directory: server
-        run: cargo clippy --all-targets --no-deps -- -D warnings
-      - name: tmp build tests
-        working-directory: server
+        env:
+          CARGO_PROFILE_DEV_DEBUG: ${{ matrix.a }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/server/target-a
         run: cargo nextest run --workspace --all-targets --profile ci --no-run
-      - name: tmp report
+      - name: cold ${{ matrix.b }}
+        working-directory: server
+        env:
+          CARGO_PROFILE_DEV_DEBUG: ${{ matrix.b }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/server/target-b
+        run: cargo nextest run --workspace --all-targets --profile ci --no-run
+      - name: forget workspace crates
         working-directory: server
         run: |
-          size="$(du -sh target | cut -f1)"
-          cat >> crates/yarvis-git/src/lib.rs <<'R'
-          #[cfg(test)]
-          mod tmp_trace {
-              #[inline(never)]
-              fn deep() -> usize {
-                  std::hint::black_box(None::<usize>).expect("tmp panic")
-              }
-              #[test]
-              fn boom() {
-                  assert_eq!(deep(), 1);
-              }
-          }
-          R
-          out="$(RUST_BACKTRACE=1 cargo nextest run -p yarvis-git tmp_trace 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -A14 'panicked at' | head -24 | tr '\n' '~')"
-          echo "::notice title=${{ matrix.debug }}::cache=${{ steps.cache.outputs.cache-hit }} target=$size trace=$out"
+          for v in a b; do
+            CARGO_TARGET_DIR=$PWD/target-$v cargo clean -p yarvis-server -p yarvis-db -p yarvis-llm -p yarvis-git -p yarvis-forge -p yarvis-agent-cli -p yarvis-bridge
+          done
+      - name: warm ${{ matrix.a }}
+        working-directory: server
+        env:
+          CARGO_PROFILE_DEV_DEBUG: ${{ matrix.a }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/server/target-a
+        run: cargo nextest run --workspace --all-targets --profile ci --no-run
+      - name: warm ${{ matrix.b }}
+        working-directory: server
+        env:
+          CARGO_PROFILE_DEV_DEBUG: ${{ matrix.b }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/server/target-b
+        run: cargo nextest run --workspace --all-targets --profile ci --no-run
+      - name: forget workspace crates
+        working-directory: server
+        run: |
+          for v in a b; do
+            CARGO_TARGET_DIR=$PWD/target-$v cargo clean -p yarvis-server -p yarvis-db -p yarvis-llm -p yarvis-git -p yarvis-forge -p yarvis-agent-cli -p yarvis-bridge
+          done
+      - name: warm ${{ matrix.b }}
+        working-directory: server
+        env:
+          CARGO_PROFILE_DEV_DEBUG: ${{ matrix.b }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/server/target-b
+        run: cargo nextest run --workspace --all-targets --profile ci --no-run
+      - name: warm ${{ matrix.a }}
+        working-directory: server
+        env:
+          CARGO_PROFILE_DEV_DEBUG: ${{ matrix.a }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/server/target-a
+        run: cargo nextest run --workspace --all-targets --profile ci --no-run
