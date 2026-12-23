@@ -69,8 +69,8 @@ export DATABASE_URL="{{ op://Dev/my-service/database/url }}"
   read from 1Password when you fill the file.
 - Any other value is plain, and goes into the file as you wrote it. 1Password
   never sees it. **Plain values and comments are ordinary settings**: Yarvis
-  saves them in its database and shows them to anyone who can open its
-  settings. Use a reference for anything secret.
+  saves them in its database, and any device or client that can read from
+  this server can see them. Use a reference for anything secret.
 - A line that looks like it holds a real secret gets a warning under the
   template. You can still save it. The check knows common key formats and names
   like `DB_PASSWORD`, but it can't catch everything.
@@ -80,6 +80,10 @@ export DATABASE_URL="{{ op://Dev/my-service/database/url }}"
   quotes to it in the file where they are needed. A `#` after a space starts a
   comment, so quote a value that has one. A value you quoted yourself is
   written as you typed it, quotes included.
+- Yarvis won't save a line it can't write safely, and says which one. That is a
+  mistyped `op://` reference, a quote that isn't closed, curly quotes, a value
+  that ends in a backslash, or an unquoted value that needs quotes of its own,
+  such as `it's $5`.
 - Names in a reference can hold letters, digits, spaces, `-`, `_` and `.`. For
   a vault or item with anything else in its name, use its ID.
 - **Env file path** is where the file goes in the worktree. The default is

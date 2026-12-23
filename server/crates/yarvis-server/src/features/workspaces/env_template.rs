@@ -118,7 +118,13 @@ impl EnvTemplate {
                     };
                     out.push_str(name);
                     out.push('=');
-                    out.push_str(&value);
+                    // Some dotenv libraries take the comment as the value of
+                    // an empty variable.
+                    out.push_str(if value.is_empty() && comment.is_some() {
+                        "''"
+                    } else {
+                        &value
+                    });
                     if let Some(comment) = comment {
                         out.push(' ');
                         out.push_str(comment);
@@ -141,21 +147,37 @@ fn parse_line(line: &str) -> Result<Line, String> {
     let Some((name, value)) = split_assignment(line) else {
         return Err(" isn't KEY=value or KEY=op://vault/item/field".into());
     };
+    let refused = |why: &str| match shown_name(name) {
+        Some(name) => format!(" ({name}): {why}"),
+        None => format!(": {why}"),
+    };
     let (value, comment) = split_comment(value).ok_or_else(|| {
-        format!(" ({name}): a quoted value needs its closing quote, with only a # comment after it")
+        refused("a quoted value needs its closing quote, with only a # comment after it")
     })?;
+    if value.starts_with(['“', '”', '‘', '’']) {
+        return Err(refused(
+            "use straight quotes, since curly ones become part of the value",
+        ));
+    }
+    // Some dotenv libraries read `\'` and `\"` as escapes, and so would read
+    // past the closing quote into the next line.
+    if unquoted(value).ends_with('\\') {
+        return Err(refused(
+            "a value can't end in a backslash, since programs don't agree on how to read it",
+        ));
+    }
     let value = match secret_reference(value) {
         Some(reference) => Value::Reference(reference.to_string()),
         // Written out as it is, a mistyped reference would only show up as a
         // broken app.
-        None if bare(value).starts_with("op://") => {
-            return Err(format!(
-                " ({name}): the 1Password reference isn't op://vault/item/field"
+        None if is_mistyped_reference(value) => {
+            return Err(refused(
+                "the 1Password reference isn't op://vault/item/field",
             ));
         }
         None if is_quoted(value) => Value::Plain(value.to_string()),
         None => Value::Plain(quote(value).ok_or_else(|| {
-            format!(" ({name}): put quotes around this value, so every program reads it the same")
+            refused("put quotes around this value, so every program reads it the same")
         })?),
     };
     Ok(Line::Variable {
@@ -176,6 +198,12 @@ fn split_assignment(text: &str) -> Option<(&str, &str)> {
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
     valid.then_some((name, value))
+}
+
+/// The name to use in a message, or `None` for one that may itself be a key
+/// pasted on a line that ends in `=`.
+fn shown_name(name: &str) -> Option<&str> {
+    (!name.is_empty() && name.len() <= 64 && detect_secret(name).is_none()).then_some(name)
 }
 
 fn is_quoted(value: &str) -> bool {
@@ -233,6 +261,10 @@ fn bare(value: &str) -> &str {
         .trim()
 }
 
+fn is_mistyped_reference(value: &str) -> bool {
+    bare(value).starts_with("op://") && secret_reference(value).is_none()
+}
+
 /// The `op://` reference a value is, with its quotes and `{{ }}` taken off.
 fn secret_reference(value: &str) -> Option<&str> {
     let reference = bare(value);
@@ -254,7 +286,7 @@ fn secret_reference(value: &str) -> Option<&str> {
 
 /// The lines worth a second look: a plain value that looks like a credential,
 /// commented out or not, and a reference that won't be filled in because
-/// there is other text around it. Lines that can't be saved are skipped.
+/// there is other text around it.
 pub fn warnings(text: &str) -> Vec<TemplateWarning> {
     if text.len() > MAX_TEMPLATE_BYTES {
         return Vec::new();
@@ -277,15 +309,15 @@ fn line_warning(line: &str) -> Option<String> {
         .and_then(|(name, value)| Some((name, split_comment(value)?)))
         .map(|(name, (value, comment))| (name, value, comment.unwrap_or_default()));
     let (name, value, comment) = assignment.unwrap_or(("", "", body));
-    let subject = if name.is_empty() {
-        String::new()
-    } else {
-        format!("{name}: ")
-    };
+    let subject = shown_name(name).map_or(String::new(), |name| format!("{name}: "));
+    // Often a reference still being typed. Saving says what is wrong with it.
+    if is_mistyped_reference(value) {
+        return None;
+    }
     let reference = secret_reference(value).is_some();
-    let found = detect_secret(comment).or_else(|| {
+    let found = [name, comment].into_iter().find_map(screen).or_else(|| {
         (!reference)
-            .then(|| detect_secret(unquoted(value)).or_else(|| named_secret(name, value)))
+            .then(|| screen(unquoted(value)).or_else(|| named_secret(name, value)))
             .flatten()
     });
     if let Some(found) = found {
@@ -301,12 +333,26 @@ fn line_warning(line: &str) -> Option<String> {
     })
 }
 
-/// Screens a value together with its name, which is what gives `DB_PASSWORD`
-/// away. The rules look for whole words, and `_` counts as part of one.
+/// The rules look for whole words, and `_` counts as part of one, so names
+/// like `DB_PASSWORD` need it taken out.
+fn screen(text: &str) -> Option<SecretFinding> {
+    detect_secret(text).or_else(|| {
+        detect_secret(&text.replace('_', "-")).filter(|found| found.kind == "credential-assignment")
+    })
+}
+
+/// Screens a value as a password when its name says it is one.
 fn named_secret(name: &str, value: &str) -> Option<SecretFinding> {
-    detect_secret(&format!("{}={}", name.replace('_', "-"), unquoted(value)))
+    let name = name.to_ascii_uppercase();
+    let secret = name.contains("PASSWORD")
+        || name
+            .split('_')
+            .any(|word| matches!(word, "SECRET" | "TOKEN" | "PASS" | "PASSWD" | "PWD"));
+    let key = if secret { "secret" } else { &name };
+    // The rules stop at a space, which a passphrase can have.
+    screen(&format!("{key}={}", unquoted(value).replace(' ', "-")))
         // Name and value together can pass for one long random token.
-        .filter(|found| found.kind != "high-entropy-token")
+        .filter(|found| found.kind == "credential-assignment")
 }
 
 /// A value written so dotenv libraries and a shell's `source` read it back
@@ -400,11 +446,11 @@ mod tests {
             ("NAME=it's", "NAME=\"it's\""),
             ("HOME_DIR=$HOME", "HOME_DIR='$HOME'"),
             ("PORT=3000 # web", "PORT=3000 # web"),
-            ("EMPTY= # none", "EMPTY= # none"),
+            ("EMPTY= # none", "EMPTY='' # none"),
             // Quoted values are kept as typed.
             ("A='a # b' # c", "A='a # b' # c"),
             (r#"A="say \"hi\" $HOME""#, r#"A="say \"hi\" $HOME""#),
-            (r"A='C:\\x\'", r"A='C:\\x\'"),
+            (r"A='C:\x y'", r"A='C:\x y'"),
             // Not references, so they are never sent to 1Password.
             ("A=see op://a/b/c", "A='see op://a/b/c'"),
             ("A={{ name }}", "A='{{ name }}'"),
@@ -414,6 +460,39 @@ mod tests {
             let text = format!("OK=1\n{line}");
             assert_eq!(written(&text), format!("OK=1\n{expected}\n"), "{line}");
         }
+    }
+
+    #[test]
+    fn a_shell_reads_a_plain_value_back_as_typed() {
+        let values = [
+            ("two  words", "two  words"),
+            ("a#b", "a#b"),
+            ("a=b==", "a=b=="),
+            ("$HOME `id` $(id)", "$HOME `id` $(id)"),
+            ("it's", "it's"),
+            (r#"say "hi""#, r#"say "hi""#),
+            (r"C:\x y", r"C:\x y"),
+            ("x {{ op://a/b/c }}", "x {{ op://a/b/c }}"),
+            ("a & b; c | d", "a & b; c | d"),
+            ("'a # b' # note", "a # b"),
+            (r#""say \"hi\"" # note"#, r#"say "hi""#),
+        ];
+        let template: String = values
+            .iter()
+            .enumerate()
+            .map(|(i, (typed, _))| format!("export V{i}={typed}\n"))
+            .collect();
+        let mut script = written(&template);
+        for i in 0..values.len() {
+            script.push_str(&format!("printf '%s\\n' \"$V{i}\"\n"));
+        }
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        let read = String::from_utf8(out.stdout).unwrap();
+        let expected: Vec<&str> = values.iter().map(|(_, value)| *value).collect();
+        assert_eq!(read.lines().collect::<Vec<_>>(), expected);
     }
 
     #[test]
@@ -442,11 +521,17 @@ mod tests {
             "API_KEY=\"hunter2\"#x",
             "API_KEY=\"hunter2\\\"",
             "API_KEY=it's $hunter2",
+            r"API_KEY=hunter2\",
+            r"API_KEY='hunter2\'",
+            r#"API_KEY="hunter2\\""#,
+            "API_KEY=“hunter2 # x”",
         ] {
             let error = EnvTemplate::parse(&format!("OK=op://a/b/c\n{line}")).unwrap_err();
             assert!(error.contains("line 2 (API_KEY)"), "{line}: {error}");
             assert!(!error.contains("hunter2"), "{error}");
         }
+        let error = EnvTemplate::parse("sk_live_abcdefghijklmnopqrst=\"x").unwrap_err();
+        assert!(!error.contains("sk_live"), "{error}");
         for line in ["hunter2", "api-key=hunter2"] {
             let error = EnvTemplate::parse(&format!("OK=op://a/b/c\n{line}")).unwrap_err();
             assert!(!error.contains("hunter2"), "{error}");
@@ -472,11 +557,22 @@ mod tests {
             // Name and value together look random; the value alone doesn't.
             "NEXT_PUBLIC_FEATURE_FLAG_SOURCE=abcdef0123456789",
             "C=x{{ op://a/b/c }}",
+            "GITHUB_TOKEN=a94a8fe5ccb19ba61c4c0873d391e987982fbbd3",
+            "SECRET_KEY_BASE=hunter2hunter2",
+            "PASS='hunter2 two word'",
+            "B=1 # was DB_PASSWORD=hunter2hunter2",
+            "sk_live_abcdefghijklmnopqrst=",
+            // Still being typed.
+            "PASSWORD=op://Dev/key",
         ]
         .join("\n");
         let found = warnings(&text);
         let lines: Vec<usize> = found.iter().map(|w| w.line).collect();
-        assert_eq!(lines, [2, 3, 4, 5, 6, 7, 12], "{found:?}");
+        assert_eq!(
+            lines,
+            [2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17],
+            "{found:?}"
+        );
         assert!(found[0].message.starts_with("DB_PASSWORD: "), "{found:?}");
         assert!(found[6].message.contains("not filled in"), "{found:?}");
         for w in &found {
@@ -487,7 +583,6 @@ mod tests {
                 "{w:?}"
             );
         }
-        assert!(EnvTemplate::parse(&text).is_ok(), "warnings don't refuse");
     }
 
     #[test]

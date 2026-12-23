@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { EnvTemplateWarning, Repo, UpdateRepoInput } from "../lib/repos";
+import type { Repo, UpdateRepoInput } from "../lib/repos";
 import { mountForInteraction, waitFor } from "../test/render";
 import { resetReposApi, stubReposApi } from "../test/reposApi";
 import { stubServerRoutes } from "../test/serverRoutes";
@@ -22,13 +22,20 @@ const REPO = {
   githubIdentity: "user",
 } as unknown as Repo;
 
-let warned: EnvTemplateWarning[] = [];
+let checkFails = false;
 const updates: { id: string; input: UpdateRepoInput }[] = [];
 let listed: Repo = REPO;
 
 stubReposApi({
   listRepos: async () => [listed],
-  checkEnvTemplate: async () => warned,
+  checkEnvTemplate: async (template: string) => {
+    if (checkFails) throw new Error("offline");
+    return template
+      .split("\n")
+      .flatMap((text, i) =>
+        text.startsWith("DB_PASSWORD=") ? [{ line: i + 1, message: "looks like a secret" }] : [],
+      );
+  },
   updateRepo: async (id: string, input: UpdateRepoInput) => {
     updates.push({ id, input });
     return REPO;
@@ -41,7 +48,7 @@ let unmount = () => {};
 
 beforeEach(() => {
   updates.length = 0;
-  warned = [];
+  checkFails = false;
   listed = REPO;
 });
 
@@ -278,15 +285,29 @@ describe("ReposSection env template", () => {
   });
 
   it("warns about a line that looks like a secret, and still saves it", async () => {
-    warned = [{ line: 2, message: "DB_PASSWORD: this line assigns a password" }];
     const envTemplate = "PORT=3000\nDB_PASSWORD=x";
     listed = { ...REPO, envTemplate } as unknown as Repo;
     const { host } = await mountWithRepo();
     button(host, "Edit")?.click();
-    await waitFor(() => host.textContent?.includes("Line 2: DB_PASSWORD") ?? false, "the warning");
+    await waitFor(
+      () => host.textContent?.includes("Line 2: looks like a secret") ?? false,
+      "the warning",
+    );
     button(host, "Save")?.click();
     await waitFor(() => updates.length === 1, "the update call");
     expect(updates[0]?.input).toMatchObject({ envTemplate });
+  });
+
+  it("still saves when the check fails", async () => {
+    checkFails = true;
+    listed = { ...REPO, envTemplate: "DB_PASSWORD=x" } as unknown as Repo;
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => button(host, "Save") !== undefined, "the edit form");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    button(host, "Save")?.click();
+    await waitFor(() => updates.length === 1, "the update call");
   });
 
   it("refuses a time limit that isn't a whole number of minutes", async () => {

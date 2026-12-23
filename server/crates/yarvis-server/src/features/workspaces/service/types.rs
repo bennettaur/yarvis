@@ -102,8 +102,8 @@ pub struct Repo {
     pub min_builder_isolation: Option<String>,
     /// Whether the repo builds and tests on Linux, which `container` needs.
     pub container_builds: bool,
-    /// `KEY=op://…` lines filled in from 1Password on request; see
-    /// `env_template.rs`. References only, never values.
+    /// `KEY=op://…` and `KEY=value` lines, made into an env file on request;
+    /// see `env_template.rs`. What a reference points to is never here.
     pub env_template: Option<String>,
     /// Where the filled file goes in a worktree. `None` is `.env`.
     pub env_path: Option<String>,

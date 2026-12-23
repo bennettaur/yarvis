@@ -1,5 +1,4 @@
--- A repo's env template: KEY=op://vault/item/field and KEY=plain value lines.
--- What a reference points to is never stored.
+-- A repo's env template: KEY=op://vault/item/field lines, never values.
 ALTER TABLE repos ADD COLUMN env_template text;
 -- Where the filled file goes, relative to the worktree. NULL is `.env`.
 ALTER TABLE repos ADD COLUMN env_path text;
