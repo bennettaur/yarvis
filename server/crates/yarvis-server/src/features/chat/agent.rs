@@ -48,6 +48,7 @@ use super::types::{
 };
 use crate::AppState;
 use crate::features::activity::turn::TurnActivity;
+use crate::features::browser::tools::{BROWSER_READ_MARK, BROWSER_TOOLS, found_no_browser};
 use crate::features::factory::created_issues::feeder_repo_aliases;
 use crate::features::fencing::new_nonce;
 use crate::features::llm::get_decision_model_config;
@@ -56,6 +57,7 @@ use crate::features::mcp::chat_tools::{
 };
 use crate::features::scheduled_tasks::message::scheduled_task_model_message;
 use crate::features::web::provenance::{is_user_given_url, urls_in};
+use crate::features::web::usage::WebUse;
 
 /// What one turn reports, in order. The chat route maps these onto its SSE
 /// wire format; Telegram collects the `Delta` text into one message.
@@ -540,6 +542,28 @@ fn keep_scheduled_task_tools(families: &mut [ToolFamily]) {
     }
 }
 
+/// Whether an earlier turn of the chat read the user's signed-in browser. The
+/// page text isn't replayed, but the replies written from it are, so searching
+/// stays off for the rest of the chat.
+fn has_read_browser(history: &[ChatMessage]) -> bool {
+    history.iter().any(|row| {
+        // A meeting is heard through a tab, so it counts like the tab's text.
+        let from_panel = matches!(
+            row.metadata().and_then(|m| m.source),
+            Some(MessageSource::Browser | MessageSource::Meeting)
+        );
+        from_panel
+            || row.tool_calls().iter().any(|call| {
+                let result = call.result.as_deref().unwrap_or_default();
+                let asked_the_browser = BROWSER_TOOLS.contains(&call.name.as_str())
+                    && call.status != ToolActivityStatus::Denied
+                    && !serde_json::from_str(result).is_ok_and(|r: Value| found_no_browser(&r));
+                // A specialist's report or an artifact that may quote it.
+                asked_the_browser || result.starts_with(BROWSER_READ_MARK)
+            })
+    })
+}
+
 struct PendingCall {
     index: usize,
     started_at: Instant,
@@ -712,6 +736,9 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
                 |t| t.origin,
             ),
         }),
+        web: Arc::new(WebUse::for_chat(
+            policy.from_panel || has_read_browser(&history),
+        )),
         feeder_repos: Arc::new(feeder_repo_aliases(&state).await),
     };
     let mut families = builtin_tool_families(&deps);
@@ -989,8 +1016,83 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use sqlx::types::Json;
 
     use super::*;
+    use crate::features::browser::bridge::NOT_CONNECTED;
+
+    fn row(
+        source: Option<MessageSource>,
+        call: Option<(&str, ToolActivityStatus, Value)>,
+    ) -> ChatMessage {
+        ChatMessage {
+            id: Uuid::nil(),
+            session_id: Uuid::nil(),
+            role: Role::Assistant,
+            content: String::new(),
+            tool_calls: call.map(|(name, status, result)| {
+                Json(vec![ToolActivity {
+                    id: "c".into(),
+                    name: name.into(),
+                    server: None,
+                    args: None,
+                    status,
+                    result: Some(result.to_string()),
+                    duration_ms: None,
+                }])
+            }),
+            created_at: std::time::SystemTime::now().into(),
+            metadata: source.map(|source| {
+                Json(ChatMessageMetadata {
+                    source: Some(source),
+                    ..Default::default()
+                })
+            }),
+        }
+    }
+
+    #[test]
+    fn knows_when_an_earlier_turn_saw_the_signed_in_browser() {
+        use ToolActivityStatus::{Denied, Ok};
+        let called = |name, status, result| row(None, Some((name, status, result)));
+        for saw in [
+            row(Some(MessageSource::Browser), None),
+            row(Some(MessageSource::Meeting), None),
+            called("list_browser_tabs", Ok, json!({ "tabs": "x" })),
+            called(
+                "read_browser_page",
+                Ok,
+                json!({ "error": "No active tab." }),
+            ),
+            called(
+                "delegate",
+                Ok,
+                json!({ "accessed": "browser", "report": "x" }),
+            ),
+            called(
+                "get_artifact",
+                Ok,
+                json!({ "accessed": "browser", "id": "x" }),
+            ),
+        ] {
+            assert!(has_read_browser(std::slice::from_ref(&saw)), "{saw:?}");
+        }
+        for not in [
+            row(None, None),
+            row(Some(MessageSource::Voice), None),
+            called("read_browser_page", Denied, json!("no")),
+            called("list_browser_tabs", Ok, json!({ "error": NOT_CONNECTED })),
+            called(
+                "delegate",
+                Ok,
+                json!({ "accessed": "untrusted", "report": "x" }),
+            ),
+            called("get_artifact", Ok, json!({ "id": "x" })),
+        ] {
+            assert!(!has_read_browser(std::slice::from_ref(&not)), "{not:?}");
+        }
+        assert!(!has_read_browser(&[]));
+    }
 
     #[test]
     fn names_an_mcp_tool_by_its_own_name_and_its_server_by_its_display_name() {

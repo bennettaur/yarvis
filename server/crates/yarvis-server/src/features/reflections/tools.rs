@@ -160,19 +160,21 @@ pub fn family(deps: &ToolDeps, reflection: ReflectionDeps) -> ToolFamily {
         )
     };
     let save = {
-        let state = deps.state.clone();
+        let (state, web) = (deps.state.clone(), deps.web.clone());
         typed_tool::<SaveInput, _>(
             "save_reflection_report",
             "Store the week's reflection as a report the user can open, and raise one attention item linking to it. Give concrete suggested changes, each naming what to change and the PRs that show it. Changes nothing else: no repo, skill or instruction file is edited, and the user decides whether to open a workspace to apply them.",
             move |input, _| {
-                let (state, now) = (state.clone(), reflection.now());
+                let (state, web, now) = (state.clone(), web.clone(), reflection.now());
                 async move {
                     let report = input.report.cleaned().map_err(ToolError::InvalidInput)?;
                     if let Some(problem) = kind_problem(input.kind, &report) {
                         return Ok(json!({ "error": problem }));
                     }
+                    let from_browser = web.has_read_signed_in_page();
                     Ok(
-                        match save_reflection(&state, input.kind, &report, now).await {
+                        match save_reflection(&state, input.kind, &report, now, from_browser).await
+                        {
                             Ok(saved) => json!(saved),
                             Err(e) => failure("save the report", &e),
                         },

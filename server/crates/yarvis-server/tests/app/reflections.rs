@@ -602,7 +602,9 @@ async fn save(
     report: &ReflectionReport,
     at: DateTime<Utc>,
 ) -> SavedReflection {
-    save_reflection(&api.state, kind, report, at).await.unwrap()
+    save_reflection(&api.state, kind, report, at, false)
+        .await
+        .unwrap()
 }
 
 async fn attention_count(api: &Api) -> i64 {
@@ -667,6 +669,38 @@ async fn stores_an_artifact_and_raises_one_general_message_linking_to_it() {
 }
 
 // ---- tools ----
+
+#[tokio::test]
+async fn marks_a_report_written_after_reading_the_signed_in_browser() {
+    let api = Api::new().await;
+    let deps = ToolDeps::for_metadata(&api.state);
+    let tools = family(&deps, ReflectionDeps::default());
+    let save = tools
+        .tools
+        .iter()
+        .find(|t| t.tool.spec().name == "save_reflection_report")
+        .unwrap();
+    let marked = async || -> Vec<bool> {
+        let args = json!({ "kind": "review", "report": {
+            "summary": "Tests were missing.",
+            "suggestions": [{ "target": "reviewer agents", "change": "Ask for tests", "evidence": "o/r#1" }]
+        } });
+        let context = ToolContext {
+            tool_call_id: "c1".into(),
+            messages: Arc::default(),
+            cancel: Default::default(),
+        };
+        let out = save.tool.execute(args, context).await.unwrap();
+        assert!(out["artifactId"].is_string(), "{out}");
+        sqlx::query_scalar("SELECT from_browser FROM artifacts")
+            .fetch_all(api.db())
+            .await
+            .unwrap()
+    };
+    assert_eq!(marked().await, [false]);
+    deps.web.mark_signed_in_page_read();
+    assert_eq!(marked().await, [true]);
+}
 
 #[tokio::test]
 async fn fences_what_people_wrote() {

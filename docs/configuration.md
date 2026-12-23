@@ -43,6 +43,7 @@ The UI can save and clear a secret, but it never reads one back.
 | Azure DevOps token | Azure PRs, Azure Boards | `azure_devops_token` |
 | JIRA API token | JIRA issues | `jira_api_token` |
 | Google client secret | Google Calendar | `google_client_secret` |
+| Parallel API key | Web search through [parallel.ai](https://parallel.ai) | `parallel_api_key` |
 | Merge reviewer signing key | Signing the merge reviewer's PR approvals | `verify_agent_signing_key` |
 | Factory GitHub App private key | Factory builds on repos set to build as the app | `factory_github_app_private_key` |
 | Factory container API key | Model calls of container builders on lines using the API key | `factory_anthropic_api_key` |

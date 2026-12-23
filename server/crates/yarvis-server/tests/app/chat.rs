@@ -32,6 +32,7 @@ mod destructive_tools {
             "factory_abandon_run",
             "factory_tell_run",
             "factory_pause_run",
+            "web_search",
         ];
 
         pub const DESTRUCTIVE: &[&str] = &[
@@ -80,6 +81,7 @@ mod destructive_tools {
             "start_pr_guided_review",
             "update_artifact",
             "read_web_page",
+            "delegate",
             // Ask before a chat call on a repo some line's feeder reads.
             "create_repo_issue",
             "update_repo_issue",
@@ -1505,6 +1507,71 @@ mod agent {
         assert_ne!(
             tool_result(&run(typed).await).unwrap().0,
             ToolActivityStatus::Denied
+        );
+    }
+
+    /// The replies written from a signed-in page stay in the chat, so a later
+    /// turn must not send a search made from them.
+    #[tokio::test]
+    async fn keeps_search_off_for_the_rest_of_a_chat_that_read_the_browser() {
+        let (mut api, session) = setup().await;
+        for name in ["list_browser_tabs", "web_search"] {
+            sqlx::query(
+                "INSERT INTO agent_tools (id, source, server_id, name, description, policy, content_hash)
+                 VALUES ($1, 'builtin', NULL, $2, '', 'always', '')",
+            )
+            .bind(format!("builtin:{name}"))
+            .bind(name)
+            .execute(api.db())
+            .await
+            .unwrap();
+        }
+        api.state
+            .secrets
+            .update_root(|root| {
+                root["parallel_api_key"] = "k".into();
+                Ok(true)
+            })
+            .unwrap();
+        // Nothing listens there, so a search that got through stays here.
+        api.state.web.search = yarvis_server::features::web::search::Endpoints {
+            parallel: "http://127.0.0.1:1/".into(),
+            outbound: Default::default(),
+        };
+        let tabs = json!([{ "id": 1, "windowId": 1, "active": true, "title": "t", "url": "https://a.test/" }]);
+        crate::common::features::answer_browser(&api.state.browser, tabs).await;
+        let look = ScriptedModel::new(vec![
+            calls("c1", "list_browser_tabs", json!({})),
+            Step::text("You have two tabs open."),
+        ]);
+        collect(&api, look, session).await;
+
+        let model = ScriptedModel::new(vec![
+            calls(
+                "c2",
+                "web_search",
+                json!({ "queries": ["x"], "callReason": "The user asked" }),
+            ),
+            Step::text("I can't search here."),
+        ]);
+        let approvals = api.state.tool_approvals.clone();
+        let mut later = params(&api, model, session);
+        later.approval = Some(ApprovalHooks {
+            on_request: Arc::new(move |request| {
+                approvals.resolve(&request.tool_call_id, true);
+                async { ApprovalRequested::default() }.boxed()
+            }),
+            denied_message: None,
+        });
+        run(later).await;
+        let stored = get_messages(api.db(), session).await.unwrap();
+        let result = stored.last().unwrap().tool_calls()[0].result.clone();
+        assert!(
+            result
+                .as_deref()
+                .unwrap_or_default()
+                .contains("signed-in browser"),
+            "{result:?}"
         );
     }
 
