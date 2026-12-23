@@ -369,6 +369,20 @@ extension YarvisClient {
         try await send("POST", Self.prPath(ref, "/merge"), body: Self.mergeBody(method, headSha))
     }
 
+    /// What merging past the branch rules would skip; refused when GitHub
+    /// doesn't offer it.
+    public func mergeBypass(_ ref: PrRef) async throws -> MergeBypassOffer {
+        try await get(MergeBypassOffer.self, Self.prPath(ref, "/merge-bypass"))
+    }
+
+    /// Merges past the branch rules. `rules` are the ones the user was shown;
+    /// the server refuses to skip any other.
+    public func mergePastRules(_ ref: PrRef, method: MergeMethod, headSha: String, rules: [String]) async throws {
+        try await send("POST", Self.prPath(ref, "/merge-bypass"), body: .object([
+            "method": .string(method.rawValue), "headSha": .string(headSha), "rules": .array(rules.map { .string($0) }),
+        ]))
+    }
+
     public func enableAutoMerge(_ ref: PrRef, method: MergeMethod, headSha: String) async throws {
         try await send("POST", Self.prPath(ref, "/auto-merge"), body: Self.mergeBody(method, headSha))
     }

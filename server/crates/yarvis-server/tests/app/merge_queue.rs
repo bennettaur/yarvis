@@ -178,6 +178,21 @@ async fn holds_back_a_pr_github_says_is_blocked() {
     assert_eq!(first["blockers"][0]["kind"], json!("blocked_by_rule"));
 }
 
+// The user may be allowed to merge past the rules, but not from here.
+#[tokio::test]
+async fn merge_all_doesnt_merge_a_pr_its_branch_rules_block() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github(&fake, "BLOCKED");
+    let body = merge_all(
+        &api,
+        json!([{ "owner": "o", "repo": "r", "number": 1, "headSha": HEAD_1 }]),
+    )
+    .await;
+    assert_eq!(body["merged"], json!([]));
+    assert_eq!(body["stopped"]["reason"], json!("Blocked by a branch rule"));
+    assert!(merges(&fake).is_empty());
+}
+
 #[tokio::test]
 async fn merges_the_ready_pr_pinned_to_its_head_and_stops_at_one_that_isnt_ready() {
     let (api, fake) = setup(Some("ghp_test")).await;

@@ -24,11 +24,11 @@ use super::json::{
 use super::queries::*;
 use super::rate_limit::SendError;
 use super::shapes::{
-    allowed_merge_methods, encode_repo_path, fork_qualified, map_review_state, pr_status_from_node,
-    rest_like_issue, rest_like_pr, rest_like_reviews, sum_check_summaries, summarize_checks,
-    summarize_commit_statuses, summarize_review_decision, to_issue_detail, to_issue_labels,
-    to_issue_summary, to_pr_detail, to_pr_involvement, to_pr_summary, to_review_decision,
-    to_review_thread, to_stack_entry, variables,
+    allowed_merge_methods, can_bypass_rules, encode_repo_path, fork_qualified, map_review_state,
+    pr_status_from_node, rest_like_issue, rest_like_pr, rest_like_reviews, sum_check_summaries,
+    summarize_checks, summarize_commit_statuses, summarize_review_decision, to_issue_detail,
+    to_issue_labels, to_issue_summary, to_pr_detail, to_pr_involvement, to_pr_summary,
+    to_review_decision, to_review_thread, to_stack_entry, variables,
 };
 use super::transport::{DOWNLOAD_TIMEOUT, HttpRequest, HttpResponse};
 use crate::types::issues::{
@@ -44,11 +44,13 @@ use crate::types::pr::{
 };
 
 mod factory_calls;
+mod merge_bypass;
 
 pub use factory_calls::{
     ApprovalReview, ApprovalTarget, CheckOutcome, CommitOnBranch, CreatedPr, FactoryPrState,
     GitCommit, NewPullRequest, PrReviewState,
 };
+pub use merge_bypass::{MergeBypass, RequiredCheck, RequiredCheckState};
 
 const API_VERSION: &str = "2022-11-28";
 const JSON_MEDIA_TYPE: &str = "application/vnd.github+json";

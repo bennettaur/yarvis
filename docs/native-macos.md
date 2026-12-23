@@ -126,7 +126,10 @@ Native:
   `node_modules`); the guide's flow graph is drawn natively. Azure's
   viewed files are kept on this Mac per server. Merge and auto-merge
   send the `headSha` the PR bar is showing (`resolveMergePin`), and
-  ask first. While `GET {PR}` reads `mergeable: UNKNOWN` the conflict
+  ask first. "Merge past branch rules…" reads
+  `GET {PR}/merge-bypass` for the rules to name, and sends them back with
+  the merge (`POST {PR}/merge-bypass`, which needs the approve scope).
+  While `GET {PR}` reads `mergeable: UNKNOWN` the conflict
   banner reads it again on `mergeabilityRecheckDelay`'s schedule
   (3s doubling to a minute, six reads) rather than the web's single
   recheck.

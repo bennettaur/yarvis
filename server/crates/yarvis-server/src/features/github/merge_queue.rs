@@ -89,7 +89,7 @@ pub struct MergeQueue {
     pub truncated: bool,
 }
 
-fn plural(n: i64, one: &str, many: &str) -> String {
+pub(super) fn plural(n: i64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 

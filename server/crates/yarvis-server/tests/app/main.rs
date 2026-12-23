@@ -52,6 +52,7 @@ mod mcp;
 mod mcp_approvals;
 mod mcp_server;
 mod memory;
+mod merge_bypass;
 mod merge_queue;
 mod omni;
 mod pr_part1;

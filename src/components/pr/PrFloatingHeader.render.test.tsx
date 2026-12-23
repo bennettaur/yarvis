@@ -58,6 +58,7 @@ const detail = (overrides: Partial<PrDetail> = {}): PrDetail => ({
   autoMergeEnabled: false,
   canEnableAutoMerge: false,
   canDisableAutoMerge: false,
+  canBypassRules: false,
   checks: [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS", url: null }],
   reviewThreads: [],
   reviewers: [],

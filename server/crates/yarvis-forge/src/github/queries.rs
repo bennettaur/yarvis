@@ -206,8 +206,8 @@ query($owner:String!,$repo:String!,$number:Int!){
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
     pullRequest(number:$number){
       number title body state isDraft additions deletions mergeable mergeStateStatus
-      autoMergeRequest{ enabledAt }
-      viewerCanEnableAutoMerge viewerCanDisableAutoMerge
+      autoMergeRequest{ enabledAt } isMergeQueueEnabled
+      viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerCanMergeAsAdmin
       author{login}
       baseRefName headRefName headRefOid isCrossRepository
       reviewRequests(first:50){
@@ -270,6 +270,41 @@ query($q:String!,$limit:Int!){
       head: commits(last:1){ nodes{ commit{ statusCheckRollup{ state } } } }
       signatures: commits(last:100){ nodes{ commit{ signature{ isValid } } } }
     } }
+  }
+}";
+
+/// What a merge past the branch rules would skip: the state of the PR and its
+/// required checks, and the rules on its base from both places GitHub keeps
+/// them, classic branch protection and rulesets.
+pub(crate) const MERGE_BYPASS_QUERY: &str = "
+query($owner:String!,$repo:String!,$number:Int!){
+  repository(owner:$owner,name:$repo){
+    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+    pullRequest(number:$number){
+      state isDraft mergeable mergeStateStatus isMergeQueueEnabled viewerCanMergeAsAdmin
+      headRefOid baseRefName reviewDecision
+      reviewThreads(first:100){ totalCount nodes{ isResolved } }
+      signatures: commits(last:100){ nodes{ commit{ signature{ isValid } } } }
+      commits(last:1){
+        nodes{ commit{ statusCheckRollup{ contexts(first:100){ pageInfo{ hasNextPage } nodes{
+          __typename
+          ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$number) }
+          ... on StatusContext { context state isRequired(pullRequestNumber:$number) }
+        }}}}}
+      }
+      baseRef{
+        branchProtectionRule{
+          requiresCommitSignatures requiresCodeOwnerReviews requiresConversationResolution
+          requiresLinearHistory requiresDeployments requireLastPushApproval lockBranch restrictsPushes
+          requiresStatusChecks requiresStrictStatusChecks requiredStatusCheckContexts
+        }
+        rules(first:100){ pageInfo{ hasNextPage } nodes{ type parameters{
+          __typename
+          ... on PullRequestParameters { requireCodeOwnerReview requiredReviewThreadResolution requireLastPushApproval }
+          ... on RequiredStatusChecksParameters { strictRequiredStatusChecksPolicy requiredStatusChecks{ context } }
+        } } }
+      }
+    }
   }
 }";
 

@@ -16,6 +16,7 @@ use yarvis_forge::github::{ClientError, GithubClient, ReviewEvent, review_extern
 use yarvis_forge::types::pr::{DiffSide, MergeMethod, NewComment, PrRef};
 
 use super::config::{GithubPrConfig, get_github_pr_config, save_github_pr_config};
+use super::merge_bypass::BypassOffer;
 use super::merge_queue::QueueEntry;
 use super::reviewing::{ReviewingError, get_reviewing_list};
 use super::service::{self, StarInput};
@@ -61,6 +62,10 @@ pub fn router() -> Router<AppState> {
         .route("/pr/{owner}/{repo}/{number}/ready", post(mark_ready))
         .route("/pr/{owner}/{repo}/{number}/reviews", post(submit_review))
         .route("/pr/{owner}/{repo}/{number}/merge", post(merge))
+        .route(
+            "/pr/{owner}/{repo}/{number}/merge-bypass",
+            get(merge_bypass).post(merge_past_rules),
+        )
         .route("/pr/{owner}/{repo}/{number}/close", post(close))
         .route(
             "/pr/{owner}/{repo}/{number}/auto-merge",
@@ -590,6 +595,8 @@ async fn refuse_factory_merge(
 }
 
 /// Merges the PR now with the given strategy, a merge commit by default.
+/// GitHub merges past branch rules without saying so when the viewer may, so
+/// a PR they block is refused here: only [`merge_past_rules`] skips them.
 async fn merge(
     State(state): State<AppState>,
     path: PrPath,
@@ -604,8 +611,82 @@ async fn merge(
         let merge = merge_body(&body)?;
         refuse_factory_merge(&state, device.as_ref().map(|d| &d.0), &pr, &merge.head_sha).await?;
         let db = db(&state)?;
+        if BypassOffer::read(&gh, &pr.owner, &pr.repo, pr.number)
+            .await?
+            .is_some()
+        {
+            return Err(ApiError::conflict(
+                "Branch rules block this pull request. Reload it to see what they are waiting for.",
+            )
+            .into());
+        }
         let strategy = merge.method.unwrap_or(MergeMethod::Merge);
-        merge_and_record(&gh, &db, &pr, strategy, &merge.head_sha).await?;
+        merge_and_record(&gh, &db, &pr, strategy, &merge.head_sha, false).await?;
+        Ok(ok())
+    }
+    .await;
+    logged(&method, &uri, result)
+}
+
+const NO_BYPASS: &str = "GitHub isn't offering to merge this pull request past its branch rules. \
+                         Reload it to see where it stands.";
+
+/// What merging the PR past its branch rules would skip, for the confirmation.
+async fn merge_bypass(
+    State(state): State<AppState>,
+    path: PrPath,
+    method: Method,
+    uri: Uri,
+) -> Response {
+    let result = async {
+        let gh = client(&state).await?;
+        let pr = pr_from(path)?;
+        let offer = BypassOffer::read(&gh, &pr.owner, &pr.repo, pr.number)
+            .await?
+            .ok_or_else(|| ApiError::conflict(NO_BYPASS))?;
+        Ok(Json(offer).into_response())
+    }
+    .await;
+    logged(&method, &uri, result)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MergePastRulesBody {
+    method: MergeMethod,
+    head_sha: String,
+    /// The rules the confirmation named, as [`merge_bypass`] worded them.
+    rules: Vec<String>,
+}
+
+/// Merges the PR past its branch rules. Only the user's own click may do
+/// this, so it has no agent tool and nothing else in the server calls it.
+/// GitHub is read again first: the merge goes ahead only at the commit the
+/// user saw, and only if it skips nothing the confirmation didn't name.
+async fn merge_past_rules(
+    State(state): State<AppState>,
+    path: PrPath,
+    method: Method,
+    uri: Uri,
+    device: Option<Extension<DeviceContext>>,
+    body: Bytes,
+) -> Response {
+    let result = async {
+        let gh = client(&state).await?;
+        let pr = pr_from(path)?;
+        let merge: MergePastRulesBody = json_body(&body)?;
+        if !FULL_SHA.is_match(&merge.head_sha) {
+            return Err(ApiError::bad_request("expected a commit sha").into());
+        }
+        refuse_factory_merge(&state, device.as_ref().map(|d| &d.0), &pr, &merge.head_sha).await?;
+        let db = db(&state)?;
+        let offer = BypassOffer::read(&gh, &pr.owner, &pr.repo, pr.number)
+            .await?
+            .ok_or_else(|| ApiError::conflict(NO_BYPASS))?;
+        offer
+            .check_confirmed(&merge.head_sha, &merge.rules)
+            .map_err(ApiError::conflict)?;
+        merge_and_record(&gh, &db, &pr, merge.method, &merge.head_sha, true).await?;
         Ok(ok())
     }
     .await;
@@ -654,19 +735,23 @@ async fn close(
 }
 
 /// Merges a PR pinned to `head_sha` and records it, as every merge from the
-/// PRs page does.
+/// PRs page does. `past_rules` marks in the event that branch rules were skipped.
 async fn merge_and_record(
     gh: &GithubClient,
     db: &PgPool,
     pr: &Pr,
     strategy: MergeMethod,
     head_sha: &str,
+    past_rules: bool,
 ) -> Result<(), ClientError> {
     gh.merge_pull_request(&pr.owner, &pr.repo, pr.number, strategy, head_sha)
         .await?;
     let pr_ref = pr.pr_ref();
     retire_guide(db, &pr_ref).await;
-    let payload = json!({ "ref": pr_ref.key(), "method": method_name(strategy) });
+    let mut payload = json!({ "ref": pr_ref.key(), "method": method_name(strategy) });
+    if past_rules {
+        payload["pastBranchRules"] = json!(true);
+    }
     emit(db, EventType::PrMerged, payload, None).await;
     Ok(())
 }
@@ -800,7 +885,7 @@ async fn merge_queue_merge(
                 outcome = Err(blocker.label);
             }
             let outcome = match outcome {
-                Ok(strategy) => merge_and_record(&gh, &db, &pr, strategy, &head_sha)
+                Ok(strategy) => merge_and_record(&gh, &db, &pr, strategy, &head_sha, false)
                     .await
                     .map_err(|e| match e {
                         ClientError::Github(e) => e.explanation,

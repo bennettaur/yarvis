@@ -3,6 +3,7 @@ import { refApiPath } from "./ref";
 import type {
   GhFilter,
   GhPrConfig,
+  MergeBypassOffer,
   MergeMethod,
   MergeQueue,
   MergeQueueEntry,
@@ -199,6 +200,17 @@ export const ghSubmitReview = (
 // branch has moved past it.
 export const ghMergePr = (ref: PrRef, method: MergeMethod, headSha: string) =>
   send<{ ok: boolean }>(`${refApiPath(ref)}/merge`, "POST", { method, headSha });
+
+export const ghMergeBypass = (ref: PrRef) =>
+  get<MergeBypassOffer>(`${refApiPath(ref)}/merge-bypass`);
+
+// `rules` are the lines the user confirmed; the server refuses to skip any other.
+export const ghMergePastRules = (
+  ref: PrRef,
+  method: MergeMethod,
+  headSha: string,
+  rules: string[],
+) => send<{ ok: boolean }>(`${refApiPath(ref)}/merge-bypass`, "POST", { method, headSha, rules });
 
 export const ghEnableAutoMerge = (ref: PrRef, method: MergeMethod, headSha: string) =>
   send<{ ok: boolean }>(`${refApiPath(ref)}/auto-merge`, "POST", { method, headSha });

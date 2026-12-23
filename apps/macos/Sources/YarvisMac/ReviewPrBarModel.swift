@@ -158,6 +158,33 @@ final class ReviewPrBarModel {
 
     func enableAutoMerge(_ method: MergeMethod) { askToMerge(.enableAutoMerge, method) }
 
+    /// Reads which rules the merge would skip, then asks, naming each.
+    func mergePastRules(_ method: MergeMethod) {
+        guard let pr = source, !busy else { return }
+        switch resolveMergePin(head: pr.mergePin.head, refusal: pr.mergePin.refusal) {
+        case .refused(let reason):
+            actionError = reason
+        case .pinned(let head):
+            busy = true
+            actionError = nil
+            let ref = pr.ref
+            Task { [client] in
+                defer { busy = false }
+                do {
+                    let offer = try await client.mergeBypass(ref)
+                    guard !stopped else { return }
+                    if let refusal = bypassRefusal(offer, head: head) {
+                        actionError = refusal
+                    } else {
+                        pendingMerge = PendingMerge(op: .mergePastRules(offer.rules), method: method, head: head)
+                    }
+                } catch {
+                    actionError = error.localizedDescription
+                }
+            }
+        }
+    }
+
     /// Pins the commit on screen and asks first; with none to pin to it
     /// shows why instead.
     private func askToMerge(_ op: MergeOperation, _ method: MergeMethod) {
@@ -183,6 +210,8 @@ final class ReviewPrBarModel {
         switch pending.op {
         case .merge: try await client.mergePr(ref, method: pending.method, headSha: pending.head)
         case .enableAutoMerge: try await client.enableAutoMerge(ref, method: pending.method, headSha: pending.head)
+        case .mergePastRules(let rules):
+            try await client.mergePastRules(ref, method: pending.method, headSha: pending.head, rules: rules)
         }
         pr.loadDetail(force: true)
         pr.loadStack(force: true)
