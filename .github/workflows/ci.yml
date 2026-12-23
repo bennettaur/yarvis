@@ -357,7 +357,7 @@ jobs:
         run: cargo test --workspace --doc
 
   server-test:
-    name: Server tests (${{ matrix.shard }}/3)
+    name: Server tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, server-build]
     if: ${{ !cancelled() && needs.server-build.result == 'success' }}
     runs-on: ubuntu-latest
@@ -365,6 +365,7 @@ jobs:
       # Report every failure, not only the first job's.
       fail-fast: false
       matrix:
+        # A fourth job would finish 30 seconds sooner for 2 more runner minutes.
         shard: [1, 2, 3]
     # The server keeps its state in Postgres; each test gets its own database.
     services:
@@ -414,11 +415,11 @@ jobs:
       - name: cargo nextest
         env:
           BASE: ${{ needs.changes.outputs.base }}
-          SHARD: ${{ matrix.shard }}
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
           if [ -n "$BASE" ]; then git fetch --no-tags --depth=1 origin "$BASE" || true; fi
           bun run scripts/affected-tests.ts server --base "$BASE" \
-            --archive "$RUNNER_TEMP/server-tests.tar.zst" --partition "slice:$SHARD/3"
+            --archive "$RUNNER_TEMP/server-tests.tar.zst" --partition "slice:$SHARD"
 
   # One result for the server jobs above, so a required check needs only this
   # name however many jobs the tests are split over.
