@@ -1145,8 +1145,7 @@ get a PR ready.
 
 **The review stream.** Review prep keeps at most five PRs (by default) ready
 for you, or being prepared, at once, so you get a steady stream rather than a
-pile. The number is `maxReady` in the `reviewPrep` section of
-`~/.yarvis/settings.json`. Further PRs go into a backlog, oldest first, and
+pile. Change the number in Settings → PR review → Review prep. Further PRs go into a backlog, oldest first, and
 get no workspace until their turn. The backlog is kept in the database, so it
 survives a restart.
 

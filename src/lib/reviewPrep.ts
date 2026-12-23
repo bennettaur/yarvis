@@ -21,3 +21,27 @@ export async function getReviewStream(): Promise<ReviewStream> {
   await ensureOk(res, "load the review stream");
   return res.json();
 }
+
+/** The part of review prep's settings the page can change. */
+export interface ReviewPrepConfig {
+  maxReady: number;
+}
+
+/** The server's limit on `maxReady`, `MAX_READY` in `review_prep/config.rs`. */
+export const MAX_READY_LIMIT = 50;
+
+export async function getReviewPrepConfig(): Promise<ReviewPrepConfig> {
+  const res = await sidecarFetch("/api/review-prep/config");
+  await ensureOk(res, "review prep settings");
+  return res.json();
+}
+
+export async function saveReviewPrepConfig(config: ReviewPrepConfig): Promise<ReviewPrepConfig> {
+  const res = await sidecarFetch("/api/review-prep/config", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ maxReady: config.maxReady }),
+  });
+  await ensureOk(res, "save review prep settings");
+  return res.json();
+}
