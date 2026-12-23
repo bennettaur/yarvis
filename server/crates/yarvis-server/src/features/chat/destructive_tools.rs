@@ -72,12 +72,6 @@ pub fn not_bare_compact(args: &Value) -> bool {
     !(command == "compact" && rest.is_empty())
 }
 
-/// An `update_diagram` call that may change what is already drawn. One
-/// marked `addOnly` can't, so it skips the prompt the way an append does.
-pub fn changes_diagram(args: &Value) -> bool {
-    args.get("addOnly") != Some(&Value::Bool(true)) || args.get("title").is_some()
-}
-
 /// A boolean argument the model set to true.
 pub fn flag_set(args: &Value, name: &str) -> bool {
     args.get(name) == Some(&Value::Bool(true))
@@ -157,12 +151,5 @@ mod tests {
         assert!(!rewrites_artifact(&json!({ "id": "a", "append": "more" })));
         assert!(rewrites_artifact(&json!({ "id": "a", "content": "new" })));
         assert!(rewrites_artifact(&json!({ "id": "a", "title": "t" })));
-    }
-
-    #[test]
-    fn only_an_add_only_diagram_update_without_a_title_skips_the_prompt() {
-        assert!(!changes_diagram(&json!({ "addOnly": true })));
-        assert!(changes_diagram(&json!({ "addOnly": true, "title": "x" })));
-        assert!(changes_diagram(&json!({})));
     }
 }

@@ -18,7 +18,7 @@ The app is laid out like the web UI: a sidebar with every page in the
 web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
 Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Voice and
 Agent Field), Dashboard and Settings at the bottom, and the attention
-bell as a panel.
+bar on the right, opened from the toolbar bell.
 `AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
 returns nothing while a client exists, and `connect` stops the old
 connection's sockets and tasks before replacing its models. The shortcut
@@ -208,9 +208,10 @@ Native:
   the last status for the port but labels it Unknown and holds back Use
   for voice (`SpeechServerCheck`), so a server that died doesn't stay
   Running. The web page keeps showing the last status.
-  Voice in chat (the mic,
-  Speak replies, Continuous and the turn detector socket) is still web
-  only.
+  The microphone picked in Settings → Voice is kept in `UserDefaults`
+  (`Microphones.swift`), not on the server.
+  Voice in chat (the mic, Speak replies, Continuous and the turn detector
+  socket) is still web only.
 - Agent Field: the visualizer and its chiptune, from the
   `/api/activity/stream` SSE. `AgentField` in `YarvisClient` is
   `components/field/engine.ts` ported: the simulation, the step
@@ -258,7 +259,8 @@ Native:
   (`WipAPI.swift`); its PR and issue rows open natively through
   `prRef(navTarget:)` and `issueSeed(navTarget:title:)`. New attention items
   and approvals post a macOS notification when the app runs as `Yarvis.app`,
-  threaded by `attentionNotificationThread`; `NotificationClicks` (a
+  threaded by `attentionNotificationThread`, and show in the window while the
+  attention bar is collapsed (`AttentionToasts`, `wantsAttentionToast`); `NotificationClicks` (a
   `UNUserNotificationCenterDelegate`) hands a click to
   `routeNotificationTap`, which opens the item, answers a still-pending
   approval, or holds the click until the first load, and a notification is removed once its id leaves

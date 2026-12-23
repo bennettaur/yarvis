@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { NO_SPEECH_MESSAGE, openMicrophone } from "./microphone";
 
 /**
  * Microphone capture for push-to-talk: one utterance in, one audio blob out.
@@ -30,6 +31,8 @@ export interface VoiceRecorder {
   recording: boolean;
   /** Recent loudness, 0..1, for a mic meter. */
   level: number;
+  /** Name of the microphone being recorded, when the browser gives one. */
+  microphone: string | null;
   error: string | null;
   /** Opens the mic. Resolves false when it could not start, or was already open. */
   start: () => Promise<boolean>;
@@ -40,6 +43,8 @@ export interface VoiceRecorder {
 export interface VoiceRecorderOptions {
   /** Receives the finished utterance. Not called for an empty recording. */
   onUtterance: (audio: Blob) => void;
+  /** Runs after every recording ends, including one that was dropped or failed. */
+  onEnd?: () => void;
   /**
    * Longest one recording may run. Callers use the default; it is settable so a
    * test can reach the cap without waiting a real minute.
@@ -52,10 +57,12 @@ type EndReason = "user" | "cap" | "discard";
 
 export function useVoiceRecorder({
   onUtterance,
+  onEnd,
   maxUtteranceMs = MAX_UTTERANCE_MS,
 }: VoiceRecorderOptions): VoiceRecorder {
   const [recording, setRecording] = useState(false);
   const [level, setLevel] = useState(0);
+  const [microphone, setMicrophone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -79,6 +86,8 @@ export function useVoiceRecorder({
   // sees the current handler and cap rather than the ones it started with.
   const onUtteranceRef = useRef(onUtterance);
   onUtteranceRef.current = onUtterance;
+  const onEndRef = useRef(onEnd);
+  onEndRef.current = onEnd;
   const maxUtteranceMsRef = useRef(maxUtteranceMs);
   maxUtteranceMsRef.current = maxUtteranceMs;
 
@@ -90,11 +99,19 @@ export function useVoiceRecorder({
     }
     audioContextRef.current?.close().catch(() => {});
     audioContextRef.current = null;
+    // Stopping the tracks below makes the browser end the recorder by itself,
+    // which would deliver a recording this teardown is meant to drop.
+    if (recorderRef.current) {
+      recorderRef.current.ondataavailable = null;
+      recorderRef.current.onstop = null;
+      recorderRef.current.onerror = null;
+    }
     for (const track of streamRef.current?.getTracks() ?? []) track.stop();
     streamRef.current = null;
     recorderRef.current = null;
     startingRef.current = false;
     setLevel(0);
+    setMicrophone(null);
     setRecording(false);
   }, []);
 
@@ -124,9 +141,7 @@ export function useVoiceRecorder({
 
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      stream = await openMicrophone();
     } catch (e) {
       startingRef.current = false;
       setError(
@@ -166,13 +181,14 @@ export function useVoiceRecorder({
       // assistant. Sending that is a minute of ambient audio uploaded to a third
       // party for nothing, so an utterance with no speech in it is only
       // delivered when the user themselves ended it.
-      if (reason === "discard") return;
-      if (reason !== "user" && !heard) return;
-      if (blob.size > 0) onUtteranceRef.current(blob);
+      if (reason === "cap" && !heard) setError(NO_SPEECH_MESSAGE);
+      else if (reason !== "discard" && blob.size > 0) onUtteranceRef.current(blob);
+      onEndRef.current?.();
     };
     recorder.onerror = () => {
       setError("recording failed");
       teardown();
+      onEndRef.current?.();
     };
 
     const audioContext = new AudioContext();
@@ -199,6 +215,7 @@ export function useVoiceRecorder({
     }, LEVEL_INTERVAL_MS);
 
     recorder.start(LEVEL_INTERVAL_MS);
+    setMicrophone(stream.getTracks()[0]?.label || null);
     setRecording(true);
     return true;
   }, [endRecording, teardown]);
@@ -207,5 +224,5 @@ export function useVoiceRecorder({
   // an unmount mid-recording drops it rather than stopping cleanly.
   useEffect(() => teardown, [teardown]);
 
-  return { recording, level, error, start, stop };
+  return { recording, level, microphone, error, start, stop };
 }

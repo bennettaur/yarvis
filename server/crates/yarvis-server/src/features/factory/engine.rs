@@ -394,19 +394,22 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
         if !set_workspace(db, run.id, workspace.id).await? {
             return Ok(false);
         }
-        upsert_link(
-            db,
-            &UpsertLinkInput {
-                provider: "github".into(),
-                source_key,
-                external_id: run.source_number.to_string(),
-                title: Some(run.source_title.clone()),
-                url: Some(run.source_url.clone()),
-                workspace_id: workspace.id,
-                local_status: None,
-            },
-        )
-        .await?;
+        // A description has no tracker issue to link.
+        if let (Some(number), Some(url)) = (run.source_number, run.source_url.as_deref()) {
+            upsert_link(
+                db,
+                &UpsertLinkInput {
+                    provider: "github".into(),
+                    source_key,
+                    external_id: number.to_string(),
+                    title: Some(run.source_title.clone()),
+                    url: Some(url.to_string()),
+                    workspace_id: workspace.id,
+                    local_status: None,
+                },
+            )
+            .await?;
+        }
         record_event(db, run.id, "building", Some(&workspace.id.to_string())).await?;
         Ok::<_, sqlx::Error>(true)
     }
@@ -473,7 +476,7 @@ impl CriteriaTrust {
 /// The PR stays a draft because the user reviews every factory PR. The
 /// session reports through the factory's MCP tools; a linked PR still
 /// finishes a build whose session never reports.
-fn builder_steps(number: i32, trust: CriteriaTrust, identity: GithubIdentity) -> String {
+fn builder_steps(number: Option<i32>, trust: CriteriaTrust, identity: GithubIdentity) -> String {
     let first = match trust {
         CriteriaTrust::Approved => {
             "1. Read the acceptance criteria above. Your change has to satisfy each
@@ -497,6 +500,8 @@ fn builder_steps(number: i32, trust: CriteriaTrust, identity: GithubIdentity) ->
     } else {
         "lists each acceptance criterion with how the change meets it"
     };
+    // A description has no issue for the PR to close.
+    let closes = number.map_or(String::new(), |n| format!("says `Closes #{n}` and "));
     if identity == GithubIdentity::App {
         return format!(
             "\
@@ -531,7 +536,7 @@ Carry this through to step 6 in this session.
 2. Implement the change, with tests where the repo has them.
 3. Run the repo's lint, type and test checks for what you touched.
 4. Commit, push the branch and open a draft pull request. Its description
-   says `Closes #{number}` and {listed}.
+   {closes}{listed}.
 5. Record the PR with the Yarvis MCP tool `link_pull_request`.
 {BRIEF_REPORTING}
 
@@ -612,13 +617,7 @@ Title: {title}
 {body}
 
 {criteria}{steps}",
-        heading = ticket_heading(
-            &run.repo_owner,
-            &run.repo_name,
-            run.source_number,
-            &run.source_url,
-            run.queued_by == "feeder",
-        ),
+        heading = ticket_heading(run),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),

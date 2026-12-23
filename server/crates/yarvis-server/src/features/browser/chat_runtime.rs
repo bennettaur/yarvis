@@ -79,6 +79,9 @@ pub struct PanelTurn {
     pub budget: ChatConfig,
     pub session_id: Uuid,
     pub message: String,
+    /// `Browser` for a typed message, `Meeting` for captured speech. Either
+    /// marks the turn as unreviewed, since it carries other people's words.
+    pub source: MessageSource,
     /// The tab beside the panel (`describe_tab`), sent as screen context.
     pub context: Option<String>,
     pub server_names: HashMap<String, String>,
@@ -125,10 +128,8 @@ pub enum PanelEvent {
 pub fn start_turn(state: &AppState, turn: PanelTurn) -> BoxStream<'static, PanelEvent> {
     let mut params = AgentTurnParams::new(state.clone(), turn.model, turn.session_id, turn.message);
     params.context = turn.context;
-    // The source marks the turn as unreviewed, since the tab's page-written
-    // text comes with it.
     params.user_metadata = Some(ChatMessageMetadata {
-        source: Some(MessageSource::Browser),
+        source: Some(turn.source),
         ..ChatMessageMetadata::default()
     });
     params.server_names = turn.server_names;

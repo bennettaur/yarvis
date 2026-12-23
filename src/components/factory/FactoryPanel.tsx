@@ -117,7 +117,10 @@ export default function FactoryPanel({
 
   const [lineId, setLineId] = useState("");
   const [repoId, setRepoId] = useState("");
+  const [kind, setKind] = useState<"issue" | "description">("issue");
   const [number, setNumber] = useState("");
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -156,13 +159,13 @@ export default function FactoryPanel({
   const queue = () =>
     act(async () => {
       if (!chosenLine) return;
-      await enqueueFactoryRun({
-        lineId: chosenLine.id,
-        repoId: chosenRepo,
-        number: Number(number),
-      });
+      const source = kind === "issue" ? { number: Number(number) } : { title, description };
+      await enqueueFactoryRun({ lineId: chosenLine.id, repoId: chosenRepo, ...source });
       setNumber("");
+      setTitle("");
+      setDescription("");
     });
+  const canQueue = kind === "issue" ? number !== "" : title.trim() !== "";
 
   const setConfig = (next: FactoryConfig) =>
     act(async () => {
@@ -223,10 +226,11 @@ export default function FactoryPanel({
       <ShapingSection onOpen={setOpenShapingId} />
 
       <p className="text-sm text-zinc-500">
-        Queue a GitHub issue and the factory builds it: a planner writes acceptance criteria, your
-        line approves them or asks you to, then a builder writes the code in a workspace of its own
-        and opens a draft PR. A PR reviewer checks it against the criteria and sends fixes back,
-        then a ship stream carries it. It stays a draft until you mark it ready, and you merge it.
+        Queue a GitHub issue, or describe work that has no issue, and the factory builds it: a
+        planner writes acceptance criteria, your line approves them or asks you to, then a builder
+        writes the code in a workspace of its own and opens a draft PR. A PR reviewer checks it
+        against the criteria and sends fixes back, then a ship stream carries it. It stays a draft
+        until you mark it ready, and you merge it.
         {config?.paused ? " Paused: queued tickets wait until you resume." : ""}
       </p>
 
@@ -290,22 +294,62 @@ export default function FactoryPanel({
           </select>
         </label>
         <label className="flex flex-col gap-1 text-xs text-zinc-400">
-          Issue number
-          <input
-            inputMode="numeric"
-            className="w-28 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-100"
-            value={number}
-            onChange={(e) => setNumber(e.target.value.replace(/\D/g, ""))}
-            placeholder="123"
-          />
+          Ticket
+          <select
+            className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-100"
+            value={kind}
+            onChange={(e) => setKind(e.target.value === "description" ? "description" : "issue")}
+          >
+            <option value="issue">GitHub issue</option>
+            <option value="description">Description</option>
+          </select>
         </label>
+        {kind === "issue" ? (
+          <label className="flex flex-col gap-1 text-xs text-zinc-400">
+            Issue number
+            <input
+              inputMode="numeric"
+              className="w-28 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-100"
+              value={number}
+              onChange={(e) => setNumber(e.target.value.replace(/\D/g, ""))}
+              placeholder="123"
+            />
+          </label>
+        ) : (
+          <label className="flex min-w-48 flex-1 flex-col gap-1 text-xs text-zinc-400">
+            Title
+            <input
+              className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-100"
+              value={title}
+              maxLength={256}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="What to build"
+            />
+          </label>
+        )}
         <button
           type="submit"
           className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm text-white hover:bg-indigo-500 disabled:opacity-50"
-          disabled={busy || !chosenLine || !chosenRepo || !number}
+          disabled={busy || !chosenLine || !chosenRepo || !canQueue}
         >
           Queue
         </button>
+        {kind === "description" ? (
+          <label className="flex basis-full flex-col gap-1 text-xs text-zinc-400">
+            Description
+            <textarea
+              className="min-h-24 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-100"
+              value={description}
+              maxLength={65536}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="What it should do, and how you'll know it works"
+            />
+            <span className="text-zinc-500">
+              On a repo that isn't private, the title and the plan written from it are public once
+              the PR opens.
+            </span>
+          </label>
+        ) : null}
       </form>
 
       <FactoryRequests onAnswered={refresh} />

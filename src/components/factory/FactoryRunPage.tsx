@@ -21,6 +21,7 @@ import {
   type RefineVerdict,
   setFactoryRunPaused,
   tellFactoryRun,
+  ticketRef,
 } from "../../lib/factory";
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import { useCachedResource } from "../../lib/resourceCache";
@@ -584,14 +585,20 @@ export default function FactoryRunPage({
           {paused ? (
             <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-amber-300">Paused</span>
           ) : null}
-          <a
-            href={run.sourceUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="text-zinc-500 hover:text-zinc-300"
-          >
-            {run.repoOwner}/{run.repoName}#{run.sourceNumber}
-          </a>
+          {run.sourceKind === "github_issue" && run.sourceUrl ? (
+            <a
+              href={run.sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-zinc-500 hover:text-zinc-300"
+            >
+              {run.repoOwner}/{run.repoName}#{run.sourceNumber}
+            </a>
+          ) : (
+            <span className="text-zinc-500">
+              {run.repoOwner}/{ticketRef(run)}
+            </span>
+          )}
           {run.lineName ? (
             <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">{run.lineName}</span>
           ) : null}

@@ -1,7 +1,7 @@
 import SwiftUI
 import YarvisClient
 
-/// Settings → Work in progress: which sources feed the attention panel's
+/// Settings → Work in progress: which sources feed the attention bar's
 /// "In progress" list, and the GitHub issue labels behind its labeled-issues source.
 struct SettingsWipTab: View {
     let client: YarvisClient
@@ -30,7 +30,7 @@ struct SettingsWipTab: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 8) {
                 SettingsSectionHeader(title: "Sources",
-                                      blurb: "Which streams feed the \"In progress\" list in the attention panel.")
+                                      blurb: "Which streams feed the \"In progress\" list in the attention bar.")
                 ForEach(WipConfig.sourceFields, id: \.label) { field in
                     Toggle(isOn: Binding(get: { config.sources[keyPath: field.key] }, set: { on in
                         var next = config

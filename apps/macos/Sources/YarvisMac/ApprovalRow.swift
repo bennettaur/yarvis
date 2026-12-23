@@ -5,6 +5,9 @@ import YarvisClient
 /// a while, as on the web's approvals list.
 struct ApprovalRow: View {
     let approval: Approval
+    /// Every approval listed with this one. When one goes, the rows below move
+    /// up, so all of them ignore clicks again.
+    let listed: [Approval]
     let answer: (_ approve: Bool, _ allowForSecs: Int?) -> Void
     @State private var typedMinutes = ""
 
@@ -19,7 +22,7 @@ struct ApprovalRow: View {
                 Spacer()
                 Button("Approve") { answer(true, nil) }.buttonStyle(.borderedProminent)
             }
-            .armedAfterAppearing(id: approval.id)
+            .armedAfterAppearing(id: listed.map(\.id).joined(separator: " "))
             let maxMinutes = SigningGrant.maxMinutes(for: approval)
             if maxMinutes >= 1 {
                 let customSecs = SigningGrant.customSecs(typedMinutes, for: approval)
@@ -40,7 +43,7 @@ struct ApprovalRow: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .armedAfterAppearing(id: approval.id)
+                .armedAfterAppearing(id: listed.map(\.id).joined(separator: " "))
             }
         }
     }

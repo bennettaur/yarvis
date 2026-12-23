@@ -94,7 +94,7 @@ Boards**.
 | **Filters** | Your saved searches, written in GitHub search syntax, for example `is:open is:issue label:bug` |
 
 Star an issue to keep it close at hand. Starred issues also feed the
-**In progress** list in the attention panel (the bell in the top bar). Choose
+**In progress** list in the attention bar (the bell in the top bar). Choose
 what feeds that list under **Settings → Work in progress**.
 
 ### JIRA

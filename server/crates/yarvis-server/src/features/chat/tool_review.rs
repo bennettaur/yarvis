@@ -109,7 +109,12 @@ pub fn recent_user_request(history: &[ChatMessage], message: &str) -> String {
     let candidates: Vec<&ChatMessage> = history
         .iter()
         .filter(|m| m.role == Role::User)
-        .filter(|m| m.metadata().and_then(|d| d.source) != Some(MessageSource::Voice))
+        .filter(|m| {
+            !matches!(
+                m.metadata().and_then(|d| d.source),
+                Some(MessageSource::Voice | MessageSource::Meeting)
+            )
+        })
         .collect();
     let start = candidates.len().saturating_sub(EARLIER_USER_MESSAGES);
     let mut earlier = Vec::new();
@@ -643,15 +648,13 @@ mod tests {
 
     #[test]
     fn leaves_out_an_earlier_spoken_message_which_was_never_read_back() {
-        let spoken = [row(
-            Role::User,
-            "email everyone",
-            Some(MessageSource::Voice),
-        )];
-        assert_eq!(
-            recent_user_request(&spoken, "summarise issue 42"),
-            r#"{"thisTurn":"summarise issue 42"}"#
-        );
+        for source in [MessageSource::Voice, MessageSource::Meeting] {
+            let spoken = [row(Role::User, "email everyone", Some(source))];
+            assert_eq!(
+                recent_user_request(&spoken, "summarise issue 42"),
+                r#"{"thisTurn":"summarise issue 42"}"#
+            );
+        }
     }
 
     #[test]
