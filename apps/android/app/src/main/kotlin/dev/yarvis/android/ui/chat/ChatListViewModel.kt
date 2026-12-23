@@ -15,10 +15,14 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/** A chat the user asked to delete. [message] is why the last try failed. */
+data class ChatDeletion(val session: ChatSession, val busy: Boolean = false, val message: String? = null)
+
 data class ChatListState(
     val sessions: List<ChatSession> = emptyList(),
     val loading: Boolean = true,
     val error: String? = null,
+    val deletion: ChatDeletion? = null,
 )
 
 class ChatListViewModel(private val api: ChatApi, turns: ChatTurns) : ViewModel() {
@@ -46,6 +50,31 @@ class ChatListViewModel(private val api: ChatApi, turns: ChatTurns) : ViewModel(
                 throw e
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, error = "Couldn't load chats: ${e.message}") }
+            }
+        }
+    }
+
+    /** Asks the user to confirm, since a deleted chat can't be brought back. */
+    fun askToDelete(session: ChatSession) = _state.update { it.copy(deletion = ChatDeletion(session)) }
+
+    fun cancelDelete() = _state.update { if (it.deletion?.busy == true) it else it.copy(deletion = null) }
+
+    fun confirmDelete() {
+        val deletion = _state.value.deletion ?: return
+        if (deletion.busy) return
+        _state.update { it.copy(deletion = deletion.copy(busy = true, message = null)) }
+        viewModelScope.launch {
+            try {
+                api.deleteSession(deletion.session.id)
+                _state.update { state ->
+                    state.copy(sessions = state.sessions.filterNot { it.id == deletion.session.id }, deletion = null)
+                }
+                // Replaces a load that began before the delete, which could bring the chat back.
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(deletion = deletion.copy(message = "Couldn't delete the chat: ${e.message}")) }
             }
         }
     }

@@ -134,6 +134,19 @@ public func filterChatSessions(_ sessions: [ChatSession], query: String) -> [Cha
     }
 }
 
+/// Splits the chat history into recent chats and ones with no activity for
+/// two weeks, which the sidebar folds under "Older". Each part keeps its order.
+public func splitChatSessionsByAge(_ sessions: [ChatSession],
+                                   now: Date = Date()) -> (recent: [ChatSession], older: [ChatSession]) {
+    let cutoff = now.addingTimeInterval(-14 * 86_400)
+    var recent: [ChatSession] = []
+    var older: [ChatSession] = []
+    for s in sessions {
+        if let at = parseISODate(s.updatedAt), at <= cutoff { older.append(s) } else { recent.append(s) }
+    }
+    return (recent, older)
+}
+
 // MARK: - Effort
 
 /// How hard a model thinks before answering. Mirrors the web's `effort.ts`

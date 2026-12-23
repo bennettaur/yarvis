@@ -35,7 +35,7 @@ use super::builtin_tools::builtin_tool_families;
 use super::compaction::{CompactParams, compact_session, select_replay, summary_message};
 use super::config::ChatConfig;
 use super::meeting::{is_meeting, meeting_model_message};
-use super::service::{ChatMessage, NewMessage, Role, add_message, get_messages};
+use super::service::{ChatMessage, NewMessage, Role, add_message, get_messages, get_session};
 use super::system_prompt::system_prompt;
 use super::tool_family::{
     AttentionState, ScheduledTaskOrigin, ScheduledTaskTurnContext, ToolDeps, ToolFamily,
@@ -232,12 +232,14 @@ const EVENT_BUFFER: usize = 64;
 pub fn run_agent_turn(params: AgentTurnParams) -> AgentTurn {
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
     let cancel = params.cancel.clone();
+    let running = params.state.running_turns.start(params.session_id);
     let source = params
         .user_metadata
         .as_ref()
         .and_then(|m| m.source)
         .map_or("chat".to_string(), source_name);
     tokio::spawn(async move {
+        let _running = running;
         // The reader is watched from this task, so a panic drops every sender
         // and the reader's stream ends rather than waiting forever.
         let reader = tx.clone();
@@ -611,6 +613,14 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         provider_ctx,
     } = params;
 
+    // Another client may still show a chat that was deleted.
+    if get_session(db, session_id).await?.is_none() {
+        emit.send(AgentEvent::error(
+            "This chat was deleted. Start a new one to continue.",
+        ))
+        .await;
+        return Ok(());
+    }
     let mut history = get_messages(db, session_id).await?;
     // A failed turn stored its user message and nothing else, so retrying it
     // sends the same text again. Collapsed on the text, not a client flag, so

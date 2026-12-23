@@ -11,6 +11,8 @@ final class ChatModel {
 
     var sessions: [ChatSession] = []
     var sessionsError: String?
+    /// Why the last chat couldn't be deleted.
+    var deleteError: String?
     /// Why the provider list couldn't be read, shown by the model picker.
     var providersError: String?
     private(set) var providers: [ProviderInfo] = []
@@ -186,6 +188,24 @@ final class ChatModel {
     func sessionCreated(_ session: ChatSession, inTab tabId: String) {
         tabs.setSession(tabId, session.id)
         if !sessions.contains(where: { $0.id == session.id }) { sessions.insert(session, at: 0) }
+    }
+
+    /// Deletes a chat for good, once the user has confirmed. Its tab closes,
+    /// and an Omni Chat widget showing it starts afresh.
+    func delete(_ session: ChatSession) {
+        Task {
+            do {
+                try await client.deleteChatSession(id: session.id)
+            } catch {
+                deleteError = error.localizedDescription
+                return
+            }
+            sessions.removeAll { $0.id == session.id }
+            if let tab = tabId(showing: session.id) { close(tab) }
+            for thread in detachedThreads.values where thread.sessionId == session.id { thread.load(nil) }
+            // A list read that began before the delete could bring it back.
+            reloadSessions()
+        }
     }
 
     /// The server names a thread after its first turn, so the list is read

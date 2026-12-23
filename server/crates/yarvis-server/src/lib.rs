@@ -112,6 +112,8 @@ pub struct AppState {
     pub log_tail: features::logs::LogTail,
     pub tool_approvals: features::mcp::approvals::ToolApprovals,
     pub mounted_tools: features::mcp::mounted_tools::MountedTools,
+    /// Chats with a turn running, which can't be deleted.
+    pub running_turns: features::chat::running::RunningTurns,
     pub mcp: features::mcp::McpManager,
     pub questions: features::questions::State,
     pub attention_permissions: features::attention::permissions::PendingPermissions,
@@ -209,6 +211,7 @@ impl AppState {
             log_tail: Default::default(),
             tool_approvals: Default::default(),
             mounted_tools: Default::default(),
+            running_turns: Default::default(),
             mcp: Default::default(),
             questions: Default::default(),
             attention_permissions: Default::default(),

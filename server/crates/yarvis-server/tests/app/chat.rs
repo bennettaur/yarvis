@@ -2279,9 +2279,14 @@ mod agent {
 
 mod routes {
     use axum::http::StatusCode;
+    use futures_util::StreamExt;
     use serde_json::{Value, json};
+    use uuid::Uuid;
     use yarvis_llm::catalog::{ModelCapability, ModelInfo};
     use yarvis_llm::registry::CustomProviderApiKind;
+    use yarvis_llm::testing::{ScriptedModel, Step, text_part};
+    use yarvis_server::auth::Scope;
+    use yarvis_server::features::chat::agent::{AgentEvent, AgentTurnParams, run_agent_turn};
     use yarvis_server::features::chat::service::*;
     use yarvis_server::features::custom_providers::{CustomProviderInput, create_custom_provider};
     use yarvis_server::secret_blob::{SecretBlob, Store as SecretStore};
@@ -2289,6 +2294,7 @@ mod routes {
     use yarvis_server::settings::SettingsStore;
 
     use crate::common::features::Api;
+    use crate::common::until;
 
     /// An app on a fresh schema whose settings file and secrets store are its
     /// own, so no provider key is configured.
@@ -2676,6 +2682,170 @@ mod routes {
             .map(|m| m["role"].as_str().unwrap())
             .collect();
         assert_eq!(roles, ["user"]);
+    }
+
+    impl Env {
+        async fn delete(&self, session: &str) -> (StatusCode, Value) {
+            self.api
+                .call("DELETE", &format!("/api/chat/sessions/{session}"), None)
+                .await
+        }
+
+        async fn count(&self, sql: &'static str) -> i64 {
+            sqlx::query_scalar(sql)
+                .fetch_one(self.api.db())
+                .await
+                .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn deletes_a_chat_and_keeps_the_records_that_point_at_it() {
+        let env = env().await;
+        let (gone, kept) = (env.session().await, env.session().await);
+        for session in [&gone, &kept] {
+            let id: Uuid = session.parse().unwrap();
+            add_message(env.api.db(), NewMessage::new(id, Role::User, "hello"))
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO chat_scheduled_tasks (session_id, title, prompt, due_at)
+                 VALUES ($1, 't', 'p', now())",
+            )
+            .bind(id)
+            .execute(env.api.db())
+            .await
+            .unwrap();
+        }
+        let id: Uuid = gone.parse().unwrap();
+        for sql in [
+            "INSERT INTO tasks (title, scope, source_session_id) VALUES ('From the chat', 'daily', $1)",
+            "INSERT INTO telegram_chats (chat_id, active_session_id) VALUES (7, $1)",
+        ] {
+            sqlx::query(sql)
+                .bind(id)
+                .execute(env.api.db())
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(env.delete(&gone).await.0, StatusCode::NO_CONTENT);
+
+        let (_, listed) = env.api.get("/api/chat/sessions").await;
+        let ids: Vec<&str> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, [kept.as_str()]);
+        assert_eq!(env.count("SELECT count(*) FROM chat_messages").await, 1);
+        assert_eq!(
+            env.count("SELECT count(*) FROM chat_scheduled_tasks").await,
+            1
+        );
+        assert_eq!(
+            env.count("SELECT count(*) FROM tasks WHERE source_session_id IS NULL")
+                .await,
+            1
+        );
+        assert_eq!(
+            env.count("SELECT count(*) FROM telegram_chats WHERE active_session_id IS NULL")
+                .await,
+            1
+        );
+        // A second click, or another client that still lists it.
+        assert_eq!(env.delete(&gone).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(env.delete("not-a-uuid").await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn refuses_to_delete_a_heads_down_passs_chat() {
+        let env = env().await;
+        let hidden = create_session(env.api.db(), Some("Heads down"), true)
+            .await
+            .unwrap()
+            .id;
+        let visible = create_session(env.api.db(), Some("Pass"), false)
+            .await
+            .unwrap()
+            .id;
+        sqlx::query(
+            "WITH run AS (INSERT INTO heads_down_runs DEFAULT VALUES RETURNING id)
+             INSERT INTO heads_down_passes (run_id, chat_session_id) SELECT id, $1 FROM run",
+        )
+        .bind(visible)
+        .execute(env.api.db())
+        .await
+        .unwrap();
+        for id in [hidden, visible] {
+            let (status, body) = env.delete(&id.to_string()).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert!(body["error"].as_str().unwrap().contains("heads-down"));
+            assert!(get_session(env.api.db(), id).await.unwrap().is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn deletes_a_chat_only_once_its_turn_has_ended() {
+        let env = env().await;
+        let session = env.session().await;
+        let model = ScriptedModel::new(vec![Step::Hang(vec![text_part("half")])]);
+        let mut turn = run_agent_turn(AgentTurnParams::new(
+            env.api.state.clone(),
+            model,
+            session.parse().unwrap(),
+            "hi",
+        ));
+        assert!(matches!(turn.next().await, Some(AgentEvent::Delta { .. })));
+
+        let (status, body) = env.delete(&session).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body["error"].as_str().unwrap().contains("still running"));
+
+        // Dropping the stream is how the user's Stop arrives.
+        drop(turn);
+        until("the stopped turn to let go of its chat", async || {
+            (env.delete(&session).await.0 == StatusCode::NO_CONTENT).then_some(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_turn_in_a_deleted_chat_says_so_without_calling_the_model() {
+        let env = env().await;
+        let session = env.session().await;
+        assert_eq!(env.delete(&session).await.0, StatusCode::NO_CONTENT);
+        let model = ScriptedModel::new(vec![Step::text("never")]);
+        let events: Vec<AgentEvent> = run_agent_turn(AgentTurnParams::new(
+            env.api.state.clone(),
+            model,
+            session.parse().unwrap(),
+            "hi",
+        ))
+        .collect()
+        .await;
+        let [AgentEvent::Error { message, .. }] = events.as_slice() else {
+            panic!("expected one error, got {events:?}");
+        };
+        assert!(message.contains("This chat was deleted"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_read_only_device_cannot_delete_a_chat() {
+        let env = env().await;
+        let session = env.session().await;
+        let token = env.api.token_with(&[Scope::Read]).await;
+        let (status, _) = env
+            .api
+            .call_as(
+                Some(&token),
+                "DELETE",
+                &format!("/api/chat/sessions/{session}"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 import { PlusIcon } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArtifactPaneContext, useArtifactPane } from "../lib/artifactPane";
-import { type ChatSession, listSessions, type ProviderId } from "../lib/chat";
+import { type ChatSession, listSessions, onSessionDeleted, type ProviderId } from "../lib/chat";
 import { MODEL_HINT, PROVIDER_HINT, SESSION_HINT } from "../lib/chatControlHints";
 import { modelTakesEffort, useChatEffort } from "../lib/effort";
 import { type DisplayError, formatError } from "../lib/errors";
@@ -96,6 +96,10 @@ export default function ChatPanel({
   const addSession = useCallback((session: ChatSession) => {
     setSessions((prev) => [session, ...prev]);
   }, []);
+  useEffect(
+    () => onSessionDeleted((id) => setSessions((prev) => prev.filter((s) => s.id !== id))),
+    [],
+  );
 
   const {
     providers,
