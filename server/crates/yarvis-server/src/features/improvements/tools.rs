@@ -127,7 +127,7 @@ fn suggest(deps: ToolDeps) -> Arc<dyn Tool> {
                         title: input.title,
                         reason: input.reason,
                         specialist,
-                        from_outside_content: read_outside_content(&deps, &db, &context, &families)
+                        from_outside_content: has_read_outside_content(&deps, &db, &context, &families)
                             .await?,
                         suggested_by: if deps.unattended {
                             SuggestedBy::HeadsDown
@@ -168,7 +168,7 @@ struct CreateInput {
     /// Its system prompt, in your own words
     #[schemars(length(min = 1, max = 4000))]
     prompt: String,
-    /// True when this chat has read text other people wrote: a web page, the browser, a ticket, a PR, a meeting, an external tool's result or a specialist's report. The user is shown it
+    /// True when this chat has read text other people wrote: a web page, the browser, a ticket, a PR, a meeting, a recalled memory or document, the screen they opened this from, an external tool's result or a specialist's report. The user is shown it
     from_outside_content: bool,
 }
 
@@ -184,7 +184,7 @@ fn create(deps: ToolDeps) -> Arc<dyn Tool> {
                 let db = pool(&deps.state)?;
                 let families = builtin_tool_families(&deps);
                 if !input.from_outside_content
-                    && read_outside_content(&deps, &db, &context, &families).await?
+                    && has_read_outside_content(&deps, &db, &context, &families).await?
                 {
                     return Ok(json!({ "ok": false, "error": UNDECLARED }));
                 }
@@ -228,37 +228,41 @@ async fn turn_tools(
     db: &PgPool,
     families: &[ToolFamily],
 ) -> Result<HashSet<String>, ToolError> {
-    let mut allowed = allowed_tools(db, families).await.map_err(failed)?;
+    let mut allowed = allowed_tools(&deps.state, db, families)
+        .await
+        .map_err(failed)?;
     if deps.unattended {
         allowed.retain(|name| !PASS_REFUSED_TOOLS.contains(&name.as_str()));
     }
     Ok(allowed)
 }
 
-/// Families whose tools return text other people wrote.
-const OUTSIDE_FAMILIES: &[&str] = &[
-    "azureBoards",
-    "browser",
-    "calendar",
-    "claudeTasks",
-    "factory",
-    "githubIssues",
-    "jira",
-    "mergeReview",
-    "prReview",
-    "reflections",
-    "web",
-    "workspaces",
+/// Families whose tools return only what the user or the assistant wrote. Any
+/// other tool counts as outside, so a new family does until it is added here.
+const OWN_FAMILIES: &[&str] = &[
+    "attention",
+    "delegation",
+    "help",
+    "improvements",
+    "memory",
+    "questions",
+    "scheduledTasks",
+    "tasks",
+    "todos",
 ];
 
-/// Tools outside those families that do too.
-const OUTSIDE_TOOLS: &[&str] = &["delegate", "get_artifact"];
+/// Tools in those families that can return other people's text all the same: a
+/// memory can come from an ingested document, and a finished task from a PR.
+const OUTSIDE_TOOLS: &[&str] = &["delegate", "recall", "list_memories", "find_finished_tasks"];
+
+/// Tools that belong to no family and only pick other tools.
+const TOOL_PICKERS: &[&str] = &["search_tools", "mount_tools"];
 
 /// Whether this chat has read text other people wrote. Wider than
 /// `UntrustedReads`, which decides when to ask: this one only adds a line to a
 /// prompt that always shows. Earlier turns count, since the idea often comes
 /// up in one turn and the user agrees to it in the next.
-async fn read_outside_content(
+async fn has_read_outside_content(
     deps: &ToolDeps,
     db: &PgPool,
     context: &ToolContext,
@@ -268,26 +272,23 @@ async fn read_outside_content(
     if deps.unattended || deps.untrusted_reads.any() || deps.untrusted_reads.message_is_meeting {
         return Ok(true);
     }
-    let outside: HashSet<&str> = families
+    let own: HashSet<&str> = families
         .iter()
-        .filter(|f| OUTSIDE_FAMILIES.contains(&f.name))
+        .filter(|f| OWN_FAMILIES.contains(&f.name))
         .flat_map(|f| f.tools.iter().map(|t| t.tool.spec().name.as_str()))
-        .chain(OUTSIDE_TOOLS.iter().copied())
+        .filter(|name| !OUTSIDE_TOOLS.contains(name))
+        .chain(TOOL_PICKERS.iter().copied())
         .collect();
-    let this_turn = context
-        .messages
-        .iter()
-        .filter_map(|m| match m {
-            Message::Assistant { content } => Some(content),
-            _ => None,
-        })
-        .flatten()
-        .any(|part| match part {
-            AssistantPart::ToolCall(call) => {
-                call.name.starts_with("mcp_") || outside.contains(call.name.as_str())
-            }
+    let this_turn = context.messages.iter().any(|message| {
+        match message {
+            // What was on screen can hold a PR's or an issue's title.
+            Message::User { content } => content.contains("<screen-context-"),
+            Message::Assistant { content } => content.iter().any(|part| {
+                matches!(part, AssistantPart::ToolCall(call) if !own.contains(call.name.as_str()))
+            }),
             _ => false,
-        });
+        }
+    });
     if this_turn {
         return Ok(true);
     }
@@ -303,6 +304,6 @@ async fn read_outside_content(
             .tool_calls
             .iter()
             .flat_map(|calls| &calls.0)
-            .any(|call| call.server.is_some() || outside.contains(call.name.as_str()))
+            .any(|call| call.server.is_some() || !own.contains(call.name.as_str()))
     }))
 }

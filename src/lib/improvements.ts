@@ -24,13 +24,13 @@ export async function listImprovements(): Promise<ImprovementSuggestion[]> {
   return (await res.json()).suggestions;
 }
 
-async function answer(id: string, how: "accept" | "dismiss", body: object): Promise<void> {
-  const res = await sidecarFetch(`/api/improvements/${id}/${how}`, {
+async function answer(id: string, action: "accept" | "dismiss", body: object): Promise<void> {
+  const res = await sidecarFetch(`/api/improvements/${id}/${action}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  await ensureOk(res, how);
+  await ensureOk(res, `${action} suggestion`);
 }
 
 /** Sends back the file that was on screen; the server saves nothing else. */

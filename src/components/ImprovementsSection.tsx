@@ -26,29 +26,29 @@ export default function ImprovementsSection({ onCreated }: { onCreated?: () => v
     listImprovements,
     SIDECAR_FRESHNESS,
   );
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
 
-  const run = async (suggestion: ImprovementSuggestion, action: () => Promise<void>) => {
-    setBusy(suggestion.id);
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
     setFailure(null);
     try {
       await action();
     } catch (e) {
       setFailure(e instanceof Error ? e.message : String(e));
     }
-    setBusy(null);
     // After a failure too: another window may have answered it.
-    refresh();
+    await refresh();
+    setBusy(false);
   };
 
   const accept = (suggestion: ImprovementSuggestion) =>
-    run(suggestion, async () => {
+    run(async () => {
       await acceptImprovement(suggestion);
       if (suggestion.file) onCreated?.();
     });
   const dismiss = (suggestion: ImprovementSuggestion) =>
-    run(suggestion, () => dismissImprovement(suggestion.id));
+    run(() => dismissImprovement(suggestion.id));
 
   const pending = data?.filter((s) => s.status === "pending") ?? [];
   const kept = data?.filter((s) => s.status === "accepted") ?? [];
@@ -99,12 +99,12 @@ export default function ImprovementsSection({ onCreated }: { onCreated?: () => v
                 <Button
                   variant="outline"
                   size="xs"
-                  disabled={busy !== null}
+                  disabled={busy}
                   onClick={() => void dismiss(suggestion)}
                 >
                   Dismiss
                 </Button>
-                <Button size="xs" disabled={busy !== null} onClick={() => void accept(suggestion)}>
+                <Button size="xs" disabled={busy} onClick={() => void accept(suggestion)}>
                   {suggestion.file ? "Create specialist" : "Keep idea"}
                 </Button>
               </div>
@@ -127,7 +127,7 @@ export default function ImprovementsSection({ onCreated }: { onCreated?: () => v
                   variant="ghost"
                   size="xs"
                   className="ml-auto"
-                  disabled={busy !== null}
+                  disabled={busy}
                   onClick={() => void dismiss(suggestion)}
                 >
                   Remove

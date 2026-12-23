@@ -525,6 +525,8 @@ your keys there are meant for the page you're on.
 - **Saving a heads-down routine**, or turning one on or off, asks every time,
   since every later pass follows the routine as your own words. Read the body
   before you approve.
+- **Creating a specialist** asks every time, since every later run of it
+  follows the prompt you approve. Read all of it first.
 - **MCP tools** ask unless you set them to auto-approve in the Tool manager.
 - **Reading a web page** asks when the link isn't one you typed in the
   conversation, such as a link the assistant found on a page. A link can carry
@@ -783,8 +785,8 @@ give a specialist with no tools and no warning.
 You can also ask the assistant to write one: "make me a specialist that writes
 release notes". It always asks first, and the prompt shows everything the file
 will hold: name, description, tools and prompt. If the chat has read text other
-people wrote, such as a web page, a ticket or an external tool's result, the
-prompt says so. What it can create is limited:
+people wrote, such as a web page, a ticket, a recalled document or an external
+tool's result, the prompt says so. What it can create is limited:
 
 - Only a new specialist. It can't change, replace or extend one that exists.
 - No `unattended:` grant, and no model or step budget. Add those to the file
@@ -806,8 +808,8 @@ or dismiss it:
   specialists folder. The limits above apply.
 - **Keep idea**, for an improvement or a missing tool, only moves it to **Ideas
   you kept**. Yarvis doesn't build anything.
-- **Dismiss** removes it for good. Yarvis can't save the same idea again, even
-  with a slightly different title.
+- **Dismiss** removes it for good. Yarvis can't save the same idea again, and a
+  reworded title usually counts as the same.
 
 It saves at most one suggestion a day, and none while five are waiting. A
 suggestion from heads-down mode, or from a chat that had read text other people

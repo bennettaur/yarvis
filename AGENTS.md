@@ -1307,11 +1307,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     later run follows. `write_specialist_file` (`agents/create.rs`) refuses a
     name in the catalogue or on disk, writes with `O_EXCL | O_NOFOLLOW`, checks
     the file reads back as given, and takes no key but name, description and
-    tools, so it can't grant `unattended` or extend anything. Its tools are cut
-    to what the turn has and to those that need no grant. The model has to
-    declare that the chat read other people's text, and the call is refused
-    when it didn't and the app saw that it had (`read_outside_content`, which
-    also looks at earlier turns). A pass gets only `suggest_improvement`, which
+    tools, so it can't grant `unattended` or extend anything. A tool the
+    turn couldn't pass on, or one that needs a grant, refuses the call. So
+    does a chat that read other people's text when the model doesn't declare
+    it: `has_read_outside_content` counts any tool outside `OWN_FAMILIES`, on
+    earlier turns too. A pass gets only `suggest_improvement`, which
     saves a row for the user to accept in Settings; the accept route takes the
     file the page showed and saves only that. A specialist gets neither.
   - Splitting the document is ours; parsing the frontmatter is the

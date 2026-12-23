@@ -81,7 +81,7 @@ describe("ToolApprovalBar", () => {
       name: "release-notes",
       description: "Writes release notes",
       tools: ["recall", "list_tasks"],
-      prompt: "You write notes.\n\nGroup by theme.",
+      prompt: `You write notes.\n\n${"Be brief. ".repeat(350)}Group by theme.`,
       fromOutsideContent: true,
     };
     const render = async (changes: object) =>
@@ -98,6 +98,7 @@ describe("ToolApprovalBar", () => {
     const text = await render({});
     expect(text).toContain("release-notes · new specialist");
     expect(text).toContain("Tools: recall, list_tasks");
+    expect(text).toContain("Writes release notes");
     expect(text).toContain("Group by theme.");
     expect(text).toContain("This chat has read text other people wrote");
 

@@ -7,15 +7,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use yarvis_llm::error::redact_secrets;
+
 use super::catalog::{SpecialistKind, SpecialistSource, find_in, parse_specialist};
 use super::files::{DefinitionFileError, create_definition_file, ensure_definitions_dir};
 use super::reload_catalog;
 use crate::AppState;
 use crate::features::web::extract::has_invisible_chars;
 
-pub const MAX_DESCRIPTION_CHARS: usize = 300;
-pub const MAX_PROMPT_CHARS: usize = 4000;
-pub const MAX_TOOLS: usize = 20;
+const MAX_DESCRIPTION_CHARS: usize = 300;
+const MAX_PROMPT_CHARS: usize = 4000;
+const MAX_TOOLS: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSpecialist {
@@ -44,10 +46,47 @@ fn check_text(field: &str, text: &str, max: usize) -> Result<(), String> {
     if text.trim().is_empty() || text.encode_utf16().count() > max {
         return Err(format!("{field}: must be 1 to {max} characters"));
     }
-    if has_invisible_chars(text) {
+    if has_invisible_chars(text) || text.chars().any(looks_blank) {
         return Err(format!("{field}: contains invisible characters"));
     }
+    if has_a_long_gap(text) {
+        return Err(format!(
+            "{field}: has a long run of spaces or blank lines, which could push text out of view"
+        ));
+    }
+    // The browser's side panel masks these in the JSON it shows, so the user
+    // would approve text they can't see.
+    let shown = serde_json::json!(text).to_string();
+    if redact_secrets(&shown) != shown {
+        return Err(format!(
+            "{field}: has text shaped like a credential (such as `password: …`), which is hidden from the user; reword it"
+        ));
+    }
     Ok(())
+}
+
+/// Characters that draw nothing or a blank, beyond what [`has_invisible_chars`]
+/// covers: variation selectors, a bidi mark, joiners and filler letters.
+fn looks_blank(c: char) -> bool {
+    matches!(
+        c,
+        '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'
+            ..='\u{FE0F}' | '\u{FFA0}'
+    )
+}
+
+/// Whether text could be hidden below or beside what the approval box shows
+/// without scrolling.
+fn has_a_long_gap(text: &str) -> bool {
+    let (mut newlines, mut spaces) = (0, 0);
+    text.chars().any(|c| {
+        match c {
+            '\n' => (newlines, spaces) = (newlines + 1, 0),
+            c if c.is_whitespace() => spaces += 1,
+            _ => (newlines, spaces) = (0, 0),
+        }
+        newlines > 3 || spaces > 24
+    })
 }
 
 /// The file a [`NewSpecialist`] is written as.
@@ -91,7 +130,7 @@ pub async fn check_new_specialist(
             unavailable.join(", ")
         )));
     }
-    // Before the read-back, so what is compared is what would be loaded.
+    // Parsed with the loader's own parser, so a file it would read differently is refused.
     let path = specialist_path(&state.agents.dir, &input.name);
     let parsed = parse_specialist(
         &path.display().to_string(),

@@ -122,14 +122,23 @@ fn needs_explicit_grant(name: &str, confirm: &Confirm) -> bool {
         )
 }
 
-/// The built-ins a specialist can use with no `unattended` grant.
-pub fn tools_without_a_grant(families: &[ToolFamily]) -> HashSet<String> {
+/// Which of `families`' tools a specialist gets with no `unattended` grant.
+pub fn tools_without_a_grant(state: &AppState, families: &[ToolFamily]) -> HashSet<String> {
+    // Some, like `ask_user`, are left out of every run.
+    let in_a_run: HashSet<String> = builtin_tool_families(&specialist_tool_deps(state))
+        .iter()
+        .flat_map(|family| &family.tools)
+        .map(|t| t.tool.spec().name.clone())
+        .collect();
     families
         .iter()
         .flat_map(|family| &family.tools)
         .filter(|t| {
             let name = t.tool.spec().name.as_str();
-            !NEVER_DELEGATABLE.contains(&name) && !needs_explicit_grant(name, &t.confirm)
+            in_a_run.contains(name)
+                && !NEVER_DELEGATABLE.contains(&name)
+                && matches!(t.confirm, Confirm::Never)
+                && !needs_explicit_grant(name, &t.confirm)
         })
         .map(|t| t.tool.spec().name.clone())
         .collect()

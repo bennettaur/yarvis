@@ -82,7 +82,7 @@ async fn list(State(state): State<AppState>) -> Result<Json<Suggestions>, ApiErr
     Ok(Json(Suggestions { suggestions }))
 }
 
-fn decided(result: Result<(), DecideError>) -> Result<Json<serde_json::Value>, ApiError> {
+fn decision_response(result: Result<(), DecideError>) -> Result<Json<serde_json::Value>, ApiError> {
     match result {
         Ok(()) => Ok(Json(serde_json::json!({ "ok": true }))),
         Err(DecideError::NotFound) => Err(ApiError::not_found()),
@@ -103,12 +103,12 @@ async fn accept(
     Json(body): Json<AcceptBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let db = state.db.pool()?;
-    decided(accept_suggestion(&state, db, id, body.file.as_deref()).await)
+    decision_response(accept_suggestion(&state, db, id, body.file.as_deref()).await)
 }
 
 async fn dismiss(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    decided(dismiss_suggestion(state.db.pool()?, id).await)
+    decision_response(dismiss_suggestion(state.db.pool()?, id).await)
 }

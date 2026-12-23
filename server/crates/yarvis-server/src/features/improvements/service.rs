@@ -20,7 +20,7 @@ use crate::features::chat::tool_family::{ToolDeps, ToolFamily};
 
 /// Hours between two suggestions, across every chat and pass, so they stay
 /// rare enough to be read.
-const HOURS_BETWEEN: i32 = 24;
+const HOURS_BETWEEN_SUGGESTIONS: i32 = 24;
 
 /// How many may wait for an answer before Yarvis stops adding more.
 const MAX_PENDING: usize = 5;
@@ -86,10 +86,10 @@ impl NotSaved {
     pub fn message(self) -> &'static str {
         match self {
             Self::TooSoon => {
-                "Not saved: there was a suggestion in the last day. Carry on without mentioning it."
+                "Not saved: there was a suggestion in the last day. Carry on without mentioning it, unless the user asked you to save it."
             }
             Self::TooManyPending => {
-                "Not saved: the user has enough suggestions waiting. Carry on without mentioning it."
+                "Not saved: the user has enough suggestions waiting. Carry on without mentioning it, unless the user asked you to save it."
             }
             Self::AlreadySuggested => {
                 "Not saved: this, or something close to it, was suggested before. Don't suggest it again, in any wording."
@@ -100,6 +100,16 @@ impl NotSaved {
 
 /// Words that say nothing about which idea a title names.
 const FILLER_WORDS: &[&str] = &[
+    "a",
+    "an",
+    "the",
+    "and",
+    "or",
+    "for",
+    "of",
+    "to",
+    "in",
+    "on",
     "tool",
     "specialist",
     "that",
@@ -112,14 +122,22 @@ const FILLER_WORDS: &[&str] = &[
 ];
 
 /// How much of two titles' words must match for them to be the same idea.
-const SAME_IDEA: f64 = 0.6;
+const SAME_IDEA_MIN_OVERLAP: f64 = 0.6;
+
+/// Drops a plural `s`. Short words keep theirs, since many are names (AWS, iOS, CSS).
+fn singular(word: &str) -> &str {
+    match word.strip_suffix('s') {
+        Some(stem) if stem.chars().count() > 3 && !stem.ends_with('s') => stem,
+        _ => word,
+    }
+}
 
 fn title_words(title: &str) -> HashSet<String> {
     title
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .map(|word| word.trim_end_matches('s'))
-        .filter(|word| word.chars().count() > 2 && !FILLER_WORDS.contains(word))
+        .map(singular)
+        .filter(|word| !word.is_empty() && !FILLER_WORDS.contains(word))
         .map(str::to_string)
         .collect()
 }
@@ -130,7 +148,7 @@ fn same_idea(a: &str, b: &str) -> bool {
     }
     let (a, b) = (title_words(a), title_words(b));
     let all = a.union(&b).count();
-    all > 0 && a.intersection(&b).count() as f64 / all as f64 >= SAME_IDEA
+    all > 0 && a.intersection(&b).count() as f64 / all as f64 >= SAME_IDEA_MIN_OVERLAP
 }
 
 fn repeats(new: &NewSuggestion, old: &Suggestion) -> bool {
@@ -162,7 +180,7 @@ pub async fn save_suggestion(
         "SELECT EXISTS (SELECT 1 FROM improvement_suggestions
                         WHERE created_at > now() - make_interval(hours => $1))",
     )
-    .bind(HOURS_BETWEEN)
+    .bind(HOURS_BETWEEN_SUGGESTIONS)
     .fetch_one(&mut *tx)
     .await?;
     if too_soon {
@@ -233,6 +251,8 @@ pub async fn accept_suggestion(
     id: Uuid,
     shown_file: Option<&str>,
 ) -> Result<(), DecideError> {
+    let families = builtin_tool_families(&ToolDeps::for_metadata(state));
+    let allowed = allowed_tools(state, db, &families).await?;
     let mut tx = db.begin().await?;
     let suggestion = lock_suggestion(&mut tx, id).await?;
     if suggestion.status != SuggestionStatus::Pending {
@@ -244,8 +264,6 @@ pub async fn accept_suggestion(
                 "the file to save isn't the one you were shown; reload and read it again".into(),
             ));
         }
-        let families = builtin_tool_families(&ToolDeps::for_metadata(state));
-        let allowed = allowed_tools(db, &families).await?;
         write_specialist_file(state, specialist, &allowed).await?;
     }
     set_status(&mut tx, id, SuggestionStatus::Accepted).await?;
@@ -302,8 +320,12 @@ pub async fn settle_created(db: &PgPool, name: &str) -> sqlx::Result<()> {
 
 /// The tools in `families` a created specialist may have: none the user
 /// disabled, and none that would need an `unattended` grant.
-pub async fn allowed_tools(db: &PgPool, families: &[ToolFamily]) -> sqlx::Result<HashSet<String>> {
-    let mut allowed = tools_without_a_grant(families);
+pub async fn allowed_tools(
+    state: &AppState,
+    db: &PgPool,
+    families: &[ToolFamily],
+) -> sqlx::Result<HashSet<String>> {
+    let mut allowed = tools_without_a_grant(state, families);
     for id in list_disabled_tool_ids(db).await? {
         allowed.remove(name_for_builtin_id(&id));
     }
@@ -328,5 +350,7 @@ mod tests {
         assert!(!same_idea("A tool for Figma", "A tool for Grafana"));
         assert!(!same_idea("Read Slack threads", "Read Slack channels"));
         assert!(!same_idea("a tool", "this specialist"));
+        assert!(!same_idea("Triage PR failures", "Triage CI failures"));
+        assert!(!same_idea("Read AWS logs", "Read iOS logs"));
     }
 }

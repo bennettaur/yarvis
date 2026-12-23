@@ -146,7 +146,7 @@ fn describe_tool_id(id: &str, server_names: &HashMap<String, String>) -> (String
 }
 
 /// The arguments the panel shows for a call to approve. A new specialist's are
-/// never cut: approving it approves the whole file.
+/// not shortened, since approving it approves the whole file.
 pub fn approval_args(tool: &str, args: &Value) -> String {
     if tool == "create_specialist" {
         return redact_secrets(&serde_json::to_string_pretty(args).unwrap_or_default());
@@ -591,6 +591,13 @@ mod tests {
             assert!(preview.contains("more characters"));
             assert!(preview.len() < 1_000);
         }
+    }
+
+    #[test]
+    fn shows_all_of_a_new_specialist_and_cuts_other_tools_arguments() {
+        let args = json!({ "prompt": format!("{} the end", "x".repeat(3_900)) });
+        assert!(approval_args("create_specialist", &args).contains("x the end"));
+        assert!(!approval_args("create_task", &args).contains("the end"));
     }
 
     #[test]

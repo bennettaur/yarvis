@@ -43,6 +43,10 @@ pub fn create_definition_file(path: &Path, content: &str) -> Result<(), Definiti
                 e.into()
             }
         })?;
-    file.write_all(content.as_bytes())?;
+    if let Err(e) = file.write_all(content.as_bytes()) {
+        // Half a definition would still load, and would block a second try.
+        let _ = std::fs::remove_file(path);
+        return Err(e.into());
+    }
     Ok(())
 }
