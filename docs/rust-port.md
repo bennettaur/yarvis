@@ -266,7 +266,7 @@ cd server
 mise exec -- cargo fmt --all
 mise exec -- cargo clippy --all-targets --no-deps -- -D warnings
 TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test mise exec -- cargo test --test app <module>
-TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test mise exec -- cargo test --all-targets --no-fail-fast
+TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test mise exec -- bun run test:affected server
 ```
 
 The test role must be able to create databases, since each test gets a clone

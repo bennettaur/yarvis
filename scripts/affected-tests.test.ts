@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fullRunTrigger, SUITES } from "./affected-tests.ts";
+import { fullRunTrigger, parseArgs, parseNameStatus, SUITES } from "./affected-tests.ts";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -47,5 +47,39 @@ describe("fullRunTrigger", () => {
 
   it("matches a file entry exactly, not as a prefix", () => {
     expect(fullRunTrigger(SUITES.frontend, ["tsconfig.json.bak"])).toBeNull();
+  });
+});
+
+describe("parseNameStatus", () => {
+  it("marks only deleted files as deleted", () => {
+    expect(parseNameStatus("M\tsrc/a.ts\nA\tsrc/b c.ts\nD\tsrc/d.ts")).toEqual([
+      { path: "src/a.ts", deleted: false },
+      { path: "src/b c.ts", deleted: false },
+      { path: "src/d.ts", deleted: true },
+    ]);
+  });
+});
+
+describe("parseArgs", () => {
+  it("runs every suite when none is named", () => {
+    expect(parseArgs([]).suites).toEqual(["frontend", "server", "tauri", "macos"]);
+  });
+
+  it("takes suites and a base in any order", () => {
+    expect(parseArgs(["--base", "HEAD~1", "server"])).toEqual({
+      suites: ["server"],
+      all: false,
+      base: "HEAD~1",
+    });
+  });
+
+  it("keeps an empty base apart from none, since it means run everything", () => {
+    expect(parseArgs(["--base", ""]).base).toBe("");
+    expect(parseArgs([]).base).toBeUndefined();
+  });
+
+  it("rejects an unknown suite and a missing base", () => {
+    expect(() => parseArgs(["sever"])).toThrow("usage");
+    expect(() => parseArgs(["--base"])).toThrow("--base needs a git ref");
   });
 });

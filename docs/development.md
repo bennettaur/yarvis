@@ -43,7 +43,8 @@ bun run dev:instance <name>       # a second copy beside your main one
 bun run e2e                       # the server and built UI in Chromium (see docs/client-server.md)
 bun run demo                      # record screenshots and video of the UI (see demo/README.md)
 
-bun run test                      # frontend tests (src/) and dev-script tests (scripts/)
+bun run test:affected             # the tests your change can reach (see Running tests)
+bun run test                      # every frontend test (src/) and dev-script test (scripts/)
 bun run voice:test-turns          # continuous voice's Python turn logic; needs uv
 bun run typecheck                 # frontend tsc --noEmit
 bun run build                     # typecheck + vite build
@@ -79,6 +80,42 @@ approvals, security keys) migrate from
 `server/crates/yarvis-server/migrations/`. Add the file there and append it
 to `MIGRATIONS` in `src/store.rs`; never edit one that has shipped.
 
+## Running tests
+
+While you work, and before you open a pull request, run the tests your change
+can reach:
+
+```bash
+bun run test:affected                 # every suite the change touches
+bun run test:affected server          # one suite: frontend, server, tauri or macos
+bun run test:affected --base HEAD~1   # changes since another commit
+bun run test:affected --all           # everything
+```
+
+It compares your working tree with where your branch left `origin/main`, and
+prints what it picked and why. The server's tests need `TEST_DATABASE_URL`
+([Test database](#test-database)) and
+[cargo-nextest](https://nexte.st) (`brew install cargo-nextest`).
+
+- **Frontend:** the test files that import a changed file, directly or not
+  (`bun test --changed`). A change Bun can't trace through imports runs the
+  whole suite: the lockfile, `package.json`, the test preloads and config, or
+  `ci.yml` itself. A few tests that read repo files from disk or scan the
+  source tree run every time (`alwaysRun` in `scripts/affected-tests.ts`).
+- **Server:** every unit test, every other crate's tests and the auth, vault
+  and PTY tests always run. Only `tests/app`, where nearly all the time goes,
+  is narrowed. A changed feature (`src/features/<name>`) runs the `tests/app`
+  modules named after it, those named after a feature that uses it directly,
+  and those that call it. A few safety modules always run (`ALWAYS_RUN` in
+  `scripts/affected-server-tests.ts`). Everything runs for a change the script
+  can't trace to a feature: a migration, another crate, code outside
+  `src/features`, `Cargo.lock`, the test helpers, or a deleted file.
+- **src-tauri and the Mac app:** the whole suite, when that folder changed.
+
+The server's features depend on each other in a loop, so the script stops at
+direct users rather than selecting nearly everything. A change can still break
+a feature further away. The nightly run catches that.
+
 ## Test database
 
 The server's tests run against a real Postgres. Create a separate test
@@ -89,11 +126,10 @@ createdb yarvis_test
 psql -d yarvis_test -c 'CREATE EXTENSION IF NOT EXISTS vector;'
 ```
 
-Then run the suite with `TEST_DATABASE_URL` pointing at it:
+Then run the tests with `TEST_DATABASE_URL` pointing at it:
 
 ```bash
-TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test \
-  cargo test --manifest-path server/Cargo.toml --all-targets
+TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test bun run test:affected server
 ```
 
 The tests fail at once without `TEST_DATABASE_URL`. Never point it at your
@@ -161,27 +197,22 @@ CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
 databases), the frontend and `video/` typechecks, Biome, `bun audit --prod`,
 `cargo fmt --check`, `cargo clippy`, `cargo test` and `cargo audit`.
 
-On a pull request, the frontend job runs only the test files that
-import a changed file, directly or not (`scripts/affected-tests.ts`, built on
-`bun test --changed`). A change Bun can't trace through imports runs the whole
-suite instead: the lockfile, `package.json`, the test preloads and config,
-or `ci.yml` itself. A few tests that read repo files
-from disk or scan the source tree run every time (`alwaysRun` in the script).
-Pushes to main always run every test.
-To run the same selection locally, against where your branch left
-`origin/main`:
+On a pull request, the frontend and server jobs run only the tests the change
+can reach, picked as in [Running tests](#running-tests). A push to main does
+the same for what it changed since the commit main was at before. If that
+commit can't be fetched, everything runs.
 
-```bash
-bun run test:affected
-```
+Whole jobs are gated by folder too: the `src-tauri` jobs (fmt, clippy, tests)
+run only when `src-tauri/` changed, the server job only when `server/` did, and
+the native macOS and Android app jobs work the same way for `apps/macos/` and
+`apps/android/`. `cargo audit` always runs, since a new advisory doesn't need a
+code change.
 
-Cargo has nothing like `--changed`, so the Rust jobs are gated by folder
-instead: the `src-tauri` jobs (fmt, clippy, tests) run on a pull request only
-when it changes `src-tauri/`, and the server job only when it changes
-`server/`. The native macOS and Android app jobs work the same way for
-`apps/macos/` and `apps/android/`, and the nightly workflow builds and tests
-both apps every night. `cargo audit` always runs, since a new advisory doesn't
-need a code change.
+Every night the same workflow runs everything on main. It also does when
+started by hand (`gh workflow run ci.yml`), and on every push to main once
+`VERIFY_MODE` is `enforce`, because the automatic revert of a bad auto-merge
+acts on the push's own run. GitHub emails a failed nightly run to whoever last
+edited the schedule in `ci.yml`.
 
 ## Verifying a PR for merge
 

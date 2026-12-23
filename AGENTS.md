@@ -108,8 +108,15 @@ bun run demo                      # screenshots + video of the real UI in
                                   #   Chromium, Rust core mocked; see
                                   #   demo/README.md
 
-bun run test                      # frontend tests (src/, happy-dom) + the
-                                  #   dev-script tests (scripts/)
+bun run test:affected             # the tests your change can reach, in every
+                                  #   suite it touches: frontend, server,
+                                  #   src-tauri and the Mac app. Use this while
+                                  #   working and before a PR. Name a suite to
+                                  #   run one (`server`); `--all` runs
+                                  #   everything. The server's need
+                                  #   TEST_DATABASE_URL and cargo-nextest
+bun run test                      # every frontend test (src/, happy-dom) +
+                                  #   the dev-script tests (scripts/)
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report
@@ -138,15 +145,18 @@ CI (`.github/workflows/ci.yml`) runs all of the above (frontend tests, the
 server tests and the e2e against a `pgvector/pgvector:pg16`
 service container, the frontend
 and `video/` typechecks, biome, `bun audit --prod`, `cargo fmt --check`,
-`cargo clippy`, `cargo test`, `cargo audit`). On a pull request the frontend
-job runs only the tests a change can reach
-(`scripts/affected-tests.ts`; `bun run test:affected` does the same
+`cargo clippy`, `cargo test`, `cargo audit`). On a pull request
+or a push to main the frontend and server jobs run only the tests a change can
+reach (`scripts/affected-tests.ts`; `bun run test:affected` does the same
 locally), and the Rust and native
 app jobs run only when their own folder (`src-tauri/`, `server/`,
-`apps/macos/`, `apps/android/`) changed; pushes to main run
-everything, and `nightly.yml` builds both apps. A file that tests read from
+`apps/macos/`, `apps/android/`) changed. A nightly run of the same workflow
+runs everything. A file that frontend tests read from
 disk rather than import is invisible to that selection. Add it to the suite's
-`fullRunOn` list in `scripts/affected-tests.ts`. Every job in it runs on a read-only `GITHUB_TOKEN` — ci.yml
+`fullRunOn` list in `scripts/affected-tests.ts`. A server test module in
+`tests/app` is selected by its name, so name a new one after its feature
+(`factory_steps`); `scripts/affected-server-tests.test.ts` fails otherwise.
+Every job in it runs on a read-only `GITHUB_TOKEN` — ci.yml
 sets that default itself, so a job that needs to write back to GitHub has to
 say so in its own `permissions:` block, where review can see it — and its
 actions are pinned to commit SHAs, with the ref they were resolved from in a
@@ -181,9 +191,10 @@ PR you opened from this workspace, carry it that far without waiting to be
 asked. On anyone else's PR, run `/verify-pr` only when asked; it posts a
 report there and leaves the fixes to the author.
 
-1. Before pushing, run the checks for what you touched: `bun run check` and
-   `bun run typecheck`, and the frontend tests (`bun run test`) and/or the
-   server's `cargo test` (which needs `TEST_DATABASE_URL`; see Commands).
+1. Before pushing, run the checks for what you touched: `bun run check`,
+   `bun run typecheck` and `bun run test:affected` (its server tests need
+   `TEST_DATABASE_URL`; see Commands). Leave the full suites to CI's nightly
+   run.
 2. Push and open the PR, then wait for CI with `gh pr checks <N> --watch`.
 3. If a check fails, read the failure before changing anything:
    `gh run view <run-id> --log-failed`. Then work out whose failure it is:
