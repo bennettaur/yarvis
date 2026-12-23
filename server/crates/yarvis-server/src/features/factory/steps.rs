@@ -3,7 +3,8 @@
 //! review by the criteria checker or the PR reviewer, which have no session.
 //! Requests, what a run waits on the user for, are in `requests.rs`.
 //!
-//! A building run's `stage` says where it is. Gate A is the user's approval
+//! A building run's `stage` says where it is: its own up to gate A, then its
+//! ticket's status (`store::FactoryTicket`). Gate A is the user's approval
 //! of the criteria before anything is built; it is "A" because the factory's
 //! design adds gates B and C later in a run.
 //!
@@ -342,13 +343,20 @@ pub fn agent_session_key(workspace_id: Uuid) -> String {
     format!("{AGENT_SESSION_PREFIX}{workspace_id}")
 }
 
-/// Locks a run's row for the rest of the transaction and returns its status.
-/// Taken first by every transaction that changes a run and its step.
+/// Locks a run's row and its ticket's for the rest of the transaction and
+/// returns the run's status. Taken first by every transaction that changes a
+/// run or ticket and its step: a step or event row's foreign key also locks
+/// the run, so a transaction that took the ticket first could deadlock.
 pub async fn lock_run(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar("SELECT status FROM factory_runs WHERE id = $1 FOR UPDATE")
+    let status = sqlx::query_scalar("SELECT status FROM factory_runs WHERE id = $1 FOR UPDATE")
         .bind(run_id)
-        .fetch_optional(conn)
-        .await
+        .fetch_optional(&mut *conn)
+        .await?;
+    sqlx::query("SELECT 1 FROM factory_tickets WHERE run_id = $1 FOR UPDATE")
+        .bind(run_id)
+        .execute(conn)
+        .await?;
+    Ok(status)
 }
 
 /// Locks a step's row, after its run's, and returns its status.
@@ -359,22 +367,27 @@ pub async fn lock_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<O
         .await
 }
 
-/// Starts a step of `kind` in `workspace_id`. A step with a session is bound
+/// Starts a step of `kind` in `workspace_id`. `ticket_id` is set for a step
+/// of a ticket (a build or a PR review) and `None` for one of the whole run,
+/// which the table checks. A step with a session is bound
 /// to the workspace's agent terminal; the criteria checker's isn't, so the
 /// planner's terminal never gets the factory tools for it. A step with a
 /// session takes no live notes until its opening message has been sent.
 pub async fn start_step(
     conn: &mut PgConnection,
     run_id: Uuid,
+    ticket_id: Option<Uuid>,
     kind: StepKind,
     workspace_id: Uuid,
 ) -> sqlx::Result<Uuid> {
     sqlx::query_scalar(
-        "INSERT INTO factory_steps (run_id, kind, workspace_id, session_key, awaiting_message)
-         VALUES ($1, $2, $3, $4, $5)
+        "INSERT INTO factory_steps
+            (run_id, ticket_id, kind, workspace_id, session_key, awaiting_message)
+         VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING id",
     )
     .bind(run_id)
+    .bind(ticket_id)
     .bind(kind.as_str())
     .bind(workspace_id)
     .bind(kind.has_session().then(|| agent_session_key(workspace_id)))
@@ -417,9 +430,9 @@ pub async fn in_flight_run_workspace(
         return Ok(None);
     }
     let private: Vec<Option<bool>> = sqlx::query_scalar(
-        "SELECT repo_private FROM factory_runs
-         WHERE status IN ('building', 'pr_open')
-           AND (planning_workspace_id = ANY($1) OR workspace_id = ANY($1))",
+        "SELECT f.repo_private FROM factory_runs f JOIN factory_tickets t ON t.run_id = f.id
+         WHERE f.status IN ('building', 'pr_open')
+           AND (f.planning_workspace_id = ANY($1) OR t.workspace_id = ANY($1))",
     )
     .bind(workspace_ids)
     .fetch_all(db)

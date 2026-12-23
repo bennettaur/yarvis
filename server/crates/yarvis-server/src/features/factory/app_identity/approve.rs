@@ -53,8 +53,8 @@ use crate::features::factory::ship::{
 };
 use crate::features::factory::steps::{StepKind, lock_run, start_step};
 use crate::features::factory::store::{
-    FactoryRun, ShipEnd, clear_request_bells, end_shipping_run_in, get_run, lock_and_get_run,
-    record_event,
+    FactoryRun, ShipEnd, Stage, clear_request_bells, end_shipping_run_in, get_run,
+    lock_and_get_run, record_event, reopen_shipping,
 };
 use crate::features::github::github_client;
 use crate::features::signed_approvals::UncheckedApproval;
@@ -104,12 +104,12 @@ fn options(labels: &[&str]) -> Vec<RequestOption> {
 /// A review that passed on any other commit doesn't let it be approved.
 fn awaits_approval(run: &FactoryRun) -> bool {
     run.status == "pr_open"
-        && run.github_identity() == GithubIdentity::App
-        && run.published_head_sha.is_some()
-        && run.shipped_head_sha == run.published_head_sha
+        && run.ticket.github_identity() == GithubIdentity::App
+        && run.ticket.published_head_sha.is_some()
+        && run.ticket.shipped_head_sha == run.ticket.published_head_sha
 }
 
-/// Files a run-level request under the run's lock and rings its bell.
+/// Files a request about the run's PR under the run's lock and rings its bell.
 /// Nothing when the run already has an open request.
 async fn file_request(
     db: &PgPool,
@@ -130,6 +130,7 @@ async fn file_request(
             &mut tx,
             &NewRunRequest {
                 run_id,
+                ticket_id: Some(run.ticket.id),
                 step_id: None,
                 kind,
                 title: &title,
@@ -157,17 +158,17 @@ async fn file_request(
 
 /// Whether the user chose Ship it as is on the run's PR review since its
 /// last review, rather than the reviewer passing it.
-async fn shipped_as_is(db: &PgPool, run_id: Uuid) -> bool {
+async fn shipped_as_is(db: &PgPool, ticket_id: Uuid) -> bool {
     sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT 1 FROM factory_requests q
-             WHERE q.run_id = $1 AND q.status = 'answered' AND q.choice = $2
+             WHERE q.ticket_id = $1 AND q.status = 'answered' AND q.choice = $2
                AND q.purpose = 'pr_review_unresolved'
                AND q.answered_at > COALESCE(
-                   (SELECT max(r.created_at) FROM factory_pr_reviews r WHERE r.run_id = $1),
+                   (SELECT max(r.created_at) FROM factory_pr_reviews r WHERE r.ticket_id = $1),
                    '-infinity'))",
     )
-    .bind(run_id)
+    .bind(ticket_id)
     .bind(SHIP_AS_IS_OPTION)
     .fetch_one(db)
     .await
@@ -178,7 +179,7 @@ async fn shipped_as_is(db: &PgPool, run_id: Uuid) -> bool {
 /// bell. Nothing when the run already has an open request, or isn't
 /// waiting for an approval ([`awaits_approval`]).
 pub async fn request_approval(db: &PgPool, run: &FactoryRun, note: Option<&str>) {
-    let how = if shipped_as_is(db, run.id).await {
+    let how = if shipped_as_is(db, run.ticket.id).await {
         "you chose to ship it as it was after its PR review"
     } else {
         "its PR reviewer passed it"
@@ -189,7 +190,7 @@ pub async fn request_approval(db: &PgPool, run: &FactoryRun, note: Option<&str>)
         RequestKind::Gate,
         RequestPurpose::ApprovePr,
         |run| {
-            let number = run.pr_number.filter(|_| awaits_approval(run))?;
+            let number = run.ticket.pr_number.filter(|_| awaits_approval(run))?;
             let mut body = format!(
                 "The factory built {} ({}) and opened PR #{number} as the yarvis bot, and {how}. \
              Approving submits your GitHub approval on the commit the factory published; the \
@@ -201,7 +202,7 @@ pub async fn request_approval(db: &PgPool, run: &FactoryRun, note: Option<&str>)
                 body = format!("{note}\n\n{body}");
             }
             Some((
-                format!("Approve factory PR: {}#{number}", run.repo_name),
+                format!("Approve factory PR: {}#{number}", run.ticket.repo_name),
                 body,
                 options(&[APPROVE_OPTION, FAIL_OPTION]),
             ))
@@ -219,7 +220,7 @@ pub(in crate::features::factory) async fn ask_about_unpublished(db: &PgPool, run
         RequestKind::Escalation,
         RequestPurpose::AppPrUnpublished,
         |run| {
-            let number = run.pr_number?;
+            let number = run.ticket.pr_number?;
             (run.status == "pr_open").then(|| {
                 (
                     format!(
@@ -307,7 +308,7 @@ async fn ask_about_blocked_merge(db: &PgPool, run: &FactoryRun, block: MergeBloc
         RequestKind::Escalation,
         block.purpose(),
         |run| {
-            let number = i64::from(run.pr_number?);
+            let number = i64::from(run.ticket.pr_number?);
             (run.status == "pr_open").then(|| {
                 (
                     format!("Factory PR not merged: {}", run.ticket_label()),
@@ -373,12 +374,14 @@ pub async fn approve_pr(
         .await
         .map_err(|e| failed(e.to_string()))?
         .ok_or_else(|| refused("the run no longer exists"))?;
-    if run.status != "pr_open" || run.github_identity() != GithubIdentity::App {
+    if run.status != "pr_open" || run.ticket.github_identity() != GithubIdentity::App {
         return Err(refused(
             "the run has no PR from the factory waiting to merge",
         ));
     }
-    let (Some(number), Some(published)) = (run.pr_number, run.published_head_sha.clone()) else {
+    let (Some(number), Some(published)) =
+        (run.ticket.pr_number, run.ticket.published_head_sha.clone())
+    else {
         return Err(refused("the factory hasn't published this run's PR"));
     };
     if !awaits_approval(&run) {
@@ -388,14 +391,14 @@ pub async fn approve_pr(
     }
     // Read from the repo rather than the run, so turning the setting on covers
     // runs already waiting.
-    let must_sign = repo_requires_signed_approval(db, run.repo_id)
+    let must_sign = repo_requires_signed_approval(db, run.ticket.repo_id)
         .await
         .map_err(|e| failed(e.to_string()))?;
     if must_sign && signature.is_none() {
         return Err(refused(SIGNATURE_NEEDED));
     }
     let number = i64::from(number);
-    let (owner, repo) = (&run.repo_owner, &run.repo_name);
+    let (owner, repo) = (&run.ticket.repo_owner, &run.ticket.repo_name);
     let engine = engine_client(state, owner, repo).await.map_err(failed)?;
     let pr = engine
         .factory_pr_state(owner, repo, number)
@@ -411,7 +414,7 @@ pub async fn approve_pr(
     }
     let Some(base) = pr
         .base_ref
-        .filter(|b| Some(b) == run.shipped_base_ref.as_ref())
+        .filter(|b| Some(b) == run.ticket.shipped_base_ref.as_ref())
     else {
         return Err(refused(
             "the PR targets a different branch than the one its review read",
@@ -438,11 +441,11 @@ pub async fn approve_pr(
         return Err(refused("GitHub recorded the approval on another commit"));
     }
     let recorded = sqlx::query(
-        "UPDATE factory_runs SET approval_review_id = $2, approval_sha = $3, approved_at = now(),
+        "UPDATE factory_tickets SET approval_review_id = $2, approval_sha = $3, approved_at = now(),
                 updated_at = now()
          WHERE id = $1 AND status = 'pr_open' AND published_head_sha = $3",
     )
-    .bind(run.id)
+    .bind(run.ticket.id)
     .bind(review.id)
     .bind(&published)
     .execute(db)
@@ -540,7 +543,7 @@ async fn fix_app_pr(
     let run = lock_and_get_run(&mut tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    let (Some(workspace), Some(pr_number)) = (run.workspace_id, run.pr_number) else {
+    let (Some(workspace), Some(pr_number)) = (run.ticket.workspace_id, run.ticket.pr_number) else {
         return Err(AnswerError::Invalid(
             "the build workspace is gone, so nothing can fix the PR; fail the run instead".into(),
         ));
@@ -548,20 +551,17 @@ async fn fix_app_pr(
     if !record_answer(&mut tx, request.id, text, Some(FIX_AGAIN_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
-    let moved = sqlx::query(
-        "UPDATE factory_runs SET status = 'building', stage = 'build', stage_changed_at = now(),
-             updated_at = now(), approval_review_id = NULL, approval_sha = NULL,
-             approved_at = NULL, pr_ready_at = NULL
-         WHERE id = $1 AND status = 'pr_open'",
-    )
-    .bind(run.id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if moved != 1 {
+    if !reopen_shipping(&mut tx, &run, Stage::Build).await? {
         return Err(AnswerError::Closed);
     }
-    start_step(&mut tx, run.id, StepKind::Build, workspace).await?;
+    start_step(
+        &mut tx,
+        run.id,
+        Some(run.ticket.id),
+        StepKind::Build,
+        workspace,
+    )
+    .await?;
     record_event(&mut *tx, run.id, "pr_fix_again", None).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
@@ -596,7 +596,12 @@ async fn fail_app_run(
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     clear_request_bells(db, &cancelled).await;
-    stop_run_sessions(state, run.id, [run.workspace_id, run.planning_workspace_id]).await;
+    stop_run_sessions(
+        state,
+        run.id,
+        [run.ticket.workspace_id, run.planning_workspace_id],
+    )
+    .await;
     retire_bot_pr(state, &run, "The user failed this factory run in Yarvis.").await;
     tick_soon(state);
     Ok(Answered::Failed)
@@ -606,10 +611,14 @@ async fn fail_app_run(
 /// can't count for anything on GitHub. Best-effort, and through the user's
 /// own token when the app can't: either may lack the right.
 pub(in crate::features::factory) async fn dismiss_approval(state: &AppState, run: &FactoryRun) {
-    let (Some(review), Some(number)) = (run.approval_review_id, run.pr_number) else {
+    let (Some(review), Some(number)) = (run.ticket.approval_review_id, run.ticket.pr_number) else {
         return;
     };
-    let (owner, repo, number) = (&run.repo_owner, &run.repo_name, i64::from(number));
+    let (owner, repo, number) = (
+        &run.ticket.repo_owner,
+        &run.ticket.repo_name,
+        i64::from(number),
+    );
     let by_app = match engine_client(state, owner, repo).await {
         Ok(engine) => engine
             .dismiss_review(owner, repo, number, review, DISMISSED_NOTE)
@@ -635,16 +644,18 @@ pub(in crate::features::factory) async fn dismiss_approval(state: &AppState, run
     }
 }
 
-/// Claims the run's one `pr_retired` event, so the user's Fail and the
+/// Claims the PR's one `pr_retired` event, so the user's Fail and the
 /// tick ([`retire_failed_app_prs`]) never both close its PR. False when it
 /// was already claimed. `detail` says why a PR was left open instead.
-async fn claim_retire(db: &PgPool, run_id: Uuid, detail: Option<&str>) -> sqlx::Result<bool> {
+async fn claim_retire(db: &PgPool, run: &FactoryRun, detail: Option<&str>) -> sqlx::Result<bool> {
     let claimed: Option<i32> = sqlx::query_scalar(
-        "INSERT INTO factory_events (run_id, kind, detail) VALUES ($1, 'pr_retired', $2)
-         ON CONFLICT (run_id) WHERE kind = 'pr_retired' DO NOTHING
+        "INSERT INTO factory_events (run_id, ticket_id, kind, detail)
+         VALUES ($1, $2, 'pr_retired', $3)
+         ON CONFLICT (ticket_id) WHERE kind = 'pr_retired' DO NOTHING
          RETURNING 1",
     )
-    .bind(run_id)
+    .bind(run.id)
+    .bind(run.ticket.id)
     .bind(detail)
     .fetch_optional(db)
     .await?;
@@ -659,13 +670,13 @@ pub(in crate::features::factory) async fn retire_bot_pr(
     run: &FactoryRun,
     why: &str,
 ) {
-    if run.github_identity() != GithubIdentity::App {
+    if run.ticket.github_identity() != GithubIdentity::App {
         return;
     }
-    let (Some(number), Ok(db)) = (run.pr_number, state.db.pool()) else {
+    let (Some(number), Ok(db)) = (run.ticket.pr_number, state.db.pool()) else {
         return;
     };
-    match claim_retire(db, run.id, None).await {
+    match claim_retire(db, run, None).await {
         Ok(true) => {}
         Ok(false) => return,
         Err(e) => {
@@ -674,7 +685,7 @@ pub(in crate::features::factory) async fn retire_bot_pr(
         }
     }
     dismiss_approval(state, run).await;
-    let (owner, repo) = (&run.repo_owner, &run.repo_name);
+    let (owner, repo) = (&run.ticket.repo_owner, &run.ticket.repo_name);
     let closed = match engine_client(state, owner, repo).await {
         Ok(engine) => engine
             .close_pull_request(owner, repo, i64::from(number), why)
@@ -700,11 +711,11 @@ const SOMEONE_ELSES_COMMITS: &str = "left open: the PR has commits the app didn'
 /// to is left open, since closing it would drop their work from view.
 pub async fn retire_failed_app_prs(state: &AppState, db: &PgPool) -> Result<(), String> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT f.id FROM factory_runs f
-         WHERE f.status = 'failed' AND f.github_identity = 'app' AND f.pr_number IS NOT NULL
+        "SELECT f.id FROM factory_tickets t JOIN factory_runs f ON f.id = t.run_id
+         WHERE t.status = 'failed' AND t.github_identity = 'app' AND t.pr_number IS NOT NULL
            AND f.finished_at > now() - interval '1 day'
            AND NOT EXISTS (
-               SELECT 1 FROM factory_events e WHERE e.run_id = f.id AND e.kind = 'pr_retired')",
+               SELECT 1 FROM factory_events e WHERE e.ticket_id = t.id AND e.kind = 'pr_retired')",
     )
     .fetch_all(db)
     .await
@@ -716,7 +727,7 @@ pub async fn retire_failed_app_prs(state: &AppState, db: &PgPool) -> Result<(), 
         match only_bot_commits(state, &run).await {
             Ok(true) => retire_bot_pr(state, &run, RUN_FAILED_NOTE).await,
             Ok(false) => {
-                claim_retire(db, run.id, Some(SOMEONE_ELSES_COMMITS))
+                claim_retire(db, &run, Some(SOMEONE_ELSES_COMMITS))
                     .await
                     .map_err(|e| e.to_string())?;
             }
@@ -728,8 +739,8 @@ pub async fn retire_failed_app_prs(state: &AppState, db: &PgPool) -> Result<(), 
 
 /// Whether every commit on the run's PR was authored by the app's bot.
 async fn only_bot_commits(state: &AppState, run: &FactoryRun) -> Result<bool, String> {
-    let (owner, repo) = (&run.repo_owner, &run.repo_name);
-    let Some(number) = run.pr_number.map(i64::from) else {
+    let (owner, repo) = (&run.ticket.repo_owner, &run.ticket.repo_name);
+    let Some(number) = run.ticket.pr_number.map(i64::from) else {
         return Ok(true);
     };
     let bot = super::app_bot_login(state, owner, repo).await?;
@@ -793,14 +804,14 @@ fn judge(
     if pr.state != "OPEN" {
         return Next::End(PrEnded::Closed);
     }
-    if pr.base_ref.is_none() || pr.base_ref != run.shipped_base_ref {
+    if pr.base_ref.is_none() || pr.base_ref != run.ticket.shipped_base_ref {
         return Next::BaseChanged {
             head: pr.head_sha.clone().unwrap_or_default(),
             base: pr.base_ref.clone().unwrap_or_default(),
         };
     }
-    let Some(approved) = run.approval_sha.as_deref() else {
-        if awaits_approval(run) && pr.head_sha == run.published_head_sha {
+    let Some(approved) = run.ticket.approval_sha.as_deref() else {
+        if awaits_approval(run) && pr.head_sha == run.ticket.published_head_sha {
             return Next::AwaitApproval;
         }
         return Next::Unpublished;
@@ -817,10 +828,11 @@ fn judge(
     if pr.head_sha.as_deref() != Some(approved) {
         return Next::HeadMoved;
     }
-    if run.published_head_sha.as_deref() != Some(approved) {
+    if run.ticket.published_head_sha.as_deref() != Some(approved) {
         return Next::Lapsed("the approved commit isn't the one the factory published");
     }
     let Some(ready_at) = run
+        .ticket
         .pr_ready_at
         .as_ref()
         .map(|t| t.0)
@@ -930,7 +942,7 @@ async fn waited_past(db: &PgPool, run_id: Uuid, minutes: i64) -> sqlx::Result<bo
     sqlx::query_scalar(
         "SELECT COALESCE(GREATEST(approved_at, pr_ready_at) < now() - make_interval(mins => $2),
                          false)
-         FROM factory_runs WHERE id = $1",
+         FROM factory_tickets WHERE run_id = $1",
     )
     .bind(run_id)
     .bind(minutes as i32)
@@ -943,13 +955,17 @@ async fn waited_past(db: &PgPool, run_id: Uuid, minutes: i64) -> sqlx::Result<bo
 async fn note_outside_approval(state: &AppState, engine: &GithubClient, run: &FactoryRun) {
     let (Ok(db), Some(number), Some(published)) = (
         state.db.pool(),
-        run.pr_number,
-        run.published_head_sha.as_deref(),
+        run.ticket.pr_number,
+        run.ticket.published_head_sha.as_deref(),
     ) else {
         return;
     };
     let reviews = match engine
-        .pull_request_reviews(&run.repo_owner, &run.repo_name, i64::from(number))
+        .pull_request_reviews(
+            &run.ticket.repo_owner,
+            &run.ticket.repo_name,
+            i64::from(number),
+        )
         .await
     {
         Ok(reviews) => reviews,
@@ -983,16 +999,16 @@ async fn note_outside_approval(state: &AppState, engine: &GithubClient, run: &Fa
 
 /// Moves one app-identity PR along. The caller holds the run's claim.
 async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), String> {
-    let Some(number) = run.pr_number.map(i64::from) else {
+    let Some(number) = run.ticket.pr_number.map(i64::from) else {
         return Ok(());
     };
-    let (owner, repo) = (&run.repo_owner, &run.repo_name);
+    let (owner, repo) = (&run.ticket.repo_owner, &run.ticket.repo_name);
     let engine = engine_client(state, owner, repo).await?;
     let pr = engine
         .factory_pr_state(owner, repo, number)
         .await
         .map_err(|e| e.to_string())?;
-    let review = match run.approval_review_id {
+    let review = match run.ticket.approval_review_id {
         Some(id) if !pr.merged && pr.state == "OPEN" => engine
             .pull_request_review(owner, repo, number, id)
             .await
@@ -1021,8 +1037,8 @@ async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), S
                 let _ = record_event(db, run.id, "approval_lapsed", Some(why)).await;
                 dismiss_approval(state, run).await;
                 let mut fresh = run.clone();
-                fresh.approval_review_id = None;
-                fresh.approval_sha = None;
+                fresh.ticket.approval_review_id = None;
+                fresh.ticket.approval_sha = None;
                 let note = format!("Approve again: {why}.");
                 request_approval(db, &fresh, Some(&note)).await;
             }
@@ -1046,10 +1062,10 @@ async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), S
             // The merge waits a settle time from here, so CI that starts on
             // ready-for-review registers first.
             sqlx::query(
-                "UPDATE factory_runs SET pr_ready_at = now(), updated_at = now()
+                "UPDATE factory_tickets SET pr_ready_at = now(), updated_at = now()
                  WHERE id = $1 AND status = 'pr_open'",
             )
-            .bind(run.id)
+            .bind(run.ticket.id)
             .execute(db)
             .await
             .map_err(|e| e.to_string())?;
@@ -1079,7 +1095,7 @@ async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), S
         Next::Merge => {
             // Any passing check counts toward the merge, so without required
             // checks a check the PR itself adds could stand in for CI.
-            let base = run.shipped_base_ref.as_deref().unwrap_or_default();
+            let base = run.ticket.shipped_base_ref.as_deref().unwrap_or_default();
             let required = engine
                 .branch_requires_status_checks(owner, repo, base)
                 .await
@@ -1101,12 +1117,12 @@ async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), S
 /// True when this call cleared it.
 async fn clear_approval(db: &PgPool, run: &FactoryRun) -> Result<bool, String> {
     let cleared = sqlx::query(
-        "UPDATE factory_runs SET approval_review_id = NULL, approval_sha = NULL,
+        "UPDATE factory_tickets SET approval_review_id = NULL, approval_sha = NULL,
                 approved_at = NULL, updated_at = now()
          WHERE id = $1 AND approval_review_id IS NOT DISTINCT FROM $2",
     )
-    .bind(run.id)
-    .bind(run.approval_review_id)
+    .bind(run.ticket.id)
+    .bind(run.ticket.approval_review_id)
     .execute(db)
     .await
     .map_err(|e| e.to_string())?
@@ -1125,7 +1141,7 @@ async fn merge_now(
     engine: &GithubClient,
     number: i64,
 ) -> Result<(), String> {
-    let (owner, repo) = (&run.repo_owner, &run.repo_name);
+    let (owner, repo) = (&run.ticket.repo_owner, &run.ticket.repo_name);
     let subjects = engine
         .pull_request_commit_subjects(owner, repo, number)
         .await
@@ -1150,8 +1166,8 @@ async fn merge_now(
         return Ok(());
     };
     if locked.status != "pr_open"
-        || locked.approval_sha != run.approval_sha
-        || locked.shipped_base_ref != run.shipped_base_ref
+        || locked.ticket.approval_sha != run.ticket.approval_sha
+        || locked.ticket.shipped_base_ref != run.ticket.shipped_base_ref
     {
         return Ok(());
     }
@@ -1161,10 +1177,10 @@ async fn merge_now(
         .factory_pr_state(owner, repo, number)
         .await
         .map_err(|e| e.to_string())?;
-    if fresh.base_ref.is_none() || fresh.base_ref != run.shipped_base_ref {
+    if fresh.base_ref.is_none() || fresh.base_ref != run.ticket.shipped_base_ref {
         return Ok(());
     }
-    let approved = run.approval_sha.as_deref().unwrap_or_default();
+    let approved = run.ticket.approval_sha.as_deref().unwrap_or_default();
     let merged = engine
         .merge_pull_request_with_message(
             owner,
@@ -1199,7 +1215,7 @@ async fn merge_now(
 /// stop the rest, and a run another tick is moving on is skipped.
 pub async fn follow_app_prs(state: &AppState, db: &PgPool) -> Result<(), String> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM factory_runs WHERE status = 'pr_open' AND github_identity = 'app'",
+        "SELECT run_id FROM factory_tickets WHERE status = 'pr_open' AND github_identity = 'app'",
     )
     .fetch_all(db)
     .await
@@ -1265,14 +1281,14 @@ mod tests {
     fn run(approved: Option<&str>, published: &str) -> FactoryRun {
         let mut run = FactoryRun::for_tests();
         run.status = "pr_open".into();
-        run.github_identity = Some("app".into());
-        run.pr_number = Some(5);
-        run.published_head_sha = Some(published.into());
-        run.shipped_head_sha = Some(published.into());
-        run.shipped_base_ref = Some("main".into());
-        run.approval_review_id = approved.map(|_| 9);
-        run.approval_sha = approved.map(str::to_string);
-        run.pr_ready_at = Some(Timestamp(Utc::now() - Duration::minutes(10)));
+        run.ticket.github_identity = Some("app".into());
+        run.ticket.pr_number = Some(5);
+        run.ticket.published_head_sha = Some(published.into());
+        run.ticket.shipped_head_sha = Some(published.into());
+        run.ticket.shipped_base_ref = Some("main".into());
+        run.ticket.approval_review_id = approved.map(|_| 9);
+        run.ticket.approval_sha = approved.map(str::to_string);
+        run.ticket.pr_ready_at = Some(Timestamp(Utc::now() - Duration::minutes(10)));
         run
     }
 
@@ -1308,7 +1324,7 @@ mod tests {
             Next::Unpublished
         );
         let mut reviewed_elsewhere = run(None, "p1");
-        reviewed_elsewhere.shipped_head_sha = Some("p2".into());
+        reviewed_elsewhere.ticket.shipped_head_sha = Some("p2".into());
         assert_eq!(
             judged(&reviewed_elsewhere, &passed("p1"), None),
             Next::Unpublished
@@ -1319,7 +1335,7 @@ mod tests {
     fn a_draft_or_a_pr_never_marked_ready_is_marked_ready_before_anything_merges() {
         let approved = review("APPROVED", "p1");
         let mut unmarked = run(Some("p1"), "p1");
-        unmarked.pr_ready_at = None;
+        unmarked.ticket.pr_ready_at = None;
         assert_eq!(
             judged(&unmarked, &passed("p1"), Some(&approved)),
             Next::MarkReady
@@ -1339,7 +1355,7 @@ mod tests {
         let approved = review("APPROVED", "p1");
         let mut just_ready = run(Some("p1"), "p1");
         let ready = Utc::now();
-        just_ready.pr_ready_at = Some(Timestamp(ready));
+        just_ready.ticket.pr_ready_at = Some(Timestamp(ready));
         assert_eq!(
             judge(&just_ready, &passed("p1"), Some(&approved), ready),
             Next::Settling

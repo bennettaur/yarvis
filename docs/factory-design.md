@@ -1918,19 +1918,38 @@ New tables in the `public` schema:
 - `factory_runs`: `id, line_id, stream_id, title, description, source_kind,
   stage, status (active, done, abandoned, failed), paused_at, config jsonb (the
   line as it was at admission), state jsonb, repo_ids, planning_workspace_id,
-  created_at, updated_at`.
+  created_at, updated_at`. As built, `stage` covers only the planning
+  (`refine`, `criteria_review`, `gate_a`), and `status` is `queued`,
+  `building`, `pr_open` or how the run ended. `repo_id` is the repo the source
+  ticket lives in. Everything about one PR is on the run's ticket.
 - `factory_criteria`: `run_id, key, version, text, acceptance_criteria jsonb,
   status (draft, approved, superseded)`.
 - `factory_tickets`: `run_id, key, repo_id, title, scope, covers, depends_on,
   expected_paths, complexity, status, tracker_ref jsonb, workspace_id, pr_url,
-  ship_stream_id, state jsonb`.
+  ship_stream_id, state jsonb`. As built, each run has exactly one, made when
+  the run is queued, which a unique index on `run_id` holds. The columns are
+  `run_id, repo_id, status, status_changed_at, workspace_id, github_identity,
+  builder_isolation, builder_instance, container_seeded_at,
+  container_session_stopped_at, pr_number, pr_url, pr_node_id, pr_branch,
+  published_head_sha, shipped_head_sha, shipped_base_ref, pr_checked_at,
+  pr_ready_at, approval_review_id, approval_sha, approved_at,
+  app_claimed_until, work_stream_id, work_stream_owned, ship_stage,
+  ship_stage_changed_at, created_at, updated_at`. `status` is `waiting` until
+  gate A passes, then `build_queued`, `build`, `pr_review`, `pr_open`, and last
+  `merged`, `closed`, `handed_off`, `failed` or `cancelled`. The run's status
+  is written with it in the same transaction. The planned `key`, `title`,
+  `scope`, `covers`, `depends_on`, `expected_paths`, `complexity` and
+  `tracker_ref` come with breakdown.
 - `factory_checks`: `run_id, ticket_id, key, kind, description, plan`.
 - `factory_steps`: `run_id, ticket_id, role, round, harness, workspace_id,
   session_key, agent_run_id, status, outcome, summary, output jsonb,
-  started_at, finished_at`.
+  started_at, finished_at`. `ticket_id` is null for `refine` and
+  `criteria_review`, which are about the whole run, and set for `build` and
+  `pr_review`. One step can be live per ticket, and one for the run itself.
 - `factory_requests`: `run_id, type, blocks, title, body, options, answer,
   answered_by, answered_via, status, attention_item_id, step_id, created_at,
-  answered_at`.
+  answered_at`. As built it also has a `ticket_id`, null when the request is
+  about the whole run. `factory_pr_reviews` has one too, never null.
 - `factory_evidence`: `step_id, check_id, result, summary, artifacts jsonb`.
 - `factory_shaping_runs`: `id, stream_id, title, pitch, status (active,
   accepted, done, abandoned), workspace_id, doc_versions jsonb (each accepted

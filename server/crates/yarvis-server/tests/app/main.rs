@@ -36,6 +36,7 @@ mod factory_pr_review;
 mod factory_refine;
 mod factory_shaping;
 mod factory_steps;
+mod factory_tickets;
 mod github;
 mod google;
 mod heads_down;

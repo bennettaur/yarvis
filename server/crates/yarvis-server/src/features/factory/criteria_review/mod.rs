@@ -461,7 +461,7 @@ async fn settle_answer(
         if !set_stage(&mut tx, run.id, Stage::CriteriaReview, Stage::Refine).await? {
             return Ok(());
         }
-        start_step(&mut tx, run.id, StepKind::Refine, planning).await?;
+        start_step(&mut tx, run.id, None, StepKind::Refine, planning).await?;
         tx.commit().await?;
         let message = checker_send_back_message(&fenced_problems(&answer.problems));
         let delivered = send_step_message(state, run.id, planning, &message).await;
@@ -543,6 +543,7 @@ async fn settle_failure(
         &mut tx,
         &NewRunRequest {
             run_id: run.id,
+            ticket_id: None,
             step_id: Some(step_id),
             kind: RequestKind::Escalation,
             title: &title,
@@ -623,7 +624,7 @@ async fn review_again(
     if run.status != "building" || run.stage() != Some(Stage::CriteriaReview) {
         return Err(AnswerError::Closed);
     }
-    start_step(&mut tx, run.id, StepKind::CriteriaReview, planning).await?;
+    start_step(&mut tx, run.id, None, StepKind::CriteriaReview, planning).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     tick_soon(state);

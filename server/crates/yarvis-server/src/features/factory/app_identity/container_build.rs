@@ -76,7 +76,7 @@ pub(super) async fn fill_quarantine(
 ) -> Result<String, PublishError> {
     let base_branch = checked_branch(&target.base_branch).map_err(failed)?;
     let branch = checked_branch(&target.branch).map_err(failed)?;
-    let published = run.published_head_sha.is_some();
+    let published = run.ticket.published_head_sha.is_some();
     let mut snapshot_refspecs = vec![format!(
         "+refs/heads/{base_branch}:{}",
         base_ref(base_branch)

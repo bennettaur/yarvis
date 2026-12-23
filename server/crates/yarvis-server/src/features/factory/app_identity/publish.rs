@@ -173,6 +173,7 @@ pub(super) struct Target {
 
 async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishError> {
     let workspace_id = run
+        .ticket
         .workspace_id
         .ok_or_else(|| failed("the run has no build workspace"))?;
     type Row = (String, String, String, String, String, String, String);
@@ -183,16 +184,16 @@ async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishErr
          WHERE wr.workspace_id = $1 AND wr.repo_id = $2",
     )
     .bind(workspace_id)
-    .bind(run.repo_id)
+    .bind(run.ticket.repo_id)
     .fetch_optional(db)
     .await
     .map_err(failed)?;
     let (clone, worktree, owner, repo, branch, base_branch, remote_url) =
         row.ok_or_else(|| failed("the build workspace has no checkout of the run's repo"))?;
-    let container = (run.builder_isolation.as_deref()
+    let container = (run.ticket.builder_isolation.as_deref()
         == Some(BuilderIsolation::Container.as_str()))
     .then_some(ContainerSource {
-        repo_id: run.repo_id,
+        repo_id: run.ticket.repo_id,
         remote_url,
     });
     Ok(Target {
@@ -444,7 +445,7 @@ pub fn pr_body(run: &FactoryRun, summary: &str) -> String {
     let source = match run.source_number {
         Some(number) => format!(
             "Closes #{number}\n\nThe Yarvis factory built this from {}/{}#{number}.",
-            run.repo_owner, run.repo_name
+            run.ticket.repo_owner, run.ticket.repo_name
         ),
         None => "The Yarvis factory built this from a description queued in Yarvis.".into(),
     };
@@ -649,7 +650,7 @@ async fn parent_of(
     run: &FactoryRun,
     head: &str,
 ) -> Result<String, PublishError> {
-    if let Some(published) = &run.published_head_sha {
+    if let Some(published) = &run.ticket.published_head_sha {
         // GitHub made that commit; the quarantine repo has it from the PR
         // branch fetched before it was filled.
         if !has_commit(&target.quarantine, published).await {
@@ -1057,13 +1058,13 @@ async fn record_published(
     published: &str,
 ) -> Result<bool, PublishError> {
     let recorded = sqlx::query(
-        "UPDATE factory_runs SET published_head_sha = $2, pr_branch = $3, updated_at = now()
+        "UPDATE factory_tickets SET published_head_sha = $2, pr_branch = $3, updated_at = now()
          WHERE id = $1 AND published_head_sha IS NOT DISTINCT FROM $4",
     )
-    .bind(run.id)
+    .bind(run.ticket.id)
     .bind(published)
     .bind(&target.branch)
-    .bind(&run.published_head_sha)
+    .bind(&run.ticket.published_head_sha)
     .execute(db)
     .await
     .map_err(failed)?
@@ -1090,8 +1091,8 @@ async fn published_meanwhile(
         .await
         .map_err(failed)?
         .ok_or_else(|| failed("the run no longer exists"))?;
-    match &fresh.published_head_sha {
-        Some(head) if fresh.published_head_sha != run.published_head_sha => {
+    match &fresh.ticket.published_head_sha {
+        Some(head) if fresh.ticket.published_head_sha != run.ticket.published_head_sha => {
             let (pr_number, pr_url) = ensure_pr(db, github, target, &fresh, summary).await?;
             Ok(Some(Published {
                 head: head.clone(),
@@ -1197,10 +1198,10 @@ async fn publish_claimed(
             }
             // GitHub made the published commit, so the clone has it only once
             // it fetched the PR branch, and the quarantine repo only from there.
-            if run.published_head_sha.is_some() {
+            if run.ticket.published_head_sha.is_some() {
                 fetch_pr_branch(&target).await.map_err(failed)?;
             }
-            fill_quarantine(&target, run.published_head_sha.is_some()).await?
+            fill_quarantine(&target, run.ticket.published_head_sha.is_some()).await?
         }
     };
     let parent = parent_of(&github, &target, run, &head).await?;
@@ -1208,7 +1209,7 @@ async fn publish_claimed(
         // Everything is on GitHub already. A retry after the commit landed
         // but the PR didn't open, or after the PR opened but the step didn't
         // finish, ends here.
-        return match &run.published_head_sha {
+        return match &run.ticket.published_head_sha {
             Some(published) => {
                 let (pr_number, pr_url) = ensure_pr(db, &github, &target, run, summary).await?;
                 Ok(Published {
@@ -1280,13 +1281,13 @@ async fn publish_claimed(
     // The first hand-off creates the PR branch at the fork point. A branch
     // somewhere else is either an earlier publish that wasn't recorded, or
     // someone else's commits.
-    let expected = run.published_head_sha.as_deref().unwrap_or(&parent);
+    let expected = run.ticket.published_head_sha.as_deref().unwrap_or(&parent);
     let remote = github
         .branch_head(&target.owner, &target.repo, &target.branch)
         .await
         .map_err(failed)?;
     match remote.as_deref() {
-        None if run.published_head_sha.is_none() => github
+        None if run.ticket.published_head_sha.is_none() => github
             .create_branch(&target.owner, &target.repo, &target.branch, &parent)
             .await
             .map_err(failed)?,
@@ -1377,15 +1378,15 @@ async fn ensure_pr(
     run: &FactoryRun,
     summary: &str,
 ) -> Result<(i32, String), PublishError> {
-    if let (Some(number), Some(url)) = (run.pr_number, &run.pr_url) {
+    if let (Some(number), Some(url)) = (run.ticket.pr_number, &run.ticket.pr_url) {
         return Ok((number, url.clone()));
     }
     let (number, url) = open_pr(github, target, run, summary).await?;
     let recorded = sqlx::query(
-        "UPDATE factory_runs SET pr_number = $2, pr_url = $3, updated_at = now()
+        "UPDATE factory_tickets SET pr_number = $2, pr_url = $3, updated_at = now()
          WHERE id = $1 AND (pr_number IS NULL OR pr_number = $2)",
     )
-    .bind(run.id)
+    .bind(run.ticket.id)
     .bind(number)
     .bind(&url)
     .execute(db)

@@ -104,7 +104,7 @@ async fn read_slot(run_id: Uuid, wait: Duration) -> Result<OwnedSemaphorePermit,
 }
 
 async fn run_pr(db: &sqlx::PgPool, run_id: Uuid) -> sqlx::Result<Option<i32>> {
-    sqlx::query_scalar("SELECT pr_number FROM factory_runs WHERE id = $1")
+    sqlx::query_scalar("SELECT pr_number FROM factory_tickets WHERE run_id = $1")
         .bind(run_id)
         .fetch_one(db)
         .await

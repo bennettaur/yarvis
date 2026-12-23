@@ -139,7 +139,8 @@ fn labels(run: &str, instance: &str, database: &str) -> HashMap<String, String> 
 async fn container_run(api: &Api, repo: Uuid, number: i32, status: &str) -> Uuid {
     let run = queue(api, repo, number).await;
     sqlx::query(
-        "UPDATE factory_runs SET status = $2, builder_isolation = 'container' WHERE id = $1",
+        "WITH run AS (UPDATE factory_runs SET status = $2 WHERE id = $1)
+         UPDATE factory_tickets SET builder_isolation = 'container' WHERE run_id = $1",
     )
     .bind(run.id)
     .bind(status)
@@ -161,7 +162,7 @@ async fn with_workspace(api: &Api, run: Uuid, status: &str) {
     .execute(api.db())
     .await
     .unwrap();
-    sqlx::query("UPDATE factory_runs SET workspace_id = $2 WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET workspace_id = $2 WHERE run_id = $1")
         .bind(run)
         .bind(workspace)
         .execute(api.db())

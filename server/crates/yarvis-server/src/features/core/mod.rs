@@ -140,9 +140,9 @@ impl Core {
             .pool()
             .map_err(|e| CoreError::Refused(e.to_string()))?;
         let is_its_build: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM factory_runs f JOIN workspaces w ON w.id = f.workspace_id
-                            WHERE f.id = $1 AND f.workspace_id = $2
-                              AND f.builder_isolation = 'container' AND w.code_in_container)",
+            "SELECT EXISTS (SELECT 1 FROM factory_tickets t JOIN workspaces w ON w.id = t.workspace_id
+                            WHERE t.run_id = $1 AND t.workspace_id = $2
+                              AND t.builder_isolation = 'container' AND w.code_in_container)",
         )
         .bind(req.run_id)
         .bind(req.workspace_id)
@@ -192,8 +192,8 @@ impl Core {
             .map_err(|_| refused("the workspace id isn't a UUID".into()))?;
         let pool = self.db.pool().map_err(|e| refused(e.to_string()))?;
         let found: Option<(Option<uuid::Uuid>,)> = sqlx::query_as(
-            "SELECT (SELECT f.id FROM factory_runs f WHERE f.workspace_id = w.id
-                     AND f.builder_isolation = 'container' LIMIT 1)
+            "SELECT (SELECT t.run_id FROM factory_tickets t WHERE t.workspace_id = w.id
+                     AND t.builder_isolation = 'container' LIMIT 1)
              FROM workspaces w WHERE w.id = $1 AND w.code_in_container",
         )
         .bind(id)

@@ -279,9 +279,10 @@ impl ContainerRunner for Recorder {
 async fn container_run(api: &Api, repo: Uuid, workspace: Uuid) -> Uuid {
     let run = crate::factory::queue(api, repo, 7).await;
     sqlx::query(
-        "UPDATE factory_runs SET status = 'building', builder_isolation = 'container',
+        "WITH run AS (UPDATE factory_runs SET status = 'building' WHERE id = $1)
+         UPDATE factory_tickets SET status = 'build', builder_isolation = 'container',
                 workspace_id = $2
-         WHERE id = $1",
+         WHERE run_id = $1",
     )
     .bind(run.id)
     .bind(workspace)
@@ -352,7 +353,7 @@ async fn a_container_session_starts_only_for_its_runs_container_build() {
     let run = container_run(&api, repo, workspace.id).await;
     let other = container_workspace(&api, repo).await;
     let host_run = crate::factory::queue(&api, repo, 8).await;
-    sqlx::query("UPDATE factory_runs SET workspace_id = $2 WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET workspace_id = $2 WHERE run_id = $1")
         .bind(host_run.id)
         .bind(workspace.id)
         .execute(api.db())
@@ -430,9 +431,9 @@ async fn a_running_container_never_seeded_is_made_again_not_resumed() {
         let workspace = container_workspace(&api, repo).await;
         let run = container_run(&api, repo, workspace.id).await;
         sqlx::query(
-            "UPDATE factory_runs SET builder_instance = $2,
+            "UPDATE factory_tickets SET builder_instance = $2,
                     container_seeded_at = CASE WHEN $3 THEN now() END
-             WHERE id = $1",
+             WHERE run_id = $1",
         )
         .bind(run)
         .bind(&api.state.instance.name)
@@ -440,8 +441,9 @@ async fn a_running_container_never_seeded_is_made_again_not_resumed() {
         .execute(api.db())
         .await
         .unwrap();
+        let ticket = ticket_of(&api, run).await;
         let mut conn = api.db().acquire().await.unwrap();
-        start_step(&mut conn, run, StepKind::Build, workspace.id)
+        start_step(&mut conn, run, Some(ticket), StepKind::Build, workspace.id)
             .await
             .unwrap();
         drop(conn);
@@ -509,18 +511,27 @@ async fn a_container_build_gets_no_worktree_on_the_host() {
 /// the keep-alive looks after.
 async fn building_here(api: &Api, run: Uuid, workspace: Uuid) {
     sqlx::query(
-        "UPDATE factory_runs SET builder_instance = $2, container_seeded_at = now()
-         WHERE id = $1",
+        "UPDATE factory_tickets SET builder_instance = $2, container_seeded_at = now()
+         WHERE run_id = $1",
     )
     .bind(run)
     .bind(&api.state.instance.name)
     .execute(api.db())
     .await
     .unwrap();
+    let ticket = ticket_of(api, run).await;
     let mut conn = api.db().acquire().await.unwrap();
-    start_step(&mut conn, run, StepKind::Build, workspace)
+    start_step(&mut conn, run, Some(ticket), StepKind::Build, workspace)
         .await
         .unwrap();
+}
+
+async fn ticket_of(api: &Api, run: Uuid) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM factory_tickets WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
 }
 
 /// A [`Listing`] showing `run`'s container running.
@@ -539,7 +550,7 @@ async fn listing_of(api: &Api, run: Uuid) -> Arc<Listing> {
 
 async fn session_stopped(api: &Api, run: Uuid) -> bool {
     sqlx::query_scalar(
-        "SELECT container_session_stopped_at IS NOT NULL FROM factory_runs WHERE id = $1",
+        "SELECT container_session_stopped_at IS NOT NULL FROM factory_tickets WHERE run_id = $1",
     )
     .bind(run)
     .fetch_one(api.db())
@@ -619,9 +630,10 @@ async fn an_ended_or_another_instances_build_refuses_start() {
             instance.to_string()
         };
         sqlx::query(
-            "UPDATE factory_runs SET status = $2, builder_instance = $3,
-                    container_session_stopped_at = now()
-             WHERE id = $1",
+            "WITH run AS (UPDATE factory_runs SET status = $2 WHERE id = $1)
+             UPDATE factory_tickets SET status = CASE $2 WHEN 'building' THEN 'build' ELSE $2 END,
+                    builder_instance = $3, container_session_stopped_at = now()
+             WHERE run_id = $1",
         )
         .bind(run)
         .bind(status)
@@ -846,9 +858,10 @@ async fn a_container_build_runs_claude_code_through_the_bridge() {
     line["containerCredential"] = json!("local");
     line["localModelUrl"] = json!(model);
     sqlx::query(
-        "UPDATE factory_runs SET status = 'building', builder_isolation = 'container',
-                github_identity = 'app', workspace_id = $2, line_config = $3
-         WHERE id = $1",
+        "WITH run AS (UPDATE factory_runs SET status = 'building', line_config = $3 WHERE id = $1)
+         UPDATE factory_tickets SET status = 'build', builder_isolation = 'container',
+                github_identity = 'app', workspace_id = $2
+         WHERE run_id = $1",
     )
     .bind(run.id)
     .bind(workspace.id)
@@ -857,9 +870,15 @@ async fn a_container_build_runs_claude_code_through_the_bridge() {
     .await
     .unwrap();
     let mut conn = api.db().acquire().await.unwrap();
-    start_step(&mut conn, run.id, StepKind::Build, workspace.id)
-        .await
-        .unwrap();
+    start_step(
+        &mut conn,
+        run.id,
+        Some(run.ticket.id),
+        StepKind::Build,
+        workspace.id,
+    )
+    .await
+    .unwrap();
     drop(conn);
 
     let name = container_name(run.id);
@@ -867,7 +886,8 @@ async fn a_container_build_runs_claude_code_through_the_bridge() {
     launch::start(&api.state, run.id, workspace.id, "Change README.md.".into());
     slowly("the build to start in its container", || async {
         let (instance, status, error): (Option<String>, String, Option<String>) = sqlx::query_as(
-            "SELECT builder_instance, status, error FROM factory_runs WHERE id = $1",
+            "SELECT t.builder_instance, f.status, f.error
+             FROM factory_runs f JOIN factory_tickets t ON t.run_id = f.id WHERE f.id = $1",
         )
         .bind(run.id)
         .fetch_one(api.db())

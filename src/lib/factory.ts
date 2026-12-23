@@ -210,6 +210,33 @@ export interface FactoryRequest {
   sourceTitle: string;
 }
 
+/** Where a run's ticket is: `waiting` until the criteria pass gate A, then
+ *  the build, the PR review and shipping, and last how it ended. */
+export type FactoryTicketStatus =
+  | "waiting"
+  | "build_queued"
+  | "build"
+  | "pr_review"
+  | "pr_open"
+  | "merged"
+  | "closed"
+  | "handed_off"
+  | "failed"
+  | "cancelled";
+
+/** One pull request's worth of a run's work. */
+export interface FactoryTicket {
+  id: string;
+  repoId: string;
+  repoOwner: string;
+  repoName: string;
+  status: FactoryTicketStatus;
+  workspaceId: string | null;
+  prNumber: number | null;
+  prUrl: string | null;
+  shipStage: ShipStage | null;
+}
+
 export interface FactoryRun {
   id: string;
   repoId: string;
@@ -282,6 +309,8 @@ export interface FactoryRun {
   criteriaReviews: CriteriaReview[];
   /** The PR reviewer's attempts, oldest first. */
   prReviews: PrReview[];
+  /** Exactly one per run. The run's own PR and build fields are this ticket's. */
+  tickets: FactoryTicket[];
 }
 
 /** Whether a run is paused. `pausedAt` outlives a run that went on to ship
