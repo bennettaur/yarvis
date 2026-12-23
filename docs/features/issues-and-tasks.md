@@ -138,8 +138,9 @@ Under **Settings → Repositories**, each repo has a **Tickets go to** setting:
 GitHub issues, an Azure Boards project (with an optional area path such as
 `Web\Payments`), or a JIRA project key. The assistant reads it to decide where
 to file and update a repo's tickets. With no setting, it asks you. A
-workspace's [New ticket](workspaces.md#linking-work) form files there too. The Azure
-Boards organization is always the one set under **Settings → Credentials**.
+workspace's [New ticket](workspaces.md#linking-work) form follows the same
+setting. With none, it uses a GitHub repo's own issues. The Azure Boards
+organization is always the one set under **Settings → Credentials**.
 
 ### With the assistant
 

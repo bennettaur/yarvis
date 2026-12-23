@@ -431,6 +431,8 @@ public struct FiledTicket: Codable, Sendable, Equatable {
     public var issue: IssueSummary
     /// Set when the ticket was filed but couldn't be linked to the workspace.
     public var linkError: String?
+    /// An earlier try had already filed it, so later edits aren't in it.
+    public var changesNotFiled: Bool
 }
 
 /// A JIRA key out of what was typed: a bare `PROJ-123` or a browse URL

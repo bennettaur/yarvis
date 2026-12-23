@@ -11,8 +11,8 @@ struct NewTicketForm {
     var text = ""
     var working: Work?
     var error: String?
-    /// A ticket that was filed but not linked.
-    var unlinked: IssueSummary?
+    /// A filed ticket the user still has to hear something about.
+    var filed: FiledTicket?
     /// Kept across retries, so one whose answer was lost doesn't file a second ticket.
     let requestId = UUID().uuidString.lowercased()
 
@@ -35,8 +35,8 @@ struct NewTicketTab: View {
 
     var body: some View {
         Group {
-            if let issue = form.unlinked {
-                unlinked(issue)
+            if let filed = form.filed {
+                notice(filed)
             } else if form.targets == nil {
                 Text("Loading…").font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -47,8 +47,9 @@ struct NewTicketTab: View {
         .task { await load() }
     }
 
-    private func unlinked(_ issue: IssueSummary) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func notice(_ filed: FiledTicket) -> some View {
+        let issue = filed.issue
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 4) {
                 Text("Filed")
                 if let url = URL(string: issue.url) {
@@ -57,9 +58,18 @@ struct NewTicketTab: View {
                     Text(issue.displayId)
                 }
             }
-            Text("Couldn’t link it to this workspace.").foregroundStyle(.secondary)
-            Button("Try linking again") { onLink(LinkIssueInput(filed: issue)) }
-                .disabled(disabled)
+            if filed.changesNotFiled {
+                Text("An earlier try had already filed it, so your latest changes aren’t in it. Make them in the ticket itself.")
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if filed.linkError != nil {
+                Text("Couldn’t link it to this workspace.").foregroundStyle(.secondary)
+                Button("Try linking again") { onLink(LinkIssueInput(filed: issue)) }
+                    .disabled(disabled)
+            } else {
+                Button("Done", action: onFiled)
+            }
             Spacer(minLength: 0)
         }
         .font(.callout)
@@ -150,15 +160,31 @@ struct NewTicketTab: View {
 
     private func file(_ target: TicketTarget) {
         run(.filing) {
-            let filed = try await model.client.fileWorkspaceTicket(
-                id: model.id, requestId: form.requestId, target: target, type: form.type,
-                title: form.title, body: form.text)
-            if filed.linkError != nil {
-                form.unlinked = filed.issue
+            let filed: FiledTicket
+            do {
+                filed = try await model.client.fileWorkspaceTicket(
+                    id: model.id, requestId: form.requestId, target: target, type: form.type,
+                    title: form.title, body: form.text)
+            } catch {
+                await refreshTargets(after: target)
+                throw error
+            }
+            if filed.linkError == nil { await model.ticketLinked() }
+            if filed.linkError != nil || filed.changesNotFiled {
+                form.filed = filed
             } else {
-                await model.ticketLinked()
                 onFiled()
             }
+        }
+    }
+
+    /// The repo's setting may be what the server refused, so show where it points now.
+    private func refreshTargets(after old: TicketTarget) async {
+        guard let targets = try? await model.client.workspaceTicketTargets(id: model.id),
+              let next = targets.first(where: { $0.id == old.id }) else { return }
+        form.targets = targets
+        if next.provider != old.provider || next.destination != old.destination {
+            form.type = next.defaultType ?? ""
         }
     }
 

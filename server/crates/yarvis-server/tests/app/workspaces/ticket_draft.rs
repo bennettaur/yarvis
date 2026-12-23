@@ -5,9 +5,11 @@ use std::sync::Mutex;
 
 use axum::body::Bytes;
 use axum::http::Method;
+use yarvis_forge::github::GithubEndpoints;
 use yarvis_git::{GitFuture, GitRunOptions, GitRunner};
 use yarvis_llm::catalog::{ModelCapability, ModelInfo};
 use yarvis_llm::registry::CustomProviderApiKind;
+use yarvis_server::features::cc::cc_project_dir_for;
 use yarvis_server::features::custom_providers::{CustomProviderInput, create_custom_provider};
 use yarvis_server::settings::{SectionUpdate, TextField};
 
@@ -46,7 +48,7 @@ impl GitRunner for BranchGit {
 struct Env {
     api: Api,
     _root: tempfile::TempDir,
-    _claude: tempfile::TempDir,
+    claude: tempfile::TempDir,
 }
 
 /// An app with no Claude Code sessions, whose GitHub token is a fake.
@@ -61,7 +63,7 @@ async fn env() -> Env {
     Env {
         api,
         _root: root,
-        _claude: claude,
+        claude,
     }
 }
 
@@ -105,6 +107,32 @@ impl Env {
         std::fs::write(folder.join("brief.md"), brief).unwrap();
     }
 
+    /// Leaves a Claude Code session at the workspace's root whose user typed
+    /// `prompt`.
+    async fn write_session(&self, workspace: Uuid, prompt: &str) {
+        let (root,): (String,) = sqlx::query_as("SELECT root_path FROM workspaces WHERE id = $1")
+            .bind(workspace)
+            .fetch_one(self.api.db())
+            .await
+            .unwrap();
+        let folder = self
+            .claude
+            .path()
+            .join("projects")
+            .join(cc_project_dir_for(&root));
+        std::fs::create_dir_all(&folder).unwrap();
+        let line = json!({
+            "type": "user",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": { "role": "user", "content": prompt },
+        });
+        std::fs::write(
+            folder.join(format!("{}.jsonl", Uuid::new_v4())),
+            format!("{line}\n"),
+        )
+        .unwrap();
+    }
+
     async fn file(&self, workspace: Uuid, body: &Value) -> (StatusCode, Value) {
         self.api
             .call(
@@ -146,7 +174,7 @@ impl Env {
         .unwrap()
     }
 
-    /// Makes every specialist on the medium tier run on a fake model that
+    /// Makes the recap and draft specialists run on a fake model that
     /// answers `reply`, and returns the request bodies it gets.
     async fn model(&self, reply: &str) -> Bodies {
         let bodies = Bodies::default();
@@ -184,8 +212,8 @@ impl Env {
             header_names: vec![],
         };
         let row = create_custom_provider(settings, input).await.unwrap();
-        let tiers =
-            json!({ "medium": { "provider": format!("custom:{}", row.id), "model": "m1" } });
+        let model = json!({ "provider": format!("custom:{}", row.id), "model": "m1" });
+        let tiers = json!({ "low": model, "medium": model });
         settings
             .with_section_async::<Value, _, _>("complexityModels", move |_| {
                 (SectionUpdate::Save(tiers), ())
@@ -284,8 +312,58 @@ async fn a_retry_after_linking_failed_links_the_filed_ticket_without_filing_agai
     let (status, body) = env.file(ws, &ticket).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["linkError"], Value::Null);
+    assert_eq!(body["changesNotFiled"], false);
     assert_eq!(env.links(ws).await.len(), 1);
     assert_eq!(calls.bodies("POST").len(), 1);
+}
+
+#[tokio::test]
+async fn a_retry_with_edits_says_they_are_not_in_the_filed_ticket() {
+    let mut env = env().await;
+    let calls = filing_github(&mut env.api).await;
+    let (ws, repos) = env.workspace(&[WIDGET]).await;
+    let mut ticket = ticket(repos[0]);
+    env.file(ws, &ticket).await;
+    ticket["body"] = json!("A private detail taken out.");
+    let (status, body) = env.file(ws, &ticket).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["changesNotFiled"], true);
+    assert_eq!(calls.bodies("POST").len(), 1);
+}
+
+#[tokio::test]
+async fn a_client_that_disconnects_mid_filing_finds_its_ticket_on_a_retry() {
+    let mut env = env().await;
+    let received = Arc::new(tokio::sync::Semaphore::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (arrived, held) = (received.clone(), release.clone());
+    let router = axum::Router::new().fallback(move || {
+        let (arrived, held) = (arrived.clone(), held.clone());
+        async move {
+            arrived.add_permits(1);
+            let _go = held.acquire().await.unwrap();
+            (StatusCode::CREATED, created_issue())
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    env.api.state.forge = yarvis_server::features::github::State::new(
+        GithubEndpoints::loopback(&base, &format!("{base}/graphql")).unwrap(),
+    );
+    let (ws, repos) = env.workspace(&[WIDGET]).await;
+    let ticket = ticket(repos[0]);
+
+    tokio::select! {
+        _ = env.file(ws, &ticket) => panic!("answered before the tracker did"),
+        // The request's future is dropped here, as when a client goes away.
+        arrived = received.acquire() => arrived.unwrap().forget(),
+    }
+    release.add_permits(1);
+    let (status, body) = env.file(ws, &ticket).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(env.links(ws).await.len(), 1);
+    assert_eq!(received.available_permits(), 0, "filed a second time");
 }
 
 #[tokio::test]
@@ -525,6 +603,59 @@ async fn targets_say_which_repos_are_public_and_which_have_nowhere_to_file() {
             .unwrap()
             .contains("Settings → Repositories")
     );
+}
+
+#[tokio::test]
+async fn never_files_a_repo_hosted_elsewhere_in_github_issues() {
+    let mut env = env().await;
+    let calls = filing_github(&mut env.api).await;
+    let (ws, repos) = env.workspace(&["git@gitlab.com:acme/widget.git"]).await;
+    env.set_tracker(json!({ "provider": "github" })).await;
+    let target = &env.targets(ws).await[0];
+    assert_eq!(target["provider"], Value::Null);
+    assert!(
+        target["problem"]
+            .as_str()
+            .unwrap()
+            .contains("isn't on github.com")
+    );
+    let (status, _) = env.file(ws, &ticket(repos[0])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(calls.lines().is_empty());
+}
+
+#[tokio::test]
+async fn masks_a_token_before_the_brief_is_cut_through_it() {
+    let env = env().await;
+    let bodies = env.model("Fix it").await;
+    let (ws, repos) = env.workspace(&[WIDGET]).await;
+    // The 8,000 character limit falls ten characters into the token.
+    env.write_brief(ws, &format!("{} {}", "x".repeat(7_989), token()))
+        .await;
+    let (status, body) = env.draft(ws, repos[0]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sent = bodies.lock().unwrap()[0].to_string();
+    assert!(!sent.contains(&token()[..8]), "part of the token was sent");
+}
+
+#[tokio::test]
+async fn masks_a_held_secret_before_the_session_is_recapped() {
+    let env = env().await;
+    env.api
+        .state
+        .secrets
+        .set_secret("jira_api_token", "plainwordsecret".into())
+        .unwrap();
+    let bodies = env.model("Fix it").await;
+    let (ws, repos) = env.workspace(&[WIDGET]).await;
+    env.write_session(ws, "The value is plainwordsecret, use it.")
+        .await;
+    let (status, body) = env.draft(ws, repos[0]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sent = bodies.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "a recap, then the draft");
+    assert!(sent[0].to_string().contains("The value is"));
+    assert!(!json!(sent).to_string().contains("plainwordsecret"));
 }
 
 #[tokio::test]

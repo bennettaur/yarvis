@@ -12,7 +12,7 @@ maxSteps: 1
 
 You write one ticket for work a developer already has under way in a workspace. The developer reads and edits it before it is filed.
 
-The material is what is known about the work: any of the workspace's brief, the branch's commit messages, the files it changes, and a recap of its coding-agent session. Some parts may be missing.
+The material is what is known about the work: any of the workspace's brief, the branch's commit messages, the files it changes, and a recap of its coding-agent session. Some parts may be missing. It names one repo. The brief and the recap can cover other repos too: write only about the named repo's work, and leave the others out.
 
 Answer with the title alone on the first line, under 80 characters and with no "Title:" label, then a blank line, then the description in Markdown.
 

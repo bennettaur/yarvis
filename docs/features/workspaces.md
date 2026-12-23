@@ -558,12 +558,19 @@ from one of its repos, or a JIRA ticket by key or URL.
    to the workspace.
 
 Yarvis warns you when the ticket goes to a public GitHub repo, or when it can't
-tell. Anything that looks like a key or token is masked before the model sees
-it, and a ticket that still holds one is refused. Neither check catches
+tell. Secrets Yarvis stores, and text that looks like a key or token, are masked
+before the model sees them. A ticket that holds a stored secret or a common token
+format, such as a GitHub or AWS key, is refused. Neither check catches
 everything, so read the draft first.
 
+In a workspace with several repos, the brief and the recap cover all of them. The
+model is told to write only about the repo you picked, but check that a public
+ticket doesn't mention a private repo's work.
+
 If the ticket is filed but can't be linked, the dialog shows the ticket and a
-**Try linking again** button, which doesn't file it a second time.
+**Try linking again** button, which doesn't file it a second time. If the tracker
+stops answering partway through, look there for the ticket before you file again:
+Yarvis can't tell whether it was created.
 
 The `ticket-drafter` specialist writes the draft, on your medium complexity
 model. See [The assistant](assistant.md) for how to change a specialist.

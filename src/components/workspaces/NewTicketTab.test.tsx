@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { IssueSummary } from "../../lib/issues/types";
 import type {
+  FiledTicket,
   FileTicketInput,
   LinkIssueInput,
   TicketTarget,
@@ -50,7 +51,7 @@ const detail = {
 let targets: TicketTarget[];
 let filings: FileTicketInput[];
 let links: LinkIssueInput[];
-let fileAnswers: (() => Promise<{ issue: IssueSummary; linkError: string | null }>)[];
+let fileAnswers: (() => Promise<FiledTicket>)[];
 let closed: boolean;
 let unmount = () => {};
 
@@ -66,7 +67,7 @@ beforeEach(() => {
     fileWorkspaceTicket: async (_id, input) => {
       filings.push(input);
       const answer = fileAnswers.shift();
-      return answer ? answer() : { issue, linkError: null };
+      return answer ? answer() : { issue, linkError: null, changesNotFiled: false };
     },
     linkWorkspaceIssue: async (_id, input) => {
       links.push(input);
@@ -129,7 +130,7 @@ describe("NewTicketTab", () => {
   });
 
   it("links the filed ticket on retry instead of filing again", async () => {
-    fileAnswers = [async () => ({ issue, linkError: "couldn't link" })];
+    fileAnswers = [async () => ({ issue, linkError: "couldn't link", changesNotFiled: false })];
     const { host, press } = await drafted();
     await press("File ticket");
     await waitFor(() => (host.textContent ?? "").includes("Filed #12"), "the filed ticket");
@@ -163,6 +164,72 @@ describe("NewTicketTab", () => {
     await waitFor(() => closed, "the dialog to close");
     expect(filings).toHaveLength(2);
     expect(filings[1].requestId).toBe(filings[0].requestId);
+  });
+
+  it("can't be left while the ticket is being filed", async () => {
+    let answer = (_: FiledTicket) => {};
+    fileAnswers = [
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    ];
+    const { host, button, press } = await drafted();
+    await press("File ticket");
+    await waitFor(() => filings.length === 1, "the request");
+    const close = host.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+    await waitFor(() => close?.disabled === true, "the close button to be off");
+    expect(button("Tasks")?.disabled).toBe(true);
+    answer({ issue, linkError: null, changesNotFiled: false });
+    await waitFor(() => closed, "the dialog to close");
+  });
+
+  it("says so when an earlier try filed the ticket without the latest edits", async () => {
+    fileAnswers = [async () => ({ issue, linkError: null, changesNotFiled: true })];
+    const { host, press } = await drafted();
+    await press("File ticket");
+    await waitFor(
+      () => (host.textContent ?? "").includes("your latest changes aren’t in it"),
+      "the notice",
+    );
+    expect(closed).toBe(false);
+    await press("Done");
+    await waitFor(() => closed, "the dialog to close");
+    expect(links).toEqual([]);
+  });
+
+  it("shows the new destination and keeps the draft when the repo's setting changed", async () => {
+    fileAnswers = [
+      async () => {
+        targets = [{ ...jira, workspaceRepoId: "wr-1" }];
+        throw new Error("tickets now go to PROJ");
+      },
+    ];
+    const { host, press, titleField } = await drafted();
+    await press("File ticket");
+    await waitFor(() => (host.textContent ?? "").includes("web → PROJ"), "the new destination");
+    expect(host.textContent).toContain("tickets now go to PROJ");
+    expect(titleField()?.value).toBe("Fix login");
+    await press("File ticket");
+    await waitFor(() => closed, "the dialog to close");
+    expect(filings[1]).toMatchObject({ provider: "jira", destination: "PROJ", issueType: "Task" });
+  });
+
+  it("files in the tracker of the repo picked", async () => {
+    targets = [github, jira];
+    const { host, press } = await drafted();
+    const repo = host.querySelector("select") as HTMLSelectElement;
+    repo.value = "wr-2";
+    repo.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => host.querySelectorAll("select").length === 2, "the type picker");
+    await press("File ticket");
+    await waitFor(() => closed, "the dialog to close");
+    expect(filings[0]).toMatchObject({
+      workspaceRepoId: "wr-2",
+      provider: "jira",
+      destination: "PROJ",
+      issueType: "Task",
+    });
   });
 
   it("offers the tracker's types and won't file where nothing is set up", async () => {

@@ -42,6 +42,9 @@ export default function LinkWorkModal({
   const [tab, setTab] = useState<Tab>("tasks");
   const [newTicketOpened, setNewTicketOpened] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Leaving while a ticket is filed would hide how it ended, and filing it
+  // again from a new dialog would make a second one.
+  const [filing, setFiling] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const linkedIssueKeys = useMemo(
@@ -70,7 +73,8 @@ export default function LinkWorkModal({
           <button
             type="button"
             onClick={onClose}
-            className="text-zinc-500 hover:text-zinc-300"
+            disabled={filing}
+            className="text-zinc-500 hover:text-zinc-300 disabled:opacity-40"
             aria-label="Close"
           >
             ×
@@ -78,13 +82,13 @@ export default function LinkWorkModal({
         </div>
 
         <div className="flex gap-1 border-b border-zinc-800 px-3 pt-2">
-          <TabButton active={tab === "tasks"} onClick={() => setTab("tasks")}>
+          <TabButton active={tab === "tasks"} disabled={filing} onClick={() => setTab("tasks")}>
             Tasks
           </TabButton>
-          <TabButton active={tab === "github"} onClick={() => setTab("github")}>
+          <TabButton active={tab === "github"} disabled={filing} onClick={() => setTab("github")}>
             GitHub
           </TabButton>
-          <TabButton active={tab === "jira"} onClick={() => setTab("jira")}>
+          <TabButton active={tab === "jira"} disabled={filing} onClick={() => setTab("jira")}>
             JIRA
           </TabButton>
           <TabButton
@@ -138,6 +142,7 @@ export default function LinkWorkModal({
               <NewTicketTab
                 workspaceId={detail.id}
                 disabled={busy}
+                onFilingChange={setFiling}
                 onLink={(input) => runLink(() => linkWorkspaceIssue(detail.id, input))}
                 onFiled={async () => {
                   await onLinked();
@@ -154,18 +159,21 @@ export default function LinkWorkModal({
 
 function TabButton({
   active,
+  disabled = false,
   onClick,
   children,
 }: {
   active: boolean;
+  disabled?: boolean;
   onClick: () => void;
   children: React.ReactNode;
 }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={onClick}
-      className={`rounded-t-md px-3 py-1.5 text-xs font-medium ${
+      className={`rounded-t-md px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${
         active ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"
       }`}
     >

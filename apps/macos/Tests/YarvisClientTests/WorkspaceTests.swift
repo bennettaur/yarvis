@@ -1130,7 +1130,7 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
 
     @Test func readsAFiledTicketThatCouldntBeLinked() throws {
         let json = #"""
-        {"linkError": "couldn't link", "issue": {"provider": "azure", "sourceKey": "Web", "sourceLabel": "Web",
+        {"linkError": "couldn't link", "changesNotFiled": false, "issue": {"provider": "azure", "sourceKey": "Web", "sourceLabel": "Web",
          "externalId": "7", "displayId": "#7", "title": "Fix it", "url": "https://dev.azure.com/o/Web/7",
          "state": "open", "author": "", "assignees": [], "labels": [], "createdAt": "", "updatedAt": "",
          "commentCount": 0}}
@@ -1199,5 +1199,47 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
             "provider": .string("jira"), "sourceKey": .string("PROJ"), "externalId": .string("PROJ-9"),
             "title": .null, "url": .null,
         ]))
+    }
+
+    @Test func draftingWaitsForTheModelAndFilingSendsWhatTheUserSaw() async throws {
+        let (session, id) = StubProtocol.session { req, _ in
+            guard req.url?.path.hasSuffix("/ticket") == true else {
+                return (200, json(#"{"title":"Fix it","body":"Why"}"#))
+            }
+            return (201, json(#"""
+            {"linkError": null, "changesNotFiled": true, "issue": {"provider": "github", "sourceKey": "o/api",
+             "sourceLabel": "o/api", "externalId": "7", "displayId": "#7", "title": "Fix it", "url": "",
+             "state": "open", "author": "", "assignees": [], "labels": [], "createdAt": "", "updatedAt": "",
+             "commentCount": 0}}
+            """#))
+        }
+        let c = YarvisClient(baseURL: base, token: "tok", session: session)
+        let draft = try await c.draftWorkspaceTicket(id: "w", repo: "wr")
+        #expect(draft.title == "Fix it")
+        let github = TicketTarget(workspaceRepoId: "wr", repoName: "api", provider: "github", destination: "o/api")
+        let filed = try await c.fileWorkspaceTicket(id: "w", requestId: "r1", target: github, type: "Task",
+                                                    title: "Fix it", body: "Why")
+        #expect(filed.changesNotFiled)
+        let jira = TicketTarget(workspaceRepoId: "wr", repoName: "api", provider: "jira", destination: "PROJ")
+        _ = try await c.fileWorkspaceTicket(id: "w", requestId: "r2", target: jira, type: "Task",
+                                            title: "Fix it", body: "Why")
+
+        let reqs = StubProtocol.recorded(id)
+        #expect(reqs.map { $0.0.url?.path } == ["/api/sidecar/api/workspaces/w/ticket-draft",
+                                                 "/api/sidecar/api/workspaces/w/ticket",
+                                                 "/api/sidecar/api/workspaces/w/ticket"])
+        #expect(reqs[0].0.timeoutInterval > 4 * 60)
+        #expect(bodyJSON(reqs[0].1) == .object(["workspaceRepoId": .string("wr")]))
+        // GitHub issues have no type, whatever the form still holds.
+        #expect(bodyJSON(reqs[1].1) == .object([
+            "requestId": .string("r1"), "workspaceRepoId": .string("wr"), "provider": .string("github"),
+            "destination": .string("o/api"), "issueType": .null, "title": .string("Fix it"),
+            "body": .string("Why"),
+        ]))
+        guard case .object(let sent)? = bodyJSON(reqs[2].1) else {
+            Issue.record("no JIRA body")
+            return
+        }
+        #expect(sent["issueType"] == .string("Task"))
     }
 }

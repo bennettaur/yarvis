@@ -753,6 +753,8 @@ export interface FiledTicket {
   issue: IssueSummary;
   /** Set when the ticket was filed but couldn't be linked to the workspace. */
   linkError: string | null;
+  /** An earlier try had already filed it, so later edits aren't in it. */
+  changesNotFiled: boolean;
 }
 
 export async function workspaceTicketTargets(workspaceId: string): Promise<TicketTarget[]> {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { IssueSummary } from "../../lib/issues/types";
 import {
   draftWorkspaceTicket,
+  type FiledTicket,
   fileWorkspaceTicket,
   type LinkIssueInput,
   type TicketTarget,
@@ -30,11 +30,13 @@ export function visibilityWarning(target: TicketTarget): string | null {
 export default function NewTicketTab({
   workspaceId,
   disabled,
+  onFilingChange,
   onLink,
   onFiled,
 }: {
   workspaceId: string;
   disabled: boolean;
+  onFilingChange: (filing: boolean) => void;
   /** Links a ticket that was filed but not linked. */
   onLink: (input: LinkIssueInput) => void;
   onFiled: () => Promise<void>;
@@ -46,7 +48,8 @@ export default function NewTicketTab({
   const [body, setBody] = useState("");
   const [working, setWorking] = useState<"draft" | "file" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [unlinked, setUnlinked] = useState<IssueSummary | null>(null);
+  // A filed ticket the user still has to hear something about.
+  const [filed, setFiled] = useState<FiledTicket | null>(null);
   // Kept across retries, so one whose answer was lost doesn't file a second ticket.
   const requestId = useRef(crypto.randomUUID());
 
@@ -70,12 +73,25 @@ export default function NewTicketTab({
   const run = async (what: "draft" | "file", work: () => Promise<void>) => {
     setWorking(what);
     setError(null);
+    onFilingChange(what === "file");
     try {
       await work();
     } catch (e) {
       setError(message(e));
     } finally {
       setWorking(null);
+      onFilingChange(false);
+    }
+  };
+
+  // The repo's setting may be what the server refused, so show where it points now.
+  const refreshTargets = async () => {
+    const loaded = await workspaceTicketTargets(workspaceId).catch(() => null);
+    const next = loaded?.find((t) => t.workspaceRepoId === repoId);
+    if (!loaded || !next) return;
+    setTargets(loaded);
+    if (next.provider !== target?.provider || next.destination !== target?.destination) {
+      setIssueType(next.defaultType ?? "");
     }
   };
 
@@ -89,7 +105,7 @@ export default function NewTicketTab({
   const file = () =>
     run("file", async () => {
       if (!target?.provider || !target.destination) return;
-      const filed = await fileWorkspaceTicket(workspaceId, {
+      const result = await fileWorkspaceTicket(workspaceId, {
         requestId: requestId.current,
         workspaceRepoId: target.workspaceRepoId,
         provider: target.provider,
@@ -97,41 +113,53 @@ export default function NewTicketTab({
         issueType: target.provider === "github" ? null : issueType.trim(),
         title: title.trim(),
         body: body.trim(),
+      }).catch(async (e) => {
+        await refreshTargets();
+        throw e;
       });
-      if (filed.linkError) setUnlinked(filed.issue);
+      if (result.linkError || result.changesNotFiled) setFiled(result);
       else await onFiled();
     });
 
-  if (unlinked) {
+  if (filed) {
+    const { issue, linkError, changesNotFiled } = filed;
     return (
       <div className="space-y-3 text-xs text-zinc-300">
         <p>
           Filed{" "}
           <a
-            href={unlinked.url}
+            href={issue.url}
             target="_blank"
             rel="noreferrer"
             className="text-indigo-400 hover:underline"
           >
-            {unlinked.displayId}
+            {issue.displayId}
           </a>
-          , but couldn’t link it to this workspace.
+          {linkError ? ", but couldn’t link it to this workspace." : "."}
         </p>
+        {changesNotFiled && (
+          <p className="text-amber-400">
+            An earlier try had already filed it, so your latest changes aren’t in it. Make them in
+            the ticket itself.
+          </p>
+        )}
         <button
           type="button"
           disabled={disabled}
           onClick={() =>
-            onLink({
-              provider: unlinked.provider,
-              sourceKey: unlinked.sourceKey,
-              externalId: unlinked.externalId,
-              title: unlinked.title,
-              url: unlinked.url,
-            })
+            linkError
+              ? onLink({
+                  provider: issue.provider,
+                  sourceKey: issue.sourceKey,
+                  externalId: issue.externalId,
+                  title: issue.title,
+                  url: issue.url,
+                })
+              : void onFiled()
           }
           className="rounded-md bg-indigo-600 px-3 py-1.5 font-medium hover:bg-indigo-500 disabled:opacity-40"
         >
-          Try linking again
+          {linkError ? "Try linking again" : "Done"}
         </button>
       </div>
     );

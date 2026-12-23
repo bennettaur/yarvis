@@ -26,8 +26,8 @@ use super::activity::recap_workspace_session;
 use super::brief::WORKSPACE_BRIEF_FILE;
 use super::files::read_worktree_file;
 use super::service::{
-    LinkIssueInput, Repo, RepoRemote, WorkspaceDetail, WorkspaceRepoDetail, get_workspace,
-    is_github_clone_url, link_issue, parse_repo_remote,
+    LinkIssueInput, Repo, WorkspaceDetail, WorkspaceRepoDetail, get_workspace, is_github_clone_url,
+    link_issue,
 };
 use super::tracker::RepoTracker;
 use super::worktrees::{resolve_worktree, worktree_diff_base};
@@ -76,8 +76,23 @@ pub struct TicketFilings {
 
 #[derive(Default)]
 struct Filed {
-    issues: HashMap<Uuid, IssueSummary>,
+    tickets: HashMap<Uuid, RememberedTicket>,
     order: VecDeque<Uuid>,
+}
+
+#[derive(Clone)]
+struct RememberedTicket {
+    issue: IssueSummary,
+    /// What was filed, to tell a plain retry from one the user edited since.
+    content: TicketContent,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TicketContent {
+    workspace_repo_id: String,
+    issue_type: Option<String>,
+    title: String,
+    body: String,
 }
 
 impl TicketFilings {
@@ -86,19 +101,19 @@ impl TicketFilings {
         self.in_progress.lock(&request.to_string()).await
     }
 
-    fn get(&self, request: Uuid) -> Option<IssueSummary> {
+    fn get(&self, request: Uuid) -> Option<RememberedTicket> {
         let filed = self.filed.lock().unwrap_or_else(|e| e.into_inner());
-        filed.issues.get(&request).cloned()
+        filed.tickets.get(&request).cloned()
     }
 
-    fn remember(&self, request: Uuid, issue: IssueSummary) {
+    fn remember(&self, request: Uuid, ticket: RememberedTicket) {
         let mut filed = self.filed.lock().unwrap_or_else(|e| e.into_inner());
-        filed.issues.insert(request, issue);
+        filed.tickets.insert(request, ticket);
         filed.order.push_back(request);
         if filed.order.len() > MAX_REMEMBERED_FILINGS
             && let Some(oldest) = filed.order.pop_front()
         {
-            filed.issues.remove(&oldest);
+            filed.tickets.remove(&oldest);
         }
     }
 }
@@ -135,18 +150,17 @@ impl Destination {
                 project: project.clone(),
                 area_path: area_path.clone(),
             }),
-            // A repo hosted elsewhere shares its owner and name with some
-            // unrelated GitHub repo, which must not get this ticket.
-            Some(RepoTracker::Github)
-                if matches!(
-                    parse_repo_remote(&repo.clone_url),
-                    Some(RepoRemote::Github { .. })
-                ) =>
-            {
+            Some(RepoTracker::Github) | None if is_github_clone_url(&repo.clone_url) => {
                 Ok(github())
             }
-            None if is_github_clone_url(&repo.clone_url) => Ok(github()),
-            _ => Err(format!(
+            // A repo hosted elsewhere shares its owner and name with some
+            // unrelated GitHub repo, which must not get this ticket.
+            Some(RepoTracker::Github) => Err(format!(
+                "{} isn't on github.com, so it has no GitHub issues to file in. Choose another \
+                 tracker for it under Settings → Repositories.",
+                repo.name
+            )),
+            None => Err(format!(
                 "Choose where {}'s tickets go under Settings → Repositories.",
                 repo.name
             )),
@@ -340,9 +354,9 @@ async fn draft_route(
 }
 
 /// What the workspace knows about the work, with secrets masked. A source that
-/// can't be read is left out; `None` when there are none. Only this repo's
-/// branch is read, so a private repo's work isn't drafted into a public one's
-/// ticket.
+/// can't be read is left out; `None` when there are none. Commits and files come
+/// from this repo's branch alone, but the brief and recap cover the whole
+/// workspace, so the drafter is told to keep to this repo.
 async fn draft_material(
     state: &AppState,
     detail: &WorkspaceDetail,
@@ -502,6 +516,20 @@ struct FiledTicket {
     issue: IssueSummary,
     /// Set when the ticket was filed but couldn't be linked to the workspace.
     link_error: Option<String>,
+    /// Set when an earlier try had already filed the ticket, so what the user
+    /// changed since then isn't in it.
+    changes_not_filed: bool,
+}
+
+impl FileBody {
+    fn content(&self) -> TicketContent {
+        TicketContent {
+            workspace_repo_id: self.workspace_repo_id.clone(),
+            issue_type: self.issue_type.clone(),
+            title: self.title.clone(),
+            body: self.body.clone(),
+        }
+    }
 }
 
 /// Files the ticket the user approved and links it to the workspace.
@@ -518,16 +546,24 @@ async fn file_route(
     tokio::spawn(async move {
         let filings = state.workspaces.ticket_filings();
         let _in_progress = filings.lock(request).await;
-        let issue = match filings.get(request) {
-            Some(issue) => issue,
+        let content = input.content();
+        let ticket = match filings.get(request) {
+            Some(ticket) => ticket,
             None => {
-                let issue = file_ticket(&state, &id, &input).await?;
-                filings.remember(request, issue.clone());
-                issue
+                let ticket = RememberedTicket {
+                    issue: file_ticket(&state, &id, &input).await?,
+                    content: content.clone(),
+                };
+                filings.remember(request, ticket.clone());
+                ticket
             }
         };
-        let link_error = link(&state, &id, &issue).await.err();
-        Ok(created(FiledTicket { issue, link_error }))
+        let link_error = link(&state, &id, &ticket.issue).await.err();
+        Ok(created(FiledTicket {
+            changes_not_filed: ticket.content != content,
+            issue: ticket.issue,
+            link_error,
+        }))
     })
     .await
     .map_err(ApiError::internal)?
@@ -547,7 +583,7 @@ async fn file_ticket(
         return Err(Failure::json(
             StatusCode::CONFLICT,
             json!({ "error": format!(
-                "{}'s tickets now go to {}. Reopen this dialog to file there.",
+                "{}'s tickets now go to {}. Check that's right, then file again.",
                 repo.repo.name,
                 destination.label()
             ) }),

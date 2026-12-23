@@ -100,10 +100,11 @@ impl HeldSecrets {
     /// A failed read is an error, never an empty list: a publish checked
     /// against nothing would pass whatever it carries.
     pub async fn read_shared(state: &AppState) -> Result<Self, String> {
-        let root =
-            state.secrets.read_root_async().await.map_err(|e| {
-                format!("couldn't read the stored secrets to check the publish: {e}")
-            })?;
+        let root = state
+            .secrets
+            .read_root_async()
+            .await
+            .map_err(|e| format!("couldn't read the stored secrets to check against: {e}"))?;
         let tokens = &state.session_tokens;
         let mut held = Self::from_root(&root);
         held.add([tokens.attention.as_str(), tokens.mcp.as_str()]);
@@ -266,6 +267,27 @@ mod tests {
             "telegram_allowed_chat_ids": [12345],
             "short": "abc",
         }))
+    }
+
+    #[test]
+    fn mask_replaces_held_secrets_and_whole_key_blocks() {
+        let mut held = held();
+        held.add(["another-held-value-00002-longer"]);
+        assert_eq!(
+            held.mask("a another-held-value-00002-longer b plain-looking-held-value-0001 c"),
+            "a [redacted] b [redacted] c"
+        );
+        // Put together here so the file holds no key.
+        let marker = |end: &str| format!("-----{end} RSA PRIVATE KEY-----");
+        let (begin, end) = (marker("BEGIN"), marker("END"));
+        assert_eq!(
+            held.mask(&format!("before {begin}\nMIIbody\n{end} after")),
+            "before [redacted private key] after"
+        );
+        assert_eq!(
+            held.mask(&format!("before {begin}\nMIIbody")),
+            "before [redacted private key]"
+        );
     }
 
     #[test]
