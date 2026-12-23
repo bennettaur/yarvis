@@ -230,11 +230,16 @@ struct ToolCard: View {
 /// How long a new approval request ignores clicks and keys.
 let approvalArmingDelay: Duration = .milliseconds(400)
 
+/// As long as the web's pop-ups that open on their own ignore clicks.
+let popupArmingDelay: Duration = .milliseconds(1200)
+
 /// The front of the approval queue. A and D answer it from the keyboard while no text field has focus; the bar is
 /// only on screen for the visible tab, so the keys can't answer a hidden one.
 struct ToolApprovalBar: View {
     let request: ToolApprovalRequest
     let waitingCount: Int
+    /// False for a copy over another page, where A and D mean something else.
+    var shortcuts = true
     let answer: (Bool) -> Void
     let alwaysAllow: () -> Void
     @State private var showArgs = false
@@ -253,17 +258,17 @@ struct ToolApprovalBar: View {
             }
             // Deny sits across the bar from the approving buttons, so neither is hit by mistake.
             HStack {
-                Button("Deny") { answer(false) }.help("Deny (D)")
+                Button("Deny") { answer(false) }.help(shortcuts ? "Deny (D)" : "Deny")
                 Spacer()
                 Group {
                     if isMcp {
                         Button("Always allow") { alwaysAllow() }
                             .help("Approve this call and stop asking about \(request.toolId ?? request.name)")
                     }
-                    Button("Approve") { answer(true) }.buttonStyle(.borderedProminent).help("Approve (A)")
+                    Button("Approve") { answer(true) }.buttonStyle(.borderedProminent).help(shortcuts ? "Approve (A)" : "Approve")
                 }
             }
-            .armedAfterAppearing(id: request.id)
+            .armedAfterAppearing(id: request.id, delay: shortcuts ? approvalArmingDelay : popupArmingDelay)
             // A URL is shown in full, since where a call goes is what matters most.
             if let url = request.args?["url"]?.stringValue {
                 Text(url).font(.caption.monospaced()).textSelection(.enabled)
@@ -286,7 +291,7 @@ struct ToolApprovalBar: View {
         .background(.yellow.opacity(0.12))
         .id(request.id)
         .background(WindowReader { keys.window = $0 })
-        .onAppear { keys.install() }
+        .onAppear { if shortcuts { keys.install() } }
         .onDisappear { keys.remove() }
         .task(id: request.id) {
             keys.onKey = answer
@@ -367,7 +372,8 @@ private struct ArmedAfterAppearing: ViewModifier {
             .task(id: id) {
                 armed = false
                 try? await Task.sleep(for: delay)
-                armed = true
+                // A cancelled wait belongs to an earlier id.
+                if !Task.isCancelled { armed = true }
             }
     }
 }

@@ -15,7 +15,10 @@ use super::engine::tick_soon;
 use super::feeder::feed_skips;
 use super::metrics::get_run_metrics;
 use super::notes::{NoteError, NoteOutcome, add_note, unread_note_ids};
-use super::queue::{QueueError, QueueTicket, abandon_run, pause_refusal, pause_run, queue_ticket};
+use super::queue::{
+    QueueDescription, QueueError, QueueTicket, abandon_run, pause_refusal, pause_run,
+    queue_description, queue_ticket,
+};
 use super::requests::{
     Answer, AnswerError, AnswerVia, PAUSED_REFUSAL, answer_request, choose_one_of_text,
     open_requests, run_requests,
@@ -62,29 +65,59 @@ async fn list_route(State(state): State<AppState>) -> ApiResult<Response> {
 struct EnqueueBody {
     line_id: String,
     repo_id: String,
-    number: i64,
+    /// A GitHub issue's number. Give either this or `title`.
+    number: Option<i64>,
+    /// A description's title and text, for a ticket with no issue.
+    title: Option<String>,
+    #[serde(default)]
+    description: String,
     /// The line's priority when left out.
     priority: Option<i32>,
 }
 
-/// Queues a GitHub issue on a line ([`queue_ticket`]).
+/// Queues a GitHub issue ([`queue_ticket`]) or a description
+/// ([`queue_description`]) on a line.
 async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
     let input: EnqueueBody = json_body(&body)?;
     let repo_id =
         parse_uuid(&input.repo_id).ok_or_else(|| ApiError::bad_request("invalid repoId"))?;
-    // Out of range reads as not positive, which queue_ticket refuses.
-    let number = i32::try_from(input.number).unwrap_or(-1);
-    let run = queue_ticket(
-        &state,
-        QueueTicket {
-            line_id: &input.line_id,
-            repo_id,
-            number,
-            priority: input.priority,
-        },
-    )
-    .await
-    .map_err(|e| match e {
+    let queued = match (input.number, input.title.as_deref()) {
+        (Some(number), None) if input.description.is_empty() => {
+            queue_ticket(
+                &state,
+                QueueTicket {
+                    line_id: &input.line_id,
+                    repo_id,
+                    // Out of range reads as not positive, which queue_ticket refuses.
+                    number: i32::try_from(number).unwrap_or(-1),
+                    priority: input.priority,
+                },
+            )
+            .await
+        }
+        (None, Some(title)) => {
+            queue_description(
+                &state,
+                QueueDescription {
+                    line_id: &input.line_id,
+                    repo_id,
+                    title,
+                    body: &input.description,
+                    source_key: None,
+                    shaping_run_id: None,
+                    accepted: None,
+                    priority: input.priority,
+                },
+            )
+            .await
+        }
+        _ => {
+            return Err(ApiError::bad_request(
+                "give either an issue number, or a title and description",
+            ));
+        }
+    };
+    let run = queued.map_err(|e| match e {
         QueueError::Refused(why) => ApiError::bad_request(why),
         QueueError::AlreadyQueued(why) => ApiError::conflict(why),
         QueueError::Internal(why) => ApiError::internal(why),

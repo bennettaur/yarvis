@@ -456,7 +456,8 @@ async fn settle_answer(
     let rounds = i32::try_from(RefineSettings::of(run).criteria_review_rounds).unwrap_or(i32::MAX);
     let revise = answer.verdict == ReviewVerdict::Revise;
     // Round N's revise is the Nth send-back, so N rounds allow N send-backs.
-    if revise && !answer.needs_human && attempt.round <= rounds {
+    // Criteria the user accepted are theirs to change, not the planner's.
+    if revise && !answer.needs_human && !run.criteria_accepted && attempt.round <= rounds {
         if !set_stage(&mut tx, run.id, Stage::CriteriaReview, Stage::Refine).await? {
             return Ok(());
         }

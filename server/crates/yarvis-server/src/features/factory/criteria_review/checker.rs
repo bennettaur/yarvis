@@ -256,11 +256,9 @@ pub fn checker_prompt(run: &FactoryRun, checkout_note: Option<&str>) -> String {
          For evidence, give one entry per criterion, numbered as below: whether it is right \
          for the ticket and checkable (ok), and in at most {MAX_EVIDENCE_CHARS} characters \
          what in the ticket or the code it rests on.\n\n\
-         The ticket is {owner}/{repo} issue #{number}. {warning}\n\n\
+         The ticket is {ticket}. {warning}\n\n\
          Title: {title}\n\n{body}\n\n{criteria}{notes}",
-        owner = run.repo_owner,
-        repo = run.repo_name,
-        number = run.source_number,
+        ticket = run.ticket_name(),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),
@@ -293,6 +291,14 @@ mod tests {
             "problems": problems,
             "evidence": evidence(criteria),
         })
+    }
+
+    #[test]
+    fn a_shaped_plan_s_other_repos_arent_missing_criteria() {
+        let mut run = FactoryRun::for_tests();
+        assert!(!checker_prompt(&run, None).contains("other repos"));
+        run.shaping_run_id = Some(uuid::Uuid::nil());
+        assert!(checker_prompt(&run, None).contains("other repos' parts are built separately"));
     }
 
     #[test]

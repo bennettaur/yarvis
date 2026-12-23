@@ -281,15 +281,18 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   in a review workspace: what you accepted, rejected or rerated, your reasons,
   and what you posted or asked about. It weighs that above the comment
   matching. Sections whose items you keep rejecting, and ratings you keep
-  changing, become suggestions aimed at your reasons. A PR with no
-  verification report is skipped, and a week with fewer than three reports
-  and no feedback has too little to learn from.
+  changing, become suggestions aimed at your reasons. The review comments
+  Yarvis drafted that you accepted, edited or dropped count too, on any PR. A PR with no
+  verification report is skipped, and a week with fewer than three reports,
+  no feedback and no decided drafts has too little to learn from.
 - **generation-reflection**, off by default, weekly in working hours: looks at
   your PRs merged this week and the review comments other people left on them
   (bots are left out), compares them with what verification flagged, and
   suggests changes to the repo's `AGENTS.md`, your Claude instructions, the
   reviewers or verification. Comments that repeat across PRs count; one-offs
-  and style nitpicks don't.
+  and style nitpicks don't. It also reads the root-cause write-ups of
+  the newest five [revert investigations](workspaces.md#revert-investigations)
+  that finished that week, as long as their workspaces aren't archived.
 
 Both end the same way. The pass stores a report, which is a document you can
 open from the attention stream's **General** item ("Review reflection is
@@ -671,7 +674,8 @@ skipped. If the repo isn't registered in Yarvis, nothing is skipped for you,
 and a pass marks one of those stages skipped only once you've said to. Whether a stage passed
 is the pass's judgement, apart from the merge. The Heads down page shows each
 ship stream's stages, which one it is at, which were skipped or failed, what it is waiting
-on, and the last thing it logged.
+on, and the last thing it logged. Once the review gate is checked, the page also
+shows whether it was met or you overrode it, for which commit, and what the pass saw.
 
 Anything that reaches production or other people waits for your approval, as
 elsewhere in heads-down mode. On top of that:
@@ -856,7 +860,8 @@ One left unanswered gets a reminder in the bell after a while; see
 
 While an approval waits, a card for it also floats in the bottom right of
 every page but Heads down, so it isn't forgotten. **Review** on the card opens
-the same window as the bell.
+the same window as the bell. On the Agent Field page it's
+[a prompt in the field](agent-field.md#answer-agents-from-the-field) instead.
 
 Opening one from the bell answers it in a window over the page you're on,
 rather than taking you to the Heads down page. The window then shows the next

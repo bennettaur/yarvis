@@ -29,7 +29,8 @@ yarvis-server   <--HTTP long poll-->  native host                  <--stdio-->  
   can be left out.
 - The token reaches only the `/browser` routes — never the full-access bearer.
   Those include the side panel's chat (`/browser/chat`), so the token can run
-  agent turns, list and create chats, and read their messages. The host maps each panel
+  agent turns, list and create chats, read their messages, and send audio to the
+  speech-to-text provider. The host maps each panel
   request onto one of those fixed routes; the panel can't name any other.
 - Chrome only starts the host for extension ids listed in the host manifest.
 
@@ -56,6 +57,24 @@ two views:
   arguments and the full result or error, newest first. It lives in session
   storage, so it is gone when Chrome quits, and each result is kept up to
   100,000 characters.
+
+### Listening to a tab
+
+**Listen to this tab** captures the tab's sound (`chrome.tabCapture`) and,
+unless you untick it, the microphone. `listen.js` mixes them to 16 kHz mono and
+plays the tab back, since Chrome mutes a captured tab.
+
+The panel can only make requests through the host, so the audio goes as a series
+of them: `listen` opens an event stream, `audio` posts a quarter second at a
+time, one after another, and `finish_listening` ends it. The server runs its
+turn detector and speech to text over that and sends each finished turn's text
+back on the stream (`features/browser/listen.rs`).
+
+- `tabCapture` works only on a tab where the user has clicked the extension's
+  icon (`activeTab`), so no page and no agent tool can start a capture.
+- A side panel can't show Chrome's microphone prompt, so `microphone.html` asks
+  once for the whole extension.
+- The capture lives in the panel, so closing the panel ends it.
 
 The popup shows whether the helper is running and which Yarvis instances it can
 reach, with a dot for whether each one is answering. The badge on the icon is

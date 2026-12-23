@@ -509,8 +509,7 @@ public enum WorkStreamLinkRef: Sendable, Equatable {
     case pr(url: String)
     case message(conversation: String)
     case reviewRequest(conversation: String, sentAt: String)
-    /// A kind this build doesn't know. Its id is its place in the list, so
-    /// each one stays distinct.
+    /// A kind this build doesn't know.
     case other(kind: String)
 }
 

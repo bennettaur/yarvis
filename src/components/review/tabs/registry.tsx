@@ -6,6 +6,7 @@ import DiffTab from "./DiffTab";
 import FileTab from "./FileTab";
 import GuideTab from "./GuideTab";
 import MutationTab from "./MutationTab";
+import SessionTab from "./SessionTab";
 import SinceFileTab from "./SinceFileTab";
 import SinceReviewTab from "./SinceReviewTab";
 import { ChecksTab, CommentsTab, DescriptionTab, ReviewersTab } from "./StaticTabs";
@@ -27,11 +28,12 @@ export const STATIC_TAB_LABEL: Record<StaticTabKind, string> = {
   claude: "Ask Claude",
 };
 
-/** The mark before a dynamic tab's title, so a diff, an interdiff and a commit tell apart. */
+/** The mark before a dynamic tab's title, so the kinds tell apart. */
 export const TAB_GLYPH: Partial<Record<DynamicTabKind, { glyph: string; className: string }>> = {
   diff: { glyph: "±", className: "text-sky-400" },
   "since-file": { glyph: "Δ", className: "text-amber-400" },
   commit: { glyph: "●", className: "text-violet-400" },
+  session: { glyph: "❯", className: "text-emerald-400" },
 };
 
 const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -45,12 +47,14 @@ export function tabTitle(spec: TabSpec): string {
       return basename(spec.path);
     case "commit":
       return spec.subject ? `${spec.sha.slice(0, 7)} ${spec.subject}` : spec.sha.slice(0, 7);
+    case "session":
+      return `Session: ${spec.workspaceName}`;
     default:
       return STATIC_TAB_LABEL[spec.kind];
   }
 }
 
-/** The tooltip: where a file tab points, or what a commit tab is. */
+/** The tooltip: where a file tab points, or what a commit or session tab is. */
 export function tabTooltip(spec: TabSpec): string {
   switch (spec.kind) {
     case "diff":
@@ -60,6 +64,8 @@ export function tabTooltip(spec: TabSpec): string {
       return `${spec.path} — since your review at ${spec.from.slice(0, 7)}`;
     case "commit":
       return spec.subject ? `${spec.sha} — ${spec.subject}` : spec.sha;
+    case "session":
+      return `The agent session of the “${spec.workspaceName}” workspace`;
     default:
       return STATIC_TAB_LABEL[spec.kind];
   }
@@ -90,6 +96,10 @@ export function renderTab(spec: TabSpec, ctx: TabContext): ReactNode {
       return <SinceFileTab ctx={ctx} path={spec.path} from={spec.from} />;
     case "commit":
       return <CommitTab ctx={ctx} sha={spec.sha} subject={spec.subject} />;
+    case "session":
+      return (
+        <SessionTab workspaceId={spec.sessionWorkspaceId} workspaceName={spec.workspaceName} />
+      );
     case "description":
       return <DescriptionTab ctx={ctx} />;
     case "reviewers":

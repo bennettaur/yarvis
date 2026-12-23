@@ -10,12 +10,11 @@ import {
 } from "../lib/auth";
 import { invalidate, SIDECAR_FRESHNESS, useCachedResource } from "../lib/resourceCache";
 import { onServerEvent } from "../lib/serverEvents";
+import { DEVICES_ME_KEY } from "./DevicesSection";
 import { VaultUnlockForm } from "./shell/VaultGate";
 
 const APPROVALS_KEY = "server:approvals";
 export const SIGNING_KEY = "server:ssh-agent";
-/** The same key `DevicesSection` reads this device under, so both share it. */
-const ME_KEY = "server:devices:me";
 
 const BUTTON = "rounded-md border px-2.5 py-1 text-xs disabled:opacity-50";
 
@@ -48,7 +47,7 @@ export const formatClockTime = (ms: number) =>
 export function useApprovals() {
   const approvals = useCachedResource(APPROVALS_KEY, listApprovals, SIDECAR_FRESHNESS);
   const signing = useCachedResource(SIGNING_KEY, getSshAgentStatus, SIDECAR_FRESHNESS);
-  const myDevice = useCachedResource(ME_KEY, getMyDevice, SIDECAR_FRESHNESS);
+  const myDevice = useCachedResource(DEVICES_ME_KEY, getMyDevice, SIDECAR_FRESHNESS);
   // Ending a grant needs the approve scope; without it the server answers 403.
   const canStop = myDevice.data?.scopes.includes("approve") ?? false;
 

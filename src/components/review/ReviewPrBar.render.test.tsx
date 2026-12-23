@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { prDetailKey } from "../../lib/pr/cache";
 import type { PrDetail, PrRef } from "../../lib/pr/types";
 import { primeCache } from "../../lib/resourceCache";
 import type { ReviewWorkspacePr } from "../../lib/reviewWorkspaces/api";
+import type { WorkspaceForPr } from "../../lib/workspaces";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetReviewApi, stubReviewApi } from "../../test/reviewWorkspacesApi";
+import { resetWorkspacesApi, stubWorkspacesApi } from "../../test/workspacesApi";
 import { prColor } from "./prColors";
 import ReviewPrBar from "./ReviewPrBar";
 import type { StaticTabKind } from "./tabs/types";
@@ -29,12 +31,16 @@ const detail = (over: Partial<PrDetail> = {}) =>
   }) as PrDetail;
 
 let opened: StaticTabKind[] = [];
+let sessions: string[] = [];
 let changed = 0;
 let unmount = () => {};
+beforeEach(() => stubWorkspacesApi({ findWorkspaceForPr: async () => null }));
+afterAll(resetWorkspacesApi);
 afterEach(() => {
   unmount();
   resetReviewApi();
   opened = [];
+  sessions = [];
   changed = 0;
 });
 
@@ -47,6 +53,7 @@ async function mount(readOnly = false, over: Partial<PrDetail> = {}) {
       color: prColor(0),
       readOnly,
       openTab: (kind) => opened.push(kind),
+      openSession: (workspace) => sessions.push(workspace.id),
       onChanged: () => {
         changed++;
       },
@@ -78,6 +85,23 @@ describe("ReviewPrBar", () => {
     button(host, "Ask Claude")?.click();
     expect(opened).toEqual(["guide", "claude"]);
     expect(button(host, "Verification")).toBeUndefined();
+  });
+
+  it("offers the session of the workspace the PR is connected to", async () => {
+    stubWorkspacesApi({
+      findWorkspaceForPr: async () => ({ id: "yws", name: "Parser tabs" }) as WorkspaceForPr,
+    });
+    const host = await mount();
+    await waitFor(() => button(host, "Workspace session") !== undefined, "the session button");
+    button(host, "Workspace session")?.click();
+    expect(sessions).toEqual(["yws"]);
+    expect(opened).toEqual([]);
+  });
+
+  it("offers no session for a PR with no connected workspace", async () => {
+    const host = await mount();
+    await waitFor(() => host.textContent?.includes("Start workspace") ?? false, "the lookup");
+    expect(button(host, "Workspace session")).toBeUndefined();
   });
 
   it("leaves the checkout's controls off an archived workspace", async () => {
@@ -125,6 +149,7 @@ describe("ReviewPrBar", () => {
         color: prColor(0),
         readOnly: false,
         openTab: () => {},
+        openSession: () => {},
         onChanged: () => {},
       }),
     );
@@ -155,6 +180,7 @@ describe("ReviewPrBar", () => {
         color: prColor(0),
         readOnly: false,
         openTab: () => {},
+        openSession: () => {},
         onChanged: () => {},
       }),
     );

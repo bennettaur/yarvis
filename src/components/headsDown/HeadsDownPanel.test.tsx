@@ -1073,6 +1073,35 @@ describe("HeadsDownPanel pausing", () => {
     await waitForWrite("DELETE", "/api/work-streams/s1/safe-to-ship");
   });
 
+  it("shows a ship stream's review gate, met or overridden", async () => {
+    const ship = {
+      repo: "acme/api",
+      number: 12,
+      url: "https://github.com/acme/api/pull/12",
+      stage: "merge",
+      stages: {},
+      log: [],
+    };
+    const gate = { headSha: "abc1234def", at: "2026-10-19T10:00:00.000Z" };
+    streamsAnswer = [
+      {
+        ...STREAM,
+        ship: { ...ship, reviewGate: { ...gate, result: "met", note: "Two approvals." } },
+      },
+      {
+        ...STREAM,
+        id: "s2",
+        ship: { ...ship, reviewGate: { ...gate, result: "overridden", note: "User said go." } },
+      },
+      { ...STREAM, id: "s3", ship },
+    ];
+    const host = await mount();
+    await waitForText(host, "Review gate met");
+    expect(host.textContent).toContain("Review gate met at abc1234: Two approvals.");
+    expect(host.textContent).toContain("Review gate overridden at abc1234: User said go.");
+    expect(host.textContent?.match(/Review gate/g)).toHaveLength(2);
+  });
+
   it("picks the next time the clock reads the stop time", () => {
     const now = new Date(2026, 9, 19, 18, 0);
     expect(new Date(nextOccurrence("19:00", now))).toEqual(new Date(2026, 9, 19, 19, 0));

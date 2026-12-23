@@ -23,6 +23,25 @@ export function tabContext(tab, selection, profileName) {
   return context;
 }
 
+/** The longest message the server takes. */
+export const MAX_MESSAGE_CHARS = 20_000;
+
+/**
+ * Turns heard while a reply was running go out as one message, as many as fit.
+ * Answers that message and the turns left for the next one.
+ */
+export function joinHeldTurns(turns) {
+  let message = turns[0]?.slice(0, MAX_MESSAGE_CHARS) ?? "";
+  let taken = 1;
+  while (taken < turns.length) {
+    const longer = `${message}\n${turns[taken]}`;
+    if (longer.length > MAX_MESSAGE_CHARS) break;
+    message = longer;
+    taken++;
+  }
+  return { message, rest: turns.slice(taken) };
+}
+
 /** A new chat is titled after its first message, so the chat picker has something to show. */
 export function titleFor(message) {
   const line = message.trim().split("\n")[0] ?? "";

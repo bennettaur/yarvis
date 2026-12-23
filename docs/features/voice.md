@@ -92,6 +92,10 @@ until it's ready. The process listens only on `127.0.0.1`, needs a token the
 app gives it, and stops when Yarvis quits. Only the finished turn's audio
 goes on to your speech-to-text provider.
 
+To have Yarvis hear everyone on a call rather than just you, capture the
+meeting's Chrome tab instead. See
+[Listen to a meeting](browser.md#listen-to-a-meeting).
+
 If a spoken reply keeps cutting itself off, the microphone is hearing the
 speakers. Use headphones.
 

@@ -9,6 +9,7 @@ use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::refine::{FAILED_AT_GATE, TOO_VAGUE};
 use yarvis_server::features::factory::steps::{FactoryStep, StepStatus};
 use yarvis_server::features::factory::store::FactoryRun;
+use yarvis_server::features::factory::turn_end::{TurnEnd, on_turn_end};
 
 use crate::common::features::Api;
 use crate::common::until;
@@ -837,4 +838,108 @@ async fn a_planning_workspace_that_wont_archive_is_retried_with_backoff_then_lef
     refine.tick().await;
     assert_eq!(attempts(refine.api()).await, 5);
     assert_eq!(refine.workspace_status(refine.planning).await, "error");
+}
+
+/// Makes the run one the user queued by accepting a shaped plan.
+pub(crate) async fn accept_criteria(refine: &Refine, criteria: &[&str]) {
+    let plan: Uuid = sqlx::query_scalar(
+        "INSERT INTO factory_shaping_runs (kind, title, pitch) VALUES ('pitch', 'T', 'P')
+         RETURNING id",
+    )
+    .fetch_one(refine.api().db())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE factory_runs SET criteria = $2, criteria_accepted = true, shaping_run_id = $3
+         WHERE id = $1",
+    )
+    .bind(refine.run_id)
+    .bind(json!(criteria))
+    .bind(plan)
+    .execute(refine.api().db())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn accepted_criteria_build_as_they_are_without_asking_again() {
+    let refine = Refine::start(json!({ "gateA": "ask" })).await;
+    accept_criteria(&refine, &["Refunds post the same day"]).await;
+
+    let (refused, text) = refine.ask("Which day?").await;
+    assert!(refused, "{text}");
+    let (refused, text) = refine
+        .report(json!({ "verdict": "vague", "notes": "Which refunds?" }))
+        .await;
+    assert!(refused && text.contains("accepted"), "{text}");
+
+    refine
+        .report_ok(json!({ "verdict": "complete", "criteria": ["Something easier"] }))
+        .await;
+    let run = refine.run().await;
+    assert_eq!(run.criteria(), ["Refunds post the same day"]);
+    assert_eq!(run.stage.as_deref(), Some("build_queued"));
+    assert_eq!(run.gate_a_passed_by.as_deref(), Some("user"));
+    assert!(refine.open_requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn what_the_user_writes_to_a_blocked_planner_can_change_accepted_criteria() {
+    let refine = Refine::start(json!({ "gateA": "ask" })).await;
+    accept_criteria(&refine, &["It posts the same day", "It uses the old API"]).await;
+    let step = refine.context().await["step"].clone();
+    let task = step["task"].as_str().unwrap();
+    assert!(task.contains("already accepted"), "{task}");
+    assert_eq!(step["acceptanceCriteria"].as_array().unwrap().len(), 2);
+    let reply = refine
+        .mcp
+        .call(
+            "factory_complete_step",
+            json!({
+                "outcome": "blocked",
+                "summary": "The old API is gone.",
+                "data": { "verdict": "complete", "criteria": ["It posts the same day"] },
+            }),
+            &refine.terminal(),
+        )
+        .await;
+    assert!(!reply.is_error(), "{}", reply.text());
+    let request = refine.only_request().await;
+    let choice = &request["options"][0]["label"];
+    let (status, body) = refine
+        .answer(
+            &request,
+            json!({ "choice": choice, "answer": "Drop the second" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let step = refine.context().await["step"].clone();
+    let task = step["task"].as_str().unwrap();
+    assert!(task.starts_with("Revise"), "{task}");
+    assert_eq!(step["acceptanceCriteria"].as_array().unwrap().len(), 2);
+
+    refine
+        .report_ok(json!({ "verdict": "complete", "criteria": ["It posts the same day"] }))
+        .await;
+    let run = refine.run().await;
+    assert_eq!(run.criteria(), ["It posts the same day"]);
+    // They aren't the ones the user accepted, so the line's gate opens.
+    assert_eq!(run.stage.as_deref(), Some("gate_a"));
+}
+
+#[tokio::test]
+async fn nudging_a_planner_that_went_quiet_keeps_the_accepted_criteria() {
+    let refine = Refine::start(json!({ "gateA": "ask" })).await;
+    accept_criteria(&refine, &["It posts the same day"]).await;
+    let key = format!("ws-claude:{}", refine.planning);
+    on_turn_end(&refine.api().state, &key).await.unwrap();
+    let ended = on_turn_end(&refine.api().state, &key).await.unwrap();
+    assert_eq!(ended, TurnEnd::Escalated);
+    let request = refine.only_request().await;
+    let choice = &request["options"][0]["label"];
+    let (status, body) = refine
+        .answer(&request, json!({ "choice": choice, "answer": "Try again" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(refine.run().await.criteria_accepted);
 }
