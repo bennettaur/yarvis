@@ -84,11 +84,13 @@ Native:
   failed or overtaken one, can auto-start the agent. The agent activity
   indicator reads `/api/workspaces/agent-activity` every 5 seconds while the
   page is visible, as the web does.
-- Tasks: the open tasks (`/api/tasks?status=open`) grouped as
+- Tasks: the open and recently done tasks of the user, Yarvis or both
+  (`/api/tasks`, one read per owner and status), grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
-  chips (`describeTaskDate`), adding, completing, deleting, and opening
-  the New workspace form for a task. Today is the UTC date, as the web's
-  `todayIso` takes it.
+  chips (`describeTaskDate`), adding, completing, reopening, deleting, and
+  opening the New workspace form for a task. Deleting one of Yarvis's tasks
+  asks first; the web deletes it on the first click. Today is the UTC date, as
+  the web's `todayIso` takes it.
 - PRs: the web's PRs page, read from the provider with no checkout.
   `GET /api/github/viewer` and `/api/azure/viewer` decide which
   providers show; a refusal is read from the server's `{ error, reason }`
@@ -123,7 +125,9 @@ Native:
   highlighting instead of Monaco, so code navigation is the server's
   text search only. The verification Flow diagram is Mermaid in a
   locked-down `WKWebView` (bundled by `make-app.sh` from
-  `node_modules`); the guide's flow graph is drawn natively. Azure's
+  `node_modules`); the guide's flow graph is drawn natively. A session tab attaches to the
+  connected workspace's `ws-claude:` PTY only while it is on screen, so a
+  hidden tab doesn't hold the terminal's size. Azure's
   viewed files are kept on this Mac per server. Merge and auto-merge
   send the `headSha` the PR bar is showing (`resolveMergePin`), and
   ask first. While `GET {PR}` reads `mergeable: UNKNOWN` the conflict
@@ -141,12 +145,13 @@ Native:
   as the web's probes do. Lists are kept on the model and read again
   when the page comes back after a minute, as the web's
   `PROVIDER_FRESHNESS`.
-- Memory: the web's Memories, Activity, Agent todos, Artifacts and
+- Memory: the web's Memories, Activity, Artifacts and
   Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
-  model pick. An activity row's payload line lists its keys sorted,
-  since `JSONDecoder` doesn't keep the server's order. Deleting a
-  memory, an agent todo or one artifact asks first; the web deletes
-  those on the first click.
+  model pick. The activity date range is `EventRange`, sent as `since`
+  (inclusive) and `before` (exclusive) on `/api/events`. An activity
+  row's payload line lists its keys sorted, since `JSONDecoder` doesn't
+  keep the server's order. Deleting a memory or one artifact asks first;
+  the web deletes those on the first click.
 - Calendar: agenda, week, month and day views, and meeting alarms.
   `CalendarEvent` also decodes `location` and `htmlLink` for the
   event popover. `/api/calendar/events` sends no guest list or
@@ -176,8 +181,10 @@ Native:
   (`ccSessionRows`, which also does the client-side search), so a reload
   that adds a session doesn't shift the rows below it.
 - Heads-down mode: the run and the model it uses, questions and
-  approvals, then the web's Overview, Routines, History and Settings
-  tabs, and the merge pop-ups. The live pass comes from
+  approvals, then the web's Overview, Conversation, Routines, History and
+  Settings tabs, and the merge pop-ups. The Conversation tab reads
+  `/api/heads-down/conversation`, only while it is open; a reply's tool
+  calls come from `/passes/:id` when it is opened. The live pass comes from
   `/api/heads-down/stream`, which only sends what happens after it
   connects, so the lists are read again on each connect. A drop keeps
   the live pass; the read after the reconnect drops it once the pass
@@ -219,7 +226,10 @@ Native:
   scales up without smoothing. `ChipSynth` stands in for the Web Audio
   graph and plays through `AVAudioEngine`; a `tanh` limiter takes the
   compressor's place. F makes the window full screen rather than only the
-  field.
+  field. `FieldPromptsView` places `AnswerSheet`, the heads-down question
+  card and `ToolApprovalBar` over it as cards; which items get one and where
+  they go is `FieldPrompts.swift` in `YarvisClient`, the web's
+  `promptLayout.ts` ported.
 - Dashboard: the System card from `/health`, `/api/status` and
   `/api/db/health`, polled every 5 seconds while it shows, with a
   spinner until the first read answers.

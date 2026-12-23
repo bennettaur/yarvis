@@ -106,6 +106,11 @@ extension YarvisClient {
         return try await get(Pass.self, Self.headsDownPath("/passes/\(encodePathSegment(id))")).messages
     }
 
+    /// What was said across the passes of the run going now, or of the last one.
+    public func headsDownConversation() async throws -> HeadsDownConversation {
+        try await get(HeadsDownConversation.self, Self.headsDownPath("/conversation"))
+    }
+
     public func headsDownMessages() async throws -> [HeadsDownMessage] {
         try await get([HeadsDownMessage].self, Self.headsDownPath("/messages"))
     }

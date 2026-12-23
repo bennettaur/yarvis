@@ -67,20 +67,20 @@ pub enum IsolationError {
     Failed(String),
 }
 
-/// Resolves the run's mode from its line snapshot and its repo, and records
-/// it on the run. Called when the build starts, after the identity snapshot.
+/// Resolves a ticket's mode from its run's line snapshot and its repo, and
+/// records it on the ticket. Called when the build starts, after the identity snapshot.
 pub async fn snapshot_isolation(
     db: &PgPool,
-    run_id: Uuid,
+    ticket_id: Uuid,
     line_config: Option<&Value>,
     identity: GithubIdentity,
 ) -> Result<BuilderIsolation, IsolationError> {
     let line = line_mode(line_config).map_err(IsolationError::Refused)?;
     let row: Option<(Option<String>, bool)> = sqlx::query_as(
         "SELECT r.min_builder_isolation, r.container_builds
-         FROM factory_runs f JOIN repos r ON r.id = f.repo_id WHERE f.id = $1",
+         FROM factory_tickets t JOIN repos r ON r.id = t.repo_id WHERE t.id = $1",
     )
-    .bind(run_id)
+    .bind(ticket_id)
     .fetch_optional(db)
     .await
     .map_err(|e| {
@@ -107,14 +107,16 @@ pub async fn snapshot_isolation(
         },
     )
     .map_err(IsolationError::Refused)?;
-    sqlx::query("UPDATE factory_runs SET builder_isolation = $2, updated_at = now() WHERE id = $1")
-        .bind(run_id)
-        .bind(mode.as_str())
-        .execute(db)
-        .await
-        .map_err(|e| {
-            IsolationError::Failed(format!("couldn't record the run's builder isolation: {e}"))
-        })?;
+    sqlx::query(
+        "UPDATE factory_tickets SET builder_isolation = $2, updated_at = now() WHERE id = $1",
+    )
+    .bind(ticket_id)
+    .bind(mode.as_str())
+    .execute(db)
+    .await
+    .map_err(|e| {
+        IsolationError::Failed(format!("couldn't record the run's builder isolation: {e}"))
+    })?;
     Ok(mode)
 }
 

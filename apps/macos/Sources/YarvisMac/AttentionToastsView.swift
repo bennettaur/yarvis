@@ -4,9 +4,6 @@ import YarvisClient
 /// Long enough to read a short note and reach for its button, as on the web.
 private let toastDuration: Duration = .seconds(10)
 
-/// As long as the web's pop-ups that open on their own ignore clicks.
-private let toastArmingDelay: Duration = .milliseconds(1200)
-
 extension View {
     /// Shows new attention items over the page while the attention bar is
     /// collapsed, and the answer sheet, which opens from a toast or the bar.
@@ -21,12 +18,12 @@ private struct AttentionPopups: ViewModifier {
             .overlay(alignment: .bottomTrailing) {
                 if let model = app.attention, !app.attentionOpen {
                     VStack(spacing: 8) {
-                        ForEach(model.toasts.shown) { toast in
+                        ForEach(model.visibleToasts) { toast in
                             AttentionToastView(model: model, toast: toast)
                                 // Every toast ignores clicks again when one comes or goes, since
                                 // the others move: a double click must not land on the next one.
-                                .armedAfterAppearing(id: model.toasts.shown.map(\.id).joined(separator: " "),
-                                                     delay: toastArmingDelay)
+                                .armedAfterAppearing(id: model.visibleToasts.map(\.id).joined(separator: " "),
+                                                     delay: popupArmingDelay)
                         }
                     }
                     .frame(width: 360)

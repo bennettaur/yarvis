@@ -50,6 +50,8 @@ export default function TerminalPanel({
   initialCommand,
   embedded,
   onFocusRequested,
+  onExit,
+  takesFocus = true,
   panelRef,
 }: {
   sessionId?: string;
@@ -63,6 +65,10 @@ export default function TerminalPanel({
   /** Fires when the terminal gains keyboard focus (via click or programmatic
    * focus) — used by TerminalTabs to track which pane the user is in. */
   onFocusRequested?: () => void;
+  /** Fires when the session's process ends while this terminal is attached. */
+  onExit?: () => void;
+  /** Whether the terminal takes keyboard focus when it mounts. */
+  takesFocus?: boolean;
   /** Imperative handle (see {@link TerminalPanelHandle}). */
   panelRef?: React.Ref<TerminalPanelHandle>;
 }) {
@@ -76,6 +82,10 @@ export default function TerminalPanel({
   // Latest focus callback without re-running the attach effect.
   const onFocusRef = useRef(onFocusRequested);
   onFocusRef.current = onFocusRequested;
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
+  const takesFocusRef = useRef(takesFocus);
+  takesFocusRef.current = takesFocus;
   // cwd/initialCommand only apply at first spawn; refs let the attach effect read
   // them without re-running when they change.
   const cwdRef = useRef(cwd);
@@ -178,6 +188,7 @@ export default function TerminalPanel({
         const unExit = await onPtyExit(id, () => {
           setExited(true);
           term.writeln("\r\n\x1b[2m[process exited]\x1b[0m");
+          onExitRef.current?.();
         });
         if (disposed) {
           unOutput();
@@ -258,7 +269,7 @@ export default function TerminalPanel({
       }),
     );
 
-    term.focus();
+    if (takesFocusRef.current) term.focus();
 
     return () => {
       disposed = true;

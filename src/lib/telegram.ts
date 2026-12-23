@@ -1,6 +1,6 @@
 import { ensureOk, sidecarFetch } from "./api";
 
-export type TelegramSecurityEventType = "unlock" | "lock" | "failed" | "lockout";
+export type TelegramSecurityEventType = "unlock" | "lock" | "failed" | "lockout" | "tailscale";
 
 export interface TelegramSecurityEvent {
   /** Monotonic per-process sequence number, used as the poll cursor. */

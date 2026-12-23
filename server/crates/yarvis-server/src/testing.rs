@@ -52,6 +52,9 @@ pub fn state_with_secrets(
     // The default is the real caffeinate, which would keep the test machine
     // awake; a test that needs one gives it a fake.
     state.keep_awake = crate::features::keep_awake::State::with_program(None);
+    // The default is the real CLI, which would publish the test machine.
+    state.telegram.tailscale =
+        crate::features::telegram::tailscale::Tailscale::with_candidates(Vec::new());
     state
 }
 

@@ -25,6 +25,8 @@ const QUIET: &str = "quiet";
 ///   warnings as `Info` or `Error`, so only its `Completed` items are judged.
 /// - A Claude Code session's items say only that it stopped, which may have
 ///   been to ask something.
+/// - An item that opens the Heads down page may be the answer the user is
+///   waiting for, and nothing in it says so.
 pub fn may_triage(item: &AttentionItem) -> bool {
     use AttentionKind::{Completed, Error, Info, Message};
     let judgeable = match item.source {
@@ -32,10 +34,14 @@ pub fn may_triage(item: &AttentionItem) -> bool {
         AttentionSource::System => item.kind == Completed,
         AttentionSource::ClaudeHook => false,
     };
+    let from_heads_down = item
+        .nav_target
+        .as_ref()
+        .is_some_and(|target| target["type"] == "heads-down");
     // Raising an item again moves `updated_at`. That one notifies unless the
     // user was already told of it.
     let new = item.status == AttentionStatus::Pending && item.created_at == item.updated_at;
-    judgeable && new && !item.quiet
+    judgeable && !from_heads_down && new && !item.quiet
 }
 
 /// Asks about one item and records the answer. With the use on, a `quiet`
@@ -156,6 +162,15 @@ mod tests {
         );
         assert_eq!(judged(AttentionSource::System), [Completed]);
         assert_eq!(judged(AttentionSource::ClaudeHook), []);
+    }
+
+    #[test]
+    fn leaves_what_heads_down_reports_to_notify() {
+        use crate::features::attention::nav_target::AttentionNavTarget;
+        let mut report = item(AttentionSource::ChatAgent, AttentionKind::Message);
+        assert!(may_triage(&report));
+        report.nav_target = Some(AttentionNavTarget::HeadsDown.to_value());
+        assert!(!may_triage(&report));
     }
 
     #[test]

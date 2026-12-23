@@ -25,6 +25,7 @@ import MutationTestingSection from "./MutationTestingSection";
 import PrModelSection from "./PrModelSection";
 import PrReviewSection from "./PrReviewSection";
 import ReposSection from "./ReposSection";
+import ReviewPrepSection from "./ReviewPrepSection";
 import SecretBackendSection from "./SecretBackendSection";
 import SecurityKeysSection from "./SecurityKeysSection";
 import SpecialistSection from "./SpecialistSection";
@@ -114,6 +115,7 @@ export default function SettingsPanel({
         <div className="space-y-5">
           <PrReviewSection />
           <PrModelSection />
+          <ReviewPrepSection />
           <MutationTestingSection />
         </div>
       )}

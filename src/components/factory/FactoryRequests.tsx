@@ -2,14 +2,18 @@ import { useEffect, useState } from "react";
 import {
   APPROVE_OPTION,
   answerFactoryRequest,
+  ENDS_ONE_REPO,
   FACTORY_CACHE_KEYS,
+  FAIL_OPTION,
   type FactoryRequest,
   type FactoryRequestPurpose,
   FIX_AGAIN_OPTION,
   getFactoryRunDetail,
+  LEAVE_PR_OPTION,
   listFactoryRequests,
   REFINE_AGAIN_OPTION,
   SEND_BACK_OPTION,
+  STOP_RUN_OPTION,
 } from "../../lib/factory";
 import { listRepos } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
@@ -94,8 +98,23 @@ async function prToSign(request: FactoryRequest): Promise<number | null> {
   );
   if (!required) return null;
   const { run } = await getFactoryRunDetail(request.runId);
-  if (run.prNumber === null) throw new Error("The factory hasn't published this run's PR.");
-  return run.prNumber;
+  // The run's own PR is its first ticket's.
+  const ticket = run.tickets.find((t) => t.id === request.ticketId);
+  const prNumber = ticket ? ticket.prNumber : run.prNumber;
+  if (prNumber === null) throw new Error("The factory hasn't published this run's PR.");
+  return prNumber;
+}
+
+/** The options that end a ticket. They speak of the run, so with several repos
+ *  the card says what else they leave alone. */
+const ENDING_OPTIONS = [FAIL_OPTION, STOP_RUN_OPTION, LEAVE_PR_OPTION];
+
+function endsOneRepo(request: FactoryRequest): boolean {
+  return (
+    Boolean(request.ticketId) &&
+    (request.runTickets ?? 1) > 1 &&
+    request.options.some((o) => ENDING_OPTIONS.includes(o.label))
+  );
 }
 
 /** Builders ask in the background, so the list re-reads on its own. */
@@ -164,6 +183,7 @@ export function RequestCard({
           <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.checkerNotes}</p>
         </div>
       ) : null}
+      {endsOneRepo(request) ? <p className="text-xs text-zinc-400">{ENDS_ONE_REPO}</p> : null}
       {request.options.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {request.options.map((option) => (

@@ -24,7 +24,7 @@ workspaces with a Claude Code session on each, and it answers "where did I
 leave off?" and "what should I do next?". Around it sit the tools a working
 day needs: terminals, PR review with guided tours, your calendar with
 full-screen meeting alarms, voice, a clipboard palette, and MCP (connect
-servers to Yarvis, and let Claude Code use Yarvis's memory).
+servers to Yarvis, and let Claude Code use Yarvis's memory and your task list).
 
 ## Demo
 
@@ -110,7 +110,7 @@ but it isn't notarized, so macOS blocks its first launch.
 | [Voice](docs/features/voice.md) | Talk to the assistant and hear it answer, fully local if you like |
 | [Calendar and alarms](docs/features/calendar-and-alarms.md) | Google Calendar, and full-screen meeting alarms |
 | [Clipboard](docs/features/clipboard.md) | Copy buttons everywhere, and a palette of saved snippets and history |
-| [MCP](docs/features/mcp.md) | Connect MCP servers to Yarvis, and give Claude Code sessions Yarvis's memory and a way to ask you questions |
+| [MCP](docs/features/mcp.md) | Connect MCP servers to Yarvis, and give Claude Code sessions Yarvis's memory, your task list and a way to ask you questions |
 | [Browser](docs/features/browser.md) | Let the assistant read Slack, Gmail, Calendar and other pages open in your Chrome |
 | [Telegram](docs/features/telegram.md) | Drive the assistant from your phone |
 | [Heads-down mode](docs/features/heads-down.md) | Let Yarvis keep your work moving on its own while you focus, asking only what it must |

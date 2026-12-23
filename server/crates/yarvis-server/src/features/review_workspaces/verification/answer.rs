@@ -45,6 +45,8 @@ pub const MAX_THEME_PROOFS: usize = 4;
 pub const MAX_CLAIMS: usize = 12;
 /// Most commands one repo verification asks to run.
 pub const MAX_REPO_COMMANDS: usize = 5;
+/// Most first-pass findings a second opinion judges: above what every list can hold together.
+pub const MAX_JUDGED_FINDINGS: usize = 80;
 
 // ---------------------------------------------------------------------------
 // Deserializers that hold a value to its limit
@@ -404,6 +406,71 @@ impl From<RepoCheckInput> for RepoCheckAnswer {
             findings: check.findings,
             skipped: check.skipped,
             requested: input.commands,
+        }
+    }
+}
+
+/// Whether the second opinion stands behind a finding from the first pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Opinion {
+    Agree,
+    Disagree,
+    Unsure,
+}
+
+/// The second opinion's verdict on one finding it was given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FindingVerdict {
+    /// The id the server gave the finding in `findings.md`.
+    #[serde(deserialize_with = "bounded_text::<_, 16>")]
+    pub id: String,
+    pub verdict: Opinion,
+    #[serde(deserialize_with = "bounded_text::<_, DETAIL_CHARS>")]
+    #[schemars(schema_with = "text_schema::<DETAIL_CHARS>")]
+    pub reason: String,
+    #[serde(
+        default,
+        deserialize_with = "optional_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(schema_with = "optional_string_schema")]
+    pub path: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_line",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(schema_with = "optional_number_schema")]
+    pub line: Option<u64>,
+}
+
+/// The second opinion's answer: `findings` are what the first pass missed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(from = "SecondOpinionInput")]
+#[schemars(with = "SecondOpinionInput")]
+pub struct SecondOpinionAnswer {
+    pub status: CheckStatus,
+    pub findings: Vec<Finding>,
+    pub verdicts: Vec<FindingVerdict>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SecondOpinionInput {
+    #[serde(flatten)]
+    check: CheckInput,
+    #[serde(deserialize_with = "bounded_list::<_, _, MAX_JUDGED_FINDINGS>")]
+    #[schemars(schema_with = "list_schema::<FindingVerdict, MAX_JUDGED_FINDINGS>")]
+    verdicts: Vec<FindingVerdict>,
+}
+
+impl From<SecondOpinionInput> for SecondOpinionAnswer {
+    fn from(input: SecondOpinionInput) -> Self {
+        let check = CheckAnswer::from(input.check);
+        Self {
+            status: check.status,
+            findings: check.findings,
+            verdicts: input.verdicts,
         }
     }
 }

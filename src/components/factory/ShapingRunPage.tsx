@@ -254,7 +254,7 @@ export default function ShapingRunPage({
           <h2 className="font-medium text-zinc-100">Builds</h2>
           {builds.map((build) => (
             <button
-              key={build.id}
+              key={`${build.id}:${build.repo}`}
               type="button"
               className={BUTTON}
               onClick={() => onOpenBuild(build.id)}

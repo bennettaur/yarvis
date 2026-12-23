@@ -4,13 +4,14 @@ import YarvisClient
 
 /// The Heads down page's tabs.
 enum HeadsDownTab: String, CaseIterable, Identifiable {
-    case overview, routines, history, settings
+    case overview, conversation, routines, history, settings
 
     var id: Self { self }
 
     var label: String {
         switch self {
         case .overview: return "Overview"
+        case .conversation: return "Conversation"
         case .routines: return "Routines"
         case .history: return "History"
         case .settings: return "Settings"
@@ -32,6 +33,11 @@ final class HeadsDownModel {
     private(set) var streams: [WorkStream]?
     private(set) var passes: [HeadsDownPass]?
     private(set) var messages: [HeadsDownMessage]?
+    /// Read only while its tab is open: it holds the text of every pass in the run.
+    private(set) var conversation: HeadsDownConversation?
+    private(set) var conversationError: String?
+    /// The latest conversation read, so an older one that lands late is dropped.
+    @ObservationIgnored private var conversationGeneration = 0
     private(set) var autoApprovals: [HeadsDownQuestion]?
     private(set) var routines: HeadsDownRoutines?
     /// Review prep's PRs, for the Overview.
@@ -56,6 +62,9 @@ final class HeadsDownModel {
     /// A pass is running now. Flips only when that changes, so the header
     /// doesn't redraw on every streamed token.
     private(set) var working = false
+    /// The live pass's id, kept apart so the conversation doesn't redraw on
+    /// every streamed token.
+    private(set) var livePassId: String?
     /// The pass in flight; only the live pass view reads it.
     private(set) var livePass: LivePass?
     /// The live pass's text, parsed as it streams.
@@ -102,7 +111,11 @@ final class HeadsDownModel {
                 // Only a read that starts after the reconnect can tell whether the pass finished.
                 let reconcile = reconcileLive
                 reconcileLive = false
+                // Dropped while its tab is closed, so opening it later doesn't show an old copy.
+                if tab != .conversation { conversation = nil }
+                let conversationRead = tab == .conversation ? Task { await loadConversation() } : nil
                 apply(await HeadsDownLoad.read(client), reconcilingLive: reconcile)
+                await conversationRead?.value
             } while reloadAgain
             refreshing = false
         }
@@ -129,6 +142,21 @@ final class HeadsDownModel {
     /// showing it don't redraw for an identical read.
     private func update<T: Equatable>(_ key: ReferenceWritableKeyPath<HeadsDownModel, T?>, _ fresh: T?) {
         if let fresh, self[keyPath: key] != fresh { self[keyPath: key] = fresh }
+    }
+
+    /// Read when its tab opens, and with the lists while it stays open.
+    func loadConversation() async {
+        conversationGeneration += 1
+        let generation = conversationGeneration
+        do {
+            let fresh = try await client.headsDownConversation()
+            guard generation == conversationGeneration else { return }
+            update(\.conversation, fresh)
+            conversationError = nil
+        } catch {
+            // A tab closed while it loads cancels the read, which isn't a failure.
+            if !Task.isCancelled, generation == conversationGeneration { conversationError = error.localizedDescription }
+        }
     }
 
     /// The settings panel's data: the config, the allowed tools and the chat
@@ -186,6 +214,7 @@ final class HeadsDownModel {
         if pass?.passId != livePass?.passId { markdown = MarkdownStream() }
         if pass?.text != livePass?.text { liveBlocks = pass.map { markdown.update($0.text) } ?? [] }
         if pass != livePass { livePass = pass }
+        if pass?.passId != livePassId { livePassId = pass?.passId }
         if (pass != nil) != working { working = pass != nil }
     }
 

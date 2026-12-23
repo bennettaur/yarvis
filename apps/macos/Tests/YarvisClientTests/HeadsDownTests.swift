@@ -40,6 +40,38 @@ private var utc: Calendar {
         #expect(passes.first?.sleepMinutes == 12)
     }
 
+    @Test func theConversationDecodesAndLeavesOutTheLivePassesSavedReply() throws {
+        let c = try JSONDecoder().decode(HeadsDownConversation.self, from: json(#"""
+        {"run":{"id":"r","focus":null,"status":"active","startedAt":"x","stoppedAt":null,"pausedAt":null,"stopAt":null},
+         "truncated":false,"entries":[
+          {"type":"user-message","message":{"id":"m","body":"Did PR 12 merge?","createdAt":"x","seenAt":null}},
+          {"type":"yarvis-message","message":{"id":"a","passId":"p","content":"Yes.","createdAt":"x","callCount":2,"failedCallCount":1,"noResultCallCount":0}},
+          {"type":"question","question":{"id":"q","kind":"question","streamId":null,"question":"Which repo?",
+            "situation":null,"options":[],"action":null,"toolArgs":null,"status":"answered","choice":"api",
+            "answer":"the new one","answeredBy":"user","createdAt":"x","answeredAt":"y"}},
+          {"type":"pass-end","pass":{"id":"p","runId":"r","startedAt":"x","finishedAt":"y"}},
+          {"type":"something-new"}]}
+        """#))
+        #expect(c.entries.prefix(4).map(\.id) == ["m", "a", "q", "p"])
+        #expect(Set(c.entries.map(\.id)).count == 5)
+        #expect(c.entries(besideLivePass: "p").count == 4)
+        #expect(c.entries(besideLivePass: "other") == c.entries)
+        guard case .yarvisMessage(let message) = c.entries[1], case .question(let question) = c.entries[2] else {
+            Issue.record("got \(c.entries)")
+            return
+        }
+        #expect(describeCalls(message) == "2 tool calls · 1 failed")
+        #expect(describeQuestionAnswer(question) == "You answered: api (the new one)")
+        var unsettled = question
+        unsettled.status = "open"
+        #expect(describeQuestionAnswer(unsettled) == "Waiting for your answer under Needs you")
+        unsettled.status = "dismissed"
+        #expect(describeQuestionAnswer(unsettled) == "Dismissed")
+        #expect(headsDownReplyHint(c).hasPrefix("The next pass reads this."))
+        let off = HeadsDownConversation(run: nil, entries: [], truncated: false)
+        #expect(headsDownReplyHint(off).hasPrefix("Heads-down mode is off"))
+    }
+
     @Test func aQuestionWithNullArgsHasNone() throws {
         let q = try JSONDecoder().decode(HeadsDownQuestion.self, from: json(#"""
         {"id":"q","kind":"approval","streamId":null,"question":"Run it?","situation":null,"options":[],

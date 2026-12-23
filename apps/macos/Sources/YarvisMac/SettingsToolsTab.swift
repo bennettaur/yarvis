@@ -439,14 +439,14 @@ private struct McpServerCard: View {
 // MARK: Endpoint
 
 /// The MCP server Yarvis serves, for a client it didn't start. The token is
-/// masked until asked for: it grants the user's memory, and this screen is
+/// masked until asked for: it grants the user's memory and tasks, and this screen is
 /// the kind of thing that ends up in a screenshot.
 private struct McpEndpointCard: View {
     @Bindable var model: ToolsTabModel
 
     var body: some View {
         SettingsCard(title: "Yarvis MCP endpoint",
-                     help: "Yarvis serves its memory and question tools over MCP, so Claude Code can recall and store memories, and ask you questions you answer from the attention bell. Sessions Yarvis launches are configured automatically. Point another client here to give it the same access — the token is scoped to this endpoint, and both it and the port are reallocated each time the server restarts.") {
+                     help: "Yarvis serves its memory, task and question tools over MCP, so Claude Code can recall and store memories, share your task list, and ask you questions you answer from the attention bell. Sessions Yarvis launches are configured automatically. Point another client here to give it the same access — the token is scoped to this endpoint, and both it and the port are reallocated each time the server restarts.") {
             if let error = model.endpointError {
                 HStack {
                     Text(error).foregroundStyle(.red)

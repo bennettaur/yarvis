@@ -196,6 +196,23 @@ export async function createSession(title?: string): Promise<ChatSession> {
   return res.json();
 }
 
+const SESSION_DELETED_EVENT = "yarvis:chat-session-deleted";
+
+/** Deletes a chat for good, then tells every surface that may be showing it. */
+export async function deleteSession(sessionId: string): Promise<void> {
+  const res = await sidecarFetch(`/api/chat/sessions/${sessionId}`, { method: "DELETE" });
+  // Already deleted from another client, which is what the user wants.
+  if (res.status !== 404) await ensureOk(res, "delete chat");
+  window.dispatchEvent(new CustomEvent(SESSION_DELETED_EVENT, { detail: sessionId }));
+}
+
+/** Calls `cb` with the id of each chat deleted in this window. Returns the unsubscribe. */
+export function onSessionDeleted(cb: (sessionId: string) => void): () => void {
+  const listener = (e: Event) => cb((e as CustomEvent<string>).detail);
+  window.addEventListener(SESSION_DELETED_EVENT, listener);
+  return () => window.removeEventListener(SESSION_DELETED_EVENT, listener);
+}
+
 export async function getMessages(sessionId: string): Promise<ChatMessage[]> {
   const res = await sidecarFetch(`/api/chat/sessions/${sessionId}/messages`);
   await ensureOk(res, "messages");

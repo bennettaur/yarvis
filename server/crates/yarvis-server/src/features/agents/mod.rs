@@ -5,6 +5,7 @@ pub mod decide;
 pub mod decision_records;
 pub mod frontmatter;
 mod playground;
+pub mod research;
 mod routes;
 pub mod run;
 pub mod state;

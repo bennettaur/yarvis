@@ -624,6 +624,26 @@ mod memory {
         }
 
         #[tokio::test]
+        async fn on_saves_nothing_from_a_chat_deleted_meanwhile() {
+            use yarvis_server::features::memory::auto::{FinishedTurn, MemoryUse, consider_turn};
+
+            let app = app_with(json!({ "decideMemory": "on" })).await;
+            answer(&app, "save");
+            let model = ScriptedModel::new(vec![Step::text(&format!("fact: {NEW}"))]);
+            consider_turn(FinishedTurn {
+                state: app.state().clone(),
+                model: model.clone(),
+                session_id: Uuid::new_v4(),
+                message_id: Uuid::new_v4(),
+                message: MESSAGE.into(),
+                memory_use: MemoryUse::of(&[]),
+            })
+            .await;
+            assert_eq!(model.requests().len(), 1);
+            assert!(current(&app).await.is_empty());
+        }
+
+        #[tokio::test]
         async fn off_asks_nothing() {
             let app = app_with(json!({})).await;
             answer(&app, "save");

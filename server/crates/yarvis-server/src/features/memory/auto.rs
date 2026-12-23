@@ -28,6 +28,7 @@ use crate::features::agents::decide::{
     DecisionOption, Judged, MAX_INPUT_CHARS, decision_model_config, judge,
 };
 use crate::features::agents::decision_records::{NewRecord, RecordedDecision, insert_record};
+use crate::features::chat::service::exists_after_deletes;
 use crate::features::chat::types::{ToolActivity, ToolActivityStatus};
 use crate::features::fencing::{fence, new_nonce};
 
@@ -336,7 +337,15 @@ async fn save_from(turn: &FinishedTurn, message: &str) -> Result<Option<Uuid>, S
     let Some((kind, content)) = write_memory(turn.model.clone(), message).await? else {
         return Ok(None);
     };
-    let store = MemoryStore::new(turn.state.db.pool().map_err(|e| e.to_string())?.clone());
+    let db = turn.state.db.pool().map_err(|e| e.to_string())?;
+    // The turn is over, so its chat can be deleted while this runs.
+    if !exists_after_deletes(db, turn.session_id)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(None);
+    }
+    let store = MemoryStore::new(db.clone());
     let embedder = choose_embedder(&turn.state)
         .await
         .map_err(|e| e.to_string())?;

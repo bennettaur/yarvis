@@ -1,4 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
+import {
+  ANY_TIME,
+  type EventRange,
+  isReversed,
+  QUICK_RANGES,
+  quickRange,
+  RANGE_REVERSED,
+  rangeBounds,
+} from "../../lib/eventRange";
 import { type EventRecord, listEvents, listEventTypes } from "../../lib/events";
 import { useCachedResource } from "../../lib/resourceCache";
 import LoadingIndicator from "../LoadingIndicator";
@@ -44,6 +53,7 @@ export default function EventsTab() {
   const [domain, setDomain] = useState<string>("");
   const [query, setQuery] = useState("");
   const [applied, setApplied] = useState("");
+  const [range, setRange] = useState<EventRange>(ANY_TIME);
   const [offset, setOffset] = useState(0);
   const [typesError, setTypesError] = useState<string | null>(null);
 
@@ -63,18 +73,28 @@ export default function EventsTab() {
     [domain, types],
   );
 
+  const reversed = isReversed(range);
+  const { since, before } = rangeBounds(range);
+
+  function changeRange(next: EventRange) {
+    setOffset(0);
+    setRange(next);
+  }
+
   // A domain selected whose types haven't arrived yet stays unkeyed: asking now
   // would drop the filter and show everything under a filtered heading. Every
   // value the loader reads is in the key, so changing a filter or page names a
   // different resource rather than reusing the last answer.
   const pageKey =
-    domain && !selectedTypes?.length
+    reversed || (domain && !selectedTypes?.length)
       ? null
-      : `memory:events:${selectedTypes?.join(",") ?? ""}:${applied}:${offset}`;
+      : `memory:events:${selectedTypes?.join(",") ?? ""}:${applied}:${since ?? ""}:${before ?? ""}:${offset}`;
   const pageRes = useCachedResource<EventPage>(pageKey, () =>
     listEvents({
       types: selectedTypes ?? undefined,
       q: applied || undefined,
+      since,
+      before,
       limit: PAGE_SIZE,
       offset,
     }),
@@ -127,12 +147,50 @@ export default function EventsTab() {
           Search
         </button>
         <RefreshingIndicator active={pageRes.refreshing} />
-        <span className="text-xs text-zinc-500">
-          {page.total === 0 ? "no events" : `${offset + 1}–${shownTo} of ${page.total}`}
-        </span>
+        {!reversed && (
+          <span className="text-xs text-zinc-500">
+            {page.total === 0 ? "no events" : `${offset + 1}–${shownTo} of ${page.total}`}
+          </span>
+        )}
       </div>
 
-      {pageRes.loading ? (
+      <div className="flex flex-wrap items-center gap-2">
+        {(["from", "to"] as const).map((end) => (
+          <label key={end} className="flex items-center gap-1 text-xs text-zinc-500">
+            {end === "from" ? "From" : "To"}
+            <input
+              type="datetime-local"
+              value={range[end]}
+              onChange={(e) => changeRange({ ...range, [end]: e.target.value })}
+              className="rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-sm text-zinc-100 [color-scheme:dark]"
+            />
+          </label>
+        ))}
+        {QUICK_RANGES.map((quick) => (
+          <button
+            key={quick.id}
+            type="button"
+            onClick={() => changeRange(quickRange(quick.id))}
+            className="rounded-md border border-zinc-700 px-2 py-1 text-sm hover:bg-zinc-800"
+          >
+            {quick.label}
+          </button>
+        ))}
+        <button
+          type="button"
+          disabled={!range.from && !range.to}
+          onClick={() => changeRange(ANY_TIME)}
+          className="rounded-md border border-zinc-700 px-2 py-1 text-sm hover:bg-zinc-800 disabled:opacity-40"
+        >
+          Clear
+        </button>
+      </div>
+
+      {reversed ? (
+        <p role="alert" className="text-sm text-red-400">
+          {RANGE_REVERSED}
+        </p>
+      ) : pageRes.loading ? (
         <LoadingIndicator label="Loading events…" />
       ) : page.items.length === 0 ? (
         <p className="text-sm text-zinc-600">Nothing recorded for this filter.</p>
