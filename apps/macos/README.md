@@ -217,13 +217,15 @@ Native:
   branches. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
-  week. Open tasks show under Overdue, Today, Upcoming or This week
-  with a date chip. The circle completes a task. Hovering a task, or
+  week. Mine, Yarvis and All choose whose tasks show. Your open tasks
+  show under Overdue, Today, Upcoming, This week or From coding agents
+  with a date chip, and Done lists the recent ones, where the check
+  reopens one. The circle completes a task. Hovering a task, or
   tabbing to its actions, shows Create workspace and Start work, which
   open the New workspace form for it (Start work also starts the agent
-  on the task once the workspace is ready), and Delete, which deletes
-  at once with no confirmation. Right-click a task for the same
-  actions. "Today" is the UTC day, as on the web.
+  on the task once the workspace is ready), and Delete, which asks
+  first for one of Yarvis's tasks and deletes yours at once. Right-click a
+  task for the same actions. "Today" is the UTC day, as on the web.
 - **PRs.** My PRs, Needs review, Reviewing (GitHub only) and saved
   Filters for GitHub or Azure DevOps, with a toggle when both are set up
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
@@ -314,13 +316,12 @@ Native:
   remembers the last repos per project on this Mac. Not here: the
   Omni chat context the web page reports, and opening an issue from
   the attention bar's In progress list.
-- **Memory.** The web's five tabs. Memories has the Today and This week
+- **Memory.** The web's four tabs. Memories has the Today and This week
   recaps (summarized with the chat's last model pick), quick notes,
   ingesting a URL or pasted text, and the list with a kind filter,
   search, paging and delete (which asks first). Activity pages through the event log with
   a domain filter and search, and marks events not yet summarized.
-  Agent todos can be marked done or deleted (with a confirm), Artifacts
-  can be read, deleted one at a time or several at once (each with a
+  Artifacts can be read, deleted one at a time or several at once (each with a
   confirm), and opened
   beside the chat, and Projects shows each project's tickets and open
   tasks, with its status and Done on a ticket. An event's payload line

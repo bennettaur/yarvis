@@ -84,11 +84,13 @@ Native:
   failed or overtaken one, can auto-start the agent. The agent activity
   indicator reads `/api/workspaces/agent-activity` every 5 seconds while the
   page is visible, as the web does.
-- Tasks: the open tasks (`/api/tasks?status=open`) grouped as
+- Tasks: the open and recently done tasks of the user, Yarvis or both
+  (`/api/tasks`, one read per owner and status), grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
-  chips (`describeTaskDate`), adding, completing, deleting, and opening
-  the New workspace form for a task. Today is the UTC date, as the web's
-  `todayIso` takes it.
+  chips (`describeTaskDate`), adding, completing, reopening, deleting, and
+  opening the New workspace form for a task. Deleting one of Yarvis's tasks
+  asks first; the web deletes it on the first click. Today is the UTC date, as
+  the web's `todayIso` takes it.
 - PRs: the web's PRs page, read from the provider with no checkout.
   `GET /api/github/viewer` and `/api/azure/viewer` decide which
   providers show; a refusal is read from the server's `{ error, reason }`
@@ -143,11 +145,11 @@ Native:
   as the web's probes do. Lists are kept on the model and read again
   when the page comes back after a minute, as the web's
   `PROVIDER_FRESHNESS`.
-- Memory: the web's Memories, Activity, Agent todos, Artifacts and
+- Memory: the web's Memories, Activity, Artifacts and
   Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
   model pick. An activity row's payload line lists its keys sorted,
   since `JSONDecoder` doesn't keep the server's order. Deleting a
-  memory, an agent todo or one artifact asks first; the web deletes
+  memory or one artifact asks first; the web deletes
   those on the first click.
 - Calendar: agenda, week, month and day views, and meeting alarms.
   `CalendarEvent` also decodes `location` and `htmlLink` for the

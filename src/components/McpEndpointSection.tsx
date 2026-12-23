@@ -28,7 +28,7 @@ const COPY_LABELS: Record<CopyState, string> = {
  * in once.
  *
  * The token is masked until asked for: it grants read and write access to the
- * user's memory, and this screen is the kind of thing that ends up in a
+ * user's memory and tasks, and this screen is the kind of thing that ends up in a
  * screenshot.
  */
 export default function McpEndpointSection() {
@@ -78,11 +78,11 @@ export default function McpEndpointSection() {
         Yarvis MCP endpoint
       </h2>
       <p className="mb-4 text-xs text-zinc-500">
-        Yarvis serves its memory and question tools over MCP, so Claude Code can recall and store
-        memories, and ask you questions you answer from the attention bell. Sessions Yarvis launches
-        are configured automatically. Point another client here to give it the same access — the
-        token is scoped to this endpoint, and both it and the port are reallocated each time the
-        server restarts.
+        Yarvis serves its memory, task and question tools over MCP, so Claude Code can recall and
+        store memories, share your task list, and ask you questions you answer from the attention
+        bell. Sessions Yarvis launches are configured automatically. Point another client here to
+        give it the same access — the token is scoped to this endpoint, and both it and the port are
+        reallocated each time the server restarts.
       </p>
 
       {error && (

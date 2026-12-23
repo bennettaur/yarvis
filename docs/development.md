@@ -646,7 +646,7 @@ src/            React frontend (Vite + TS + Tailwind)
     shell/      nav rail, top bar, boot screen, tab shortcuts, cheat sheet
     omni/       Omni view, the chat-built widget canvas
     omnichat/   Omni Chat, the summon-from-anywhere chat overlay
-    memory/     memory library, activity log, agent todos, artifacts, projects
+    memory/     memory library, activity log, artifacts, projects
     clipboard/  clipboard palette
     onboarding/ first-run setup guide and the app tour
     find/       find-on-page bar (Cmd+F)
@@ -674,7 +674,7 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       memory/        pgvector memory, notes, ingestion, recaps
       web/           reading public web pages, with hidden text and injections screened
       projects/      projects: status, focus, tracked tickets with priorities
-      todos/         the assistant's own todo list
+      todos/         the tasks the assistant owns, as its todo tools see them
       artifacts/     markdown documents and diagrams the assistant writes and reads back
       work_streams/  threads of work heads-down mode pushes forward, their links, and watches
       heads_down/    the heads-down loop: passes, its tool policy, questions, messages and routines

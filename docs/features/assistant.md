@@ -53,11 +53,11 @@ From a message like that, the assistant:
 - adds **tasks** to your list: weekly ones for end-of-week goals, daily ones
   for today,
 - saves the story around it (why, who, deadlines) to **memory**,
-- puts anything *it* promised to do ("check Sam's PR before Wednesday") on its
-  own **todo list**, so the promise outlives the conversation.
+- puts anything *it* promised to do ("check Sam's PR before Wednesday") on the
+  same list as **its own** task, so the promise outlives the conversation.
 
-You can see all of this under **Memory → Projects**, **Tasks**, and
-**Memory → Agent todos**.
+You can see all of this under **Memory → Projects** and **Tasks**, where the
+**Yarvis** button shows its own.
 
 For a project with a lot of tickets, ask it to reconcile the project against
 JIRA. It hands that to the `project-manager` specialist (a smaller agent with
@@ -249,16 +249,18 @@ named. It works well for status updates and brag docs.
 
 | Thing | What it is | Where you see it |
 | --- | --- | --- |
-| **Tasks** | What *you* intend to do, scoped to today or this week | Tasks tab |
-| **Agent todos** | What the *assistant* has promised to do, with a progress log | Memory → Agent todos |
+| **Your tasks** | What *you* intend to do, scoped to today or this week | Tasks tab |
+| **Its own tasks** (its todos) | What the *assistant* has promised to do, with a progress log | Tasks tab, under **Yarvis** |
 | **Artifacts** | Markdown documents and diagrams the assistant wrote and can read back, such as a morning brief, a report, an architecture sketch, or a scratchpad it adds to over time | Beside the chat, from a link in a reply; Memory → Artifacts |
 | **Work streams** | Threads of work the assistant is pushing forward, such as a ticket to ship or a message to answer, each with its tickets, workspaces, PRs and messages, what it's waiting on, and the assistant's notes | Heads down page |
 | **Projects** | A status, a focus for the week, and tracked tickets with priorities (urgent, high, medium, low) | Memory → Projects |
 | **Memories** | Durable facts, typed by kind | Memory → Memories |
 | **Activity log** | A record of what you did in the app | Memory → Activity |
 
-Tasks and agent todos are separate on purpose. One is your plan, the other is
-the assistant's.
+They share one list, and each task has an owner: you, or the assistant. The
+Tasks tab starts on yours, and recaps and rollover leave its own out, so its
+bookkeeping doesn't fill up your plan. See
+[Tasks](issues-and-tasks.md#tasks).
 
 ### Artifacts
 
@@ -570,7 +572,7 @@ Always available:
   and check or record how you answered a question before.
 - **Projects.** Create, read and update projects, and track, list and untrack
   tickets with priorities.
-- **Todos.** The assistant's own todo list.
+- **Todos.** The tasks the assistant owns.
 - **Activity.** Search the event log and count activity by type.
 - **Planning.** Find dangling work, suggest what's next, dismiss or restore a
   suggestion, and summarize the week.
