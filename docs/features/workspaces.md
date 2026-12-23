@@ -1232,7 +1232,9 @@ countdown stops while your pointer is on the notification, a dialog covers it, o
 Yarvis is in the background. At most three show at once. Items you're already
 looking at don't show here, except a prompt or question whose window couldn't
 open on its own. Neither do heads-down merges, nor in the web UI heads-down
-approvals, since those have their own pop-ups.
+approvals, since those have their own pop-ups. On the Agent Field page, items you
+can answer show as [prompts in the field](agent-field.md#answer-agents-from-the-field)
+instead.
 
 Items are tied to the exact terminal that raised them, so a Claude run you
 started by hand in one of a workspace's shell tabs flags *that tab*, not the

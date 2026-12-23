@@ -109,7 +109,8 @@ Whether it needs approval:
   that approve are on the right, so one isn't clicked by mistake for the other.
   If you leave the chat while a call waits, the bar floats in the bottom right of
   every page until you answer it (with the buttons; the keys only work in the
-  chat itself).
+  chat itself). On Agent Field it's
+  [a prompt in the field](agent-field.md#answer-agents-from-the-field) instead.
 - **Auto.** Runs without asking. **Always allow** on the approval bar sets
   this for that tool. A button at the top of each open MCP server group
   auto-approves, or asks for, every tool on that server.

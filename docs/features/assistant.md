@@ -512,7 +512,8 @@ you asked.
 If you leave the chat while a call waits, for another page or by closing Omni
 Chat, the same bar floats in the bottom right of the page you're on until you
 answer it or go back. The floating copy doesn't take **A** and **D**, since
-your keys there are meant for the page you're on.
+your keys there are meant for the page you're on. On the Agent Field page it's
+[a prompt in the field](agent-field.md#answer-agents-from-the-field) instead.
 
 - **Booking a calendar event** asks every time.
 - **Registering a repo** asks every time. Later tools clone the repo and run

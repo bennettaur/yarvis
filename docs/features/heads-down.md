@@ -860,7 +860,8 @@ One left unanswered gets a reminder in the bell after a while; see
 
 While an approval waits, a card for it also floats in the bottom right of
 every page but Heads down, so it isn't forgotten. **Review** on the card opens
-the same window as the bell.
+the same window as the bell. On the Agent Field page it's
+[a prompt in the field](agent-field.md#answer-agents-from-the-field) instead.
 
 Opening one from the bell answers it in a window over the page you're on,
 rather than taking you to the Heads down page. The window then shows the next

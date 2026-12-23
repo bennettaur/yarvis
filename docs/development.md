@@ -632,7 +632,8 @@ src/            React frontend (Vite + TS + Tailwind)
     pr/         PR dashboard and embedded review: lists, diffs, context expansion,
                 change minimap, guide panel, insight cards, stack list
     issue/      Issues tab views
-    field/      Agent Field: the canvas and chiptune engine, and its page
+    field/      Agent Field: the canvas and chiptune engine, its page, and the
+                prompts answered over it
     files/      shared file-tree rows
     editor/     CodeMirror 6 wrapper behind the workspace file editor
     review/editor/ read-only Monaco file and diff views for PR review: line

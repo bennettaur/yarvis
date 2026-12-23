@@ -223,7 +223,10 @@ Native:
   scales up without smoothing. `ChipSynth` stands in for the Web Audio
   graph and plays through `AVAudioEngine`; a `tanh` limiter takes the
   compressor's place. F makes the window full screen rather than only the
-  field.
+  field. `FieldPromptsView` places `AnswerSheet`, the heads-down question
+  card and `ToolApprovalBar` over it as cards; which items get one and where
+  they go is `FieldPrompts.swift` in `YarvisClient`, the web's
+  `promptLayout.ts` ported.
 - Dashboard: the System card from `/health`, `/api/status` and
   `/api/db/health`, polled every 5 seconds while it shows, with a
   spinner until the first read answers.
