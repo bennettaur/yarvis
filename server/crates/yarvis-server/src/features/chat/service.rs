@@ -134,8 +134,8 @@ pub async fn delete_session(
     id: Uuid,
 ) -> sqlx::Result<DeleteOutcome> {
     let mut tx = db.begin().await?;
-    // The lock makes a turn that starts from here on wait to save its message,
-    // so checking for a running one after taking it can't miss one.
+    // Locked before the check for a running turn: a turn that starts after the
+    // check waits on this lock (`exists_after_deletes`), then finds the chat gone.
     let heads_down: Option<bool> = sqlx::query_scalar(
         "SELECT hidden OR EXISTS (SELECT 1 FROM heads_down_passes WHERE chat_session_id = $1)
          FROM chat_sessions WHERE id = $1 FOR UPDATE",
@@ -157,6 +157,17 @@ pub async fn delete_session(
         .await?;
     tx.commit().await?;
     Ok(DeleteOutcome::Deleted)
+}
+
+/// Whether the chat still exists, once any delete in progress has settled. A
+/// turn calls this after it is marked running, so a later delete sees it.
+pub async fn exists_after_deletes(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    let row: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM chat_sessions WHERE id = $1 FOR KEY SHARE")
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+    Ok(row.is_some())
 }
 
 pub async fn get_messages(db: &PgPool, session_id: Uuid) -> sqlx::Result<Vec<ChatMessage>> {

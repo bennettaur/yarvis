@@ -63,6 +63,7 @@ const EMPTY_HINT =
 export default function ChatPanel({
   title = "Chat",
   active = true,
+  covered = false,
   focusOnShow = false,
   requestedSessionId = null,
   onRequestConsumed,
@@ -75,6 +76,8 @@ export default function ChatPanel({
   /** Names this chat on the card the app shell floats while it's off screen. */
   title?: string;
   active?: boolean;
+  /** A dialog is open over the panel, so its approval keys are off. */
+  covered?: boolean;
   focusOnShow?: boolean;
   requestedSessionId?: string | null;
   onRequestConsumed?: () => void;
@@ -96,8 +99,14 @@ export default function ChatPanel({
   const addSession = useCallback((session: ChatSession) => {
     setSessions((prev) => [session, ...prev]);
   }, []);
+  // A list requested before a delete can still name the deleted chat.
+  const deletedIds = useRef(new Set<string>());
   useEffect(
-    () => onSessionDeleted((id) => setSessions((prev) => prev.filter((s) => s.id !== id))),
+    () =>
+      onSessionDeleted((id) => {
+        deletedIds.current.add(id);
+        setSessions((prev) => prev.filter((s) => s.id !== id));
+      }),
     [],
   );
 
@@ -198,7 +207,7 @@ export default function ChatPanel({
     if (!active || !showSessionControls) return;
     void (async () => {
       try {
-        const listed = await listSessions();
+        const listed = (await listSessions()).filter((s) => !deletedIds.current.has(s.id));
         setSessions((prev) => {
           const ids = new Set(listed.map((s) => s.id));
           return [...prev.filter((s) => !ids.has(s.id)), ...listed];
@@ -276,7 +285,7 @@ export default function ChatPanel({
       {/* Off screen, an `A` would answer a call nobody can see. */}
       <ToolApprovalBar
         approvals={approvals}
-        visible={active && !overlayOpen}
+        visible={active && !covered && !overlayOpen}
         onRespond={(id, approved) => void respondApproval(id, approved)}
         onAlwaysAllow={(a) => void alwaysAllow(a)}
       />

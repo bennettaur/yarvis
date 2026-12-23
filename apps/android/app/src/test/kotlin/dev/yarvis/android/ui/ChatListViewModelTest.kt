@@ -62,7 +62,7 @@ class ChatListViewModelTest {
         advanceUntilIdle()
 
         val deletion = vm.state.value.deletion!!
-        assertTrue(deletion.message!!.contains("A reply is still running"))
+        assertTrue(deletion.error!!.contains("A reply is still running"))
         assertEquals(false, deletion.busy)
         assertEquals(listOf("s1", "s2"), vm.state.value.sessions.map { it.id })
     }

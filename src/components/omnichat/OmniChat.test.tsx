@@ -43,12 +43,16 @@ const json = (body: unknown) =>
     headers: { "content-type": "application/json" },
   });
 
+/** Chats created in this test. */
+let created = 0;
+
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
     if (path.startsWith("/api/chat/providers")) return json(providers);
     if (path === "/api/chat/sessions" && init?.method === "POST") {
+      created += 1;
       return json({
-        id: "omni-session",
+        id: created === 1 ? "omni-session" : `omni-session-${created}`,
         title: null,
         createdAt: "2026-01-01T00:00:00Z",
         updatedAt: "2026-01-01T00:00:00Z",
@@ -131,6 +135,7 @@ afterEach(() => {
   unmount?.();
   unmount = null;
   scripted = [];
+  created = 0;
   localStorage.clear();
 });
 
@@ -158,6 +163,12 @@ describe("OmniChat", () => {
     await deleteSession("omni-session");
     await waitFor(() => !host.textContent?.includes("The reply"), "the thread to clear");
     expect(localStorage.getItem(OMNI_CHAT_SESSION_KEY)).toBeNull();
+
+    await say(host, "hello again");
+    await waitFor(
+      () => localStorage.getItem(OMNI_CHAT_SESSION_KEY) === "omni-session-2",
+      "the next message to start a new chat",
+    );
   });
 
   it("opens an artifact its reply links to in its own pane", async () => {

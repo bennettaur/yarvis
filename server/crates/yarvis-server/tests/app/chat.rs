@@ -2831,6 +2831,71 @@ mod routes {
         assert!(message.contains("This chat was deleted"), "{message}");
     }
 
+    /// Locks the chat's row, as a delete does, until the transaction ends.
+    async fn lock_session(env: &Env, session: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut tx = env.api.db().begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM chat_sessions WHERE id = $1 FOR UPDATE")
+            .bind(session.parse::<Uuid>().unwrap())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx
+    }
+
+    async fn until_blocked_on_a_lock(env: &Env) {
+        until("a query to wait on the chat's lock", async || {
+            let waiting = env
+                .count(
+                    "SELECT count(*) FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                )
+                .await;
+            (waiting > 0).then_some(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_delete_sees_a_turn_that_started_while_it_waited_for_the_chat() {
+        let env = env().await;
+        let session = env.session().await;
+        let lock = lock_session(&env, &session).await;
+        let ((status, _), _turn) = tokio::join!(env.delete(&session), async {
+            until_blocked_on_a_lock(&env).await;
+            let turn = env.api.state.running_turns.start(session.parse().unwrap());
+            lock.rollback().await.unwrap();
+            turn
+        });
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_starts_during_a_delete_never_calls_the_model() {
+        let env = env().await;
+        let session = env.session().await;
+        let id: Uuid = session.parse().unwrap();
+        // A retry reuses this row, so it has no insert that would hit the lock.
+        add_message(env.api.db(), NewMessage::new(id, Role::User, "hi"))
+            .await
+            .unwrap();
+        let mut deleting = lock_session(&env, &session).await;
+        let model = ScriptedModel::new(vec![Step::text("never")]);
+        let turn = run_agent_turn(AgentTurnParams::new(env.api.state.clone(), model, id, "hi"));
+        let (events, ()) = tokio::join!(turn.collect::<Vec<AgentEvent>>(), async {
+            until_blocked_on_a_lock(&env).await;
+            sqlx::query("DELETE FROM chat_sessions WHERE id = $1")
+                .bind(id)
+                .execute(&mut *deleting)
+                .await
+                .unwrap();
+            deleting.commit().await.unwrap();
+        });
+        let [AgentEvent::Error { message, .. }] = events.as_slice() else {
+            panic!("expected one error, got {events:?}");
+        };
+        assert!(message.contains("This chat was deleted"), "{message}");
+    }
+
     #[tokio::test]
     async fn a_read_only_device_cannot_delete_a_chat() {
         let env = env().await;

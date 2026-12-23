@@ -15,8 +15,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** A chat the user asked to delete. [message] is why the last try failed. */
-data class ChatDeletion(val session: ChatSession, val busy: Boolean = false, val message: String? = null)
+/** A chat the user asked to delete. [error] is why the last try failed. */
+data class ChatDeletion(val session: ChatSession, val busy: Boolean = false, val error: String? = null)
 
 data class ChatListState(
     val sessions: List<ChatSession> = emptyList(),
@@ -62,7 +62,7 @@ class ChatListViewModel(private val api: ChatApi, turns: ChatTurns) : ViewModel(
     fun confirmDelete() {
         val deletion = _state.value.deletion ?: return
         if (deletion.busy) return
-        _state.update { it.copy(deletion = deletion.copy(busy = true, message = null)) }
+        _state.update { it.copy(deletion = deletion.copy(busy = true, error = null)) }
         viewModelScope.launch {
             try {
                 api.deleteSession(deletion.session.id)
@@ -74,7 +74,7 @@ class ChatListViewModel(private val api: ChatApi, turns: ChatTurns) : ViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(deletion = deletion.copy(message = "Couldn't delete the chat: ${e.message}")) }
+                _state.update { it.copy(deletion = deletion.copy(error = "Couldn't delete the chat: ${e.message}")) }
             }
         }
     }

@@ -162,6 +162,8 @@ export default function ChatTabs({
     );
     for (const tab of tabsRef.current) if (tab.sessionId === sessionId) closeChatTab(tab);
     setDeleting(null);
+    // Priming drops a load already running, which may have been fetching a title.
+    void refreshSessions();
   };
 
   const newTab = () => {
@@ -198,7 +200,7 @@ export default function ChatTabs({
           onClick={() => setDeleting(s)}
           aria-label={`Delete ${title}`}
           title="Delete chat"
-          className="absolute top-1/2 right-1 -translate-y-1/2 rounded p-1 text-zinc-500 opacity-0 hover:bg-zinc-700 hover:text-zinc-100 focus-visible:opacity-100 group-hover:opacity-100"
+          className="absolute top-1/2 right-1 -translate-y-1/2 rounded p-1 text-zinc-500 opacity-0 hover:bg-zinc-700 hover:text-zinc-100 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
         >
           <Trash2Icon className="size-3.5" />
         </button>
@@ -345,6 +347,7 @@ export default function ChatTabs({
                   tabId={t.id}
                   title={tabLabel(t, sessions)}
                   onScreen={active && isActiveTab}
+                  covered={deleting !== null}
                   pendingSessionId={
                     t.sessionId && pendingLoads.has(t.sessionId) ? t.sessionId : null
                   }
@@ -385,6 +388,7 @@ const ChatTabPanel = memo(function ChatTabPanel({
   tabId,
   title,
   onScreen,
+  covered,
   pendingSessionId,
   onLoadConsumed,
   requestedArtifactId,
@@ -395,6 +399,7 @@ const ChatTabPanel = memo(function ChatTabPanel({
   tabId: string;
   title: string;
   onScreen: boolean;
+  covered: boolean;
   pendingSessionId: string | null;
   onLoadConsumed: (sessionId: string) => void;
   requestedArtifactId: string | null;
@@ -417,6 +422,7 @@ const ChatTabPanel = memo(function ChatTabPanel({
     <ChatPanel
       title={title}
       active={onScreen}
+      covered={covered}
       focusOnShow
       showSessionControls={false}
       requestedSessionId={pendingSessionId}

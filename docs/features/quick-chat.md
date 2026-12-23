@@ -97,15 +97,17 @@ way, from their first message. Chat names also show in Telegram's `/chats`
 list.
 
 Chats with no activity for two weeks sit under **Older** at the bottom of the
-sidebar. It starts closed; click it to see them. Nothing is deleted because of
+list, in the Mac and Android apps too. It starts closed; click it to see them. Nothing is deleted because of
 its age, and sending a message in an old chat moves it back to the top.
 
 To delete a chat, point at it in the sidebar and click the trash button, then
-confirm. The chat and its messages are gone for good, and anything Yarvis had
+confirm. In the native Mac app, right-click it and choose **Delete…**. In the
+Android app, tap the trash button beside it. The chat and its messages are gone for good, and anything Yarvis had
 scheduled to do in that chat is cancelled. Tasks, artifacts and memories made
 in it are kept. A chat with a reply still running can't be deleted until the
-reply finishes or you stop it. Only you can delete a chat: Yarvis has no tool
-for it. In the Android app, tap the trash button beside a chat in the list.
+reply finishes or you stop it, and that includes a reply to a scheduled task
+or a Telegram message. Only you can delete a chat: Yarvis has no tool
+for it.
 
 In the native Mac app the Chat page adds a few things. **Cmd+T** opens a new
 tab, **Cmd+W** closes the current one, **Control+Tab** and

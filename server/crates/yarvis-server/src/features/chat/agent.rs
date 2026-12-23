@@ -35,7 +35,9 @@ use super::builtin_tools::builtin_tool_families;
 use super::compaction::{CompactParams, compact_session, select_replay, summary_message};
 use super::config::ChatConfig;
 use super::meeting::{is_meeting, meeting_model_message};
-use super::service::{ChatMessage, NewMessage, Role, add_message, get_messages, get_session};
+use super::service::{
+    ChatMessage, NewMessage, Role, add_message, exists_after_deletes, get_messages,
+};
 use super::system_prompt::system_prompt;
 use super::tool_family::{
     AttentionState, ScheduledTaskOrigin, ScheduledTaskTurnContext, ToolDeps, ToolFamily,
@@ -614,7 +616,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     } = params;
 
     // Another client may still show a chat that was deleted.
-    if get_session(db, session_id).await?.is_none() {
+    if !exists_after_deletes(db, session_id).await? {
         emit.send(AgentEvent::error(
             "This chat was deleted. Start a new one to continue.",
         ))

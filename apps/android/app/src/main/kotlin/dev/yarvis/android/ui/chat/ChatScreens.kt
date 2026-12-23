@@ -171,7 +171,7 @@ private fun DeleteChatDialog(deletion: ChatDeletion, onDelete: () -> Unit, onDis
                     "Deletes the chat and its messages for good. Anything Yarvis scheduled to do in this chat is " +
                         "cancelled. Tasks, artifacts and memories made in it are kept.",
                 )
-                deletion.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                deletion.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {

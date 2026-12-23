@@ -2,9 +2,10 @@
 
 A small native client for a Yarvis server. It does four things:
 
-- **Chat** with the assistant: the thread list, a thread's history, sending a
-  message with the reply streamed in as markdown, the tools the turn ran,
-  stopping a turn, and answering the turn's tool approvals.
+- **Chat** with the assistant: the thread list (chats idle for two weeks fold
+  under Older, and each can be deleted after a confirmation), a thread's
+  history, sending a message with the reply streamed in as markdown, the tools
+  the turn ran, stopping a turn, and answering the turn's tool approvals.
 - **Attention**: what the web UI's attention bell shows. That is Claude Code
   permission prompts, `ask_user` questions from the assistant and from coding
   agents, heads-down questions and approvals, items the assistant or the app

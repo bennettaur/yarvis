@@ -1,4 +1,6 @@
-//! Which chats have a turn running in this server.
+//! Which chats have a turn running in this server. Another server sharing the
+//! database can't see them, so it can delete a chat this one is replying in;
+//! the turn then fails to save its reply.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};

@@ -11,6 +11,7 @@ final class ChatModel {
 
     var sessions: [ChatSession] = []
     var sessionsError: String?
+    @ObservationIgnored private var sessionsLoad: Task<Void, Never>?
     /// Why the last chat couldn't be deleted.
     var deleteError: String?
     /// Why the provider list couldn't be read, shown by the model picker.
@@ -174,12 +175,17 @@ final class ChatModel {
 
     // MARK: Sessions
 
+    /// The newest call wins, so a slow older read can't replace what it got.
     func reloadSessions() {
-        Task {
+        sessionsLoad?.cancel()
+        sessionsLoad = Task {
             do {
-                sessions = try await client.chatSessions()
+                let listed = try await client.chatSessions()
+                guard !Task.isCancelled else { return }
+                sessions = listed
                 sessionsError = nil
             } catch {
+                guard !Task.isCancelled else { return }
                 sessionsError = error.localizedDescription
             }
         }
