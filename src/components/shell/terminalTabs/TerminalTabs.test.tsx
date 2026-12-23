@@ -1,10 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
+import { getViewedScope } from "../../../lib/attentionScope";
 import { resetPtyApi, stubPtyApi } from "../../../test/ptyApi";
-import { mountForInteraction } from "../../../test/render";
+import { mountForInteraction, waitFor } from "../../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../../test/sidecarApi";
 import type { Pane } from "./paneTree";
-import { storageKeyFor } from "./sessionIds";
+import { sessionId, storageKeyFor } from "./sessionIds";
 import type { SurfaceState } from "./surfaceState";
 
 stubPtyApi({
@@ -357,6 +358,36 @@ describe("showing two tabs at once", () => {
       ),
     );
 
+  const showsStrips = (host: HTMLElement, expected: string[][]) =>
+    waitFor(
+      () => JSON.stringify(strips(host)) === JSON.stringify(expected),
+      `the strips ${JSON.stringify(expected)}`,
+    );
+
+  const hasKeyboard = (host: HTMLElement, id: string) =>
+    waitFor(
+      () => body(host, id)?.contains(document.activeElement) === true,
+      `${id} to have the keyboard`,
+    );
+
+  const dropZones = (host: HTMLElement) => [
+    ...host.querySelectorAll<HTMLElement>("[data-tab-drop-zone]"),
+  ];
+
+  const click = (el: Element | null | undefined) =>
+    el?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+  const beside = (activeTabId: string): SurfaceState => ({
+    ...seeded,
+    activeTabId,
+    split: {
+      direction: "vertical",
+      ratio: 0.5,
+      second: ["e1"],
+      otherActiveId: activeTabId === "e1" ? "t1" : "e1",
+    },
+  });
+
   const tabNamed = (host: HTMLElement, title: string) => {
     const tab = [...host.querySelectorAll("div[draggable]")].find((t) =>
       t.textContent?.includes(title),
@@ -394,28 +425,28 @@ describe("showing two tabs at once", () => {
   async function pickUp(host: HTMLElement, title: string) {
     const data = new Map<string, string>();
     fire(tabNamed(host, title), "dragstart", data);
-    await settle();
-    const zones = [...host.querySelectorAll<HTMLElement>("[data-tab-drop-zone]")];
+    await waitFor(() => dropZones(host).length > 0, "the drop zones");
+    const zones = dropZones(host);
     for (const zone of zones) {
       zone.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
     }
     return { data, zones };
   }
 
+  /** Drops on a zone that takes the tab, and returns the outline it showed. */
   async function dropOn(zone: HTMLElement | undefined, data: Map<string, string>, at: DragAt) {
     if (!zone) throw new Error("no drop zone");
     fire(zone, "dragover", data, at);
-    await settle();
-    const hint = zone.querySelector("[data-split-hint]")?.getAttribute("data-split-hint");
+    const outline = () => zone.querySelector("[data-split-hint]");
+    await waitFor(() => outline() !== null, "the outline");
+    const hint = outline()?.getAttribute("data-split-hint");
     fire(zone, "drop", data, at);
-    await settle();
+    await waitFor(() => !zone.isConnected, "the drop zone to go");
     return hint;
   }
 
-  const pressBackslash = async () => {
+  const pressBackslash = () =>
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", metaKey: true, bubbles: true }));
-    await settle();
-  };
 
   it("splits on the half a tab is dropped on, without remounting the terminal", async () => {
     const host = await mountSurface();
@@ -429,8 +460,14 @@ describe("showing two tabs at once", () => {
     expect(strips(host)).toEqual([["Two", "notes.md"], ["One"]]);
     expect(body(host, "t1")?.querySelector(".xterm")).toBe(terminal as Element);
     expect(body(host, "t2")).toBeTruthy();
-    expect(host.querySelector("[data-tab-drop-zone]")).toBeNull();
     expect(saved().split).toMatchObject({ direction: "vertical", second: ["t1"] });
+
+    // Each body sits under its own strip, with the divider between them.
+    const column = (el: Element | null) => (el as HTMLElement | null)?.style.gridColumn;
+    const [left, right] = [...host.querySelectorAll("[data-tab-strip]")];
+    expect(column(body(host, "t2"))).toBe(column(left ?? null));
+    expect(column(body(host, "t1"))).toBe(column(right ?? null));
+    expect(column(body(host, "t1"))).not.toBe(column(body(host, "t2")));
   });
 
   it("stacks the sides when Option is held, and accepts the copy it turns the drag into", async () => {
@@ -453,13 +490,15 @@ describe("showing two tabs at once", () => {
     editor.value = "typed";
     editor.focus();
 
-    await pressBackslash();
-    expect(strips(host)).toEqual([["One", "Two"], ["notes.md"]]);
+    pressBackslash();
+    await showsStrips(host, [["One", "Two"], ["notes.md"]]);
+    await waitFor(() => !!body(host, "t2")?.querySelector(".xterm"), "the terminal beside it");
+    await settle();
     expect(host.querySelector("[data-editor]")).toBe(editor);
     expect(document.activeElement).toBe(editor);
 
-    await pressBackslash();
-    expect(strips(host)).toEqual([["One", "Two", "notes.md"]]);
+    pressBackslash();
+    await showsStrips(host, [["One", "Two", "notes.md"]]);
     expect(host.querySelector("[data-editor]")).toBe(editor);
     expect(editor.value).toBe("typed");
   });
@@ -471,13 +510,16 @@ describe("showing two tabs at once", () => {
     });
     const data = new Map<string, string>();
     fire(tabNamed(host, "Two"), "dragstart", data);
-    await settle();
+    await waitFor(() => dropZones(host).length > 0, "the drag");
     fire(tabNamed(host, "notes.md"), "dragover", data, { x: 1000 });
-    await settle();
+    await waitFor(
+      () => tabNamed(host, "notes.md").querySelector(".bg-indigo-400") !== null,
+      "the insertion mark",
+    );
     fire(tabNamed(host, "notes.md"), "drop", data, { x: 1000 });
-    await settle();
 
-    expect(strips(host)).toEqual([["One"], ["notes.md", "Two"]]);
+    await showsStrips(host, [["One"], ["notes.md", "Two"]]);
+    await hasKeyboard(host, "t2");
   });
 
   it("folds when a side's last tab closes, leaving the other side mounted", async () => {
@@ -487,17 +529,14 @@ describe("showing two tabs at once", () => {
     });
     const terminal = body(host, "t1")?.querySelector(".xterm");
 
-    host
-      .querySelector('[aria-label="Close notes.md"]')
-      ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await settle();
+    click(host.querySelector('[aria-label="Close notes.md"]'));
 
-    expect(strips(host)).toEqual([["One", "Two"]]);
+    await showsStrips(host, [["One", "Two"]]);
     expect(body(host, "t1")?.querySelector(".xterm")).toBe(terminal as Element);
     expect(saved().split).toBeUndefined();
   });
 
-  it("puts the agent beside a file and brings both back", async () => {
+  it("puts the agent beside the other tabs and brings both back", async () => {
     const host = await mountSurface(seeded, [AGENT]);
     const { data, zones } = await pickUp(host, "Agent");
     await dropOn(zones[0], data, { x: 10 });
@@ -506,8 +545,7 @@ describe("showing two tabs at once", () => {
     unmount?.();
     const again = await mountSurface(saved(), [AGENT]);
     expect(strips(again)).toEqual([["Agent"], ["One", "Two", "notes.md"]]);
-    expect(body(again, "pinned:agent")).toBeTruthy();
-    expect(body(again, "pinned:agent")?.contains(document.activeElement)).toBe(true);
+    await hasKeyboard(again, "pinned:agent");
   });
 
   it("gives the keyboard to an agent whose session comes back beside a file", async () => {
@@ -530,9 +568,8 @@ describe("showing two tabs at once", () => {
     expect(strips(mounted.host)).toEqual([["One", "Two", "notes.md"]]);
 
     mounted.rerender(surface([AGENT]));
-    await settle();
-    expect(strips(mounted.host)).toEqual([["One", "Two", "notes.md"], ["Agent"]]);
-    expect(body(mounted.host, "pinned:agent")?.contains(document.activeElement)).toBe(true);
+    await showsStrips(mounted.host, [["One", "Two", "notes.md"], ["Agent"]]);
+    await hasKeyboard(mounted.host, "pinned:agent");
   });
 
   it("offers no split for a surface's only tab", async () => {
@@ -541,8 +578,137 @@ describe("showing two tabs at once", () => {
       tabs: seeded.tabs.slice(0, 1),
     });
     const { data, zones } = await pickUp(host, "One");
-    expect(await dropOn(zones[0], data, { x: 90 })).toBeUndefined();
+    fire(zones[0] as HTMLElement, "dragover", data, { x: 90 });
+    await settle();
+    expect(host.querySelector("[data-split-hint]")).toBeNull();
+    fire(zones[0] as HTMLElement, "drop", data, { x: 90 });
+    await waitFor(() => dropZones(host).length === 0, "the drag to end");
     expect(strips(host)).toEqual([["One"]]);
+  });
+
+  it("moves a tab dropped on the other side, and ignores one dropped on its own", async () => {
+    const host = await mountSurface(beside("t1"));
+    const first = await pickUp(host, "Two");
+    fire(first.zones[0] as HTMLElement, "dragover", first.data);
+    await settle();
+    expect(host.querySelector("[data-split-hint]")).toBeNull();
+
+    expect(await dropOn(first.zones[1], first.data, {})).toBe("side");
+    expect(strips(host)).toEqual([["One"], ["Two", "notes.md"]]);
+  });
+
+  it("puts the drop zones away when a drag is cancelled", async () => {
+    const host = await mountSurface();
+    const { data } = await pickUp(host, "Two");
+    fire(tabNamed(host, "Two"), "dragend", data);
+    await waitFor(() => dropZones(host).length === 0, "the drop zones to go");
+    expect(strips(host)).toEqual([["One", "Two", "notes.md"]]);
+  });
+
+  it("acts on the side last clicked or focused", async () => {
+    const host = await mountSurface(beside("t1"));
+    (document.activeElement as HTMLElement | null)?.blur();
+    body(host, "e1")?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await waitFor(() => saved().activeTabId === "e1", "the click to choose the file's side");
+
+    body(host, "t1")?.querySelector("textarea")?.focus();
+    await waitFor(() => saved().activeTabId === "t1", "the focus to choose the terminal's side");
+
+    host.querySelector<HTMLElement>("[data-editor]")?.focus();
+    await waitFor(() => saved().activeTabId === "e1", "the focus to choose the file's side");
+    pressBackslash();
+    await showsStrips(host, [["One", "Two", "notes.md"]]);
+  });
+
+  it("keeps Cmd+\\ working after it moves the tab button that had focus", async () => {
+    const host = await mountSurface({ ...seeded, activeTabId: "e1" });
+    tabNamed(host, "notes.md").querySelector("button")?.focus();
+    pressBackslash();
+    await showsStrips(host, [["One", "Two"], ["notes.md"]]);
+    await waitFor(() => host.contains(document.activeElement), "the surface to keep the keyboard");
+    pressBackslash();
+    await showsStrips(host, [["One", "Two", "notes.md"]]);
+  });
+
+  it("gives the keyboard to an agent already showing when its tab is clicked", async () => {
+    const host = await mountSurface(
+      {
+        ...seeded,
+        split: {
+          direction: "vertical",
+          ratio: 0.5,
+          second: ["pinned:agent"],
+          otherActiveId: "pinned:agent",
+        },
+      },
+      [AGENT],
+    );
+    body(host, "t1")?.querySelector("textarea")?.focus();
+    await hasKeyboard(host, "t1");
+    click(tabNamed(host, "Agent").querySelector("button"));
+    await hasKeyboard(host, "pinned:agent");
+  });
+
+  it("opens a new terminal on the side whose + is pressed", async () => {
+    const host = await mountSurface(beside("t1"));
+    click(host.querySelectorAll('[aria-label="New tab"]')[1]);
+    await showsStrips(host, [
+      ["One", "Two"],
+      ["notes.md", "Terminal 3"],
+    ]);
+  });
+
+  it("counts the sessions on both sides as in view", async () => {
+    const host = await mountSurface(
+      {
+        ...seeded,
+        split: {
+          direction: "vertical",
+          ratio: 0.5,
+          second: ["pinned:agent"],
+          otherActiveId: "pinned:agent",
+        },
+      },
+      [AGENT],
+    );
+    const inView = (key: string) => getViewedScope().sessionKeys.has(key);
+    const shell = sessionId(SURFACE_KEY, "t1", "p1");
+    await waitFor(() => inView(shell) && inView("agent-session"), "both sessions to be in view");
+
+    click(host.querySelector('[aria-label="End Agent"]'));
+    await waitFor(() => !inView("agent-session"), "the closed one to drop out");
+  });
+
+  it("resizes the sides, leaving the strips out of a stacked split", async () => {
+    const drag = async (state: SurfaceState, at: { x: number; y: number }) => {
+      const host = await mountSurface(state);
+      const divider = host.querySelector<HTMLElement>(".cursor-col-resize, .cursor-row-resize");
+      const grid = divider?.parentElement;
+      if (!divider || !grid) throw new Error("no divider");
+      grid.getBoundingClientRect = () => new DOMRect(0, 0, 200, 220);
+      for (const strip of host.querySelectorAll("[data-tab-strip]")) {
+        Object.defineProperty(strip, "offsetHeight", { value: 10 });
+      }
+      divider.setPointerCapture = () => {};
+      divider.hasPointerCapture = () => true;
+      const send = (type: string) =>
+        divider.dispatchEvent(
+          new PointerEvent(type, { bubbles: true, pointerId: 1, clientX: at.x, clientY: at.y }),
+        );
+      send("pointerdown");
+      send("pointermove");
+      await waitFor(() => saved().split?.ratio !== 0.5, "the new ratio");
+      unmount?.();
+      unmount = null;
+      return saved().split?.ratio;
+    };
+    const split = { ratio: 0.5, second: ["e1"], otherActiveId: "e1" };
+    expect(
+      await drag({ ...seeded, split: { ...split, direction: "vertical" } }, { x: 60, y: 0 }),
+    ).toBeCloseTo(0.3);
+    expect(
+      await drag({ ...seeded, split: { ...split, direction: "horizontal" } }, { x: 0, y: 70 }),
+    ).toBeCloseTo(0.3);
   });
 });
 

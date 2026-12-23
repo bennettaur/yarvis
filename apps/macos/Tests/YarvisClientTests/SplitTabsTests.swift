@@ -25,7 +25,7 @@ private func shape(_ tabs: SplitTabs<String>) -> [String] {
         #expect(t.direction == .vertical)
 
         var first = tabs("a")
-        first.move("a", to: .first, .horizontal)
+        first.move("a", to: .first, along: .horizontal)
         #expect(shape(first) == ["*[a]", "[terminals]"])
         #expect(first.direction == .horizontal)
     }
@@ -47,8 +47,8 @@ private func shape(_ tabs: SplitTabs<String>) -> [String] {
 
     @Test func joiningASideKeepsTheDirection() {
         var t = tabs("a", "b")
-        t.move("b", to: .second, .horizontal)
-        t.move("terminals", to: .second, .vertical)
+        t.move("b", to: .second, along: .horizontal)
+        t.move("terminals", to: .second, along: .vertical)
         #expect(t.direction == .horizontal)
         #expect(shape(t) == ["[a]", "*[terminals] b"])
     }

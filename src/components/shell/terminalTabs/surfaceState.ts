@@ -106,7 +106,6 @@ export type InitialTab = "terminal" | "none";
 const PINNED_PREFIX = "pinned:";
 export const pinnedTabId = (key: string) => `${PINNED_PREFIX}${key}`;
 export const isPinnedTabId = (id: string) => id.startsWith(PINNED_PREFIX);
-export const pinnedKeyOf = (id: string) => id.slice(PINNED_PREFIX.length);
 
 let uidCounter = 0;
 export const uid = (kind: "t" | "p") =>
@@ -194,16 +193,15 @@ export function stateAfterOpenEditor(
  * case: a surface that owns no default tab may sit empty — its pinned tab is the
  * point, and respawning a shell there is exactly the tab the user was trying to
  * get rid of — while anywhere else reopens one, so the surface is never left with
- * nothing to show. `fallbackPinnedKey` is what to select in that empty case, or
- * `null` to leave nothing selected. While split, the closed tab's own side picks
- * what to show next. The caller kills the tab's sessions; this only moves state.
+ * nothing to show. The empty case selects the first of `pinnedIds`, or nothing
+ * when there are none. While split, the closed tab's own side picks what to show
+ * next. The caller kills the tab's sessions; this only moves state.
  */
 export function stateAfterCloseTab(
   prev: SurfaceState,
   tabId: string,
   initialTab: InitialTab,
-  fallbackPinnedKey: string | null,
-  pinnedIds: string[] = [],
+  pinnedIds: string[],
 ): SurfaceState {
   const remaining = prev.tabs.filter((t) => t.id !== tabId);
   const { [tabId]: _omit, ...focused } = prev.focused;
@@ -214,7 +212,7 @@ export function stateAfterCloseTab(
   if (remaining.length === 0) {
     return {
       tabs: [],
-      activeTabId: fallbackPinnedKey ? pinnedTabId(fallbackPinnedKey) : "",
+      activeTabId: pinnedIds[0] ?? "",
       focused: {},
     };
   }

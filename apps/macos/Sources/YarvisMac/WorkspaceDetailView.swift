@@ -630,6 +630,7 @@ private struct WorkspaceMainTabs: View {
                 }
                 ForEach(tabs.sides.map { (side: $0, tab: tabs.shown(on: $0)) }, id: \.tab) { shown in
                     content(shown.tab)
+                        .environment(\.sideInUse, shown.side == tabs.focusedSide)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(ClickReporter { model.focusSide(shown.side) })
                         .clipped()

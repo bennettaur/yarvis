@@ -37,7 +37,7 @@ function shape(state: SurfaceState, pinned: string[] = []): string[] {
   const view = viewOf(state, pinned);
   return view.sides.map(
     (side, i) =>
-      `${view.split && view.focused === i ? "*" : ""}${side.ids
+      `${view.split && view.focusedSide === i ? "*" : ""}${side.ids
         .map((id) => (id === side.activeId ? `[${id}]` : id))
         .join(" ")}`,
   );
@@ -94,6 +94,14 @@ describe("moving between sides", () => {
     expect(moved.order).toEqual(["b", "c", "a"]);
   });
 
+  it("moves a tab across even when the overall order stays the same", () => {
+    expect(shape(dropOnTab(split(), "b", "c", "before", []))).toEqual(["[a]", "*[b] c"]);
+  });
+
+  it("folds when a side's last tab is dropped into the other strip", () => {
+    expect(shape(dropOnTab(split(), "c", "a", "before", []))).toEqual(["[c] a b"]);
+  });
+
   it("reorders within a side without changing what shows", () => {
     expect(shape(dropOnTab(split(), "a", "b", "after", []))).toEqual(["b [a]", "*[c]"]);
   });
@@ -121,12 +129,24 @@ describe("selecting and opening", () => {
 
 describe("closing", () => {
   const close = (state: SurfaceState, id: string, pinned: string[] = []) =>
-    stateAfterCloseTab(state, id, "none", pinned[0]?.slice("pinned:".length) ?? null, pinned);
+    stateAfterCloseTab(state, id, "none", pinned);
 
   it("shows another tab of the same side", () => {
     let state = moveToSide(surface(["a", "b", "c"]), "c", 1, []);
     state = moveToSide(state, "b", 1, []);
     expect(shape(close(state, "b"))).toEqual(["[a]", "*[c]"]);
+  });
+
+  it("shows the side's first tab when several are left", () => {
+    let state = moveToSide(surface(["a", "b", "c", "d"]), "b", 1, []);
+    state = moveToSide(moveToSide(state, "c", 1, []), "d", 1, []);
+    expect(shape(close(state, "d"))).toEqual(["[a]", "*[b] c"]);
+  });
+
+  it("keeps the agent's side when the agent closes beside another tab there", () => {
+    let state = moveToSide(surface(["a", "b"]), "b", 1, [AGENT]);
+    state = moveToSide(state, AGENT, 1, [AGENT]);
+    expect(shape(closeInSplit(state, AGENT, [AGENT]))).toEqual(["[a]", "*[b]"]);
   });
 
   it("folds when a side's last tab closes, showing what the other side had", () => {
@@ -149,7 +169,7 @@ describe("closing", () => {
   });
 
   it("opens a fresh shell when a terminal surface loses its last tab", () => {
-    expect(stateAfterCloseTab(surface(["a"]), "a", "terminal", null).tabs).toHaveLength(1);
+    expect(stateAfterCloseTab(surface(["a"]), "a", "terminal", []).tabs).toHaveLength(1);
   });
 });
 
@@ -186,6 +206,10 @@ describe("what is stored", () => {
   it("keeps either side big enough to grab", () => {
     const base = { direction: "vertical", second: ["b"], otherActiveId: "a" };
     expect(parseSplit({ ...base, ratio: 5 })?.ratio).toBe(0.8);
+    expect(parseSplit({ ...base, ratio: -1 })?.ratio).toBe(0.2);
     expect(parseSplit({ ...base, ratio: "wide" })?.ratio).toBe(0.5);
+    // A box with no width yet gives a ratio of NaN.
+    const split = moveToSide(surface(["a", "b"]), "b", 1, []);
+    expect(setSplitRatio(split, Number.NaN)).toBe(split);
   });
 });

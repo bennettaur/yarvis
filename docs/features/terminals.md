@@ -28,10 +28,13 @@ top bar that lists sessions waiting on you; see
   running process. Closing a tab's last pane closes the tab.
 - In a split, the focused pane has an indigo ring and the others are dimmed.
 
+These shortcuts use Cmd only. Ctrl+D, Ctrl+T and Ctrl+W still go to the shell,
+so `Ctrl+D` to exit and similar work as usual.
+
 ### Two tabs at once
 
-Drag a tab over the content area to show it beside the others. An outline shows
-where it will land.
+With at least two tabs open, drag one over the content area to show it beside
+another. An outline shows where it will land.
 
 - **Side by side:** drop it on the left or right half.
 - **Top and bottom:** hold **Option** and drop it on the top or bottom half.
@@ -54,9 +57,6 @@ splits a shell's own panes. A **Side by side** button does what Cmd+\\ does.
 The Mac app doesn't reopen files when you come back to a workspace, so it
 doesn't bring the split back either.
 
-These shortcuts use Cmd only. Ctrl+D, Ctrl+T and Ctrl+W still go to the shell,
-so `Ctrl+D` to exit and similar work as usual.
-
 ### Keys
 
 - **Shift+Enter** inserts a newline in Claude Code instead of submitting.
@@ -67,7 +67,7 @@ so `Ctrl+D` to exit and similar work as usual.
   Claude Code.
 - App shortcuts like Cmd+1–9 and Cmd+/ still work while a terminal has focus.
   See [Keyboard shortcuts](keyboard-shortcuts.md).
-- In a browser tab, the Cmd shortcuts above use **Ctrl+Option** instead
+- In a browser tab, the Cmd shortcuts above except **Cmd+\\** use **Ctrl+Option** instead
   (Ctrl+Option+T, Ctrl+Option+=, and so on), so Cmd+T, Cmd+W and Cmd+= keep
   doing what Chrome does with them.
 

@@ -407,7 +407,7 @@ final class WorkspaceDetailModel {
     }
 
     func moveTab(_ tab: WorkspaceTab, to side: TabSide, _ direction: SplitDirection) {
-        tabs.move(tab, to: side, direction)
+        tabs.move(tab, to: side, along: direction)
     }
 
     func moveSelectedTabToOtherSide() { tabs.moveSelectedToOtherSide() }

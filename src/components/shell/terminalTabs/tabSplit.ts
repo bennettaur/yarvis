@@ -28,7 +28,7 @@ export interface TabSplit {
 }
 
 /** Smallest share either side may be dragged down to. */
-export const MIN_SIDE_RATIO = 0.2;
+const MIN_SIDE_RATIO = 0.2;
 
 export interface SideView {
   /** The side's tabs, left to right in its strip. */
@@ -40,8 +40,8 @@ export interface SideView {
 export interface SurfaceView {
   /** One side, or two while split. */
   sides: SideView[];
-  focused: Side;
-  /** Null when one side has no tabs to show. */
+  focusedSide: Side;
+  /** Null when unsplit, or when one side has no tabs to show. */
   split: TabSplit | null;
 }
 
@@ -80,12 +80,12 @@ export function viewOf(state: SurfaceState, pinnedIds: string[]): SurfaceView {
     if (sides.every((side) => side.length > 0)) {
       return {
         sides: sides.map((side) => ({ ids: side, activeId: shown(side) ?? side[0] ?? "" })),
-        focused: sideOf(split, state.activeTabId),
+        focusedSide: sideOf(split, state.activeTabId),
         split,
       };
     }
   }
-  return { sides: [{ ids, activeId: shown(ids) ?? "" }], focused: 0, split: null };
+  return { sides: [{ ids, activeId: shown(ids) ?? "" }], focusedSide: 0, split: null };
 }
 
 /** Shows a tab on the side it is on, and focuses that side. */
@@ -128,30 +128,30 @@ export function moveToSide(
   const view = viewOf(state, pinnedIds);
   const from = view.sides.find((s) => s.ids.includes(id));
   if (!from) return state;
-  const left = shownWithout(from, id);
+  const next = shownWithout(from, id);
   if (!view.split) {
     // Splitting off the only tab would leave nothing beside it.
-    if (left === null) return state;
+    if (next === null) return state;
     const second = side === 1 ? [id] : from.ids.filter((other) => other !== id);
     return {
       ...state,
       activeTabId: id,
-      split: { direction, ratio: 0.5, second, otherActiveId: left },
+      split: { direction, ratio: 0.5, second, otherActiveId: next },
     };
   }
   if (sideOf(view.split, id) === side) return selectTab(state, id);
-  if (left === null) return { ...state, activeTabId: id, split: undefined };
+  if (next === null) return { ...state, activeTabId: id, split: undefined };
   const second = view.split.second.filter((other) => other !== id);
   if (side === 1) second.push(id);
-  return { ...state, activeTabId: id, split: { ...view.split, second, otherActiveId: left } };
+  return { ...state, activeTabId: id, split: { ...view.split, second, otherActiveId: next } };
 }
 
 /** Moves the focused tab to the other side, splitting side by side if needed. */
 export function moveActiveToOtherSide(state: SurfaceState, pinnedIds: string[]): SurfaceState {
   const view = viewOf(state, pinnedIds);
-  const id = view.sides[view.focused]?.activeId;
+  const id = view.sides[view.focusedSide]?.activeId;
   if (!id) return state;
-  return moveToSide(state, id, view.split && view.focused === 1 ? 0 : 1, pinnedIds);
+  return moveToSide(state, id, view.split && view.focusedSide === 1 ? 0 : 1, pinnedIds);
 }
 
 /**
@@ -197,26 +197,28 @@ export function closeInSplit(state: SurfaceState, id: string, pinnedIds: string[
   const { split } = view;
   if (!split) return state;
   const side = sideOf(split, id);
-  const left = (view.sides[side]?.ids ?? []).filter((other) => other !== id);
-  if (left.length === 0) {
+  const rest = (view.sides[side]?.ids ?? []).filter((other) => other !== id);
+  if (rest.length === 0) {
     return { ...state, activeTabId: view.sides[1 - side]?.activeId ?? "", split: undefined };
   }
   const shown = view.sides[side]?.activeId;
-  const next = shown && shown !== id ? shown : (firstRegular(left) ?? left[0] ?? "");
+  const next = shown && shown !== id ? shown : (firstRegular(rest) ?? rest[0] ?? "");
   const other = view.sides[1 - side]?.activeId ?? "";
-  const focused = view.focused === side;
+  const onFocusedSide = view.focusedSide === side;
   return {
     ...state,
-    activeTabId: focused ? next : other,
+    activeTabId: onFocusedSide ? next : other,
     split: {
       ...split,
       second: isPinnedTabId(id) ? split.second : split.second.filter((s) => s !== id),
-      otherActiveId: focused ? other : next,
+      otherActiveId: onFocusedSide ? other : next,
     },
   };
 }
 
 export function setSplitRatio(state: SurfaceState, ratio: number): SurfaceState {
   if (!state.split || !Number.isFinite(ratio)) return state;
-  return { ...state, split: { ...state.split, ratio: clampRatio(ratio) } };
+  const clamped = clampRatio(ratio);
+  if (clamped === state.split.ratio) return state;
+  return { ...state, split: { ...state.split, ratio: clamped } };
 }

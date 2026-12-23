@@ -72,8 +72,7 @@ public struct SplitTabs<Tab: Hashable> {
     /// Closes a tab. The only tab stays.
     public mutating func close(_ tab: Tab) {
         guard tabs.contains(tab), tabs.count > 1 else { return }
-        let left = tabs(on: side(of: tab)).filter { $0 != tab }
-        if let last = left.last {
+        if let last = tabs(on: side(of: tab)).last(where: { $0 != tab }) {
             if selected == tab { selected = last }
             if split?.other == tab { split?.other = last }
             split?.second.remove(tab)
@@ -86,24 +85,26 @@ public struct SplitTabs<Tab: Hashable> {
 
     /// Moves a tab to `side` and shows it there. With one side showing, this
     /// splits along `direction`; an existing split keeps its own.
-    public mutating func move(_ tab: Tab, to side: TabSide, _ direction: SplitDirection = .vertical) {
+    public mutating func move(_ tab: Tab, to side: TabSide, along direction: SplitDirection = .vertical) {
         guard tabs.contains(tab) else { return }
         let from = tabs(on: self.side(of: tab))
-        let left = replacement(for: tab, in: from)
+        let next = replacement(for: tab, in: from)
         if var current = split {
             guard self.side(of: tab) != side else { return select(tab) }
             let staying = shown(on: self.side(of: tab))
             if side == .second { current.second.insert(tab) } else { current.second.remove(tab) }
-            split = left.map {
-                current.other = staying == tab ? $0 : staying
-                return current
+            if let next {
+                current.other = staying == tab ? next : staying
+                split = current
+            } else {
+                split = nil
             }
         } else {
             // Splitting off the only tab would leave nothing beside it.
-            guard let left else { return }
+            guard let next else { return }
             split = Split(direction: direction, ratio: 0.5,
                           second: side == .second ? [tab] : Set(tabs).subtracting([tab]),
-                          other: selected == tab ? left : selected)
+                          other: selected == tab ? next : selected)
         }
         selected = tab
     }
