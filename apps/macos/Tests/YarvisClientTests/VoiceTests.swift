@@ -276,6 +276,9 @@ private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String)
         #expect(speechServerIsChanging(try status("starting"), []))
         #expect(speechServerIsChanging(try status("running"), [downloading]))
         #expect(!speechServerIsChanging(try status("running"), [done]))
+        var kept = try status("running")
+        kept.autoStart = true
+        #expect(speechServerIsChanging(kept, []))
         #expect(!speechServerIsChanging(nil, []))
     }
 

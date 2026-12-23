@@ -442,6 +442,11 @@ describe("Speech server section", () => {
     expect(await serverReadsOver(POLL_WINDOW_MS)).toBeGreaterThan(0);
   });
 
+  it("polls a running server that restarts after a crash", async () => {
+    server = { ...stoppedServer(), state: "running", autoStart: true };
+    expect(await serverReadsOver(POLL_WINDOW_MS)).toBeGreaterThan(0);
+  });
+
   it("doesn't poll a server that isn't changing", async () => {
     expect(await serverReadsOver(POLL_WINDOW_MS)).toBe(0);
   });

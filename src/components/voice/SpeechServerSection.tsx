@@ -46,8 +46,11 @@ export default function SpeechServerSection({ onProviderReady }: { onProviderRea
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   const status = server.data;
+  // A server Yarvis keeps running can crash and restart while the page is open.
   const changing =
-    status?.state === "starting" || models.data?.some((m) => m.state === "downloading");
+    status?.state === "starting" ||
+    (status?.state === "running" && status.autoStart) ||
+    models.data?.some((m) => m.state === "downloading");
 
   useEffect(() => {
     if (!changing) return;

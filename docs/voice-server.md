@@ -78,7 +78,8 @@ These settings are saved to the `voiceConfig` section of
 ## 3. Keep it running (optional)
 
 The Voice page starts the server for you, and can start it whenever Yarvis
-starts, but a server it started stops when Yarvis quits. To keep one running on its own, you have two options:
+starts, but a server it started stops when Yarvis quits. To keep one running on
+its own, you have two options:
 
 - **Start it by hand** when you want voice. A Yarvis Terminal tab works well for
   this.

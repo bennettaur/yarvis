@@ -34,10 +34,10 @@ use tokio::sync::Notify;
 use yarvis_llm::catalog::ProviderModelInput;
 use yarvis_llm::registry::{CUSTOM_PROVIDER_PREFIX, CustomProviderApiKind};
 
-use super::autostart::{AutoStart, Crash, RestartTiming};
+use super::autostart::{AutoStart, Crash, Generation, RestartTiming};
 use super::processes::{
-    ChildEvent, ChildSink, SpawnFn, SpawnRequest, kill_group, spawn_child, spawn_error_message,
-    speech_child_env,
+    ChildEvent, ChildSink, ExitInfo, SpawnFn, SpawnRequest, kill_group, spawn_child,
+    spawn_error_message, speech_child_env,
 };
 use super::speech::assert_model_id;
 use super::turn_detector::settings_dir;
@@ -483,6 +483,13 @@ fn set_record(file: &Path, instance: &str, record: Option<ServerRecord>) {
     }
 }
 
+/// A clean exit, or SIGTERM. `uvx` reports the signal that ended the server
+/// it runs as exit code 128 plus the signal.
+fn ended_on_purpose(info: &ExitInfo) -> bool {
+    info.signal == Some(libc::SIGTERM)
+        || matches!(info.code, Some(code) if code == 0 || code == 128 + libc::SIGTERM)
+}
+
 /// A downloadable model is a plain Hub `namespace/name`: no Ollama tag,
 /// nothing else.
 pub fn assert_hub_model_id(model: &str) -> Result<&str, String> {
@@ -513,6 +520,9 @@ pub(super) struct Inner {
     pub(super) error: Option<String>,
     port: u16,
     pub(super) auto: AutoStart,
+    /// A child Stop dropped before the spawn answered with its pid, for the
+    /// launch to kill.
+    stopped_unspawned: Option<u64>,
     /// A server an earlier process of this instance started, once this one
     /// has adopted it.
     pub(super) adopted_pid: Option<u32>,
@@ -672,6 +682,15 @@ impl LocalSpeechServer {
             SpeechServerState::Stopped
         };
         let inner = self.lock();
+        let not_running = matches!(
+            state,
+            SpeechServerState::Stopped | SpeechServerState::Failed
+        );
+        let notice = if settings.auto_start && not_running {
+            inner.auto.notice()
+        } else {
+            None
+        };
         Ok(SpeechServerStatus {
             state,
             owner,
@@ -680,13 +699,7 @@ impl LocalSpeechServer {
             log: inner.log.clone(),
             error: inner.error.clone(),
             auto_start: settings.auto_start,
-            notice: (settings.auto_start
-                && matches!(
-                    state,
-                    SpeechServerState::Stopped | SpeechServerState::Failed
-                ))
-            .then(|| inner.auto.notice())
-            .flatten(),
+            notice,
         })
     }
 
@@ -694,13 +707,15 @@ impl LocalSpeechServer {
     pub async fn start(&self) -> Result<SpeechServerStatus, SectionError> {
         self.lock().auto.user_started();
         self.wake.notify_one();
-        self.launch().await?;
+        self.launch(None).await?;
         self.status().await
     }
 
     /// Spawns the server unless this instance has one or something already
-    /// answers on the port. A Stop pressed meanwhile wins.
-    pub(super) async fn launch(&self) -> Result<(), SectionError> {
+    /// answers on the port. A Stop pressed meanwhile wins. `asked` is set for
+    /// a start the user didn't press, which is dropped when Start, Stop or
+    /// turning the setting off came after it.
+    pub(super) async fn launch(&self, asked: Option<Generation>) -> Result<(), SectionError> {
         let _starting = self.starting.lock().await;
         if self.lock().child.is_some() || self.adopted().await.is_some() {
             return Ok(());
@@ -736,7 +751,8 @@ impl LocalSpeechServer {
         // exit before its events are recognised.
         let id = {
             let mut inner = self.lock();
-            if inner.auto.stopped_by_user {
+            let outdated = asked.is_some_and(|asked| asked != inner.auto.generation());
+            if inner.auto.stopped_by_user || outdated {
                 return Ok(());
             }
             inner.port = port;
@@ -766,9 +782,8 @@ impl LocalSpeechServer {
                     if let Some(child) = inner.child.as_mut().filter(|c| c.id == id) {
                         child.pid = Some(pid);
                     }
-                    inner.child.is_none() && inner.auto.stopped_by_user
+                    inner.stopped_unspawned.take_if(|c| *c == id).is_some()
                 };
-                // Stop ran before there was a pid for it to kill.
                 if stopped {
                     (self.deps.kill)(pid);
                 }
@@ -838,7 +853,7 @@ impl LocalSpeechServer {
                             return;
                         }
                         let uptime = inner.child.take().map(|c| c.started.elapsed());
-                        if info.code != Some(0) && info.signal != Some(libc::SIGTERM) {
+                        if !ended_on_purpose(&info) {
                             let error = format!(
                                 "the speech server exited ({}); see its log",
                                 info.describe()
@@ -875,7 +890,11 @@ impl LocalSpeechServer {
                 .and_then(|c| c.pid)
                 .or(adopted.as_ref().map(|r| r.pid));
             let port = adopted.as_ref().map_or(inner.port, |r| r.port);
-            inner.child = None;
+            if let Some(child) = inner.child.take()
+                && child.pid.is_none()
+            {
+                inner.stopped_unspawned = Some(child.id);
+            }
             inner.adopted_pid = None;
             inner.error = None;
             (pid, port)
@@ -910,12 +929,19 @@ impl LocalSpeechServer {
     }
 
     /// A snapshot, not just the model's folder: a cancelled download leaves
-    /// the folder behind.
+    /// the folder behind. One cut off partway has a snapshot already, but its
+    /// unfinished files are still named `.incomplete`.
     fn is_downloaded(&self, model: &str) -> bool {
-        let snapshots = (self.deps.hub_cache_dir)()
-            .join(format!("models--{}", model.replacen('/', "--", 1)))
-            .join("snapshots");
-        std::fs::read_dir(snapshots).is_ok_and(|mut entries| entries.next().is_some())
+        let folder =
+            (self.deps.hub_cache_dir)().join(format!("models--{}", model.replacen('/', "--", 1)));
+        let has_snapshot = std::fs::read_dir(folder.join("snapshots"))
+            .is_ok_and(|mut entries| entries.next().is_some());
+        let unfinished = std::fs::read_dir(folder.join("blobs")).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "incomplete"))
+        });
+        has_snapshot && !unfinished
     }
 
     pub(super) fn model_state(&self, model: &str) -> ModelState {
@@ -1111,7 +1137,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::features::voice::processes::ExitInfo;
 
     #[derive(Clone)]
     struct Spawned {

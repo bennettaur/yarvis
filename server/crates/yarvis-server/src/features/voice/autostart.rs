@@ -47,11 +47,17 @@ impl Default for RestartTiming {
 
 #[derive(Debug, Clone)]
 pub(super) struct Crash {
-    /// The child that crashed.
+    /// Tells this crash from a later one: the child's id, or a fresh one for an
+    /// adopted server.
     pub id: u64,
     pub error: String,
     pub uptime: Duration,
 }
+
+/// Counts the times Start, Stop or turning the setting off overruled whatever
+/// the supervisor was doing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Generation(u64);
 
 /// What the supervisor and the Start and Stop buttons tell each other.
 #[derive(Default)]
@@ -66,7 +72,10 @@ pub(super) struct AutoStart {
     /// A crash waiting for its restart.
     crash: Option<Crash>,
     restarts: u32,
-    missing_models: Option<String>,
+    missing_models_notice: Option<String>,
+    /// A server this instance adopted, checked for having died.
+    watched: Option<u32>,
+    generation: Generation,
 }
 
 impl AutoStart {
@@ -90,7 +99,7 @@ impl AutoStart {
                     .into(),
             );
         }
-        self.missing_models.clone()
+        self.missing_models_notice.clone()
     }
 
     pub fn user_started(&mut self) {
@@ -103,16 +112,23 @@ impl AutoStart {
         self.reset();
     }
 
+    pub fn generation(&self) -> Generation {
+        self.generation
+    }
+
     fn reset(&mut self) {
+        self.generation.0 += 1;
+        self.watched = None;
         self.start_wanted = false;
         self.crash = None;
         self.restarts = 0;
-        self.missing_models = None;
+        self.missing_models_notice = None;
     }
 
     pub fn launched(&mut self) {
+        self.watched = None;
         self.crash = None;
-        self.missing_models = None;
+        self.missing_models_notice = None;
     }
 
     pub fn crashed(&mut self, crash: Crash) {
@@ -123,7 +139,7 @@ impl AutoStart {
 
     /// Asks for another try when a missing model is what held the start back.
     pub fn model_downloaded(&mut self) -> bool {
-        let retry = self.missing_models.is_some();
+        let retry = self.missing_models_notice.is_some();
         self.start_wanted |= retry;
         retry
     }
@@ -183,109 +199,89 @@ impl LocalSpeechServer {
         {
             let mut inner = self.lock();
             inner.auto.supervised = true;
+            // Shows as starting, rather than stopped, until the setting is read.
             inner.auto.deciding = true;
         }
         self.request_auto_start().await;
-        let mut adopted: Option<u32> = None;
         loop {
             let crash = self.lock().auto.crash.clone();
             if let Some(crash) = crash {
-                adopted = self.restart(crash).await;
+                self.restart(crash).await;
                 continue;
             }
-            let start_wanted = {
+            let (start_wanted, watching) = {
                 let mut inner = self.lock();
-                inner.auto.deciding = std::mem::take(&mut inner.auto.start_wanted);
-                inner.auto.deciding
+                let start_wanted = std::mem::take(&mut inner.auto.start_wanted);
+                inner.auto.deciding = start_wanted;
+                (start_wanted, inner.auto.watched.is_some())
             };
             if start_wanted {
-                adopted = self.auto_start().await;
+                self.start_unasked().await;
                 self.lock().auto.deciding = false;
                 continue;
             }
             tokio::select! {
                 _ = self.wake.notified() => {}
-                _ = tokio::time::sleep(self.deps.timing.adopted_check), if adopted.is_some() => {
-                    adopted = self.check_adopted(adopted).await;
+                _ = tokio::time::sleep(self.deps.timing.adopted_check), if watching => {
+                    self.check_adopted().await;
                 }
             }
         }
     }
 
-    /// Starts the server unless there is a reason not to. Answers the pid of
-    /// a server an earlier process of this instance left running, which the
-    /// supervisor then watches.
-    async fn auto_start(&self) -> Option<u32> {
-        match self.try_auto_start().await {
-            Ok(adopted) => adopted,
-            Err(e) => {
-                tracing::warn!("[voice] couldn't start the speech server automatically: {e}");
-                None
-            }
+    /// Starts the server unless there is a reason not to.
+    async fn start_unasked(&self) {
+        if let Err(e) = self.try_start_unasked().await {
+            tracing::warn!("[voice] couldn't start the speech server automatically: {e}");
         }
     }
 
-    async fn try_auto_start(&self) -> Result<Option<u32>, SectionError> {
+    async fn try_start_unasked(&self) -> Result<(), SectionError> {
+        // Read before the setting, so turning it off afterwards is noticed.
+        let generation = self.lock().auto.generation;
         let settings = get_speech_server_settings(&self.settings).await?;
         if !settings.auto_start || self.lock().child.is_some() {
-            return Ok(None);
+            return Ok(());
         }
         if let Some(record) = self.adopted().await {
-            return Ok(Some(record.pid));
+            let mut inner = self.lock();
+            if inner.auto.generation == generation {
+                inner.auto.watched = Some(record.pid);
+            }
+            return Ok(());
         }
         // Another instance's server may still be coming up, before the port
         // answers.
         if self.owner_of(settings.port).await.is_some() {
-            return Ok(None);
+            return Ok(());
         }
-        let missing = self.missing_models(settings.port).await?;
-        self.lock().auto.missing_models = missing.clone();
-        if missing.is_none() {
-            self.launch().await?;
+        let notice = self.missing_models_notice(settings.port).await?;
+        let models_ready = notice.is_none();
+        {
+            let mut inner = self.lock();
+            if inner.auto.generation != generation {
+                return Ok(());
+            }
+            inner.auto.missing_models_notice = notice;
         }
-        Ok(None)
+        if models_ready {
+            self.launch(Some(generation)).await?;
+        }
+        Ok(())
     }
 
     /// Waits out the delay after a crash and starts the server again, or gives
     /// up once it has crashed too many times in a row.
-    async fn restart(&self, crash: Crash) -> Option<u32> {
+    async fn restart(&self, crash: Crash) {
         if !self.auto_start_enabled().await {
             self.clear_crash(&crash);
-            return None;
+            return;
         }
-        let delay = {
-            let mut inner = self.lock();
-            if !inner.auto.crash_is(crash.id) {
-                return None;
-            }
-            if crash.uptime >= self.deps.timing.stable_after {
-                inner.auto.restarts = 0;
-            }
-            if inner.auto.restarts >= MAX_RESTARTS {
-                let error = format!(
-                    "{}. It kept crashing, so Yarvis stopped restarting it after {MAX_RESTARTS} \
-                     tries. Press Start to try again.",
-                    crash.error
-                );
-                tracing::warn!("[voice] {error}");
-                inner.error = Some(error);
-                inner.auto.crash = None;
-                inner.auto.restarts = 0;
-                return None;
-            }
-            inner.auto.restarts += 1;
-            let delay = self.deps.timing.first_delay * 2u32.pow(inner.auto.restarts - 1);
-            let error = format!(
-                "{}. Restarting in {} seconds (try {} of {MAX_RESTARTS}).",
-                crash.error,
-                delay.as_secs(),
-                inner.auto.restarts
-            );
-            tracing::warn!("[voice] {error}");
-            inner.error = Some(error);
-            delay
+        let Some(delay) = self.schedule_restart(&crash) else {
+            return;
         };
         let until = tokio::time::Instant::now() + delay;
+        // Start, Stop and turning the setting off each clear the crash.
         while self.lock().auto.crash_is(crash.id) {
             if tokio::time::timeout_at(until, self.wake.notified())
                 .await
@@ -294,13 +290,44 @@ impl LocalSpeechServer {
                 break;
             }
         }
-        // Start, Stop or turning the setting off took over during the wait.
-        if !self.lock().auto.crash_is(crash.id) {
+        if self.lock().auto.crash_is(crash.id) {
+            self.start_unasked().await;
+            self.clear_crash(&crash);
+        }
+    }
+
+    /// Counts the crash and says how long to wait, or `None` to not restart.
+    fn schedule_restart(&self, crash: &Crash) -> Option<Duration> {
+        let mut inner = self.lock();
+        if !inner.auto.crash_is(crash.id) {
             return None;
         }
-        let adopted = self.auto_start().await;
-        self.clear_crash(&crash);
-        adopted
+        if crash.uptime >= self.deps.timing.stable_after {
+            inner.auto.restarts = 0;
+        }
+        if inner.auto.restarts >= MAX_RESTARTS {
+            let error = format!(
+                "{}. It kept crashing, so Yarvis stopped restarting it after {MAX_RESTARTS} \
+                 tries. Press Start to try again.",
+                crash.error
+            );
+            tracing::warn!("[voice] {error}");
+            inner.error = Some(error);
+            inner.auto.crash = None;
+            inner.auto.restarts = 0;
+            return None;
+        }
+        inner.auto.restarts += 1;
+        let delay = self.deps.timing.first_delay * 2u32.pow(inner.auto.restarts - 1);
+        let error = format!(
+            "{}. Restarting in {} seconds (try {} of {MAX_RESTARTS}).",
+            crash.error,
+            delay.as_secs(),
+            inner.auto.restarts
+        );
+        tracing::warn!("[voice] {error}");
+        inner.error = Some(error);
+        Some(delay)
     }
 
     /// Drops a crash nothing more will be done about, leaving its error to
@@ -313,35 +340,40 @@ impl LocalSpeechServer {
         }
     }
 
-    /// Answers the pid to keep watching, and reports a crash when the adopted
-    /// server is gone without the user stopping it.
-    async fn check_adopted(&self, pid: Option<u32>) -> Option<u32> {
-        if self.adopted().await.is_some() {
-            return pid;
+    /// Reports a crash when the watched server is gone without the user
+    /// stopping it.
+    async fn check_adopted(&self) {
+        let Some(pid) = self.lock().auto.watched else {
+            return;
+        };
+        if self.adopted().await.is_some_and(|r| r.pid == pid) {
+            return;
         }
-        // The record outlives a check that `ps` failed, so only a missing one
-        // means the process is gone.
-        if read_records(&self.deps.record_file).contains_key(&self.deps.instance) {
-            return pid;
+        // The record outlives a check that `ps` failed, so the server is only
+        // gone once its record is.
+        let record = read_records(&self.deps.record_file).remove(&self.deps.instance);
+        if record.is_some_and(|r| r.pid == pid) {
+            return;
         }
         let mut inner = self.lock();
-        if inner.child.is_none() && !inner.auto.stopped_by_user {
-            inner.next_id += 1;
-            let crash = Crash {
-                id: inner.next_id,
-                error: "the speech server stopped unexpectedly".into(),
-                uptime: Duration::ZERO,
-            };
-            inner.error = Some(crash.error.clone());
-            inner.auto.crashed(crash);
+        if inner.auto.watched.take_if(|p| *p == pid).is_none() {
+            return;
         }
-        None
+        inner.next_id += 1;
+        let crash = Crash {
+            id: inner.next_id,
+            error: "the speech server stopped unexpectedly".into(),
+            // How long it ran isn't known, so it can't start a new count.
+            uptime: Duration::ZERO,
+        };
+        inner.error = Some(crash.error.clone());
+        inner.auto.crashed(crash);
     }
 
-    /// Why the server can't be started unasked: mlx-audio downloads a missing
-    /// model on its first use, and the user hasn't agreed to that. `None` when
-    /// every model voice uses on this server is on disk.
-    async fn missing_models(&self, port: u16) -> Result<Option<String>, SectionError> {
+    /// What to tell the user when a model voice needs isn't on disk. mlx-audio
+    /// would download it on first use, which the user hasn't agreed to, so the
+    /// server isn't started unasked.
+    async fn missing_models_notice(&self, port: u16) -> Result<Option<String>, SectionError> {
         let downloaded = |model: &str| self.model_state(model).state == DownloadState::Downloaded;
         let used = self.models_in_use(port).await?;
         if used.is_empty() {
@@ -357,10 +389,19 @@ impl LocalSpeechServer {
             // Anything else isn't a Hugging Face model, so it has no download.
             .filter(|m| assert_hub_model_id(m).is_ok() && !downloaded(m))
             .collect();
+        // The Voice page offers a download only for the models it lists.
+        let listed = missing
+            .iter()
+            .all(|m| LOCAL_SPEECH_MODELS.iter().any(|l| l.id == m));
+        let what_to_do = if listed {
+            "Download it under Models, or press Start and it downloads on first use."
+        } else {
+            "Press Start and it downloads on first use."
+        };
         Ok((!missing.is_empty()).then(|| {
             format!(
                 "Not started automatically: voice is set to use a model that isn't downloaded yet \
-                 ({}). Download it under Models, or press Start and it downloads on first use.",
+                 ({}). {what_to_do}",
                 missing.join(", ")
             )
         }))
@@ -399,6 +440,7 @@ mod tests {
     use crate::features::custom_providers::{CustomProviderInput, create_custom_provider};
     use crate::features::voice::config::{VoiceConfigPatch, save_voice_config};
     use crate::features::voice::processes::{ChildEvent, ChildSink, ExitInfo};
+    use crate::features::voice::profiles::{VoiceProfileInput, create_voice_profile};
     use crate::features::voice::server::{
         SpeechServerDeps, SpeechServerState, SpeechServerStatus, record_file,
         save_speech_server_settings,
@@ -420,6 +462,8 @@ mod tests {
         /// Command line of a program answering on the port.
         listener: Option<String>,
         uv_missing: bool,
+        ps_fails: bool,
+        ps_calls: usize,
     }
 
     struct Fixture {
@@ -461,9 +505,16 @@ mod tests {
         }
 
         fn server(&self, instance: &str) -> Arc<LocalSpeechServer> {
+            Arc::new(LocalSpeechServer::new(
+                self.settings.clone(),
+                self.deps(instance),
+            ))
+        }
+
+        fn deps(&self, instance: &str) -> SpeechServerDeps {
             let world = || self.world.clone();
             let hub = self.hub();
-            let deps = SpeechServerDeps {
+            SpeechServerDeps {
                 spawn: {
                     let world = world();
                     Arc::new(move |request, sink| {
@@ -488,8 +539,15 @@ mod tests {
                 process_start_time: {
                     let world = world();
                     Arc::new(move |pid| {
-                        let alive = world.lock().unwrap().alive.contains(&pid);
-                        Box::pin(async move { Ok(alive.then(|| "then".to_string())) })
+                        let mut world = world.lock().unwrap();
+                        world.ps_calls += 1;
+                        let alive = world.alive.contains(&pid);
+                        let answer = if world.ps_fails {
+                            Err(std::io::Error::other("ps failed"))
+                        } else {
+                            Ok(alive.then(|| "then".to_string()))
+                        };
+                        Box::pin(async move { answer })
                     })
                 },
                 listener_command: {
@@ -510,8 +568,7 @@ mod tests {
                 instance: instance.into(),
                 record_file: record_file(&self.settings),
                 timing: self.timing,
-            };
-            Arc::new(LocalSpeechServer::new(self.settings.clone(), deps))
+            }
         }
 
         fn spawns(&self) -> usize {
@@ -590,6 +647,14 @@ mod tests {
         })
         .await;
         server.status().await.unwrap()
+    }
+
+    async fn wait_for_restart_delay(server: &LocalSpeechServer) {
+        until("the restart delay", || {
+            let error = server.lock().error.clone();
+            error.is_some_and(|e| e.contains("Restarting in"))
+        })
+        .await;
     }
 
     async fn wait_for_spawns(fixture: &Fixture, count: usize) {
@@ -697,11 +762,12 @@ mod tests {
     #[tokio::test]
     async fn stop_during_the_wait_cancels_the_restart_and_holds_until_start() {
         let mut f = Fixture::new().await;
-        f.timing.first_delay = Duration::from_millis(200);
+        f.timing.first_delay = Duration::from_secs(3600);
         let server = f.server("main");
         let _task = supervise(&server);
         wait_for_spawns(&f, 1).await;
         f.exit(ExitInfo::code(1));
+        wait_for_restart_delay(&server).await;
         assert_eq!(
             server.stop().await.unwrap().state,
             SpeechServerState::Stopped
@@ -709,7 +775,6 @@ mod tests {
 
         // Turning voice on or the setting on again doesn't undo a Stop.
         server.request_auto_start().await;
-        tokio::time::sleep(Duration::from_millis(400)).await;
         let status = settled(&server).await;
         assert_eq!(status.state, SpeechServerState::Stopped);
         assert!(status.notice.unwrap().contains("You stopped the server"));
@@ -750,6 +815,7 @@ mod tests {
         let _task = supervise(&server);
         wait_for_spawns(&f, 1).await;
         f.exit(ExitInfo::code(3));
+        wait_for_restart_delay(&server).await;
         save_speech_server_settings(&f.settings, None, Some(false))
             .await
             .unwrap();
@@ -763,17 +829,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doesnt_restart_a_server_ended_with_sigterm() {
-        let f = Fixture::new().await;
-        let server = f.server("main");
-        let _task = supervise(&server);
-        wait_for_spawns(&f, 1).await;
-        f.exit(ExitInfo {
+    async fn doesnt_restart_a_server_ended_on_purpose() {
+        let sigterm = ExitInfo {
             code: None,
             signal: Some(libc::SIGTERM),
-        });
-        assert_eq!(settled(&server).await.state, SpeechServerState::Stopped);
-        assert_eq!(f.spawns(), 1);
+        };
+        // uvx turns its child's SIGTERM into 143.
+        for info in [sigterm, ExitInfo::code(143), ExitInfo::code(0)] {
+            let f = Fixture::new().await;
+            let server = f.server("main");
+            let _task = supervise(&server);
+            wait_for_spawns(&f, 1).await;
+            settled(&server).await;
+            f.exit(info);
+            let status = settled(&server).await;
+            assert_eq!(status.state, SpeechServerState::Stopped, "{info:?}");
+            assert_eq!(status.error, None);
+            assert_eq!(f.spawns(), 1);
+        }
     }
 
     #[tokio::test]
@@ -801,8 +874,11 @@ mod tests {
             let _task = supervise(&server);
             until("the supervisor", || server.lock().auto.supervised).await;
             assert_eq!(settled(&server).await.state, state);
-            assert_eq!(f.spawns(), 0);
             assert!(f.world.lock().unwrap().killed.is_empty());
+
+            f.world.lock().unwrap().listener = None;
+            assert_eq!(settled(&server).await.state, SpeechServerState::Stopped);
+            assert_eq!(f.spawns(), 0);
         }
     }
 
@@ -841,7 +917,10 @@ mod tests {
         f.use_for_voice(WHISPER, SOPRANO).await;
         let server = f.server("main");
         let _task = supervise(&server);
-        until("the notice", || server.lock().auto.missing_models.is_some()).await;
+        until("the notice", || {
+            server.lock().auto.missing_models_notice.is_some()
+        })
+        .await;
         let status = settled(&server).await;
         assert_eq!(status.state, SpeechServerState::Stopped);
         let notice = status.notice.unwrap();
@@ -863,7 +942,10 @@ mod tests {
         std::fs::remove_dir_all(f.hub()).unwrap();
         let server = f.server("main");
         let _task = supervise(&server);
-        until("the notice", || server.lock().auto.missing_models.is_some()).await;
+        until("the notice", || {
+            server.lock().auto.missing_models_notice.is_some()
+        })
+        .await;
         let status = settled(&server).await;
         assert!(status.notice.unwrap().contains("no speech model"));
         assert_eq!(f.spawns(), 0);
@@ -893,5 +975,151 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((saved.port, saved.auto_start), (9000, false));
+    }
+
+    async fn adopted(f: &Fixture) -> (Arc<LocalSpeechServer>, Supervised) {
+        f.server("main").start().await.unwrap();
+        let server = f.server("main");
+        let task = supervise(&server);
+        until("the server to be watched", || {
+            server.lock().auto.watched.is_some()
+        })
+        .await;
+        settled(&server).await;
+        (server, task)
+    }
+
+    /// Waits for `count` more looks at a recorded process.
+    async fn wait_for_checks(f: &Fixture, count: usize) {
+        let before = f.world.lock().unwrap().ps_calls;
+        until("the adopted server's checks", || {
+            f.world.lock().unwrap().ps_calls >= before + count
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn stopping_an_adopted_server_isnt_taken_for_a_crash() {
+        let f = Fixture::new().await;
+        let (server, _task) = adopted(&f).await;
+        server.stop().await.unwrap();
+        assert_eq!(server.lock().auto.watched, None);
+        let status = settled(&server).await;
+        assert_eq!(status.state, SpeechServerState::Stopped);
+        assert_eq!(status.error, None);
+        assert_eq!(f.world.lock().unwrap().killed, [FIRST_PID + 1]);
+        assert_eq!(f.spawns(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_process_check_isnt_taken_for_a_crash() {
+        let f = Fixture::new().await;
+        let (server, _task) = adopted(&f).await;
+        f.world.lock().unwrap().ps_fails = true;
+        wait_for_checks(&f, 3).await;
+        assert!(server.lock().auto.watched.is_some());
+        assert_eq!(f.spawns(), 1);
+    }
+
+    /// Holds a launch at its port probe, runs `meanwhile`, then lets it go.
+    async fn during_a_launch(f: &Fixture, meanwhile: impl AsyncFnOnce(&LocalSpeechServer)) {
+        let probing = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut deps = f.deps("main");
+        deps.probe = {
+            let (probing, release) = (probing.clone(), release.clone());
+            Arc::new(move |_| {
+                let (probing, release) = (probing.clone(), release.clone());
+                Box::pin(async move {
+                    probing.add_permits(1);
+                    let _ = release.acquire().await;
+                    false
+                })
+            })
+        };
+        let server = Arc::new(LocalSpeechServer::new(f.settings.clone(), deps));
+        let _task = supervise(&server);
+        let _ = probing.acquire().await.unwrap();
+        meanwhile(&server).await;
+        release.close();
+        settled(&server).await;
+        assert_eq!(f.spawns(), 0);
+    }
+
+    #[tokio::test]
+    async fn stop_or_turning_the_setting_off_wins_over_a_launch_in_progress() {
+        let f = Fixture::new().await;
+        // What Stop does first, without its own wait on the held probe.
+        during_a_launch(&f, async |server| server.lock().auto.user_stopped()).await;
+
+        let f = Fixture::new().await;
+        during_a_launch(&f, async |server| {
+            save_speech_server_settings(&f.settings, None, Some(false))
+                .await
+                .unwrap();
+            server.cancel_auto_start();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn checks_the_active_saved_voices_model() {
+        const CLONER: &str = "someone/another-cloner";
+        let f = Fixture::new().await;
+        f.download(WHISPER);
+        f.use_for_voice(WHISPER, SOPRANO).await;
+        let provider = get_voice_config(&f.settings).await.unwrap().tts_provider;
+        let voice = create_voice_profile(
+            &f.settings,
+            VoiceProfileInput {
+                name: "Narrator".into(),
+                provider,
+                model: CLONER.into(),
+                voice: String::new(),
+                ref_audio_mode: Default::default(),
+                extras: Default::default(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        save_voice_config(
+            &f.settings,
+            VoiceConfigPatch {
+                active_voice_id: Some(voice.id),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let server = f.server("main");
+        let _task = supervise(&server);
+        until("the notice", || {
+            server.lock().auto.missing_models_notice.is_some()
+        })
+        .await;
+        let notice = settled(&server).await.notice.unwrap();
+        assert!(notice.contains(CLONER), "{notice}");
+        // The Voice page has no Download button for it.
+        assert!(!notice.contains("under Models"), "{notice}");
+        assert_eq!(f.spawns(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_model_whose_download_was_cut_off_counts_as_missing() {
+        let f = Fixture::new().await;
+        let blobs = f
+            .hub()
+            .join("models--mlx-community--Soprano-1.1-80M-bf16/blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(blobs.join("0a1b.incomplete"), "").unwrap();
+        let server = f.server("main");
+        let _task = supervise(&server);
+        until("the notice", || {
+            server.lock().auto.missing_models_notice.is_some()
+        })
+        .await;
+        assert_eq!(settled(&server).await.state, SpeechServerState::Stopped);
+        assert_eq!(f.spawns(), 0);
     }
 }

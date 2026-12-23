@@ -129,20 +129,26 @@ A server Yarvis started stops when Yarvis quits.
 #### Starting it automatically
 
 With **Start automatically with Yarvis, and restart after a crash** ticked,
-Yarvis starts the server when Yarvis starts. It also starts it, if it isn't
-running, when you turn voice on: when you tick **Speak replies** or
-**Continuous**, or pick a different speech provider, model or voice.
+Yarvis starts the server right away and each time Yarvis starts. It also starts
+it, if it isn't running, when you turn voice on: when you tick **Speak
+replies** or **Continuous**, pick a different speech provider or model, or
+activate a different saved voice.
 
 - **After a crash**, Yarvis restarts it after 5 seconds, and waits twice as
   long after each further crash. After 5 restarts in a row it stops trying and
   shows the error. A server that ran for 10 minutes starts a new count. One
-  ended on purpose (a normal exit, or SIGTERM) isn't restarted.
+  ended on purpose (a normal exit, or SIGTERM) isn't restarted. If Yarvis
+  itself crashed and took the server back afterwards, it can't tell how that
+  server ended, so it restarts it either way.
 - **Stop** keeps it stopped until you press **Start** or restart Yarvis.
 - **Missing models** aren't downloaded for you. If voice is set to use a model
   on this server that isn't downloaded, the page names it and the server isn't
-  started. It starts once you download the model there.
+  started. The same goes when voice isn't set to use this server and none of
+  the models under **Models** is downloaded. The server starts once you
+  download the model there. For a model that isn't listed, press **Start** and
+  it downloads on first use.
 - **A server started elsewhere** is used as it is. If it stops, Yarvis doesn't
-  replace it until Yarvis restarts or you turn voice on again.
+  replace it until Yarvis restarts, or you turn voice or this setting on again.
 - Only the instance of Yarvis that runs the background work does this, which is
   the main one unless `YARVIS_BACKGROUND_WORKERS` says otherwise.
 
