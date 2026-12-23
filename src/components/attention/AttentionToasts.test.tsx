@@ -186,6 +186,18 @@ describe("AttentionToasts", () => {
     expect(host.textContent).not.toContain("Item a");
   });
 
+  it("leaves out an item the open page shows, and drops its toast on moving there", async () => {
+    const host = await mount();
+    send(item("a"));
+    await waitFor(() => host.textContent?.includes("Item a") === true, "the toast");
+    mounted?.rerender(toasts({ shownOnPage: (raised) => raised.id !== "c" }));
+    await waitFor(() => !host.textContent?.includes("Item a"), "the toast to go");
+    send(item("b"));
+    send(item("c"));
+    await waitFor(() => host.textContent?.includes("Item c") === true, "the other toast");
+    expect(host.textContent).not.toContain("Item b");
+  });
+
   it("shows an item raised again once", async () => {
     const host = await mount();
     send(item("a"));

@@ -26,6 +26,8 @@ export interface FieldElements {
   manual: HTMLElement;
   slider: HTMLInputElement;
   startOverlay: HTMLElement;
+  /** Holds the prompts to answer. Keys pressed in it never reach the field. */
+  prompts: HTMLElement;
 }
 
 export interface AgentField {
@@ -1719,6 +1721,7 @@ export function createAgentField(els: FieldElements): AgentField {
     // Overlays above the field (Omni Chat's approval bar, dialogs) have keys of their own.
     const target = e.target;
     if (target !== document.body && !(target instanceof Node && els.host.contains(target))) return;
+    if (target instanceof Node && els.prompts.contains(target)) return;
     if (target !== els.slider && isTypingTarget(target)) return;
     if (!S.started) {
       // Escape is how a dialog closes, not a request for sound.

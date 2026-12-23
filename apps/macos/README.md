@@ -418,7 +418,12 @@ Native:
   traffic, A shows the intensity slider, 1 to 8 fire test events, H hides
   the HUD and F makes the window full screen. Leaving the page stops the
   field and the music. macOS's Reduce motion drops the flashes, glitches
-  and inverted frames.
+  and inverted frames. Questions, permission prompts, heads-down questions
+  and approvals, and tool calls waiting in the Chat page's tabs show as
+  prompts over the field, as on the web, instead of as notifications. Tab
+  reaches a prompt's buttons only with Keyboard navigation on in System
+  Settings; otherwise it reaches its text fields. A tool call waiting in the
+  Omni Chat panel isn't shown there.
 - **Dashboard.** The server's health, whether the database is reachable,
   and which provider keys are set, read every 5 seconds while it shows,
   with a spinner until the first read answers.

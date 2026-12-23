@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { subscribeActivity } from "../../lib/activity";
 import { type AgentField, createAgentField, type FieldEvent } from "./engine";
 
@@ -10,10 +10,12 @@ export type FieldSubscribe = (
 interface Props {
   /** The live event feed. Returns the unsubscribe. */
   subscribe?: FieldSubscribe;
+  /** Drawn over the field, inside it so fullscreen shows them too. */
+  prompts?: ReactNode;
 }
 
 /** AGENT//FIELD: a chiptune visualizer of agent activity, filling its parent. */
-export default function AgentFieldPanel({ subscribe = subscribeActivity }: Props) {
+export default function AgentFieldPanel({ subscribe = subscribeActivity, prompts }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hudRef = useRef<HTMLDivElement>(null);
@@ -24,6 +26,7 @@ export default function AgentFieldPanel({ subscribe = subscribeActivity }: Props
   const manualRef = useRef<HTMLLabelElement>(null);
   const sliderRef = useRef<HTMLInputElement>(null);
   const startRef = useRef<HTMLButtonElement>(null);
+  const promptsRef = useRef<HTMLDivElement>(null);
   const fieldRef = useRef<AgentField | null>(null);
 
   useEffect(() => {
@@ -37,6 +40,7 @@ export default function AgentFieldPanel({ subscribe = subscribeActivity }: Props
     const manual = manualRef.current;
     const slider = sliderRef.current;
     const startOverlay = startRef.current;
+    const promptLayer = promptsRef.current;
     if (
       !host ||
       !canvas ||
@@ -47,7 +51,8 @@ export default function AgentFieldPanel({ subscribe = subscribeActivity }: Props
       !log ||
       !manual ||
       !slider ||
-      !startOverlay
+      !startOverlay ||
+      !promptLayer
     )
       return;
     const field = createAgentField({
@@ -61,6 +66,7 @@ export default function AgentFieldPanel({ subscribe = subscribeActivity }: Props
       manual,
       slider,
       startOverlay,
+      prompts: promptLayer,
     });
     fieldRef.current = field;
     host.focus({ preventScroll: true });
@@ -107,7 +113,14 @@ export default function AgentFieldPanel({ subscribe = subscribeActivity }: Props
           {"[S] sound  [D] demo  [A] manual"}
           <br />
           {"[1-8] test events  [H] hud  [F] fullscreen"}
+          <br />
+          {"[Tab] answer a prompt"}
         </div>
+      </div>
+      {/* Before the slider and the start button, so Tab from the field lands on a
+          prompt first, and above both, so a prompt can be answered without audio. */}
+      <div ref={promptsRef} className="pointer-events-none absolute inset-0 z-10">
+        {prompts}
       </div>
       <label
         ref={manualRef}

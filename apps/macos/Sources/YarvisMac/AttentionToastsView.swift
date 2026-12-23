@@ -21,11 +21,11 @@ private struct AttentionPopups: ViewModifier {
             .overlay(alignment: .bottomTrailing) {
                 if let model = app.attention, !app.attentionOpen {
                     VStack(spacing: 8) {
-                        ForEach(model.toasts.shown) { toast in
+                        ForEach(model.visibleToasts) { toast in
                             AttentionToastView(model: model, toast: toast)
                                 // Every toast ignores clicks again when one comes or goes, since
                                 // the others move: a double click must not land on the next one.
-                                .armedAfterAppearing(id: model.toasts.shown.map(\.id).joined(separator: " "),
+                                .armedAfterAppearing(id: model.visibleToasts.map(\.id).joined(separator: " "),
                                                      delay: toastArmingDelay)
                         }
                     }

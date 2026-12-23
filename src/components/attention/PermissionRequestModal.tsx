@@ -8,7 +8,8 @@ import {
 } from "../../lib/attention";
 import type { QuestionItem } from "../../lib/questions";
 import { formatRelativeTime } from "../../lib/time";
-import { useArmed, useFocusOnShow } from "../../lib/useArmed";
+import { useArmed } from "../../lib/useArmed";
+import AnswerDialogFrame from "./AnswerDialogFrame";
 import { type Draft, EMPTY_DRAFT, emptyDrafts, isAnswered, QuestionField } from "./QuestionField";
 
 /** How often the open modal re-reads the queue, so a prompt answered in the terminal drops out. */
@@ -50,6 +51,7 @@ export default function PermissionRequestModal({
   onDone = onClose,
   onGoToSession,
   armingMs,
+  embedded = false,
 }: {
   /** The session whose prompts to show; null keeps the modal closed. */
   sessionKey: string | null;
@@ -66,6 +68,8 @@ export default function PermissionRequestModal({
    * only the answers wait, briefly, and closing works at once.
    */
   armingMs?: number;
+  /** Shown as a card on a page that holds several, rather than as a modal. */
+  embedded?: boolean;
 }) {
   const [requests, setRequests] = useState<PermissionRequest[] | null>(null);
   // Kept apart so a poll that succeeds clears its own blip but not an answer's error.
@@ -88,8 +92,6 @@ export default function PermissionRequestModal({
   const busyRef = useRef(false);
   const armed = useArmed(current?.id ?? null, armingMs ?? ARMING_MS);
   const canDismiss = useArmed(sessionKey, armingMs ?? 0);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useFocusOnShow(dialogRef, armingMs ? sessionKey : null);
 
   const load = useCallback(async () => {
     if (!sessionKey) return null;
@@ -125,17 +127,12 @@ export default function PermissionRequestModal({
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset per request
   useEffect(() => setMessage(""), [current?.id]);
 
+  // A card with nothing left to answer only takes up room. An error keeps it,
+  // so an answer that came too late isn't mistaken for one that was delivered.
+  const nothingWaiting = requests?.length === 0 && !error;
   useEffect(() => {
-    if (!sessionKey) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        if (canDismiss) onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [sessionKey, onClose, canDismiss]);
+    if (embedded && nothingWaiting) onDone();
+  }, [embedded, nothingWaiting, onDone]);
 
   if (!sessionKey) return null;
 
@@ -164,168 +161,160 @@ export default function PermissionRequestModal({
   const canSendAnswers = questions !== null && drafts.every(isAnswered);
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
-      <button
-        type="button"
-        aria-label="Close permission request"
-        onClick={onClose}
-        disabled={!canDismiss}
-        className="absolute inset-0 h-full w-full cursor-default"
-      />
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-label={questions ? "Question" : "Permission request"}
-        className="relative flex max-h-[85vh] w-[640px] max-w-full flex-col rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl outline-none"
-      >
-        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-800 px-4 py-3">
-          <div className="min-w-0">
-            <div
-              className={`text-xs uppercase tracking-wide ${questions ? "text-sky-400" : "text-amber-400"}`}
-            >
-              {questions ? "Question" : "Permission needed"}
-            </div>
-            <div className="truncate text-sm font-medium text-zinc-100">
-              {current?.workspaceName ?? title}
-            </div>
+    <AnswerDialogFrame
+      label={questions ? "Question" : "Permission request"}
+      closeLabel="Close permission request"
+      onClose={onClose}
+      canDismiss={canDismiss}
+      focusKey={armingMs ? sessionKey : null}
+      embedded={embedded}
+      panelClass="w-[640px] border-zinc-700"
+    >
+      <header className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-800 px-4 py-3">
+        <div className="min-w-0">
+          <div
+            className={`text-xs uppercase tracking-wide ${questions ? "text-sky-400" : "text-amber-400"}`}
+          >
+            {questions ? "Question" : "Permission needed"}
           </div>
-          <div className="flex shrink-0 items-center gap-3">
-            {requests && requests.length > 1 && (
-              <span className="text-xs text-zinc-400">+{requests.length - 1} waiting</span>
+          <div className="truncate text-sm font-medium text-zinc-100">
+            {current?.workspaceName ?? title}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-3">
+          {requests && requests.length > 1 && (
+            <span className="text-xs text-zinc-400">+{requests.length - 1} waiting</span>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={!canDismiss}
+            aria-label="Close"
+            className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
+          >
+            ✕
+          </button>
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3 text-sm">
+        {requests === null && !loadError && <p className="text-xs text-zinc-500">Loading…</p>}
+        {requests !== null && !current && (
+          <p className="text-xs text-zinc-400">
+            This session isn't waiting on Yarvis any more. It was answered, or Yarvis handed the
+            prompt back to Claude Code in the terminal. Open the session to see where it is.
+          </p>
+        )}
+        {current && (
+          <RequestDetails request={current}>
+            {questions ? (
+              <QuestionList
+                questions={questions}
+                drafts={drafts}
+                onChange={(next) => setDraftState({ requestId: current.id, drafts: next })}
+              />
+            ) : (
+              <ToolInput request={current} />
             )}
+          </RequestDetails>
+        )}
+        {(error ?? loadError) && (
+          <p role="alert" className="text-xs text-red-400">
+            {error ?? loadError}
+          </p>
+        )}
+      </div>
+
+      <footer className="shrink-0 space-y-2 border-t border-zinc-800 px-4 py-3">
+        {current && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const text = message.trim();
+              if (text) void answer({ behavior: "deny", message: text });
+            }}
+            className="flex gap-2"
+          >
+            <input
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder={
+                questions
+                  ? "Skip, and tell Claude what to do instead…"
+                  : "No, and tell Claude what to do instead…"
+              }
+              aria-label="Tell Claude what to do instead"
+              className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={disabled || !message.trim()}
+              className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+            >
+              Send
+            </button>
+          </form>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {current && (
             <button
               type="button"
-              onClick={onClose}
-              disabled={!canDismiss}
-              aria-label="Close"
-              className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
+              onClick={() => void answer({ behavior: "deny" })}
+              disabled={disabled}
+              className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
             >
-              ✕
+              {questions ? "Skip" : "Deny"}
             </button>
-          </div>
-        </header>
-
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3 text-sm">
-          {requests === null && !loadError && <p className="text-xs text-zinc-500">Loading…</p>}
-          {requests !== null && !current && (
-            <p className="text-xs text-zinc-400">
-              This session isn't waiting on Yarvis any more. It was answered, or Yarvis handed the
-              prompt back to Claude Code in the terminal. Open the session to see where it is.
-            </p>
           )}
+          <button
+            type="button"
+            onClick={onGoToSession}
+            disabled={!canDismiss}
+            title="Open the terminal this session runs in, without answering."
+            className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-50"
+          >
+            Go to session
+          </button>
           {current && (
-            <RequestDetails request={current}>
-              {questions ? (
-                <QuestionList
-                  questions={questions}
-                  drafts={drafts}
-                  onChange={(next) => setDraftState({ requestId: current.id, drafts: next })}
-                />
-              ) : (
-                <ToolInput request={current} />
-              )}
-            </RequestDetails>
-          )}
-          {(error ?? loadError) && (
-            <p role="alert" className="text-xs text-red-400">
-              {error ?? loadError}
-            </p>
-          )}
-        </div>
-
-        <footer className="shrink-0 space-y-2 border-t border-zinc-800 px-4 py-3">
-          {current && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const text = message.trim();
-                if (text) void answer({ behavior: "deny", message: text });
-              }}
-              className="flex gap-2"
-            >
-              <input
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder={
-                  questions
-                    ? "Skip, and tell Claude what to do instead…"
-                    : "No, and tell Claude what to do instead…"
-                }
-                aria-label="Tell Claude what to do instead"
-                className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={disabled || !message.trim()}
-                className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
-              >
-                Send
-              </button>
-            </form>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
-            {current && (
+            <div className="ml-auto flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => void answer({ behavior: "deny" })}
+                onClick={() => void answer({ behavior: "terminal" })}
                 disabled={disabled}
-                className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                title="Show this prompt in the terminal instead, with all of Claude Code's options."
+                className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-50"
               >
-                {questions ? "Skip" : "Deny"}
+                Answer in terminal
               </button>
-            )}
-            <button
-              type="button"
-              onClick={onGoToSession}
-              disabled={!canDismiss}
-              title="Open the terminal this session runs in, without answering."
-              className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-50"
-            >
-              Go to session
-            </button>
-            {current && (
-              <div className="ml-auto flex items-center gap-2">
+              {questions ? (
                 <button
                   type="button"
-                  onClick={() => void answer({ behavior: "terminal" })}
-                  disabled={disabled}
-                  title="Show this prompt in the terminal instead, with all of Claude Code's options."
-                  className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-50"
+                  onClick={() =>
+                    void answer({
+                      behavior: "answer",
+                      answers: answersByQuestion(questions, drafts),
+                    })
+                  }
+                  disabled={disabled || !canSendAnswers}
+                  className="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
                 >
-                  Answer in terminal
+                  Send answers
                 </button>
-                {questions ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void answer({
-                        behavior: "answer",
-                        answers: answersByQuestion(questions, drafts),
-                      })
-                    }
-                    disabled={disabled || !canSendAnswers}
-                    className="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
-                  >
-                    Send answers
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void answer({ behavior: "allow" })}
-                    disabled={disabled}
-                    className="rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium hover:bg-indigo-500 disabled:opacity-50"
-                  >
-                    Approve
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </footer>
-      </div>
-    </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void answer({ behavior: "allow" })}
+                  disabled={disabled}
+                  className="rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  Approve
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </footer>
+    </AnswerDialogFrame>
   );
 }
 

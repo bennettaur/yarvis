@@ -15,6 +15,7 @@ import Dashboard from "./components/Dashboard";
 import FloatingApprovals from "./components/FloatingApprovals";
 import FactoryPanel from "./components/factory/FactoryPanel";
 import AgentFieldPanel from "./components/field/AgentFieldPanel";
+import FieldPrompts, { isFieldPrompt } from "./components/field/FieldPrompts";
 import HeadsDownPanel from "./components/headsDown/HeadsDownPanel";
 import HeadsDownQuestionDialog from "./components/headsDown/HeadsDownQuestionDialog";
 import MergeAlert from "./components/headsDown/MergeAlert";
@@ -446,6 +447,22 @@ export default function App() {
     [navigateTo, closeQuestion],
   );
 
+  const openPermissionSession = useCallback(
+    (item: AttentionItem) => {
+      void markAttention(item.id, "read");
+      navigateTo(item.navTarget, item.title);
+    },
+    [navigateTo],
+  );
+
+  const openHeadsDownPage = useCallback(() => navigateTo({ type: "heads-down" }), [navigateTo]);
+
+  // The Agent Field shows prompts on the page, so nothing else pops up for them there.
+  const shownOnPage = useCallback(
+    (item: AttentionItem) => tab === "field" && isFieldPrompt(item),
+    [tab],
+  );
+
   const openWipItem = useCallback(
     (item: WipItem) => navigateTo(item.navTarget, item.title),
     [navigateTo],
@@ -510,13 +527,16 @@ export default function App() {
               barOpen={attentionBarOpen}
               covered={overlayOpen}
               opensItself={opensItself}
+              shownOnPage={shownOnPage}
               onOpen={openAttentionItem}
             />
             {/* Shown only while something waits on an answer, from whichever tab is open. */}
-            <FloatingApprovals
-              hideHeadsDown={tab === "heads-down"}
-              onOpenHeadsDown={openAttentionItem}
-            />
+            {tab !== "field" && (
+              <FloatingApprovals
+                hideHeadsDown={tab === "heads-down"}
+                onOpenHeadsDown={openAttentionItem}
+              />
+            )}
           </>
         }
       >
@@ -563,7 +583,17 @@ export default function App() {
           <ReviewPanel requested={requestedReview} onRequestConsumed={clearRequestedReview} />
         ) : tab === "field" ? (
           // Full bleed: the field draws edge to edge and has no scroll.
-          <AgentFieldPanel />
+          <AgentFieldPanel
+            prompts={
+              <FieldPrompts
+                openInDialog={questionItem ?? headsDownItem ?? permissionItem}
+                covered={overlayOpen}
+                onOpenQuestionSession={openQuestionSession}
+                onOpenPermissionSession={openPermissionSession}
+                onOpenHeadsDown={openHeadsDownPage}
+              />
+            }
+          />
         ) : tab === "issues" ? (
           // Issues owns its scroll so the issue detail view can pin a header and
           // scroll only its body, matching the PRs tab.
@@ -624,7 +654,7 @@ export default function App() {
         armingMs={dialogs.armingMs}
         onOpenPage={() => {
           dialogs.closeHeadsDown();
-          navigateTo({ type: "heads-down" });
+          openHeadsDownPage();
         }}
       />
 
@@ -637,8 +667,7 @@ export default function App() {
         onGoToSession={() => {
           if (!permissionItem) return;
           dialogs.closePermission();
-          void markAttention(permissionItem.id, "read");
-          navigateTo(permissionItem.navTarget, permissionItem.title);
+          openPermissionSession(permissionItem);
         }}
       />
 

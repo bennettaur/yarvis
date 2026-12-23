@@ -6,12 +6,24 @@ import YarvisClient
 /// The sheet can open, or move to the next set, without the user clicking it.
 private let answerSheetArmingDelay: Duration = .seconds(1)
 
+/// What an answer view does when it is a card on a page that holds several,
+/// instead of a sheet.
+struct AnswerCard {
+    /// The user put it away.
+    let close: () -> Void
+    /// It loaded and found nothing left to answer.
+    let nothingWaiting: () -> Void
+    let answered: () -> Void
+}
+
 /// Answers a question or a permission prompt behind an attention item. A
 /// session's `ask_user` questions are walked one set at a time, oldest first,
 /// as the web's question dialog does.
 struct AnswerSheet: View {
     let model: AttentionModel
     let item: AttentionItem
+    /// Nil when shown as a sheet.
+    var card: AnswerCard?
     @Environment(AppModel.self) private var app
     @State private var questions: [AgentQuestion] = []
     @State private var permission: PermissionRequest?
@@ -30,7 +42,7 @@ struct AnswerSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             header.padding()
             Divider()
-            FittedScrollView(maxHeight: sheetBodyMaxHeight()) {
+            FittedScrollView(maxHeight: sheetBodyMaxHeight(), shrinks: card != nil) {
                 VStack(alignment: .leading, spacing: 14) { content }
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -41,7 +53,7 @@ struct AnswerSheet: View {
             Divider()
             footer.padding()
         }
-        .frame(width: 560)
+        .frame(width: card == nil ? 560 : nil)
         .task { await load() }
     }
 
@@ -64,10 +76,12 @@ struct AnswerSheet: View {
             if questions.count > 1 {
                 Text("\(questions.count) waiting").font(.caption).foregroundStyle(.secondary)
             }
-            Button { model.answering = nil } label: { Image(systemName: "xmark") }
+            Button { if let card { card.close() } else { model.answering = nil } } label: { Image(systemName: "xmark") }
                 .buttonStyle(.borderless)
-                .keyboardShortcut(.cancelAction)
-                .help("Close")
+                // With several cards up, Escape would close whichever came first.
+                .keyboardShortcut(card == nil ? .cancelAction : nil)
+                .accessibilityLabel("Close")
+                .help(card == nil ? "Close" : "Hide; it stays in the attention bar")
         }
     }
 
@@ -149,6 +163,11 @@ struct AnswerSheet: View {
         }
     }
 
+    private func finish() {
+        model.markAnswered(item)
+        card?.answered()
+    }
+
     struct Gone: LocalizedError {
         var errorDescription: String? { "It stopped waiting: answered in the terminal, or timed out." }
     }
@@ -162,6 +181,8 @@ struct AnswerSheet: View {
                 let requestId = item.payload?["requestId"]?.stringValue
                 let all = try await client.permissionRequests(sessionKey: item.sessionKey)
                 permission = all.first { $0.id == requestId }
+                // A card wasn't opened for one prompt, so it takes whichever still waits.
+                if card != nil, permission == nil { permission = all.first }
             } else {
                 show(try await client.questions(for: item))
             }
@@ -169,6 +190,7 @@ struct AnswerSheet: View {
             self.error = error.localizedDescription
         }
         loaded = true
+        if error == nil, permission == nil, questions.isEmpty { card?.nothingWaiting() }
     }
 
     /// Shows what the session has waiting now. Drafts reset only when the set
@@ -188,7 +210,7 @@ struct AnswerSheet: View {
                 try await app.withFreshCode {
                     if try await !client.answerPermission(id: request.id, decision) { throw Gone() }
                 }
-                model.markAnswered(item)
+                finish()
             } catch is Gone where decision == .terminal {
                 // Timed out, so the prompt is in the terminal anyway.
             } catch {
@@ -218,11 +240,11 @@ struct AnswerSheet: View {
             }
             do {
                 let remaining = try await client.questions(for: item)
-                if remaining.isEmpty { model.markAnswered(item) } else { show(remaining) }
+                if remaining.isEmpty { finish() } else { show(remaining) }
             } catch {
                 // The reply went through, so don't leave the answered set up to send again.
                 show(questions.filter { $0.id != sentId })
-                if questions.isEmpty { model.markAnswered(item) }
+                if questions.isEmpty { finish() }
                 self.error = error.localizedDescription
             }
         }
