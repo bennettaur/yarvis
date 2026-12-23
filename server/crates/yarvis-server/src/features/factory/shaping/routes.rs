@@ -9,6 +9,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
+use super::plan::{AcceptPlan, accept_plan, plan_builds, read_plan};
 use super::{
     NewShapingRun, ShapingRun, finish_shaping_run, get_shaping_run, list_shaping_runs, read_doc,
     start_shaping_run, write_doc,
@@ -24,6 +25,8 @@ pub fn router() -> Router<AppState> {
         .route("/", get(list_route).post(start_route))
         .route("/{id}", get(detail_route))
         .route("/{id}/doc", put(doc_route))
+        .route("/{id}/plan", get(plan_route))
+        .route("/{id}/accept", post(accept_route))
         .route("/{id}/finish", post(finish_route))
 }
 
@@ -51,7 +54,29 @@ async fn detail_route(
 ) -> ApiResult<Response> {
     let run = find(&state, &id).await?;
     let doc = read_doc(&run).await;
-    Ok(Json(json!({ "run": run, "doc": doc })).into_response())
+    let builds = plan_builds(state.db.pool()?, run.id).await?;
+    Ok(Json(json!({ "run": run, "doc": doc, "builds": builds })).into_response())
+}
+
+/// Everything the user reviews before a build starts.
+async fn plan_route(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let run = find(&state, &id).await?;
+    Ok(Json(read_plan(&state, &run).await?).into_response())
+}
+
+async fn accept_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let input: AcceptPlan = json_body(&body)?;
+    let run = find(&state, &id).await?;
+    // Its own task, so a closed page can't stop it between registering a repo
+    // and queueing the builds.
+    let builds = tokio::spawn(async move { accept_plan(&state, &run, input).await })
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok((StatusCode::CREATED, Json(json!({ "builds": builds }))).into_response())
 }
 
 #[derive(Deserialize)]

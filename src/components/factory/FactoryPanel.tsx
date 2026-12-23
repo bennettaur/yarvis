@@ -193,6 +193,7 @@ export default function FactoryPanel({
         runId={openShapingId}
         onBack={() => setOpenShapingId(null)}
         onOpenWorkspace={onOpenWorkspace}
+        onOpenBuild={setOpenRunId}
       />
     );
   }

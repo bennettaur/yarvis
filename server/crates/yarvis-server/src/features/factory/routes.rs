@@ -104,6 +104,8 @@ async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<
                     title,
                     body: &input.description,
                     source_key: None,
+                    shaping_run_id: None,
+                    accepted: None,
                     priority: input.priority,
                 },
             )

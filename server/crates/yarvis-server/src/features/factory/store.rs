@@ -83,6 +83,11 @@ pub struct FactoryRun {
     pub refine_notes: Option<String>,
     /// Refine said the ticket is too big for one PR.
     pub too_big: bool,
+    /// The shaping run whose accepted plan this builds.
+    pub shaping_run_id: Option<Uuid>,
+    /// The criteria are the ones the user accepted with that plan, so refine
+    /// keeps them and gate A doesn't ask again.
+    pub criteria_accepted: bool,
     /// Who let the criteria through gate A ([`GateAPassedBy`]); `None` until
     /// they passed it.
     pub gate_a_passed_by: Option<String>,
@@ -220,6 +225,14 @@ impl FactoryRun {
 
     /// The ticket as a planner's, checker's or reviewer's prompt names it.
     pub fn ticket_name(&self) -> String {
+        if self.shaping_run_id.is_some() {
+            return format!(
+                "a requirements doc that may cover several repos. This run is only the part its \
+                 criteria name, in {}/{}: other repos' parts are built separately, so they \
+                 aren't missing here",
+                self.repo_owner, self.repo_name
+            );
+        }
         match self.source_number {
             Some(number) => format!("{}/{} issue #{number}", self.repo_owner, self.repo_name),
             None => format!(
@@ -256,6 +269,8 @@ impl FactoryRun {
             refine_verdict: None,
             refine_notes: None,
             too_big: false,
+            shaping_run_id: None,
+            criteria_accepted: false,
             gate_a_passed_by: None,
             priority: 0,
             position: 1.0,
@@ -380,6 +395,10 @@ pub struct NewRun<'a> {
     /// Set when the line's feeder queued it rather than the user. A line that
     /// confirms fed tickets holds it until the user starts it.
     pub fed: Option<FedSource<'a>>,
+    /// The shaping run whose plan this builds.
+    pub shaping_run_id: Option<Uuid>,
+    /// The criteria the user accepted with that plan.
+    pub accepted: Option<&'a [String]>,
 }
 
 /// What the feeder read about an issue beside its text, shown on the run's
@@ -411,8 +430,9 @@ pub async fn enqueue_in(conn: &mut PgConnection, run: &NewRun<'_>) -> sqlx::Resu
             (repo_id, source_kind, source_number, source_title, source_body,
              source_url, priority, line_id, line_config, repo_private,
              queued_by, awaiting_confirm, source_author, source_opened_at,
-             source_edited_at, source_key, position)
+             source_edited_at, source_key, shaping_run_id, criteria, criteria_accepted, position)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+            $17, $18, $19,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM factory_runs))
          -- No target: an issue conflicts on factory_runs_live_source_idx and
          -- a description on factory_runs_live_source_key_idx.
@@ -435,6 +455,9 @@ pub async fn enqueue_in(conn: &mut PgConnection, run: &NewRun<'_>) -> sqlx::Resu
     .bind(run.fed.and_then(|f| f.opened_at))
     .bind(run.fed.and_then(|f| f.edited_at))
     .bind(run.source_key)
+    .bind(run.shaping_run_id)
+    .bind(run.accepted.map(Json))
+    .bind(run.accepted.is_some())
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(id) = id {

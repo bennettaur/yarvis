@@ -1,6 +1,12 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import { SHAPING_CACHE_KEYS, type ShapingDoc, type ShapingRun } from "../../lib/factoryShaping";
+import {
+  type PlanBuild,
+  type PlanReview,
+  SHAPING_CACHE_KEYS,
+  type ShapingDoc,
+  type ShapingRun,
+} from "../../lib/factoryShaping";
 import { clearResourceCache, invalidate } from "../../lib/resourceCache";
 import { resetPtyApi, stubPtyApi } from "../../test/ptyApi";
 import { mountForInteraction, typeInto, waitFor } from "../../test/render";
@@ -23,6 +29,10 @@ const RUN: ShapingRun = {
 
 let run = RUN;
 let doc: ShapingDoc = { content: null, hash: null, problem: null };
+let plan: PlanReview;
+let builds: PlanBuild[] = [];
+let openedBuilds: string[] = [];
+let acceptRefusal: string | null = null;
 let saveRefusal: string | null = null;
 let calls: { method: string; path: string; body: unknown }[] = [];
 let unmount = () => {};
@@ -43,6 +53,35 @@ beforeEach(() => {
   run = RUN;
   doc = { content: "# Problem", hash: "h1", problem: null };
   saveRefusal = null;
+  acceptRefusal = null;
+  builds = [];
+  openedBuilds = [];
+  plan = {
+    hash: "p1",
+    doc: "# Problem\u200B",
+    title: "Faster refunds",
+    repos: [
+      {
+        cloneUrl: "git@github.com:acme/widget.git",
+        criteria: ["Refunds post the same day", "Failures show an error"],
+        buildAndTest: "bun test",
+        tooling: "",
+        registered: null,
+      },
+      {
+        cloneUrl: "git@github.com:acme/api.git",
+        criteria: ["The API says when"],
+        buildAndTest: "",
+        tooling: "",
+        registered: "acme/api",
+      },
+    ],
+    lines: [
+      { id: "_default", name: "Default", repos: null },
+      { id: "api", name: "API work", repos: ["acme/api"] },
+    ],
+    problem: null,
+  };
   calls = [];
   stubPtyApi({ ptyExists: async () => false });
   stubSidecarApi({
@@ -63,7 +102,13 @@ beforeEach(() => {
         doc = { ...doc, hash: null };
         return Response.json({ ok: true });
       }
-      return Response.json({ run, doc });
+      if (path.endsWith("/plan")) return Response.json(plan);
+      if (path.endsWith("/accept")) {
+        if (acceptRefusal) return Response.json({ error: acceptRefusal }, { status: 409 });
+        builds = [{ id: "f1", repo: "acme/widget", status: "queued" }];
+        return Response.json({ builds });
+      }
+      return Response.json({ run, doc, builds });
     },
   });
 });
@@ -82,7 +127,12 @@ const shows = (host: HTMLElement, text: string) =>
 
 async function mountPage() {
   const view = await mountForInteraction(
-    createElement(ShapingRunPage, { runId: "s1", onBack: () => {}, onOpenWorkspace: () => {} }),
+    createElement(ShapingRunPage, {
+      runId: "s1",
+      onBack: () => {},
+      onOpenWorkspace: () => {},
+      onOpenBuild: (id: string) => openedBuilds.push(id),
+    }),
   );
   unmount = view.unmount;
   await shows(view.host, "Faster refunds");
@@ -142,6 +192,73 @@ describe("ShapingRunPage", () => {
     expect(calls.map((c) => c.path)).toEqual(["/api/factory/shaping/s1/finish"]);
     expect(host.textContent).toContain("Problem");
     expect(button(host, "Edit")).toBeUndefined();
+  });
+
+  it("accepts the plan as reviewed and edited, then links to its builds", async () => {
+    const host = await mountPage();
+    button(host, "Build it")?.click();
+    await shows(host, "New to Yarvis");
+    // The invisible character is written out, not hidden.
+    expect(host.textContent).toContain("# Problem⟦U+200B⟧");
+    expect(host.textContent).toContain("1 invisible");
+    const areas = host.querySelectorAll("textarea");
+    typeInto(areas[0] as HTMLTextAreaElement, "Refunds post the same day\n\n");
+    [...host.querySelectorAll("button")].filter((b) => b.textContent === "Drop")[1]?.click();
+    await waitFor(() => !host.textContent?.includes("Already in Yarvis"), "the repo dropped");
+    button(host, "Accept and build")?.click();
+    await waitFor(() => button(host, "acme/widget: queued") !== undefined, "the build's link");
+    expect(calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/factory/shaping/s1/accept",
+        body: {
+          hash: "p1",
+          title: "Faster refunds",
+          lineId: "_default",
+          repos: [
+            {
+              cloneUrl: "git@github.com:acme/widget.git",
+              criteria: ["Refunds post the same day"],
+              buildAndTest: "bun test",
+              tooling: "",
+            },
+          ],
+        },
+      },
+    ]);
+    button(host, "acme/widget: queued")?.click();
+    expect(openedBuilds).toEqual(["f1"]);
+  });
+
+  it("offers a line only once it builds in every repo of the plan", async () => {
+    const host = await mountPage();
+    button(host, "Build it")?.click();
+    await shows(host, "New to Yarvis");
+    const lines = () => [...host.querySelectorAll("option")].map((o) => o.textContent);
+    expect(lines()).toEqual(["Default"]);
+    button(host, "Drop")?.click();
+    [...host.querySelectorAll("button")].find((b) => b.textContent === "Drop")?.click();
+    await waitFor(() => host.querySelectorAll("fieldset").length === 0, "both dropped");
+    expect(button(host, "Accept and build")?.disabled).toBe(true);
+    plan = { ...plan, repos: plan.repos.slice(1) };
+    button(host, "Load the latest")?.click();
+    await waitFor(() => lines().length === 2, "the second line offered");
+    expect(lines()).toEqual(["Default", "API work"]);
+  });
+
+  it("keeps the review on screen when the plan changed underneath it", async () => {
+    acceptRefusal = "the session changed the plan while you were reviewing it; review it again";
+    const host = await mountPage();
+    button(host, "Build it")?.click();
+    await shows(host, "New to Yarvis");
+    button(host, "Accept and build")?.click();
+    await shows(host, "the session changed the plan");
+    expect(button(host, "Accept and build")?.disabled).toBe(false);
+  });
+
+  it("can't build before there is a doc", async () => {
+    doc = { content: null, hash: null, problem: null };
+    expect(button(await mountPage(), "Build it")?.disabled).toBe(true);
   });
 
   it("says why the doc can't be shown", async () => {

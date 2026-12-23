@@ -11,12 +11,14 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 use yarvis_git::FakeGitRunner;
+use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::shaping::SHAPING_KICKOFF_INSTRUCTION;
 use yarvis_server::features::session_router;
 use yarvis_server::features::workspaces::State;
 
 use crate::common::features::Api;
 use crate::common::until;
+use crate::factory::{add_repo_named, no_background_ticks};
 use crate::factory_app_identity::session_token;
 use yarvis_git::runner::exit;
 
@@ -36,11 +38,20 @@ struct Shaping {
 /// A started run whose session "launched" and whose workspace is ready.
 async fn shaping(pitch: &str) -> Shaping {
     let mut api = Api::new().await;
+    no_background_ticks(&mut api);
     let workspaces = tempfile::tempdir().unwrap();
     let started = Arc::new(Mutex::new(Vec::new()));
     let seen = started.clone();
     api.state.workspaces = State::with_root(workspaces.path())
-        .with_git(Arc::new(FakeGitRunner::new(|_| exit(1, "offline"))))
+        .with_git(Arc::new(FakeGitRunner::new(|args| {
+            let reachable = args.first().is_some_and(|a| a == "ls-remote")
+                && !args.iter().any(|a| a.contains("missing"));
+            if reachable {
+                exit(0, "")
+            } else {
+                exit(1, "offline")
+            }
+        })))
         .with_starter(move |request| {
             seen.lock().unwrap().push(request.instruction);
             Box::pin(async { Ok(()) })
@@ -374,4 +385,391 @@ async fn another_workspaces_terminal_cant_add_urls_or_ask() {
     let (status, _) = run.hook_as(&other, "web-fetch", input).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(run.fetch(&url).await, "ask");
+}
+
+fn plan(repos: Value) -> String {
+    json!({ "title": "Faster refunds", "repos": repos }).to_string()
+}
+
+const WIDGET: &str = "git@github.com:acme/widget.git";
+
+impl Shaping {
+    fn write_plan(&self, text: &str) {
+        std::fs::create_dir_all(self.root.join("docs")).unwrap();
+        std::fs::write(self.root.join("docs/plan.json"), text).unwrap();
+    }
+
+    async fn plan(&self) -> Value {
+        let (status, body) = self.api.get(&format!("{}/plan", self.path())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    /// Accepts version `hash` for `repos` on `line`.
+    async fn accept(&self, hash: &Value, line: &str, repos: Value) -> (StatusCode, Value) {
+        self.api
+            .call(
+                "POST",
+                &format!("{}/accept", self.path()),
+                Some(json!({
+                    "hash": hash,
+                    "title": "Faster refunds",
+                    "lineId": line,
+                    "repos": repos,
+                })),
+            )
+            .await
+    }
+
+    /// Accepts the version there now, on the built-in line.
+    async fn accept_now(&self, repos: Value) -> (StatusCode, Value) {
+        let hash = self.plan().await["hash"].clone();
+        self.accept(&hash, "_default", repos).await
+    }
+
+    async fn counts(&self) -> (i64, i64) {
+        sqlx::query_as("SELECT (SELECT count(*) FROM repos), (SELECT count(*) FROM factory_runs)")
+            .fetch_one(self.api.db())
+            .await
+            .unwrap()
+    }
+}
+
+fn repo_plan(clone_url: &str) -> Value {
+    json!({
+        "cloneUrl": clone_url,
+        "criteria": ["Refunds post the same day"],
+        "buildAndTest": " bun test ",
+        "tooling": "",
+    })
+}
+
+/// A repo's part with no build notes, as the page sends for a repo Yarvis has.
+fn plain_plan(clone_url: &str) -> Value {
+    json!({ "cloneUrl": clone_url, "criteria": ["Refunds post the same day"] })
+}
+
+#[tokio::test]
+async fn accepting_a_plan_registers_new_repos_and_queues_a_build_for_each() {
+    let shaping = shaping("Refunds take days.").await;
+    let known = add_repo_named(&shaping.api, "api").await;
+    let api_url = "https://github.com/Acme/api";
+    shaping.write_doc("# Problem\nRefunds are slow.");
+    shaping.write_plan(&plan(json!([repo_plan(WIDGET), repo_plan(api_url)])));
+
+    let review = shaping.plan().await;
+    assert_eq!(review["doc"], "# Problem\nRefunds are slow.");
+    assert_eq!(review["repos"][0]["registered"], Value::Null);
+    assert_eq!(review["repos"][1]["registered"], "acme/api");
+    assert_eq!(review["problem"], Value::Null);
+
+    let (status, body) = shaping
+        .accept(
+            &review["hash"],
+            "_default",
+            json!([repo_plan(WIDGET), plain_plan(api_url)]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["builds"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(shaping.detail().await["builds"], body["builds"]);
+
+    let (id, playbooks): (Uuid, Value) =
+        sqlx::query_as("SELECT id, playbooks FROM repos WHERE owner = 'acme' AND repo = 'widget'")
+            .fetch_one(shaping.api.db())
+            .await
+            .unwrap();
+    assert_eq!(playbooks, json!({ "buildAndTest": "bun test" }));
+    // A registered repo keeps its own settings.
+    let kept: Value = sqlx::query_scalar("SELECT playbooks FROM repos WHERE id = $1")
+        .bind(known)
+        .fetch_one(shaping.api.db())
+        .await
+        .unwrap();
+    assert_eq!(kept, json!({}));
+
+    let (body, criteria, accepted, line): (String, Value, bool, Value) = sqlx::query_as(
+        "SELECT source_body, criteria, criteria_accepted, line_config
+         FROM factory_runs WHERE repo_id = $1 AND status = 'queued'",
+    )
+    .bind(id)
+    .fetch_one(shaping.api.db())
+    .await
+    .unwrap();
+    assert_eq!(body, "# Problem\nRefunds are slow.");
+    assert_eq!(criteria, json!(["Refunds post the same day"]));
+    assert!(accepted);
+    assert_eq!(line["id"], "_default");
+    assert_eq!(line["gateA"], "ask");
+    assert_eq!(line["merge"], "ask");
+}
+
+#[tokio::test]
+async fn a_plan_the_session_changed_since_it_was_reviewed_is_refused() {
+    let shaping = shaping("Refunds take days.").await;
+    shaping.write_doc("one");
+    shaping.write_plan(&plan(json!([repo_plan(WIDGET)])));
+    let reviewed = shaping.plan().await["hash"].clone();
+
+    shaping.write_doc("two");
+    let (status, body) = shaping
+        .accept(&reviewed, "_default", json!([repo_plan(WIDGET)]))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    shaping.write_doc("one");
+    shaping.write_plan(&plan(json!([])));
+    let (status, _) = shaping
+        .accept(&reviewed, "_default", json!([repo_plan(WIDGET)]))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(shaping.counts().await, (0, 0));
+}
+
+#[tokio::test]
+async fn a_plan_that_cant_be_built_registers_and_queues_nothing() {
+    let shaping = shaping("Refunds take days.").await;
+    shaping.write_doc("# Problem");
+    let mut empty = repo_plan(WIDGET);
+    empty["criteria"] = json!([]);
+    for (repos, why) in [
+        (json!([]), "1 to 10 repos"),
+        (json!([empty]), "acceptance criterion"),
+        (json!([repo_plan("ext::sh -c x/y/z")]), "GitHub"),
+        (
+            json!([repo_plan("https://dev.azure.com/o/p/_git/r")]),
+            "GitHub",
+        ),
+        // Git reads this one's host as evil.test.
+        (
+            json!([repo_plan("https://github.com\\@evil.test/acme/widget")]),
+            "GitHub",
+        ),
+        (json!([repo_plan("https://github.com/acme/..")]), "GitHub"),
+        (
+            json!([
+                repo_plan(WIDGET),
+                repo_plan("git@github.com:acme/missing.git")
+            ]),
+            "can't be reached",
+        ),
+        (
+            json!([
+                repo_plan(WIDGET),
+                repo_plan("https://github.com/Acme/Widget")
+            ]),
+            "twice",
+        ),
+    ] {
+        let (status, body) = shaping.accept_now(repos).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].as_str().unwrap().contains(why), "{body}");
+    }
+    assert_eq!(shaping.counts().await, (0, 0));
+}
+
+#[tokio::test]
+async fn a_new_repo_never_takes_over_a_folder_that_is_already_there() {
+    let shaping = shaping("Refunds take days.").await;
+    shaping.write_doc("# Problem");
+    let folder = shaping._workspaces.path().join(".repos/acme-widget");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (status, body) = shaping.accept_now(json!([repo_plan(WIDGET)])).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("already exists"));
+    assert_eq!(shaping.counts().await, (0, 0));
+}
+
+#[tokio::test]
+async fn a_line_takes_a_plan_only_when_it_builds_in_every_repo() {
+    let shaping = shaping("Refunds take days.").await;
+    let api_repo = add_repo_named(&shaping.api, "api").await;
+    let (status, body) = shaping
+        .api
+        .core(
+            "set_factory_lines",
+            json!({ "lines": [{
+                "id": "main",
+                "name": "Main",
+                "priority": "high",
+                "repos": [api_repo],
+                "harness": "claude",
+                "merge": "ask",
+                "inFlight": { "limit": 1, "mode": "hold" },
+            }] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    shaping.write_doc("# Problem");
+    let review = shaping.plan().await;
+    assert_eq!(
+        review["lines"],
+        json!([
+            { "id": "_default", "name": "Default", "repos": null },
+            { "id": "main", "name": "Main", "repos": ["acme/api"] },
+        ])
+    );
+    let api_plan = plain_plan("git@github.com:acme/api.git");
+    let (status, body) = shaping
+        .accept(
+            &review["hash"],
+            "main",
+            json!([api_plan, repo_plan(WIDGET)]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(shaping.counts().await, (1, 0));
+
+    let (status, body) = shaping
+        .accept(&review["hash"], "main", json!([api_plan]))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let priority: i32 = sqlx::query_scalar("SELECT priority FROM factory_runs")
+        .fetch_one(shaping.api.db())
+        .await
+        .unwrap();
+    assert_eq!(priority, 1);
+}
+
+#[tokio::test]
+async fn a_plan_is_built_once_at_a_time_in_each_repo() {
+    let shaping = shaping("Refunds take days.").await;
+    shaping.write_doc("# Problem");
+    let (status, body) = shaping.accept_now(json!([repo_plan(WIDGET)])).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // The second repo isn't queued either.
+    let (status, body) = shaping
+        .accept_now(json!([
+            repo_plan("git@github.com:acme/api.git"),
+            plain_plan(WIDGET)
+        ]))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(shaping.counts().await, (1, 1));
+}
+
+#[tokio::test]
+async fn a_plan_file_that_isnt_a_plan_says_so_and_names_no_repos() {
+    let shaping = shaping("Refunds take days.").await;
+    assert_eq!(
+        shaping.plan().await["problem"],
+        "there is no requirements doc yet"
+    );
+    shaping.write_doc("# Problem");
+    shaping.write_plan("not json");
+    let review = shaping.plan().await;
+    assert!(
+        review["problem"].as_str().unwrap().contains("isn't a plan"),
+        "{review}"
+    );
+    assert_eq!(review["repos"], json!([]));
+    assert_eq!(review["title"], "Faster refunds");
+}
+
+#[tokio::test]
+async fn a_clone_url_with_a_password_is_refused_without_repeating_it() {
+    let shaping = shaping("Refunds take days.").await;
+    shaping.write_doc("# Problem");
+    let url = "https://x-access-token:hunter2@github.com/acme/widget";
+    let (status, body) = shaping.accept_now(json!([repo_plan(url)])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!body.to_string().contains("hunter2"), "{body}");
+    assert_eq!(shaping.counts().await, (0, 0));
+}
+
+#[tokio::test]
+async fn build_notes_for_a_repo_yarvis_already_has_are_refused_not_dropped() {
+    let shaping = shaping("Refunds take days.").await;
+    add_repo_named(&shaping.api, "widget").await;
+    shaping.write_doc("# Problem");
+    let (status, body) = shaping.accept_now(json!([repo_plan(WIDGET)])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("keeps its own"));
+    assert_eq!(shaping.counts().await, (1, 0));
+}
+
+#[tokio::test]
+async fn a_plan_too_big_to_build_says_so_in_the_review() {
+    let shaping = shaping("Refunds take days.").await;
+    let repos: Vec<Value> = (0..11)
+        .map(|n| repo_plan(&format!("git@github.com:acme/r{n}.git")))
+        .collect();
+    shaping.write_doc("# Problem");
+    shaping.write_plan(&plan(json!(repos)));
+    let review = shaping.plan().await;
+    assert_eq!(review["repos"].as_array().unwrap().len(), 11);
+    assert!(review["problem"].as_str().unwrap().contains("10 repos"));
+
+    shaping.write_doc(&"x".repeat(65_537));
+    let review = shaping.plan().await;
+    assert!(review["problem"].as_str().unwrap().contains("shorten it"));
+    let (status, body) = shaping.accept_now(json!([repo_plan(WIDGET)])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(shaping.counts().await, (0, 0));
+}
+
+#[tokio::test]
+async fn a_finished_run_has_no_plan_to_accept() {
+    let shaping = shaping("Refunds take days.").await;
+    shaping.write_doc("# Problem");
+    let hash = shaping.plan().await["hash"].clone();
+    sqlx::query("UPDATE factory_shaping_runs SET status = 'done'")
+        .execute(shaping.api.db())
+        .await
+        .unwrap();
+    let (status, _) = shaping
+        .accept(&hash, "_default", json!([repo_plan(WIDGET)]))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(shaping.counts().await, (0, 0));
+}
+
+#[tokio::test]
+async fn an_accepted_plan_reaches_its_planner_with_the_criteria_to_keep() {
+    let shaping = shaping("Refunds take days.").await;
+    shaping.write_doc("# Problem");
+    let (status, body) = shaping.accept_now(json!([repo_plan(WIDGET)])).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    tick(&shaping.api.state).await.unwrap();
+    // The planning workspace fails to clone offline, but keeps its brief.
+    let brief: String = sqlx::query_scalar(
+        "SELECT w.pending_issue_prompt FROM factory_runs f
+         JOIN workspaces w ON w.id = f.planning_workspace_id",
+    )
+    .fetch_one(shaping.api.db())
+    .await
+    .unwrap();
+    assert!(brief.contains("The accepted criteria"), "{brief}");
+    assert!(brief.contains("1. Refunds post the same day"), "{brief}");
+    assert!(brief.contains("may cover several repos"), "{brief}");
+    assert!(!brief.contains("Write acceptance criteria"), "{brief}");
+}
+
+#[tokio::test]
+async fn the_review_finds_a_registered_repo_however_its_url_is_written() {
+    let shaping = shaping("Refunds take days.").await;
+    add_repo_named(&shaping.api, "widget").await;
+    shaping.write_doc("# Problem");
+    shaping.write_plan(&plan(json!([
+        plain_plan("https://github.com/acme/widget/"),
+        plain_plan("https://someone@github.com/acme/widget.git"),
+        plain_plan("https://github.com/jane_acme/tool"),
+    ])));
+    let review = shaping.plan().await;
+    assert_eq!(review["repos"][0]["registered"], "acme/widget");
+    // Accepting would refuse this one, so the page has to let the user fix it.
+    assert_eq!(review["repos"][1]["registered"], Value::Null);
+    let repos = json!([
+        plain_plan("https://github.com/jane_acme/tool"),
+        plain_plan("https://someone@github.com/acme/widget.git"),
+    ]);
+    let (status, body) = shaping.accept_now(repos).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("repo 2's clone URL"),
+        "{body}"
+    );
 }

@@ -236,6 +236,8 @@ export interface FactoryRun {
   refineNotes: string | null;
   /** Who let the criteria through gate A; null before it. */
   gateAPassedBy: "user" | "auto" | "auto_after_checker" | null;
+  /** The criteria came with a shaped plan the user accepted. */
+  criteriaAccepted?: boolean;
   /** Refine said the ticket is too big for one PR. */
   tooBig: boolean;
   priority: number;

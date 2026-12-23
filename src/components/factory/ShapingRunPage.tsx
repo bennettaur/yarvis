@@ -14,6 +14,7 @@ import ConfirmDialog from "../review/ConfirmDialog";
 import TerminalPanel from "../TerminalPanel";
 import { agentSessionId } from "../workspaces/agentTab";
 import { errorText } from "./board";
+import PlanReviewPanel from "./PlanReviewPanel";
 
 /** The session writes the doc as it goes, so the page keeps up with it. */
 const POLL_MS = 4_000;
@@ -180,14 +181,17 @@ export default function ShapingRunPage({
   runId,
   onBack,
   onOpenWorkspace,
+  onOpenBuild,
 }: {
   runId: string;
   onBack: () => void;
   onOpenWorkspace: (workspaceId: string) => void;
+  onOpenBuild: (factoryRunId: string) => void;
 }) {
   const res = useCachedResource(SHAPING_CACHE_KEYS.run(runId), () => getShapingRun(runId));
   const [finishing, setFinishing] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const { refresh } = res;
   const run = res.data?.run;
   const active = run?.status === "active";
@@ -200,6 +204,7 @@ export default function ShapingRunPage({
 
   const ending = run?.workspaceStatus === "archiving";
   const { workspaceId } = run ?? {};
+  const builds = res.data?.builds ?? [];
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
@@ -213,6 +218,17 @@ export default function ShapingRunPage({
         {active && workspaceId ? (
           <button type="button" className={BUTTON} onClick={() => onOpenWorkspace(workspaceId)}>
             Open workspace
+          </button>
+        ) : null}
+        {active && !ending && !reviewing ? (
+          <button
+            type="button"
+            className={BUTTON}
+            disabled={editing || res.data?.doc.content == null}
+            title={editing ? "Save or cancel your edit first" : undefined}
+            onClick={() => setReviewing(true)}
+          >
+            Build it
           </button>
         ) : null}
         {active ? (
@@ -233,7 +249,31 @@ export default function ShapingRunPage({
           {run.workspaceError}
         </p>
       ) : null}
-      {run && res.data ? (
+      {builds.length > 0 ? (
+        <section aria-label="Builds" className="flex flex-wrap items-center gap-2 text-xs">
+          <h2 className="font-medium text-zinc-100">Builds</h2>
+          {builds.map((build) => (
+            <button
+              key={build.id}
+              type="button"
+              className={BUTTON}
+              onClick={() => onOpenBuild(build.id)}
+            >
+              {build.repo}: {build.status.replace("_", " ")}
+            </button>
+          ))}
+        </section>
+      ) : null}
+      {active && reviewing ? (
+        <PlanReviewPanel
+          runId={runId}
+          onClose={() => setReviewing(false)}
+          onAccepted={async () => {
+            await refresh();
+            setReviewing(false);
+          }}
+        />
+      ) : run && res.data ? (
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden rounded-xl border border-zinc-800 lg:grid-cols-2">
           {active ? (
             <div className="min-h-0 border-zinc-800 border-b lg:border-r lg:border-b-0">
