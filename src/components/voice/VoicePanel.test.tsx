@@ -254,6 +254,13 @@ describe("Voices section", () => {
           () => !mounted.host.textContent?.includes("Stop clip"),
           "the Stop clip button to go",
         );
+        // Recording starts after the clip stops, and needs the fake microphone until then.
+        if (action === "Record clip") {
+          await waitFor(
+            () => mounted.host.textContent?.includes("Stop recording") ?? false,
+            "the recording to start",
+          );
+        }
       } finally {
         mic.restore();
         audio.restore();

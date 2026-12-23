@@ -112,6 +112,8 @@ export interface Repo {
   envPath: string | null;
   /** Minutes until a filled file is removed; null keeps it until archive. */
   envTtlMinutes: number | null;
+  /** Factory PRs are approved only with a security key's signature. */
+  requireSignedApproval: boolean;
   createdAt: string;
   updatedAt: string;
 }

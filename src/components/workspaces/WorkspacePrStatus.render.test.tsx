@@ -82,6 +82,7 @@ const repo: WorkspaceRepoDetail = {
     envTemplate: null,
     envPath: null,
     envTtlMinutes: null,
+    requireSignedApproval: false,
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
   },

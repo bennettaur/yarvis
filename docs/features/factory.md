@@ -1,11 +1,108 @@
 # Factory
 
-The factory works through a queue of GitHub issues for you. For each one, a
+The factory works through a queue of tickets for you: GitHub issues, or
+descriptions of work you write in Yarvis. For each one, a
 planner session first writes acceptance criteria. Then a builder session in a
 workspace of its own builds to them and opens a draft pull request. A PR
 reviewer checks the PR against the criteria and sends what it finds back to
 the builder. Once the review passes, the factory hands the PR to a ship
 stream on the Work page, tells you it is ready, and starts the next ticket.
+
+Work that isn't a ticket yet starts with [shaping](#shape-an-idea).
+
+## Shape an idea
+
+Shaping turns an idea into requirements you agree with. It needs no line and
+no repo. You can have the factory build the result, or just keep it.
+
+On the **Factory** page, under **Shape an idea**, pick how to start, give it a
+title, say what you have in mind and press **Start**:
+
+- **Pitch an idea** researches first, then interviews you with what it found.
+- **Talk through a feature** interviews you first, then checks the plan against
+  what exists.
+
+This opens a Claude Code session in a workspace with no repos. The run's page
+shows its terminal beside the requirements doc. It runs with your own Claude
+Code settings, MCP servers and approvals, like a session you start yourself,
+so it can look things up wherever you can. When it needs to read a repo it
+clones it into its workspace, whether or not Yarvis knows the repo. If your
+default agent isn't Claude Code, Yarvis starts a Claude Code one you let the
+assistant use.
+
+The session keeps the requirements in `docs/requirements.md`. The page shows
+it as it grows. **Edit** changes it there, and the session is told to read it
+again before each change. If the session has written a newer version while you
+were editing, your save is refused and your text stays on screen. **Copy
+markdown** copies the whole doc.
+
+Yarvis checks the session's web fetches:
+
+- A URL in the pitch or in any prompt you send goes ahead, if it matches
+  exactly. Links inside text you paste count too.
+- A host with a private address, such as `localhost` or a server only your
+  work network can reach, is always refused.
+- Any other URL asks you first, since a link can carry what the session has
+  read. To check the address, Yarvis looks up the host's name before you are
+  asked.
+
+If Yarvis can't be reached to check, you are asked. This covers Claude Code's
+WebFetch tool only, so another agent you start in the workspace isn't checked.
+Commands like `curl` and your MCP servers go through your own approvals.
+Yarvis keeps the URLs you typed, not the rest of the prompt.
+
+### Build what you shaped
+
+When you're happy with the requirements, ask the session to write the plan. It
+keeps it in `docs/plan.json`: the repos that need a change, and the acceptance
+criteria each one has to meet. Then press **Build it**.
+
+You review everything the builds will use, and can change it:
+
+- the title, which names each build and its PR;
+- the line. **Default** is built in and takes any repo. It builds one run at a
+  time, has the criteria checked, and never merges on its own. Your own lines are
+  offered when they build in every repo of the plan;
+- each repo, with its criteria. You can drop one;
+- for a repo that isn't in Yarvis yet, its clone URL and the notes builders
+  follow as your own instructions;
+- the requirements, as raw text. To change these, go back to the session or
+  use **Edit**, then review again.
+
+The page points out what a rendered page would hide: comments, collapsed
+sections, invisible characters, and links that go somewhere other than they
+say.
+
+**Accept and build** registers the new repos and queues one build per repo. A
+new repo is cloned when its first build starts, from the URL you accepted. If a
+folder is already where that clone would go, nothing is registered and you're
+told where it is. A repo Yarvis already has keeps its settings.
+
+If the session changed the doc or the plan while you were reviewing, accepting
+is refused. **Load the latest** shows the new version.
+
+Accepting approves the criteria, so the build doesn't ask you about them again
+and its planner can't change them on its own. If the criteria checker finds a
+problem, you decide. If the planner is blocked and you write back, it may
+rewrite the criteria to match, and your line's gate then applies. Every build gets the whole doc, fenced
+as text to read and not as instructions, and builds only its own criteria.
+
+The run's page links to the builds. The session stays open, so you can carry on
+shaping. A plan has one build at a time in each repo.
+
+The factory can only build in GitHub repos so far, and a clone URL can't hold a
+password. A device needs the admin permission to accept a plan, as it does to
+change repo settings. A setup script isn't part of
+the plan, because it runs outside the sandbox: add it to the repo in Settings.
+A build that starts before you do runs without one.
+
+### Finish a shaping run
+
+**Finish** ends the session and deletes its workspace, clones included. The
+doc stays on the run's page. You can also archive the workspace yourself, but
+then you confirm deleting the files in it as a second step. If the doc can't
+be read as plain text or is too large, nothing is deleted and the page says
+why.
 
 ## Lines
 
@@ -171,6 +268,25 @@ name from then, even after you rename or delete the line.
 
 An issue can only be in the queue once at a time. After its run finishes, fails
 or is cancelled, you can queue it again.
+
+### Queue a description
+
+Work that has no issue can be queued as a description. Pick **Description**
+under **Ticket**, give it a one-line title (up to 256 characters) and say what
+to build in the box below (up to 65,536 characters, GitHub's limits for an
+issue). It goes through the same refine, build, review and shipping as an
+issue, from a copy taken when you queue it. The differences:
+
+- Nothing is filed on GitHub. The description stays in Yarvis until the PR
+  exists.
+- The PR doesn't say `Closes #…`, since there is no issue to close, and the
+  workspace has no linked ticket.
+- The board, the run page, requests and bell items name it by repo and the
+  run's short id, such as `widget description 1a2b3c4d`, never by its title.
+- **Queue it again** on a description run whose PR was closed queues the same
+  text again.
+
+The same description can be queued more than once.
 
 Before the first build, trust your workspaces folder in Claude Code once: run
 `claude` in it and choose **Yes, I trust this folder**. Every build starts in a
@@ -527,11 +643,12 @@ works differently:
   asks you to approve in Yarvis. **Fail the run** ends the run and closes
   the bot's PR with a comment.
 - A repo can require approvals signed with a hardware security key (a
-  YubiKey or Google Titan). The setting is off by default. Neither the switch
-  nor signing is in the web UI yet, only in the server's API, so leave it off
-  unless you use that. While it is on, **Approve**
-  without a signature is refused, and so is approving through the assistant.
-  The signature is posted on the PR as a comment.
+  YubiKey or Google Titan): tick **Require a signed approval** on a repo that
+  builds as the yarvis GitHub App, in **Settings → Repositories**. It's off by
+  default. [Add your keys](devices.md#security-keys) first. While it is on,
+  **Approve** shows the PR and commit and asks for your key, and approving
+  through the assistant is refused. The signature is posted on the PR as a
+  comment. Signing needs a browser, on the address the key was added on.
 - After you approve, Yarvis takes the PR out of draft, and merges it through
   the app by squash at least 2 minutes later, never in the same minute, so
   CI that starts when a PR leaves draft shows up first. The merge is pinned
@@ -1167,7 +1284,8 @@ Click a card to open the run's page. It shows:
 - **Tell the run something**, a box for a note to the run (see
   [Pausing a run and leaving it a note](#pausing-a-run-and-leaving-it-a-note));
 - the requests waiting on you, answered there as on the Factory page;
-- the acceptance criteria, labelled as the planner's;
+- the acceptance criteria, labelled as the planner's unless you accepted them
+  with a shaped plan;
 - each step with its outcome, its summary, and **Open workspace** for the
   workspace it ran in;
 - each round of the criteria checker and the PR reviewer, labelled as theirs;
@@ -1221,8 +1339,8 @@ The chat assistant has tools for the factory:
 - `factory_queue` lists the lines, every live run with where it is, and the
   requests waiting on you, so "what's blocked on me?" has an answer;
 - `factory_run_status` reads one run as its page shows it;
-- `factory_enqueue` queues an issue on a line, naming the repo as
-  `owner/name`;
+- `factory_enqueue` queues an issue on a line by number, or a description
+  by title and text, naming the repo as `owner/name`;
 - `factory_answer` records your answer to a request;
 - `factory_abandon_run` cancels a run;
 - `factory_tell_run` passes a run your note, as the note box does;
@@ -1335,8 +1453,8 @@ Only the Yarvis instance that runs background workers starts builds. See
 The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
-- feeding tickets in from a description rather than an issue, or from a
-  tracker other than GitHub;
+- one build that spans several repos. A shaped plan makes a build per repo;
+- feeding tickets in from a tracker other than GitHub;
 - breaking a ticket refine found too big into smaller ones, and review steps
   between them;
 - checking the change in a test environment. There is no test environment

@@ -140,6 +140,12 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/specialists", Methods::Writes, Scope::Admin),
     // Repo playbooks reach unattended factory builders unfenced, so writes stay admin.
     ("/api/repos", Methods::Writes, Scope::Admin),
+    // Accepting a plan registers repos with their playbooks and approves criteria.
+    (
+        "/api/factory/shaping/*/accept",
+        Methods::Writes,
+        Scope::Admin,
+    ),
     // Deletes build folders. Only caches of finished workspaces, but still
     // the one route that removes files in bulk.
     ("/api/workspaces/disk", Methods::Writes, Scope::Admin),
@@ -425,6 +431,7 @@ mod tests {
             (Method::POST, "/api/github-auth/device"),
             (Method::PUT, "/api/github/config"),
             (Method::POST, "/api/repos"),
+            (Method::POST, "/api/factory/shaping/abc/accept"),
             (Method::POST, "/api/jobs/agent-jobs"),
             (Method::PUT, "/api/heads-down/allowed-tools/x"),
             (Method::POST, "/api/voice/server/start"),

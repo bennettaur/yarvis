@@ -108,6 +108,7 @@ describe("repoPrRef", () => {
     envTemplate: null,
     envPath: null,
     envTtlMinutes: null,
+    requireSignedApproval: false,
     createdAt: "",
     updatedAt: "",
   };

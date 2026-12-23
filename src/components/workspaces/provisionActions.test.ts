@@ -41,6 +41,7 @@ function repo(status: WorkspaceRepoStatus, name = "widget"): WorkspaceRepoDetail
       envTemplate: null,
       envPath: null,
       envTtlMinutes: null,
+      requireSignedApproval: false,
       createdAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
     },

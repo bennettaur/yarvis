@@ -54,7 +54,7 @@ async fn relay_turn_detector(mut socket: WebSocket, state: AppState) {
 }
 
 /// Connects to the turn detector this server started, wherever it listens.
-async fn connect_turn_detector(state: &AppState) -> Result<UpstreamSocket, String> {
+pub(crate) async fn connect_turn_detector(state: &AppState) -> Result<UpstreamSocket, String> {
     let url =
         super::processes::turn_detector_upstream(state).ok_or("the turn detector isn't running")?;
     // Only ever a loopback address the detector reported; never somewhere else.
@@ -83,7 +83,7 @@ fn is_loopback_ws(url: &str) -> bool {
         })
 }
 
-type UpstreamSocket =
+pub(crate) type UpstreamSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// Relays frames both ways until either side closes or the device is revoked.
