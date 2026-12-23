@@ -235,10 +235,11 @@ final class ReviewPrBarModel {
     // MARK: The PR's workspace
 
     func lookUpWorkspace() {
-        guard !workspaceLookedUp, let ref = source?.ref else { return }
+        guard let ref = source?.ref else { return }
         Task { [client] in
-            let found = try? await client.workspaceForPr(ref)
-            linkedWorkspace = found
+            // Read each time the bar appears, since a workspace may have been
+            // started or archived since. A failed read keeps the last answer.
+            do { linkedWorkspace = try await client.workspaceForPr(ref) } catch {}
             workspaceLookedUp = true
         }
     }

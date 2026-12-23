@@ -140,6 +140,7 @@ const HIGH_RISK_PATHS: PathRule[] = [
  */
 const ASSESSED_PATHS: PathRule[] = [
   { pattern: /^\.github\//, reason: "CI or repo config, which runs with the repo's secrets" },
+  { pattern: /^scripts\/affected-/, reason: "which tests CI runs" },
   { pattern: /^lefthook\.yml$/, reason: "git hooks" },
   {
     pattern: /^(mise\.toml|vite\.config\.ts|biome\.json)$/,

@@ -11,6 +11,7 @@ import {
   openTab,
   parseLayout,
   pruneTabs,
+  rehomeSessions,
   reorderInGroup,
   saveLayout,
   serializeLayout,
@@ -24,6 +25,13 @@ const diff = (path: string, prId = "a", revealLine?: number): TabSpec =>
   revealLine === undefined
     ? { kind: "diff", prId, path }
     : { kind: "diff", prId, path, revealLine };
+
+const session = (prId = "a", sessionWorkspaceId = "w1"): TabSpec => ({
+  kind: "session",
+  prId,
+  sessionWorkspaceId,
+  workspaceName: "Parser tabs",
+});
 
 const ids = (layout: TabLayout, group = 0) => layout.groups[group]!.tabs.map(tabId);
 const open = (...specs: TabSpec[]) =>
@@ -108,6 +116,35 @@ describe("openTab", () => {
     expect(ids(layout)).toEqual(["description:b", "claude"]);
     expect(layout.groups[0]!.tabs[1]).toEqual({ kind: "claude", prId: "b" });
     expect(ids(pruneTabs(layout, new Set()))).toEqual([]);
+  });
+
+  it("keeps one session tab per Yarvis workspace, owned by the PR it was last opened from", () => {
+    const layout = open(session("a"), desc("b"), session("b"));
+    expect(ids(layout)).toEqual(["description:b", "session:w1"]);
+    expect(activeTab(layout)?.prId).toBe("b");
+    expect(ids(openTab(layout, session("b", "w2")))).toEqual([
+      "description:b",
+      "session:w1",
+      "session:w2",
+    ]);
+  });
+
+  it("holds a removed PR's session tab until its workspace is looked up, unless no PR is left", () => {
+    const layout = open(desc("b"), session("a"));
+    expect(ids(pruneTabs(layout, new Set(["b"])))).toEqual(["description:b", "session:w1"]);
+    expect(ids(pruneTabs(layout, new Set()))).toEqual([]);
+  });
+
+  it("moves an orphaned session tab to the first PR on its workspace and leaves the rest", () => {
+    const layout = rehomeSessions(
+      open(session("a", "w1"), session("a", "w2"), session("b", "w3")),
+      [
+        { prId: "b", workspaceId: null },
+        { prId: "c", workspaceId: "w1" },
+        { prId: "d", workspaceId: "w1" },
+      ],
+    );
+    expect(layout.groups[0]!.tabs).toEqual([session("c", "w1"), session("b", "w3")]);
   });
 
   it("keeps one Claude tab for the workspace, whichever PR opens it", () => {
@@ -295,6 +332,25 @@ describe("persistence", () => {
     expect(ids(layout, 1)).toEqual(["diff:a:y"]);
     expect(layout.groups[1]?.activeId).toBe("diff:a:y");
     expect(layout.groups.map((g) => g.key)).toEqual(["a", "b"]);
+  });
+
+  it("brings a session tab back, and drops one that names no workspace", () => {
+    const loaded = parseLayout(serializeLayout(open(desc(), session())));
+    expect(loaded.groups[0]!.tabs).toEqual([desc(), session()]);
+    const damaged = parseLayout(
+      JSON.stringify({
+        groups: [
+          {
+            tabs: [
+              { kind: "session", prId: "a" },
+              { kind: "session", prId: "a", sessionWorkspaceId: "w1" },
+              desc(),
+            ],
+          },
+        ],
+      }),
+    );
+    expect(ids(damaged)).toEqual(["description:a"]);
   });
 
   it("keeps interdiff and commit tabs, with the commit they name, and drops malformed ones", () => {

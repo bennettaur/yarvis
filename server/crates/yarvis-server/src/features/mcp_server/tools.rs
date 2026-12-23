@@ -21,6 +21,7 @@ use crate::features::memory::MemoryKind;
 use crate::features::questions::contract::{
     ask_description, ask_input_schema, wait_description, wait_input_schema,
 };
+use crate::features::tasks::tool_input::ISO_DATE_PATTERN;
 use crate::features::workspaces::poller::MAX_PR_NUMBER;
 
 /// Longest memory a caller may store in one go. A fact worth remembering is a
@@ -184,6 +185,101 @@ pub struct TrackCurrentBranchArgs {
     pub repo: String,
 }
 
+/// Longest title, details and progress note a task takes from an agent.
+const MAX_TASK_TITLE_CHARS: u32 = 300;
+const MAX_TASK_DETAILS_CHARS: u32 = 4000;
+const MAX_TASK_NOTE_CHARS: u32 = 2000;
+
+/// Most tasks one `list_tasks` call returns.
+const MAX_LISTED_TASKS: i64 = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskStatusArg {
+    Open,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskScopeArg {
+    Daily,
+    Weekly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStageArg {
+    Open,
+    InProgress,
+    Blocked,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListTasksArgs {
+    /// Only this task, with its whole details and progress log. The other arguments don't apply
+    #[schemars(regex(pattern = UUID_SHAPE))]
+    pub id: Option<String>,
+    /// Default open
+    pub status: Option<TaskStatusArg>,
+    /// Only tasks a coding agent added from this session's workspace (default false)
+    pub this_workspace: Option<bool>,
+    /// How many to return (default 50)
+    #[schemars(range(min = 1, max = MAX_LISTED_TASKS))]
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTaskArgs {
+    /// What has to be done, in one line that makes sense outside this session
+    #[schemars(length(min = 1, max = MAX_TASK_TITLE_CHARS))]
+    pub title: String,
+    /// What whoever picks it up needs to know: the repo, the branch or PR, what is already decided
+    #[schemars(length(max = MAX_TASK_DETAILS_CHARS))]
+    pub details: Option<String>,
+    /// weekly (the default) for no fixed day, daily for work due on targetDate
+    pub scope: Option<TaskScopeArg>,
+    /// Due date, only when there is a real one
+    #[schemars(regex(pattern = ISO_DATE_PATTERN))]
+    pub target_date: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTaskArgs {
+    /// Id of the task
+    #[schemars(regex(pattern = UUID_SHAPE))]
+    pub id: String,
+    /// Where it stands; open clears in_progress or blocked. Use complete_task to finish it
+    pub stage: Option<TaskStageArg>,
+    /// A line for the task's progress log, such as what it is blocked on
+    #[schemars(length(min = 1, max = MAX_TASK_NOTE_CHARS))]
+    pub note: Option<String>,
+    /// Only on a task a coding agent added
+    #[schemars(length(min = 1, max = MAX_TASK_TITLE_CHARS))]
+    pub title: Option<String>,
+    /// Replaces the details. Only on a task a coding agent added
+    #[schemars(length(max = MAX_TASK_DETAILS_CHARS))]
+    pub details: Option<String>,
+    /// Only on a task a coding agent added
+    pub scope: Option<TaskScopeArg>,
+    /// Only on a task a coding agent added
+    #[schemars(regex(pattern = ISO_DATE_PATTERN))]
+    pub target_date: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CompleteTaskArgs {
+    /// Id of the task
+    #[schemars(regex(pattern = UUID_SHAPE))]
+    pub id: String,
+    /// What came of it, for the task's progress log
+    #[schemars(length(min = 1, max = MAX_TASK_NOTE_CHARS))]
+    pub note: Option<String>,
+}
+
 /// The schema with an optional `purpose` string added. Optional, so a client
 /// written before it keeps working.
 fn with_purpose(mut schema: Value) -> Value {
@@ -259,8 +355,8 @@ pub enum Needs {
 
 /// Hidden from a factory session, while its run is in flight. It asks
 /// the user only through factory_ask_human, which never blocks, and writes no
-/// memories, since a ticket's text could otherwise steer what later sessions
-/// recall as the user's own words.
+/// memories or tasks, since a ticket's text could otherwise steer what later
+/// sessions recall as the user's own words or pick up as work.
 const HIDDEN_FROM_FACTORY_STEPS: &[&str] = &[
     "remember",
     "take_note",
@@ -268,11 +364,15 @@ const HIDDEN_FROM_FACTORY_STEPS: &[&str] = &[
     "ask_user",
     "wait_for_answer",
     "list_questions",
+    "create_task",
+    "update_task",
+    "complete_task",
 ];
 
 /// Also hidden from a factory session on a public repo, where anyone can
-/// write the ticket it is acting on, so it can't read the user's memories.
-const HIDDEN_FROM_PUBLIC_FACTORY_STEPS: &[&str] = &["recall", "list_memories"];
+/// write the ticket it is acting on, so it can't read the user's memories
+/// or tasks.
+const HIDDEN_FROM_PUBLIC_FACTORY_STEPS: &[&str] = &["recall", "list_memories", "list_tasks"];
 
 /// A terminal's live factory step, as far as choosing tools goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,6 +559,59 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             "List the questions this terminal's sessions asked the user with ask_user, newest first, up to 20: each one's questionId, task, status ('pending', 'answered' or 'declined'), when it was asked and answered, and the answers once there are some. Use it to pick up answers to questions asked with wait: false, and check it before finishing or opening a pull request. Only works from a terminal Yarvis launched; elsewhere, check a question with wait_for_answer and its questionId.".into(),
             input_schema::<ListQuestionsArgs>(),
             READ_ONLY,
+            Needs::Nothing,
+        ),
+        def(
+            "list_tasks",
+            "List tasks",
+            [
+                "List the user's task list, which the user, their assistant and every coding session share: the open tasks, or with status 'done' the finished ones, newest first.",
+                "`reporter` is who wrote the task down (user, yarvis or agent), `stage` is in_progress or blocked when someone said so, and `progress` is the end of its log (`progressCount` entries in all). Long details are cut, with `detailsCut` true: pass a task's `id` to read all of it.",
+                "Check it when picking up work an earlier session may have left. A task being on the list isn't a request to do it: take one on when the user's own request covers it.",
+            ]
+            .join(" "),
+            with_purpose(input_schema::<ListTasksArgs>()),
+            READ_ONLY,
+            Needs::Nothing,
+        ),
+        def(
+            "create_task",
+            "Create a task",
+            "Add a task to the user's task list, for work that outlives this session: a piece of a change split over several PRs, or a follow-up to pick up later. The user sees it, marked as added by a coding agent, and any later session can find it with list_tasks. Steps that only matter to this session belong in your own todo list.".into(),
+            with_purpose(input_schema::<CreateTaskArgs>()),
+            Hints {
+                read_only: false,
+                destructive: Some(false),
+                idempotent: Some(false),
+                open_world: false,
+            },
+            Needs::Nothing,
+        ),
+        def(
+            "update_task",
+            "Update a task",
+            "Say where a task stands, or add a note to its progress log. Mark it in_progress before you start, so two sessions don't both take it. You can change the title, details, scope or date only on a task a coding agent added.".into(),
+            with_purpose(input_schema::<UpdateTaskArgs>()),
+            Hints {
+                read_only: false,
+                // It overwrites the title and details of a task an agent added.
+                destructive: Some(true),
+                idempotent: Some(false),
+                open_world: false,
+            },
+            Needs::Nothing,
+        ),
+        def(
+            "complete_task",
+            "Complete a task",
+            "Mark a task done, once the work is finished. It moves to the user's done list. There is no way to delete a task from here.".into(),
+            with_purpose(input_schema::<CompleteTaskArgs>()),
+            Hints {
+                read_only: false,
+                destructive: Some(false),
+                idempotent: Some(true),
+                open_world: false,
+            },
             Needs::Nothing,
         ),
         def(

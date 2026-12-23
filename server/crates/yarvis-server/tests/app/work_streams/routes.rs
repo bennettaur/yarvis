@@ -159,10 +159,14 @@ async fn creates_nothing_when_proposing_and_a_stream_with_its_links_on_confirm()
         .call("POST", "/api/work-streams/quick-task", Some(proposal()))
         .await;
     assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(
-        stream["summary"],
-        "Kind: ship. Get it merged once CI is green."
-    );
+    assert_eq!(stream["summary"], "Get it merged once CI is green.");
+    assert_eq!(stream["kind"], "work");
+    assert_eq!(stream["ship"]["repo"], "o/r");
+    assert_eq!(stream["ship"]["number"], 5);
+    assert_eq!(stream["ship"]["stage"], "ci");
+    assert_eq!(stream["nextAction"], "Get CI green");
+    // The user marks a PR safe to ship themselves; confirming a task doesn't.
+    assert_eq!(stream["ship"]["safeToShip"], Value::Null);
     let kinds: Vec<_> = stream["links"]
         .as_array()
         .unwrap()
@@ -170,6 +174,88 @@ async fn creates_nothing_when_proposing_and_a_stream_with_its_links_on_confirm()
         .map(|l| l["kind"].clone())
         .collect();
     assert_eq!(kinds, vec![json!("pr")]);
+}
+
+fn github_pr(url: &str) -> Value {
+    json!({ "ref": { "kind": "pr", "provider": "github", "url": url } })
+}
+
+#[tokio::test]
+async fn refuses_a_second_ship_task_for_a_pr_until_the_first_one_closes() {
+    let api = Api::new().await;
+    let path = "/api/work-streams/quick-task";
+    let (_, first) = api.call("POST", path, Some(proposal())).await;
+    let mut again = proposal();
+    again["links"] = json!([github_pr("https://github.com/O/R/pull/5/files")]);
+    let (status, body) = api.call("POST", path, Some(again.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "Heads-down mode is already shipping O/R#5.");
+    assert_eq!(stream_count(&api).await, 1);
+
+    let id = first["id"].as_str().unwrap();
+    api.call(
+        "PATCH",
+        &format!("/api/work-streams/{id}"),
+        Some(json!({ "status": "dropped" })),
+    )
+    .await;
+    let (status, _) = api.call("POST", path, Some(again)).await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn refuses_a_ship_task_without_exactly_one_github_pr() {
+    let api = Api::new().await;
+    let azure = json!({ "ref": { "kind": "pr", "provider": "azure",
+        "url": "https://dev.azure.com/o/p/_git/r/pullrequest/5" } });
+    let two = json!([
+        github_pr("https://github.com/o/r/pull/5"),
+        github_pr("https://github.com/o/r/pull/6")
+    ]);
+    for (links, expected) in [
+        (json!([]), "needs a link to a GitHub PR"),
+        (json!([azure]), "needs a link to a GitHub PR"),
+        (two, "takes one PR"),
+    ] {
+        let mut body = proposal();
+        body["links"] = links;
+        let (status, answer) = api
+            .call("POST", "/api/work-streams/quick-task", Some(body))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            answer["error"].as_str().unwrap().contains(expected),
+            "{answer}"
+        );
+    }
+    assert_eq!(stream_count(&api).await, 0);
+}
+
+#[tokio::test]
+async fn saves_a_watch_task_as_a_watch_for_its_focus_or_its_title() {
+    let api = Api::new().await;
+    for (focus, condition) in [
+        ("CI passes on o/r#5", "CI passes on o/r#5"),
+        (" ", "Tell me when CI passes"),
+    ] {
+        let mut body = proposal();
+        body["kind"] = json!("watch");
+        body["title"] = json!("Tell me when CI passes");
+        body["focus"] = json!(focus);
+        let (status, stream) = api
+            .call("POST", "/api/work-streams/quick-task", Some(body))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{stream}");
+        assert_eq!(stream["kind"], "watch");
+        assert_eq!(stream["watchCondition"], condition);
+        assert_eq!(stream["watchEveryMinutes"], 60);
+        let expires_at: chrono::DateTime<chrono::Utc> =
+            stream["expiresAt"].as_str().unwrap().parse().unwrap();
+        let days = (expires_at - chrono::Utc::now()).num_minutes() as f64 / 1440.0;
+        assert!((days - 7.0).abs() < 0.1, "{days}");
+        assert_eq!(stream["ship"], Value::Null);
+        assert_eq!(stream["links"].as_array().unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -226,6 +312,8 @@ async fn proposes_without_writing_anything_and_reports_a_failed_model_call() {
     let (status, proposed) = propose_with(&api, ok.clone(), body.clone()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(proposed["title"], "Merge the billing PR");
+    // The model said ship, but there is no PR to ship.
+    assert_eq!(proposed["kind"], "general");
     assert_eq!(stream_count(&api).await, 0);
 
     let (status, _) = propose_with(

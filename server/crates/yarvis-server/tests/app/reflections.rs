@@ -204,6 +204,25 @@ fn two_prs(author: &str) -> [(i64, PrDetail); 2] {
     [(1, detail(author, vec![])), (2, detail(author, vec![]))]
 }
 
+/// Calls one reflection tool over the last week.
+async fn run_tool(api: &Api, name: &str, reflection: ReflectionDeps) -> Value {
+    let tools = family(&ToolDeps::for_metadata(&api.state), reflection);
+    let tool = tools
+        .tools
+        .iter()
+        .find(|t| t.tool.spec().name == name)
+        .unwrap();
+    let context = ToolContext {
+        tool_call_id: "t".into(),
+        messages: Arc::new(Vec::new()),
+        cancel: tokio_util::sync::CancellationToken::new(),
+    };
+    tool.tool
+        .execute(json!({ "days": 7 }), context)
+        .await
+        .unwrap()
+}
+
 // ---- gatherReviewReflection ----
 
 #[tokio::test]
@@ -434,6 +453,52 @@ async fn says_when_feedback_was_cut_or_couldnt_be_read_and_still_gathers_the_res
     assert_eq!(data.unavailable, ["report feedback"]);
 }
 
+#[tokio::test]
+async fn reads_the_drafts_the_user_decided_on_in_the_window() {
+    let api = Api::new().await;
+    let draft = async |title: &str, outcome: Option<&str>, days_ago: i64| {
+        sqlx::query(
+            "INSERT INTO review_drafts
+               (ref_key, source, source_key, label, path, line, head_sha, title, body,
+                edited_body, status, outcome, updated_at)
+             VALUES ('gh:o/r/9', 'verification', $1, 'Tests', 'a.ts', 3, 'abc', $1, 'as drafted',
+                     'my wording', $2, $3, $4)",
+        )
+        .bind(title)
+        .bind(if outcome.is_some() { "posted" } else { "open" })
+        .bind(outcome)
+        .bind(now() - Duration::days(days_ago))
+        .execute(api.db())
+        .await
+        .unwrap();
+    };
+    draft("edited", Some("edited"), 1).await;
+    draft("dropped", Some("dropped"), 2).await;
+    draft("undecided", None, 1).await;
+    draft("last month", Some("dropped"), 30).await;
+
+    let deps = deps(github(two_prs("me"), &[]));
+    let data = gather_review_reflection(&api.state, 7, &deps)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&data.draft_outcomes).unwrap(),
+        json!([
+            { "pr": "o/r#9", "label": "Tests", "path": "a.ts", "line": 3, "title": "edited",
+              "body": "as drafted", "editedBody": "my wording", "outcome": "edited" },
+            { "pr": "o/r#9", "label": "Tests", "path": "a.ts", "line": 3, "title": "dropped",
+              "body": "as drafted", "editedBody": null, "outcome": "dropped" },
+        ])
+    );
+
+    let out = run_tool(&api, "gather_review_reflection", deps).await;
+    let first = &out["draftOutcomes"][0];
+    for key in ["label", "path", "title", "body", "editedBody"] {
+        let text = first[key].as_str().unwrap();
+        assert!(text.starts_with("<reflection-data-"), "{key}: {text}");
+    }
+}
+
 // ---- gatherGenerationReflection ----
 
 #[tokio::test]
@@ -457,6 +522,68 @@ async fn collects_other_peoples_comments_on_merged_prs_and_drops_the_users_and_b
         .collect();
     assert_eq!(comments, [("reviewer", true)]);
     assert!(data.root_causes.is_empty());
+}
+
+#[tokio::test]
+async fn reads_the_root_causes_of_investigations_that_finished_in_the_window() {
+    let api = Api::new().await;
+    let repo: Uuid = sqlx::query_scalar(
+        "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+         VALUES ('widget', 'acme', 'widget', 'https://github.com/acme/widget.git', '/clone')
+         RETURNING id",
+    )
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    let folders = tempfile::tempdir().unwrap();
+    let investigation = async |number: i32, days_ago: i64| {
+        let root = folders.path().join(number.to_string());
+        std::fs::create_dir_all(root.join(".yarvis")).unwrap();
+        let workspace: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces (name, slug, root_path) VALUES ($1, $1, $2) RETURNING id",
+        )
+        .bind(number.to_string())
+        .bind(root.to_str().unwrap())
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO revert_investigations
+               (repo_id, original_number, original_title, original_url, revert_kind, revert_ref,
+                revert_title, revert_url, status, workspace_id, ready_at)
+             VALUES ($1, $2, 'Add x', 'u', 'pr', '15', 'Revert', 'u', 'ready', $3, $4)",
+        )
+        .bind(repo)
+        .bind(number)
+        .bind(workspace)
+        .bind(now() - Duration::days(days_ago))
+        .execute(api.db())
+        .await
+        .unwrap();
+        root.join(".yarvis/root-cause.md")
+    };
+    std::fs::write(investigation(1, 1).await, "No test covered empty input.").unwrap();
+    let secret = folders.path().join("secret");
+    std::fs::write(&secret, "private").unwrap();
+    std::os::unix::fs::symlink(&secret, investigation(2, 2).await).unwrap();
+    std::fs::write(investigation(3, 30).await, "old").unwrap();
+
+    let deps = deps(github([], &[]));
+    let data = gather_generation_reflection(&api.state, 7, &deps)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&data.root_causes).unwrap(),
+        json!([{ "pr": "acme/widget#1", "title": "Add x", "text": "No test covered empty input." }])
+    );
+    assert_eq!(
+        data.unavailable,
+        ["the root cause of acme/widget#2 (its file is gone or unreadable)"]
+    );
+
+    let out = run_tool(&api, "gather_generation_reflection", deps).await;
+    let text = out["rootCauses"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("<reflection-data-"), "{text}");
 }
 
 // ---- the report ----
@@ -559,22 +686,7 @@ async fn fences_what_people_wrote() {
     let reflection = with_report(deps(github(details, &[])), None, report());
     let reflection = with_feedback(reflection, vec![row], false);
 
-    let tools = family(&ToolDeps::for_metadata(&api.state), reflection);
-    let tool = tools
-        .tools
-        .iter()
-        .find(|t| t.tool.spec().name == "gather_review_reflection")
-        .unwrap();
-    let context = ToolContext {
-        tool_call_id: "t".into(),
-        messages: Arc::new(Vec::new()),
-        cancel: tokio_util::sync::CancellationToken::new(),
-    };
-    let out = tool
-        .tool
-        .execute(json!({ "days": 7 }), context)
-        .await
-        .unwrap();
+    let out = run_tool(&api, "gather_review_reflection", reflection).await;
 
     let nonce = out["note"]
         .as_str()

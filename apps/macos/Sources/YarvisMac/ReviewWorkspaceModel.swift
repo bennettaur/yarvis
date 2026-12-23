@@ -55,6 +55,8 @@ final class ReviewWorkspaceModel {
 
     private var progressTasks: [String: Task<Void, Never>] = [:]
     private var pollTask: Task<Void, Never>?
+    /// The lookup deciding where orphaned session tabs go, and the PRs it asked about.
+    private var rehoming: (prIds: [String], task: Task<Void, Never>)?
     private var readGeneration = 0
     private(set) var stopped = false
 
@@ -80,6 +82,7 @@ final class ReviewWorkspaceModel {
     func stop() {
         stopped = true
         pollTask?.cancel()
+        rehoming?.task.cancel()
         progressTasks.values.forEach { $0.cancel() }
         progressTasks = [:]
         bars.values.forEach { $0.stop() }
@@ -149,10 +152,44 @@ final class ReviewWorkspaceModel {
             pendingFocus = nil
             openTab(ReviewTabSpec(kind: focus.tab, prId: focus.prId))
         }
-        if layout.isEmpty, let first = ordered.first {
-            openTab(ReviewTabSpec(kind: .description, prId: first))
-        }
+        openFirstIfEmpty()
+        rehomeSessionTabs(ordered)
         claude.workspaceChanged()
+    }
+
+    private func openFirstIfEmpty() {
+        if layout.isEmpty, let first = orderedPrs.first {
+            openTab(ReviewTabSpec(kind: .description, prId: first.prId))
+        }
+    }
+
+    /// Moves a removed PR's session tab to a remaining PR connected to the same
+    /// Yarvis workspace, or closes it. The session itself isn't touched.
+    private func rehomeSessionTabs(_ prIds: [String]) {
+        // A poll with the same PRs leaves a running lookup to finish.
+        if let rehoming, rehoming.prIds == prIds { return }
+        rehoming?.task.cancel()
+        rehoming = nil
+        guard layout.hasOrphanedSession(keeping: prIds) else { return }
+        let refs = orderedPrs.map { ($0.prId, $0.pr.ref) }
+        rehoming = (prIds, Task { [weak self, client] in
+            let workspaceByPr = await withTaskGroup(of: (String, String?).self) { group in
+                for (prId, ref) in refs {
+                    // A failed lookup counts as not connected. That closes the
+                    // tab at worst, and the session keeps running.
+                    group.addTask { (prId, (try? await client.workspaceForPr(ref))?.id) }
+                }
+                var found: [String: String] = [:]
+                for await (prId, workspaceId) in group { found[prId] = workspaceId }
+                return found
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.rehoming = nil
+            // The user may have closed the tab meanwhile.
+            guard self.layout.hasOrphanedSession(keeping: prIds) else { return }
+            self.layout = self.layout.rehomingSessions(keeping: prIds, workspaceByPr: workspaceByPr)
+            self.openFirstIfEmpty()
+        })
     }
 
     /// One progress stream per PR still cloning, so the nav says what the
@@ -330,7 +367,7 @@ final class ReviewWorkspaceModel {
         }
     }
 
-    /// Removes the PR and its checkout; its tabs close once the workspace reads it gone.
+    /// Removes the PR and its checkout; its tabs close, or move, once the workspace reads it gone.
     func removePr(_ prId: String) async throws {
         try await client.removeReviewPr(workspaceId: id, prId: prId)
         guard !stopped else { return }

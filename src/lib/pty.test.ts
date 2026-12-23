@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { resetCore, stubCore } from "../test/coreApi";
 import { fakeSockets, installFakeSockets } from "../test/fakeSocket";
 import { realPty } from "../test/ptyApi";
 import { waitFor } from "../test/render";
+import type { core as coreCall } from "./core";
 import type { PtyOutput } from "./pty";
 import { saveDeviceToken, signOut } from "./server";
 
@@ -13,6 +15,7 @@ beforeAll(() => {
   saveDeviceToken("tok-pty");
 });
 afterAll(() => {
+  resetCore();
   signOut();
   restore();
 });
@@ -108,6 +111,57 @@ describe("the PTY socket client", () => {
     second.sendJson({ type: "attached", mode: "resume", startOffset: 3, endOffset: 5, exit: null });
     second.sendOutput(3, "de");
     expect(output.map(text)).toEqual(["abc", "de"]);
+    unOutput();
+  });
+
+  /** Attaches to an agent session, then drops the socket as a restarting server does. */
+  async function dropAgentSession(id: string) {
+    const before = fakeSockets().length;
+    const attached = attachPty(id, 80, 24);
+    await waitFor(() => fakeSockets().length === before + 1, "the socket");
+    const socket = fakeSockets()[before];
+    socket?.open();
+    socket?.sendJson({ type: "attached", endOffset: 0 });
+    socket?.sendOutput(0, "");
+    await attached;
+    socket?.serverClose(1006);
+    return before + 1;
+  }
+
+  it("reports an agent session gone after a drop instead of attaching a shell to its id", async () => {
+    const asked: unknown[] = [];
+    stubCore({
+      core: (async (command: string, args?: unknown) => {
+        asked.push([command, args]);
+        return false;
+      }) as typeof coreCall,
+    });
+    let exited = false;
+    const unOutput = await onPtyOutput("ws-claude:gone", () => {});
+    const unExit = await onPtyExit("ws-claude:gone", () => {
+      exited = true;
+    });
+    const sockets = await dropAgentSession("ws-claude:gone");
+    await waitFor(() => exited, "the exit", 3_000);
+    expect(asked).toEqual([["pty_exists", { id: "ws-claude:gone" }]]);
+    expect(fakeSockets().length).toBe(sockets);
+    unOutput();
+    unExit();
+  });
+
+  it("reconnects to an agent session that still runs, asking again when it can't tell", async () => {
+    let asked = 0;
+    stubCore({
+      core: (async () => {
+        asked++;
+        if (asked === 1) throw new Error("the server is restarting");
+        return true;
+      }) as typeof coreCall,
+    });
+    const unOutput = await onPtyOutput("ws-claude:up", () => {});
+    const sockets = await dropAgentSession("ws-claude:up");
+    await waitFor(() => fakeSockets().length === sockets + 1, "the reconnect", 4_000);
+    expect(asked).toBe(2);
     unOutput();
   });
 

@@ -115,6 +115,7 @@ private struct ReviewTabChip: View {
         case .diff: return "±"
         case .sinceFile: return "Δ"
         case .commit: return "●"
+        case .session: return "❯"
         default: return nil
         }
     }

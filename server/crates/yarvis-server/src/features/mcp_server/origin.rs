@@ -40,6 +40,25 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
         .unwrap_or_default()
 }
 
+const MAX_CLIENT_NAME: usize = 40;
+
+/// What the client calls itself: the product in its `User-Agent`, such as
+/// `claude-code` in `claude-code/2.1.0 (cli)`. The endpoint keeps no session,
+/// so the name given in the MCP handshake isn't there on a later call. It is
+/// only the caller's claim, so it is held to a short plain token.
+pub fn client_name(headers: &HeaderMap) -> Option<String> {
+    let product = header(headers, "user-agent")
+        .split(['/', ' '])
+        .next()
+        .unwrap_or_default();
+    let plain = !product.is_empty()
+        && product.len() <= MAX_CLIENT_NAME
+        && product
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    plain.then(|| product.to_string())
+}
+
 /// Which session is asking. The key counts only when the session token
 /// matches it, as on attention ingest: the key decides which workspace's
 /// prompts a question opens and chains with, so a process in one terminal
@@ -111,6 +130,23 @@ mod tests {
                 workspace_id: Some("11111111-1111-1111-1111-111111111111".into()),
             }
         );
+    }
+
+    #[test]
+    fn names_a_client_by_its_user_agent_product() {
+        let named = |agent: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("user-agent", HeaderValue::from_str(agent).unwrap());
+            client_name(&headers)
+        };
+        assert_eq!(
+            named("claude-code/2.1.0 (cli)").as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(named("opencode").as_deref(), Some("opencode"));
+        assert_eq!(named("<script>/1"), None);
+        assert_eq!(named(&"x".repeat(41)), None);
+        assert_eq!(client_name(&HeaderMap::new()), None);
     }
 
     #[test]

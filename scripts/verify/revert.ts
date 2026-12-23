@@ -96,8 +96,7 @@ export interface WorkflowRun {
 
 /**
  * Whether CI passed on a commit, from its runs. A cancelled run says nothing,
- * and GitHub cancels a queued run when a newer push lands, so those are left
- * out rather than read as failures.
+ * so those are left out rather than read as failures.
  */
 export function ciPassed(runs: WorkflowRun[]): boolean | null {
   const decided = runs.filter(
