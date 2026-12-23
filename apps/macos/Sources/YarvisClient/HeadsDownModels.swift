@@ -177,6 +177,8 @@ public struct HeadsDownMessage: Codable, Sendable, Identifiable, Equatable {
     public var body: String
     public var createdAt: String
     public var seenAt: String?
+    /// The work stream it was left on. Only the conversation sends it.
+    public var streamTitle: String?
 }
 
 public struct WorkingHours: Codable, Sendable, Equatable {
@@ -570,6 +572,75 @@ public struct HeadsDownPassMessage: Codable, Sendable, Identifiable, Equatable {
     public var content: String
     public var toolCalls: [ToolActivity]?
     public var createdAt: String
+}
+
+// MARK: - The conversation
+
+/// What Yarvis said in a pass. Its tool calls are only counted: the pass's
+/// transcript has them, under the message with this id.
+public struct HeadsDownYarvisMessage: Codable, Sendable, Identifiable, Equatable {
+    public var id: String
+    public var passId: String
+    /// Empty when the pass only called tools.
+    public var content: String
+    public var createdAt: String
+    public var callCount: Int
+    public var failedCallCount: Int
+    /// Calls whose result never came back, so they may have gone through.
+    public var noResultCallCount: Int
+}
+
+public enum HeadsDownConversationEntry: Decodable, Sendable, Identifiable, Equatable {
+    case userMessage(HeadsDownMessage)
+    case yarvisMessage(HeadsDownYarvisMessage)
+    case question(HeadsDownQuestion)
+    case passEnd(HeadsDownPass)
+    /// A kind this build doesn't know. Its id is its place in the list, so
+    /// each one stays distinct.
+    case unknown(id: String)
+
+    private enum CodingKeys: String, CodingKey { case type, message, question, pass }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .type) {
+        case "user-message": self = .userMessage(try c.decode(HeadsDownMessage.self, forKey: .message))
+        case "yarvis-message": self = .yarvisMessage(try c.decode(HeadsDownYarvisMessage.self, forKey: .message))
+        case "question": self = .question(try c.decode(HeadsDownQuestion.self, forKey: .question))
+        case "pass-end": self = .passEnd(try c.decode(HeadsDownPass.self, forKey: .pass))
+        default: self = .unknown(id: decoder.codingPath.map(\.stringValue).joined(separator: "."))
+        }
+    }
+
+    public var id: String {
+        switch self {
+        case .userMessage(let m): return m.id
+        case .yarvisMessage(let m): return m.id
+        case .question(let q): return q.id
+        case .passEnd(let p): return p.id
+        case .unknown(let id): return id
+        }
+    }
+}
+
+/// What was said across a run's passes.
+public struct HeadsDownConversation: Decodable, Sendable, Equatable {
+    /// The run going now, or the last one. Nil before the first run.
+    public var run: HeadsDownRun?
+    /// Oldest first.
+    public var entries: [HeadsDownConversationEntry]
+    /// The run has more passes than are listed, so its start is left out.
+    public var truncated: Bool
+
+    /// The entries to show beside the live pass. A pass that is retrying has
+    /// already saved its first try, which the live card shows too.
+    public func entries(besideLivePass passId: String?) -> [HeadsDownConversationEntry] {
+        guard let passId else { return entries }
+        return entries.filter {
+            if case .yarvisMessage(let message) = $0 { return message.passId != passId }
+            return true
+        }
+    }
 }
 
 // MARK: - The live stream

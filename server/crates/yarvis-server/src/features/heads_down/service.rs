@@ -416,6 +416,17 @@ pub async fn earlier_stream_comments(
     .await
 }
 
+/// Whether a pass has read a stream comment since `since`.
+pub async fn read_a_comment_since(db: &PgPool, since: Timestamp) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM heads_down_messages
+         WHERE stream_id IS NOT NULL AND seen_at >= $1)",
+    )
+    .bind(since)
+    .fetch_one(db)
+    .await
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteComment {
     Deleted,

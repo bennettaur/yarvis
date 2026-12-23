@@ -124,7 +124,7 @@ impl Core {
     /// Starts a container build's Claude Code in its container, as the
     /// PTY's own child: `container exec` by absolute path, as argv with no
     /// shell, with only the bridge's placeholder environment. The caller
-    /// names only the run; the core checks the workspace is that run's
+    /// names only the build; the core checks the workspace is that build's
     /// container build and builds the command itself.
     ///
     /// The foreground check is weaker for these sessions. The host sees only
@@ -140,11 +140,12 @@ impl Core {
             .pool()
             .map_err(|e| CoreError::Refused(e.to_string()))?;
         let is_its_build: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM factory_runs f JOIN workspaces w ON w.id = f.workspace_id
-                            WHERE f.id = $1 AND f.workspace_id = $2
-                              AND f.builder_isolation = 'container' AND w.code_in_container)",
+            "SELECT EXISTS (SELECT 1 FROM factory_tickets t JOIN workspaces w ON w.id = t.workspace_id
+                            WHERE CASE WHEN t.position = 0 THEN t.run_id ELSE t.id END = $1
+                              AND t.workspace_id = $2
+                              AND t.builder_isolation = 'container' AND w.code_in_container)",
         )
-        .bind(req.run_id)
+        .bind(req.build_key)
         .bind(req.workspace_id)
         .fetch_one(pool)
         .await
@@ -158,7 +159,7 @@ impl Core {
             .ok_or_else(|| CoreError::Refused("`container` isn't installed".into()))?;
         let argv = container_session::claude_argv(
             &program,
-            req.run_id,
+            req.build_key,
             req.workspace_id,
             req.resume,
             AGENT_KICKOFF_INSTRUCTION,
@@ -173,7 +174,7 @@ impl Core {
     /// Refuses a host session in a container build's workspace: its code is
     /// in the container, and a host session would run with the user's tools.
     async fn refuse_container_workspace(&self, workspace_id: &str) -> Result<(), CoreError> {
-        if self.container_run(workspace_id).await?.is_some() {
+        if self.container_build(workspace_id).await?.is_some() {
             return Err(CoreError::Refused(
                 "this build's code lives in its container, so it has no session on this Mac".into(),
             ));
@@ -181,9 +182,9 @@ impl Core {
         Ok(())
     }
 
-    /// For a container build's workspace, `Some` with its run, if one is
-    /// recorded; `None` for any other workspace.
-    async fn container_run(
+    /// For a container build's workspace, `Some` with its build key, if a build
+    /// is recorded; `None` for any other workspace.
+    async fn container_build(
         &self,
         workspace_id: &str,
     ) -> Result<Option<Option<uuid::Uuid>>, CoreError> {
@@ -192,15 +193,16 @@ impl Core {
             .map_err(|_| refused("the workspace id isn't a UUID".into()))?;
         let pool = self.db.pool().map_err(|e| refused(e.to_string()))?;
         let found: Option<(Option<uuid::Uuid>,)> = sqlx::query_as(
-            "SELECT (SELECT f.id FROM factory_runs f WHERE f.workspace_id = w.id
-                     AND f.builder_isolation = 'container' LIMIT 1)
+            "SELECT (SELECT CASE WHEN t.position = 0 THEN t.run_id ELSE t.id END
+                     FROM factory_tickets t WHERE t.workspace_id = w.id
+                     AND t.builder_isolation = 'container' LIMIT 1)
              FROM workspaces w WHERE w.id = $1 AND w.code_in_container",
         )
         .bind(id)
         .fetch_optional(pool)
         .await
         .map_err(|e| refused(e.to_string()))?;
-        Ok(found.map(|(run,)| run))
+        Ok(found.map(|(build,)| build))
     }
 
     /// Ends a workspace's agent session. For a container build, what the
@@ -215,8 +217,8 @@ impl Core {
         })
         .await?;
         // Best-effort past the PTY: a lookup that fails leaves the kill done.
-        let run = match self.container_run(workspace_id).await {
-            Ok(run) => run,
+        let build = match self.container_build(workspace_id).await {
+            Ok(build) => build,
             Err(e) => {
                 tracing::warn!(
                     "[factory] couldn't tell if {workspace_id} builds in a container: {e}"
@@ -224,10 +226,10 @@ impl Core {
                 None
             }
         };
-        if let Some(Some(run_id)) = run
+        if let Some(Some(build)) = build
             && let Err(e) = builder::kill_user(
                 self.containers.as_ref(),
-                run_id,
+                build,
                 yarvis_bridge::image::BUILDER_ID,
             )
             .await
@@ -371,7 +373,9 @@ pub struct SpawnAgentSession {
 
 pub struct SpawnContainerSession {
     pub workspace_id: uuid::Uuid,
-    pub run_id: uuid::Uuid,
+    /// What the build's container is named by: the run's id for its first
+    /// ticket, else the ticket's own.
+    pub build_key: uuid::Uuid,
     /// Continue the conversation the container already holds, for a session
     /// started again after it stopped.
     pub resume: bool,

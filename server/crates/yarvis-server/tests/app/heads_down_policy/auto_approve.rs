@@ -1,6 +1,6 @@
 //! The precedent, the review, and auto mode in a pass's hooks.
 
-use yarvis_llm::types::AssistantPart;
+use yarvis_llm::types::{AssistantPart, ToolOutput, ToolResultPart};
 use yarvis_server::features::heads_down::auto_approve::{
     AutoApproveCall, LlmReviewDeps, auto_approve_reason, user_approved_before,
 };
@@ -159,6 +159,31 @@ mod auto_approve_reason {
         let deps = FakeDeps::new(true);
         assert_eq!(reason(&api, deps.clone(), TOOL, args()).await, None);
         assert!(deps.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn leaves_a_tool_to_the_user_while_a_call_to_it_waits_for_them() {
+        let api = Api::new().await;
+        user_approves_others(api.db()).await;
+        let waiting = ask_question(
+            api.db(),
+            &QuestionInput {
+                kind: QuestionKind::Approval,
+                action: Some(TOOL.into()),
+                tool_args: Some(args()),
+                ..QuestionInput::question(approval_question(TOOL))
+            },
+        )
+        .await
+        .unwrap();
+        let deps = FakeDeps::new(true);
+        // The same call again, and one that words the post differently.
+        assert_eq!(reason(&api, deps.clone(), TOOL, args()).await, None);
+        assert_eq!(reason(&api, deps.clone(), TOOL, for_pr(12)).await, None);
+        assert!(deps.calls().is_empty());
+
+        answer(api.db(), waiting.id, "approve").await;
+        assert!(reason(&api, deps, TOOL, for_pr(12)).await.is_some());
     }
 
     #[tokio::test]
@@ -350,7 +375,15 @@ mod stream_comments {
                     text: "The user said to go ahead".into(),
                 }],
             },
-            Message::Tool { content: vec![] },
+            Message::Tool {
+                content: ["get_work_stream", "slack_read_thread"]
+                    .map(|name| ToolResultPart {
+                        tool_call_id: name.into(),
+                        tool_name: name.into(),
+                        output: ToolOutput::Text("found".into()),
+                    })
+                    .into(),
+            },
         ])
     }
 
@@ -389,7 +422,9 @@ mod stream_comments {
         assert_eq!(shown.len(), 2);
         assert!(matches!(
             &shown[0][..],
-            [Message::User { content }, Message::Tool { .. }] if content == PROMPT_WITHOUT_COMMENTS
+            [Message::User { content }, Message::Tool { content: results }]
+                if content == PROMPT_WITHOUT_COMMENTS
+                    && matches!(&results[..], [r] if r.tool_name == "slack_read_thread")
         ));
         assert_eq!(shown[1].len(), 3);
     }

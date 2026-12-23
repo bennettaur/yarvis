@@ -190,7 +190,7 @@ private struct SpecialistSection: View {
                 Button("Reload from disk") { Task { await reload() } }.controlSize(.small)
             }
             VStack(alignment: .leading, spacing: 4) {
-                SettingsHint("The assistant hands multi-step work to these, each in its own context with only the tools its file lists. Add your own by dropping a markdown file in \(catalog?.userDir ?? "~/.yarvis/agents") — YAML frontmatter for tools, model (or complexity) and maxSteps, and the body as the prompt. A file named after one that ships replaces it. A file with extends: <name> adds its tools and body to a shipped one instead. A file with kind: decision is a decision specialist instead: it has no tools and picks one of a set of options on the decision model.")
+                SettingsHint("The assistant hands multi-step work to these, each in its own context with only the tools its file lists. Add your own by dropping a markdown file in \(catalog?.userDir ?? "~/.yarvis/agents") — YAML frontmatter for tools, model (or complexity), maxSteps and maxMinutes, and the body as the prompt. A file named after one that ships replaces it. A file with extends: <name> adds its tools and body to a shipped one instead. A file with kind: decision is a decision specialist instead: it has no tools and picks one of a set of options on the decision model.")
                 if let dir = catalog?.userDir {
                     Button("copy path") { copyToPasteboard(dir) }.buttonStyle(.link).font(.caption)
                 }

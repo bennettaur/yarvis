@@ -27,7 +27,8 @@ A PR's header here has **Open in review workspace** to move it there.
    Claude model and effort for each of its checks, and
    the most one report may spend ($2 by default). Each check starts on a model
    matched to its job: Opus at high effort for risk and malicious intent,
-   which feed the merge gate; Haiku at low effort for comment quality and
+   which feed the merge gate, and for the optional
+   [second opinion](review-workspaces.md#second-opinion); Haiku at low effort for comment quality and
    observability; Sonnet at medium effort for the rest.
 3. To start a workspace from a PR, register its repo under **Settings →
    Repositories**. See [Workspaces](workspaces.md).
@@ -110,6 +111,27 @@ it can merge.
   land it on that branch rather than the default.
 - The section reads your 50 newest open PRs, and says so when you have more.
   Azure DevOps PRs aren't covered.
+
+### Approve with a security key
+
+On a GitHub repo with the yarvis GitHub App installed, you can approve a PR,
+your own included, by signing it with a hardware key. Add the key in
+[Settings → Devices](devices.md#security-keys) first. An open GitHub PR's
+header then has an **Approve with key** button, on the address the key was
+added on and on a device with the `admin` scope.
+
+- The dialog shows the PR, the commit and the branch it merges into. Check
+  them, click **Sign and approve**, enter the key's PIN and touch it. If the PR
+  has moved past the commit on your screen, the dialog refuses.
+- Yarvis posts the signature on the PR as a comment. The app's bot then takes
+  the PR out of draft, approves it and turns on squash auto-merge. Afterwards
+  the header says whether the PR merged, will merge once its checks pass, or
+  wasn't set to merge (hover for why).
+- Auto-merge stays off unless a ruleset on the base branch requires a review
+  and dismisses it on a new push. Without one, a later push could merge on
+  your signature.
+- A PR the factory opened is approved from its request on the Factory page
+  instead.
 
 ### Read a diff
 
@@ -272,7 +294,8 @@ the background, and the attention bell tells you when they're done.
   or is already running, isn't started again unless you ask for a fresh one.
   The bell rings once every check it started has finished. Name a model or
   effort ("verify #612 on Haiku") and every check it starts runs on that
-  instead of its own setting. The cost it quotes is for the model you named;
+  instead of its own setting. The second opinion is the exception: it keeps
+  its own. The cost it quotes is for the model you named;
   effort isn't priced.
 
 - **Several PRs, or a stack**: ask the assistant to verify a list of PRs
@@ -282,8 +305,10 @@ the background, and the attention bell tells you when they're done.
   ended, so a dozen agent runs per PR don't all start at once. You can name a
   preset: **quick** (summary, change map and risk), **security** (claims,
   risk, malicious intent and tests), **standard** (the default: every check
-  but the flow diagram and the repo's own checks) or **full** (everything,
-  the repo's own checks included where the repo's settings allow them), and a model or effort that
+  but the flow diagram, the second opinion and the repo's own checks) or
+  **full** (every check but the second opinion, which needs the others
+  finished first; the repo's own checks are included where the repo's settings
+  allow them), and a model or effort that
   every check in the queue runs on. The bell rings once when the
   queue finishes, naming each PR and how it went, and you can ask the
   assistant how the queue is going, or to stop it, in the meantime. One queue

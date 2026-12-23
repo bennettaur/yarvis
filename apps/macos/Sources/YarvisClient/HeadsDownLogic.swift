@@ -249,8 +249,11 @@ public func describeCalls(_ pass: HeadsDownPass) -> String? {
     guard let count = pass.callCount, count > 0 else { return nil }
     let calls = pass.failedCalls ?? []
     let noResult = calls.filter { $0.noResult == true }.count
-    let failed = calls.count - noResult
-    return [
+    return callTally(count, failed: calls.count - noResult, noResult: noResult)
+}
+
+private func callTally(_ count: Int, failed: Int, noResult: Int) -> String {
+    [
         "\(count) tool call\(count == 1 ? "" : "s")",
         failed > 0 ? "\(failed) failed" : nil,
         noResult > 0 ? "\(noResult) with no result" : nil,
@@ -262,6 +265,31 @@ public func describeFailedCall(_ call: HeadsDownFailedCall) -> String {
     let name = (call.server.map { "\($0)/" } ?? "") + call.name
     if call.noResult == true { return "\(name): no result" }
     return call.error.map { "\(name): \($0)" } ?? name
+}
+
+/// The folded tool calls behind something Yarvis said.
+public func describeCalls(_ message: HeadsDownYarvisMessage) -> String {
+    callTally(message.callCount, failed: message.failedCallCount, noResult: message.noResultCallCount)
+}
+
+/// How a question in the conversation was settled, or where to answer it.
+public func describeQuestionAnswer(_ q: HeadsDownQuestion) -> String {
+    switch q.status {
+    case "open": return "Waiting for your answer under Needs you"
+    case "dismissed": return "Dismissed"
+    default:
+        if let choice = q.choice, let answer = q.answer, !answer.isEmpty, answer != choice {
+            return "You answered: \(choice) (\(answer))"
+        }
+        return "You answered: \(q.choice ?? q.answer ?? "")"
+    }
+}
+
+/// What happens to a reply once it is sent, shown under the reply box.
+public func headsDownReplyHint(_ conversation: HeadsDownConversation?) -> String {
+    let off = conversation.map { $0.run?.status != "active" } ?? false
+    let when = off ? "Heads-down mode is off, so this waits for the next run." : "The next pass reads this."
+    return "\(when) A reply doesn't approve anything waiting for you: answer that under Needs you."
 }
 
 /// The passes that have finished; the one in flight shows live instead.
@@ -285,6 +313,11 @@ public func workStreamStatusLabel(_ status: String) -> String {
     case "dropped": return "Dropped"
     default: return status
     }
+}
+
+/// Who a message in the conversation is from, naming the stream a comment was left on.
+public func messageAuthor(_ message: HeadsDownMessage) -> String {
+    message.streamTitle.map { "You on \($0)" } ?? "You"
 }
 
 /// Where a comment stands: read by a pass, or what it is still waiting for.

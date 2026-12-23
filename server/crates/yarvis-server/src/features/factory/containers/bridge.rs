@@ -145,15 +145,15 @@ pub async fn start(
     else {
         return Err("`container exec` started without its pipes".into());
     };
-    tokio::spawn(log_stderr(stderr, run.id));
+    tokio::spawn(log_stderr(stderr, run.build_key()));
     start_on_pipe(stdout, stdin, config, Some(child)).await
 }
 
 /// Logs what the container end prints: its protocol errors and the reason
 /// it exited.
-async fn log_stderr(stderr: impl AsyncRead + Unpin, run: uuid::Uuid) {
+async fn log_stderr(stderr: impl AsyncRead + Unpin, build: uuid::Uuid) {
     read_stderr(stderr, |line| {
-        tracing::warn!("[factory] run {run}'s bridge: {line}")
+        tracing::warn!("[factory] build {build}'s bridge: {line}")
     })
     .await;
 }
@@ -242,7 +242,8 @@ pub(crate) async fn host_config(
         return Err("the step isn't a build step at work".into());
     }
     if step.run_id != run.id
-        || run.workspace_id != Some(workspace)
+        || step.ticket_id != Some(run.ticket.id)
+        || run.ticket.workspace_id != Some(workspace)
         || session_key_workspace(session_key) != Some(workspace)
     {
         return Err("the step's terminal isn't the run's build terminal".into());
@@ -373,11 +374,12 @@ mod tests {
         let workspace = Uuid::new_v4();
         let mut run = FactoryRun::for_tests();
         run.id = Uuid::new_v4();
-        run.workspace_id = Some(workspace);
+        run.ticket.workspace_id = Some(workspace);
         run.line_config = Some(line);
         let step = FactoryStep {
             id: Uuid::new_v4(),
             run_id: run.id,
+            ticket_id: Some(run.ticket.id),
             kind: "build".into(),
             status: StepStatus::Running,
             outcome: None,
@@ -535,7 +537,7 @@ mod tests {
         let cases: Vec<Edit> = vec![
             Box::new(|_, step| step.session_key = None),
             Box::new(|_, step| step.session_key = Some(format!("ws-claude:{}", Uuid::new_v4()))),
-            Box::new(|run, _| run.workspace_id = Some(Uuid::new_v4())),
+            Box::new(|run, _| run.ticket.workspace_id = Some(Uuid::new_v4())),
             Box::new(|_, step| step.run_id = Uuid::new_v4()),
             Box::new(|_, step| step.kind = "refine".into()),
             Box::new(|_, step| step.status = StepStatus::Done),
@@ -552,7 +554,7 @@ mod tests {
         }
         let (run, mut step) = run_and_step(local());
         let config = host_config(&state, &run, &step).await.unwrap();
-        let workspace = run.workspace_id.unwrap().to_string();
+        let workspace = run.ticket.workspace_id.unwrap().to_string();
         assert_eq!(config.session.workspace_id, workspace);
         assert!(
             config
@@ -697,7 +699,7 @@ mod real_container {
         let workspace = Uuid::new_v4();
         let mut run = FactoryRun::for_tests();
         run.id = Uuid::new_v4();
-        run.workspace_id = Some(workspace);
+        run.ticket.workspace_id = Some(workspace);
         run.line_config = Some(json!({
             "id": "l", "name": "L", "priority": "low", "repos": [Uuid::nil()],
             "harness": "claude", "merge": "ask",
@@ -709,6 +711,7 @@ mod real_container {
         let step = FactoryStep {
             id: Uuid::new_v4(),
             run_id: run.id,
+            ticket_id: Some(run.ticket.id),
             kind: "build".into(),
             status: StepStatus::Running,
             outcome: None,

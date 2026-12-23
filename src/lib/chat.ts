@@ -51,7 +51,7 @@ export interface ChatSession {
  * Telegram-originated messages and record the sender.
  */
 export interface ChatMessageMetadata {
-  source?: "telegram" | "voice" | "browser" | "scheduled-task";
+  source?: "telegram" | "voice" | "browser" | "meeting" | "scheduled-task";
   telegramUserId?: number;
   telegramUsername?: string;
   telegramFirstName?: string;
@@ -105,6 +105,8 @@ export function messageLabel(role: string, metadata?: ChatMessageMetadata | null
   // than typed, so a word that looks wrong probably was misheard.
   if (metadata?.source === "voice") return `${role} · spoken`;
   if (metadata?.source === "browser") return `${role} · Chrome`;
+  // Captured from a tab: anyone in the meeting may have said it.
+  if (metadata?.source === "meeting") return "Meeting";
   // Stored with the user role, but the assistant wrote it for itself.
   if (metadata?.source === "scheduled-task") return "Yarvis · scheduled task";
   if (metadata?.source === "telegram") {
@@ -192,6 +194,23 @@ export async function createSession(title?: string): Promise<ChatSession> {
   });
   await ensureOk(res, "create session");
   return res.json();
+}
+
+const SESSION_DELETED_EVENT = "yarvis:chat-session-deleted";
+
+/** Deletes a chat for good, then tells every surface that may be showing it. */
+export async function deleteSession(sessionId: string): Promise<void> {
+  const res = await sidecarFetch(`/api/chat/sessions/${sessionId}`, { method: "DELETE" });
+  // Already deleted from another client, which is what the user wants.
+  if (res.status !== 404) await ensureOk(res, "delete chat");
+  window.dispatchEvent(new CustomEvent(SESSION_DELETED_EVENT, { detail: sessionId }));
+}
+
+/** Calls `cb` with the id of each chat deleted in this window. Returns the unsubscribe. */
+export function onSessionDeleted(cb: (sessionId: string) => void): () => void {
+  const listener = (e: Event) => cb((e as CustomEvent<string>).detail);
+  window.addEventListener(SESSION_DELETED_EVENT, listener);
+  return () => window.removeEventListener(SESSION_DELETED_EVENT, listener);
 }
 
 export async function getMessages(sessionId: string): Promise<ChatMessage[]> {

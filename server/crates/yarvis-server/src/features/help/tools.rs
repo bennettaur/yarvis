@@ -96,7 +96,7 @@ struct NoInput {}
 fn setup_status(state: AppState) -> Arc<dyn Tool> {
     typed_tool::<NoInput, _>(
         "yarvis_setup_status",
-        "Which parts of Yarvis this user has configured: the database, each chat provider, and the integrations (GitHub, Azure DevOps, JIRA, Google Calendar, Hugging Face voice, Telegram). Use it to tell the user what is already done and what they still need.",
+        "Which parts of Yarvis this user has configured: the database, each chat provider, and the integrations (GitHub, Azure DevOps, JIRA, Google Calendar, Hugging Face voice, Telegram, web search). Use it to tell the user what is already done and what they still need.",
         move |_, _| {
             let state = state.clone();
             async move { configured(&state).await.map_err(ToolError::Failed) }.boxed()
@@ -134,5 +134,6 @@ pub async fn configured(state: &AppState) -> Result<Value, String> {
         "googleCalendarClient": setting(&settings.google_client_id) && secret("google_client_secret"),
         "huggingFace": secret("huggingface_api_key"),
         "telegram": secret("telegram_bot_token"),
+        "webSearch": secret("parallel_api_key"),
     }))
 }

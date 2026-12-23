@@ -345,7 +345,8 @@ and its certificates work with the Android app as they are.
    for a dev build of the desktop app. It prints the address, which looks like
    `https://my-mac.tail1234.ts.net`. `--bg` keeps it published across
    restarts. `tailscale serve status` shows it, and
-   `tailscale serve --https=443 off` removes it.
+   `tailscale serve --https=443 off` removes it. The Telegram bot can also run
+   this step for you, with [`/tailscale`](features/telegram.md#reach-yarvis-over-tailscale).
 4. Add that address to `server.toml` and restart the server:
 
    ```toml

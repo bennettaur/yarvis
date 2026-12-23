@@ -21,6 +21,7 @@ import {
   type ReportSection,
   SECTION_LABEL,
 } from "../lib/reviewWorkspaces/verification";
+import { setRequireSignedApproval } from "../lib/securityKeys";
 import {
   AVAILABLE_BUILDER_ISOLATION,
   BUILDER_ISOLATION_LABEL,
@@ -47,6 +48,7 @@ interface Draft {
   /** "" means no floor. */
   minBuilderIsolation: "" | BuilderIsolation;
   containerBuilds: boolean;
+  requireSignedApproval: boolean;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -72,6 +74,7 @@ function blankDraft(): Draft {
     githubIdentity: "user",
     minBuilderIsolation: "",
     containerBuilds: false,
+    requireSignedApproval: false,
   };
 }
 
@@ -93,6 +96,7 @@ function draftFromRepo(r: Repo): Draft {
     githubIdentity: r.githubIdentity ?? "user",
     minBuilderIsolation: r.minBuilderIsolation ?? "",
     containerBuilds: r.containerBuilds ?? false,
+    requireSignedApproval: r.requireSignedApproval ?? false,
   };
 }
 
@@ -195,12 +199,27 @@ export default function ReposSection() {
         verificationChecks: draft.verificationChecks,
       };
       if (draft.id) {
-        await updateRepo(draft.id, {
+        const id = draft.id;
+        // Only a repo on the app identity can require signatures.
+        const requireSignedApproval = draft.githubIdentity === "app" && draft.requireSignedApproval;
+        const saved = repos.find((r) => r.id === id);
+        const signingChanged = (saved?.requireSignedApproval ?? false) !== requireSignedApproval;
+        // The server refuses these two changes while signatures are required.
+        // Otherwise the requirement changes last, so a failed save keeps it.
+        const offFirst =
+          signingChanged &&
+          !requireSignedApproval &&
+          (draft.githubIdentity !== "app" || payload.cloneUrl !== saved?.cloneUrl);
+        if (offFirst) await setRequireSignedApproval(id, false);
+        await updateRepo(id, {
           ...payload,
           githubIdentity: draft.githubIdentity,
           minBuilderIsolation: draft.minBuilderIsolation || null,
           containerBuilds: draft.containerBuilds,
         });
+        if (signingChanged && !offFirst) {
+          await setRequireSignedApproval(id, requireSignedApproval);
+        }
       } else {
         await createRepo(payload);
       }
@@ -214,9 +233,12 @@ export default function ReposSection() {
       setEditingId(null);
       setDraft(blankDraft());
     } catch (e) {
+      // Part of the save may have gone through, and the next one compares
+      // against this list.
+      await refresh();
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [draft, refresh]);
+  }, [draft, refresh, repos]);
 
   const remove = useCallback(
     async (id: string) => {
@@ -372,7 +394,10 @@ function DraftEditor({
             <select
               value={draft.githubIdentity}
               onChange={(e) =>
-                setDraft((d) => ({ ...d, githubIdentity: e.target.value as GithubIdentity }))
+                setDraft((d) => ({
+                  ...d,
+                  githubIdentity: e.target.value as GithubIdentity,
+                }))
               }
               className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
             >
@@ -389,6 +414,24 @@ function DraftEditor({
               the app installed on this repo.
             </span>
           </Labeled>
+        )}
+        {draft.id && draft.githubIdentity === "app" && (
+          <label className="flex items-start gap-2 text-sm text-zinc-300 sm:col-span-2">
+            <input
+              type="checkbox"
+              checked={draft.requireSignedApproval}
+              onChange={(e) => setDraft((d) => ({ ...d, requireSignedApproval: e.target.checked }))}
+              className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-800 accent-indigo-600"
+            />
+            <span>
+              Require a signed approval
+              <span className="mt-0.5 block text-xs text-zinc-500">
+                Yarvis approves factory PRs on this repo only with a security key. It doesn't stop a
+                merge on GitHub itself. Add your keys in Settings → Devices first. Changing this may
+                ask for a code from your authenticator app.
+              </span>
+            </span>
+          </label>
         )}
         {draft.id && (
           <Labeled label="Least builder isolation" full>
@@ -549,6 +592,9 @@ function ScriptEditor({
   );
 }
 
+/** The second opinion judges the other checks once they finish, so it can't run with them by default. */
+const REPO_DEFAULT_CHOICES = REPORT_SECTIONS.filter((s) => s !== "secondOpinion");
+
 /**
  * The checks a PR in this repo runs when a run names none, review prep's
  * included. Repo verification follows the repo's own instructions, so it runs
@@ -564,7 +610,7 @@ function VerificationChecks({
   const shown = picked ?? DEFAULT_SECTIONS;
   const toggle = (section: ReportSection) =>
     onChange(
-      REPORT_SECTIONS.filter((s) => (s === section ? !shown.includes(s) : shown.includes(s))),
+      REPO_DEFAULT_CHOICES.filter((s) => (s === section ? !shown.includes(s) : shown.includes(s))),
     );
   return (
     <div className="mt-4">
@@ -588,7 +634,7 @@ function VerificationChecks({
         runs only when ticked. Playbook verification needs a Verify a PR playbook above.
       </p>
       <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-        {REPORT_SECTIONS.map((section) => (
+        {REPO_DEFAULT_CHOICES.map((section) => (
           <label key={section} className="flex items-center gap-2 text-sm text-zinc-300">
             <input
               type="checkbox"

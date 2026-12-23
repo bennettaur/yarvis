@@ -70,6 +70,12 @@ export function ShipStages({ ship }: { ship: WorkStreamShip }) {
           );
         })}
       </ol>
+      {ship.reviewGate && (
+        <p className="mt-1 truncate text-xs text-zinc-500" title={ship.reviewGate.note}>
+          Review gate {ship.reviewGate.result === "met" ? "met" : "overridden"} at{" "}
+          {ship.reviewGate.headSha.slice(0, 7)}: {ship.reviewGate.note}
+        </p>
+      )}
       {ship.stage === "monitor_production" && ship.monitorUntil && (
         <p className="mt-1 text-xs text-zinc-500">
           Watching production until {new Date(ship.monitorUntil).toLocaleString()}

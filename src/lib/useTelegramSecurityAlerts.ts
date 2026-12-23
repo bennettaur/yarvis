@@ -15,12 +15,17 @@ export function describeSecurityEvent(
     case "lockout":
       return {
         title: "Telegram locked out",
-        body: "Too many failed unlock attempts on Telegram.",
+        body: "Too many wrong codes on Telegram.",
       };
     case "failed":
       return {
-        title: "Telegram unlock failed",
-        body: "An invalid unlock code was submitted on Telegram.",
+        title: "Telegram code refused",
+        body: "A wrong or already used code was sent on Telegram.",
+      };
+    case "tailscale":
+      return {
+        title: "Telegram asked for Tailscale",
+        body: "A Telegram chat asked Yarvis to publish itself on your tailnet.",
       };
     default:
       // "lock" is a deliberate user action; no alert needed.
@@ -30,7 +35,7 @@ export function describeSecurityEvent(
 
 /**
  * Polls the server for Telegram auth activity and raises an OS notification for
- * unlock/failed/lockout events, so the user is aware of remote-access attempts
+ * unlock/failed/lockout/tailscale events, so the user is aware of remote-access attempts
  * they didn't initiate. The first poll primes the sequence cursor without
  * notifying, so opening the app doesn't replay history. A monotonic sequence
  * (not a timestamp) is the cursor, so same-millisecond events aren't dropped.

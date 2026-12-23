@@ -145,10 +145,17 @@ private func alsoInSuffix(_ alsoIn: [String]?) -> String {
     return labels.isEmpty ? "" : " (also reported by \(labels))"
 }
 
+private func opinionLine(_ o: FindingOpinion?) -> String? {
+    o.map {
+        "\($0.label)\($0.sameModel == true ? " (same model as this check)" : "")\(locationSuffix($0.path, $0.line)): \($0.reason)"
+    }
+}
+
 private func findingList(_ findings: [VerificationFinding]) -> String {
     if findings.isEmpty { return "No findings." }
     return findings.map {
-        entry("[\($0.severity)] \($0.title)", locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn), [$0.detail])
+        entry("[\($0.severity)] \($0.title)", locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn),
+              [$0.detail, opinionLine($0.secondOpinion)])
     }
     .joined(separator: "\n")
 }
@@ -239,7 +246,10 @@ private func riskSection(_ risk: VerificationRisk?) -> String? {
     }
     if !risk.mitigations.isEmpty { parts.append("Mitigations:\n\n\(bullets(risk.mitigations))") }
     if !risk.concerns.isEmpty {
-        parts.append("Concerns:\n\n" + risk.concerns.map { entry($0.title, locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn), [$0.detail]) }
+        parts.append("Concerns:\n\n" + risk.concerns.map {
+            entry($0.title, locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn),
+                  [$0.detail, opinionLine($0.secondOpinion)])
+        }
             .joined(separator: "\n"))
     }
     return parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -249,6 +259,9 @@ private func checkSections(_ report: VerificationReport) -> [String] {
     VerificationSections.checks.compactMap { key in
         guard let check = report.check(key) else { return nil }
         var parts = ["## \(verificationCheckLabels[key] ?? key)", findingList(check.findings)]
+        if key == "secondOpinion", let second = report.secondOpinion {
+            parts.append(second.summary.map(line).joined(separator: "\n\n"))
+        }
         let tripwires = key == "malice" ? report.malice?.tripwires ?? [] : []
         if !tripwires.isEmpty {
             var list = tripwires.map { "- \($0.kind)\(locationSuffix($0.path, $0.line)): \(line($0.note))" }

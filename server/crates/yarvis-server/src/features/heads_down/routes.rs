@@ -30,6 +30,7 @@ use super::control::{
     resume_heads_down, set_heads_down_stop_time, start_heads_down, stop_heads_down,
     wake_heads_down,
 };
+use super::conversation::{RunConversation, latest_run_conversation};
 use super::hub::HeadsDownStreamEvent;
 use super::pass::pass_model_choice;
 use super::routines::{
@@ -84,6 +85,7 @@ pub fn router() -> Router<AppState> {
         .route("/auto-approvals", get(auto_approvals_route))
         .route("/passes", get(passes_route))
         .route("/passes/{id}", get(pass_route))
+        .route("/conversation", get(conversation_route))
         .route("/messages", get(messages_route).post(add_message_route))
         .route("/messages/{id}", delete(delete_comment_route))
         .route("/questions", get(questions_route))
@@ -703,6 +705,11 @@ async fn pass_route(
         None => Vec::new(),
     };
     Ok(Json(json!({ "pass": pass, "messages": messages })))
+}
+
+/// What the user and Yarvis said across the latest run's passes, in order.
+async fn conversation_route(State(state): State<AppState>) -> ApiResult<Json<RunConversation>> {
+    Ok(Json(latest_run_conversation(state.db.pool()?).await?))
 }
 
 async fn messages_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {

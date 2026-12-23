@@ -3,6 +3,7 @@ import {
   type CriteriaProblem,
   type CriteriaReview,
   cancelFactoryRun,
+  currentTickets,
   FACTORY_CACHE_KEYS,
   type FactoryEvent,
   type FactoryRequest,
@@ -11,7 +12,9 @@ import {
   type FactoryRunMetrics,
   type FactoryStep,
   type FactoryStepKind,
+  type FactoryTicket,
   getFactoryRunDetail,
+  hasManyTickets,
   isPaused,
   MAX_NOTE_CHARS,
   moveFactoryRun,
@@ -19,14 +22,17 @@ import {
   type PrFinding,
   type PrReview,
   type RefineVerdict,
+  retryFactoryTicket,
   setFactoryRunPaused,
   tellFactoryRun,
+  ticketRef,
 } from "../../lib/factory";
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import { useCachedResource } from "../../lib/resourceCache";
+import type { BuilderIsolation } from "../../lib/settings";
 import { formatRelativeTime } from "../../lib/time";
 import RefreshingIndicator from "../RefreshingIndicator";
-import { errorText, STATUS_CLASS, statusLabel } from "./board";
+import { errorText, STATUS_CLASS, statusLabel, ticketClass, ticketLabel } from "./board";
 import { RequestCard } from "./FactoryRequests";
 
 /** Steps finish on the server's minute tick, so the page re-reads on its own. */
@@ -39,27 +45,52 @@ const VERDICT_LABEL: Record<RefineVerdict, string> = {
   too_big: "too big for one PR",
 };
 
+/** Each repo's criteria, and the number its first one has on the page. A run in
+ *  several repos numbers them all from 1, as the criteria checker does. */
+function criteriaByRepo(run: FactoryRun): { ticket: FactoryTicket; start: number }[] {
+  let start = 1;
+  return currentTickets(run).map((ticket) => {
+    const group = { ticket, start };
+    start += ticket.criteria.length;
+    return group;
+  });
+}
+
 /** The criteria refine wrote and its notes, all labelled as the planner's. */
 function Criteria({ run }: { run: FactoryRun }) {
-  const criteria = run.criteria ?? [];
-  if (criteria.length === 0 && !run.refineNotes && !run.gateAPassedBy) return null;
+  const groups = hasManyTickets(run)
+    ? criteriaByRepo(run).map(({ ticket, start }) => ({
+        repo: `${ticket.repoOwner}/${ticket.repoName}`,
+        criteria: ticket.criteria,
+        start,
+      }))
+    : [{ repo: null, criteria: run.criteria ?? [], start: 1 }];
+  if (groups.every((g) => g.criteria.length === 0) && !run.refineNotes && !run.gateAPassedBy)
+    return null;
   return (
     <div className="mt-2 space-y-1 rounded-lg border border-zinc-800 px-3 py-2 text-xs">
       {run.gateAPassedBy ? (
         <p className="text-zinc-400">{GATE_A_PASSED_BY[run.gateAPassedBy]}</p>
       ) : null}
       <p className="text-zinc-500">
-        Acceptance criteria, as the planner wrote them
+        {run.criteriaAccepted
+          ? "Acceptance criteria, as you accepted them with the plan"
+          : "Acceptance criteria, as the planner wrote them"}
         {run.refineVerdict ? ` (it judged the ticket ${VERDICT_LABEL[run.refineVerdict]})` : ""}:
       </p>
-      {criteria.length > 0 ? (
-        <ol className="list-decimal space-y-0.5 pl-5 text-zinc-300">
-          {criteria.map((criterion, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: criteria can repeat and never reorder
-            <li key={i}>{criterion}</li>
-          ))}
-        </ol>
-      ) : null}
+      {groups.map(({ repo, criteria, start }) =>
+        criteria.length > 0 ? (
+          <div key={repo}>
+            {repo ? <p className="font-medium text-zinc-400">{repo}</p> : null}
+            <ol start={start} className="list-decimal space-y-0.5 pl-5 text-zinc-300">
+              {criteria.map((criterion, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: criteria can repeat and never reorder
+                <li key={i}>{criterion}</li>
+              ))}
+            </ol>
+          </div>
+        ) : null,
+      )}
       {run.refineNotes ? (
         <p className="whitespace-pre-wrap text-zinc-400">
           <span className="text-zinc-500">The planner's notes: </span>
@@ -231,7 +262,9 @@ function RunMetricsBlock({ metrics }: { metrics: FactoryRunMetrics }) {
   );
 }
 
-function PrReviews({ reviews }: { reviews: PrReview[] }) {
+/** `offset` is how many of the page's criteria come before the reviewed
+ *  repo's, since a reviewer numbers only that repo's. */
+function PrReviews({ reviews, offset = 0 }: { reviews: PrReview[]; offset?: number }) {
   if (reviews.length === 0) return null;
   return (
     <ul className="mt-2 space-y-1 text-xs">
@@ -253,7 +286,7 @@ function PrReviews({ reviews }: { reviews: PrReview[] }) {
               <ul className="list-disc space-y-0.5 pl-5 text-zinc-400">
                 {review.criteriaResults.map((item) => (
                   <li key={item.n}>
-                    Criterion {item.n}: {item.met ? "met" : "not met"} — {item.evidence}
+                    Criterion {item.n + offset}: {item.met ? "met" : "not met"} — {item.evidence}
                   </li>
                 ))}
               </ul>
@@ -266,7 +299,7 @@ function PrReviews({ reviews }: { reviews: PrReview[] }) {
                 <li key={i}>
                   <span className="text-zinc-500">
                     The reviewer says ({FINDING_LABEL[finding.kind]}
-                    {finding.criterion ? `, criterion ${finding.criterion}` : ""}
+                    {finding.criterion ? `, criterion ${finding.criterion + offset}` : ""}
                     {finding.location ? `, ${finding.location}` : ""}):{" "}
                   </span>
                   {finding.detail}
@@ -341,6 +374,139 @@ function StepLine({
   );
 }
 
+function Steps({
+  steps,
+  onOpenWorkspace,
+}: {
+  steps: FactoryStep[];
+  onOpenWorkspace: (workspaceId: string) => void;
+}) {
+  if (steps.length === 0) return null;
+  return (
+    <section className="space-y-1">
+      <h2 className="text-sm font-semibold text-zinc-200">Steps</h2>
+      <ul className="space-y-0.5">
+        {steps.map((step) => (
+          <StepLine key={step.id} step={step} onOpenWorkspace={onOpenWorkspace} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function OpenRequests({
+  requests,
+  onAnswered,
+}: {
+  requests: FactoryRequest[];
+  onAnswered: () => Promise<unknown>;
+}) {
+  if (requests.length === 0) return null;
+  return (
+    <section className="space-y-2">
+      <h2 className="text-sm font-semibold text-zinc-200">Waiting on you ({requests.length})</h2>
+      <ul className="space-y-2">
+        {requests.map((request) => (
+          <RequestCard key={request.id} request={request} onAnswered={onAnswered} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** One repo's part of a run with several: where it is, what it waits on the
+ *  user for, its PR, and its own steps and reviews. */
+function TicketSection({
+  ticket,
+  steps,
+  reviews,
+  open,
+  criteriaBefore,
+  retryable,
+  busy,
+  onAnswered,
+  onRetry,
+  onOpenWorkspace,
+  onOpenHeadsDown,
+}: {
+  ticket: FactoryTicket;
+  steps: FactoryStep[];
+  reviews: PrReview[];
+  open: FactoryRequest[];
+  criteriaBefore: number;
+  /** Whether the run is at a point where a failed or closed ticket can be built again. */
+  retryable: boolean;
+  busy: boolean;
+  onAnswered: () => Promise<unknown>;
+  onRetry: () => void;
+  onOpenWorkspace: (workspaceId: string) => void;
+  onOpenHeadsDown: () => void;
+}) {
+  const repo = `${ticket.repoOwner}/${ticket.repoName}`;
+  const canRetry =
+    retryable && !ticket.replaced && (ticket.status === "failed" || ticket.status === "closed");
+  return (
+    <section
+      aria-label={ticket.replaced ? `${repo}, earlier ticket` : `${repo} ticket`}
+      className={`space-y-2 rounded-xl border px-3 py-2 ${
+        open.length > 0 ? "border-amber-700" : "border-zinc-800"
+      }`}
+    >
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <h2 className="text-sm font-semibold text-zinc-200">{repo}</h2>
+        <span className={`font-medium ${ticketClass(ticket)}`}>{ticketLabel(ticket, open)}</span>
+        {ticket.builderIsolation ? <IsolationLabel mode={ticket.builderIsolation} /> : null}
+        {ticket.status === "pr_open" && ticket.shippedHeadSha ? (
+          <ReviewedAt sha={ticket.shippedHeadSha} />
+        ) : null}
+        <span className="ml-auto flex gap-2">
+          {ticket.prUrl ? <PrLink url={ticket.prUrl} number={ticket.prNumber} /> : null}
+          {ticket.shipStage ? (
+            <ActionButton onClick={onOpenHeadsDown}>Ship stream</ActionButton>
+          ) : null}
+          {canRetry ? (
+            <ActionButton disabled={busy} onClick={onRetry}>
+              Build it again
+            </ActionButton>
+          ) : null}
+        </span>
+      </div>
+      {ticket.error ? <p className="text-xs text-red-400">{ticket.error}</p> : null}
+      <OpenRequests requests={open} onAnswered={onAnswered} />
+      <Steps steps={steps} onOpenWorkspace={onOpenWorkspace} />
+      <PrReviews reviews={reviews} offset={criteriaBefore} />
+    </section>
+  );
+}
+
+function IsolationLabel({ mode }: { mode: BuilderIsolation }) {
+  return (
+    <span
+      className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400"
+      title="How the builder was isolated from your credentials"
+    >
+      Builder: {mode}
+    </span>
+  );
+}
+
+function ReviewedAt({ sha }: { sha: string }) {
+  return <span className="text-zinc-500">Reviewed at {sha.slice(0, 7)}</span>;
+}
+
+function PrLink({ url, number }: { url: string; number: number | null }) {
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="rounded-lg border border-emerald-900 px-2 py-1 text-emerald-300 hover:border-emerald-700"
+    >
+      PR #{number}
+    </a>
+  );
+}
+
 /** What each of the run's events means, in the app's words. */
 const EVENT_LABEL: Record<string, string> = {
   queued: "Queued",
@@ -362,6 +528,7 @@ const EVENT_LABEL: Record<string, string> = {
   requeue_refused: "Couldn't queue the ticket again",
   failed: "Failed",
   cancelled: "Cancelled",
+  ticket_queued_again: "You built it again",
   user_note: "You left a note",
   note_delivered: "Your note went to the running session",
   paused: "You paused the run",
@@ -381,17 +548,24 @@ interface TimelineEntry {
   undelivered?: boolean;
 }
 
-/** The run's events and requests, oldest first. */
+/** The run's events and requests, oldest first. With several repos, each names
+ *  the one it is about. A request's title already does. */
 function timeline(
+  run: FactoryRun,
   events: FactoryEvent[],
   requests: FactoryRequest[],
   unreadNoteIds: string[],
 ): TimelineEntry[] {
   const unread = new Set(unreadNoteIds);
+  const repoOf = new Map(hasManyTickets(run) ? run.tickets.map((t) => [t.id, t.repoName]) : []);
+  const about = (ticketId: string | null | undefined) => {
+    const repo = ticketId ? repoOf.get(ticketId) : undefined;
+    return repo ? `${repo}: ` : "";
+  };
   const entries: TimelineEntry[] = events.map((e) => ({
     key: `e:${e.id}`,
     at: e.createdAt,
-    text: eventLabel(e.kind),
+    text: `${about(e.ticketId)}${eventLabel(e.kind)}`,
     detail: e.detail,
     undelivered: unread.has(e.id),
   }));
@@ -506,8 +680,15 @@ function ActionButton({
   );
 }
 
+/** A run in several repos, each with its own owner. */
+function severalRepos(run: FactoryRun): string {
+  const repos = currentTickets(run).map((t) => `${t.repoOwner}/${t.repoName}`);
+  return `${repos.join(" + ")} description ${run.id.slice(0, 8)}`;
+}
+
 const LIVE: FactoryRun["status"][] = ["queued", "building", "pr_open"];
-/** A shipping run has nothing left for the engine to start, so only these pause. */
+/** A run that is only shipping can't be paused, but one paused while it built
+ *  stays paused until it is resumed. */
 const PAUSABLE: FactoryRun["status"][] = ["queued", "building"];
 
 /**
@@ -571,6 +752,12 @@ export default function FactoryRunPage({
   const { run, events, requests } = detail;
   const open = requests.filter((r) => r.status === "open");
   const paused = isPaused(run);
+  const many = hasManyTickets(run);
+  const reload = () => Promise.all([refresh(), onChanged()]);
+  /** With several repos, a ticket's own steps and requests show under it. */
+  const forWholeRun = (of: { ticketId?: string | null }) => !many || !of.ticketId;
+  const criteriaBefore = (ticket: FactoryTicket) =>
+    (criteriaByRepo(run).find((g) => g.ticket.repoId === ticket.repoId)?.start ?? 1) - 1;
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -584,25 +771,24 @@ export default function FactoryRunPage({
           {paused ? (
             <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-amber-300">Paused</span>
           ) : null}
-          <a
-            href={run.sourceUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="text-zinc-500 hover:text-zinc-300"
-          >
-            {run.repoOwner}/{run.repoName}#{run.sourceNumber}
-          </a>
+          {run.sourceKind === "github_issue" && run.sourceUrl ? (
+            <a
+              href={run.sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-zinc-500 hover:text-zinc-300"
+            >
+              {run.repoOwner}/{run.repoName}#{run.sourceNumber}
+            </a>
+          ) : (
+            <span className="text-zinc-500">
+              {many ? severalRepos(run) : `${run.repoOwner}/${ticketRef(run)}`}
+            </span>
+          )}
           {run.lineName ? (
             <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">{run.lineName}</span>
           ) : null}
-          {run.builderIsolation ? (
-            <span
-              className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400"
-              title="How the builder was isolated from your credentials"
-            >
-              Builder: {run.builderIsolation}
-            </span>
-          ) : null}
+          {run.builderIsolation && !many ? <IsolationLabel mode={run.builderIsolation} /> : null}
           {run.tooBig ? (
             <span className="rounded bg-amber-950 px-1.5 py-0.5 text-amber-300">
               Too big for one PR
@@ -611,23 +797,14 @@ export default function FactoryRunPage({
         </div>
         <h1 className="text-lg font-semibold text-zinc-100">{run.sourceTitle}</h1>
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          {run.prUrl ? (
-            <a
-              href={run.prUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-lg border border-emerald-900 px-2 py-1 text-emerald-300 hover:border-emerald-700"
-            >
-              PR #{run.prNumber}
-            </a>
-          ) : null}
-          {run.workStreamId ? (
+          {run.prUrl && !many ? <PrLink url={run.prUrl} number={run.prNumber} /> : null}
+          {run.workStreamId && !many ? (
             <ActionButton onClick={onOpenHeadsDown}>
               Ship stream{run.shipStage ? `: ${SHIP_STAGE_LABEL[run.shipStage]}` : ""}
             </ActionButton>
           ) : null}
-          {run.status === "pr_open" && run.shippedHeadSha ? (
-            <span className="text-zinc-500">Reviewed at {run.shippedHeadSha.slice(0, 7)}</span>
+          {run.status === "pr_open" && run.shippedHeadSha && !many ? (
+            <ReviewedAt sha={run.shippedHeadSha} />
           ) : null}
           <span className="ml-auto flex gap-2">
             {run.status === "queued" ? (
@@ -646,7 +823,7 @@ export default function FactoryRunPage({
                 </ActionButton>
               </>
             ) : null}
-            {PAUSABLE.includes(run.status) ? (
+            {paused || PAUSABLE.includes(run.status) ? (
               <ActionButton
                 disabled={busy}
                 onClick={() => void act(() => setFactoryRunPaused(run.id, !paused))}
@@ -666,46 +843,41 @@ export default function FactoryRunPage({
             ) : null}
           </span>
         </div>
-        {run.error ? <p className="text-xs text-red-400">{run.error}</p> : null}
+        {run.error && !many ? <p className="text-xs text-red-400">{run.error}</p> : null}
         {error ? <p className="text-sm text-red-400">{error}</p> : null}
       </header>
 
-      {open.length > 0 ? (
-        <section className="space-y-2">
-          <h2 className="text-sm font-semibold text-zinc-200">Waiting on you ({open.length})</h2>
-          <ul className="space-y-2">
-            {open.map((request) => (
-              <RequestCard
-                key={request.id}
-                request={request}
-                onAnswered={() => Promise.all([refresh(), onChanged()])}
-              />
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      <OpenRequests requests={open.filter(forWholeRun)} onAnswered={reload} />
 
-      {LIVE.includes(run.status) ? (
-        <TellRun runId={run.id} onSent={() => Promise.all([refresh(), onChanged()])} />
-      ) : null}
+      {many
+        ? run.tickets.map((ticket) => (
+            <TicketSection
+              key={ticket.id}
+              ticket={ticket}
+              steps={run.steps.filter((s) => s.ticketId === ticket.id)}
+              reviews={run.prReviews.filter((r) => r.ticketId === ticket.id)}
+              open={open.filter((r) => r.ticketId === ticket.id)}
+              criteriaBefore={criteriaBefore(ticket)}
+              retryable={run.gateAPassedBy !== null && run.status !== "cancelled"}
+              busy={busy}
+              onAnswered={reload}
+              onRetry={() => void act(() => retryFactoryTicket(run.id, ticket.id))}
+              onOpenWorkspace={onOpenWorkspace}
+              onOpenHeadsDown={onOpenHeadsDown}
+            />
+          ))
+        : null}
+
+      {LIVE.includes(run.status) ? <TellRun runId={run.id} onSent={reload} /> : null}
 
       <Criteria run={run} />
 
-      {run.steps.length > 0 ? (
-        <section className="space-y-1">
-          <h2 className="text-sm font-semibold text-zinc-200">Steps</h2>
-          <ul className="space-y-0.5">
-            {run.steps.map((step) => (
-              <StepLine key={step.id} step={step} onOpenWorkspace={onOpenWorkspace} />
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      <Steps steps={run.steps.filter(forWholeRun)} onOpenWorkspace={onOpenWorkspace} />
 
       <CriteriaReviews reviews={run.criteriaReviews} />
-      <PrReviews reviews={run.prReviews} />
+      {many ? null : <PrReviews reviews={run.prReviews} />}
       {detail.metrics ? <RunMetricsBlock metrics={detail.metrics} /> : null}
-      <Timeline entries={timeline(events, requests, detail.unreadNoteIds)} />
+      <Timeline entries={timeline(run, events, requests, detail.unreadNoteIds)} />
     </div>
   );
 }

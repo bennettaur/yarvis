@@ -95,6 +95,20 @@ import Testing
         #expect(filterChatSessions(sessions, query: "untitled").map(\.id) == ["s3"])
     }
 
+    @Test func chatsIdleForTwoWeeksAreOlder() throws {
+        let now = try #require(parseISODate("2026-06-15T12:00:00Z"))
+        func chat(_ id: String, _ updatedAt: String) -> ChatSession {
+            // Age counts from the last activity, not from when the chat began.
+            ChatSession(id: id, title: id, createdAt: "2026-01-01T00:00:00Z", updatedAt: updatedAt)
+        }
+        let split = splitChatSessionsByAge([
+            chat("today", "2026-06-15T11:00:00.123Z"), chat("just-under", "2026-06-01T12:00:01Z"),
+            chat("unreadable", ""), chat("exactly", "2026-06-01T12:00:00Z"), chat("ancient", "2026-02-01T00:00:00Z"),
+        ], now: now)
+        #expect(split.recent.map(\.id) == ["today", "just-under", "unreadable"])
+        #expect(split.older.map(\.id) == ["exactly", "ancient"])
+    }
+
     @Test func restoresWhatWasSavedAndRepairsTheActiveId() throws {
         let saved = ChatTabsState(tabs: [.init(id: "a", sessionId: "s1"), .init(id: "b")], activeId: "b")
         #expect(ChatTabsState.restore(try JSONEncoder().encode(saved)) == saved)
@@ -138,6 +152,7 @@ import Testing
         #expect(chatMessageLabel(role: "You", metadata: nil) == "You")
         #expect(chatMessageLabel(role: "You", metadata: .init(source: "voice")) == "You · spoken")
         #expect(chatMessageLabel(role: "You", metadata: .init(source: "browser")) == "You · Chrome")
+        #expect(chatMessageLabel(role: "You", metadata: .init(source: "meeting")) == "Meeting")
         #expect(chatMessageLabel(role: "You", metadata: .init(source: "scheduled-task")) == "Yarvis · scheduled task")
         #expect(chatMessageLabel(role: "You", metadata: .init(source: "telegram", telegramUserId: 42,
                                                               telegramUsername: "mo", telegramFirstName: "Mo"))

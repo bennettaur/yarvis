@@ -5,6 +5,7 @@ pub mod auto_approve;
 pub mod comment_veto;
 pub mod config;
 pub mod control;
+pub mod conversation;
 pub mod hub;
 pub mod r#loop;
 pub mod merge_feedback;

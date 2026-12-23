@@ -4,8 +4,9 @@ import YarvisClient
 /// How many passes the Overview shows before pointing at History.
 private let overviewPassLimit = 3
 
-/// The Heads down page: the run and what needs the user above four tabs.
+/// The Heads down page: the run and what needs the user above five tabs.
 /// Overview has what it is working on and a place to tell it things,
+/// Conversation what was said across the run's passes,
 /// Routines the routines passes take on, History every pass, and Settings
 /// the heads-down settings.
 struct HeadsDownView: View {
@@ -41,6 +42,7 @@ struct HeadsDownView: View {
                 .fixedSize()
                 switch model.tab {
                 case .overview: overview
+                case .conversation: HeadsDownSection("Conversation") { HeadsDownConversationView(model: model) }
                 case .routines: HeadsDownSection("Routines") { HeadsDownRoutineList(model: model) }
                 case .history: HeadsDownSection("What it has been doing") { HeadsDownPassList(model: model) }
                 case .settings: settings
@@ -67,7 +69,7 @@ struct HeadsDownView: View {
         switch tab {
         case .routines: count = model.routines?.routines.filter(\.enabled).count
         case .history: count = model.passes.map { finishedPasses($0).count }
-        case .overview, .settings: count = nil
+        case .overview, .conversation, .settings: count = nil
         }
         return count.map { "\(tab.label) \($0)" } ?? tab.label
     }
@@ -393,6 +395,9 @@ struct HeadsDownClearButton: View {
 /// A message the next pass reads: direction, new work, a standing instruction.
 struct HeadsDownMessageBox: View {
     let model: HeadsDownModel
+    var placeholder = "e.g. When Alex asks if the billing PR is ready, send him the link"
+    /// Lists the messages sent before under the box.
+    var showsSent = true
     @State private var draft = ""
     @State private var busy = false
     @State private var error: String?
@@ -404,7 +409,7 @@ struct HeadsDownMessageBox: View {
                 .frame(height: 64)
                 .overlay(alignment: .topLeading) {
                     if draft.isEmpty {
-                        Text("e.g. When Alex asks if the billing PR is ready, send him the link")
+                        Text(placeholder)
                             .foregroundStyle(.tertiary).padding(.leading, 5).allowsHitTesting(false)
                     }
                 }
@@ -416,7 +421,7 @@ struct HeadsDownMessageBox: View {
                     .disabled(busy || trimmed.isEmpty)
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             }
-            ForEach((model.messages ?? []).prefix(10)) { m in
+            ForEach(showsSent ? Array((model.messages ?? []).prefix(10)) : []) { m in
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(headsDownDateTime(m.createdAt)) · \(m.seenAt == nil ? "not read yet" : "read")")
                         .foregroundStyle(.secondary)

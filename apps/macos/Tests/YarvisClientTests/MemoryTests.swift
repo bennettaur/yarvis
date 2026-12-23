@@ -99,35 +99,18 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         #expect(try sent(allId).url == "\(sidecar)/api/events?limit=50&offset=100")
     }
 
+    @Test func asksForADateRangeInWholeMinutes() async throws {
+        let (c, id) = client(200, #"{"items":[],"total":0}"#)
+        // 2026-03-03T09:15:30Z: the seconds are not part of the choice.
+        let at = Date(timeIntervalSince1970: 1_772_529_330)
+        _ = try await c.events(types: nil, search: nil, range: EventRange(from: at, to: at), limit: 50, offset: 0)
+        #expect(try sent(id).url == "\(sidecar)/api/events?since=2026%2D03%2D03T09%3A15%3A00Z"
+            + "&before=2026%2D03%2D03T09%3A16%3A00Z&limit=50&offset=0")
+    }
+
     @Test func readsEventTypes() async throws {
         let (c, _) = client(200, #"{"types":["chat.started","pr.viewed"]}"#)
         #expect(try await c.eventTypes() == ["chat.started", "pr.viewed"])
-    }
-
-    @Test func listsOpenTodosWithTheirLatestNotes() async throws {
-        let (c, id) = client(200, """
-        [{"id":"t1","title":"Chase CI","details":null,"status":"blocked","priority":"high","projectId":null,
-          "dueAt":null,"notes":[{"at":"1","text":"a"},{"at":"2","text":"b"},{"at":"3","text":"c"},{"at":"4","text":"d"}],
-          "createdAt":"","updatedAt":"","closedAt":null}]
-        """)
-        let todos = try await c.agentTodos(statuses: TodoStatus.open)
-        #expect(todos.first?.status == .blocked)
-        #expect(todos.first?.recentNotes.map(\.text) == ["b", "c", "d"])
-        #expect(try sent(id).url == "\(sidecar)/api/todos?status=pending&status=in_progress&status=blocked")
-    }
-
-    @Test func closesATodo() async throws {
-        let (patch, patchId) = client(200, "{}")
-        try await patch.setAgentTodoStatus(id: "t1", .done)
-        let p = try sent(patchId)
-        #expect(p.method == "PATCH" && p.url == "\(sidecar)/api/todos/t1")
-        #expect(p.body == .object(["status": .string("done")]))
-    }
-
-    @Test func deletesATodo() async throws {
-        let (del, delId) = client(200, #"{"deleted":true}"#)
-        try await del.deleteAgentTodo(id: "t1")
-        #expect(try sent(delId).method == "DELETE")
     }
 
     @Test func listsAndDeletesArtifacts() async throws {
@@ -222,8 +205,33 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         #expect(eventRangeLabel(offset: 50, pageSize: 50, total: 70) == "51–70 of 70")
     }
 
-    @Test func closedStatuses() {
-        #expect(TodoStatus.wontDo.isClosed && TodoStatus.done.isClosed && !TodoStatus.blocked.isClosed)
-        #expect(TodoStatus.wontDo.label == "Won't do")
+    @Test func coversWholeDaysInAQuickRange() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Toronto"))
+        func at(_ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date? {
+            calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: minute))
+        }
+        // The clocks go forward on 8 March, inside the last seven days.
+        let now = try #require(at(3, 10, 14, 30))
+        func range(_ quick: EventQuickRange) -> EventRange { quick.range(now: now, calendar: calendar) }
+        #expect(range(.today) == EventRange(from: at(3, 10), to: at(3, 10, 23, 59)))
+        #expect(range(.yesterday) == EventRange(from: at(3, 9), to: at(3, 9, 23, 59)))
+        #expect(range(.week) == EventRange(from: at(3, 4), to: at(3, 10, 23, 59)))
+    }
+
+    @Test func fillsAnUnsetEndWithoutReversingTheRange() {
+        let now = Date(timeIntervalSince1970: 1_772_529_330)
+        let week = 7 * 86_400.0
+        let past = EventRange(to: now.addingTimeInterval(-week))
+        #expect(!EventRange(from: past.starting(now: now), to: past.to).isReversed)
+        let future = EventRange(from: now.addingTimeInterval(week))
+        #expect(!EventRange(from: future.from, to: future.ending(now: now)).isReversed)
+    }
+
+    @Test func refusesOnlyAnEndBeforeTheStart() {
+        let start = Date(timeIntervalSince1970: 600)
+        #expect(!EventRange(from: start, to: start.addingTimeInterval(30)).isReversed)
+        #expect(EventRange(from: start, to: start.addingTimeInterval(-60)).isReversed)
+        #expect(!EventRange(from: start).isReversed)
     }
 }

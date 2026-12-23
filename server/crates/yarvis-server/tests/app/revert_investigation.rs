@@ -12,6 +12,7 @@ use yarvis_forge::github::{BranchCommit, RevertPr};
 use yarvis_git::runner::{exit, stdout};
 use yarvis_git::{FakeGitRunner, GitRunResult};
 use yarvis_server::features::attention::service::{AttentionStatus, ListAttention, list_attention};
+use yarvis_server::features::revert_investigation::prompt::{PrFilePatch, PrRecord};
 use yarvis_server::features::revert_investigation::service::{
     PrHeadline, RevertGithub, RevertInvestigation, RevertInvestigationSettings, StartDeps,
     detect_reverts, dismiss_investigation, list_investigations, save_revert_investigation_settings,
@@ -27,6 +28,7 @@ struct FakeGithub {
     revert_prs: Vec<RevertPr>,
     commits: Vec<BranchCommit>,
     prs_for_commit: Vec<i64>,
+    record_fails: bool,
 }
 
 impl FakeGithub {
@@ -42,6 +44,7 @@ impl FakeGithub {
             }],
             commits: Vec::new(),
             prs_for_commit: Vec::new(),
+            record_fails: false,
         }
     }
 }
@@ -85,6 +88,21 @@ impl RevertGithub for FakeGithub {
             title: "Add x".into(),
             url: "https://github.com/acme/widget/pull/12".into(),
             author: self.author.clone(),
+        })
+    }
+    async fn pr_record(&self, owner: &str, repo: &str, number: i64) -> Result<PrRecord, String> {
+        assert_eq!((owner, repo, number), ("acme", "widget", 12));
+        if self.record_fails {
+            return Err("GitHub is down".into());
+        }
+        Ok(PrRecord {
+            body: "Adds x to the widget".into(),
+            comments: vec!["octocat on src/x.rs:3: is this safe?".into()],
+            files: vec![PrFilePatch {
+                name: "src/x.rs (added)".into(),
+                patch: "+let x = 1;".into(),
+            }],
+            incomplete: false,
         })
     }
 }
@@ -329,6 +347,59 @@ mod start_investigation {
         let brief = std::fs::read_to_string(format!("{root}/.yarvis/brief.md")).unwrap();
         assert!(brief.starts_with("Investigate why acme/widget#12 was reverted"));
         assert!(brief.contains("Reverts acme/widget#12"));
+        assert!(brief.contains("octocat on src/x.rs:3: is this safe?"));
+        assert!(brief.contains("+let x = 1;"));
+    }
+
+    #[tokio::test]
+    async fn starts_the_session_without_shell_web_or_mcp_tools_or_repo_edits() {
+        let s = setup().await;
+        detect_reverts(&s.api.state, since(), &octocat())
+            .await
+            .unwrap();
+        let id = s.only_row().await.id;
+        let workspace_id = start_investigation(&s.api.state, id, &octocat())
+            .await
+            .unwrap()
+            .unwrap();
+        let (root, worktree): (String, String) = sqlx::query_as(
+            "SELECT w.root_path, r.worktree_path
+             FROM workspaces w JOIN workspace_repos r ON r.workspace_id = w.id WHERE w.id = $1",
+        )
+        .bind(workspace_id)
+        .fetch_one(s.db())
+        .await
+        .unwrap();
+        let settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(format!("{root}/.claude/settings.json")).unwrap(),
+        )
+        .unwrap();
+        let denied: Vec<&str> = settings["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let folder = std::path::Path::new(&worktree).file_name().unwrap();
+        let repo_edits = format!("Edit(/{}/**)", folder.to_str().unwrap());
+        for rule in [
+            "Agent",
+            "Artifact",
+            "Bash",
+            "Edit(/.claude/**)",
+            "Monitor",
+            "NotebookEdit",
+            "RemoteTrigger",
+            "SendMessage",
+            "WebFetch",
+            "WebSearch",
+            "mcp__*",
+            &repo_edits,
+        ] {
+            assert!(denied.contains(&rule), "{rule} not in {denied:?}");
+        }
+        // It still has to write the root cause.
+        assert!(!denied.contains(&"Write") && !denied.contains(&"Edit"));
     }
 
     #[tokio::test]
@@ -443,6 +514,26 @@ mod auto_start {
     use super::*;
 
     #[tokio::test]
+    async fn asks_first_when_the_default_agent_would_ignore_the_denied_tools() {
+        let s = setup().await;
+        let settings = json!({
+            "revertInvestigation": { "autoStart": true },
+            "agentHarnesses": [{ "id": "pi", "name": "Pi", "kind": "pi", "command": "pi" }],
+            "defaultAgentHarness": "pi",
+        });
+        std::fs::write(s.api.state.settings.path(), settings.to_string()).unwrap();
+        detect_reverts(&s.api.state, since(), &octocat())
+            .await
+            .unwrap();
+        assert_eq!(s.only_row().await.status, "detected");
+        assert!(s.started.lock().unwrap().is_empty());
+        let items = s.pending_attention().await;
+        assert_eq!(items.len(), 1);
+        let body = items[0]["body"].as_str().unwrap();
+        assert!(body.contains("can't limit its tools"), "{body}");
+    }
+
+    #[tokio::test]
     async fn starts_straight_away_and_raises_no_question() {
         let s = setup().await;
         save_revert_investigation_settings(
@@ -480,6 +571,30 @@ mod auto_start {
 
 mod a_start_that_fails {
     use super::*;
+
+    #[tokio::test]
+    async fn makes_no_workspace_when_github_wont_return_the_original_pr() {
+        let s = setup().await;
+        detect_reverts(&s.api.state, since(), &octocat())
+            .await
+            .unwrap();
+        let id = s.only_row().await.id;
+        let failing = deps(FakeGithub {
+            record_fails: true,
+            ..FakeGithub::by("octocat")
+        });
+        let result = start_investigation(&s.api.state, id, &failing)
+            .await
+            .unwrap();
+        assert_eq!(result, Err("GitHub is down".into()));
+        assert_eq!(s.only_row().await.status, "detected");
+        assert_eq!(s.pending_attention().await.len(), 1);
+        let workspaces: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces")
+            .fetch_one(s.db())
+            .await
+            .unwrap();
+        assert_eq!(workspaces, 0);
+    }
 
     #[tokio::test]
     async fn goes_back_to_detected_so_it_can_be_retried() {
@@ -624,5 +739,90 @@ mod the_job {
             serde_json::to_value(&job.schedule).unwrap(),
             serde_json::json!({ "kind": "interval", "everyMs": 3_600_000 })
         );
+    }
+}
+
+mod deploy_notes {
+    use yarvis_server::features::work_streams::service::{CreateStreamInput, create_stream};
+    use yarvis_server::features::work_streams::ship::{initial_ship, parse_ship_pr};
+    use yarvis_server::features::work_streams::types::{ShipLogEntry, ShipStage};
+
+    use super::*;
+
+    async fn ship_stream(s: &Setup, pr: &str, log: &[(ShipStage, String)]) {
+        let mut ship = initial_ship(parse_ship_pr(pr).unwrap());
+        ship.log = log
+            .iter()
+            .map(|(stage, text)| ShipLogEntry {
+                at: "2026-11-18T00:00:00Z".into(),
+                stage: *stage,
+                text: text.clone(),
+            })
+            .collect();
+        create_stream(
+            s.db(),
+            CreateStreamInput {
+                ship: Some(ship),
+                ..CreateStreamInput::new("Ship it")
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn brief_of(s: &Setup) -> String {
+        detect_reverts(&s.api.state, since(), &octocat())
+            .await
+            .unwrap();
+        let id = s.only_row().await.id;
+        let workspace_id = start_investigation(&s.api.state, id, &octocat())
+            .await
+            .unwrap()
+            .unwrap();
+        let root: String = sqlx::query_scalar("SELECT root_path FROM workspaces WHERE id = $1")
+            .bind(workspace_id)
+            .fetch_one(s.db())
+            .await
+            .unwrap();
+        std::fs::read_to_string(format!("{root}/.yarvis/brief.md")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn quotes_what_the_ship_stream_logged_after_the_merge() {
+        let s = setup().await;
+        let log = [
+            (ShipStage::Ci, "ci went green".to_string()),
+            (ShipStage::Deploy, "canary at 5%".to_string()),
+            (ShipStage::MonitorProduction, "errors doubled".to_string()),
+        ];
+        // GitHub ignores case in a repo's name.
+        ship_stream(&s, "Acme/Widget#12", &log).await;
+        ship_stream(
+            &s,
+            "acme/widget#13",
+            &[(ShipStage::Deploy, "another PR".into())],
+        )
+        .await;
+        let brief = brief_of(&s).await;
+        let deploy = brief.find("Deploy: canary at 5%").unwrap();
+        let watch = brief.find("Watch production: errors doubled").unwrap();
+        assert!(deploy < watch);
+        assert!(!brief.contains("ci went green"));
+        assert!(!brief.contains("another PR"));
+    }
+
+    #[tokio::test]
+    async fn keeps_the_newest_lines_of_a_long_log() {
+        let s = setup().await;
+        let log: Vec<_> = (0..10)
+            .map(|i| {
+                let text = format!("check {i} {}", "x".repeat(900));
+                (ShipStage::MonitorProduction, text)
+            })
+            .collect();
+        ship_stream(&s, "acme/widget#12", &log).await;
+        let brief = brief_of(&s).await;
+        assert!(brief.contains("check 9 "));
+        assert!(!brief.contains("check 0 "));
     }
 }

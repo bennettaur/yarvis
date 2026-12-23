@@ -126,6 +126,54 @@ const FAILED_PASS = {
   ],
 };
 
+const CONVERSATION = {
+  run: RUN,
+  truncated: false,
+  entries: [
+    {
+      type: "user-message",
+      message: {
+        id: "m1",
+        body: "Find out if PR 12 merged",
+        createdAt: "2026-10-19T09:30:00.000Z",
+        seenAt: "2026-10-19T10:02:00.000Z",
+      },
+    },
+    {
+      type: "question",
+      question: { ...QUESTION, status: "answered", choice: "#billing-reviews" },
+    },
+    {
+      type: "yarvis-message",
+      message: {
+        id: "r1",
+        passId: "p1",
+        content: "PR 12 merged this morning.",
+        createdAt: "2026-10-19T10:01:00.000Z",
+        callCount: 2,
+        failedCallCount: 1,
+        noResultCallCount: 0,
+      },
+    },
+    { type: "pass-end", pass: PASS },
+    { type: "question", question: APPROVAL },
+  ],
+};
+
+/** The transcript of pass `p1`, as the pass route answers it. */
+const PASS_MESSAGES = [
+  { id: "r0", role: "user", content: "It is Monday.", toolCalls: null },
+  {
+    id: "r1",
+    role: "assistant",
+    content: "PR 12 merged this morning.",
+    toolCalls: [
+      { id: "t1", name: "get_pull_request", status: "ok", result: "merged" },
+      { id: "t2", name: "finish_pass", status: "error", result: "nope" },
+    ],
+  },
+];
+
 const CONFIG = {
   minSleepMinutes: 5,
   maxSleepMinutes: 120,
@@ -262,6 +310,10 @@ let streamsAnswer: unknown[] = [STREAM, WATCH];
 /** Why sending a message or comment fails; null lets it through. */
 let messageError: string | null = null;
 
+let conversationAnswer: unknown = CONVERSATION;
+/** Paths the page read, in order. */
+const reads: string[] = [];
+
 /** What the live stream sends when the page connects; empty means no stream. */
 let streamFrames: unknown[] = [];
 
@@ -308,6 +360,9 @@ stubSidecarApi({
       }
       return json({ ...QUESTION, status: "answered" });
     }
+    reads.push(path);
+    if (path === "/api/heads-down/conversation") return json(conversationAnswer);
+    if (path === "/api/heads-down/passes/p1") return json({ pass: PASS, messages: PASS_MESSAGES });
     if (path === "/api/heads-down") {
       return json({
         run: currentRun,
@@ -374,6 +429,8 @@ afterEach(() => {
   clearResourceCache();
   writes.length = 0;
   messageError = null;
+  reads.length = 0;
+  conversationAnswer = CONVERSATION;
   streamsAnswer = [STREAM, WATCH];
   streamFrames = [];
   savedConfig = CONFIG;
@@ -518,6 +575,102 @@ describe("HeadsDownPanel", () => {
     expect(selected?.textContent).toStartWith("History");
   });
 
+  it("shows what the user and Yarvis said in order, with tool calls folded until opened", async () => {
+    const host = await mount();
+    await waitForText(host, "Work streams");
+    expect(reads).not.toContain("/api/heads-down/conversation");
+    await openTab(host, "Conversation");
+    await waitForText(host, "PR 12 merged this morning.");
+    const log = host.querySelector('[role="log"]');
+    const text = log?.textContent ?? "";
+    const order = [
+      "Find out if PR 12 merged",
+      "You answered: #billing-reviews",
+      "2 tool calls · 1 failed",
+      "PR 12 merged this morning.",
+      "Then slept 60 min",
+      "Waiting for your answer under Needs you",
+    ].map((part) => text.indexOf(part));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // An approval in the thread is only shown, never answered from there.
+    expect([...(log?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).not.toContain(
+      "Approve",
+    );
+    expect(text).not.toContain("get_pull_request");
+
+    buttonNamed(host, "2 tool calls · 1 failed").click();
+    await waitForText(host, "get_pull_request");
+    expect(log?.textContent).toContain("get_pull_request");
+  });
+
+  it("sends a reply as a message for the next pass and answers no question", async () => {
+    const host = await mount();
+    await openTab(host, "Conversation");
+    await waitForText(host, "PR 12 merged this morning.");
+    expect(host.textContent).toContain("A reply doesn't approve anything waiting for you");
+    const box = host.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message for heads-down mode"]',
+    );
+    if (!box) throw new Error("no reply box");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+      box,
+      "Yes, go ahead",
+    );
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => !buttonNamed(host, "Send").disabled, "the Send button to wake up");
+    const before = reads.filter((p) => p === "/api/heads-down/conversation").length;
+    buttonNamed(host, "Send").click();
+    await waitForWrite("POST", "/api/heads-down/messages");
+    expect(writes).toEqual([
+      { method: "POST", path: "/api/heads-down/messages", body: { body: "Yes, go ahead" } },
+    ]);
+    await waitFor(
+      () => reads.filter((p) => p === "/api/heads-down/conversation").length > before,
+      "the conversation to be read again",
+    );
+  });
+
+  it("shows the live pass once when its first try is already saved", async () => {
+    streamFrames = [
+      { type: "pass-started", passId: "p1" },
+      { type: "pass-event", passId: "p1", event: { type: "delta", text: "Trying once more." } },
+    ];
+    const host = await mount();
+    await openTab(host, "Conversation");
+    await waitForText(host, "Trying once more.");
+    await waitForText(host, "Find out if PR 12 merged");
+    expect(host.textContent).toContain("Trying once more.");
+    expect(host.textContent).toContain("Find out if PR 12 merged");
+    expect(host.textContent).not.toContain("PR 12 merged this morning.");
+  });
+
+  it("names the work stream a comment was left on", async () => {
+    const said = { body: "Hi", createdAt: PASS.startedAt, seenAt: null };
+    conversationAnswer = {
+      ...CONVERSATION,
+      entries: [
+        { type: "user-message", message: { ...said, id: "m1", streamId: null, streamTitle: null } },
+        {
+          type: "user-message",
+          message: { ...said, id: "m2", streamId: "s1", streamTitle: "Invoice export" },
+        },
+      ],
+    };
+    const host = await mount();
+    await openTab(host, "Conversation");
+    await waitForText(host, "You on Invoice export ·");
+    expect(host.textContent).toContain("You ·");
+  });
+
+  it("says a reply waits for the next run while heads-down mode is off", async () => {
+    conversationAnswer = { run: null, entries: [], truncated: false };
+    const host = await mount();
+    await openTab(host, "Conversation");
+    await waitForText(host, "Nothing said yet.");
+    expect(host.textContent).toContain("Heads-down mode is off, so this waits for the next run.");
+  });
+
   it("puts the routines, history and settings on their own tabs", async () => {
     const host = await mount();
     await waitForText(host, "Work streams");
@@ -525,7 +678,7 @@ describe("HeadsDownPanel", () => {
     expect(host.textContent).not.toContain("Always on");
     // Routines that are on are counted on the tab.
     const tabs = [...host.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
-    expect(tabs).toEqual(["Overview", "Routines3", "History2", "Settings"]);
+    expect(tabs).toEqual(["Overview", "Conversation", "Routines3", "History2", "Settings"]);
     await openTab(host, "Routines");
     expect(host.textContent).toContain("meeting-alarms");
     expect(host.textContent).not.toContain("Work streams");
@@ -993,6 +1146,35 @@ describe("HeadsDownPanel pausing", () => {
     expect(host.textContent).not.toContain("Mark safe to ship");
     buttonNamed(host, "Unmark").click();
     await waitForWrite("DELETE", "/api/work-streams/s1/safe-to-ship");
+  });
+
+  it("shows a ship stream's review gate, met or overridden", async () => {
+    const ship = {
+      repo: "acme/api",
+      number: 12,
+      url: "https://github.com/acme/api/pull/12",
+      stage: "merge",
+      stages: {},
+      log: [],
+    };
+    const gate = { headSha: "abc1234def", at: "2026-10-19T10:00:00.000Z" };
+    streamsAnswer = [
+      {
+        ...STREAM,
+        ship: { ...ship, reviewGate: { ...gate, result: "met", note: "Two approvals." } },
+      },
+      {
+        ...STREAM,
+        id: "s2",
+        ship: { ...ship, reviewGate: { ...gate, result: "overridden", note: "User said go." } },
+      },
+      { ...STREAM, id: "s3", ship },
+    ];
+    const host = await mount();
+    await waitForText(host, "Review gate met");
+    expect(host.textContent).toContain("Review gate met at abc1234: Two approvals.");
+    expect(host.textContent).toContain("Review gate overridden at abc1234: User said go.");
+    expect(host.textContent?.match(/Review gate/g)).toHaveLength(2);
   });
 
   it("picks the next time the clock reads the stop time", () => {

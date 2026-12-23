@@ -69,6 +69,14 @@ export interface VerificationRunConfig {
   harnessModels?: Record<string, HarnessModels>;
   /** The harnesses a check can run with: the built-in agent first, then saved Claude Code, OpenCode and Pi ones. */
   harnesses: { id: string; name: string; kind: "claude-code" | "opencode" | "pi" }[];
+  /** The check that judges the others' findings, off until turned on. */
+  secondOpinion: {
+    enabled: boolean;
+    /** The harness it runs with; left out, the same one as the checks. */
+    harness?: string;
+  };
+  /** The checks that, with these settings, run on the second opinion's model. */
+  secondOpinionSameModel: ReportSection[];
   /** Every section, in report order, with what it runs on when not overridden. */
   sectionDefaults: {
     section: ReportSection;
@@ -86,6 +94,8 @@ export interface VerificationRunConfigPatch {
   harness?: string | null;
   /** Replaces each named harness's tiers; `null` clears them. */
   harnessModels?: Record<string, HarnessModels | null>;
+  /** `harness: null` goes back to the checks' harness. */
+  secondOpinion?: { enabled?: boolean; harness?: string | null };
 }
 
 /**

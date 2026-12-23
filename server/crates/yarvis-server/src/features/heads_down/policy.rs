@@ -980,18 +980,18 @@ struct FactoryPr {
 }
 
 /// The factory's PRs the user hasn't handed to heads-down mode: every PR a
-/// factory run has, whatever its status (one still building is in review or a
+/// factory ticket has, whatever its status (one still building is in review or a
 /// fix round), and one the factory ever linked to a stream, open or closed,
 /// so closing the ship stream doesn't lift it. The user merges every factory
 /// PR, and nothing the factory did is them handing it over; a chat link to an
 /// open, unpaused stream is.
 async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
-    type RunRow = (String, String, Option<i32>, Option<String>, Option<String>);
-    let runs: Vec<RunRow> = sqlx::query_as(
-        "SELECT repos.owner, repos.repo, factory_runs.pr_number, factory_runs.pr_url,
-                factory_runs.pr_node_id
-         FROM factory_runs JOIN repos ON repos.id = factory_runs.repo_id
-         WHERE factory_runs.pr_number IS NOT NULL OR factory_runs.pr_url IS NOT NULL",
+    type TicketRow = (String, String, Option<i32>, Option<String>, Option<String>);
+    let tickets: Vec<TicketRow> = sqlx::query_as(
+        "SELECT repos.owner, repos.repo, factory_tickets.pr_number, factory_tickets.pr_url,
+                factory_tickets.pr_node_id
+         FROM factory_tickets JOIN repos ON repos.id = factory_tickets.repo_id
+         WHERE factory_tickets.pr_number IS NOT NULL OR factory_tickets.pr_url IS NOT NULL",
     )
     .fetch_all(db)
     .await?;
@@ -1003,7 +1003,7 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
 
     let mut node_ids: HashMap<PrId, String> = HashMap::new();
     let mut protected: BTreeSet<PrId> = BTreeSet::new();
-    for (owner, repo, number, url, node_id) in runs {
+    for (owner, repo, number, url, node_id) in tickets {
         let id = match number {
             Some(n) => PrId::new(&owner, &repo, i64::from(n)),
             None => match url.as_deref().and_then(github_pr_of) {

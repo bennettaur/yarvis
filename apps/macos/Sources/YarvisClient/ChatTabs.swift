@@ -134,6 +134,19 @@ public func filterChatSessions(_ sessions: [ChatSession], query: String) -> [Cha
     }
 }
 
+/// Splits the chat history into recent chats and ones with no activity for
+/// two weeks, which the sidebar folds under "Older". Each part keeps its order.
+public func splitChatSessionsByAge(_ sessions: [ChatSession],
+                                   now: Date = Date()) -> (recent: [ChatSession], older: [ChatSession]) {
+    let cutoff = now.addingTimeInterval(-14 * 86_400)
+    var recent: [ChatSession] = []
+    var older: [ChatSession] = []
+    for s in sessions {
+        if let at = parseISODate(s.updatedAt), at <= cutoff { older.append(s) } else { recent.append(s) }
+    }
+    return (recent, older)
+}
+
 // MARK: - Effort
 
 /// How hard a model thinks before answering. Mirrors the web's `effort.ts`
@@ -167,7 +180,7 @@ public func modelTakesEffort(_ providers: [ProviderInfo], provider: String?, mod
 
 /// Where a message came from, when not typed in a chat tab.
 public struct ChatMessageMetadata: Codable, Sendable, Equatable {
-    /// `telegram`, `voice`, `browser` or `scheduled-task`.
+    /// `telegram`, `voice`, `browser`, `meeting` or `scheduled-task`.
     public var source: String?
     public var telegramUserId: Double?
     public var telegramUsername: String?
@@ -189,6 +202,8 @@ public func chatMessageLabel(role: String, metadata: ChatMessageMetadata?) -> St
     // Spoken turns are transcribed, so a word that looks wrong was probably misheard.
     case "voice": return "\(role) · spoken"
     case "browser": return "\(role) · Chrome"
+    // Captured from a tab: anyone in the meeting may have said it.
+    case "meeting": return "Meeting"
     // Stored with the user role, but the assistant wrote it for itself.
     case "scheduled-task": return "Yarvis · scheduled task"
     case "telegram":

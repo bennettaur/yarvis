@@ -1,6 +1,21 @@
-import type { FactoryRequest, FactoryRun } from "../../lib/factory";
+import {
+  currentTickets,
+  type FactoryRequest,
+  type FactoryRun,
+  hasManyTickets,
+  ticketRef,
+} from "../../lib/factory";
 import type { FactoryLine } from "../../lib/settings";
-import { BOARD_COLUMNS, boardLanes, columnOf, NO_REQUESTS, STATUS_CLASS, waitingOn } from "./board";
+import {
+  BOARD_COLUMNS,
+  boardLanes,
+  columnOf,
+  NO_REQUESTS,
+  STATUS_CLASS,
+  ticketClass,
+  ticketLabel,
+  waitingOn,
+} from "./board";
 
 /** One grid column per board column. */
 const COLUMNS_STYLE = {
@@ -20,6 +35,7 @@ function RunCard({
   move?: { up: (() => void) | null; down: (() => void) | null };
 }) {
   const needsYou = open.length > 0;
+  const many = hasManyTickets(run);
   return (
     <li
       className={`rounded-lg border bg-zinc-900/70 px-2 py-1.5 text-xs ${
@@ -32,9 +48,7 @@ function RunCard({
         onClick={() => onOpen(run.id)}
         title={run.sourceTitle}
       >
-        <span className="block text-zinc-500">
-          {run.repoName}#{run.sourceNumber}
-        </span>
+        <span className="block text-zinc-500">{ticketRef(run)}</span>
         <span className="line-clamp-2 text-zinc-100">{run.sourceTitle}</span>
         <span
           className={`mt-0.5 block ${needsYou ? "font-medium text-amber-400" : STATUS_CLASS[run.status]}`}
@@ -42,9 +56,34 @@ function RunCard({
           {waitingOn(run, open)}
         </span>
       </button>
-      {run.prUrl || move ? (
+      {many ? (
+        <ul aria-label="Tickets" className="mt-1 space-y-0.5 border-zinc-800 border-t pt-1">
+          {currentTickets(run).map((ticket) => (
+            <li key={ticket.id} className="text-zinc-400">
+              {ticket.repoName}:{" "}
+              <span className={ticketClass(ticket)}>
+                {ticketLabel(
+                  ticket,
+                  open.filter((r) => r.ticketId === ticket.id),
+                )}
+              </span>
+              {ticket.prUrl ? (
+                <a
+                  href={ticket.prUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="ml-1 text-emerald-300 hover:text-emerald-200"
+                >
+                  PR #{ticket.prNumber}
+                </a>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {(run.prUrl && !many) || move ? (
         <div className="mt-1 flex items-center gap-1">
-          {run.prUrl ? (
+          {run.prUrl && !many ? (
             <a
               href={run.prUrl}
               target="_blank"

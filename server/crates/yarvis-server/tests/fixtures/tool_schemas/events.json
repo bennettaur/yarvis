@@ -99,6 +99,14 @@
           "minimum": 1,
           "maximum": 90
         },
+        "from": {
+          "description": "Start of an exact date range, inclusive, in the user's local time\n(YYYY-MM-DDTHH:mm). Replaces sinceHours and sinceDays.",
+          "type": "string"
+        },
+        "to": {
+          "description": "End of an exact date range, exclusive, in the same form. For whole\ndays, give 00:00 on the day after the last one.",
+          "type": "string"
+        },
         "limit": {
           "type": "integer",
           "minimum": 1,

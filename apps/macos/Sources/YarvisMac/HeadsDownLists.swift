@@ -231,7 +231,7 @@ struct HeadsDownPassList: View {
 
 /// The pass in flight. The only view that reads it, so a streamed token
 /// redraws this card and not the page.
-private struct HeadsDownLivePassView: View {
+struct HeadsDownLivePassView: View {
     let model: HeadsDownModel
 
     var body: some View {

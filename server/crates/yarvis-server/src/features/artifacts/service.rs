@@ -88,6 +88,9 @@ pub struct Artifact {
     #[sqlx(try_from = "WriterColumn")]
     pub created_by: ArtifactWriter,
     pub untrusted: bool,
+    /// It may quote the user's signed-in browser.
+    #[serde(skip)]
+    pub from_browser: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -102,6 +105,9 @@ pub struct ArtifactSummary {
     #[sqlx(try_from = "WriterColumn")]
     pub created_by: ArtifactWriter,
     pub untrusted: bool,
+    /// It may quote the user's signed-in browser.
+    #[serde(skip)]
+    pub from_browser: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub length: i32,
@@ -142,6 +148,8 @@ pub struct NewArtifact {
     pub writer: ArtifactWriter,
     /// The writer has read something untrusted, so this text may come from it.
     pub untrusted: bool,
+    /// The same, for the user's signed-in browser.
+    pub from_browser: bool,
 }
 
 impl NewArtifact {
@@ -152,6 +160,7 @@ impl NewArtifact {
             format: ArtifactFormat::Markdown,
             writer: ArtifactWriter::Chat,
             untrusted: false,
+            from_browser: false,
         }
     }
 }
@@ -166,6 +175,8 @@ pub struct ArtifactPatch {
     pub writer: ArtifactWriter,
     /// The writer has read something untrusted, so this text may come from it.
     pub untrusted: bool,
+    /// The same, for the user's signed-in browser.
+    pub from_browser: bool,
 }
 
 impl Default for ArtifactPatch {
@@ -176,6 +187,7 @@ impl Default for ArtifactPatch {
             append: None,
             writer: ArtifactWriter::Chat,
             untrusted: false,
+            from_browser: false,
         }
     }
 }
@@ -183,7 +195,7 @@ impl Default for ArtifactPatch {
 /// An `artifacts` row's columns, as a literal so queries stay static SQL.
 macro_rules! columns {
     () => {
-        "id, title, format, content, created_by, untrusted, created_at, updated_at"
+        "id, title, format, content, created_by, untrusted, from_browser, created_at, updated_at"
     };
 }
 
@@ -224,8 +236,8 @@ pub async fn create_artifact(
         return Err(ArtifactError::TooLarge);
     }
     let row: Artifact = sqlx::query_as(concat!(
-        "INSERT INTO artifacts (title, content, format, created_by, untrusted)
-         VALUES ($1, $2, $3, $4, $5) RETURNING ",
+        "INSERT INTO artifacts (title, content, format, created_by, untrusted, from_browser)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING ",
         columns!()
     ))
     .bind(input.title.trim())
@@ -233,6 +245,7 @@ pub async fn create_artifact(
     .bind(input.format)
     .bind(WriterColumn::from(input.writer))
     .bind(input.writer != ArtifactWriter::Chat || input.untrusted)
+    .bind(input.from_browser)
     .fetch_one(db)
     .await?;
     record(db, EventType::ArtifactCreated, &row).await;
@@ -272,7 +285,7 @@ pub async fn list_artifacts(
         .filter(|q| !q.is_empty())
         .map(|q| format!("%{}%", escape_like(q)));
     sqlx::query_as(
-        "SELECT id, title, format, created_by, untrusted, created_at, updated_at,
+        "SELECT id, title, format, created_by, untrusted, from_browser, created_at, updated_at,
                 char_length(content) AS length
          FROM artifacts
          WHERE $1::text IS NULL OR title ILIKE $1
@@ -315,6 +328,7 @@ pub async fn update_artifact(
            title = COALESCE(input.title, a.title),
            content = COALESCE(input.content, a.content) || COALESCE(input.append, ''),
            untrusted = a.untrusted OR $5,
+           from_browser = a.from_browser OR $11,
            updated_at = now()
          FROM input
          WHERE a.id = $1
@@ -324,7 +338,7 @@ pub async fn update_artifact(
            AND ($9 OR a.created_by <> 'chat'
                 OR char_length(COALESCE(input.content, a.content) || COALESCE(input.append, '')) <= $10)
          RETURNING a.id, a.title, a.format, a.content, a.created_by, a.untrusted,
-                   a.created_at, a.updated_at",
+                   a.from_browser, a.created_at, a.updated_at",
     )
     .bind(id)
     .bind(patch.title.as_deref().map(str::trim))
@@ -336,6 +350,7 @@ pub async fn update_artifact(
     .bind(append_only)
     .bind(by_chat)
     .bind(CHAT_ARTIFACT_RUN_LIMIT as i32)
+    .bind(patch.from_browser)
     .fetch_optional(db)
     .await?;
 
@@ -411,6 +426,7 @@ pub struct NewDiagram {
     pub elements: Vec<Value>,
     pub writer: ArtifactWriter,
     pub untrusted: bool,
+    pub from_browser: bool,
 }
 
 /// Fails with a `DiagramError` naming the first element that is malformed or
@@ -432,23 +448,19 @@ pub async fn create_diagram(
             format: ArtifactFormat::Excalidraw,
             writer: input.writer,
             untrusted: input.untrusted,
+            from_browser: input.from_browser,
         },
     )
     .await
 }
 
-/// Worded for the model, which reads it back as the tool's error.
-const ADD_ONLY_BROKEN: &str = "addOnly is set, but this change renames the diagram, removes something, or changes an element that already exists. Leave addOnly out to make that change.";
-
 #[derive(Debug, Clone)]
 pub struct DiagramUpdate {
     pub title: Option<String>,
     pub changes: DiagramChanges,
-    /// The caller promised the change only adds; refused if it touches
-    /// anything already there.
-    pub add_only: bool,
     pub writer: ArtifactWriter,
     pub untrusted: bool,
+    pub from_browser: bool,
 }
 
 impl DiagramUpdate {
@@ -456,9 +468,9 @@ impl DiagramUpdate {
         Self {
             title: None,
             changes,
-            add_only: false,
             writer: ArtifactWriter::Chat,
             untrusted: false,
+            from_browser: false,
         }
     }
 }
@@ -470,9 +482,6 @@ impl DiagramUpdate {
 /// turn created, the diagram version of append-only, and only up to
 /// `CHAT_ARTIFACT_RUN_LIMIT` characters. What it adds can still be drawn over
 /// what the chat drew; the write marks the diagram untrusted.
-///
-/// `add_only` is checked here, under the lock, because the approval that
-/// `addOnly` skips is decided before the call can see which ids exist.
 pub async fn update_diagram(
     db: &PgPool,
     hub: &ArtifactsHub,
@@ -503,9 +512,6 @@ pub async fn update_diagram(
     }
     let diagram = parse_diagram(&current.content)?;
     let adds = input.title.is_none() && only_adds(&diagram, &input.changes);
-    if input.add_only && !adds {
-        return Err(DiagramError(ADD_ONLY_BROKEN.into()).into());
-    }
     let edits_chat_diagram = !by_chat && current.created_by == ArtifactWriter::Chat;
     if edits_chat_diagram && !adds {
         return Err(ArtifactError::AppendOnly);
@@ -523,6 +529,7 @@ pub async fn update_diagram(
            title = COALESCE($2, title),
            content = $3,
            untrusted = untrusted OR $4,
+           from_browser = from_browser OR $5,
            updated_at = now()
          WHERE id = $1 RETURNING ",
         columns!()
@@ -531,6 +538,7 @@ pub async fn update_diagram(
     .bind(input.title.as_deref().map(str::trim))
     .bind(content)
     .bind(!by_chat || input.untrusted)
+    .bind(input.from_browser)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;

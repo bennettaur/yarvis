@@ -18,6 +18,7 @@ use super::config::{
     HeadsDownConfig, SleepInput, choose_sleep, get_heads_down_config, is_night_shift,
     is_within_working_hours,
 };
+use super::conversation::last_said;
 use super::hub::HeadsDownStreamEvent;
 use super::merge_feedback::{MergeFeedbackLoader, provider_loader};
 use super::pass_record::{AttemptRecord, clip};
@@ -27,7 +28,8 @@ use super::policy::{
 };
 use super::prompt::{
     ALWAYS_ON_INSTRUCTIONS, LastFailure, PASS_INSTRUCTIONS, PassContext, PromptRoutine,
-    PromptRoutineTool, PromptWatch, build_pass_prompt, build_retry_prompt,
+    PromptRoutineTool, PromptWatch, build_pass_prompt, build_prompt_without_comments,
+    build_retry_prompt,
 };
 use super::routines::{
     DueInput, SLACK_WATCHER, ToolRow, due_routines, remove_finished_once_routines,
@@ -37,8 +39,8 @@ use super::service::{
     FinishPassInput, HeadsDownMessage, HeadsDownRun, ListQuestionsOptions, QuestionStatus,
     answered_since, claim_stream_comments, earlier_messages, earlier_stream_comments, finish_pass,
     get_active_run, last_finished_pass, last_user_activity_at, list_questions, mark_messages_seen,
-    may_run_passes, ms_until_stop, pass_tool_calls, routine_history, start_pass, unseen_messages,
-    unspent_approvals,
+    may_run_passes, ms_until_stop, pass_tool_calls, read_a_comment_since, routine_history,
+    start_pass, unseen_messages, unspent_approvals,
 };
 use crate::AppState;
 use crate::features::agent_tools::store::list_registry_tools_in;
@@ -53,7 +55,9 @@ use crate::features::chat::tool_review::MAX_REQUEST_CHARS;
 use crate::features::chat::types::{ChatMessageMetadata, MessageSource, ToolActivity};
 use crate::features::llm::provider_context;
 use crate::features::scheduled_tasks::service::{claim_due_wakes, list_pending_wakes};
-use crate::features::work_streams::service::{ListStreamsOptions, list_streams};
+use crate::features::work_streams::service::{
+    ListStreamsOptions, list_streams, load_links_by_stream,
+};
 use crate::features::work_streams::ship::github_pr_state_check;
 use crate::features::work_streams::types::WorkStreamStatus;
 use crate::features::work_streams::watches::{
@@ -102,6 +106,9 @@ const PASS_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(30), Duration::fro
 
 /// A question from an earlier run is stale; a long list would crowd out the work.
 const OPEN_QUESTIONS_SHOWN: i64 = 20;
+
+/// How many of Yarvis's own earlier messages a pass is shown.
+const LAST_SAID_SHOWN: i64 = 5;
 const MESSAGES_SHOWN: i64 = 20;
 /// Already read comments shown for each stream.
 const EARLIER_COMMENTS_PER_STREAM: i64 = 5;
@@ -411,6 +418,13 @@ pub async fn run_pass(
             Vec::new()
         }
     };
+    let watch_ids: Vec<Uuid> = watches.iter().map(|w| w.id).collect();
+    let watch_links = load_links_by_stream(db, &watch_ids)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("[heads-down] reading the watches' links failed: {e}");
+            Default::default()
+        });
     // Only while the routine can actually run and knows whose messages to
     // look for; otherwise the Messages step keeps reading Slack.
     let slack_watcher_on = config.max_routines_per_pass > 0
@@ -522,6 +536,9 @@ pub async fn run_pass(
         // Claimed only once the pass is sure to run, so a paused run keeps them.
         let wakes = claim_due_wakes(db, now).await.map_err(|e| e.to_string())?;
         let pending_wakes = list_pending_wakes(db).await.map_err(|e| e.to_string())?;
+        let last_said = last_said(db, run.id, LAST_SAID_SHOWN)
+            .await
+            .map_err(|e| e.to_string())?;
         let said: Vec<HeadsDownMessage> = earlier.iter().chain(&messages).cloned().collect();
         // Guidance alone, with nothing said this run, mustn't turn on auto-approval.
         let user_said_something =
@@ -551,7 +568,13 @@ pub async fn run_pass(
         if !comments.is_empty() {
             changed();
         }
-        let has_comments = !comments.is_empty() || !earlier_comments.is_empty();
+        // One read earlier in the run counts even once its stream has closed,
+        // since what Yarvis said then can repeat it.
+        let has_comments = !comments.is_empty()
+            || !earlier_comments.is_empty()
+            || read_a_comment_since(db, run.started_at)
+                .await
+                .map_err(|e| e.to_string())?;
 
         let tool_deps = PassToolDeps {
             state: state.clone(),
@@ -580,7 +603,7 @@ pub async fn run_pass(
             .any(|r| r.name == REVIEW_PREP_ROUTINE)
             .then_some(pass_started_at);
 
-        let mut prompt_context = PassContext {
+        let prompt_context = PassContext {
             now: local_now.fixed_offset(),
             run: run.clone(),
             guidance: config.guidance.clone(),
@@ -595,6 +618,7 @@ pub async fn run_pass(
             answers,
             approved_calls,
             open_questions,
+            last_said,
             last_notes: last.as_ref().and_then(|p| p.notes.clone()),
             last_failure,
             routines: routines
@@ -628,6 +652,12 @@ pub async fn run_pass(
                     id: w.id,
                     title: w.title.clone(),
                     condition: w.watch_condition.clone(),
+                    links: watch_links
+                        .get(&w.id)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|link| link.link_ref.target())
+                        .collect(),
                     waiting_on: w.waiting_on.clone(),
                     expires_at: w.expires_at.map(|t| t.0),
                 })
@@ -637,11 +667,8 @@ pub async fn run_pass(
             pending_wakes,
         };
         let mut message = build_pass_prompt(&prompt_context);
-        let prompt_without_comments = has_comments.then(|| {
-            prompt_context.comments.clear();
-            prompt_context.earlier_comments.clear();
-            build_pass_prompt(&prompt_context)
-        });
+        let prompt_without_comments =
+            has_comments.then(|| build_prompt_without_comments(prompt_context));
 
         let turn_params = |message: String| {
             let mut params =

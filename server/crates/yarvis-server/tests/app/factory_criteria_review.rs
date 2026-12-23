@@ -18,7 +18,7 @@ use yarvis_server::features::workspaces::State;
 use crate::agent_runs::{fake_claude, lines, result_line};
 use crate::common::features::Api;
 use crate::factory::until_run;
-use crate::factory_refine::{Refine, complete};
+use crate::factory_refine::{Refine, accept_criteria, complete};
 
 /// What a checker run answers.
 enum Reply {
@@ -244,7 +244,13 @@ cat "{d}/answer-$n.jsonl""#
     /// The build's brief, once the tick started the build.
     async fn build_brief(&self) -> String {
         self.refine.tick().await;
-        let workspace = self.refine.run().await.workspace_id.expect("a build");
+        let workspace = self
+            .refine
+            .run()
+            .await
+            .ticket
+            .workspace_id
+            .expect("a build");
         sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
             .bind(workspace)
             .fetch_one(self.api().db())
@@ -889,13 +895,13 @@ async fn a_run_paused_after_gate_a_waits_in_the_build_queue_until_resumed() {
     checker.refine.tick().await;
     let run = checker.refine.run().await;
     assert_eq!(run.stage.as_deref(), Some("build_queued"));
-    assert_eq!(run.workspace_id, None);
+    assert_eq!(run.ticket.workspace_id, None);
 
     checker.set_paused(false).await;
     checker.refine.tick().await;
     let run = checker.refine.run().await;
     assert_eq!(run.stage.as_deref(), Some("build"));
-    assert!(run.workspace_id.is_some());
+    assert!(run.ticket.workspace_id.is_some());
 }
 
 // ---- what a server that died leaves behind, recovered by the tick ----
@@ -1028,4 +1034,39 @@ async fn a_line_refuses_checker_rounds_out_of_range() {
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
+}
+
+#[tokio::test]
+async fn the_checker_s_concerns_about_accepted_criteria_go_to_the_user_not_the_planner() {
+    let checker = Checker::start(
+        json!({}),
+        vec![revise(1, "Nothing covers the empty list."), pass(1)],
+    )
+    .await;
+    accept_criteria(&checker.refine, &["The page lists devices"]).await;
+    checker.refine.report_ok(complete(&["Repeated"])).await;
+    checker.review_until_stage("gate_a").await;
+    assert_eq!(
+        checker.reviews().await[0]["criteria"],
+        json!(["The page lists devices"])
+    );
+
+    // Sending them back is the user's change, so the planner's words count.
+    let request = checker.refine.only_request().await;
+    let (status, body) = checker
+        .refine
+        .answer(
+            &request,
+            json!({ "choice": "Send back", "answer": "Cover the empty list" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    checker
+        .refine
+        .report_ok(complete(&["An empty list says so"]))
+        .await;
+    assert_eq!(
+        checker.refine.run().await.criteria(),
+        ["An empty list says so"]
+    );
 }
