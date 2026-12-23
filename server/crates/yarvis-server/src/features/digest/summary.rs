@@ -11,6 +11,7 @@ use crate::AppState;
 use crate::features::events::{
     EventRow, EventType, EventTypeCount, ListEvents, count_events_by_type, list_events,
 };
+use crate::features::fencing::new_nonce;
 use crate::features::github::github_client;
 use crate::features::memory::MemoryKind;
 use crate::features::memory::store::{MemoryListOptions, MemoryStore};
@@ -211,6 +212,7 @@ pub async fn weekly_summary_material(
         Err(e) => unavailable.push(format!("github ({e})")),
     }
 
+    let nonce = new_nonce();
     let iso = |t: DateTime<Utc>| t.to_rfc3339_opts(SecondsFormat::Millis, true);
     Ok(WeeklySummaryMaterial {
         window: Window {
@@ -234,7 +236,7 @@ pub async fn weekly_summary_material(
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|t| TaskDone {
-                title: t.title,
+                title: t.model_title(&nonce),
                 scope: t.scope,
                 completed_at: t.completed_at,
             })

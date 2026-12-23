@@ -694,7 +694,7 @@ export default function TerminalTabs({
           cwd={pinned.cwd}
           initialCommand={pinned.initialCommand}
           embedded
-          focusOnMount={focused}
+          takesFocus={focused}
           panelRef={(h) => {
             if (h) handlesRef.current.set(id, h);
             else handlesRef.current.delete(id);
@@ -720,7 +720,7 @@ export default function TerminalTabs({
         storageKey={storageKey}
         cwd={cwd}
         focusedPane={saved && hasPane(tab.root, saved) ? saved : firstLeafId(tab.root)}
-        focusOnMount={focused}
+        takesFocus={focused}
         onPaneFocus={(p) => setFocusedPane(id, p)}
         onPaneClose={(p) => void closePane(id, p)}
         onPaneResize={(path, ratio) => resizePane(id, path, ratio)}
@@ -1227,7 +1227,7 @@ function PaneTreeView({
   storageKey,
   cwd,
   focusedPane,
-  focusOnMount,
+  takesFocus,
   onPaneFocus,
   onPaneClose,
   onPaneResize,
@@ -1242,7 +1242,7 @@ function PaneTreeView({
   cwd?: string;
   focusedPane: PaneId;
   /** False while the surface's other side has the keyboard. */
-  focusOnMount: boolean;
+  takesFocus: boolean;
   onPaneFocus: (p: PaneId) => void;
   onPaneClose: (p: PaneId) => void;
   onPaneResize: (path: PanePath, ratio: number) => void;
@@ -1267,7 +1267,7 @@ function PaneTreeView({
           sessionId={sid}
           cwd={cwd}
           embedded
-          focusOnMount={focusOnMount}
+          takesFocus={takesFocus}
           onFocusRequested={() => onPaneFocus(pane.id)}
           panelRef={(h) => {
             if (h) handles.set(pane.id, h);
@@ -1313,7 +1313,7 @@ function PaneTreeView({
           storageKey={storageKey}
           cwd={cwd}
           focusedPane={focusedPane}
-          focusOnMount={focusOnMount}
+          takesFocus={takesFocus}
           onPaneFocus={onPaneFocus}
           onPaneClose={onPaneClose}
           onPaneResize={onPaneResize}
@@ -1329,7 +1329,7 @@ function PaneTreeView({
           storageKey={storageKey}
           cwd={cwd}
           focusedPane={focusedPane}
-          focusOnMount={focusOnMount}
+          takesFocus={takesFocus}
           onPaneFocus={onPaneFocus}
           onPaneClose={onPaneClose}
           onPaneResize={onPaneResize}

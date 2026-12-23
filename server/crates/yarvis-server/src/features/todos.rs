@@ -1,11 +1,11 @@
-//! The assistant's own todo list.
+//! The assistant's own todo list: the [`super::tasks`] that Yarvis owns.
 //!
-//! Not the user's `tasks`: these are things the agent has taken on ("draft the
-//! demo script before Thursday's review"), so it can carry state between
-//! conversations instead of re-deriving its intentions every turn. Kept apart
-//! so the user's list never fills with the assistant's bookkeeping, and kept
-//! off the MCP endpoint, where a Claude Code session would be one agent
-//! editing another's plan.
+//! These are things the agent has taken on ("draft the demo script before
+//! Thursday's review"), so it can carry state between conversations instead of
+//! re-deriving its intentions every turn. They share a table with the user's
+//! tasks, and every query here is held to `owner = 'yarvis'`, so a todo tool
+//! can't reach a task of the user's. They are kept off the MCP endpoint, where
+//! a Claude Code session would be one agent editing another's plan.
 
 pub mod tools;
 
@@ -16,11 +16,13 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, QueryBuilder};
+use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::events::{EventType, NewEvent, emit_event};
+pub use super::tasks::ProgressNote as TodoNote;
+use super::tasks::{Task, TaskStage, TaskStatus};
 use super::{Patch, QueryPairs, json_body, parse_uuid};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
@@ -42,6 +44,17 @@ impl TodoStatus {
 
     fn is_closed(self) -> bool {
         matches!(self, Self::Done | Self::WontDo)
+    }
+
+    /// How a task row holds this status.
+    fn columns(self) -> (TaskStatus, Option<TaskStage>) {
+        match self {
+            Self::Pending => (TaskStatus::Open, None),
+            Self::InProgress => (TaskStatus::Open, Some(TaskStage::InProgress)),
+            Self::Blocked => (TaskStatus::Open, Some(TaskStage::Blocked)),
+            Self::Done => (TaskStatus::Done, None),
+            Self::WontDo => (TaskStatus::Done, Some(TaskStage::WontDo)),
+        }
     }
 
     fn parse(raw: &str) -> Option<Self> {
@@ -68,12 +81,6 @@ pub enum Priority {
     Low,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TodoNote {
-    pub at: String,
-    pub text: String,
-}
-
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct Todo {
@@ -89,6 +96,14 @@ pub struct Todo {
     pub updated_at: Timestamp,
     pub closed_at: Option<Timestamp>,
 }
+
+/// A `tasks` row's columns under a [`Todo`]'s names.
+const TODO_COLUMNS: &str = "id, title, notes AS details,
+    (CASE WHEN stage IS NOT NULL THEN stage::text
+          WHEN status = 'done' THEN 'done'
+          ELSE 'pending' END)::agent_todo_status AS status,
+    coalesce(priority, 'medium') AS priority, project_id, due_at, progress AS notes,
+    created_at, updated_at, completed_at AS closed_at";
 
 #[derive(Debug, Default)]
 pub struct NewTodo {
@@ -123,10 +138,11 @@ pub struct ListTodos {
 }
 
 pub async fn create_todo(db: &PgPool, input: NewTodo) -> sqlx::Result<Todo> {
-    let row: Todo = sqlx::query_as(
-        "INSERT INTO agent_todos (title, details, priority, project_id, due_at)
-         VALUES ($1, $2, $3, $4, $5) RETURNING *",
-    )
+    // `scope` means nothing for a task Yarvis owns, but the column needs a value.
+    let row: Todo = sqlx::query_as(AssertSqlSafe(format!(
+        "INSERT INTO tasks (title, notes, priority, project_id, due_at, scope, owner, reporter)
+         VALUES ($1, $2, $3, $4, $5, 'weekly', 'yarvis', 'yarvis') RETURNING {TODO_COLUMNS}"
+    )))
     .bind(input.title.trim())
     .bind(input.details)
     .bind(input.priority.unwrap_or(Priority::Medium))
@@ -149,10 +165,12 @@ pub async fn create_todo(db: &PgPool, input: NewTodo) -> sqlx::Result<Todo> {
 }
 
 pub async fn get_todo(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Todo>> {
-    sqlx::query_as("SELECT * FROM agent_todos WHERE id = $1")
-        .bind(id)
-        .fetch_optional(db)
-        .await
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {TODO_COLUMNS} FROM tasks WHERE id = $1 AND owner = 'yarvis'"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await
 }
 
 /// Live todos first, most urgent first, then soonest due.
@@ -161,8 +179,9 @@ pub async fn list_todos(db: &PgPool, options: &ListTodos) -> sqlx::Result<Vec<To
         .statuses
         .clone()
         .unwrap_or_else(|| TodoStatus::OPEN.to_vec());
-    let mut query: QueryBuilder<Postgres> =
-        QueryBuilder::new("SELECT * FROM agent_todos WHERE true");
+    let mut query: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+        "SELECT * FROM (SELECT {TODO_COLUMNS} FROM tasks WHERE owner = 'yarvis') todos WHERE true"
+    ));
     if !statuses.is_empty() {
         query
             .push(" AND status = ANY(")
@@ -197,21 +216,23 @@ pub async fn update_todo(db: &PgPool, id: Uuid, patch: TodoPatch) -> sqlx::Resul
         notes.push(TodoNote {
             at: now.to_js_string(),
             text,
+            by: None,
         });
         sqlx::types::Json(notes)
     });
 
-    let mut query: QueryBuilder<Postgres> =
-        QueryBuilder::new("UPDATE agent_todos SET updated_at = ");
+    let mut query: QueryBuilder<Postgres> = QueryBuilder::new("UPDATE tasks SET updated_at = ");
     query.push_bind(now);
     if let Some(title) = patch.title {
         query.push(", title = ").push_bind(title.trim().to_string());
     }
     if let Some(details) = patch.details {
-        query.push(", details = ").push_bind(details);
+        query.push(", notes = ").push_bind(details);
     }
     if let Some(status) = patch.status {
+        let (status, stage) = status.columns();
         query.push(", status = ").push_bind(status);
+        query.push(", stage = ").push_bind(stage);
     }
     if let Some(priority) = patch.priority {
         query.push(", priority = ").push_bind(priority);
@@ -223,18 +244,18 @@ pub async fn update_todo(db: &PgPool, id: Uuid, patch: TodoPatch) -> sqlx::Resul
         query.push(", due_at = ").push_bind(due_at);
     }
     if let Some(notes) = notes {
-        query.push(", notes = ").push_bind(notes);
+        query.push(", progress = ").push_bind(notes);
     }
     if closing {
-        query.push(", closed_at = ").push_bind(now);
+        query.push(", completed_at = ").push_bind(now);
     }
     if reopening {
-        query.push(", closed_at = NULL");
+        query.push(", completed_at = NULL");
     }
     query
         .push(" WHERE id = ")
         .push_bind(id)
-        .push(" RETURNING *");
+        .push(format!(" AND owner = 'yarvis' RETURNING {TODO_COLUMNS}"));
     let row: Option<Todo> = query.build_query_as().fetch_optional(db).await?;
 
     if let Some(row) = &row {
@@ -258,11 +279,31 @@ pub async fn update_todo(db: &PgPool, id: Uuid, patch: TodoPatch) -> sqlx::Resul
 }
 
 pub async fn delete_todo(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
-    let done = sqlx::query("DELETE FROM agent_todos WHERE id = $1")
+    let done = sqlx::query("DELETE FROM tasks WHERE id = $1 AND owner = 'yarvis'")
         .bind(id)
         .execute(db)
         .await?;
     Ok(done.rows_affected() > 0)
+}
+
+/// Logs a todo the user completed or reopened from the Tasks tab, as
+/// [`update_todo`] logs one the assistant changed.
+pub(super) async fn emit_status(db: &PgPool, task: &Task) {
+    let (kind, status) = match task.status {
+        TaskStatus::Done => (EventType::TodoClosed, TodoStatus::Done),
+        TaskStatus::Open => (EventType::TodoUpdated, TodoStatus::Pending),
+    };
+    emit_event(
+        db,
+        NewEvent {
+            source: Some("todos"),
+            payload: Some(json!({
+                "todoId": task.id, "title": task.title, "status": status
+            })),
+            ..NewEvent::new(kind)
+        },
+    )
+    .await;
 }
 
 /// What the UI reads so the user can see what the assistant thinks it is

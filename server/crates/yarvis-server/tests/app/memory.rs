@@ -1552,7 +1552,7 @@ mod knowledge {
     use yarvis_server::features::memory::ingest::{chunk_text, html_to_text};
     use yarvis_server::features::memory::recap::*;
     use yarvis_server::features::memory::validity::Validity;
-    use yarvis_server::features::tasks::{Task, TaskScope, TaskStatus};
+    use yarvis_server::features::tasks::{Task, TaskOwner, TaskReporter, TaskScope, TaskStatus};
 
     use super::*;
 
@@ -1666,6 +1666,15 @@ mod knowledge {
             project_id: None,
             created_at: Timestamp::now(),
             completed_at: None,
+            owner: TaskOwner::User,
+            reporter: TaskReporter::User,
+            reporter_name: None,
+            reporter_workspace_id: None,
+            stage: None,
+            priority: None,
+            due_at: None,
+            progress: sqlx::types::Json(Vec::new()),
+            updated_at: Timestamp::now(),
         }
     }
 

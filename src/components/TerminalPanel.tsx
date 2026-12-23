@@ -49,8 +49,9 @@ export default function TerminalPanel({
   cwd,
   initialCommand,
   embedded,
-  focusOnMount = true,
   onFocusRequested,
+  onExit,
+  takesFocus = true,
   panelRef,
 }: {
   sessionId?: string;
@@ -61,11 +62,13 @@ export default function TerminalPanel({
   /** When true, omit the per-instance chrome (restart button, exit badge) so a
    * parent surface like TerminalTabs can own the controls. */
   embedded?: boolean;
-  /** False leaves the keyboard where it is when this terminal mounts. */
-  focusOnMount?: boolean;
   /** Fires when the terminal gains keyboard focus (via click or programmatic
    * focus) — used by TerminalTabs to track which pane the user is in. */
   onFocusRequested?: () => void;
+  /** Fires when the session's process ends while this terminal is attached. */
+  onExit?: () => void;
+  /** Whether the terminal takes keyboard focus when it mounts. */
+  takesFocus?: boolean;
   /** Imperative handle (see {@link TerminalPanelHandle}). */
   panelRef?: React.Ref<TerminalPanelHandle>;
 }) {
@@ -79,14 +82,16 @@ export default function TerminalPanel({
   // Latest focus callback without re-running the attach effect.
   const onFocusRef = useRef(onFocusRequested);
   onFocusRef.current = onFocusRequested;
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
+  const takesFocusRef = useRef(takesFocus);
+  takesFocusRef.current = takesFocus;
   // cwd/initialCommand only apply at first spawn; refs let the attach effect read
   // them without re-running when they change.
   const cwdRef = useRef(cwd);
   cwdRef.current = cwd;
   const initialCommandRef = useRef(initialCommand);
   initialCommandRef.current = initialCommand;
-  const focusOnMountRef = useRef(focusOnMount);
-  focusOnMountRef.current = focusOnMount;
   const [exited, setExited] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Bumped by the restart control to tear down and re-attach a fresh session.
@@ -183,6 +188,7 @@ export default function TerminalPanel({
         const unExit = await onPtyExit(id, () => {
           setExited(true);
           term.writeln("\r\n\x1b[2m[process exited]\x1b[0m");
+          onExitRef.current?.();
         });
         if (disposed) {
           unOutput();
@@ -263,7 +269,7 @@ export default function TerminalPanel({
       }),
     );
 
-    if (focusOnMountRef.current) term.focus();
+    if (takesFocusRef.current) term.focus();
 
     return () => {
       disposed = true;

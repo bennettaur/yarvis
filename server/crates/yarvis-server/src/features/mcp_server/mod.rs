@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use self::actions::Backends;
 use self::handler::{Caller, YarvisMcp};
-use self::origin::{is_uuid_shaped, question_origin};
+use self::origin::{client_name, is_uuid_shaped, question_origin};
 use crate::AppState;
 use crate::features::factory::steps::{bound_step, in_flight_run_workspace, session_key_workspace};
 use crate::features::workspaces::service as workspaces;
@@ -135,6 +135,7 @@ async fn serve(
         .and_then(|v| v.to_str().ok())
         .filter(|v| is_uuid_shaped(v));
     let origin = question_origin(headers, &state.session_tokens.signing_key);
+    let client_name = client_name(headers);
     let proven_terminal =
         origin.session_key.is_some() && origin.workspace_id.as_deref() == workspace_header;
     // The step comes from the verified session key alone: nothing the
@@ -190,6 +191,7 @@ async fn serve(
     let caller = Caller {
         workspace_id,
         code_in_container,
+        client_name,
         origin,
         proven_terminal,
         factory_step,
