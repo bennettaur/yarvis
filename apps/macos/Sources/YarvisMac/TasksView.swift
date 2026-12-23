@@ -38,6 +38,9 @@ struct TasksView: View {
             .frame(maxWidth: .infinity)
         }
         .onAppear { model.appeared() }
+        .confirmDeletion(of: $model.pendingDelete, title: "Delete this task?", preview: \.title) { task in
+            Task { await model.delete(task) }
+        }
     }
 
     private var addForm: some View {
@@ -196,9 +199,7 @@ private struct TaskRowView: View {
                     model.createWorkspace(for: task, startWork: true)
                 }
             }
-            rowAction("xmark", label: "Delete task") {
-                Task { await model.delete(task) }
-            }
+            rowAction("xmark", label: "Delete task") { model.requestDelete(task) }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -212,7 +213,7 @@ private struct TaskRowView: View {
                 Button("Start work") { model.createWorkspace(for: task, startWork: true) }
             }
             Divider()
-            Button("Delete task", role: .destructive) { Task { await model.delete(task) } }
+            Button("Delete task", role: .destructive) { model.requestDelete(task) }
         }
     }
 

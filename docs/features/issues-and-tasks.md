@@ -75,7 +75,7 @@ Hover a task to see its actions:
 | Complete | Marks it done, which moves it to **Done** |
 | Create workspace (your open tasks) | Opens the New workspace form with the task's name and link filled in. A task a coding agent added gets a plain name, such as Task 1a2b3c4d, that you can change. You pick the repos. |
 | Start work (your open tasks) | The same, but the agent session starts on the task as soon as the workspace is ready |
-| Delete | Deletes the task at once. **There is no confirmation.** |
+| Delete | Deletes the task at once. **There is no confirmation**, except in the Mac app for one of Yarvis's tasks. |
 
 A task linked to a workspace is marked complete when you archive that
 workspace.

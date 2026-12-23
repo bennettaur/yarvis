@@ -223,9 +223,9 @@ Native:
   reopens one. The circle completes a task. Hovering a task, or
   tabbing to its actions, shows Create workspace and Start work, which
   open the New workspace form for it (Start work also starts the agent
-  on the task once the workspace is ready), and Delete, which deletes
-  at once with no confirmation. Right-click a task for the same
-  actions. "Today" is the UTC day, as on the web.
+  on the task once the workspace is ready), and Delete, which asks
+  first for one of Yarvis's tasks and deletes yours at once. Right-click a
+  task for the same actions. "Today" is the UTC day, as on the web.
 - **PRs.** My PRs, Needs review, Reviewing (GitHub only) and saved
   Filters for GitHub or Azure DevOps, with a toggle when both are set up
   and a box that opens a PR link or `repo#123`. Rows group by repo (a

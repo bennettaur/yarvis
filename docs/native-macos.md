@@ -146,7 +146,7 @@ Native:
   Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
   model pick. An activity row's payload line lists its keys sorted,
   since `JSONDecoder` doesn't keep the server's order. Deleting a
-  memory or one artifact asks first; the web deletes
+  memory, one artifact or one of Yarvis's tasks asks first; the web deletes
   those on the first click.
 - Calendar: agenda, week, month and day views, and meeting alarms.
   `CalendarEvent` also decodes `location` and `htmlLink` for the
