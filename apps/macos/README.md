@@ -124,7 +124,8 @@ Native:
   tab, Cmd-W closes one, Ctrl-Tab / Ctrl-Shift-Tab switch, and Cmd-L focuses
   the composer. Tabs drag to reorder and have Close and Close Others in
   their menu. The Chats sidebar collapses, resizes, searches titles, and has
-  Open, Close Tab and Copy Title in each row's menu. A thread shows a
+  Open, Close Tab, Copy Title and Delete in each row's menu. Chats idle for
+  two weeks sit in a closed Older section. A thread shows a
   loading state while it opens and the web's hint when it's empty.
   Return sends and Shift-Return adds a line; a message sent during a reply
   is queued, and the queue waits after a turn fails or is stopped. Stop

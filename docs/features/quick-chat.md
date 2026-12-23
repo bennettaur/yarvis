@@ -106,13 +106,27 @@ remembered across restarts. Chats from before tabs existed are named the same
 way, from their first message. Chat names also show in Telegram's `/chats`
 list.
 
+Chats with no activity for two weeks sit under **Older** at the bottom of the
+list, in the Mac and Android apps too. It starts closed; click it to see them. Nothing is deleted because of
+its age, and sending a message in an old chat moves it back to the top.
+
+To delete a chat, point at it in the sidebar and click the trash button, then
+confirm. In the native Mac app, right-click it and choose **Delete…**. In the
+Android app, tap the trash button beside it. The chat and its messages are gone for good, and anything Yarvis had
+scheduled to do in that chat is cancelled. Tasks, artifacts and memories made
+in it are kept. A chat with a reply still running can't be deleted until the
+reply finishes or you stop it, and that includes a reply to a scheduled task
+or a Telegram message. Only you can delete a chat: Yarvis has no tool
+for it.
+
 In the native Mac app the Chat page adds a few things. **Cmd+T** opens a new
 tab, **Cmd+W** closes the current one, **Control+Tab** and
 **Control+Shift+Tab** switch tabs, and **Cmd+L** puts the cursor in the message
 box. Tabs can be dragged to reorder them, and right-clicking one offers
 **Close** and **Close Others**. The Chats sidebar has a search box, can be
 widened by dragging its edge, and right-clicking a chat offers **Open**,
-**Close Tab** and **Copy Title**. Every message has a copy button, and
+**Close Tab**, **Copy Title** and **Delete…**. A search also looks through the
+chats under **Older**. Every message has a copy button, and
 right-clicking one offers **Copy**, plus **Edit** and **Resend** on your own
 messages.
 
