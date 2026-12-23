@@ -24,6 +24,8 @@ if (process.argv[2]) {
   const note = (title: string, lines: string[]) =>
     console.log(`::notice title=${title}::${lines.join("%0A")}`);
   const text = rows.map(([k, [n, t]]) => `${k} ${n} ${t.toFixed(0)}s`);
+  const failed = [...xml.matchAll(/<testcase [^>]*name="([^"]*)"[^>]*>\s*<failure/g)].map((m) => m[1]);
+  note("failed", [String(failed.length), ...failed.slice(0, 30)]);
   note("modules1", text.slice(0, 50));
   note("modules2", text.slice(50));
   slow.sort((a, b) => b[0] - a[0]);
