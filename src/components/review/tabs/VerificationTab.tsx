@@ -191,11 +191,17 @@ export function resultVerdict(
       const second = report.secondOpinion;
       if (!second) return null;
       const { findings, tally } = second;
+      const unsettled = tally.unsure + second.unjudged;
       const parts = [
         tally.disagree > 0 && `disagrees with ${tally.disagree}`,
         findings.length > 0 && `found ${findings.length} more`,
       ].filter(Boolean);
-      if (parts.length === 0) return { text: "Nothing to add", tone: "good" };
+      if (parts.length === 0) {
+        // An answer that settled nothing isn't a clean result.
+        return unsettled > 0
+          ? { text: `${unsettled} unsettled`, tone: "warn" }
+          : { text: "Nothing to add", tone: "good" };
+      }
       const high = findings.some((f) => f.severity === "high");
       return { text: parts.join(", "), tone: high ? "bad" : "warn" };
     }

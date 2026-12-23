@@ -21,6 +21,7 @@ import {
   type ReportSection,
   type SecondOpinionCheck,
   type Severity,
+  sameModelWarning,
   secondOpinionSummary,
   THEME_RISK_LABEL,
   type ThemeCohesion,
@@ -625,10 +626,11 @@ function Tripwires({
 
 /** How the second opinion's verdicts add up, and whether it was a different model at all. */
 function SecondOpinionNote({ second }: { second: SecondOpinionCheck }) {
+  const warning = sameModelWarning(second.sameModelSections);
   return (
     <div className="pl-6 text-[11px] text-zinc-500">
       {secondOpinionSummary(second).map((line) => (
-        <p key={line} className={line.startsWith("Same model") ? "text-amber-300" : undefined}>
+        <p key={line} className={line === warning ? "text-amber-300" : undefined}>
           {line}
         </p>
       ))}

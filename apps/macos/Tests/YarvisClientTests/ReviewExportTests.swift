@@ -157,7 +157,7 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
     }
 
     @Test func carriesTheSecondOpinionUnderTheFindingItJudged() throws {
-        let report = try JSONDecoder().decode(VerificationReport.self, from: Data(#"""
+        var report = try JSONDecoder().decode(VerificationReport.self, from: Data(#"""
         {
           "tests": { "status": "issues", "findings": [
             { "title": "Untested", "detail": "d", "severity": "high", "path": "a.ts", "line": 2,
@@ -176,6 +176,11 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(md.contains("Same model as Test quality, so it may share their blind spots."))
         #expect(resultVerdict(section: "secondOpinion", report: report)
             == ReportChip("disagrees with 1, found 1 more", .warn))
+        report.secondOpinion?.findings = []
+        report.secondOpinion?.tally.disagree = 0
+        #expect(resultVerdict(section: "secondOpinion", report: report) == ReportChip("1 unsettled", .warn))
+        report.secondOpinion?.unjudged = 0
+        #expect(resultVerdict(section: "secondOpinion", report: report) == ReportChip("Nothing to add", .good))
         // A disputed finding still counts, so the PR's own code can't talk one away.
         #expect(draftComments(report: report, evidence: nil, currentSections: ["tests"]).first?.title == "Untested")
         #expect(!VerificationSections.defaults.contains("secondOpinion"))

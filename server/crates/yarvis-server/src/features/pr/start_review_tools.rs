@@ -527,7 +527,7 @@ fn start_pr_verification_queue(deps: PrReviewStartDeps) -> Arc<dyn Tool> {
         (
             "preset",
             json!({
-                "description": "quick: summary, change map and risk. security: claims, risk, malicious intent and tests. standard (the default): every check but the flow diagram and the repo's own checks. full: everything, the repo's own checks included where the repo allows them (reported as failed to start where it doesn't).",
+                "description": "quick: summary, change map and risk. security: claims, risk, malicious intent and tests. standard (the default): every check but the flow diagram, the second opinion and the repo's own checks. full: everything but the second opinion, the repo's own checks included where the repo allows them (reported as failed to start where it doesn't).",
                 "type": "string",
                 "enum": ["quick", "security", "standard", "full"],
             }),
@@ -718,7 +718,7 @@ fn start_pr_verification_report(deps: PrReviewStartDeps) -> Arc<dyn Tool> {
         (
             "sections",
             sections_schema(
-                "Which sections to run; 'summary' is the summary and must-read files, and a list without it has none. 'changeMap' groups the change into themes and flags outliers; 'claims' checks the title, description and linked tickets against the code. Omit for the repo's default checks, which the user picks per repo in Settings; 'flow' (a flow diagram) is off unless named there or here. 'repoVerify' runs the repo's own PR verification (its AGENTS.md and skills, read from the default branch) and 'playbookVerify' the user's Verify a PR playbook; each runs only where the repo's settings allow it, and is reported as failed to start otherwise.",
+                "Which sections to run; 'summary' is the summary and must-read files, and a list without it has none. 'changeMap' groups the change into themes and flags outliers; 'claims' checks the title, description and linked tickets against the code. Omit for the repo's default checks, which the user picks per repo in Settings; 'flow' (a flow diagram) is off unless named there or here. 'repoVerify' runs the repo's own PR verification (its AGENTS.md and skills, read from the default branch) and 'playbookVerify' the user's Verify a PR playbook; each runs only where the repo's settings allow it, and is reported as failed to start otherwise. 'secondOpinion' challenges the other checks' findings: it runs only when the user turned it on in Settings, and only by itself once the others have finished.",
             ),
         ),
         (

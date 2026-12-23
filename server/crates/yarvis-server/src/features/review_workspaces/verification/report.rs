@@ -214,7 +214,8 @@ impl FindingList {
 /// whose text carries the trigger and the fix, then unfinished work, then the
 /// remaining checks in report order. The second opinion comes after them, so
 /// what it repeats shows beside the original, but before improvements, which
-/// never hold the PR. Risk concerns come last: the verdict
+/// never hold the PR. It keeps nobody else's copy (see [`dedupe_findings`]).
+/// Risk concerns come last: the verdict
 /// counts findings and unfinished work by severity but not concerns, so a
 /// finding folded into a concern would stop holding the PR.
 const KEEP_ORDER: [FindingList; 14] = [
@@ -247,7 +248,9 @@ pub fn is_unmet_claim(status: &str) -> bool {
 /// `alsoIn` and takes the most severe of their severities, so dropping a copy
 /// never hides how serious the problem is. Findings without a path and line
 /// are never treated as duplicates, and a list's own findings are left alone,
-/// since one agent wrote them all.
+/// since one agent wrote them all. Nothing folds into the second opinion's
+/// findings: it was given the others' titles and lines, so text in the PR could
+/// steer it into a copy that replaces a real concern with a softer one.
 ///
 /// A claim the code doesn't fully meet is a verdict, not a finding, so it
 /// stays. When a finding in the same file says the same thing, the claim names
@@ -298,9 +301,7 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
                     });
                     let kept_item = &mut kept_items[earlier.item_at];
                     note_duplicate(kept_item, finding_list, severity_rank(&item));
-                    if *kept_in != FindingList::Check(ReportSection::SecondOpinion) {
-                        carry_opinion(kept_item, &item);
-                    }
+                    carry_opinion(kept_item, &item);
                     folded.push((*kept_in, item));
                     continue;
                 }
@@ -315,7 +316,9 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
             remaining.push(item);
         }
         lists[list_at].1 = remaining;
-        kept.extend(kept_here);
+        if finding_list != FindingList::Check(ReportSection::SecondOpinion) {
+            kept.extend(kept_here);
+        }
     }
 
     let mut result = Report::new();
@@ -399,7 +402,8 @@ fn carry_opinion(kept: &mut Value, dropped: &Value) {
 /// too, under the list its problem is kept in. The finding must be at least
 /// as severe as the claim is drafted (medium for partial, high otherwise) and
 /// not a follow-up idea, so skipping the claim's own draft never softens what
-/// the reviewer is shown. One a stored answer carries is dropped first, since
+/// the reviewer is shown. The second opinion's findings don't count either: they
+/// may only add to the report. One a stored answer carries is dropped first, since
 /// the finding it named may since have moved or gone.
 fn mark_covered_claim(
     claim: &mut Value,
@@ -426,8 +430,10 @@ fn mark_covered_claim(
         .flat_map(|(list, items)| items.iter().map(move |f| (*list, f)))
         .chain(folded.iter().map(|(list, f)| (*list, f)));
     let covering = candidates.into_iter().find(|(list, f)| {
-        *list != FindingList::Check(ReportSection::Improvements)
-            && severity_rank(f) <= weight
+        !matches!(
+            list,
+            FindingList::Check(ReportSection::Improvements | ReportSection::SecondOpinion)
+        ) && severity_rank(f) <= weight
             && str_field(f, "path") == Some(path)
             && similar_titles(str_field(f, "title").unwrap_or_default(), text)
     });

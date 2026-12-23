@@ -6,6 +6,7 @@
 //! code that argued the model out of it is the PR author's.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -16,19 +17,43 @@ use super::{CHECK_SECTIONS, ReportSection, model_id, section_run_choice};
 use crate::features::agent_runs::service::spotlight;
 use crate::features::pr::models::{RunChoice, VerificationModel, VerificationRunConfig};
 use crate::features::review_workspaces::checklist::checklist_entry;
+use crate::features::workspaces::files::resolve_in_worktree;
 use crate::harness::BUILTIN_HARNESS_ID;
 
 /// Where the findings to judge are written, in the run's context folder.
 pub const FINDINGS_FILE: &str = "findings.md";
 
-/// Whether the second opinion judges `section`'s findings.
+/// Whether the second opinion judges `section`'s findings. The repo's own
+/// checks rest on instructions it isn't given, and the checkout's copy of
+/// those is the PR author's.
 pub fn is_judged(section: ReportSection) -> bool {
     matches!(section, ReportSection::Claims | ReportSection::Risk)
-        || (CHECK_SECTIONS.contains(&section) && section != ReportSection::SecondOpinion)
+        || (CHECK_SECTIONS.contains(&section)
+            && section != ReportSection::SecondOpinion
+            && !section.is_repo_section())
+}
+
+/// Largest cited file read to check that a line exists.
+const MAX_CITED_FILE_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Whether `path` is a file in the checkout that has a line `line`.
+pub fn line_exists(worktree: &Path, path: &str, line: u64) -> bool {
+    let Ok(file) = resolve_in_worktree(worktree, path) else {
+        return false;
+    };
+    let readable =
+        std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= MAX_CITED_FILE_BYTES);
+    readable
+        && line > 0
+        && std::fs::read(&file).is_ok_and(|text| {
+            let lines = text.split(|b| *b == b'\n').count() as u64;
+            // A final newline ends the last line rather than starting another.
+            line <= lines - u64::from(text.is_empty() || text.ends_with(b"\n"))
+        })
 }
 
 /// The harness and model a run used.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RanOn {
     pub harness: String,
     /// A Claude Code alias, or an OpenCode or Pi `provider/model`.
@@ -203,8 +228,14 @@ impl FirstPass {
 
     /// Replaces the answer's ids with the findings they stand for, and records
     /// what it ran on. A verdict on an id the run wasn't given, or a second one
-    /// on the same id, is dropped.
-    pub fn resolve(&self, check: &mut Map<String, Value>, ran_on: &RanOn) {
+    /// on the same id, is dropped. A disagreement that cites no line `exists`
+    /// knows is only the agent's word, so it counts as unsure.
+    pub fn resolve(
+        &self,
+        check: &mut Map<String, Value>,
+        ran_on: &RanOn,
+        exists: impl Fn(&str, u64) -> bool,
+    ) {
         let answered: Vec<FindingVerdict> = check
             .remove("verdicts")
             .and_then(|v| serde_json::from_value(v).ok())
@@ -216,8 +247,17 @@ impl FirstPass {
                 let verdict = answered.iter().find(|v| v.id == finding.id)?;
                 let run = self.runs.get(&finding.section)?;
                 let place = |key: &str| finding.item.get(key).cloned().unwrap_or_default();
+                let cited = verdict
+                    .path
+                    .as_deref()
+                    .zip(verdict.line)
+                    .is_some_and(|(path, line)| exists(path, line));
+                let opinion = match verdict.verdict {
+                    Opinion::Disagree if !cited => Opinion::Unsure,
+                    opinion => opinion,
+                };
                 Some(json!({
-                    "verdict": verdict.verdict,
+                    "verdict": opinion,
                     "reason": verdict.reason,
                     "path": verdict.path,
                     "line": verdict.line,
@@ -271,8 +311,8 @@ struct Tally {
 /// that finding is still the one shown: `run_of` names the run behind a
 /// section's answer. The verdict list itself gives way to a tally.
 pub fn attach_opinions<'a>(report: &mut Report, run_of: impl Fn(ReportSection) -> Option<&'a str>) {
-    let key = ReportSection::SecondOpinion.as_str();
-    let Some(second) = report.get_mut(key).and_then(Value::as_object_mut) else {
+    let second_key = ReportSection::SecondOpinion.as_str();
+    let Some(second) = report.get_mut(second_key).and_then(Value::as_object_mut) else {
         return;
     };
     let Some(Value::Array(verdicts)) = second.remove("verdicts") else {
@@ -299,7 +339,7 @@ pub fn attach_opinions<'a>(report: &mut Report, run_of: impl Fn(ReportSection) -
                     .as_array_mut()?;
                 let field = |item: &Value, key: &str| item.get(key).cloned().unwrap_or_default();
                 list.iter_mut().find(|item| {
-                    item.get(key).is_none()
+                    item.get(second_key).is_none()
                         && field(item, "title") == t.title
                         && field(item, "path") == t.path
                         && field(item, "line") == t.line
@@ -320,9 +360,9 @@ pub fn attach_opinions<'a>(report: &mut Report, run_of: impl Fn(ReportSection) -
         if let Some(verdict) = verdict.as_object_mut() {
             verdict.retain(|_, v| !v.is_null());
         }
-        judged[key] = verdict;
+        judged[second_key] = verdict;
     }
-    if let Some(second) = report.get_mut(key).and_then(Value::as_object_mut) {
+    if let Some(second) = report.get_mut(second_key).and_then(Value::as_object_mut) {
         second.insert("tally".into(), json!(tally));
     }
 }
@@ -376,7 +416,10 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        first_pass().resolve(&mut check, &on("oc", "anthropic/claude-opus-5-5#high"));
+        let on_opus = on("oc", "anthropic/claude-opus-5-5#high");
+        first_pass().resolve(&mut check, &on_opus, |path, line| {
+            path == "m.sql" && line <= 9
+        });
         check
     }
 
@@ -454,6 +497,49 @@ mod tests {
         assert_eq!(verdicts[0]["target"]["title"], "No migration");
         assert_eq!(check["unjudged"], 2);
         assert_eq!(check["sameModelSections"], json!(["risk"]));
+    }
+
+    #[test]
+    fn a_disagreement_counts_only_with_a_line_that_is_really_there() {
+        let verdict = |place: Value| {
+            let mut verdict = json!({ "id": "F2", "verdict": "disagree", "reason": "r" });
+            for (k, v) in place.as_object().unwrap() {
+                verdict[k] = v.clone();
+            }
+            resolved(json!([verdict]))["verdicts"][0]["verdict"].clone()
+        };
+        assert_eq!(verdict(json!({ "path": "m.sql", "line": 4 })), "disagree");
+        for unbacked in [
+            json!({}),
+            json!({ "path": "m.sql" }),
+            json!({ "path": " ", "line": 4 }),
+            json!({ "path": "made/up.rs", "line": 4 }),
+            json!({ "path": "m.sql", "line": 400 }),
+        ] {
+            assert_eq!(verdict(unbacked.clone()), "unsure", "{unbacked}");
+        }
+    }
+
+    #[test]
+    fn a_cited_line_has_to_be_in_a_file_of_the_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("wt");
+        std::fs::create_dir(&worktree).unwrap();
+        std::fs::write(worktree.join("a.ts"), "one\ntwo\n").unwrap();
+        std::fs::write(worktree.join("empty.ts"), "").unwrap();
+        std::fs::write(dir.path().join("out.ts"), "one\n").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("out.ts"), worktree.join("link.ts")).unwrap();
+        assert!(line_exists(&worktree, "a.ts", 2));
+        for (path, line) in [
+            ("a.ts", 0),
+            ("a.ts", 3),
+            ("empty.ts", 1),
+            ("gone.ts", 1),
+            ("../out.ts", 1),
+            ("link.ts", 1),
+        ] {
+            assert!(!line_exists(&worktree, path, line), "{path}:{line}");
+        }
     }
 
     #[test]

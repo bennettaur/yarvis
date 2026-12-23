@@ -17,7 +17,9 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 use yarvis_server::features::agent_runs::service::RunDeps;
 use yarvis_server::features::core::HarnessRunEnv;
-use yarvis_server::features::pr::models::{RunChoice, VerificationModel, VerificationRunConfig};
+use yarvis_server::features::pr::models::{
+    RunChoice, SecondOpinionConfig, VerificationModel, VerificationRunConfig,
+};
 use yarvis_server::features::pr::tickets::{LinkedTickets, TicketedPr};
 use yarvis_server::features::pr::types::{PrDetail, PrRef};
 use yarvis_server::features::review_workspaces::fake_agents::{
@@ -71,6 +73,7 @@ fn report() -> Value {
         "bugs": pass,
         "improvements": pass,
         "quality": pass,
+        "secondOpinion": { "status": "pass", "findings": [], "verdicts": [] },
         "approach": { "rating": "no-simpler", "reason": "Fits.", "alternative": "" },
     })
 }
@@ -78,6 +81,7 @@ fn report() -> Value {
 struct FakeVerification {
     program: Mutex<String>,
     settings_fail: AtomicBool,
+    second_opinion: AtomicBool,
     /// Its own, so a fake a test leaves running can't hold another test's slot.
     slots: Arc<Semaphore>,
 }
@@ -124,7 +128,10 @@ impl VerificationDeps for FakeVerification {
                 .collect(),
             harness: None,
             harness_models: Default::default(),
-            second_opinion: Default::default(),
+            second_opinion: SecondOpinionConfig {
+                enabled: self.second_opinion.load(Ordering::SeqCst),
+                harness: None,
+            },
         })
     }
 
@@ -175,6 +182,7 @@ impl KickoffEnv {
         let verification = Arc::new(FakeVerification {
             program: Mutex::new(program),
             settings_fail: AtomicBool::new(false),
+            second_opinion: AtomicBool::new(false),
             slots: Arc::new(Semaphore::new(12)),
         });
         let state = std::mem::take(&mut env.api.state.review_workspaces);
@@ -461,6 +469,46 @@ async fn starts_once_confirmed_joins_the_running_checks_and_rings_the_bell_when_
     assert!(matches!(again, KickoffResult::Started(_)), "{again:?}");
     assert_eq!(ran(&again).sections.started, vec![ReportSection::Tests]);
     assert!(ran(&again).sections.current.is_empty());
+    k.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_opinion_is_refused_while_off_and_out_of_date_once_a_check_it_judged_runs_again() {
+    let k = KickoffEnv::new().await;
+    k.release();
+    k.kick(KickoffOptions::default()).await;
+    k.wait_for_go_ahead().await;
+    let second = || confirmed(Some(vec![ReportSection::SecondOpinion]));
+
+    let both = k
+        .kick(confirmed(Some(vec![
+            ReportSection::Tests,
+            ReportSection::SecondOpinion,
+        ])))
+        .await;
+    assert_eq!(ran(&both).sections.started, vec![ReportSection::Tests]);
+    assert_eq!(
+        ran(&both).sections.failed,
+        vec![ReportSection::SecondOpinion]
+    );
+    let settled = || k.runs_settled();
+    k.env.until("the tests run", settled).await;
+
+    k.verification.second_opinion.store(true, Ordering::SeqCst);
+    let first = k.kick(second()).await;
+    assert!(matches!(first, KickoffResult::Started(_)), "{first:?}");
+    k.env.until("the second opinion", settled).await;
+    let kept = k.kick(second()).await;
+    assert!(matches!(kept, KickoffResult::Exists(_)), "{kept:?}");
+
+    k.kick(KickoffOptions {
+        rerun: true,
+        ..confirmed(Some(vec![ReportSection::Tests]))
+    })
+    .await;
+    k.env.until("the tests to run again", settled).await;
+    let again = k.kick(second()).await;
+    assert!(matches!(again, KickoffResult::Started(_)), "{again:?}");
     k.finish().await;
 }
 

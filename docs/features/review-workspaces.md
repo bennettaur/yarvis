@@ -660,6 +660,8 @@ It is off by default. Turn it on under **Settings → PR review → Second
 opinion**, where it has its own harness, model and effort (Claude Opus at high
 effort unless you change it). If it would run on the same model as any of the
 checks, Settings names them. The report says the same for the run it shows.
+It doesn't judge the repo and playbook checks, since it isn't given the
+instructions they follow.
 
 Once on, it has a row on the checklist, never ticked for you. Run it after the
 other checks have finished: it is refused while one of them is running or
@@ -667,12 +669,14 @@ starting, or when none has a result for the current commit. Its row shows what
 it cost, like any other check.
 
 Each verdict is shown under the finding it is about: **Second opinion agrees**,
-**disagrees** or **is unsure**, with the reason and the line that backs it. A
-disagreement with no file to point at is shown as unsure. What it found that
+**disagrees** or **is unsure**, with the reason and, where it gave one, the
+line that backs it. A disagreement that doesn't point at a line in the
+checkout is shown as unsure. What it found that
 the others missed is listed under **Second opinion**, and you can post those
 findings, add them to a workspace or give feedback on them like any others. One that
-repeats another check's finding is folded into it, marked "also reported by
-Second opinion".
+repeats a finding of another check is folded into it, marked "also reported by
+Second opinion". One that repeats a risk concern or an improvement is shown as
+well as the original, never instead of it.
 
 A disagreement never hides a finding, lowers its severity or takes it out of
 the decision, because the code that convinced the model was written by the

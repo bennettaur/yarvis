@@ -19,7 +19,8 @@ an `index.md` of every changed file and one numbered patch per file
 run may read, marks bulk to skim, and splits the rest into reading groups no
 bigger than one agent can hold. Each section's agent then runs as the main
 thread of its own process (`--agent yarvis-review:<agent>`), once per reading
-group for risk and the checks. The server checks each answer, asks a failed
+group for risk and the checks (the repo and playbook checks and the second
+opinion run once over the whole PR). The server checks each answer, asks a failed
 one again once, and puts the answers together in code
 (`combine_section_answers`). Once the run answers it adds which changed files
 no agent read (`review_workspaces/coverage.rs`, from the run's Read calls).

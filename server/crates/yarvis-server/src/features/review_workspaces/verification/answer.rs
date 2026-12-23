@@ -467,18 +467,10 @@ pub struct SecondOpinionInput {
 impl From<SecondOpinionInput> for SecondOpinionAnswer {
     fn from(input: SecondOpinionInput) -> Self {
         let check = CheckAnswer::from(input.check);
-        let mut verdicts = input.verdicts;
-        for v in &mut verdicts {
-            // Refuting a finding takes code that shows it is wrong, so text in
-            // the PR can't clear a list of findings on the agent's word alone.
-            if v.verdict == Opinion::Disagree && v.path.is_none() {
-                v.verdict = Opinion::Unsure;
-            }
-        }
         Self {
             status: check.status,
             findings: check.findings,
-            verdicts,
+            verdicts: input.verdicts,
         }
     }
 }

@@ -314,6 +314,8 @@ describe("PrModelSection", () => {
     expect(host.textContent).not.toContain("Same model as");
 
     toggle()?.click();
+    // Shown before the save answers, so a second click undoes the first.
+    await waitFor(() => toggle()?.checked === true);
     await waitFor(() => !!harness());
     expect(harness()?.value).toBe("");
     expect(host.textContent).toContain("Same model as Risk, so it may share their blind spots.");
@@ -323,9 +325,10 @@ describe("PrModelSection", () => {
     await waitFor(() => !!host.querySelector('[aria-label="OpenCode model for the Opus tier"]'));
     enter(harness() as HTMLSelectElement, "", "change");
     await waitFor(() => harness()?.value === "");
-    const saves = calls
-      .filter((c) => c.url === "/api/pr-models/verification" && c.method === "PATCH")
-      .map((c) => JSON.parse(c.body ?? "{}"));
+    const patches = () =>
+      calls.filter((c) => c.url === "/api/pr-models/verification" && c.method === "PATCH");
+    await waitFor(() => patches().length === 3);
+    const saves = patches().map((c) => JSON.parse(c.body ?? "{}"));
     expect(saves).toEqual([
       { secondOpinion: { enabled: true } },
       { secondOpinion: { harness: "oc" } },

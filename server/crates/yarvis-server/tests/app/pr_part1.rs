@@ -1134,8 +1134,14 @@ async fn verification_keeps_the_second_opinion_off_until_it_is_turned_on_and_nam
     assert_eq!(back["secondOpinion"], json!({ "enabled": true }));
     assert!(back.get("harness").is_none());
 
+    let (status, unknown) =
+        patch_verification(&api, json!({ "secondOpinion": { "harness": "nope" } })).await;
+    assert_eq!(status, 400);
+    assert!(
+        unknown["error"].as_str().unwrap().contains("harness"),
+        "{unknown}"
+    );
     for refused in [
-        json!({ "harness": "nope" }),
         json!({ "harness": "Bad Id!" }),
         json!({ "enabled": null }),
         json!({ "on": true }),
@@ -1892,11 +1898,28 @@ mod review_start_tools {
         assert!(sections.contains(&ReportSection::Summary));
         for left_out in [
             ReportSection::Flow,
+            ReportSection::SecondOpinion,
             ReportSection::RepoVerify,
             ReportSection::PlaybookVerify,
         ] {
             assert!(!sections.contains(&left_out), "{left_out:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_full_preset_leaves_out_the_second_opinion_which_cant_start_with_the_rest() {
+        let api = api_with(json!({})).await;
+        let starter = Arc::new(FakeStarter::default());
+        call(
+            start_deps(&api, starter.clone(), None),
+            "start_pr_verification_queue",
+            json!({ "pullRequests": [github_pr()], "preset": "full" }),
+        )
+        .await
+        .unwrap();
+        let sections = starter.started.lock().unwrap()[0].1.clone();
+        assert!(sections.contains(&ReportSection::Flow));
+        assert!(!sections.contains(&ReportSection::SecondOpinion));
     }
 
     #[tokio::test]

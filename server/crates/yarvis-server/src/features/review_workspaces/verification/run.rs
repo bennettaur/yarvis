@@ -192,8 +192,10 @@ pub struct StartVerificationOptions {
     /// Tickets the reviewer named for the change map and claims, as keys or links.
     pub named_tickets: Vec<String>,
     /// A model or effort for every section this call starts, over the user's settings.
+    /// The second opinion keeps its own.
     pub choice: RunChoice,
     /// The harness every section this call starts runs with, over the user's setting.
+    /// The second opinion keeps its own.
     pub harness: Option<String>,
 }
 
@@ -238,7 +240,7 @@ async fn running_sections(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<(Repor
     Ok(running)
 }
 
-/// The harness every section a call starts runs with.
+/// A harness a section runs with.
 #[derive(Clone)]
 struct RunHarness {
     id: String,
@@ -326,20 +328,20 @@ struct SecondOpinionInputs {
 
 /// What a second opinion needs to start, or why it can't: it has to be turned
 /// on, and every check it judges has to be finished, with at least one result
-/// at `head_sha`. `busy` says whether such a check is running or starting.
+/// at `head_sha`. `judged_running` says whether such a check is running or starting.
 async fn second_opinion_inputs(
     db: &PgPool,
     deps: &dyn VerificationDeps,
     settings: &VerificationRunConfig,
     (ref_key, head_sha): (&str, &str),
-    busy: bool,
+    judged_running: bool,
 ) -> ReviewResult<SecondOpinionInputs> {
     if !settings.second_opinion.enabled {
         return Err(ReviewWorkspaceError::conflict(
             "the second opinion is off; turn it on under Settings → PR review",
         ));
     }
-    if busy {
+    if judged_running {
         return Err(ReviewWorkspaceError::conflict(
             "the second opinion judges the other checks' findings; run it once they have finished",
         ));
@@ -506,12 +508,14 @@ pub async fn start_verification(
     if let Some(settings) = &settings
         && to_start.contains(&ReportSection::SecondOpinion)
     {
-        let busy = running
+        let judged_running = running
             .iter()
             .map(|(s, _)| s)
             .chain(&to_start)
             .any(|s| second_opinion::is_judged(*s));
-        match second_opinion_inputs(db, deps, settings, (&pr.ref_key, &head_sha), busy).await {
+        match second_opinion_inputs(db, deps, settings, (&pr.ref_key, &head_sha), judged_running)
+            .await
+        {
             Ok(inputs) => second_opinion = Some(inputs),
             Err(e) => {
                 to_start.retain(|s| *s != ReportSection::SecondOpinion);
@@ -527,6 +531,7 @@ pub async fn start_verification(
     if let Some(settings) = settings.filter(|_| !to_start.is_empty()) {
         // First, so a harness that can't run fails before the provider reads.
         let harness = match &second_opinion {
+            // Alone, it doesn't need the checks' harness, which may not be able to run.
             Some(second) if to_start == [ReportSection::SecondOpinion] => second.harness.clone(),
             _ => {
                 // The run's pick wins over Settings.
@@ -861,7 +866,9 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             if let (Some(Value::Object(second)), Some((first_pass, ran_on))) =
                 (report.get_mut(section.as_str()), &judged)
             {
-                first_pass.resolve(second, ran_on);
+                first_pass.resolve(second, ran_on, |path, line| {
+                    second_opinion::line_exists(Path::new(&cwd), path, line)
+                });
             }
             report.insert(
                 "coverage".into(),

@@ -163,7 +163,11 @@ public func resultVerdict(section: String, report: VerificationReport) -> Report
         var parts: [String] = []
         if second.tally.disagree > 0 { parts.append("disagrees with \(second.tally.disagree)") }
         if !second.findings.isEmpty { parts.append("found \(second.findings.count) more") }
-        if parts.isEmpty { return ReportChip("Nothing to add", .good) }
+        if parts.isEmpty {
+            // An answer that settled nothing isn't a clean result.
+            let unsettled = second.tally.unsure + second.unjudged
+            return unsettled > 0 ? ReportChip("\(unsettled) unsettled", .warn) : ReportChip("Nothing to add", .good)
+        }
         return ReportChip(parts.joined(separator: ", "), second.findings.contains { $0.severity == "high" } ? .bad : .warn)
     default:
         guard let check = report.check(section) else { return nil }

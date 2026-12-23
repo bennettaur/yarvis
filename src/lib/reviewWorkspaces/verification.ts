@@ -422,17 +422,21 @@ export function findingListLabel(key: string | undefined): string | undefined {
     : undefined;
 }
 
+/** Says the second opinion runs on the model of the checks named, or null when it shares none. */
+export function sameModelWarning(sections: readonly ReportSection[]): string | null {
+  if (sections.length === 0) return null;
+  const labels = sections.map((s) => SECTION_LABEL[s]).join(", ");
+  return `Same model as ${labels}, so it may share their blind spots.`;
+}
+
 /** What the second opinion made of the other checks' findings, and what it ran on, a sentence each. */
 export function secondOpinionSummary(second: SecondOpinionCheck): string[] {
   const { tally, unjudged, ranOn, sameModelSections } = second;
   const lines = [
     `Ran on ${ranOn.model} with the ${ranOn.harness} harness. Of the other checks' findings, it agrees with ${tally.agree}, disagrees with ${tally.disagree} and is unsure about ${tally.unsure}.`,
   ];
-  if (sameModelSections.length > 0) {
-    lines.push(
-      `Same model as ${sameModelSections.map((s) => SECTION_LABEL[s]).join(", ")}, so it may share their blind spots.`,
-    );
-  }
+  const sameModel = sameModelWarning(sameModelSections);
+  if (sameModel) lines.push(sameModel);
   if (unjudged > 0) lines.push(`It gave no verdict on ${unjudged} it was given.`);
   if (tally.outdated > 0) {
     lines.push(

@@ -619,7 +619,7 @@ fn report_with_second_opinion() -> Value {
         "status": "issues",
         "findings": [at("The rename leaves a dead import behind", 1)],
         "verdicts": [
-            { "id": "F1", "verdict": "disagree", "reason": "a reads b", "path": "src/a.ts", "line": 2 },
+            { "id": "F1", "verdict": "disagree", "reason": "a reads b", "path": "src/a.ts", "line": 1 },
             { "id": "F9", "verdict": "agree", "reason": "never given" },
         ],
     });
@@ -746,7 +746,7 @@ async fn a_second_opinion_judges_the_findings_beside_the_originals_on_its_own_ha
     assert_eq!(judged["severity"], "medium");
     assert_eq!(
         judged["secondOpinion"],
-        json!({ "verdict": "disagree", "reason": "a reads b", "path": "src/a.ts", "line": 2 })
+        json!({ "verdict": "disagree", "reason": "a reads b", "path": "src/a.ts", "line": 1 })
     );
     let second = &report["secondOpinion"];
     assert_eq!(
@@ -770,6 +770,58 @@ async fn a_second_opinion_judges_the_findings_beside_the_originals_on_its_own_ha
     let list = v.checklist(&ws, &pr).await;
     let again = &list["report"]["tests"]["findings"][0];
     assert!(again.get("secondOpinion").is_none(), "{again}");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_opinion_judges_only_results_at_the_current_commit_on_the_checks_harness_by_default()
+ {
+    let v = Verify::with_second_opinion(None).await;
+    *v.deps.saved_harness.lock().unwrap() = Some("oc".into());
+    let (ws, pr, _) = v.ready().await;
+    let head = v.head_sha(&pr).await;
+    let old = "0".repeat(40);
+    let check = |key: &str, title: &str| {
+        Some(json!({ key: { "status": "issues", "findings": [at(title, 2)] } }))
+    };
+    v.insert_run(Seed {
+        sections: Some(&["quality"]),
+        result: check("quality", "Stale finding"),
+        ..Seed::report(&old, 5)
+    })
+    .await;
+    let (status, body) = v.verify_sections(&ws, &pr, &["secondOpinion"]).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("nothing for a second opinion"),
+        "{body}"
+    );
+
+    v.insert_run(Seed {
+        sections: Some(&["tests"]),
+        result: check("tests", "Current finding"),
+        ..Seed::report(&head, 3)
+    })
+    .await;
+    let (status, body) = v.verify_sections(&ws, &pr, &["secondOpinion"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let args = v.args().await;
+    assert_eq!(arg_after(&args, "--agent"), "second-opinion");
+    assert_eq!(arg_after(&args, "--model"), "opencode/beam-free");
+    let runs = v.runs().await;
+    let meta = &runs.iter().find(|r| r.1 == "running").unwrap().3;
+    assert_eq!(meta["harness"], "oc");
+    let context = std::fs::read_dir(v.fake.path().join("context"))
+        .unwrap()
+        .map(|e| e.unwrap().path().join("findings.md"))
+        .find(|p| p.exists())
+        .unwrap();
+    let findings = std::fs::read_to_string(context).unwrap();
+    assert!(findings.contains("Current finding"), "{findings}");
+    assert!(!findings.contains("Stale finding"), "{findings}");
     v.finish().await;
 }
 

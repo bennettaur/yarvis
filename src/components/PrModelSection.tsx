@@ -28,7 +28,7 @@ import {
   type VerificationRunConfigPatch,
 } from "../lib/pr/models";
 import { invalidate } from "../lib/resourceCache";
-import { type ReportSection, SECTION_LABEL } from "../lib/reviewWorkspaces/verification";
+import { type ReportSection, sameModelWarning } from "../lib/reviewWorkspaces/verification";
 import { BUILTIN_HARNESS_ID } from "../lib/settings";
 import EffortSelect from "./EffortSelect";
 
@@ -369,7 +369,7 @@ function SecondOpinionSettings({
   const picked = value.harnesses.find((h) => h.id === harness);
   const missingHarness = harness && !picked ? harness : null;
   const tierCli = picked?.kind === "opencode" || picked?.kind === "pi" ? picked.kind : null;
-  const shared = value.secondOpinionSameModel.map((s) => SECTION_LABEL[s]);
+  const warning = sameModelWarning(value.secondOpinionSameModel);
   return (
     <div className="space-y-1 border-t border-zinc-800 pt-2">
       <label className="flex items-center gap-2 text-xs text-zinc-400">
@@ -424,10 +424,9 @@ function SecondOpinionSettings({
               <SectionRunRow check={check} value={value} onSave={onSave} />
             </div>
           )}
-          {shared.length > 0 && (
+          {warning && (
             <p className="text-xs text-amber-300">
-              Same model as {shared.join(", ")}, so it may share their blind spots. Pick another
-              model or harness for a more independent view.
+              {warning} Pick another model or harness for a more independent view.
             </p>
           )}
         </>
@@ -489,6 +488,14 @@ export default function PrModelSection() {
           ...prev,
           ...(patch.maxBudgetUsd !== undefined && { maxBudgetUsd: patch.maxBudgetUsd }),
           sections: { ...prev.sections, ...patch.sections },
+          secondOpinion: {
+            ...prev.secondOpinion,
+            ...patch.secondOpinion,
+            harness:
+              patch.secondOpinion?.harness === undefined
+                ? prev.secondOpinion.harness
+                : (patch.secondOpinion.harness ?? undefined),
+          },
           ...(patch.harnessModels && {
             harnessModels: Object.fromEntries(
               Object.entries({ ...prev.harnessModels, ...patch.harnessModels }).filter(
