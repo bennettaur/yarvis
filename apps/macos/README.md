@@ -508,7 +508,7 @@ Native:
   approval's opens the bar to answer it.
   Sign-out takes them all back; a notification is taken back once its item is answered
   anywhere, and a reconnect doesn't repeat one. Telegram unlocks, failed
-  codes and lockouts post one too, as on the web.
+  codes, lockouts and `/tailscale` requests post one too, as on the web.
 - **Answer sheet.** As on the web, it scrolls when a question is long, walks
   a session's waiting question sets one at a time ("N waiting"), enables
   Send answers only once every question is answered, warns against typing
