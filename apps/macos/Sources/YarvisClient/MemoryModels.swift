@@ -98,52 +98,6 @@ public enum RecapRange: String, Sendable {
     case day, week
 }
 
-// MARK: - Agent todos (the server's todos routes)
-
-/// The statuses an agent todo can have, with the web's labels.
-public enum TodoStatus: String, Decodable, Sendable, CaseIterable {
-    case pending
-    case inProgress = "in_progress"
-    case blocked, done
-    case wontDo = "wont_do"
-
-    public var label: String {
-        switch self {
-        case .pending: return "Pending"
-        case .inProgress: return "In progress"
-        case .blocked: return "Blocked"
-        case .done: return "Done"
-        case .wontDo: return "Won't do"
-        }
-    }
-
-    public static let open: [TodoStatus] = [.pending, .inProgress, .blocked]
-    public static let closed: [TodoStatus] = [.done, .wontDo]
-
-    public var isClosed: Bool { Self.closed.contains(self) }
-}
-
-public struct TodoNote: Decodable, Sendable, Equatable {
-    public var at: String
-    public var text: String
-}
-
-/// Something the assistant has taken on, as opposed to the user's own tasks.
-public struct AgentTodo: Decodable, Sendable, Identifiable, Equatable {
-    public var id: String
-    public var title: String
-    public var details: String?
-    public var status: TodoStatus
-    /// `urgent`, `high`, `medium` or `low`.
-    public var priority: String
-    public var dueAt: String?
-    /// Its progress log, oldest first.
-    public var notes: [TodoNote]
-
-    /// The last three notes, which the row shows: they say what a blocked todo waits on.
-    public var recentNotes: [TodoNote] { Array(notes.suffix(3)) }
-}
-
 // MARK: - Projects (the server's projects routes)
 
 public enum ProjectStatus: String, Codable, Sendable, CaseIterable, Identifiable {

@@ -37,7 +37,7 @@ use super::app_identity::approve::{ask_about_unpublished, request_approval};
 use super::engine::tick_soon;
 use super::feeder::requeue_fed;
 use super::pr_review::snapshot::{checked_branch, forge_head};
-use super::queue::{QueueError, QueueTicket, queue_ticket};
+use super::queue::{QueueError, QueueTicket, queue_ticket, requeue_description};
 use super::refine::stop_run_sessions;
 use super::report::ticket;
 use super::requests::{
@@ -48,8 +48,8 @@ use super::requests::{
 };
 use super::steps::{StepKind, start_step};
 use super::store::{
-    FactoryRun, ShipEnd, clear_request_bells, end_shipping_run_in, lock_and_get_run, record_event,
-    shipping_runs,
+    FactoryRun, SOURCE_DESCRIPTION, ShipEnd, clear_request_bells, end_shipping_run_in,
+    lock_and_get_run, record_event, shipping_runs,
 };
 use crate::AppState;
 use crate::features::attention::nav_target::pr_nav_target;
@@ -137,8 +137,8 @@ pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
             // filed it, and a ship stream's text is read by unattended passes.
             let title = format!("Ship {repo}#{number}");
             let summary = format!(
-                "The factory built ticket #{} and its PR passed review. It stays a draft until you mark it ready, and you merge it.",
-                run.source_number
+                "The factory built {} and its PR passed review. It stays a draft until you mark it ready, and you merge it.",
+                ticket(&run)
             );
             let mut links = vec![LinkToStreamInput {
                 created_by: WorkStreamLinkSource::Factory,
@@ -220,8 +220,9 @@ async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sq
         db,
         RaiseAttention {
             body: Some(format!(
-                "The factory built #{} ({}). The PR is a draft waiting for your review.",
-                run.source_number, run.source_title
+                "The factory built {} ({}). The PR is a draft waiting for your review.",
+                ticket(run),
+                run.source_title
             )),
             nav_target: Some(pr_nav_target(&PrRef::Github {
                 owner: run.repo_owner.clone(),
@@ -1074,19 +1075,27 @@ async fn queue_again(
     };
     // A fed ticket goes back as the text that was checked and built, never
     // a fresh read of the issue, which nothing has vetted since.
-    let queued = if ended.queued_by == "feeder" {
+    // A description goes back as the same text too: there is nothing to
+    // read again.
+    let queued = if ended.source_kind == SOURCE_DESCRIPTION {
+        requeue_description(state, &ended).await
+    } else if ended.queued_by == "feeder" {
         requeue_fed(state, &ended).await
-    } else {
+    } else if let Some(number) = ended.source_number {
         queue_ticket(
             state,
             QueueTicket {
                 line_id: &line.id,
                 repo_id: ended.repo_id,
-                number: ended.source_number,
+                number,
                 priority: None,
             },
         )
         .await
+    } else {
+        Err(QueueError::Internal(
+            "an issue run has no issue number".into(),
+        ))
     };
     match queued {
         Ok(queued) => Ok(Answered::Requeued { run_id: queued.id }),

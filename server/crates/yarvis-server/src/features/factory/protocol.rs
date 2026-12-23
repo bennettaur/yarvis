@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::app_identity::GithubIdentity;
 use super::steps::StepKind;
+use super::store::FactoryRun;
 
 use crate::AppState;
 use crate::features::channel::send::channel_messaging_enabled;
@@ -101,6 +102,13 @@ pub const BUILD_TASK: &str = "Build the ticket in this workspace and open a draf
 /// What a refine step is for, as `factory_get_context` gives it.
 pub const REFINE_TASK: &str = "Read the ticket and the code, then write acceptance criteria for it. Don't change files, commit, push or open a pull request. Report done with factory_complete_step, with data {verdict, criteria, notes}.";
 
+/// What a refine step is for when the user accepted the criteria already.
+pub const REFINE_ACCEPTED_TASK: &str = "The user already accepted the acceptance criteria. Read the ticket and the code, and decide whether the work fits one pull request. Don't change files, commit, push or open a pull request. Report done with factory_complete_step, with data {verdict, criteria, notes}, repeating the criteria as they are.";
+
+/// What a refine step is for once the user asked for a change to a shaped
+/// plan's criteria.
+pub const REFINE_REVISE_TASK: &str = "Revise the acceptance criteria for what the user asked, and leave the rest as they are. Don't add criteria for other repos' parts of the ticket. Don't change files, commit, push or open a pull request. Report done with factory_complete_step, with data {verdict, criteria, notes}.";
+
 /// The planner's part of its brief, after the ticket. The planning workspace
 /// only reads: nothing enforces that but this text, so the factory never
 /// reads a PR or a commit from it.
@@ -156,6 +164,45 @@ pub const NEXT_AFTER_REFINE: &str = "The factory has your criteria. End your tur
 pub const NEXT_AFTER_VAGUE: &str = "The run waits for the user to fill in what's missing. End your turn now; their answer arrives as your next instruction.";
 pub const NEXT_AFTER_TOO_VAGUE_STOP: &str =
     "The run ends here, since the ticket is too vague to build. End your turn now.";
+
+/// The planner's part of its brief when the user accepted the criteria with
+/// a shaped plan. `criteria` is already fenced.
+pub fn accepted_criteria_steps(criteria: &str) -> String {
+    format!(
+        "\
+## The accepted criteria
+
+The user worked these out in an earlier session and accepted them. The ticket
+above is the requirements doc from that session. It may cover other repos too:
+this run builds only what these criteria ask for, in this repo.
+
+{criteria}
+
+## How this run works
+
+You are the planner. Carry this through to step 3 in this session.
+
+1. Read the ticket, the criteria and the parts of the repository they touch.
+   Don't change files, commit, push or open a pull request: this workspace
+   only reads. A separate builder session does the work.
+2. Decide the verdict: `too_big` if the work needs more than one pull request,
+   with how you would split it in your notes, or `complete`.
+3. Report to the factory: call `factory_complete_step` with outcome `done`,
+   a short summary, and data `{{\"verdict\": ..., \"criteria\": [...], \"notes\": ...}}`.
+   Repeat the criteria as they are. Yarvis keeps the accepted ones whatever
+   you send.
+
+Don't ask the user about the criteria. If the code shows one can't be met,
+report `blocked` with a summary saying which and why. If the user answers with
+a change, revise the criteria to match and report done. If a report is refused,
+do what the refusal says and report again. If the user sends the criteria back,
+that arrives as your next instruction: revise them and report done again.
+"
+    )
+}
+
+/// Said to a planner that calls accepted criteria too vague to build.
+pub const ACCEPTED_IS_NEVER_VAGUE: &str = "The user accepted these criteria, so vague isn't an answer here. Report complete or too_big, or report blocked with a summary saying what stops the work.";
 
 /// The refusal when a planner has used every question round its line allows.
 pub fn question_rounds_used(rounds: u32) -> String {
@@ -350,9 +397,30 @@ pub async fn send_to_session(state: &AppState, workspace_id: Uuid, text: &str) -
 /// The line naming a run's ticket in a planner or builder brief. A fed
 /// ticket's text was copied when the feeder checked it, so its brief leaves
 /// out the URL and says not to read the live issue: anyone with the user's
-/// GitHub login can change that after the check.
-pub fn ticket_heading(owner: &str, repo: &str, number: i32, url: &str, fed: bool) -> String {
-    if !fed {
+/// GitHub login can change that after the check. A description has no issue
+/// to read.
+pub fn ticket_heading(run: &FactoryRun) -> String {
+    let (owner, repo) = (&run.repo_owner, &run.repo_name);
+    if run.shaping_run_id.is_some() {
+        let part = if run.criteria().is_empty() {
+            "the part that changes"
+        } else {
+            "the part the acceptance criteria name, in"
+        };
+        return format!(
+            "A requirements doc a session drafted with the user, which can quote pages and \
+             tickets other people wrote. It may cover several repos: this run is only for \
+             {part} {owner}/{repo}, and other repos' parts are built separately. The fenced copy \
+             below is the whole ticket."
+        );
+    }
+    let (Some(number), Some(url)) = (run.source_number, run.source_url.as_deref()) else {
+        return format!(
+            "A description queued in Yarvis for {owner}/{repo}. It has no tracker issue: the \
+             fenced copy below is the whole ticket."
+        );
+    };
+    if run.queued_by != "feeder" {
         return format!("{owner}/{repo} issue #{number}: {url}");
     }
     format!(
@@ -376,6 +444,7 @@ pub fn not_on_published_message(published: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::store::SOURCE_DESCRIPTION;
     use super::*;
 
     #[test]
@@ -407,9 +476,15 @@ mod tests {
     #[test]
     fn a_fed_ticket_s_heading_leaves_out_the_url_and_warns_off_the_live_issue() {
         let url = "https://github.com/acme/widget/issues/3";
-        let queued = ticket_heading("acme", "widget", 3, url, false);
+        let mut run = FactoryRun::for_tests();
+        run.repo_owner = "acme".into();
+        run.repo_name = "widget".into();
+        run.source_number = Some(3);
+        run.source_url = Some(url.into());
+        let queued = ticket_heading(&run);
         assert_eq!(queued, format!("acme/widget issue #3: {url}"));
-        let fed = ticket_heading("acme", "widget", 3, url, true);
+        run.queued_by = "feeder".into();
+        let fed = ticket_heading(&run);
         assert!(!fed.contains("https://"), "{fed}");
         assert!(fed.contains("acme/widget issue #3"), "{fed}");
         assert!(
@@ -418,5 +493,20 @@ mod tests {
         );
         assert!(fed.contains("its comments"), "{fed}");
         assert!(fed.contains("don't read them"), "{fed}");
+    }
+
+    #[test]
+    fn a_description_s_heading_names_the_repo_and_no_issue() {
+        let mut run = FactoryRun::for_tests();
+        run.source_kind = SOURCE_DESCRIPTION.into();
+        run.source_number = None;
+        run.source_url = None;
+        let heading = ticket_heading(&run);
+        assert!(
+            heading.contains("A description queued in Yarvis for o/r"),
+            "{heading}"
+        );
+        assert!(heading.contains("the whole ticket"), "{heading}");
+        assert!(!heading.contains('#'), "{heading}");
     }
 }

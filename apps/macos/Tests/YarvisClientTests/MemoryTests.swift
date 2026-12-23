@@ -113,32 +113,6 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         #expect(try await c.eventTypes() == ["chat.started", "pr.viewed"])
     }
 
-    @Test func listsOpenTodosWithTheirLatestNotes() async throws {
-        let (c, id) = client(200, """
-        [{"id":"t1","title":"Chase CI","details":null,"status":"blocked","priority":"high","projectId":null,
-          "dueAt":null,"notes":[{"at":"1","text":"a"},{"at":"2","text":"b"},{"at":"3","text":"c"},{"at":"4","text":"d"}],
-          "createdAt":"","updatedAt":"","closedAt":null}]
-        """)
-        let todos = try await c.agentTodos(statuses: TodoStatus.open)
-        #expect(todos.first?.status == .blocked)
-        #expect(todos.first?.recentNotes.map(\.text) == ["b", "c", "d"])
-        #expect(try sent(id).url == "\(sidecar)/api/todos?status=pending&status=in_progress&status=blocked")
-    }
-
-    @Test func closesATodo() async throws {
-        let (patch, patchId) = client(200, "{}")
-        try await patch.setAgentTodoStatus(id: "t1", .done)
-        let p = try sent(patchId)
-        #expect(p.method == "PATCH" && p.url == "\(sidecar)/api/todos/t1")
-        #expect(p.body == .object(["status": .string("done")]))
-    }
-
-    @Test func deletesATodo() async throws {
-        let (del, delId) = client(200, #"{"deleted":true}"#)
-        try await del.deleteAgentTodo(id: "t1")
-        #expect(try sent(delId).method == "DELETE")
-    }
-
     @Test func listsAndDeletesArtifacts() async throws {
         let (c, _) = client(200, """
         [{"id":"a1","title":"Brief","format":"markdown","createdBy":"heads-down","untrusted":true,"length":10,
@@ -259,10 +233,5 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         #expect(!EventRange(from: start, to: start.addingTimeInterval(30)).isReversed)
         #expect(EventRange(from: start, to: start.addingTimeInterval(-60)).isReversed)
         #expect(!EventRange(from: start).isReversed)
-    }
-
-    @Test func closedStatuses() {
-        #expect(TodoStatus.wontDo.isClosed && TodoStatus.done.isClosed && !TodoStatus.blocked.isClosed)
-        #expect(TodoStatus.wontDo.label == "Won't do")
     }
 }

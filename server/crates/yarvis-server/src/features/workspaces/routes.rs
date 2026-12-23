@@ -529,6 +529,7 @@ async fn create_workspace(State(state): State<AppState>, body: Bytes) -> ApiResu
             factory_builder_isolation: None,
             // Only the factory engine makes a container build's workspace.
             code_in_container: false,
+            shaping: false,
         },
     )
     .await

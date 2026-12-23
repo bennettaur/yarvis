@@ -86,6 +86,30 @@ scopes and when it was last seen. Managing them needs the `admin` scope.
 Someone with a terminal on the server machine can also create a token with
 `yarvis-server device add --name NAME --scopes read,chat`.
 
+## Security keys
+
+**Settings → Devices → Security keys** registers a YubiKey or Google Titan
+that signs your pull request approvals. Anything holding your device token can
+click a button, but only you can touch the key and enter its PIN.
+
+1. Open Yarvis in a browser, on `localhost` or on an HTTPS address listed in
+   `auth.origins`. The desktop app's window and IP addresses can't use keys.
+2. Set a PIN on the key if it has none.
+3. Name the key, click **Add key**, and touch it when the browser asks. Let
+   the browser share the key's make and model: Yarvis accepts only keys whose
+   maker it can check, so synced passkeys are refused.
+4. Add a second key, so losing one doesn't lock you out.
+
+A key signs only from the address it was added on, port included. Add it again
+on each host name you use. To move it to another port on the same host, revoke
+it there first. **Revoke** stops Yarvis taking a key at once, and a revoked
+registration can't be brought back. If a repo's own key file lists the key,
+remove it there too. Adding and revoking need the `admin` scope
+and a recent code. **Copy public keys** gives the active keys as JSON, for a
+repo whose CI checks the signatures itself.
+
+To use a key, see [Approve with a security key](pr-review.md#approve-with-a-security-key).
+
 ## Approvals
 
 Some actions wait for you to allow them, such as the server signing a git

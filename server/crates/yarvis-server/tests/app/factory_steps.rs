@@ -42,14 +42,17 @@ const FACTORY_TOOLS: [&str; 3] = [
     "factory_complete_step",
     "factory_ask_human",
 ];
-const HIDDEN_WHILE_BOUND: [&str; 5] = [
+const HIDDEN_WHILE_BOUND: [&str; 8] = [
     "remember",
     "take_note",
     "forget",
     "ask_user",
     "wait_for_answer",
+    "create_task",
+    "update_task",
+    "complete_task",
 ];
-const HIDDEN_ON_PUBLIC_REPOS: [&str; 2] = ["recall", "list_memories"];
+const HIDDEN_ON_PUBLIC_REPOS: [&str; 3] = ["recall", "list_memories", "list_tasks"];
 
 /// A building run, its workspace, and the endpoint, with no background tick.
 struct Build {

@@ -29,6 +29,10 @@ describe("messageLabel", () => {
     expect(messageLabel("user", { source: "telegram" })).toBe("Telegram");
   });
 
+  it("doesn't credit the user with what was said in a meeting", () => {
+    expect(messageLabel("user", { source: "meeting" })).toBe("Meeting");
+  });
+
   it("marks a message sent from the Chrome side panel", () => {
     expect(messageLabel("user", { source: "browser" })).toBe("user · Chrome");
   });
