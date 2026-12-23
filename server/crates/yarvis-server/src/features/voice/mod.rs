@@ -11,6 +11,7 @@
 //! address and token never leave the server: clients reach it through the
 //! `/api/voice/turn-detector/socket` relay.
 
+pub mod autostart;
 pub mod config;
 pub mod processes;
 pub mod profiles;
@@ -81,7 +82,10 @@ pub fn router() -> Router<AppState> {
         .route("/studio/generate", post(generate_route))
         .route("/studio/takes/{file}", get(get_take_route))
         .route("/studio/takes/{file}/save", post(save_take_route))
-        .route("/server", get(server_status_route).patch(server_port_route))
+        .route(
+            "/server",
+            get(server_status_route).patch(server_settings_route),
+        )
         .route("/server/start", post(server_start_route))
         .route("/server/stop", post(server_stop_route))
         .route("/server/models", get(server_models_route))
@@ -374,7 +378,15 @@ async fn patch_config_route(
     body: Body,
 ) -> ApiResult<Json<VoiceConfig>> {
     let patch = config_patch(json_request(body).await?)?;
-    Ok(Json(save_voice_config(&state.settings, patch).await?))
+    let before = voice_config(&state).await?;
+    let saved = save_voice_config(&state.settings, patch).await?;
+    if saved.turns_voice_on(&before) {
+        processes::processes(&state)
+            .speech_server
+            .request_auto_start()
+            .await;
+    }
+    Ok(Json(saved))
 }
 
 // --- Speech.
@@ -780,12 +792,15 @@ async fn server_status_route(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ServerSettingsBody {
     #[serde(default)]
     port: Patch<Value>,
+    #[serde(default)]
+    auto_start: Patch<bool>,
 }
 
-async fn server_port_route(State(state): State<AppState>, body: Body) -> ApiResult<Response> {
+async fn server_settings_route(State(state): State<AppState>, body: Body) -> ApiResult<Response> {
     let body: ServerSettingsBody = json_request(body).await?;
     let port = match optional(body.port, "port")? {
         None => None,
@@ -799,18 +814,25 @@ async fn server_port_route(State(state): State<AppState>, body: Body) -> ApiResu
                 })?,
         ),
     };
+    let auto_start = optional(body.auto_start, "autoStart")?;
     let processes = processes::processes(&state);
-    let status = processes.speech_server.status().await?;
-    if matches!(
-        status.state,
-        server::SpeechServerState::Running | server::SpeechServerState::Starting
-    ) {
+    if port.is_some()
+        && matches!(
+            processes.speech_server.status().await?.state,
+            server::SpeechServerState::Running | server::SpeechServerState::Starting
+        )
+    {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "stop the speech server before changing its port",
         ));
     }
-    server::save_speech_server_settings(&state.settings, port).await?;
+    server::save_speech_server_settings(&state.settings, port, auto_start).await?;
+    match auto_start {
+        Some(true) => processes.speech_server.request_auto_start().await,
+        Some(false) => processes.speech_server.cancel_auto_start(),
+        None => {}
+    }
     Ok(Json(processes.speech_server.status().await?).into_response())
 }
 

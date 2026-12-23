@@ -8,6 +8,7 @@ import {
   registerSpeechServerProvider,
   type SpeechServerState,
   type SpeechServerStatus,
+  setSpeechServerAutoStart,
   setSpeechServerPort,
   startSpeechServer,
   stopSpeechServer,
@@ -153,6 +154,20 @@ export default function SpeechServerSection({ onProviderReady }: { onProviderRea
         </button>
       </div>
 
+      <label className="flex items-center gap-2 text-sm text-zinc-300">
+        <input
+          type="checkbox"
+          checked={status?.autoStart ?? false}
+          disabled={busy || !status}
+          onChange={(e) => {
+            const autoStart = e.target.checked;
+            void run(() => setSpeechServerAutoStart(autoStart));
+          }}
+        />
+        Start automatically with Yarvis, and restart after a crash
+      </label>
+
+      {status?.notice && <p className="text-sm text-amber-300">{status.notice}</p>}
       {status?.error && <p className="text-sm text-red-400">{status.error}</p>}
       {message && (
         <p className={`text-sm ${message.ok ? "text-emerald-400" : "text-red-400"}`}>

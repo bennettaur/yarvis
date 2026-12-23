@@ -71,6 +71,19 @@ impl VoiceConfig {
         }
         self
     }
+
+    /// Whether this config turns on speech that `before` didn't use: spoken
+    /// replies, continuous mode, or a newly picked backend.
+    pub fn turns_voice_on(&self, before: &Self) -> bool {
+        let picked = |now: &str, then: &str| !now.is_empty() && now != then;
+        (self.speak_replies && !before.speak_replies)
+            || (self.continuous && !before.continuous)
+            || picked(&self.stt_provider, &before.stt_provider)
+            || picked(&self.stt_model, &before.stt_model)
+            || picked(&self.tts_provider, &before.tts_provider)
+            || picked(&self.tts_model, &before.tts_model)
+            || picked(&self.active_voice_id, &before.active_voice_id)
+    }
 }
 
 /// A partial update: each field the request sent. Blank is meaningful (it
