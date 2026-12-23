@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::agent_sessions::pid_is_alive;
 use crate::AppState;
+use crate::features::activity::clip_label;
 use crate::features::activity::sessions::{SubagentSnapshot, WorkKind};
 use crate::features::attention::service::{AttentionKind, AttentionSource, AttentionStatus};
 use crate::features::cc::read_context_use;
@@ -69,7 +70,7 @@ pub async fn list_live_sessions(
     if live.is_empty() {
         return Ok(Vec::new());
     }
-    let blocked: HashSet<String> = sqlx::query_scalar(
+    let blocked_keys: HashSet<String> = sqlx::query_scalar(
         "SELECT DISTINCT session_key FROM attention_items
          WHERE source = $1 AND kind = $2 AND status = $3 AND session_key IS NOT NULL",
     )
@@ -80,35 +81,36 @@ pub async fn list_live_sessions(
     .await?
     .into_iter()
     .collect();
-    let blocked = &blocked;
+    let blocked_keys = &blocked_keys;
     Ok(stream::iter(live)
         .map(|row| async move {
             let context =
                 read_context_use(&state.claude_home, &row.root_path, &row.claude_session_id).await;
-            let seen = state
+            let reported = state
                 .activity
                 .sessions
                 .snapshot(&row.session_key, &row.claude_session_id);
             let context_tokens = context.as_ref().and_then(|c| c.tokens);
             // After a switch the transcript names the old model until the next
-            // reply, so a hook's comes first.
-            let model = seen
+            // reply, so a hook's comes first. The one it started with is last,
+            // since it may have switched since.
+            let model = reported
                 .as_ref()
                 .and_then(|s| s.model.clone())
-                .or(context.map(|c| c.model))
-                .or_else(|| seen.as_ref().and_then(|s| s.start_model.clone()));
+                .or(context.map(|c| clip_label(&c.model)))
+                .or_else(|| reported.as_ref().and_then(|s| s.start_model.clone()));
             LiveSession {
-                blocked: blocked.contains(&row.session_key),
+                blocked: blocked_keys.contains(&row.session_key),
                 workspace_id: row.workspace_id,
                 workspace_name: row.name,
                 session_key: row.session_key,
                 claude_session_id: row.claude_session_id,
                 model,
                 context_tokens,
-                context_window: seen.as_ref().and_then(|s| s.context_window),
-                work: seen.as_ref().map(|s| s.work),
-                last_action: seen.as_ref().and_then(|s| s.last_action.clone()),
-                subagents: seen.map(|s| s.subagents).unwrap_or_default(),
+                context_window: reported.as_ref().and_then(|s| s.context_window),
+                work: reported.as_ref().and_then(|s| s.work),
+                last_action: reported.as_ref().and_then(|s| s.last_action.clone()),
+                subagents: reported.map(|s| s.subagents).unwrap_or_default(),
             }
         })
         .buffered(READS_AT_ONCE)

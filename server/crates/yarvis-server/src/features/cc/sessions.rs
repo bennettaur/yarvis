@@ -349,11 +349,11 @@ pub async fn read_context_use(home: &Path, cwd: &str, session_id: &str) -> Optio
     blocking(move || {
         let bytes = fs::metadata(&file).ok()?.len();
         let read = |max| parse_context_use(&read_tail(&file, bytes, max).ok()?);
-        read(CONTEXT_TAIL_BYTES).or_else(|| {
-            (bytes > CONTEXT_TAIL_BYTES)
-                .then(|| read(ACTIVITY_TAIL_BYTES))
-                .flatten()
-        })
+        let found = read(CONTEXT_TAIL_BYTES);
+        if found.is_some() || bytes <= CONTEXT_TAIL_BYTES {
+            return found;
+        }
+        read(ACTIVITY_TAIL_BYTES)
     })
     .await
     .ok()

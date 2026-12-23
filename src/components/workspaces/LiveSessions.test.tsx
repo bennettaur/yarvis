@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test"
 import { createElement } from "react";
 import type { LiveSession } from "../../lib/liveSessions";
 import { onOpenWorkspace } from "../../lib/nav";
-import { clearResourceCache } from "../../lib/resourceCache";
+import { clearResourceCache, primeCache } from "../../lib/resourceCache";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import LiveSessionsList from "./LiveSessionsList";
@@ -111,10 +111,23 @@ describe("WorkspaceSessions", () => {
     expect(host.querySelector("button")?.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("shows nothing when no session is running", async () => {
-    answer = () => json([]);
+  it("stays open on a remount once the user opened it", async () => {
+    answer = () => json([AGENT]);
+    const first = await mount(createElement(WorkspaceSessions, { workspaceId: "w1" }));
+    await waitFor(() => first.querySelector("button") !== null, "the summary");
+    first.querySelector("button")?.click();
+    await waitFor(() => !!first.textContent?.includes("Read a.rs"), "the subagent");
+    unmount();
+    const again = await mount(createElement(WorkspaceSessions, { workspaceId: "w1" }));
+    await waitFor(() => !!again.textContent?.includes("Read a.rs"), "the subagent again");
+  });
+
+  it("goes away when the last session ends", async () => {
+    answer = () => json([AGENT]);
     const host = await mount(createElement(WorkspaceSessions, { workspaceId: "w1" }));
-    await waitFor(() => requested.length === 1, "the read");
+    await waitFor(() => host.querySelector("button") !== null, "the summary");
+    primeCache("workspaces:live-sessions:w1", []);
+    await waitFor(() => host.querySelector("button") === null, "the line to go");
     expect(host.textContent).toBe("");
   });
 });

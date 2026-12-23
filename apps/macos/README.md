@@ -199,8 +199,8 @@ Native:
   Start session with a harness picker, Link work… (an open task, a GitHub
   issue from a repo with issues on, or a JIRA key or URL), and Archive. The
   header sums up each running session in a line that opens into its work,
-  model, context use and subagents. It wraps in a narrow window, and its chevron folds away the repos, PRs
-  and linked work. A page, Changes or All files list that fails to load has
+  model, context use and subagents. The header wraps in a narrow window, and
+  the chevron beside the name folds away the repos, PRs and linked work. A page, Changes or All files list that fails to load has
   Retry. Its
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.

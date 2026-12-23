@@ -43,7 +43,8 @@ public struct LiveSubagent: Decodable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// A running Claude Code session. A nil field is one Claude Code hasn't reported.
+/// A running Claude Code session. A nil field is one Claude Code hasn't
+/// reported. The wording matches the web's `src/lib/liveSessions.ts`.
 public struct LiveSession: Decodable, Sendable, Equatable, Identifiable {
     public var workspaceId: String
     public var workspaceName: String

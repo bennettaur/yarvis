@@ -7,6 +7,8 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::features::cc::MAX_CONTEXT_TOKENS;
+
 use super::state::{ActivityEvent, ActivityOrigin, ActivityType, clip_label};
 
 fn table(rows: &[(&str, ActivityType)]) -> Vec<(Regex, ActivityType)> {
@@ -123,7 +125,12 @@ impl ClaudeHook {
         self.context_window
             .get("context_window_size")?
             .as_u64()
-            .filter(|size| *size > 0)
+            .filter(|size| (1..=MAX_CONTEXT_TOKENS).contains(size))
+    }
+
+    /// Compaction also reports a SessionStart, in the middle of a turn.
+    pub fn is_compaction_start(&self) -> bool {
+        self.source.as_deref() == Some("compact")
     }
 
     /// Whether a failed tool call failed because the user interrupted it.
@@ -162,17 +169,19 @@ fn command_program(command: &str) -> String {
     }
 }
 
-/// What a tool call was aimed at: a file's name, a command's program, a URL's
-/// host, or a pattern. The field is often on screen while sharing, so a
-/// command's arguments and a URL's path and credentials are left out.
-fn tool_target(input: Option<&Map<String, Value>>) -> String {
-    let text = |key: &str| {
-        input
-            .and_then(|i| i.get(key))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("")
-    };
+fn input_text<'a>(input: Option<&'a Map<String, Value>>, key: &str) -> &'a str {
+    input
+        .and_then(|i| i.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+}
+
+/// The file's name, the command's program or the URL's host a tool call was
+/// aimed at. A command's arguments and a URL's path and credentials are left
+/// out.
+fn named_target(input: Option<&Map<String, Value>>) -> String {
+    let text = |key: &str| input_text(input, key);
     let file = [text("file_path"), text("notebook_path")]
         .into_iter()
         .find(|v| !v.is_empty());
@@ -196,17 +205,35 @@ fn tool_target(input: Option<&Map<String, Value>>) -> String {
             })
             .unwrap_or_default();
     }
+    String::new()
+}
+
+/// What a tool call was aimed at, for the page's log: its [`named_target`],
+/// or else a pattern.
+fn tool_target(input: Option<&Map<String, Value>>) -> String {
+    let named = named_target(input);
+    if !named.is_empty() {
+        return named;
+    }
     ["pattern", "query", "subagent_type", "description"]
         .into_iter()
-        .map(text)
+        .map(|key| input_text(input, key))
         .find(|v| !v.is_empty())
         .unwrap_or("")
         .to_string()
 }
 
-/// A tool call as the page's log and the session list show it, unclipped.
-pub fn tool_label(tool: &str, input: Option<&Map<String, Value>>) -> String {
-    format!("{tool} {}", tool_target(input))
+/// A tool call as the live session list keeps it. Unlike the page's log it
+/// leaves out search text and descriptions, since it stays on screen. Callers
+/// clip it with `clip_label`.
+pub fn tool_action(tool: &str, input: Option<&Map<String, Value>>) -> String {
+    let named = named_target(input);
+    let target = if named.is_empty() {
+        input_text(input, "subagent_type")
+    } else {
+        &named
+    };
+    format!("{tool} {target}")
 }
 
 /// Maps a Claude Code hook onto a page event, or `None` for one the page
@@ -237,7 +264,7 @@ pub fn from_claude_hook(hook: &ClaudeHook, workspace: &str) -> Option<ActivityEv
         "UserPromptSubmit" => event(ActivityType::Prompt, "prompt"),
         "PreToolUse" if !tool.is_empty() => event(
             claude_tool_type(tool),
-            &tool_label(tool, hook.tool_input.as_ref()),
+            &format!("{tool} {}", tool_target(hook.tool_input.as_ref())),
         ),
         "PostToolUseFailure" => event(
             ActivityType::Error,

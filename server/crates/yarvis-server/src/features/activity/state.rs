@@ -21,6 +21,9 @@ pub const MAX_STREAM_QUEUE: usize = 512;
 /// Longest label the page's log shows; anything longer is cut.
 const MAX_LABEL: usize = 64;
 
+/// How much of a text is searched for secrets before it is cut to a label.
+const MAX_LABEL_SOURCE: usize = 4096;
+
 /// How long a workspace's name is reused before it is looked up again, so a
 /// rename shows up.
 const NAME_TTL: Duration = Duration::from_secs(60);
@@ -63,7 +66,11 @@ pub struct ActivityEvent {
 
 /// One line, secret-shaped values masked, and short enough for the log.
 pub fn clip_label(text: &str) -> String {
-    let redacted = yarvis_llm::error::redact_secrets(text);
+    let end = text
+        .char_indices()
+        .nth(MAX_LABEL_SOURCE)
+        .map_or(text.len(), |(at, _)| at);
+    let redacted = yarvis_llm::error::redact_secrets(&text[..end]);
     let line = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > MAX_LABEL {
         let mut cut: String = line.chars().take(MAX_LABEL - 1).collect();

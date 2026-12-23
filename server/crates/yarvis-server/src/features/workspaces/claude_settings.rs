@@ -161,8 +161,8 @@ pub fn agent_session_hook_command(workspace_id: &str) -> Result<String, UnsafeHo
 }
 
 /// The shell command that reports what the session is doing, for the Agent
-/// Field page and the live session list. It prints nothing and runs async, so it never holds Claude up
-/// or adds to its context.
+/// Field page and the live session list. It prints nothing and runs async, so
+/// it never holds Claude up or adds to its context.
 pub fn activity_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
     assert_shell_safe(&[workspace_id])?;
     Ok(format!(
@@ -412,7 +412,7 @@ pub fn build_claude_settings(
             .cloned();
         Value::Array(prior.chain(entries).collect())
     };
-    let ours: [(&str, Vec<Value>); 12] = [
+    let ours: [(&str, Vec<Value>); 13] = [
         ("PermissionRequest", vec![permission]),
         (
             "Notification",
@@ -440,6 +440,7 @@ pub fn build_claude_settings(
             "PostToolUseFailure",
             vec![json!({ "hooks": [activity.clone()] })],
         ),
+        ("StopFailure", vec![json!({ "hooks": [activity.clone()] })]),
         (
             "SubagentStart",
             vec![json!({ "hooks": [activity.clone()] })],

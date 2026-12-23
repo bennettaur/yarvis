@@ -86,6 +86,10 @@ struct LiveSessionsList: View {
                 try? await Task.sleep(for: .seconds(5))
             }
         }
+        // The loop skips ticks in the background, so coming back reads at once.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.refreshLive() }
+        }
     }
 
     @ViewBuilder private var content: some View {

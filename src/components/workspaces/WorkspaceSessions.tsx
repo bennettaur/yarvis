@@ -1,27 +1,9 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useState } from "react";
-import {
-  contextPercent,
-  type LiveSession,
-  sessionStatus,
-  useLiveSessions,
-} from "../../lib/liveSessions";
+import { liveSessionId, sessionSummary, useLiveSessions } from "../../lib/liveSessions";
 import LiveSessionDetails from "./LiveSessionDetails";
 
 const EXPANDED_KEY = "yarvis.workspaces.sessionsExpanded";
-
-function summary(session: LiveSession): string {
-  const count = session.subagents.length;
-  const percent = contextPercent(session);
-  return [
-    sessionStatus(session),
-    count > 0 && `${count} subagent${count === 1 ? "" : "s"}`,
-    session.model,
-    percent !== null && `${percent}% context`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
 
 /** What the workspace's running sessions are doing: a line for each that opens into the details. */
 export default function WorkspaceSessions({ workspaceId }: { workspaceId: string }) {
@@ -49,8 +31,8 @@ export default function WorkspaceSessions({ workspaceId }: { workspaceId: string
         ) : (
           <span className="min-w-0">
             {sessions.map((session) => (
-              <span key={session.claudeSessionId} className="block truncate">
-                {summary(session)}
+              <span key={liveSessionId(session)} className="block truncate">
+                {sessionSummary(session)}
               </span>
             ))}
           </span>
@@ -59,7 +41,7 @@ export default function WorkspaceSessions({ workspaceId }: { workspaceId: string
       {expanded && (
         <ul className="mt-1 space-y-2 pl-4">
           {sessions.map((session) => (
-            <li key={session.claudeSessionId}>
+            <li key={liveSessionId(session)}>
               <LiveSessionDetails session={session} />
             </li>
           ))}

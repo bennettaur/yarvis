@@ -1,4 +1,4 @@
-import { useLiveSessions } from "../../lib/liveSessions";
+import { liveSessionId, useLiveSessions } from "../../lib/liveSessions";
 import { requestOpenWorkspace } from "../../lib/nav";
 import LoadingIndicator from "../LoadingIndicator";
 import LiveSessionDetails from "./LiveSessionDetails";
@@ -21,7 +21,7 @@ export default function LiveSessionsList() {
   return (
     <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
       {sessions.map((session) => (
-        <li key={`${session.sessionKey}:${session.claudeSessionId}`} className="px-4 py-3">
+        <li key={liveSessionId(session)} className="px-4 py-3">
           <button
             type="button"
             onClick={() =>

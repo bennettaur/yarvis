@@ -54,10 +54,15 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
           "blocked":false,"work":null,"lastAction":null,"model":null,"contextTokens":null,
           "contextWindow":200000,"subagents":[]}]
         """#)
-        var session = try #require(try await c.liveSessions().first)
+        let session = try #require(try await c.liveSessions().first)
         #expect(session.summary == "No activity reported yet")
         #expect(session.contextLabel == nil)
         #expect(session.terminalLabel == "Terminal tab")
+    }
+
+    @Test func aPermissionPromptComesBeforeTheKindOfWork() async throws {
+        let (c, _) = client(full)
+        var session = try #require(try await c.liveSessions().first)
         session.blocked = true
         #expect(session.status == "✋ waiting for permission")
     }

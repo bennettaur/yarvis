@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { agentSessionId } from "../components/workspaces/agentTab";
 import { sidecarFetch } from "./api";
 import { pollWhileVisible } from "./pollWhileVisible";
 import { primeCache, type Resource, useCachedResource } from "./resourceCache";
@@ -61,7 +62,7 @@ export function sessionStatus(session: LiveSession): string {
 }
 
 export function runsInAgentTab(session: LiveSession): boolean {
-  return session.sessionKey === `ws-claude:${session.workspaceId}`;
+  return session.sessionKey === agentSessionId(session.workspaceId);
 }
 
 /** How full the context is, 0 to 100, or null when either number is missing. */
@@ -83,6 +84,25 @@ export function contextLabel(session: LiveSession): string | null {
     : `${used} of ${thousands(session.contextWindow)} tokens (${percent}%)`;
 }
 
+/** Two terminals can run the same Claude session, so its id alone isn't unique. */
+export function liveSessionId(session: LiveSession): string {
+  return `${session.sessionKey}:${session.claudeSessionId}`;
+}
+
+/** The session in one line, for the folded workspace header. */
+export function sessionSummary(session: LiveSession): string {
+  const count = session.subagents.length;
+  const percent = contextPercent(session);
+  return [
+    sessionStatus(session),
+    count > 0 && `${count} subagent${count === 1 ? "" : "s"}`,
+    session.model,
+    percent !== null && `${percent}% context`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 export async function getLiveSessions(workspaceId?: string): Promise<LiveSession[]> {
   const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
   const res = await sidecarFetch(`/api/workspaces/live-sessions${query}`);
@@ -102,7 +122,13 @@ export function useLiveSessions(workspaceId?: string): Resource<LiveSession[]> {
   useEffect(
     () =>
       pollWhileVisible(
-        async () => primeCache(key, await getLiveSessions(workspaceId)),
+        async () => {
+          const next = await getLiveSessions(workspaceId);
+          // An unchanged answer keeps the old array, so nothing re-renders.
+          primeCache(key, (current: LiveSession[] | null) =>
+            JSON.stringify(current) === JSON.stringify(next) && current ? current : next,
+          );
+        },
         LIVE_SESSIONS_POLL_MS,
         { immediate: false },
       ),

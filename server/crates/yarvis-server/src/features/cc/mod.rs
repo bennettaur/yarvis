@@ -18,7 +18,8 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 
 pub use parse::{
-    ActivityTurn, ContextUse, HistoryEntry, RecentActivity, SessionSummary, TranscriptEntry,
+    ActivityTurn, ContextUse, HistoryEntry, MAX_CONTEXT_TOKENS, RecentActivity, SessionSummary,
+    TranscriptEntry,
 };
 pub use sessions::{
     PlanInfo, ProjectInfo, SessionFileInfo, cc_project_dir_for, default_claude_home, get_plan,

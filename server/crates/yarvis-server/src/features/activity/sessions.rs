@@ -11,7 +11,7 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::classify::{ClaudeHook, claude_tool_type, tool_label, yarvis_tool_type};
+use super::classify::{ClaudeHook, claude_tool_type, tool_action, yarvis_tool_type};
 use super::state::{ActivityType, clip_label};
 
 /// The kind of work is the most common one among this many recent tool calls.
@@ -20,11 +20,15 @@ const RECENT_CALLS: usize = 6;
 /// Sessions kept before the one heard from longest ago is dropped.
 const MAX_SESSIONS: usize = 256;
 
+/// The same for one terminal, which picks its own session ids, so it can't
+/// push out what other terminals reported.
+const MAX_SESSIONS_PER_TERMINAL: usize = 16;
+
 const MAX_SUBAGENTS: usize = 64;
 
 /// Finished subagent ids remembered per session. The hooks run in the
 /// background, so a subagent's last tool call can arrive after its stop.
-const MAX_FINISHED: usize = 64;
+const MAX_FINISHED_SUBAGENTS: usize = 64;
 
 /// A subagent killed with its session's turn may never report a stop, so one
 /// this quiet is left out. Long enough for a slow build or test run.
@@ -143,9 +147,9 @@ struct AgentWork {
 }
 
 impl AgentWork {
-    fn tool_call(&mut self, tool: &str, input: Option<&Map<String, Value>>) {
-        self.last_action = Some(clip_label(&tool_label(tool, input)));
-        if let Some(kind) = tool_kind(tool, input) {
+    fn tool_call(&mut self, call: ToolCall) {
+        self.last_action = Some(call.action);
+        if let Some(kind) = call.kind {
             if self.recent.len() == RECENT_CALLS {
                 self.recent.pop_front();
             }
@@ -153,7 +157,7 @@ impl AgentWork {
         }
     }
 
-    fn work(&self) -> WorkKind {
+    fn kind(&self) -> WorkKind {
         let count = |kind: WorkKind| self.recent.iter().filter(|k| **k == kind).count();
         // `max_by_key` keeps the last of equals, so a tie goes to the newer kind.
         self.recent
@@ -164,6 +168,25 @@ impl AgentWork {
     }
 }
 
+/// What a hook's tool call comes down to.
+struct ToolCall {
+    action: String,
+    kind: Option<WorkKind>,
+}
+
+impl ToolCall {
+    fn of(hook: &ClaudeHook) -> Option<Self> {
+        if hook.hook_event_name != "PreToolUse" {
+            return None;
+        }
+        let (tool, input) = (hook.tool_name.as_deref()?, hook.tool_input.as_ref());
+        Some(Self {
+            action: clip_label(&tool_action(tool, input)),
+            kind: tool_kind(tool, input),
+        })
+    }
+}
+
 struct Subagent {
     id: String,
     work: AgentWork,
@@ -171,31 +194,35 @@ struct Subagent {
 }
 
 struct Session {
-    working: bool,
+    /// `None` until a hook says whether a turn is under way.
+    working: Option<bool>,
     main: AgentWork,
+    /// Kept apart from `main.model`, since the session may have switched since.
     start_model: Option<String>,
     context_window: Option<u64>,
     /// In the order they started.
     subagents: Vec<Subagent>,
-    finished: VecDeque<String>,
+    finished_subagents: VecDeque<String>,
     heard_at: Instant,
 }
 
 impl Session {
     fn new(now: Instant) -> Self {
         Self {
-            working: false,
+            working: None,
             main: AgentWork::default(),
             start_model: None,
             context_window: None,
             subagents: Vec::new(),
-            finished: VecDeque::new(),
+            finished_subagents: VecDeque::new(),
             heard_at: now,
         }
     }
 
-    fn subagent(&mut self, id: &str, now: Instant) -> Option<&mut Subagent> {
-        if self.finished.iter().any(|f| f == id) {
+    /// The subagent with this id, added if it is new. `None` for one that has
+    /// already stopped.
+    fn running_subagent(&mut self, id: &str, now: Instant) -> Option<&mut Subagent> {
+        if self.finished_subagents.iter().any(|f| f == id) {
             return None;
         }
         let at = match self.subagents.iter().position(|s| s.id == id) {
@@ -215,10 +242,28 @@ impl Session {
         Some(&mut self.subagents[at])
     }
 
-    fn apply_subagent(&mut self, id: &str, hook: &ClaudeHook, now: Instant) {
+    fn finish_subagent(&mut self, id: &str) {
+        self.subagents.retain(|s| s.id != id);
+        if self.finished_subagents.len() == MAX_FINISHED_SUBAGENTS {
+            self.finished_subagents.pop_front();
+        }
+        self.finished_subagents.push_back(id.to_string());
+    }
+
+    fn apply_subagent(
+        &mut self,
+        id: &str,
+        hook: &ClaudeHook,
+        call: Option<ToolCall>,
+        now: Instant,
+    ) {
+        // A finished subagent can be picked up again under the same id.
+        if hook.hook_event_name == "SubagentStart" {
+            self.finished_subagents.retain(|f| f != id);
+        }
         match hook.hook_event_name.as_str() {
             "SubagentStart" | "PreToolUse" => {
-                let Some(subagent) = self.subagent(id, now) else {
+                let Some(subagent) = self.running_subagent(id, now) else {
                     return;
                 };
                 subagent.heard_at = now;
@@ -229,23 +274,19 @@ impl Session {
                     if let Some(model) = hook.model() {
                         subagent.work.model = Some(clip_label(model));
                     }
-                    if let Some(tool) = hook.tool_name.as_deref() {
-                        subagent.work.tool_call(tool, hook.tool_input.as_ref());
+                    if let Some(call) = call {
+                        subagent.work.tool_call(call);
                     }
                 }
             }
-            "SubagentStop" => {
-                self.subagents.retain(|s| s.id != id);
-                if self.finished.len() == MAX_FINISHED {
-                    self.finished.pop_front();
-                }
-                self.finished.push_back(id.to_string());
-            }
+            "SubagentStop" => self.finish_subagent(id),
+            // An interrupted subagent may never report a stop.
+            "PostToolUseFailure" if hook.interrupted() => self.finish_subagent(id),
             _ => {}
         }
     }
 
-    fn apply_main(&mut self, hook: &ClaudeHook) {
+    fn apply_main(&mut self, hook: &ClaudeHook, call: Option<ToolCall>) {
         if let Some(model) = hook.model().map(clip_label) {
             if hook.hook_event_name == "SessionStart" {
                 self.start_model = Some(model);
@@ -260,22 +301,26 @@ impl Session {
             self.main.agent_type = Some(clip_label(agent_type));
         }
         match hook.hook_event_name.as_str() {
+            "SessionStart" if !hook.is_compaction_start() => self.working = Some(false),
             "UserPromptSubmit" => {
-                self.working = true;
+                self.working = Some(true);
                 self.main.recent.clear();
                 self.main.last_action = None;
             }
             "PreToolUse" => {
-                self.working = true;
-                if let Some(tool) = hook.tool_name.as_deref() {
-                    self.main.tool_call(tool, hook.tool_input.as_ref());
+                self.working = Some(true);
+                if let Some(call) = call {
+                    self.main.tool_call(call);
                 }
             }
-            "Stop" => self.working = false,
+            // `StopFailure` is a turn that an API error ended.
+            "Stop" | "StopFailure" => self.working = Some(false),
             // An interrupted turn fires no Stop.
-            "PostToolUseFailure" if hook.interrupted() => self.working = false,
+            "PostToolUseFailure" if hook.interrupted() => {
+                self.working = Some(false);
+            }
             "Notification" if hook.notification_type.as_deref() == Some("idle_prompt") => {
-                self.working = false;
+                self.working = Some(false);
             }
             _ => {}
         }
@@ -294,7 +339,8 @@ pub struct SubagentSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSnapshot {
-    pub work: WorkKind,
+    /// `None` when nothing has said whether a turn is under way.
+    pub work: Option<WorkKind>,
     pub last_action: Option<String>,
     /// The model on the latest hook that names one.
     pub model: Option<String>,
@@ -305,10 +351,24 @@ pub struct SessionSnapshot {
     pub subagents: Vec<SubagentSnapshot>,
 }
 
+type SessionKey = (String, String);
+
+/// Drops the session heard from longest ago among the terminals `of` picks.
+fn remove_quietest(sessions: &mut HashMap<SessionKey, Session>, of: impl Fn(&str) -> bool) {
+    let quietest = sessions
+        .iter()
+        .filter(|((session_key, _), _)| of(session_key))
+        .min_by_key(|(_, s)| s.heard_at)
+        .map(|(key, _)| key.clone());
+    if let Some(quietest) = quietest {
+        sessions.remove(&quietest);
+    }
+}
+
 /// Every session's current state, keyed by its terminal as well as its id: the
 /// terminal is what a hook proves, so one can't write another's state.
 #[derive(Clone, Default)]
-pub struct SessionBoard(Arc<Mutex<HashMap<(String, String), Session>>>);
+pub struct SessionBoard(Arc<Mutex<HashMap<SessionKey, Session>>>);
 
 impl SessionBoard {
     pub fn apply(&self, session_key: &str, hook: &ClaudeHook) {
@@ -320,26 +380,32 @@ impl SessionBoard {
             return;
         };
         let key = (session_key.to_string(), session_id.to_string());
+        // Before the lock: a tool's input can be large.
+        let call = ToolCall::of(hook);
         let mut sessions = self.0.lock().expect("session board lock");
-        // Compaction also reports a SessionStart, in the middle of a turn.
-        if hook.hook_event_name == "SessionStart" && hook.source.as_deref() != Some("compact") {
+        if hook.hook_event_name == "SessionStart" && !hook.is_compaction_start() {
             sessions.remove(&key);
         }
-        if !sessions.contains_key(&key) && sessions.len() >= MAX_SESSIONS {
-            let quietest = sessions
-                .iter()
-                .min_by_key(|(_, s)| s.heard_at)
-                .map(|(k, _)| k.clone());
-            if let Some(quietest) = quietest {
-                sessions.remove(&quietest);
+        if !sessions.contains_key(&key) {
+            let own = sessions.keys().filter(|(k, _)| k == session_key).count();
+            if own >= MAX_SESSIONS_PER_TERMINAL {
+                remove_quietest(&mut sessions, |k| k == session_key);
+            } else if sessions.len() >= MAX_SESSIONS {
+                remove_quietest(&mut sessions, |_| true);
             }
         }
         let session = sessions.entry(key).or_insert_with(|| Session::new(now));
         session.heard_at = now;
         match hook.agent_id.as_deref().filter(|id| !id.is_empty()) {
-            Some(id) => session.apply_subagent(id, hook, now),
-            None => session.apply_main(hook),
+            Some(id) => session.apply_subagent(id, hook, call, now),
+            None => session.apply_main(hook, call),
         }
+    }
+
+    /// Forgets a session that ended.
+    pub fn remove(&self, session_key: &str, session_id: &str) {
+        let mut sessions = self.0.lock().expect("session board lock");
+        sessions.remove(&(session_key.to_string(), session_id.to_string()));
     }
 
     /// `None` when the session has reported nothing since the server started.
@@ -356,11 +422,13 @@ impl SessionBoard {
         let sessions = self.0.lock().expect("session board lock");
         let session = sessions.get(&(session_key.to_string(), session_id.to_string()))?;
         Some(SessionSnapshot {
-            work: if session.working {
-                session.main.work()
-            } else {
-                WorkKind::Idle
-            },
+            work: session.working.map(|working| {
+                if working {
+                    session.main.kind()
+                } else {
+                    WorkKind::Idle
+                }
+            }),
             last_action: session.main.last_action.clone(),
             model: session.main.model.clone(),
             start_model: session.start_model.clone(),
@@ -372,7 +440,7 @@ impl SessionBoard {
                 .map(|s| SubagentSnapshot {
                     id: s.id.clone(),
                     agent_type: s.work.agent_type.clone(),
-                    work: s.work.work(),
+                    work: s.work.kind(),
                     last_action: s.work.last_action.clone(),
                     model: s.work.model.clone(),
                 })
@@ -404,6 +472,15 @@ mod tests {
 
     fn now(board: &SessionBoard) -> SessionSnapshot {
         board.snapshot(KEY, "s1").unwrap()
+    }
+
+    fn work(board: &SessionBoard) -> WorkKind {
+        now(board).work.unwrap()
+    }
+
+    fn at(board: &SessionBoard, key: &str, hook: Value, when: Instant) {
+        let hook = ClaudeHook::parse(hook.to_string().as_bytes()).unwrap();
+        board.apply_at(key, &hook, when);
     }
 
     fn bash(command: &str) -> Option<WorkKind> {
@@ -456,16 +533,16 @@ mod tests {
             &board,
             json!({ "hook_event_name": "SessionStart", "source": "startup", "model": "claude-opus-5-5" }),
         );
-        assert_eq!(now(&board).work, WorkKind::Idle);
+        assert_eq!(work(&board), WorkKind::Idle);
         assert_eq!(now(&board).start_model.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(now(&board).model, None);
         send(&board, json!({ "hook_event_name": "UserPromptSubmit" }));
-        assert_eq!(now(&board).work, WorkKind::Thinking);
+        assert_eq!(work(&board), WorkKind::Thinking);
 
         for _ in 0..6 {
             call(&board, "Read", json!({ "file_path": "/repo/a.rs" }));
         }
-        assert_eq!(now(&board).work, WorkKind::Research);
+        assert_eq!(work(&board), WorkKind::Research);
         // Three of each in the last six: the newer kind wins.
         for _ in 0..3 {
             call(
@@ -474,16 +551,52 @@ mod tests {
                 json!({ "file_path": "/repo/secret/b.rs", "new_string": "body" }),
             );
         }
-        assert_eq!(now(&board).work, WorkKind::Coding);
+        assert_eq!(work(&board), WorkKind::Coding);
         assert_eq!(now(&board).last_action.as_deref(), Some("Edit b.rs"));
 
         send(&board, json!({ "hook_event_name": "Stop" }));
-        assert_eq!(now(&board).work, WorkKind::Idle);
+        assert_eq!(work(&board), WorkKind::Idle);
+
+        send(&board, json!({ "hook_event_name": "UserPromptSubmit" }));
+        assert_eq!(work(&board), WorkKind::Thinking);
+        assert_eq!(now(&board).last_action, None);
     }
 
     #[test]
-    fn an_interrupted_or_waiting_session_is_idle() {
+    fn doesnt_call_a_session_idle_before_its_own_hooks_say_so() {
+        let board = SessionBoard::default();
+        send(
+            &board,
+            json!({ "hook_event_name": "SubagentStart", "agent_id": "a1" }),
+        );
+        send(&board, json!({ "hook_event_name": "PreCompact" }));
+        assert_eq!(now(&board).work, None);
+        assert_eq!(now(&board).subagents.len(), 1);
+    }
+
+    #[test]
+    fn keeps_no_search_text_or_description_from_a_tools_input() {
+        let board = SessionBoard::default();
+        for (tool, input) in [
+            ("Grep", json!({ "pattern": "jane@example.com" })),
+            ("WebSearch", json!({ "query": "private question" })),
+            ("TaskCreate", json!({ "description": "private plan" })),
+        ] {
+            call(&board, tool, input);
+            assert_eq!(now(&board).last_action.as_deref(), Some(tool));
+        }
+        call(
+            &board,
+            "Agent",
+            json!({ "subagent_type": "Explore", "description": "private" }),
+        );
+        assert_eq!(now(&board).last_action.as_deref(), Some("Agent Explore"));
+    }
+
+    #[test]
+    fn an_interrupted_failed_or_waiting_session_is_idle() {
         for end in [
+            json!({ "hook_event_name": "StopFailure" }),
             json!({ "hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "is_interrupt": true }),
             json!({ "hook_event_name": "Notification", "notification_type": "idle_prompt" }),
         ] {
@@ -493,9 +606,9 @@ mod tests {
                 &board,
                 json!({ "hook_event_name": "PostToolUseFailure", "tool_name": "Read" }),
             );
-            assert_eq!(now(&board).work, WorkKind::Research);
+            assert_eq!(work(&board), WorkKind::Research);
             send(&board, end);
-            assert_eq!(now(&board).work, WorkKind::Idle);
+            assert_eq!(work(&board), WorkKind::Idle);
         }
     }
 
@@ -507,12 +620,12 @@ mod tests {
             &board,
             json!({ "hook_event_name": "SessionStart", "source": "compact" }),
         );
-        assert_eq!(now(&board).work, WorkKind::Research);
+        assert_eq!(work(&board), WorkKind::Research);
         send(
             &board,
             json!({ "hook_event_name": "SessionStart", "source": "resume" }),
         );
-        assert_eq!(now(&board).work, WorkKind::Idle);
+        assert_eq!(work(&board), WorkKind::Idle);
     }
 
     #[test]
@@ -531,7 +644,7 @@ mod tests {
         });
         send(&board, step.clone());
         let seen = now(&board);
-        assert_eq!(seen.work, WorkKind::Delegating);
+        assert_eq!(seen.work, Some(WorkKind::Delegating));
         // The subagent's model and window are its own, not the session's.
         assert_eq!((seen.model, seen.context_window), (None, None));
         assert_eq!(
@@ -551,18 +664,30 @@ mod tests {
         assert!(now(&board).subagents.is_empty());
         send(&board, step);
         assert!(now(&board).subagents.is_empty(), "a late call revived it");
-    }
-
-    #[test]
-    fn leaves_out_a_subagent_that_went_quiet() {
-        let board = SessionBoard::default();
         send(
             &board,
             json!({ "hook_event_name": "SubagentStart", "agent_id": "a1" }),
         );
-        let later = Instant::now() + SUBAGENT_QUIET;
-        let seen = board.snapshot_at(KEY, "s1", later).unwrap();
-        assert!(seen.subagents.is_empty());
+        assert_eq!(now(&board).subagents.len(), 1, "it was picked up again");
+        send(
+            &board,
+            json!({ "hook_event_name": "PostToolUseFailure", "agent_id": "a1", "is_interrupt": true }),
+        );
+        assert!(now(&board).subagents.is_empty());
+    }
+
+    #[test]
+    fn leaves_out_a_subagent_only_once_it_goes_quiet() {
+        let board = SessionBoard::default();
+        let start = Instant::now();
+        let hook =
+            |event: &str| json!({ "hook_event_name": event, "session_id": "s1", "agent_id": "a1" });
+        at(&board, KEY, hook("SubagentStart"), start);
+        let busy = start + SUBAGENT_QUIET / 2;
+        at(&board, KEY, hook("PreToolUse"), busy);
+        let count = |when| board.snapshot_at(KEY, "s1", when).unwrap().subagents.len();
+        assert_eq!(count(start + SUBAGENT_QUIET), 1);
+        assert_eq!(count(busy + SUBAGENT_QUIET), 0);
     }
 
     #[test]
@@ -582,16 +707,43 @@ mod tests {
     }
 
     #[test]
-    fn keeps_terminals_apart_and_drops_the_quietest_session_when_full() {
+    fn a_terminal_only_pushes_out_its_own_quietest_session() {
+        let board = SessionBoard::default();
+        let start = Instant::now();
+        let stop = |id: String| json!({ "hook_event_name": "Stop", "session_id": id });
+        at(&board, "ws-claude:other", stop("s1".into()), start);
+        for i in 0..MAX_SESSIONS_PER_TERMINAL {
+            let when = start + Duration::from_secs(1 + i as u64);
+            at(&board, KEY, stop(format!("s{i}")), when);
+        }
+        // Heard from again, so `s1` is now the quietest.
+        let later = start + Duration::from_secs(1000);
+        at(&board, KEY, stop("s0".into()), later);
+        at(&board, KEY, stop("one-more".into()), later);
+        assert!(board.snapshot(KEY, "s0").is_some());
+        assert!(board.snapshot(KEY, "s1").is_none());
+        assert!(board.snapshot("ws-claude:other", "s1").is_some());
+        assert!(board.snapshot("ws-claude:other", "s0").is_none());
+    }
+
+    #[test]
+    fn holds_no_more_than_the_limit_across_terminals() {
         let board = SessionBoard::default();
         let start = Instant::now();
         for i in 0..=MAX_SESSIONS {
-            let hook = json!({ "hook_event_name": "Stop", "session_id": format!("s{i}") });
-            let hook = ClaudeHook::parse(hook.to_string().as_bytes()).unwrap();
-            board.apply_at(KEY, &hook, start + Duration::from_secs(i as u64));
+            let hook = json!({ "hook_event_name": "Stop", "session_id": "s" });
+            let when = start + Duration::from_secs(i as u64);
+            at(&board, &format!("pane{i}"), hook, when);
         }
-        assert!(board.snapshot(KEY, "s0").is_none());
-        assert!(board.snapshot(KEY, "s1").is_some());
-        assert!(board.snapshot("ws-claude:other", "s1").is_none());
+        assert!(board.snapshot("pane0", "s").is_none());
+        assert!(board.snapshot("pane1", "s").is_some());
+    }
+
+    #[test]
+    fn forgets_a_session_that_ended() {
+        let board = SessionBoard::default();
+        send(&board, json!({ "hook_event_name": "Stop" }));
+        board.remove(KEY, "s1");
+        assert_eq!(board.snapshot(KEY, "s1"), None);
     }
 }

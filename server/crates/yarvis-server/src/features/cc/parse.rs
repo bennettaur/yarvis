@@ -135,6 +135,9 @@ struct Usage {
     cache_read_input_tokens: Option<u64>,
 }
 
+/// Past any real model's window, so a corrupt count is dropped, not shown.
+pub const MAX_CONTEXT_TOKENS: u64 = 100_000_000;
+
 /// The model Claude Code names on a message it wrote itself, such as an API error.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
@@ -161,12 +164,13 @@ pub(super) fn parse_context_use(transcript: &[u8]) -> Option<ContextUse> {
         if model == SYNTHETIC_MODEL {
             continue;
         }
-        let tokens = usage.input_tokens
-            + usage.cache_creation_input_tokens.unwrap_or(0)
-            + usage.cache_read_input_tokens.unwrap_or(0);
+        let tokens = usage
+            .input_tokens
+            .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0))
+            .saturating_add(usage.cache_read_input_tokens.unwrap_or(0));
         return Some(ContextUse {
             model,
-            tokens: (!compacted).then_some(tokens),
+            tokens: (!compacted && tokens <= MAX_CONTEXT_TOKENS).then_some(tokens),
         });
     }
     None
@@ -1060,6 +1064,14 @@ mod tests {
         assert_eq!(
             context_use(&[reply("m", 4, false), boundary, reply("m", 1, false)]),
             Some(("m".into(), Some(321)))
+        );
+    }
+
+    #[test]
+    fn context_use_drops_a_count_no_model_could_hold() {
+        assert_eq!(
+            context_use(&[reply("m", u64::MAX, false)]),
+            Some(("m".into(), None))
         );
     }
 }

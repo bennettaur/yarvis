@@ -496,7 +496,10 @@ async fn lists_every_live_session_with_what_it_is_doing() {
         serde_json::json!({
             "hook_event_name": "PreToolUse", "session_id": "s-agent", "tool_name": "Bash",
             "tool_input": { "command": "cargo test --token hunter2" },
-            "context_window": { "context_window_size": 200_000 },
+            "model": "claude-sonnet-5", "context_window": { "context_window_size": 200_000 },
+        }),
+        serde_json::json!({
+            "hook_event_name": "SessionStart", "session_id": "s-pane", "model": "claude-haiku-4-5",
         }),
         serde_json::json!({
             "hook_event_name": "SubagentStart", "session_id": "s-agent",
@@ -504,7 +507,15 @@ async fn lists_every_live_session_with_what_it_is_doing() {
         }),
     ] {
         let hook = ClaudeHook::parse(hook.to_string().as_bytes()).unwrap();
-        api.state.activity.sessions.apply(&key, &hook);
+        let suffix = if hook.session_id.as_deref() == Some("s-pane") {
+            "/tab/pane"
+        } else {
+            ""
+        };
+        api.state
+            .activity
+            .sessions
+            .apply(&format!("{key}{suffix}"), &hook);
     }
     // Longer than the first read of the file's end, so it takes the second.
     let transcript = format!(
@@ -516,21 +527,39 @@ async fn lists_every_live_session_with_what_it_is_doing() {
         serde_json::json!({ "type": "user", "message": { "content": "x".repeat(300 * 1024) } }),
     );
     home.write_session(&root(alpha), "s-agent", &transcript, None);
-    create_attention(
-        api.db(),
-        NewAttention {
-            session_key: Some(format!("ws-claude:{beta}")),
-            workspace_id: Some(beta),
-            ..NewAttention::new(
-                AttentionSource::ClaudeHook,
-                AttentionKind::Permission,
-                AttentionCategory::Build,
-                "Allow Bash?",
-            )
-        },
-    )
-    .await
-    .unwrap();
+    // Only a pending permission prompt blocks: not an answered one, nor a
+    // finished turn.
+    for (ws, kind, status) in [
+        (alpha, AttentionKind::Permission, "resolved"),
+        (alpha, AttentionKind::Completed, "pending"),
+        (beta, AttentionKind::Permission, "pending"),
+    ] {
+        create_attention(
+            api.db(),
+            NewAttention {
+                session_key: Some(format!("ws-claude:{ws}")),
+                workspace_id: Some(ws),
+                ..NewAttention::new(
+                    AttentionSource::ClaudeHook,
+                    kind,
+                    AttentionCategory::Build,
+                    "From the session",
+                )
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE attention_items SET status = $1::attention_status
+             WHERE workspace_id = $2 AND kind = $3",
+        )
+        .bind(status)
+        .bind(ws)
+        .bind(kind)
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
 
     let (status, body) = api.get("/api/workspaces/live-sessions").await;
     assert_eq!(status, axum::http::StatusCode::OK);
@@ -545,14 +574,17 @@ async fn lists_every_live_session_with_what_it_is_doing() {
     let mut agent = bare(alpha, "alpha", "", "s-agent", false);
     agent["work"] = "testing".into();
     agent["lastAction"] = "Bash cargo".into();
-    agent["model"] = "claude-opus-5-5".into();
+    // The hook's, not the older one in the transcript.
+    agent["model"] = "claude-sonnet-5".into();
     agent["contextTokens"] = 50_000.into();
     agent["contextWindow"] = 200_000.into();
     agent["subagents"] = serde_json::json!([{
         "id": "a1", "agentType": "Explore", "work": "research",
         "lastAction": null, "model": null,
     }]);
-    let pane = bare(alpha, "alpha", "/tab/pane", "s-pane", false);
+    let mut pane = bare(alpha, "alpha", "/tab/pane", "s-pane", false);
+    pane["work"] = "idle".into();
+    pane["model"] = "claude-haiku-4-5".into();
     let beta_session = bare(beta, "beta", "", "s-beta", true);
     assert_eq!(
         body,

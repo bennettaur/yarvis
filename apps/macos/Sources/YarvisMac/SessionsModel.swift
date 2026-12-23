@@ -3,7 +3,8 @@ import Observation
 import YarvisClient
 
 /// The Sessions page: the sessions running now, and Claude Code's saved
-/// sessions and plans on the server's machine, read-only, as the web's `SessionsPanel` shows them.
+/// sessions and plans on the server's machine. Read-only, as the web's
+/// `SessionsPanel` shows them.
 @MainActor @Observable
 final class SessionsModel {
     enum View: String, CaseIterable, Identifiable {
@@ -111,6 +112,10 @@ final class SessionsModel {
             let fresh = try await client.liveSessions()
             if fresh != live { live = fresh }
             liveError = nil
+        } catch is CancellationError {
+            // The user left the view.
+        } catch let e as URLError where e.code == .cancelled {
+            // The same, from the request.
         } catch {
             liveError = error.localizedDescription
         }
