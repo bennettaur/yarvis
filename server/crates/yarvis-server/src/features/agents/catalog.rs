@@ -71,7 +71,7 @@ pub struct SpecialistDefinition {
     /// with a complexity tier, it overrides the tier's own effort.
     pub effort: Option<ReasoningEffort>,
     pub max_steps: u64,
-    /// How long a run may take, for a caller without its own deadline.
+    /// How long a run may take. A scheduled job uses its own limit instead.
     pub max_minutes: u64,
     pub enabled: bool,
     pub source: SpecialistSource,

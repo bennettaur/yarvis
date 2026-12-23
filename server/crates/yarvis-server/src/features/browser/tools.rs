@@ -22,12 +22,12 @@ use yarvis_llm::generate::{Tool, ToolContext, ToolError};
 use yarvis_llm::schema::typed_tool;
 use yarvis_llm::types::ToolSpec;
 
-use super::bridge::{BrowserBridge, BrowserCommand, CommandResult, REQUEST_TIMEOUT};
+use super::bridge::{BrowserBridge, BrowserCommand, CommandResult, NOT_CONNECTED, REQUEST_TIMEOUT};
 use crate::features::chat::tool_family::{
     Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy, UntrustedReads,
 };
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
-use crate::features::web::usage::WebUse;
+use crate::features::web::usage::{MAX_RUN_PAGE_CHARS, WebUse};
 
 /// Default and ceiling for a page's text, so one tall page can't fill the context.
 const DEFAULT_PAGE_CHARS: i64 = 20_000;
@@ -39,7 +39,7 @@ const SAFE_INT: i64 = 9_007_199_254_740_991;
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let mut family = build(deps.state.browser.clone());
     for tool in &mut family.tools {
-        tool.tool = Arc::new(NotedRead {
+        tool.tool = Arc::new(RecordsBrowserRead {
             inner: tool.tool.clone(),
             web: deps.web.clone(),
             reads: deps.untrusted_reads.clone(),
@@ -60,27 +60,51 @@ pub const BROWSER_TOOLS: [&str; 7] = [
     "navigate_browser_tab",
 ];
 
-/// A browser tool that first notes the read, which ends web searching for the
-/// turn or run.
-struct NotedRead {
+/// What a stored tool result starts with when it may quote the signed-in
+/// browser. First, so it survives the cut a stored result gets; later turns
+/// look for it there.
+pub const BROWSER_READ_MARK: &str = r#"{"accessed":"browser""#;
+
+/// Whether a browser tool's result says there was no browser to ask, so
+/// nothing was read.
+pub fn found_no_browser(result: &Value) -> bool {
+    result.get("error").and_then(Value::as_str) == Some(NOT_CONNECTED)
+}
+
+/// A browser tool that first records the read, which ends web searching for
+/// the turn or run.
+struct RecordsBrowserRead {
     inner: Arc<dyn Tool>,
     web: Arc<WebUse>,
     reads: Arc<UntrustedReads>,
 }
 
-impl Tool for NotedRead {
+impl Tool for RecordsBrowserRead {
     fn spec(&self) -> &ToolSpec {
         self.inner.spec()
     }
 
     fn execute<'a>(
         &'a self,
-        input: Value,
+        mut input: Value,
         context: ToolContext,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
-        self.web.reading_browser();
+        let started = self.web.start_browser_read();
         async move {
+            if let Err(refusal) = started {
+                return Ok(json!({ "error": refusal }));
+            }
+            if self.web.is_research()
+                && let Some(max) = input.get_mut("maxChars")
+                && max.as_f64().is_some_and(|n| n > MAX_RUN_PAGE_CHARS as f64)
+            {
+                *max = json!(MAX_RUN_PAGE_CHARS);
+            }
             let output = self.inner.execute(input, context).await?;
+            if found_no_browser(&output) {
+                self.web.no_browser_to_read();
+                return Ok(output);
+            }
             if self.web.is_research() {
                 // A research run's report quotes these pages, so its caller
                 // has to treat it like any other page.
@@ -932,6 +956,18 @@ mod tests {
             id: "p1".into(),
             name: "work".into(),
         }
+    }
+
+    // Runs and later turns recognise a browser tool by this list.
+    #[test]
+    fn lists_every_browser_tool_by_name() {
+        let family = build(BrowserBridge::default());
+        let names: Vec<&str> = family
+            .tools
+            .iter()
+            .map(|t| t.tool.spec().name.as_str())
+            .collect();
+        assert_eq!(names, BROWSER_TOOLS);
     }
 
     fn tool(family: &ToolFamily, name: &str) -> Arc<dyn Tool> {

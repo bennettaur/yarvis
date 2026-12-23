@@ -5,7 +5,8 @@
 //! `writer` is who is calling; a heads-down pass or specialist run can only
 //! append to an artifact a chat turn created. The turn's `UntrustedReads`
 //! records reading an untrusted artifact, and anything written after an
-//! untrusted read is marked untrusted too.
+//! untrusted read is marked untrusted too. `web` does the same for text from
+//! the user's signed-in browser, which must not end up in a web search.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -34,6 +35,7 @@ use crate::features::chat::tool_family::{
     ArtifactWriter, Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy, UntrustedReads,
 };
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
+use crate::features::web::usage::WebUse;
 
 /// The tag that fences these tools' results.
 const TAG: &str = "recalled-content";
@@ -68,11 +70,15 @@ const DIAGRAM_TOO_LARGE: &str = "That would make the diagram longer than 100000 
 
 const LINK_HINT: &str = "Returns a link: put it in your reply as a markdown link, e.g. [Morning brief](yarvis://artifact/<id>), so the user can open it beside the chat.";
 
+/// Shown for a title that may quote the signed-in browser, so a listing
+/// doesn't cost the chat its web search.
+const TITLE_WITHHELD: &str = "(may quote the user's signed-in browser; get_artifact shows it, and ends web searching in this chat)";
+
 const NO_SUCH_ARTIFACT: &str = "no artifact with that id";
 
 /// The address the chat renders as a link that opens the artifact beside the
 /// conversation. `src/lib/artifactLink.ts` parses it.
-fn artifact_link(id: Uuid) -> String {
+pub fn artifact_link(id: Uuid) -> String {
     format!("yarvis://artifact/{id}")
 }
 
@@ -90,6 +96,7 @@ struct Ctx {
     state: AppState,
     writer: ArtifactWriter,
     reads: Arc<UntrustedReads>,
+    web: Arc<WebUse>,
 }
 
 impl Ctx {
@@ -110,11 +117,23 @@ impl Ctx {
         }
     }
 
+    /// Notes that the model is shown `artifact`. The entry returned goes in
+    /// the result, where later turns look for [`BROWSER_READ_MARK`].
+    fn read_whole(&self, artifact: &Artifact) -> Map<String, Value> {
+        self.read(artifact.untrusted);
+        let mut out = Map::new();
+        if artifact.from_browser {
+            self.web.mark_signed_in_page_read();
+            out.insert("accessed".into(), "browser".into());
+        }
+        out
+    }
+
     /// What the model sees of a diagram after a change or read. Labels and
     /// ids may come from an unattended run, so the scene and the problems are
     /// both fenced.
     fn scene_of(&self, artifact: &Artifact) -> Result<Map<String, Value>, ToolError> {
-        self.read(artifact.untrusted);
+        let mut out = self.read_whole(artifact);
         let scene = describe_scene(&parse_diagram(&artifact.content).map_err(failed)?);
         let nonce = new_nonce();
         let problems = if scene.problems.is_empty() {
@@ -122,7 +141,6 @@ impl Ctx {
         } else {
             scene.problems.join("\n")
         };
-        let mut out = Map::new();
         out.insert("warning".into(), untrusted_warning(&nonce, TAG).into());
         out.insert("bounds".into(), scene.bounds.into());
         out.insert(
@@ -406,6 +424,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         state: deps.state.clone(),
         writer: deps.artifact_writer(),
         reads: deps.untrusted_reads.clone(),
+        web: deps.web.clone(),
     };
     let append_only_note = if ctx.writer == ArtifactWriter::Chat {
         String::new()
@@ -479,6 +498,7 @@ fn create_artifact_tool(ctx: Ctx) -> Arc<dyn Tool> {
                         format: ArtifactFormat::Markdown,
                         writer: ctx.writer,
                         untrusted: ctx.tainted(),
+                        from_browser: ctx.web.has_read_signed_in_page(),
                     },
                 )
                 .await;
@@ -518,9 +538,11 @@ fn list_artifacts_tool(ctx: Ctx) -> Arc<dyn Tool> {
                 let artifacts: Vec<Value> = rows
                     .iter()
                     .map(|a| {
+                        let withheld = a.from_browser && !ctx.web.has_read_signed_in_page();
+                        let title = if withheld { TITLE_WITHHELD } else { &a.title };
                         json!({
                             "id": a.id,
-                            "title": fence(&a.title, &nonce, TAG),
+                            "title": fence(title, &nonce, TAG),
                             "format": a.format,
                             "createdBy": a.created_by,
                             "untrusted": a.untrusted,
@@ -550,7 +572,7 @@ fn get_artifact_tool(ctx: Ctx) -> Arc<dyn Tool> {
                 let Some(a) = get_artifact(&db, id).await.map_err(failed)? else {
                     return Ok(error(NO_SUCH_ARTIFACT));
                 };
-                ctx.read(a.untrusted);
+                let accessed = ctx.read_whole(&a);
                 // Fenced because an artifact can quote what a pass read (a
                 // ticket, a Slack message), and that text must not read as an
                 // instruction later.
@@ -574,6 +596,9 @@ fn get_artifact_tool(ctx: Ctx) -> Arc<dyn Tool> {
                     };
                     out["bounds"] = scene.bounds.into();
                     out["problems"] = fence(&problems, &nonce, TAG).into();
+                }
+                for (key, value) in accessed {
+                    out[key] = value;
                 }
                 Ok(out)
             })
@@ -605,6 +630,7 @@ fn update_artifact_tool(ctx: Ctx, append_only_note: &str) -> Arc<dyn Tool> {
                     append: input.append,
                     writer: ctx.writer,
                     untrusted: ctx.tainted(),
+                    from_browser: ctx.web.has_read_signed_in_page(),
                 };
                 match update_artifact(&db, &ctx.state.artifacts, id, patch).await {
                     Ok(Some(a)) => Ok(json!({
@@ -663,6 +689,7 @@ fn create_diagram_tool(ctx: Ctx) -> Arc<dyn Tool> {
                         elements,
                         writer: ctx.writer,
                         untrusted: ctx.tainted(),
+                        from_browser: ctx.web.has_read_signed_in_page(),
                     },
                 )
                 .await;
@@ -714,6 +741,7 @@ fn update_diagram_tool(ctx: Ctx, writer_note: &str) -> Arc<dyn Tool> {
                     add_only,
                     writer: ctx.writer,
                     untrusted: ctx.tainted(),
+                    from_browser: ctx.web.has_read_signed_in_page(),
                 };
                 match update_diagram(&db, &ctx.state.artifacts, id, update).await {
                     Ok(Some(a)) => {

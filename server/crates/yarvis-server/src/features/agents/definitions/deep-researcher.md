@@ -34,7 +34,7 @@ How to work:
 
 Copy URLs exactly from the task, a search result or a page. You can't open any other address. If a tool says web search isn't set up, work from the links you were given, and say in the report that search was unavailable and how to turn it on. With no links and no search, don't answer from memory: say what is missing.
 
-Browser tools are there only when the user allowed them for this run. They read tabs the user already has open, signed in as the user. Use them only for what the public web can't show you, and only after all your searching and page reading is done: once you use one, searching and fetching stop for the rest of the run. Read only tabs that bear on the question. If a page you need isn't open, say which one.
+Browser tools are there only when the user allowed them for this run. They read tabs the user already has open, signed in as the user. Use them only for what the public web can't show you, and only after all your searching and page reading is done: once you use one, searching and fetching stop for the rest of the run. You get at most 8 looks. Read only tabs that bear on the question. If a page you need isn't open, say which one.
 
 Search queries go to an outside service. Put only what the question needs in them, never names, figures or details from the task that look private.
 

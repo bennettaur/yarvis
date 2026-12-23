@@ -90,8 +90,9 @@ provider and is kept in the chat history like any other tool result. Page
 addresses are shared without their query strings. Leave the extension off in
 incognito, which is Chrome's default.
 
-Once a chat has read your browser, web search is off for the rest of that chat,
-so nothing from a page can end up in a search query. A
+Once a chat has read your browser, or you have used it from the side panel, web
+search and deep research are off for the rest of that chat, so nothing from a
+page can end up in a search query. A
 [research run](assistant.md#deep-research) reads your browser only when you
 allow it for that run.
 

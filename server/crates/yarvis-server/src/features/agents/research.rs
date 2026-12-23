@@ -1,17 +1,19 @@
 //! What the app does with a research run's report: checks its links, adds
 //! what the run used, and saves it as an artifact.
 //!
-//! Done here rather than by a tool, so every run ends in an artifact and no
-//! model says how much it searched.
+//! Done here rather than by a tool, so saving a report doesn't hang on the
+//! model remembering to, and no model says how much it searched.
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
-use regex::Regex;
-use serde::Serialize;
+use pulldown_cmark::{Event, Options, Parser, Tag};
+use regex::{Captures, Regex};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::features::artifacts::service::{MAX_ARTIFACT_CHARS, NewArtifact, create_artifact};
+use crate::features::artifacts::tools::artifact_link;
 use crate::features::chat::tool_family::ArtifactWriter;
 use crate::features::web::extract::strip_invisible;
 use crate::features::web::provenance::{MARKDOWN_LINK, trim_prose};
@@ -23,10 +25,8 @@ const FOOTER_ROOM: usize = 2_000;
 const REMOVED: &str = "(link removed)";
 
 /// What a run used, for the report and the caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunUsage {
-    #[serde(flatten)]
     pub counts: UsageCounts,
     pub steps: usize,
     pub tokens: u64,
@@ -53,12 +53,12 @@ impl RunUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Report {
+pub(super) struct Report {
     pub title: String,
     pub content: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedReport {
     pub id: Uuid,
     pub title: String,
@@ -68,46 +68,170 @@ pub struct SavedReport {
 
 /// An address in prose, `www.` ones included, since the artifact pane links
 /// those too.
-static BARE_LINK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)(?:https?://|\bwww\.)[^\s<>"'`]+"#).expect("valid regex"));
+static BARE_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:https?://|www\.[^\s.<>"'`\u{E000}])[^\s<>"'`\u{E000}]*"#)
+        .expect("valid regex")
+});
+
+/// Characters of an address written so the raw text doesn't look like one,
+/// though Markdown reads it as one: `https\://` or `https&#58;//`.
+static ESCAPED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\\([:/.])|&(colon|sol|period);|&#([0-9]{1,7});|&#x([0-9a-f]{1,6});")
+        .expect("valid regex")
+});
+
+/// `<scheme:address>`, which Markdown links whatever the scheme.
+static AUTOLINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)<([a-z][a-z0-9+.\-]*):[^\s<>]*>").expect("valid regex"));
+
+static IMAGE_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!+\[").expect("valid regex"));
+
+/// Stands in for a piece of code while the text around it is checked.
+static CODE_MARK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("\u{E000}([0-9]+)\u{E001}").expect("valid regex"));
 
 /// The report with only links the run saw left in it. One it never saw is
-/// made up or built by a page to carry something out when it is clicked.
-/// Images are turned into links, since showing one fetches it.
+/// made up, or built by a page to carry something out when it is clicked.
+/// Images are turned into links, since showing one fetches it. Code is left
+/// alone, since nothing in it can be clicked.
 fn check_links(text: &str, web: &WebUse) -> (String, usize) {
-    let text = text.replace("![", "[");
+    let text = text.replace(['\u{E000}', '\u{E001}'], "");
+    let checked = check_around_code(&text, &code_in(&text), web);
+    // An edit can move where code starts and ends. A result that would be
+    // edited again is one where it did, so then nothing counts as code.
+    let again = check_around_code(&checked.0, &code_in(&checked.0), web);
+    if again.0 == checked.0 {
+        checked
+    } else {
+        check_around_code(&text, &[], web)
+    }
+}
+
+/// Where the code spans and blocks are. Tables are on because a cell's edge
+/// ends a code span.
+fn code_in(text: &str) -> Vec<Range<usize>> {
+    Parser::new_ext(text, Options::ENABLE_TABLES)
+        .into_offset_iter()
+        .filter(|(event, _)| matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_))))
+        .map(|(_, range)| range)
+        .collect()
+}
+
+fn check_around_code(text: &str, code: &[Range<usize>], web: &WebUse) -> (String, usize) {
+    let mut prose = String::with_capacity(text.len());
+    let mut end = 0;
+    for (i, range) in code.iter().enumerate() {
+        prose.push_str(&text[end..range.start]);
+        prose.push_str(&format!("\u{E000}{i}\u{E001}"));
+        end = range.end;
+    }
+    prose.push_str(&text[end..]);
+    let (checked, removed) = check_prose(&prose, web);
+    let restored = CODE_MARK.replace_all(&checked, |mark: &Captures<'_>| {
+        let range = mark[1].parse().ok().and_then(|i: usize| code.get(i));
+        range.map_or("", |r| &text[r.clone()]).to_string()
+    });
+    (restored.into_owned(), removed)
+}
+
+fn check_prose(text: &str, web: &WebUse) -> (String, usize) {
+    let text = IMAGE_START
+        .replace_all(&unescape_addresses(text), "[")
+        .into_owned();
     let mut out = String::with_capacity(text.len());
     let mut removed = 0;
     let mut end = 0;
     for link in MARKDOWN_LINK.captures_iter(&text) {
         let whole = link.get(0).expect("the whole match");
-        out.push_str(&check_bare(&text[end..whole.start()], web, &mut removed));
+        out.push_str(&check_loose(&text[end..whole.start()], web, &mut removed));
         let (label, target) = (check_bare(&link[1], web, &mut removed), &link[2]);
-        if web.knows(target) {
-            out.push_str(&format!("[{label}](<{target}>)"));
+        // `#section` points inside the report itself.
+        let kept = if target.starts_with('#') {
+            Some(target)
         } else {
-            removed += 1;
-            out.push_str(&format!("{label} {REMOVED}"));
+            web.citable(target)
+        };
+        match kept {
+            Some(target) => out.push_str(&format!("[{label}](<{target}>)")),
+            None => {
+                removed += 1;
+                out.push_str(&format!("{label} {REMOVED}"));
+            }
         }
         end = whole.end();
     }
-    out.push_str(&check_bare(&text[end..], web, &mut removed));
+    out.push_str(&check_loose(&text[end..], web, &mut removed));
     (out, removed)
+}
+
+/// Repeated until nothing changes, since undoing one escape can form another.
+fn unescape_addresses(text: &str) -> String {
+    let mut text = text.to_string();
+    loop {
+        let next = ESCAPED.replace_all(&text, |found: &Captures<'_>| {
+            let by_number = |group: usize, radix: u32| {
+                found
+                    .get(group)
+                    .and_then(|digits| u32::from_str_radix(digits.as_str(), radix).ok())
+                    .and_then(char::from_u32)
+                    .filter(|c| c.is_ascii_alphanumeric() || ":/.".contains(*c))
+                    .map(String::from)
+            };
+            let by_name = || match found.get(2)?.as_str().to_ascii_lowercase().as_str() {
+                "colon" => Some(":".to_string()),
+                "sol" => Some("/".to_string()),
+                _ => Some(".".to_string()),
+            };
+            found
+                .get(1)
+                .map(|c| c.as_str().to_string())
+                .or_else(by_name)
+                .or_else(|| by_number(3, 10))
+                .or_else(|| by_number(4, 16))
+                .unwrap_or_else(|| found[0].to_string())
+        });
+        if next == text {
+            return text;
+        }
+        text = next.into_owned();
+    }
+}
+
+/// Text outside the links `MARKDOWN_LINK` finds. It misses links with
+/// brackets in their label and `[1]: address` definitions, so both are broken
+/// up, which leaves their addresses as plain text.
+fn check_loose(text: &str, web: &WebUse, removed: &mut usize) -> String {
+    let text = text.replace("](", "] (").replace("]:", "] :");
+    let text = AUTOLINK.replace_all(&text, |found: &Captures<'_>| {
+        if matches!(found[1].to_ascii_lowercase().as_str(), "http" | "https") {
+            return found[0].to_string();
+        }
+        *removed += 1;
+        REMOVED.to_string()
+    });
+    check_bare(&text, web, removed)
 }
 
 fn check_bare(text: &str, web: &WebUse, removed: &mut usize) -> String {
     BARE_LINK
-        .replace_all(text, |found: &regex::Captures<'_>| {
+        .replace_all(text, |found: &Captures<'_>| {
             let written = &found[0];
             let url = trim_prose(written);
-            let known = web.knows(&url) || web.knows(&format!("https://{url}"));
-            if known {
-                return written.to_string();
-            }
-            *removed += 1;
             // Prose punctuation after the address stays.
             let rest = written.strip_prefix(url.as_str()).unwrap_or_default();
-            format!("{REMOVED}{rest}")
+            const SCHEME: &str = "https://";
+            let with_scheme = format!("{SCHEME}{url}");
+            let kept = web.citable(&url).or_else(|| {
+                web.citable(&with_scheme)
+                    .and_then(|u| u.strip_prefix(SCHEME))
+            });
+            match kept {
+                Some(kept) => format!("{kept}{rest}"),
+                None => {
+                    *removed += 1;
+                    format!("{REMOVED}{rest}")
+                }
+            }
         })
         .into_owned()
 }
@@ -129,7 +253,14 @@ fn split_title(text: &str, task: &str) -> (String, String) {
     (title, body.to_string())
 }
 
-pub fn build_report(text: &str, task: &str, web: &WebUse, usage: &RunUsage) -> Report {
+/// `cut_off` is whether the model hit its output limit partway.
+pub(super) fn build_report(
+    text: &str,
+    task: &str,
+    web: &WebUse,
+    usage: &RunUsage,
+    cut_off: bool,
+) -> Report {
     let (title, body) = split_title(&strip_invisible(text).text, task);
     let (body, removed) = check_links(&body, web);
     let (title, _) = check_links(&title, web);
@@ -138,6 +269,11 @@ pub fn build_report(text: &str, task: &str, web: &WebUse, usage: &RunUsage) -> R
         .take(MAX_ARTIFACT_CHARS - FOOTER_ROOM)
         .collect();
     content.push_str(&format!("\n\n---\n\n*This run used {}.*", usage.describe()));
+    if cut_off {
+        content.push_str(
+            "\n\n*The report is incomplete: the model reached its output limit while writing it.*",
+        );
+    }
     if removed > 0 {
         content.push_str(&format!(
             "\n\n*Links removed because the run never saw them: {removed}. Check the claims they were beside.*"
@@ -146,7 +282,11 @@ pub fn build_report(text: &str, task: &str, web: &WebUse, usage: &RunUsage) -> R
     Report { title, content }
 }
 
-pub async fn save_report(state: &AppState, report: &Report) -> Result<SavedReport, String> {
+pub(super) async fn save_report(
+    state: &AppState,
+    report: &Report,
+    from_browser: bool,
+) -> Result<SavedReport, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let saved = create_artifact(
         db,
@@ -154,6 +294,7 @@ pub async fn save_report(state: &AppState, report: &Report) -> Result<SavedRepor
         NewArtifact {
             writer: ArtifactWriter::Specialist,
             untrusted: true,
+            from_browser,
             ..NewArtifact::markdown(&report.title, Some(report.content.clone()))
         },
     )
@@ -162,7 +303,7 @@ pub async fn save_report(state: &AppState, report: &Report) -> Result<SavedRepor
     Ok(SavedReport {
         id: saved.id,
         title: saved.title,
-        link: format!("yarvis://artifact/{}", saved.id),
+        link: artifact_link(saved.id),
     })
 }
 
@@ -186,13 +327,30 @@ mod tests {
     #[test]
     fn keeps_links_the_run_saw() {
         assert_eq!(
-            checked("Yes ([paper](https://a.test/paper#s2)), see https://a.test/paper."),
+            checked("Yes ([paper](https://a.test/paper)), see https://a.test/paper."),
             (
-                "Yes ([paper](<https://a.test/paper#s2>)), see https://a.test/paper.".into(),
+                "Yes ([paper](<https://a.test/paper>)), see https://a.test/paper.".into(),
                 0
             )
         );
         assert_eq!(checked("at www.b.test/x").1, 0);
+        assert_eq!(
+            checked("[below](#sources)").0,
+            "[below](<#sources>)",
+            "a link inside the report"
+        );
+    }
+
+    #[test]
+    fn cuts_a_fragment_the_run_never_saw() {
+        assert_eq!(
+            checked("[p](https://a.test/paper#secret) https://a.test/paper#secret").0,
+            "[p](<https://a.test/paper>) https://a.test/paper"
+        );
+        let web = web();
+        web.learn_link("https://a.test/paper#s2");
+        let text = "[p](<https://a.test/paper#s2>)";
+        assert_eq!(check_links(text, &web), (text.into(), 0));
     }
 
     #[test]
@@ -205,7 +363,18 @@ mod tests {
             "[https://evil.test](https://a.test/paper)",
             "go to https://evil.test/x.",
             "go to www.evil.test/x",
+            "go to _www.evil.test/x",
             "[1]: https://evil.test/x",
+            r"go to https\://evil.test/x",
+            r"go to www\.evil.test/x",
+            "[1]: https&#58;//evil.test/x",
+            "[1]: https&#x3A;&sol;/evil.test/x",
+            "[a [b] c](https&colon;//evil.test/x)",
+            r"[a [b] c](https:\/\/evil.test/x)",
+            "<mailto:x@evil.test?body=secret>",
+            // Not code: a cell's edge, and the end of a list item, close it.
+            "| a | b |\n|---|---|\n| `x | https&#58;//evil.test/` |",
+            "- a\n\n  ```\n  x\n\nhttps://evil.test/x",
         ] {
             let (out, removed) = checked(text);
             assert_eq!(removed, 1, "{text}");
@@ -214,9 +383,48 @@ mod tests {
     }
 
     #[test]
+    fn breaks_links_it_cannot_check_as_one() {
+        assert_eq!(
+            checked("[a [b] c](/local) [x][1]\n\n[1]: https://a.test/paper").0,
+            "[a [b] c] (/local) [x][1]\n\n[1] : https://a.test/paper"
+        );
+    }
+
+    #[test]
+    fn leaves_code_as_written() {
+        for text in [
+            "Use `vec![1, 2]` and `handlers[event](payload)`.",
+            "```rust\nlet a = vec![1];\nget(\"http://localhost:3000\");\n```\n\nDone.",
+            "    let a = vec![1];",
+        ] {
+            assert_eq!(checked(text), (text.to_string(), 0));
+        }
+        assert_eq!(
+            checked("[`foo` docs](https://a.test/paper)").0,
+            "[`foo` docs](<https://a.test/paper>)"
+        );
+    }
+
+    #[test]
     fn an_image_becomes_a_link_so_nothing_loads_on_its_own() {
-        let (out, _) = checked("![chart](https://a.test/paper)");
-        assert_eq!(out, "[chart](<https://a.test/paper>)");
+        for text in [
+            "![chart](https://a.test/paper)",
+            "!![chart](https://a.test/paper)",
+        ] {
+            assert_eq!(checked(text).0, "[chart](<https://a.test/paper>)");
+        }
+    }
+
+    #[test]
+    fn says_when_the_report_was_cut_off() {
+        let usage = RunUsage {
+            counts: web().counts(),
+            steps: 1,
+            tokens: 1,
+        };
+        let content = |cut_off| build_report("Text", "t", &web(), &usage, cut_off).content;
+        assert!(content(true).contains("incomplete"));
+        assert!(!content(false).contains("incomplete"));
     }
 
     #[test]
@@ -230,11 +438,11 @@ mod tests {
             steps: 6,
             tokens: 1200,
         };
-        let report = build_report("# Heat pumps\n\nThey work.", "t", &web(), &usage);
+        let report = build_report("# Heat pumps\n\nThey work.", "t", &web(), &usage, false);
         assert_eq!(report.title, "Heat pumps");
         assert!(report.content.starts_with("They work."));
         assert!(report.content.contains("2 of 12 searches, 3 of 15 pages"));
-        let untitled = build_report("They work.", "Do heat pumps work?", &web(), &usage);
+        let untitled = build_report("They work.", "Do heat pumps work?", &web(), &usage, false);
         assert_eq!(untitled.title, "Do heat pumps work?");
     }
 }

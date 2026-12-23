@@ -419,7 +419,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   saved voice's clip is sent as a file path only to a provider on loopback;
   anywhere else gets the audio, since the path names the user's home folder.
 - Outbound calls to a URL the server doesn't fully trust — speech providers,
-  Ollama decision calls, URL ingest, `read_web_page` — go through `yarvis-llm`,
+  Ollama decision calls, web search, URL ingest, `read_web_page` — go through `yarvis-llm`,
   never a bare HTTP client. Both paths re-run the SSRF guard on every redirect
   hop rather than only the first, since following a redirect unchecked would
   hand a custom provider's own auth headers to whatever host it named.
@@ -429,8 +429,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   address connected to; checking first and resolving again leaves a
   DNS-rebinding host room to answer differently. A redirect to another origin
   keeps only headers that say nothing about who is asking. A call that carries
-  a provider's credentials or a private body (speech providers, Ollama and the
-  decision model's review, which carries the conversation) goes through
+  a provider's credentials or a private body (speech providers, web search,
+  Ollama and the decision model's review, which carries the conversation) goes through
   `guarded.rs` instead. It refuses a redirect to another origin, since a
   redirect replays the body and every custom header, and holds each hop to the
   same static check the provider's base URL got when saved rather than a
@@ -1324,15 +1324,20 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     only for a current report whose verdict asked for an agent.
   - A specialist granted `web_search` is a research run (`does_research` in
     `agents/run.rs`). Its limits are code, in `WebUse` (`features/web/usage.rs`),
-    since nobody approves its calls: caps on searches and pages, and it may
-    fetch only a URL it was given, found or read. Browser tools are left out
-    unless the user approved `delegate` with `browser: true` for that run. Any
-    browser tool sets a flag before it runs that refuses every later search,
+    since nobody approves its calls: caps on searches, pages and browser
+    reads, and it may fetch only a URL it was given, found or read. Browser
+    tools are left out unless the user approved `delegate` with
+    `browser: true` for that run.
+    `delegate` also asks when the task holds a link the user didn't type, since
+    the chat model writes the task and the run would fetch it. Any browser
+    tool sets a flag before it runs that refuses every later search,
     and in a research run every fetch. A chat keeps that flag for good, read
-    back from its stored tool calls, because replies written from a page stay
-    in the chat. Something new that sends model-written text out checks the
-    same flag. The app, not the model, saves the report (`agents/research.rs`),
-    dropping links the run never saw. A new search provider is another
+    back from its stored tool calls and side-panel messages, because replies
+    written from a page stay in the chat. An artifact written after a read
+    carries it in `from_browser`, and reading one sets the flag again.
+    Something new that sends model-written text out checks the same flag. The
+    app, not the model, saves the report (`agents/research.rs`), dropping links
+    the run never saw. A new search provider is another
     `SearchProvider` in `features/web/search/`.
 - Heads-down routines (`features/heads_down/routines.rs`) follow the same
   files-not-rows shape: shipped ones in `heads_down/routines/`, embedded, and

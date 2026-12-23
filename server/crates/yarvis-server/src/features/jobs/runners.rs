@@ -117,6 +117,7 @@ async fn run_yarvis_job(input: AgentJobRunInput) -> Result<String, String> {
     };
     let mut request = RunSpecialist::new(definition.name.clone(), input.prompt);
     request.cancel = Some(input.cancel);
+    request.time_limit = Some(input.timeout);
     let run = run_specialist_definition(&input.state, &definition, request).await?;
     Ok(match run.research.and_then(|r| r.saved) {
         Some(saved) => format!("Saved as [{}]({})\n\n{}", saved.title, saved.link, run.text),

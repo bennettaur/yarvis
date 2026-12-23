@@ -20,19 +20,25 @@ use super::catalog::SpecialistKind;
 use super::decide::{
     Consult, DecisionOption, DecisionUse, MAX_OPTIONS, consult_decision_specialist,
 };
-use super::run::{RunSpecialist, SpecialistRun, does_research, run_specialist};
+use super::run::{
+    RunSpecialist, SpecialistRun, does_research, opens_links_unasked, run_specialist,
+};
 use crate::AppState;
 use crate::features::chat::destructive_tools::flag_set;
 use crate::features::chat::tool_family::{
     Confirm, ConfirmInput, FamilyTool, ToolDeps, ToolFamily, ToolPolicy,
 };
 use crate::features::fencing::{fence, untrusted_warning};
+use crate::features::web::provenance::links_in;
 
-/// What a `delegate` result starts with when the run read the web or the
-/// user's browser. First, so it survives the cut a stored result gets; later
-/// turns look for it there.
-pub const FROM_WEB_MARK: &str = r#"{"accessed":""#;
-pub const BROWSER_READ_MARK: &str = r#"{"accessed":"browser""#;
+/// What a `delegate` result starts with when the run read untrusted content.
+/// `BROWSER_READ_MARK` starts the same way, for a run that read the browser.
+pub const UNTRUSTED_REPORT_MARK: &str = r#"{"accessed":""#;
+
+const BROWSER_ONLY_FOR_RESEARCH: &str = "Nothing has run: `browser` is only for a research specialist, such as deep-researcher. Leave it out for this one.";
+
+/// How much of a saved report the caller gets. The rest is in the artifact.
+const MAX_SAVED_REPORT_CHARS: usize = 20_000;
 
 const SEARCH_AFTER_BROWSER: &str = "Not started: this chat has read the user's signed-in browser, and research sends searches to an outside service, which could carry what was read. Tell the user to ask for the research in a new chat. To include their open tabs, they can say so there; don't read the browser yourself first.";
 
@@ -52,20 +58,49 @@ const NO_SPECIALIST: &str = "_none";
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let delegations = Arc::new(AtomicUsize::new(0));
     let picks = Arc::new(AtomicUsize::new(0));
+    let state = deps.state.clone();
     ToolFamily {
         tools: vec![
             FamilyTool::plain(list(deps.state.clone())),
             FamilyTool {
                 // Reading the signed-in browser takes the user's go-ahead for
-                // each run, however the turn was composed.
-                confirm: Confirm::DestructiveOr(Arc::new(|input: &ConfirmInput<'_>| {
-                    flag_set(input.args, "browser")
+                // each run, however the turn was composed. So does a link the
+                // user didn't type, as it does for read_web_page.
+                confirm: Confirm::DestructiveOr(Arc::new(move |input: &ConfirmInput<'_>| {
+                    flag_set(input.args, "browser") || opens_unapproved_link(&state, input)
                 })),
                 ..FamilyTool::plain(delegate(deps.clone(), delegations, picks))
             },
         ],
         ..ToolFamily::empty("delegation", ToolPolicy::Always)
     }
+}
+
+/// Whether the run would fetch a link from its task that the user didn't type.
+/// The chat model writes the task, so such a link could carry something out.
+fn opens_unapproved_link(state: &AppState, input: &ConfirmInput<'_>) -> bool {
+    let text = |key: &str| {
+        input
+            .args
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let unapproved = ["task", "material"]
+        .iter()
+        .flat_map(|key| links_in(text(key)))
+        .any(|url| !(input.is_user_given_url)(&url));
+    unapproved && may_open_links_unasked(state, text("specialist"))
+}
+
+/// Reads the loaded catalogue without waiting, and says yes when it can't.
+fn may_open_links_unasked(state: &AppState, name: &str) -> bool {
+    let Ok(cache) = state.agents.cache.try_lock() else {
+        return true;
+    };
+    cache.as_ref().is_none_or(|catalog| {
+        super::find_in(&catalog.specialists, name).is_some_and(opens_links_unasked)
+    })
 }
 
 /// Asks `specialist-picker` which specialist fits the task, or answers
@@ -212,6 +247,9 @@ fn delegate(
                 }
                 let definition = super::find_specialist(state, &specialist).await;
                 let research = definition.as_ref().is_some_and(does_research);
+                if input.browser == Some(true) && !research && definition.is_some() {
+                    return Ok(json!({ "error": BROWSER_ONLY_FOR_RESEARCH }));
+                }
                 if research && deps.web.has_read_signed_in_page() {
                     return Ok(json!({ "error": SEARCH_AFTER_BROWSER }));
                 }
@@ -262,11 +300,16 @@ fn delegate(
 fn run_result(run: SpecialistRun) -> Value {
     let mut out = serde_json::Map::new();
     if run.read_browser || run.read_untrusted {
-        let accessed = if run.read_browser { "browser" } else { "web" };
+        let accessed = if run.read_browser {
+            "browser"
+        } else {
+            "untrusted"
+        };
         out.insert("accessed".into(), accessed.into());
     }
     out.insert("specialist".into(), run.specialist.into());
     out.insert("toolCalls".into(), run.tool_calls.into());
+    let mut report = run.text;
     if let Some(research) = &run.research {
         out.insert("usage".into(), research.usage.describe().into());
         if let Some(saved) = &research.saved {
@@ -275,13 +318,23 @@ fn run_result(run: SpecialistRun) -> Value {
                 "artifactNote".into(),
                 "The full report is saved there. Give the user the short answer, a markdown link to it, and what the run used.".into(),
             );
+            if let Some((cut, _)) = report.char_indices().nth(MAX_SAVED_REPORT_CHARS) {
+                report.truncate(cut);
+                report.push_str("\n\n[Cut here. The artifact has the rest.]");
+            }
+        }
+        if research.save_failed {
+            out.insert(
+                "artifactError".into(),
+                "The report could not be saved, so there is no artifact to link. Give the user its findings here.".into(),
+            );
         }
     }
     // Fenced with the run's own nonce: the specialist composed this from
     // material others wrote, and the agent receiving it holds tools that act.
     out.insert(
         "report".into(),
-        fence(&run.text, &run.nonce, "specialist-report").into(),
+        fence(&report, &run.nonce, "specialist-report").into(),
     );
     out.insert(
         "note".into(),
@@ -297,6 +350,10 @@ fn run_result(run: SpecialistRun) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::agents::research::{RunUsage, SavedReport};
+    use crate::features::agents::run::ResearchOutcome;
+    use crate::features::browser::tools::BROWSER_READ_MARK;
+    use crate::features::web::usage::WebUse;
 
     fn run(read_untrusted: bool, read_browser: bool) -> String {
         run_result(SpecialistRun {
@@ -311,12 +368,47 @@ mod tests {
         .to_string()
     }
 
+    #[test]
+    fn a_long_saved_report_is_cut_and_an_unsaved_one_is_not() {
+        let result = |saved: Option<SavedReport>| {
+            run_result(SpecialistRun {
+                specialist: "s".into(),
+                text: "x".repeat(MAX_SAVED_REPORT_CHARS + 500),
+                tool_calls: 0,
+                nonce: "n".into(),
+                read_untrusted: true,
+                read_browser: false,
+                research: Some(ResearchOutcome {
+                    usage: RunUsage {
+                        counts: WebUse::default().counts(),
+                        steps: 1,
+                        tokens: 1,
+                    },
+                    save_failed: saved.is_none(),
+                    saved,
+                }),
+            })
+        };
+        let saved = result(Some(SavedReport {
+            id: uuid::Uuid::nil(),
+            title: "t".into(),
+            link: "yarvis://artifact/x".into(),
+        }));
+        let kept = |out: &Value| out["report"].as_str().unwrap().matches('x').count();
+        assert!(kept(&saved) <= MAX_SAVED_REPORT_CHARS + 1);
+        assert!(saved["report"].as_str().unwrap().contains("Cut here"));
+        let unsaved = result(None);
+        assert_eq!(kept(&unsaved), MAX_SAVED_REPORT_CHARS + 500);
+        assert!(unsaved["artifactError"].is_string());
+        assert!(unsaved.get("artifact").is_none());
+    }
+
     // Later turns read these marks from the start of the stored result.
     #[test]
     fn a_result_starts_with_what_the_run_read() {
         assert!(run(true, true).starts_with(BROWSER_READ_MARK));
-        assert!(run(true, true).starts_with(FROM_WEB_MARK));
-        assert!(run(true, false).starts_with(FROM_WEB_MARK));
+        assert!(run(true, true).starts_with(UNTRUSTED_REPORT_MARK));
+        assert!(run(true, false).starts_with(UNTRUSTED_REPORT_MARK));
         assert!(!run(true, false).starts_with(BROWSER_READ_MARK));
         assert!(!run(false, false).contains("accessed"));
     }

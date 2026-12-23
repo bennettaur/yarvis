@@ -15,8 +15,7 @@ static URL_IN_TEXT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)https?://[^\s<>"'`]+"#).expect("valid regex"));
 
 /// Characters that end a URL in prose but are rarely its last character.
-static TRAILING_PUNCTUATION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"[.,;:!?'"`*_>\]}]+$"#).expect("valid regex"));
+const TRAILING_PUNCTUATION: &str = ".,;:!?'\"`*_>]}";
 
 /// A Markdown link: its label, then its target, which may hold one level of
 /// balanced brackets, as Wikipedia's do.
@@ -74,17 +73,17 @@ pub fn urls_in<'a>(texts: impl IntoIterator<Item = &'a str>) -> HashSet<String> 
 /// when the URL opened one, as Wikipedia links do, and goes when it closes
 /// the Markdown link around the URL.
 pub fn trim_prose(url: &str) -> String {
-    let mut trimmed = url.to_string();
+    let opens = url.matches('(').count();
+    let mut closes = url.matches(')').count();
+    let mut trimmed = url;
     loop {
-        let before = trimmed.clone();
-        trimmed = TRAILING_PUNCTUATION.replace(&trimmed, "").into_owned();
-        let opens = trimmed.matches('(').count();
-        let closes = trimmed.matches(')').count();
-        if trimmed.ends_with(')') && closes > opens {
-            trimmed.pop();
-        }
-        if trimmed == before {
-            return trimmed;
+        trimmed = trimmed.trim_end_matches(|c| TRAILING_PUNCTUATION.contains(c));
+        match trimmed.strip_suffix(')') {
+            Some(rest) if closes > opens => {
+                trimmed = rest;
+                closes -= 1;
+            }
+            _ => return trimmed.to_string(),
         }
     }
 }
@@ -130,6 +129,12 @@ mod tests {
     fn keeps_a_closing_bracket_the_url_opened_itself() {
         let urls = urls_in(["https://en.wikipedia.org/wiki/Fish_(food)."]);
         assert_eq!(sorted(urls), ["https://en.wikipedia.org/wiki/Fish_(food)"]);
+    }
+
+    #[test]
+    fn trims_mixed_brackets_and_punctuation() {
+        assert_eq!(trim_prose("https://a.test/x).)*)."), "https://a.test/x");
+        assert_eq!(trim_prose("https://a.test/(x))."), "https://a.test/(x)");
     }
 
     #[test]

@@ -2,26 +2,29 @@
 //! follow from it.
 //!
 //! A search query and a fetched URL both leave this machine, so once the
-//! user's signed-in browser has been read neither may be sent: whatever was
-//! on the page could be in them. That is held here, in code, rather than
-//! asked of the model.
+//! user's signed-in browser has been read, no search may be sent, and a
+//! research run may fetch nothing: whatever was on the page could be in them.
+//! A chat's own fetches ask the user instead. That is held here, in code,
+//! rather than asked of the model.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use serde::Serialize;
+use url::Url;
 
 use super::provenance::{links_in, url_key};
 
 /// Searches one turn or run may make. Each is a paid call.
 pub const MAX_SEARCHES: usize = 12;
-/// Pages a research run may fetch. At [`MAX_RUN_PAGE_CHARS`] each, this keeps
-/// a run inside a 200k-token window.
+/// Pages a research run may fetch. With [`MAX_RUN_PAGE_CHARS`] and the caps on
+/// searches and browser reads, this keeps a run inside a 200k-token window.
 pub const MAX_RUN_PAGES: usize = 15;
 /// The most text a research run gets from one page.
 pub const MAX_RUN_PAGE_CHARS: usize = 20_000;
+/// Browser tool calls a research run may make.
+pub const MAX_RUN_BROWSER_READS: usize = 8;
 
 const SIGNED_IN_READ: &str = "Not sent: the user's signed-in browser has been read here, and a search query or URL could carry what it showed. Work with what you already have.";
 const WRAP_UP: &str = "This run is nearly out of time or steps, so nothing more can be fetched. Write your final report now from what you have, and say what you didn't get to.";
@@ -31,14 +34,17 @@ const WRAP_UP: &str = "This run is nearly out of time or steps, so nothing more 
 struct RunRules {
     /// After this, only the report is left to write.
     wrap_up_at: Instant,
-    /// Every link the run was given, found or read. It may fetch and cite
-    /// only these, so a page can't talk it into a URL built from its task.
+    /// Every link the run was given, found or read, as `url_key` writes it,
+    /// and once more in full when it has a fragment. The run may fetch and
+    /// cite only these, so a page can't have it build a URL from its task. A
+    /// page can still pass on a few bits by which of its links it asks for.
     links: Mutex<HashSet<String>>,
 }
 
 #[derive(Default)]
 pub struct WebUse {
-    read_signed_in_page: AtomicBool,
+    /// Signed-in text reached this turn some other way than a browser tool.
+    holds_signed_in_text: AtomicBool,
     wrap_up: AtomicBool,
     searches: AtomicUsize,
     /// Fetches tried, which is what the cap counts.
@@ -48,8 +54,7 @@ pub struct WebUse {
     run: Option<RunRules>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsageCounts {
     pub searches: usize,
     pub pages_read: usize,
@@ -61,7 +66,7 @@ impl WebUse {
     /// browser read, since the replies written from it are still in the chat.
     pub fn for_chat(read_browser_before: bool) -> Self {
         Self {
-            read_signed_in_page: AtomicBool::new(read_browser_before),
+            holds_signed_in_text: AtomicBool::new(read_browser_before),
             ..Self::default()
         }
     }
@@ -85,20 +90,33 @@ impl WebUse {
         self.run.is_some()
     }
 
-    /// Called before the browser is asked, so a search in the same step can't
-    /// slip in after the answer.
-    pub fn reading_browser(&self) {
-        self.read_signed_in_page.store(true, Ordering::SeqCst);
-        self.browser_reads.fetch_add(1, Ordering::SeqCst);
+    /// Counts a look at the browser, or says why a research run can't take
+    /// one. Called before the browser is asked, so a search in the same step
+    /// can't slip in after the answer.
+    pub fn start_browser_read(&self) -> Result<(), String> {
+        if !self.is_research() {
+            self.browser_reads.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        self.check_time()?;
+        count_up_to(&self.browser_reads, MAX_RUN_BROWSER_READS).map_err(|()| {
+            format!("Already looked at the browser {MAX_RUN_BROWSER_READS} times, the most a run may. Write the report from what you have.")
+        })
+    }
+
+    /// Takes back a [`Self::start_browser_read`] that found no browser to ask.
+    pub fn no_browser_to_read(&self) {
+        self.browser_reads.fetch_sub(1, Ordering::SeqCst);
     }
 
     pub fn has_read_signed_in_page(&self) -> bool {
-        self.read_signed_in_page.load(Ordering::SeqCst)
+        self.holds_signed_in_text.load(Ordering::SeqCst)
+            || self.browser_reads.load(Ordering::SeqCst) > 0
     }
 
-    /// A delegated run read the browser, so its report may carry what it saw.
+    /// A specialist's report or an artifact may quote the browser.
     pub fn mark_signed_in_page_read(&self) {
-        self.read_signed_in_page.store(true, Ordering::SeqCst);
+        self.holds_signed_in_text.store(true, Ordering::SeqCst);
     }
 
     /// Ends the run's fetching, for when its steps run low.
@@ -109,8 +127,8 @@ impl WebUse {
     /// Counts a search, or says why it can't be made.
     pub fn start_search(&self) -> Result<(), String> {
         self.may_send()?;
-        take(&self.searches, MAX_SEARCHES).map_err(|()| {
-            format!("Already made {MAX_SEARCHES} searches, the most allowed at once. Work with what you have.")
+        count_up_to(&self.searches, MAX_SEARCHES).map_err(|()| {
+            format!("Already made {MAX_SEARCHES} searches, the most allowed here. Work with what you have.")
         })
     }
 
@@ -124,7 +142,7 @@ impl WebUse {
         if !self.knows(url) {
             return Err("Not fetched: this run may only open links from its task, its search results and the pages it has read, copied exactly.".into());
         }
-        take(&self.fetches, MAX_RUN_PAGES).map_err(|()| {
+        count_up_to(&self.fetches, MAX_RUN_PAGES).map_err(|()| {
             format!("Already opened {MAX_RUN_PAGES} pages, the most a run may. Write the report from what you have.")
         })
     }
@@ -133,6 +151,10 @@ impl WebUse {
         if self.has_read_signed_in_page() {
             return Err(SIGNED_IN_READ.into());
         }
+        self.check_time()
+    }
+
+    fn check_time(&self) -> Result<(), String> {
         let late = self
             .run
             .as_ref()
@@ -143,21 +165,26 @@ impl WebUse {
         Ok(())
     }
 
-    pub fn page_read(&self, url: &str, content: &str) {
+    pub fn record_fetched_page(&self, url: &str, content: &str) {
         self.pages.fetch_add(1, Ordering::SeqCst);
         self.learn_link(url);
         self.learn_links(content);
     }
 
     pub fn learn_link(&self, url: &str) {
-        if let (Some(mut links), Some(key)) = (self.links(), url_key(url)) {
-            links.insert(key);
+        let spellings = spellings(url);
+        if let Some(mut links) = self.links() {
+            links.extend(spellings);
         }
     }
 
     pub fn learn_links(&self, text: &str) {
+        if !self.is_research() {
+            return;
+        }
+        let found: Vec<String> = links_in(text).iter().flat_map(|u| spellings(u)).collect();
         if let Some(mut links) = self.links() {
-            links.extend(links_in(text).iter().filter_map(|url| url_key(url)));
+            links.extend(found);
         }
     }
 
@@ -166,6 +193,20 @@ impl WebUse {
             (Some(links), Some(key)) => links.contains(&key),
             _ => false,
         }
+    }
+
+    /// `url` as the report may show it, or `None` for one the run never saw.
+    /// A fragment it never saw is cut: it is not sent when a page is fetched,
+    /// but the page can read it once the user clicks.
+    pub fn citable<'a>(&self, url: &'a str) -> Option<&'a str> {
+        if !self.knows(url) {
+            return None;
+        }
+        let Some((page, _)) = url.split_once('#') else {
+            return Some(url);
+        };
+        let seen = in_full(url).is_some_and(|u| self.links().is_some_and(|l| l.contains(&u)));
+        Some(if seen { url } else { page })
     }
 
     fn links(&self) -> Option<std::sync::MutexGuard<'_, HashSet<String>>> {
@@ -182,9 +223,21 @@ impl WebUse {
     }
 }
 
+fn in_full(url: &str) -> Option<String> {
+    Url::parse(url).ok().map(String::from)
+}
+
+fn spellings(url: &str) -> impl Iterator<Item = String> {
+    let with_fragment = in_full(url).filter(|u| u.contains('#'));
+    url_key(url)
+        .into_iter()
+        .flat_map(move |key| [Some(key), with_fragment.clone()])
+        .flatten()
+}
+
 /// Adds one unless `count` is at `max`. Counted before the check, since a
 /// model can make several calls at once.
-fn take(count: &AtomicUsize, max: usize) -> Result<(), ()> {
+fn count_up_to(count: &AtomicUsize, max: usize) -> Result<(), ()> {
     if count.fetch_add(1, Ordering::SeqCst) < max {
         return Ok(());
     }
@@ -207,7 +260,7 @@ mod tests {
         let web = research("Compare https://a.test/one and see");
         assert!(web.start_fetch("https://a.test/one").is_ok());
         assert!(web.start_fetch("https://a.test/one?q=task+text").is_err());
-        web.page_read("https://a.test/one", "[next](https://b.test/two)[x](/y)");
+        web.record_fetched_page("https://a.test/one", "[next](https://b.test/two)[x](/y)");
         assert!(web.start_fetch("https://b.test/two").is_ok());
         assert!(web.start_fetch("https://c.test/").is_err());
     }
@@ -216,12 +269,36 @@ mod tests {
     fn reading_the_browser_ends_searching_and_fetching() {
         let web = research("https://a.test/");
         assert!(web.start_search().is_ok());
-        web.reading_browser();
+        web.start_browser_read().unwrap();
         assert!(web.start_search().unwrap_err().contains("signed-in"));
         assert!(web.start_fetch("https://a.test/").is_err());
 
         assert!(WebUse::for_chat(true).start_search().is_err());
         assert!(WebUse::for_chat(false).start_search().is_ok());
+    }
+
+    #[test]
+    fn a_browser_that_isnt_there_ends_nothing() {
+        let web = research("https://a.test/");
+        web.start_browser_read().unwrap();
+        web.no_browser_to_read();
+        assert!(web.start_search().is_ok());
+
+        // One failed look doesn't undo another that answered.
+        web.start_browser_read().unwrap();
+        web.start_browser_read().unwrap();
+        web.no_browser_to_read();
+        assert!(web.start_search().is_err());
+    }
+
+    #[test]
+    fn caps_browser_reads_in_a_run() {
+        let web = research("");
+        for _ in 0..MAX_RUN_BROWSER_READS {
+            web.start_browser_read().unwrap();
+        }
+        assert!(web.start_browser_read().is_err());
+        assert_eq!(web.counts().browser_reads, MAX_RUN_BROWSER_READS);
     }
 
     #[test]
@@ -245,5 +322,6 @@ mod tests {
         let web = research("https://a.test/");
         web.wrap_up();
         assert!(web.start_fetch("https://a.test/").is_err());
+        assert!(web.start_browser_read().is_err());
     }
 }

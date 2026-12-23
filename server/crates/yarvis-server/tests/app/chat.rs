@@ -1515,7 +1515,7 @@ mod agent {
     /// turn must not send a search made from them.
     #[tokio::test]
     async fn keeps_search_off_for_the_rest_of_a_chat_that_read_the_browser() {
-        let (api, session) = setup().await;
+        let (mut api, session) = setup().await;
         for name in ["list_browser_tabs", "web_search"] {
             sqlx::query(
                 "INSERT INTO agent_tools (id, source, server_id, name, description, policy, content_hash)
@@ -1534,6 +1534,13 @@ mod agent {
                 Ok(true)
             })
             .unwrap();
+        // Nothing listens there, so a search that got through stays here.
+        api.state.web.search = yarvis_server::features::web::search::Endpoints {
+            parallel: "http://127.0.0.1:1/".into(),
+            outbound: Default::default(),
+        };
+        let tabs = json!([{ "id": 1, "windowId": 1, "active": true, "title": "t", "url": "https://a.test/" }]);
+        crate::common::features::answer_browser(&api.state.browser, tabs).await;
         let look = ScriptedModel::new(vec![
             calls("c1", "list_browser_tabs", json!({})),
             Step::text("You have two tabs open."),

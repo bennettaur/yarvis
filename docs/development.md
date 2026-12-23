@@ -635,7 +635,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       tasks/         daily and weekly tasks, dedupe, "did I already finish this?"
       events/        the local activity log
       memory/        pgvector memory, notes, ingestion, recaps
-      web/           reading public web pages, with hidden text and injections screened
+      web/           reading public web pages, with hidden text and injections screened,
+                     and web search
       projects/      projects: status, focus, tracked tickets with priorities
       todos/         the assistant's own todo list
       artifacts/     markdown documents and diagrams the assistant writes and reads back

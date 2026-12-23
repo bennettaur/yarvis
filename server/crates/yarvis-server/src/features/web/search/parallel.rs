@@ -19,7 +19,7 @@ const NAME: &str = "Parallel";
 const MODE: &str = "fast";
 /// What one request's price includes; more costs extra.
 const MAX_RESULTS: usize = 10;
-/// Excerpts across all results, so a run's searches don't fill its context.
+/// Excerpts to ask for across all results. The caller cuts what it gets too.
 const MAX_EXCERPT_CHARS: usize = 12_000;
 const MAX_ANSWER_BYTES: usize = 2 * 1024 * 1024;
 
@@ -41,16 +41,15 @@ impl Parallel {
 
 #[derive(Deserialize)]
 struct Answer {
-    results: Vec<Found>,
+    results: Vec<FoundPage>,
 }
 
 #[derive(Deserialize)]
-struct Found {
+struct FoundPage {
     url: String,
     title: Option<String>,
     publish_date: Option<String>,
-    #[serde(default)]
-    excerpts: Vec<String>,
+    excerpts: Option<Vec<String>>,
 }
 
 impl SearchProvider for Parallel {
@@ -100,7 +99,7 @@ impl SearchProvider for Parallel {
                     url: found.url,
                     title: found.title.unwrap_or_default(),
                     published: found.publish_date,
-                    excerpts: found.excerpts,
+                    excerpts: found.excerpts.unwrap_or_default(),
                 })
                 .collect())
         }

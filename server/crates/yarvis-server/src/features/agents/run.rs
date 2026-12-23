@@ -10,20 +10,21 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 use yarvis_llm::complexity::{ComplexityModelConfig, ComplexityTier, ModelSelection};
-use yarvis_llm::error::describe_error;
+use yarvis_llm::error::{LlmError, describe_error};
 use yarvis_llm::generate::{
-    GenerateOptions, StepResult, StopCondition, Tool, ToolSet, generate_text,
+    GenerateOptions, GenerateResult, StepResult, StopCondition, Tool, ToolSet, generate_text,
 };
 use yarvis_llm::registry::{ProviderContext, default_provider_model, resolve_model};
-use yarvis_llm::types::{AssistantPart, Message, ToolOutput};
+use yarvis_llm::types::{AssistantPart, FinishReason, Message, ToolChoice, ToolOutput};
 
 use super::catalog::{SpecialistDefinition, SpecialistKind};
 use super::decide::{Consult, DecisionUse, consult_decision_specialist};
-use super::research::{RunUsage, SavedReport, build_report, save_report};
+use super::research::{Report, RunUsage, SavedReport, build_report, save_report};
 use crate::AppState;
 use crate::features::activity::ActivityType;
 use crate::features::activity::classify::yarvis_tool_type;
@@ -49,6 +50,8 @@ const SEARCH_TOOL: &str = "web_search";
 /// Steps at the end of a research run in which nothing more can be fetched.
 const REPORT_STEPS: usize = 2;
 
+const WRITE_UP: &str = "No more tools can be called. Write your final report now from what you have, and say what you didn't get to.";
+
 /// Where the complexity tiers' models live in settings.json.
 const COMPLEXITY_MODELS_KEY: &str = "complexityModels";
 
@@ -63,6 +66,9 @@ pub struct RunSpecialist {
     /// Cancels the run. A caller without one gets the definition's
     /// `maxMinutes`, so a provider that stalls can't outlive a job's lease.
     pub cancel: Option<CancellationToken>,
+    /// When `cancel` will fire, for a caller whose limit isn't the
+    /// definition's `maxMinutes`. A research run plans its report around it.
+    pub time_limit: Option<Duration>,
     /// Overrides the specialist's model, for a caller that has one.
     pub model: Option<ModelSelection>,
     /// The user allowed this research run to read their signed-in browser.
@@ -77,6 +83,7 @@ impl RunSpecialist {
             task: task.into(),
             material: None,
             cancel: None,
+            time_limit: None,
             model: None,
             browser: false,
         }
@@ -97,20 +104,26 @@ pub struct SpecialistRun {
     pub read_untrusted: bool,
     /// The run read the user's signed-in browser.
     pub read_browser: bool,
-    pub research: Option<Research>,
+    pub research: Option<ResearchOutcome>,
 }
 
 /// What a research run leaves behind besides its text.
 #[derive(Debug, Clone)]
-pub struct Research {
+pub struct ResearchOutcome {
     pub usage: RunUsage,
     /// `None` when the run read nothing, or the report couldn't be saved.
     pub saved: Option<SavedReport>,
+    pub save_failed: bool,
 }
 
 /// Whether the specialist can search the web with nobody approving each query.
 pub fn does_research(specialist: &SpecialistDefinition) -> bool {
     specialist.unattended.iter().any(|t| t == SEARCH_TOOL)
+}
+
+/// Whether a run opens the links in its task with nobody approving each one.
+pub fn opens_links_unasked(specialist: &SpecialistDefinition) -> bool {
+    does_research(specialist) || specialist.unattended.iter().any(|t| t == "read_web_page")
 }
 
 /// Tools no specialist may hold under any configuration.
@@ -326,7 +339,9 @@ pub async fn run_specialist_definition(
             specialist.name
         ));
     }
-    let time_limit = Duration::from_secs(specialist.max_minutes * 60);
+    let time_limit = input
+        .time_limit
+        .unwrap_or(Duration::from_secs(specialist.max_minutes * 60));
     // A run with no token of its own gets a deadline, ended when the run
     // returns so its timer task doesn't outlive it.
     let mut _deadline = None;
@@ -408,48 +423,61 @@ pub async fn run_specialist_definition(
     options.system = Some(specialist_system_prompt(specialist, &nonce));
     options.messages = vec![Message::user(prompt)];
     options.tools = ToolSet::new(tools);
-    options.stop_when = vec![StopCondition::StepCount(specialist.max_steps as usize)];
+    let max_steps = specialist.max_steps as usize;
+    // A research run keeps its last step for `generate_report`.
+    let working_steps = if research {
+        max_steps.saturating_sub(1).max(1)
+    } else {
+        max_steps
+    };
+    options.stop_when = vec![StopCondition::StepCount(working_steps)];
     options.cancel = cancel;
     let reporter = activity.clone();
     let step_source = source.clone();
     if research {
         let web = web.clone();
-        let max_steps = specialist.max_steps as usize;
-        // The last step is offered no tools, so the run ends in a report
-        // rather than one more call.
         options.active_tools = Some(Arc::new(move |step| {
             if step + REPORT_STEPS >= max_steps {
                 web.wrap_up();
             }
-            (step + 1 >= max_steps).then(Vec::new)
+            None
         }));
     }
+    // Counted as the run goes, so one that fails can still say what it used.
+    let spent = Arc::new(Spent::default());
+    let counter = spent.clone();
     options.on_step = Some(Arc::new(move |step: &StepResult| {
+        counter.add(step);
         report_step(&reporter, &step_source, step)
     }));
 
-    match generate_text(options).await {
+    let result = if research {
+        generate_report(options).await
+    } else {
+        generate_text(options).await
+    };
+    let usage = RunUsage {
+        counts: web.counts(),
+        steps: spent.steps.load(Ordering::Relaxed),
+        tokens: spent.tokens.load(Ordering::Relaxed),
+    };
+    match result {
         Ok(result) => {
             activity.report_yarvis(&source, ActivityType::SubagentDone, "run complete");
-            let mut text = result.text;
+            let mut text = result.text.clone();
             let mut research_done = None;
             if research {
-                let usage = RunUsage {
-                    counts: web.counts(),
-                    steps: result.steps.len(),
-                    tokens: result.usage.total_tokens(),
-                };
-                if text.trim().is_empty() {
+                if !ends_in_text(&result) {
                     return Err(format!(
-                        "specialist \"{}\" ran out of steps before writing its report. It used {}.",
+                        "specialist \"{}\" ended without writing its report. It used {}.",
                         specialist.name,
                         usage.describe()
                     ));
                 }
-                let (checked, saved) =
-                    finish_research(state, &text, &input.task, &web, &usage).await;
-                text = checked;
-                research_done = Some(Research { usage, saved });
+                let cut_off = result.finish_reason == FinishReason::Length;
+                let report = build_report(&text, &input.task, &web, &usage, cut_off);
+                research_done = Some(save_research(state, &report, usage).await);
+                text = report.content;
             }
             Ok(SpecialistRun {
                 specialist: specialist.name.clone(),
@@ -475,31 +503,104 @@ pub async fn run_specialist_definition(
                 describe_error(&e)
             );
             activity.report_yarvis(&source, ActivityType::Error, "run failed");
-            Err(format!("specialist \"{}\" failed", specialist.name))
+            Err(failure(specialist, research.then_some(&usage), &e))
         }
     }
 }
 
-/// Checks the report's links and saves it as an artifact. A run that read
-/// nothing has no research to keep, only a note of what it was missing.
-async fn finish_research(
-    state: &AppState,
-    text: &str,
-    task: &str,
-    web: &WebUse,
-    usage: &RunUsage,
-) -> (String, Option<SavedReport>) {
-    let report = build_report(text, task, web, usage);
-    let counts = usage.counts;
-    let saved = if counts.searches + counts.pages_read + counts.browser_reads == 0 {
-        None
-    } else {
-        save_report(state, &report)
-            .await
-            .inspect_err(|e| tracing::error!("[agents] couldn't save a research report: {e}"))
-            .ok()
+/// What a run has used so far.
+#[derive(Default)]
+struct Spent {
+    steps: AtomicUsize,
+    tokens: AtomicU64,
+}
+
+impl Spent {
+    fn add(&self, step: &StepResult) {
+        self.steps.fetch_add(1, Ordering::Relaxed);
+        self.tokens
+            .fetch_add(step.usage.total_tokens(), Ordering::Relaxed);
+    }
+}
+
+fn ends_in_text(result: &GenerateResult) -> bool {
+    let called_a_tool = result
+        .steps
+        .last()
+        .is_some_and(|step| step.tool_calls().next().is_some());
+    !called_a_tool && !result.text.trim().is_empty()
+}
+
+/// Runs the loop and, when it stops on a tool call or with nothing said, asks
+/// once more for the report. The tools are switched off for that step rather
+/// than left out, since some providers refuse a history of tool calls in a
+/// request that declares no tools.
+async fn generate_report(options: GenerateOptions) -> Result<GenerateResult, LlmError> {
+    let mut write_up = options.clone();
+    let mut result = generate_text(options).await?;
+    if ends_in_text(&result) {
+        return Ok(result);
+    }
+    let mut so_far = result.response_messages;
+    // An empty reply, which providers refuse to be sent back.
+    so_far.pop_if(|last| matches!(last, Message::Assistant { .. }));
+    write_up.messages.extend(so_far);
+    write_up.messages.push(Message::user(WRITE_UP));
+    write_up.tool_choice = ToolChoice::None;
+    write_up.stop_when = vec![StopCondition::StepCount(1)];
+    let last = generate_text(write_up).await?;
+    result.usage.add(&last.usage);
+    result.steps.extend(last.steps);
+    Ok(GenerateResult {
+        text: last.text,
+        finish_reason: last.finish_reason,
+        response_messages: last.response_messages,
+        ..result
+    })
+}
+
+/// What the caller is told. A research run's searches are paid for whether or
+/// not it finishes, so its failure says what it used.
+fn failure(
+    specialist: &SpecialistDefinition,
+    research: Option<&RunUsage>,
+    error: &LlmError,
+) -> String {
+    let name = &specialist.name;
+    let Some(usage) = research else {
+        return format!("specialist \"{name}\" failed");
     };
-    (report.content, saved)
+    let how = if matches!(error, LlmError::Cancelled) {
+        "was stopped or ran out of time before writing its report"
+    } else {
+        "failed"
+    };
+    format!(
+        "specialist \"{name}\" {how}. It used {}, and nothing was saved. Tell the user, and don't start it again unless they ask.",
+        usage.describe()
+    )
+}
+
+/// Saves the report as an artifact. A run that read nothing has no research to
+/// keep, only a note of what it was missing.
+async fn save_research(state: &AppState, report: &Report, usage: RunUsage) -> ResearchOutcome {
+    let counts = usage.counts;
+    let mut outcome = ResearchOutcome {
+        usage,
+        saved: None,
+        save_failed: false,
+    };
+    if counts.searches + counts.pages_read + counts.browser_reads == 0 {
+        return outcome;
+    }
+    match save_report(state, report, counts.browser_reads > 0).await {
+        Ok(saved) => outcome.saved = Some(saved),
+        Err(e) => {
+            tracing::error!("[agents] couldn't save a research report: {e}");
+            outcome.save_failed = true;
+        }
+    }
+    outcome
 }
 
 fn report_step(activity: &crate::features::activity::ActivityHub, source: &str, step: &StepResult) {

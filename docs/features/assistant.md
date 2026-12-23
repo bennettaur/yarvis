@@ -288,7 +288,14 @@ artifacts will ask. Spoken turns always ask before rewriting one. Like page
 text, what an artifact says isn't replayed into later turns, and an untrusted
 artifact's title stays out of the activity log.
 
-Only reading a web page or an untrusted artifact, or writing from the side
+An artifact written after your signed-in browser was read, in a chat or a
+[research run](#deep-research), is remembered as such. Reading it turns
+[web search](#searching-the-web) off for that chat, so nothing it quotes can
+end up in a query. Its title is left out of the list the assistant sees until
+it opens the artifact.
+
+Only reading the web (a page, search results or a research report), an
+untrusted artifact or a workspace session's reply, or writing from the side
 panel, marks a chat turn's artifacts untrusted. Text a typed chat turn reads
 from your browser tabs, a ticket, a pull request or an MCP tool doesn't, so an
 artifact written from it is shown as trusted. The same limit already applies to
@@ -532,9 +539,10 @@ your keys there are meant for the page you're on.
 - **Searching the web** asks every time, and shows the queries. They go to an
   outside search service. A research run doesn't ask for each search, see
   [Deep research](#deep-research).
-- **Letting a research run read your browser** asks every time, since it reads
-  pages you are signed in to.
-- **After it reads a web page**, the rest of that turn asks before anything
+- **Handing work to a specialist** asks when it could read your signed-in
+  browser. It also asks when the task holds a link you didn't type and the
+  specialist would open it on its own, as `deep-researcher` does.
+- **After it reads the web** (a page, search results or a research report), the rest of that turn asks before anything
   irreversible, the same list as spoken turns below, and auto-approved MCP
   tools ask again too. The page may have been written to steer it.
 - **Spoken turns** ask before anything irreversible: deleting a task, archiving
@@ -678,11 +686,16 @@ key the assistant can still read links you give it.
 
 The assistant shows you its queries and asks before each search. Results are
 screened and marked as untrusted the way a page is, and they count as reading a
-web page for the rest of the turn.
+web page for the rest of the turn. One turn can make up to 12 searches.
+Telegram can't show the approval, so searching there works only through
+[deep research](#deep-research).
 
-Search is off in a chat that has read your signed-in Chrome with the
-[browser](browser.md) tools, or that you used from the side panel. What it read
-there could end up in a query. Start a new chat to search.
+Search and deep research are off for the rest of a chat once it has seen your
+signed-in Chrome, since what it read could end up in a query. That covers
+reading a tab with the [browser](browser.md) tools, using the chat from the
+side panel, and opening a report or artifact that may quote your browser. Start
+a new chat to search. Memories aren't tracked this way: something saved to
+memory from a signed-in page can still turn up in a later chat's search.
 
 ### Deep research
 
@@ -690,16 +703,25 @@ Ask for research, a comparison or anything else that needs several sources, and
 the assistant hands it to the `deep-researcher` specialist. It searches, reads
 the best pages, and saves a report with links to its sources as an
 [artifact](#artifacts). It takes a few minutes. The reply links the report and
-says what the run used, and the report's last line says it too.
+says what the run used, and the end of the report says it too. A run that found
+nothing to read saves no artifact.
 
-One run is limited to 12 searches, 15 pages, 30 steps and 10 minutes. It
-doesn't ask for each search or page, so these rules are enforced in code:
+One run is limited to 12 searches, 15 pages, 8 looks at your browser, 30 steps
+and 10 minutes. The last quarter of the time and the last steps are kept for
+writing the report. A run that still runs out of time saves nothing, but says
+what it used. It doesn't ask for each search or page, so these rules are
+enforced in code:
 
-- It opens only links you gave it, links from its search results, and links on
-  pages it has read. It can't make up an address.
+- It opens only links in the task it was given, links from its search results,
+  and links on pages it has read. It can't make up an address. The assistant
+  writes the task, so if it adds a link you didn't type, you are asked first.
 - A link in the report that the run never saw is removed, and the report says
-  how many were.
+  how many were. A `#fragment` it never saw is cut from the link.
 - Images in the report are turned into links, so nothing loads by itself.
+
+You don't see its search queries first. It is told to keep private details out
+of them, but nothing checks that, so leave out of your question what you
+wouldn't type into a search engine.
 
 The report is a model's account of what it read. Check the sources before you
 rely on it.
@@ -712,7 +734,8 @@ approval bar then asks you to allow it for that run. It can list your open
 tabs, read them and scroll them, but not click or load another page. Once it
 has looked at your browser, that run can't search or open web pages any more,
 so what it saw can't leave in a query. The report can quote what it read there.
-Scheduled jobs never get your browser, and a heads-down pass has to ask you first.
+Scheduled jobs never get your browser, and a heads-down pass has to ask you
+first. Telegram can't show the approval, so a run started there never gets it.
 
 ### Handing a task to Claude Code
 
@@ -826,7 +849,8 @@ The fields:
 - `maxMinutes` is optional: default 2, hard cap 15. A scheduled job has its own
   limit instead.
 - `enabled: false` turns a specialist off, including a shipped one.
-- `unattended:` lists write tools the specialist may use without approval. One
+- `unattended:` lists the tools that write, or send something out, which the
+  specialist may use without approval. One
   that grants `web_search` is a research run: it gets the limits, link rules and
   saved report described under [Deep research](#deep-research).
 

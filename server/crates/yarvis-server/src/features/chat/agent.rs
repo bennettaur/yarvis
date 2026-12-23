@@ -47,8 +47,7 @@ use super::types::{
 };
 use crate::AppState;
 use crate::features::activity::turn::TurnActivity;
-use crate::features::agents::tools::BROWSER_READ_MARK;
-use crate::features::browser::tools::BROWSER_TOOLS;
+use crate::features::browser::tools::{BROWSER_READ_MARK, BROWSER_TOOLS, found_no_browser};
 use crate::features::factory::created_issues::feeder_repo_aliases;
 use crate::features::fencing::new_nonce;
 use crate::features::llm::get_decision_model_config;
@@ -536,13 +535,12 @@ fn has_read_browser(history: &[ChatMessage]) -> bool {
             .is_some_and(|m| m.source == Some(MessageSource::Browser));
         from_panel
             || row.tool_calls().iter().any(|call| {
-                call.status != ToolActivityStatus::Denied
-                    && (BROWSER_TOOLS.contains(&call.name.as_str())
-                        || (call.name == "delegate"
-                            && call
-                                .result
-                                .as_deref()
-                                .is_some_and(|r| r.starts_with(BROWSER_READ_MARK))))
+                let result = call.result.as_deref().unwrap_or_default();
+                let asked_the_browser = BROWSER_TOOLS.contains(&call.name.as_str())
+                    && call.status != ToolActivityStatus::Denied
+                    && !serde_json::from_str(result).is_ok_and(|r: Value| found_no_browser(&r));
+                // A specialist's report or an artifact that may quote it.
+                asked_the_browser || result.starts_with(BROWSER_READ_MARK)
             })
     })
 }
@@ -985,8 +983,82 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use sqlx::types::Json;
 
     use super::*;
+    use crate::features::browser::bridge::NOT_CONNECTED;
+
+    fn row(
+        source: Option<MessageSource>,
+        call: Option<(&str, ToolActivityStatus, Value)>,
+    ) -> ChatMessage {
+        ChatMessage {
+            id: Uuid::nil(),
+            session_id: Uuid::nil(),
+            role: Role::Assistant,
+            content: String::new(),
+            tool_calls: call.map(|(name, status, result)| {
+                Json(vec![ToolActivity {
+                    id: "c".into(),
+                    name: name.into(),
+                    server: None,
+                    args: None,
+                    status,
+                    result: Some(result.to_string()),
+                    duration_ms: None,
+                }])
+            }),
+            created_at: std::time::SystemTime::now().into(),
+            metadata: source.map(|source| {
+                Json(ChatMessageMetadata {
+                    source: Some(source),
+                    ..Default::default()
+                })
+            }),
+        }
+    }
+
+    #[test]
+    fn knows_when_an_earlier_turn_saw_the_signed_in_browser() {
+        use ToolActivityStatus::{Denied, Ok};
+        let called = |name, status, result| row(None, Some((name, status, result)));
+        for saw in [
+            row(Some(MessageSource::Browser), None),
+            called("list_browser_tabs", Ok, json!({ "tabs": "x" })),
+            called(
+                "read_browser_page",
+                Ok,
+                json!({ "error": "No active tab." }),
+            ),
+            called(
+                "delegate",
+                Ok,
+                json!({ "accessed": "browser", "report": "x" }),
+            ),
+            called(
+                "get_artifact",
+                Ok,
+                json!({ "accessed": "browser", "id": "x" }),
+            ),
+        ] {
+            assert!(has_read_browser(std::slice::from_ref(&saw)), "{saw:?}");
+        }
+        for not in [
+            row(None, None),
+            row(Some(MessageSource::Voice), None),
+            called("read_browser_page", Denied, json!("no")),
+            called("list_browser_tabs", Ok, json!({ "error": NOT_CONNECTED })),
+            called(
+                "delegate",
+                Ok,
+                json!({ "accessed": "untrusted", "report": "x" }),
+            ),
+            called("get_artifact", Ok, json!({ "id": "x" })),
+        ] {
+            assert!(!has_read_browser(std::slice::from_ref(&not)), "{not:?}");
+        }
+        assert!(!has_read_browser(&[]));
+    }
 
     #[test]
     fn names_an_mcp_tool_by_its_own_name_and_its_server_by_its_display_name() {

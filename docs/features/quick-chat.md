@@ -162,7 +162,8 @@ calls the tool again when it needs the current state. Those shortened results
 are sent to the model again with every later message in the chat. When a long
 chat is summarized, the calls go into the summary. Pages are the exception: for
 a web page or a page in your browser, later turns see which page it was, but
-not its text. Reading a web page makes the rest of that turn ask before risky
+not its text. The same goes for search results, and for a specialist's report on
+what it read on the web. Reading a web page makes the rest of that turn ask before risky
 tools run, and later turns don't carry that over. Other calls made in that same
 turn are still replayed, and their arguments may quote the page.
 

@@ -784,6 +784,7 @@ async fn diagram(api: &Api, title: &str, elements: Vec<Value>, writer: ArtifactW
             elements,
             writer,
             untrusted: false,
+            from_browser: false,
         },
     )
     .await
@@ -842,6 +843,7 @@ mod diagrams {
                 elements: vec![json!({ "id": "x", "type": "rectangle", "x": 0 })],
                 writer: ArtifactWriter::Chat,
                 untrusted: false,
+                from_browser: false,
             },
         )
         .await;
