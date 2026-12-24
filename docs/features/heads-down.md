@@ -856,7 +856,9 @@ buttons read **Approve sending it** and **Review, don't send**.
   modal away for now; the approval still waits under **Needs you**.
 
 If it can't check the PR, the merge waits for you the same way, and the modal
-says why. That happens when no GitHub or Azure DevOps token is set, when the
+says why. With no feedback to name the PR by, it shows the approval's question
+and the exact arguments of the call, and **Approve merge** waits until those
+have loaded. That happens when no GitHub or Azure DevOps token is set, when the
 merge call doesn't name the PR's repo, or when no workspace has the PR and the
 merge tool isn't GitHub's.
 
@@ -877,6 +879,10 @@ merge, without announcing the merge first, you still get the alert, marked
 Questions and approvals show under **Needs you** on the Heads down page and in
 the attention bell. Nothing waits on them: the stream they belong to waits,
 and the rest carry on. Your answer reaches the next pass.
+
+The buttons on these cards, and on the work streams, ignore clicks for a moment
+whenever what the cards say or where they sit changes, so a click can't land on
+something that just took another's place. What you are typing is left alone.
 
 In the bell they're filed under the category of the stream they belong to
 (review, build, slack or general), which the assistant sets when it tracks the
@@ -909,14 +915,16 @@ page instead.
   Before you deny, you can write what it should do instead in the box under
   the call; the next pass reads that as your directions. For an MCP tool you
   can also press **Always allow this tool in heads-down mode**, or **Always
-  allow in heads-down mode and chat**. To change several tools at once, use the
-  [Tool manager](mcp.md#use-it). Allowing a tool covers its other calls: one
-  that is already waiting here still needs your answer. The card also shows the
-  tool's risk and whether you trust its server, and you can
+  allow in heads-down mode and chat**. Either approves the call first and then
+  allows the tool. If only the second step fails, Yarvis says the call was
+  approved but the tool still asks each time. To change several tools at once,
+  use the [Tool manager](mcp.md#use-it). Allowing a tool covers its other calls:
+  one that is already waiting here still needs your answer. The card also shows
+  the tool's risk and whether you trust its server, and you can
   [change both there](mcp.md#risk-and-trust), which doesn't answer the call
   either. A high-risk tool has no **Always allow** button, since it always asks.
-  If the tool changed on its server since the approval was raised, nothing is
-  saved.
+  If the tool changed on its server since the approval was raised, the tool
+  isn't allowed, and Yarvis asks again before making the call.
 
 With **Auto mode for heads-down mode** turned on (Settings → Tools & MCP →
 Decision model), some approvals settle themselves. When it wants to call an MCP

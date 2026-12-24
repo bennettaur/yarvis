@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   answerQuestion,
   denialAnswer,
@@ -6,7 +6,7 @@ import {
   type HeadsDownQuestion,
   MAX_ANSWER_CHARS,
 } from "../../lib/headsDown";
-import { effectiveRisk, setToolsConsent, toolChangedMessage } from "../../lib/mcp";
+import { effectiveRisk, setToolsConsent } from "../../lib/mcp";
 import { usePromptTool } from "../../lib/usePromptTool";
 import { useWorkspaceNames } from "../../lib/workspaceMentions";
 import PromptToolTags from "../PromptToolTags";
@@ -20,19 +20,33 @@ import WorkspaceMentionText from "../WorkspaceMentionText";
  */
 export default function QuestionCard({
   question,
+  armed = true,
   onSending,
   onAnswered,
+  onError,
 }: {
   question: HeadsDownQuestion;
+  /** False while a click may have been aimed at something else; the buttons wait for it. */
+  armed?: boolean;
   /** Called as an answer is sent, before it is known to have arrived. */
   onSending?: () => void;
-  onAnswered: () => void;
+  /**
+   * The answer arrived. `allowError` says why the tool still asks, when the
+   * call was approved but allowing the tool failed. The card may be gone by
+   * then, so the caller shows it.
+   */
+  onAnswered: (allowError?: string) => void;
+  /** Told the error the card shows, or null for none, since showing one moves the cards below. */
+  onError?: (questionId: string, error: string | null) => void;
 }) {
   const [answerText, setAnswerText] = useState("");
   const [directions, setDirections] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const workspaceNames = useWorkspaceNames();
+  const disabled = busy || !armed;
+
+  useEffect(() => onError?.(question.id, error), [onError, question.id, error]);
 
   const send = async (input: { choice?: string; answer?: string }) => {
     setBusy(true);
@@ -73,23 +87,30 @@ export default function QuestionCard({
     (prompt.tool === undefined ||
       (prompt.tool !== null && prompt.current && effectiveRisk(prompt.tool) !== "high"));
 
-  /** Lets heads-down mode call the tool without asking from now on, and approves this call. */
+  /** Approves this call, then lets heads-down mode call the tool without asking from now on. */
   const allowTool = async (inChatToo = false) => {
     if (!mcpTool || !question.toolHash) return;
     setBusy(true);
     setError(null);
+    onSending?.();
     try {
-      const { updated } = await setToolsConsent([{ id: mcpTool, contentHash: question.toolHash }], {
-        headsDown: true,
-        ...(inChatToo && { chat: "auto" }),
-      });
-      if (updated.length === 0) {
-        setError(toolChangedMessage(prompt.tool?.name ?? "the tool"));
-        return;
-      }
-      onSending?.();
+      // Answered first, so a refused answer allows nothing.
       await answerQuestion(question.id, { choice: "approve" });
-      onAnswered();
+      let allowError: string | undefined;
+      try {
+        const tool = { id: mcpTool, contentHash: question.toolHash };
+        const { updated } = await setToolsConsent([tool], {
+          headsDown: true,
+          ...(inChatToo && { chat: "auto" }),
+        });
+        if (updated.length === 0) {
+          throw new Error("it or its suggested risk changed after this prompt was shown.");
+        }
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e);
+        allowError = `The call was approved, but ${mcpTool} still asks each time: ${why}`;
+      }
+      onAnswered(allowError);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -122,7 +143,7 @@ export default function QuestionCard({
           <>
             <button
               type="button"
-              disabled={busy}
+              disabled={disabled}
               onClick={() => void send(denialAnswer(directions))}
               className="rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
             >
@@ -132,7 +153,7 @@ export default function QuestionCard({
               {canAllow && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={disabled}
                   onClick={() => void allowTool()}
                   className="rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
                 >
@@ -142,7 +163,7 @@ export default function QuestionCard({
               {canAllow && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={disabled}
                   onClick={() => void allowTool(true)}
                   className="rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
                 >
@@ -151,7 +172,7 @@ export default function QuestionCard({
               )}
               <button
                 type="button"
-                disabled={busy}
+                disabled={disabled}
                 onClick={() => void send({ choice: "approve" })}
                 className="rounded-md bg-indigo-600 px-3 py-1 text-sm font-medium hover:bg-indigo-500 disabled:opacity-50"
               >
@@ -164,7 +185,7 @@ export default function QuestionCard({
             <button
               key={option}
               type="button"
-              disabled={busy}
+              disabled={disabled}
               onClick={() => void send({ choice: option })}
               className="rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
             >
@@ -192,7 +213,7 @@ export default function QuestionCard({
           className="mt-2 flex gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (answerText.trim()) void send({ answer: answerText.trim() });
+            if (!disabled && answerText.trim()) void send({ answer: answerText.trim() });
           }}
         >
           <input
@@ -204,7 +225,7 @@ export default function QuestionCard({
           />
           <button
             type="submit"
-            disabled={busy || !answerText.trim()}
+            disabled={disabled || !answerText.trim()}
             className="rounded-md bg-indigo-600 px-3 py-1 text-sm font-medium hover:bg-indigo-500 disabled:opacity-50"
           >
             Answer
@@ -215,7 +236,7 @@ export default function QuestionCard({
       <div className="mt-2 flex items-center justify-between">
         <button
           type="button"
-          disabled={busy}
+          disabled={disabled}
           onClick={() => void dismiss()}
           className="text-xs text-zinc-500 hover:text-zinc-300"
         >

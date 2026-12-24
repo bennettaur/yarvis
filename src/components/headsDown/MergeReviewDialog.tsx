@@ -1,13 +1,55 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AttentionItem, AttentionNavTarget } from "../../lib/attention";
 import {
   answerQuestion,
   denialAnswer,
+  listOpenQuestions,
   MAX_ANSWER_CHARS,
   type MergeReview,
   type PrFeedback,
 } from "../../lib/headsDown";
 import { AUTO_OPEN_ARMING_MS, useArmed, useFocusOnShow } from "../../lib/useArmed";
+
+/** How long until another try when the held call couldn't be read. */
+const CALL_RETRY_MS = 2_000;
+
+/**
+ * The exact call an approval would let run, read from the open question, since
+ * the attention item doesn't carry it. Null `toolArgs` until it has loaded.
+ */
+function useHeldCall(questionId: string | null): { toolArgs: unknown; error: string | null } {
+  const [call, setCall] = useState<{ toolArgs: unknown; error: string | null }>({
+    toolArgs: null,
+    error: null,
+  });
+  useEffect(() => {
+    if (questionId === null) return;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    const load = async () => {
+      try {
+        const question = (await listOpenQuestions()).find((q) => q.id === questionId);
+        if (stopped) return;
+        setCall(
+          question
+            ? { toolArgs: question.toolArgs, error: null }
+            : { toolArgs: null, error: "Heads-down mode isn't waiting on you any more." },
+        );
+      } catch (e) {
+        if (stopped) return;
+        const why = e instanceof Error ? e.message : String(e);
+        setCall({ toolArgs: null, error: `Couldn't load the call it would make: ${why}` });
+        retry = setTimeout(() => void load(), CALL_RETRY_MS);
+      }
+    };
+    void load();
+    return () => {
+      stopped = true;
+      clearTimeout(retry);
+    };
+  }, [questionId]);
+  return call;
+}
 
 /**
  * Asks the user about a merge heads-down mode held back because the PR has
@@ -15,6 +57,8 @@ import { AUTO_OPEN_ARMING_MS, useArmed, useFocusOnShow } from "../../lib/useArme
  * denies it and opens the PR, and passes any directions the user typed to the
  * next pass. When the held call is an instruction to a workspace's session
  * (held because it mentions merging), the modal says so and shows its text.
+ * When the feedback couldn't be checked there is no PR to name, so the modal
+ * shows the question and the call's arguments, and Approve waits for them.
  * Escape puts it away for now; it still waits under Needs you.
  */
 export default function MergeReviewDialog({
@@ -40,10 +84,17 @@ export default function MergeReviewDialog({
   armingMs?: number;
 }) {
   const [busy, setBusy] = useState(false);
-  const armed = useArmed(item.id, armingMs);
+  const unchecked = review.unchecked !== null;
+  const call = useHeldCall(unchecked ? review.questionId : null);
   const [error, setError] = useState<string | null>(null);
   const [directions, setDirections] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
+  // Not only the item's id: whatever changes the words or moves the buttons waits again.
+  const shown = useMemo(
+    () => JSON.stringify([item.id, item.body, review, more, call, error]),
+    [item.id, item.body, review, more, call, error],
+  );
+  const armed = useArmed(shown, armingMs);
   const firstPr = review.prs[0];
   const label = firstPr ? `${firstPr.repo}#${firstPr.number}` : "a PR";
 
@@ -85,8 +136,7 @@ export default function MergeReviewDialog({
 
   const instruction = review.instruction;
   const sendsInstruction = instruction !== undefined;
-  const whichPr =
-    review.unchecked !== null ? "a PR it couldn't check for feedback" : "a PR with open feedback";
+  const whichPr = unchecked ? "a PR it couldn't check for feedback" : "a PR with open feedback";
   const heading = sendsInstruction
     ? `Heads down wants to send an instruction that mentions merging ${whichPr}`
     : `Heads down wants to merge ${whichPr}`;
@@ -111,6 +161,11 @@ export default function MergeReviewDialog({
           <div className="text-xs font-semibold uppercase tracking-wide text-amber-300">
             {heading}
           </div>
+          {unchecked && item.body && (
+            <p className="whitespace-pre-wrap text-sm text-zinc-100 [overflow-wrap:anywhere]">
+              {item.body}
+            </p>
+          )}
           {sendsInstruction && (
             <div>
               <div className="text-xs text-zinc-400">
@@ -121,18 +176,24 @@ export default function MergeReviewDialog({
               </pre>
             </div>
           )}
-          {review.unchecked !== null && (
+          {unchecked && (
             <p className="text-sm text-zinc-300">
               It couldn't check the PR for open review feedback: {review.unchecked}
             </p>
           )}
+          {call.toolArgs !== null && (
+            <pre className="max-h-48 overflow-auto rounded-md bg-zinc-950 p-2 text-xs text-zinc-300">
+              {JSON.stringify(call.toolArgs, null, 2)}
+            </pre>
+          )}
+          {call.error && <p className="text-sm text-red-300">{call.error}</p>}
           {review.prs.map((pr) => (
             <PrFeedbackView key={`${pr.repo}#${pr.number}`} pr={pr} />
           ))}
           <textarea
             value={directions}
             onChange={(e) => setDirections(e.target.value)}
-            disabled={disabled}
+            disabled={busy}
             placeholder="If you don't approve, what should heads down do instead? (optional)"
             aria-label="Directions with a denial"
             maxLength={MAX_ANSWER_CHARS}
@@ -157,7 +218,7 @@ export default function MergeReviewDialog({
           </button>
           <button
             type="button"
-            disabled={disabled}
+            disabled={disabled || (unchecked && call.toolArgs === null)}
             onClick={() => void answer("approve")}
             className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
           >

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import { clearResourceCache } from "../../lib/resourceCache";
+import { clearResourceCache, invalidate } from "../../lib/resourceCache";
 import { PromptToolApi, promptTool } from "../../test/promptTool";
 import { mountForInteraction, renderToHtml, textOf, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
@@ -311,6 +311,9 @@ const writes: { method: string; path: string; body: unknown }[] = [];
 let streamsAnswer: unknown[] = [STREAM, WATCH];
 /** Why sending a message or comment fails; null lets it through. */
 let messageError: string | null = null;
+/** Why answering a question, or allowing a tool, fails; null lets it through. */
+let answerError: string | null = null;
+let allowError: string | null = null;
 
 let conversationAnswer: unknown = CONVERSATION;
 /** Paths the page read, in order. */
@@ -359,8 +362,10 @@ stubSidecarApi({
       }
       if (path === "/api/heads-down/config") return json(body);
       if (path.startsWith("/api/heads-down/allowed-tools/")) return json({ ok: true });
+      if (path === "/api/mcp/tools/consent" && allowError) return json({ error: allowError }, 500);
       const ofTool = toolApi.answer(path, init);
       if (ofTool) return ofTool;
+      if (path.endsWith("/answer") && answerError) return json({ error: answerError }, 409);
       if (path === "/api/heads-down/messages" && messageError) {
         return json({ error: messageError }, 400);
       }
@@ -417,7 +422,7 @@ stubSidecarApi({
 });
 
 const { default: HeadsDownPanel } = await import("./HeadsDownPanel");
-const { nextOccurrence } = await import("../../lib/headsDown");
+const { HEADS_DOWN_CACHE_KEYS, nextOccurrence } = await import("../../lib/headsDown");
 const { applyPassEvent, newLivePass } = await import("./useLivePass");
 const { linkLabel, ShipStages } = await import("./StreamList");
 const { routineStatus } = await import("./RoutineList");
@@ -426,8 +431,8 @@ const { onOpenWorkspace } = await import("../../lib/nav");
 /** Mounted pages, unmounted after each test even when it fails part-way. */
 const mounted: (() => void)[] = [];
 
-async function mount() {
-  const view = await mountForInteraction(createElement(HeadsDownPanel));
+async function mount(armingMs = 0) {
+  const view = await mountForInteraction(createElement(HeadsDownPanel, { armingMs }));
   mounted.push(view.unmount);
   return view.host;
 }
@@ -437,6 +442,8 @@ afterEach(() => {
   clearResourceCache();
   writes.length = 0;
   messageError = null;
+  answerError = null;
+  allowError = null;
   reads.length = 0;
   conversationAnswer = CONVERSATION;
   streamsAnswer = [STREAM, WATCH];
@@ -962,6 +969,7 @@ describe("HeadsDownPanel", () => {
     await settle();
 
     expect(writes).toEqual([
+      { method: "POST", path: "/api/heads-down/questions/q2/answer", body: { choice: "approve" } },
       {
         method: "PUT",
         path: "/api/mcp/tools/consent",
@@ -970,8 +978,44 @@ describe("HeadsDownPanel", () => {
           headsDown: true,
         },
       },
-      { method: "POST", path: "/api/heads-down/questions/q2/answer", body: { choice: "approve" } },
     ]);
+  });
+
+  it("allows nothing when the approval is refused", async () => {
+    answerError = "already answered";
+    const host = await mount();
+    buttonNamed(host, "Always allow this tool in heads-down mode").click();
+    await waitForText(host, "already answered");
+
+    expect(host.textContent).toContain("already answered");
+    expect(writes.map((w) => w.method)).toEqual(["POST"]);
+  });
+
+  it("says when the call was approved but the tool still asks", async () => {
+    allowError = "disk full";
+    const host = await mount();
+    buttonNamed(host, "Always allow this tool in heads-down mode").click();
+    await waitForText(host, "disk full");
+
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "The call was approved, but mcp:slack:post_message still asks each time",
+    );
+  });
+
+  it("holds the question and work stream buttons until the page has stayed the same", async () => {
+    const host = await mount(300);
+    const option = () => buttonNamed(host, "#billing-reviews");
+    const drop = () =>
+      host.querySelector<HTMLButtonElement>('button[aria-label="Drop Ship the billing PR"]');
+    await waitFor(() => !option().disabled && drop()?.disabled === false, "arming");
+
+    streamsAnswer = [{ ...STREAM, waitingOn: "Sam" }, WATCH];
+    invalidate(HEADS_DOWN_CACHE_KEYS.streams);
+    await waitForText(host, "Waiting on: Sam");
+    expect(drop()?.disabled).toBe(true);
+    // The streams sit under the cards, so the cards didn't move.
+    expect(option().disabled).toBe(false);
+    await waitFor(() => drop()?.disabled === false, "the streams to arm again");
   });
 });
 
@@ -1151,7 +1195,11 @@ describe("HeadsDownPanel pausing", () => {
     streamsAnswer = [{ ...STREAM, ship }];
     let host = await mount();
     await waitForText(host, "Mark safe to ship");
-    buttonNamed(host, "Mark safe to ship").click();
+    const mark = buttonNamed(host, "Mark safe to ship");
+    expect(mark.getAttribute("aria-label")).toBe(
+      "Mark Ship the billing PR safe to ship, acme/api#12",
+    );
+    mark.click();
     await waitForWrite("POST", "/api/work-streams/s1/safe-to-ship");
 
     for (const unmount of mounted.splice(0)) unmount();

@@ -66,6 +66,7 @@ const ITEM: AttentionItem = {
 let toolApi = new PromptToolApi(promptTool("mcp:slack:post_message"));
 let open: HeadsDownQuestion[] = [];
 let failList = false;
+let failAllow = false;
 // When set, the next list request waits for it before answering.
 let nextListGate: Promise<void> | null = null;
 let listsRequested = 0;
@@ -92,6 +93,7 @@ stubSidecarApi({
     }
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     if (method !== "GET") writes.push({ method, path, body });
+    if (failAllow && path === "/api/mcp/tools/consent") return json({ error: "disk full" }, 500);
     const ofTool = toolApi.answer(path, init);
     if (ofTool) return ofTool;
     const answered = path.match(/^\/api\/heads-down\/questions\/([^/]+)\/(answer|dismiss)$/);
@@ -113,6 +115,7 @@ afterEach(() => {
   unmount = null;
   open = [];
   failList = false;
+  failAllow = false;
   nextListGate = null;
   listsRequested = 0;
   listsAnswered = 0;
@@ -123,13 +126,17 @@ afterEach(() => {
 
 afterAll(() => resetSidecarApi());
 
-async function mount(armingMs = 0): Promise<HTMLElement> {
+async function mount(
+  armingMs = 0,
+  props: { embedded?: boolean; onSending?: (sending: boolean) => void } = {},
+): Promise<HTMLElement> {
   const mounted = await mountForInteraction(
     createElement(HeadsDownQuestionDialog, {
       item: ITEM,
       onClose: () => closed++,
       onOpenPage: () => {},
       armingMs,
+      ...props,
     }),
   );
   unmount = mounted.unmount;
@@ -186,12 +193,17 @@ describe("HeadsDownQuestionDialog", () => {
     await waitFor(() => closed === 1, "the dialog to close");
   });
 
-  it("allows the tool for good, then approves the call", async () => {
+  it("approves the call, then allows the tool for good", async () => {
     open = [CLICKED];
     const host = await mount();
     button(host, "Always allow this tool in heads-down mode").click();
     await waitFor(() => closed === 1, "the dialog to close");
     expect(writes).toEqual([
+      {
+        method: "POST",
+        path: "/api/heads-down/questions/q-clicked/answer",
+        body: { choice: "approve" },
+      },
       {
         method: "PUT",
         path: "/api/mcp/tools/consent",
@@ -200,21 +212,22 @@ describe("HeadsDownQuestionDialog", () => {
           headsDown: true,
         },
       },
-      {
-        method: "POST",
-        path: "/api/heads-down/questions/q-clicked/answer",
-        body: { choice: "approve" },
-      },
     ]);
   });
 
-  it("neither allows nor approves when the tool changed since the approval was raised", async () => {
+  it("allows nothing when the tool changed since the approval was raised, and says so", async () => {
     toolApi.refuses = true;
     open = [CLICKED];
     const host = await mount();
     button(host, "Always allow this tool in heads-down mode").click();
-    await waitFor(() => host.textContent?.includes("Nothing was saved") ?? false, "the refusal");
-    expect(writes.map((w) => w.path)).toEqual(["/api/mcp/tools/consent"]);
+    await waitFor(
+      () => host.textContent?.includes("still asks each time: it or its suggested risk") ?? false,
+      "the refusal",
+    );
+    expect(writes.map((w) => w.path)).toEqual([
+      "/api/heads-down/questions/q-clicked/answer",
+      "/api/mcp/tools/consent",
+    ]);
     expect(closed).toBe(0);
   });
 
@@ -270,12 +283,17 @@ describe("HeadsDownQuestionDialog", () => {
     }
   });
 
-  it("allows the tool in chat too when asked, then approves the call", async () => {
+  it("approves the call, then allows the tool in chat too when asked", async () => {
     open = [CLICKED];
     const host = await mount();
     button(host, "Always allow in heads-down mode and chat").click();
     await waitFor(() => closed === 1, "the dialog to close");
     expect(writes).toEqual([
+      {
+        method: "POST",
+        path: "/api/heads-down/questions/q-clicked/answer",
+        body: { choice: "approve" },
+      },
       {
         method: "PUT",
         path: "/api/mcp/tools/consent",
@@ -285,12 +303,25 @@ describe("HeadsDownQuestionDialog", () => {
           chat: "auto",
         },
       },
-      {
-        method: "POST",
-        path: "/api/heads-down/questions/q-clicked/answer",
-        body: { choice: "approve" },
-      },
     ]);
+  });
+
+  it("stays open to say the tool still asks when allowing it fails", async () => {
+    open = [CLICKED];
+    failAllow = true;
+    const sending: boolean[] = [];
+    const host = await mount(0, { embedded: true, onSending: (s) => sending.push(s) });
+    button(host, "Always allow this tool in heads-down mode").click();
+    await waitFor(() => host.querySelector('[role="alert"]') !== null, "the warning");
+    await waitFor(() => !host.textContent?.includes(CLICKED.question), "the answered card to go");
+
+    expect(host.textContent).toContain("mcp:slack:post_message still asks each time");
+    expect(closed).toBe(0);
+    // Still held, or the field would take the card away with its warning.
+    expect(sending).toEqual([true]);
+    host.querySelector<HTMLButtonElement>('[aria-label="Close"]')?.click();
+    expect(sending).toEqual([true, false]);
+    expect(closed).toBe(1);
   });
 
   it("denies an approval with the user's directions for the next pass", async () => {

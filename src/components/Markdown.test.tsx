@@ -203,6 +203,27 @@ describe("Markdown workspaceNames", () => {
     expect(html).toContain("elsewhere");
   });
 
+  it("names a reference-style workspace link the same way, and leaves other references", async () => {
+    const other = "11111111-2222-4333-8444-555555555555";
+    const html = await renderToHtml(
+      <Markdown workspaceNames={NAMES}>
+        {[
+          "[Safe PR][ws], [ws], [elsewhere][gone] and [the site][site]",
+          "",
+          `[ws]: yarvis://workspace/${ID}`,
+          `[gone]: yarvis://workspace/${other}`,
+          "[site]: https://a.test/x",
+        ].join("\n")}
+      </Markdown>,
+    );
+    expect(html.match(/>Billing invoices<\/a>/g)).toHaveLength(2);
+    expect(html).not.toContain("Safe PR");
+    expect(html).toContain("elsewhere");
+    expect(html).not.toContain(other);
+    expect(html).toContain("the site");
+    expect(html).toContain("https://a.test/x");
+  });
+
   it("leaves an id inside a path or URL alone", async () => {
     const html = await renderToHtml(
       <Markdown workspaceNames={NAMES}>{`See /tmp/${ID}/log and ws-${ID}x.`}</Markdown>,

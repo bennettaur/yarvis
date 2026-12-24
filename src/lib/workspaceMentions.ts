@@ -61,6 +61,8 @@ interface MdNode {
   type: string;
   value?: string;
   url?: string;
+  /** What a reference link and its definition share. */
+  identifier?: string;
   children?: MdNode[];
 }
 
@@ -72,13 +74,27 @@ function linkNode(workspaceId: string, name: string): MdNode {
   };
 }
 
-function replaceMentions(node: MdNode, names: WorkspaceNames): void {
-  if (!node.children || node.type === "linkReference") return;
+/** Where each reference link goes. The first definition of an identifier counts, as in markdown. */
+function collectDefinitions(node: MdNode, urls = new Map<string, string>()): Map<string, string> {
+  if (node.type === "definition" && node.identifier !== undefined && node.url !== undefined) {
+    if (!urls.has(node.identifier)) urls.set(node.identifier, node.url);
+  }
+  for (const child of node.children ?? []) collectDefinitions(child, urls);
+  return urls;
+}
+
+function replaceMentions(
+  node: MdNode,
+  names: WorkspaceNames,
+  definitions: Map<string, string>,
+): void {
+  if (!node.children) return;
   node.children = node.children.flatMap((child): MdNode[] => {
-    if (child.type === "link") {
+    if (child.type === "link" || child.type === "linkReference") {
       // A workspace link the text wrote itself opens only a known workspace,
       // and shows its real name rather than whatever label the text chose.
-      const id = parseWorkspaceLink(child.url);
+      const url = child.type === "link" ? child.url : definitions.get(child.identifier ?? "");
+      const id = parseWorkspaceLink(url);
       if (id === null) return [child];
       const name = names.get(id);
       return name === undefined ? (child.children ?? []) : [linkNode(id, name)];
@@ -98,7 +114,7 @@ function replaceMentions(node: MdNode, names: WorkspaceNames): void {
           : linkNode(segment.workspaceId, segment.name),
       );
     }
-    replaceMentions(child, names);
+    replaceMentions(child, names, definitions);
     return [child];
   });
 }
@@ -109,6 +125,6 @@ function replaceMentions(node: MdNode, names: WorkspaceNames): void {
  */
 export function remarkWorkspaceMentions(names: WorkspaceNames) {
   return () => (tree: MdNode) => {
-    replaceMentions(tree, names);
+    replaceMentions(tree, names, collectDefinitions(tree));
   };
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   addStreamComment,
   deleteStreamComment,
@@ -15,15 +15,23 @@ function readState(comment: HeadsDownMessage, paused: boolean): string {
 /** What the user told heads-down mode about one work stream, and a box to add to it. */
 export default function StreamComments({
   stream,
+  armed,
   onChanged,
+  onError,
 }: {
   stream: ListedWorkStream;
+  armed: boolean;
   onChanged: () => void;
+  onError: (id: string, error: string | null) => void;
 }) {
   const [writing, setWriting] = useState(false);
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const disabled = busy || !armed;
+
+  useEffect(() => onError(`comment:${stream.id}`, error), [onError, stream.id, error]);
 
   const runWrite = async (write: () => Promise<unknown>) => {
     setBusy(true);
@@ -61,7 +69,7 @@ export default function StreamComments({
               {!comment.seenAt && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={disabled}
                   onClick={() => void runWrite(() => deleteStreamComment(comment.id))}
                   aria-label={`Delete comment: ${comment.body}`}
                   className="ml-2 text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
@@ -79,7 +87,7 @@ export default function StreamComments({
           className="space-y-1"
           onSubmit={(e) => {
             e.preventDefault();
-            if (body.trim()) void send();
+            if (!disabled && body.trim()) void send();
           }}
         >
           <textarea
@@ -93,7 +101,7 @@ export default function StreamComments({
           <div className="flex gap-2">
             <button
               type="submit"
-              disabled={busy || !body.trim()}
+              disabled={disabled || !body.trim()}
               className="rounded-md bg-indigo-600 px-2 py-1 font-medium hover:bg-indigo-500 disabled:opacity-50"
             >
               Send comment

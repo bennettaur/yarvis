@@ -115,6 +115,9 @@ function held(id: string, pr: HeldPr, review: HeldPr = {}): AttentionItem {
 let pending: AttentionItem[] = [];
 const patches: { path: string; body: unknown }[] = [];
 const posts: { path: string; body: unknown }[] = [];
+let openQuestions: unknown[] = [];
+/** Sends an item down the live stream, as when one is raised again. */
+let pushItem: (item: AttentionItem) => void = () => {};
 /** What answering a question returns. */
 let answerResponse = () => new Response("{}", { headers: { "content-type": "application/json" } });
 
@@ -122,11 +125,14 @@ stubSidecarApi({
   // Held open until the store stops, so it doesn't loop on reconnects.
   streamSSE: (_path: string, init?: RequestInit) =>
     (async function* () {
-      await new Promise<void>((resolve) => {
-        const signal = init?.signal;
-        if (!signal || signal.aborted) return resolve();
-        signal.addEventListener("abort", () => resolve(), { once: true });
-      });
+      const signal = init?.signal;
+      while (signal && !signal.aborted) {
+        const item = await new Promise<AttentionItem | null>((resolve) => {
+          pushItem = resolve;
+          signal.addEventListener("abort", () => resolve(null), { once: true });
+        });
+        if (item) yield JSON.stringify({ type: "item", item });
+      }
     })(),
   sidecarFetch: async (path: string, init?: RequestInit) => {
     const json = (body: unknown) =>
@@ -143,6 +149,9 @@ stubSidecarApi({
       return json({ ...item, status: body?.status });
     }
     if (path.startsWith("/api/attention")) return json(pending);
+    if (path === "/api/heads-down/questions" && openQuestions.length > 0) {
+      return json(openQuestions);
+    }
     return new Response("{}", { status: 404 });
   },
 });
@@ -168,6 +177,7 @@ async function mount(armingMs = 0) {
 afterEach(() => {
   for (const unmount of mounted.splice(0)) unmount();
   pending = [];
+  openQuestions = [];
   patches.length = 0;
   posts.length = 0;
   opened.length = 0;
@@ -319,6 +329,43 @@ describe("MergeAlert with a merge held for review feedback", () => {
 
   const dialogText = (host: HTMLElement) =>
     host.querySelector('[role="alertdialog"]')?.textContent ?? "";
+
+  const UNCHECKED: AttentionItem = {
+    ...HELD,
+    body: "Merge this PR? Heads down couldn't check it for open review feedback.",
+    payload: { headsDownMergeReview: { questionId: "q9", unchecked: "no token", prs: [] } },
+  };
+
+  it("shows the question and the call's arguments when it couldn't check the PR", async () => {
+    pending = [UNCHECKED];
+    openQuestions = [{ id: "q9", toolArgs: { repo: "billing", pull_number: 12 } }];
+    const host = await mount();
+    await waitFor(() => dialogText(host).includes("pull_number"), "the arguments");
+
+    expect(dialogText(host)).toContain("Merge this PR?");
+    expect(dialogText(host)).toContain('"pull_number": 12');
+    expect(button(host, "Approve merge")?.disabled).toBe(false);
+  });
+
+  it("can't approve a merge it couldn't name until the call has loaded", async () => {
+    pending = [UNCHECKED];
+    const host = await mount();
+    await waitFor(() => dialogText(host).includes("Couldn't load the call"), "the error");
+
+    expect(button(host, "Approve merge")?.disabled).toBe(true);
+    expect(button(host, "Review, don't merge")?.disabled).toBe(false);
+  });
+
+  it("waits again when what the question shows changes", async () => {
+    pending = [HELD];
+    const host = await mount(200);
+    await waitFor(() => button(host, "Approve merge")?.disabled === false, "arming");
+
+    pushItem(held(HELD.id, { title: "Bill yearly" }, { questionId: "q9" }));
+    await waitFor(() => dialogText(host).includes("Bill yearly"), "the new feedback");
+    expect(button(host, "Approve merge")?.disabled).toBe(true);
+    await waitFor(() => button(host, "Approve merge")?.disabled === false, "arming again");
+  });
 
   it("approves the merge", async () => {
     pending = [HELD];

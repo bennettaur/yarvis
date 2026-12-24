@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   type ListedWorkStream,
   markSafeToShip,
@@ -131,12 +131,25 @@ function linkAction(link: WorkStreamLink): (() => void) | null {
   return url ? () => openExternal(url) : null;
 }
 
-function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged: () => void }) {
+function StreamCard({
+  stream,
+  armed,
+  onChanged,
+  onError,
+}: {
+  stream: ListedWorkStream;
+  armed: boolean;
+  onChanged: () => void;
+  onError: (id: string, error: string | null) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const workspaceNames = useWorkspaceNames();
 
   const paused = stream.pausedAt !== null;
+  const disabled = busy || !armed;
+
+  useEffect(() => onError(stream.id, error), [onError, stream.id, error]);
 
   const runWrite = async (write: () => Promise<unknown>) => {
     setBusy(true);
@@ -154,6 +167,7 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
   const shipping =
     stream.ship && stream.ship.stage !== "done" && !["done", "dropped"].includes(stream.status);
   const safeToShip = stream.ship?.safeToShip;
+  const prName = stream.ship && `${stream.ship.repo}#${stream.ship.number}`;
 
   return (
     <li className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3">
@@ -180,7 +194,7 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
         <div className="flex shrink-0 gap-2 text-xs">
           <button
             type="button"
-            disabled={busy}
+            disabled={disabled}
             onClick={() => void applyPatch({ paused: !paused })}
             aria-label={`${paused ? "Resume" : "Pause"} ${stream.title}`}
             className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
@@ -189,7 +203,7 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={disabled}
             onClick={() => void applyPatch({ status: "done" })}
             aria-label={`Mark ${stream.title} done`}
             className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
@@ -198,7 +212,7 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={disabled}
             onClick={() => void applyPatch({ status: "dropped" })}
             aria-label={`Drop ${stream.title}`}
             className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
@@ -227,9 +241,9 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
               </span>
               <button
                 type="button"
-                disabled={busy}
+                disabled={disabled}
                 onClick={() => void runWrite(() => unmarkSafeToShip(stream.id))}
-                aria-label={`Unmark ${stream.title} safe to ship`}
+                aria-label={`Unmark ${stream.title} safe to ship, ${prName}`}
                 className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
               >
                 Unmark
@@ -238,8 +252,9 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
           ) : (
             <button
               type="button"
-              disabled={busy}
+              disabled={disabled}
               onClick={() => void runWrite(() => markSafeToShip(stream.id))}
+              aria-label={`Mark ${stream.title} safe to ship, ${prName}`}
               title="Lets heads-down mode merge and deploy the PR's current commit without asking"
               className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
             >
@@ -282,7 +297,7 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
           })}
         </ul>
       )}
-      <StreamComments stream={stream} onChanged={onChanged} />
+      <StreamComments stream={stream} armed={armed} onChanged={onChanged} onError={onError} />
     </li>
   );
 }
@@ -291,12 +306,18 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
 export default function StreamList({
   streams,
   loading,
+  armed,
   onChanged,
+  onError,
 }: {
   streams: ListedWorkStream[];
   /** Nothing to show yet, so the empty state would be wrong. */
   loading: boolean;
+  /** False while a click may have been aimed at something else; the cards' buttons wait for it. */
+  armed: boolean;
   onChanged: () => void;
+  /** Told the error a card shows, or null for none, since showing one moves the cards below. */
+  onError: (id: string, error: string | null) => void;
 }) {
   if (streams.length === 0) {
     if (loading) return <p className="text-sm text-zinc-500">Loading…</p>;
@@ -309,7 +330,13 @@ export default function StreamList({
   return (
     <ul className="space-y-2">
       {streams.map((stream) => (
-        <StreamCard key={stream.id} stream={stream} onChanged={onChanged} />
+        <StreamCard
+          key={stream.id}
+          stream={stream}
+          armed={armed}
+          onChanged={onChanged}
+          onError={onError}
+        />
       ))}
     </ul>
   );
