@@ -122,6 +122,11 @@ final class AppModel {
     private(set) var sessions: SessionsModel?
     private(set) var field: AgentFieldModel?
     private(set) var voice: VoiceModel?
+    /// The open quick switcher; nil while it's closed.
+    private(set) var quickSwitch: QuickSwitchModel?
+    /// Kept per server, since the ids are that server's.
+    private(set) var recentPlaces = RecentPlaces()
+    private static let recentPlacesKey = "recentPlaces"
     private var events: EventStream?
     private var eventsTask: Task<Void, Never>?
     /// Changes on every connect and sign-out, so a 401 or 4401 that an older
@@ -171,6 +176,8 @@ final class AppModel {
         self.server = server
         self.client = client
         self.device = device
+        quickSwitch = nil
+        recentPlaces = RecentPlaces(data: ServerDefaults(server: server).data(Self.recentPlacesKey))
         chat = ChatModel(app: self, client: client)
         omni = OmniModel(app: self, client: client)
         attention = AttentionModel(app: self, client: client)
@@ -338,6 +345,7 @@ final class AppModel {
         sessions = nil
         field = nil
         voice = nil
+        quickSwitch = nil
         self.server = nil
         signOutReason = reason
         codeRequest?.resume(returning: nil)
@@ -405,6 +413,49 @@ final class AppModel {
 
     func showWebUI() {
         webUIRequests += 1
+    }
+
+    // MARK: The quick switcher
+
+    /// Opens the quick switcher, or closes it. It stays shut under a sheet or
+    /// a ringing alarm, which would cover it.
+    func toggleQuickSwitch() {
+        if quickSwitch != nil {
+            quickSwitch = nil
+        } else if let client, !alarmTakeoverShowing, NSApp.mainWindow?.attachedSheet == nil {
+            quickSwitch = QuickSwitchModel(app: self, client: client)
+        }
+    }
+
+    /// Closes `model`, unless a later summon has already replaced it.
+    func closeQuickSwitch(_ model: QuickSwitchModel) {
+        if quickSwitch === model { quickSwitch = nil }
+    }
+
+    /// The workspace or review workspace the page is showing, if any.
+    var placeOnScreen: RecentPlace? {
+        switch section {
+        case .workspaces:
+            guard let workspaces, workspaces.newWorkspace == nil else { return nil }
+            return workspaces.selectedId.map { RecentPlace(.workspace, id: $0) }
+        case .review: return review?.workspace.map { RecentPlace(.review, id: $0.id) }
+        default: return nil
+        }
+    }
+
+    func visit(_ place: RecentPlace) {
+        recentPlaces.visit(place)
+        saveRecentPlaces()
+    }
+
+    func forget(_ place: RecentPlace) {
+        recentPlaces.forget(place)
+        saveRecentPlaces()
+    }
+
+    private func saveRecentPlaces() {
+        guard let server else { return }
+        ServerDefaults(server: server).set(recentPlaces.data, Self.recentPlacesKey)
     }
 
     // MARK: Moving between pages

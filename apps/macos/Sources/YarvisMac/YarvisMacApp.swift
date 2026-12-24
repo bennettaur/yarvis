@@ -122,6 +122,14 @@ struct MainView: View {
             }
         }
         .headsDownPopups()
+        .overlay {
+            if let quickSwitch = app.quickSwitch {
+                QuickSwitcherView(model: quickSwitch).id(ObjectIdentifier(quickSwitch))
+            }
+        }
+        .onChange(of: app.placeOnScreen, initial: true) { _, place in
+            if let place { app.visit(place) }
+        }
     }
 
     @ViewBuilder private var page: some View {
@@ -298,6 +306,13 @@ struct AppCommands: Commands {
             Button("Previous Page") { inMainWindow { app.cycleSection(by: -1) } }
                 .keyboardShortcut("[", modifiers: [.command, .shift])
             Divider()
+            Button("Quick Switcher") {
+                // Holding the keys would otherwise flicker it open and shut.
+                if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+                inMainWindow { app.toggleQuickSwitch() }
+            }
+            .keyboardShortcut("k", modifiers: .command)
+            .disabled(app.client == nil || app.settings?.vaultNeedsUnlock == true)
             Button("Attention") { inMainWindow { app.attentionOpen.toggle() } }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
             Button("Omni Chat") { quickChat.toggle() }

@@ -1,0 +1,206 @@
+import AppKit
+import Carbon.HIToolbox
+import Observation
+import SwiftUI
+import YarvisClient
+
+/// One summon of the quick switcher (Cmd-K). Made when it opens and dropped
+/// when it closes, so each summon starts with an empty query.
+@MainActor @Observable
+final class QuickSwitchModel {
+    private unowned let app: AppModel
+    var state: QuickSwitchState
+    private(set) var error: String?
+    /// Where the pointer last was, so a row that opens or scrolls under a
+    /// still pointer doesn't take the selection from the arrow keys.
+    @ObservationIgnored private var pointer = NSEvent.mouseLocation
+
+    init(app: AppModel, client: YarvisClient) {
+        self.app = app
+        state = QuickSwitchState(pages: Section.allCases.map { ($0.rawValue, $0.title) },
+                                 recent: app.recentPlaces.places, onScreen: app.placeOnScreen)
+        // A list its page has already loaded shows at once, and is read again behind it.
+        if let loaded = app.workspaces?.workspaces, !loaded.isEmpty { state.workspaces = loaded }
+        if let loaded = app.review?.workspaces, !loaded.isEmpty { state.reviews = loaded }
+        state.loading = state.workspaces == nil || state.reviews == nil
+        Task { await load(client) }
+    }
+
+    private func load(_ client: YarvisClient) async {
+        async let workspaces = client.workspaceList(badges: false)
+        async let reviews = client.reviewWorkspaces()
+        var failure: Error?
+        do { state.workspaces = try await workspaces } catch { failure = error }
+        do { state.reviews = try await reviews } catch { failure = failure ?? error }
+        state.loading = false
+        error = failure?.localizedDescription
+    }
+
+    func close() {
+        app.closeQuickSwitch(self)
+    }
+
+    func choose(_ item: SwitchItem) {
+        close()
+        switch item.target {
+        case .workspace(let id): app.openWorkspace(id: id)
+        case .review(let id, let prId): app.openReview(OpenReviewRequest(workspaceId: id, prId: prId))
+        case .tab(let id): if let page = Section(rawValue: id) { app.section = page }
+        }
+    }
+
+    func pointerMoved(over index: Int) {
+        let now = NSEvent.mouseLocation
+        guard now != pointer else { return }
+        pointer = now
+        state.select(index)
+    }
+
+    /// True when the key was one of the switcher's.
+    func handle(keyCode: UInt16) -> Bool {
+        switch Int(keyCode) {
+        case kVK_Escape: close()
+        case kVK_DownArrow: state.move(by: 1)
+        case kVK_UpArrow: state.move(by: -1)
+        case kVK_Return, kVK_ANSI_KeypadEnter: if let row = state.activeRow { choose(row) }
+        default: return false
+        }
+        return true
+    }
+}
+
+/// The search panel over the main window: type a few words of a workspace's
+/// name or a PR's title, and Return goes there.
+struct QuickSwitcherView: View {
+    @Bindable var model: QuickSwitchModel
+    @State private var keys = QuickSwitchKeys()
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                Color.black.opacity(0.4)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.close() }
+                    .accessibilityLabel("Close quick switcher")
+                    .accessibilityAddTraits(.isButton)
+                panel(listHeight: max(80, geo.size.height * 0.7 - Self.chromeAllowance))
+                    .frame(width: min(640, geo.size.width * 0.92))
+                    .padding(.top, geo.size.height * 0.15)
+            }
+        }
+        .background(WindowReader { keys.window = $0 })
+        .onAppear {
+            keys.install(model)
+            focused = true
+        }
+        .onDisappear {
+            keys.remove()
+            model.close()
+        }
+    }
+
+    /// Room for the search field, an error, the hint and the padding around the list.
+    private static let chromeAllowance: CGFloat = 130
+
+    private func panel(listHeight: CGFloat) -> some View {
+        let rows = model.state.rows
+        let active = model.state.activeIndex(count: rows.count)
+        return VStack(alignment: .leading, spacing: 12) {
+            TextField("Search workspaces, reviews, PRs and views…", text: $model.state.query)
+                .textFieldStyle(.roundedBorder)
+                .font(.title3)
+                .focused($focused)
+                .accessibilityLabel("Search workspaces, reviews, PRs and views")
+            if let error = model.error {
+                Text("Some workspaces couldn't be loaded: \(error)").font(.caption).foregroundStyle(.orange)
+            }
+            if rows.isEmpty {
+                Text(model.state.loading ? "Loading…" : "Nothing matches that.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+            } else {
+                ScrollViewReader { scroll in
+                    FittedScrollView(maxHeight: listHeight) {
+                        VStack(spacing: 2) {
+                            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                                QuickSwitchRow(row: row, active: index == active) { model.choose(row) }
+                                    .onContinuousHover { phase in
+                                        if case .active = phase { model.pointerMoved(over: index) }
+                                    }
+                            }
+                        }
+                    }
+                    .onChange(of: rows[active].id) { _, id in scroll.scrollTo(id) }
+                }
+            }
+            Text("↑↓ to move · Enter to open · Esc to close").font(.caption).foregroundStyle(.tertiary)
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
+        .shadow(radius: 20)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Quick switcher")
+    }
+}
+
+private struct QuickSwitchRow: View {
+    let row: SwitchItem
+    let active: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 12) {
+                Text(row.label).font(.caption).foregroundStyle(.secondary).frame(width: 72, alignment: .leading)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(row.title).lineLimit(1)
+                    if !row.subtitle.isEmpty {
+                        Text(row.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(active ? AnyShapeStyle(Color.accentColor.opacity(0.2)) : AnyShapeStyle(.clear),
+                        in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// The switcher's keys, watched before the search field sees them, since the
+/// field would take the arrows and Return for itself.
+@MainActor
+private final class QuickSwitchKeys {
+    weak var window: NSWindow?
+    private var monitor: Any?
+
+    func install(_ model: QuickSwitchModel) {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak model] event in
+            MainActor.assumeIsolated {
+                guard let self, let model else { return false }
+                return self.handle(event, model)
+            } ? nil : event
+        }
+    }
+
+    func remove() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    private func handle(_ event: NSEvent, _ model: QuickSwitchModel) -> Bool {
+        guard let window, event.window === window, window.attachedSheet == nil,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              // Text an input method is still composing gets the key instead.
+              (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        return model.handle(keyCode: event.keyCode)
+    }
+}

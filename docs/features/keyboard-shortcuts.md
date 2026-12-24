@@ -129,7 +129,8 @@ first row is always the one you were on before it. Press **Cmd+K** then
 | Esc or Cmd+K | Close |
 
 The recent list is kept in this browser or app window, not on the server, so
-another device has its own.
+another device has its own. The [native Mac app](../native-macos.md) has the
+same switcher, with a recent list per server.
 
 ## Clipboard palette
 
