@@ -118,6 +118,14 @@ const { useVoice } = await import("./useVoice");
 
 type Voice = ReturnType<typeof useVoice>;
 
+interface SurfaceProps {
+  streaming: string;
+  busy: boolean;
+  sendingNext?: boolean;
+  conversation?: number;
+  visible?: boolean;
+}
+
 interface Harness {
   /** The hook's result as of the latest render. */
   voice: Voice;
@@ -128,7 +136,7 @@ interface Harness {
   commits: { id: number; voice: Voice }[];
   sent: { text: string; source: string }[];
   /** Renders with new props and waits for that render's effects to run. */
-  rerender: (props: { streaming: string; busy: boolean; visible?: boolean }) => Promise<void>;
+  rerender: (props: SurfaceProps) => Promise<void>;
   unmount: () => void;
 }
 
@@ -205,13 +213,10 @@ async function mountVoice(initial = { streaming: "", busy: false }): Promise<Har
     id,
     streaming,
     busy,
+    sendingNext = false,
+    conversation = 0,
     visible = true,
-  }: {
-    id: number;
-    streaming: string;
-    busy: boolean;
-    visible?: boolean;
-  }) {
+  }: SurfaceProps & { id: number }) {
     const voice = useVoice({
       send: (text, options) => {
         if (sendError) {
@@ -224,6 +229,8 @@ async function mountVoice(initial = { streaming: "", busy: false }): Promise<Har
       },
       streaming,
       busy,
+      sendingNext,
+      conversation,
       visible,
       io,
     });
@@ -316,6 +323,9 @@ const configured: VoiceConfig = {
   ttsProvider: "custom:local",
   ttsModel: "soprano",
 };
+
+const REPLY = "The build is green and the deploy finished a couple of minutes ago. ";
+const NEXT_REPLY = "Done, the logs from the failed run are attached to the incident ticket. ";
 
 describe("useVoice", () => {
   /** Starts push-to-talk and ends the utterance once the recorder is running. */
@@ -504,6 +514,131 @@ describe("useVoice", () => {
     expect(spoken).toHaveLength(1);
   });
 
+  it("keeps a reply that starts during a recording silent to its end", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    active.voice.startListening();
+    await waitFor(() => deliverUtterance !== null, "the recorder to start");
+
+    // A typed message's reply, or a scheduled one.
+    await active.rerender({ streaming: "", busy: true });
+    await active.rerender({ streaming: REPLY, busy: true });
+    deliverUtterance?.();
+    await waitFor(() => active?.voice.recording === false, "the recording to end");
+    await active.rerender({ streaming: `${REPLY}${NEXT_REPLY}`, busy: true });
+    await active.rerender({ streaming: "", busy: false });
+    expect(spoken).toEqual([]);
+
+    await active.rerender({ streaming: "", busy: true });
+    await active.rerender({ streaming: NEXT_REPLY, busy: true });
+    expect(spoken).toEqual([NEXT_REPLY.trim()]);
+  });
+
+  it("keeps a reply silent when its first text arrives as it starts", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    active.voice.startListening();
+    await active.rerender({ streaming: REPLY, busy: true });
+    expect(spoken).toEqual([]);
+  });
+
+  it("stops a reply being spoken when a recording starts", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    await active.rerender({ streaming: REPLY, busy: true });
+    await waitFor(() => playing.length === 1, "the reply to start playing");
+
+    active.voice.startListening();
+    expect(playing[0]?.aborted).toBe(true);
+    await active.rerender({ streaming: `${REPLY}${NEXT_REPLY}`, busy: true });
+    expect(spoken).toHaveLength(1);
+  });
+
+  it("speaks the next reply after a microphone that couldn't open", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: () => Promise.reject(new Error("Permission denied")) },
+    });
+    active.voice.startListening();
+    await waitFor(() => /Permission denied/.test(active?.voice.error ?? ""), "the mic error");
+
+    await active.rerender({ streaming: "", busy: true });
+    await active.rerender({ streaming: REPLY, busy: true });
+    expect(spoken).toEqual([REPLY.trim()]);
+  });
+
+  it("holds a message recorded while a reply runs or an approval waits, and sends it after", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    // The surface stays busy while one of its calls waits for an approval.
+    await active.rerender({ streaming: "", busy: true });
+
+    transcriptResult = "yes";
+    await speakUtterance(active);
+    await waitFor(() => active?.voice.queued === 1, "the message to be held");
+    expect(active.sent).toEqual([]);
+
+    await active.rerender({ streaming: "", busy: false });
+    expect(active.sent).toEqual([{ text: "yes", source: "voice" }]);
+    await waitFor(() => active?.voice.queued === 0, "the held message to clear");
+  });
+
+  it("takes back a held message on cancel", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    await active.rerender({ streaming: "", busy: true });
+    await speakUtterance(active);
+    await waitFor(() => active?.voice.queued === 1, "the message to be held");
+
+    active.voice.cancel();
+    await waitFor(() => active?.voice.queued === 0, "the held message to drop");
+    await active.rerender({ streaming: "", busy: false });
+    expect(active.sent).toEqual([]);
+  });
+
+  it("drops a held message when the surface moves to another conversation", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    await active.rerender({ streaming: "", busy: true });
+    await speakUtterance(active);
+    await waitFor(() => active?.voice.queued === 1, "the message to be held");
+
+    // Leaving the chat ends its reply too.
+    await active.rerender({ streaming: "", busy: false, conversation: 1 });
+    await waitFor(() => active?.voice.queued === 0, "the held message to drop");
+    expect(active.sent).toEqual([]);
+    expect(active.voice.error).toBeNull();
+  });
+
+  it("waits for the surface's own queued message before sending a held one", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    await active.rerender({ streaming: "", busy: true, sendingNext: true });
+    await speakUtterance(active);
+    await waitFor(() => active?.voice.queued === 1, "the message to be held");
+
+    await active.rerender({ streaming: "", busy: false, sendingNext: true });
+    expect(active.sent).toEqual([]);
+    await active.rerender({ streaming: "", busy: true });
+    expect(active.sent).toEqual([]);
+    await active.rerender({ streaming: "", busy: false });
+    expect(active.sent).toHaveLength(1);
+  });
+
+  it("sends a new recording while a cancelled transcription never answers", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    transcribeGates.push(deferred<string>().promise);
+    await speakUtterance(active);
+    await waitFor(() => transcribeCalls === 1, "transcription to start");
+    active.voice.cancel();
+
+    await speakUtterance(active);
+    await waitFor(() => active?.sent.length === 1, "the new recording to be sent");
+  });
+
   it("shows the push-to-talk microphone's level", async () => {
     storedConfig = { ...configured };
     active = await mountVoice();
@@ -632,6 +767,8 @@ describe("useVoice in continuous mode", () => {
 
     detector?.onSpeechStart();
     expect(playing[0]?.aborted).toBe(true);
+    transcriptResult = "";
+    detector?.onTurn(turnAudio());
 
     // The rest of the reply that was cut off isn't spoken either.
     await active.rerender({
@@ -666,11 +803,40 @@ describe("useVoice in continuous mode", () => {
     expect(spoken).toEqual([]);
   });
 
+  it("keeps a reply that starts while the user is mid-speech silent to its end", async () => {
+    active = await listening();
+    detector?.onSpeechStart();
+    await active.rerender({ streaming: "", busy: true });
+    detector?.onTurn(turnAudio());
+    await waitFor(() => active?.voice.queued === 1, "the turn to be held");
+    await active.rerender({ streaming: REPLY, busy: true });
+    expect(spoken).toEqual([]);
+
+    // The reply to the held turn starts with nobody talking.
+    await active.rerender({ streaming: "", busy: false });
+    await active.rerender({ streaming: "", busy: true });
+    await active.rerender({ streaming: NEXT_REPLY, busy: true });
+    expect(spoken).toEqual([NEXT_REPLY.trim()]);
+  });
+
+  it("speaks a reply that starts after the mic closed mid-turn", async () => {
+    active = await listening();
+    detector?.onSpeechStart();
+    active.voice.stopListening();
+    await waitFor(() => active?.voice.recording === false, "the mic to close");
+
+    await active.rerender({ streaming: "", busy: true });
+    await active.rerender({ streaming: REPLY, busy: true });
+    expect(spoken).toEqual([REPLY.trim()]);
+  });
+
   it("speaks the next reply after cutting in on a turn that ended with no text", async () => {
     active = await listening();
     expect(detector).not.toBeNull();
     await active.rerender({ streaming: "", busy: true });
     (detector as TurnStreamHandlers).onSpeechStart();
+    transcriptResult = "";
+    (detector as TurnStreamHandlers).onTurn(turnAudio());
     // The turn errors or is stopped before any reply text arrives.
     await active.rerender({ streaming: "", busy: false });
 

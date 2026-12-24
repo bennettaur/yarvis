@@ -95,11 +95,11 @@ export default function VoiceControls({
         </span>
       )}
 
-      {(recording || voice.starting || phase !== "idle") && (
+      {(recording || voice.starting || phase !== "idle" || voice.queued > 0) && (
         <button
           type="button"
           onClick={voice.cancel}
-          title="Stop listening or speaking and discard any recording in progress."
+          title="Stop listening or speaking, and discard any recording in progress and queued turns."
           className="rounded-md border border-zinc-700 px-2 py-1 text-xs hover:bg-zinc-800"
         >
           Stop

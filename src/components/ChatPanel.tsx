@@ -130,6 +130,8 @@ export default function ChatPanel({
     send,
     queued,
     queueHeld,
+    sendingNext,
+    conversation,
     enqueue,
     removeQueued,
     sendNextQueued,
@@ -161,7 +163,14 @@ export default function ChatPanel({
   });
 
   // Off screen behind another tab, or under the overlay.
-  const voice = useVoice({ send, streaming, busy, visible: active && !overlayOpen });
+  const voice = useVoice({
+    send,
+    streaming,
+    busy,
+    sendingNext,
+    conversation,
+    visible: active && !overlayOpen,
+  });
 
   useEffect(() => {
     onSessionChange?.(sessionId);

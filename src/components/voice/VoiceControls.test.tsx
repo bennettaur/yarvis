@@ -61,6 +61,10 @@ describe("VoiceControls", () => {
     expect((await render(voice({ phase: "speaking" }))).stop).toBeDefined();
   });
 
+  it("offers Stop while a turn is queued, so it can be taken back", async () => {
+    expect((await render(voice({ queued: 1 }))).stop).toBeDefined();
+  });
+
   it("enables the mic only once speech-to-text is set up", async () => {
     expect((await render(voice())).mic.disabled).toBe(false);
     expect((await render(voice({ ready: { stt: false, tts: true } }))).mic.disabled).toBe(true);

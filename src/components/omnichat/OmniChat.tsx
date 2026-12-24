@@ -58,6 +58,8 @@ export default function OmniChat({
     send,
     queued,
     queueHeld,
+    sendingNext,
+    conversation,
     enqueue,
     removeQueued,
     sendNextQueued,
@@ -89,7 +91,14 @@ export default function OmniChat({
   const [headsDownMode, setHeadsDownMode] = useState(false);
   // The overlay stays mounted while hidden, so `open` is what says it's on screen.
   // Heads-down mode hides the thread and the mic controls, so it counts as hidden.
-  const voice = useVoice({ send, streaming, busy, visible: open && !headsDownMode });
+  const voice = useVoice({
+    send,
+    streaming,
+    busy,
+    sendingNext,
+    conversation,
+    visible: open && !headsDownMode,
+  });
   const panelRef = useRef<HTMLDivElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const artifactPane = useArtifactPane();

@@ -106,6 +106,9 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   // queue then waits for the user: what they queued may not make sense after a
   // reply that never came.
   const [held, setHeld] = useState(false);
+  // Counts the threads this surface has left, so a host can drop what was meant
+  // for the last one. `sessionId` can't tell: a first message sets it too.
+  const [conversation, setConversation] = useState(0);
 
   // Lets the surface end a turn early. Aborting the fetch disconnects the SSE
   // stream, which the server reads as the client going away and uses to cancel
@@ -169,6 +172,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     setActivity([]);
     setApprovals([]);
     setError(null);
+    setConversation((n) => n + 1);
     // Queued messages were written for the thread being left.
     setQueued([]);
     setHeld(false);
@@ -552,10 +556,11 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   }, [queued, busy, send]);
 
   const queueHeld = held && !busy && queued.length > 0;
+  const sendingNext = !held && queued.length > 0;
   useEffect(() => {
-    if (busy || held || queued.length === 0) return;
+    if (busy || !sendingNext) return;
     sendNextQueued();
-  }, [busy, held, queued, sendNextQueued]);
+  }, [busy, sendingNext, sendNextQueued]);
 
   /**
    * Runs the last user message again. Used after a failure, where the reply is
@@ -608,6 +613,9 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     send,
     queued,
     queueHeld,
+    /** A queued message goes out as soon as the turn in flight ends. */
+    sendingNext,
+    conversation,
     enqueue,
     removeQueued,
     sendNextQueued,

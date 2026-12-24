@@ -4,8 +4,10 @@ import type { HealthResponse } from "../lib/api";
 import { MODEL_HINT, PROVIDER_HINT, SESSION_HINT } from "../lib/chatControlHints";
 import { EFFORT_HINT } from "../lib/effort";
 import { OmniChatOverlayProvider } from "../lib/omniChatOverlay";
+import type { TurnStreamHandlers } from "../lib/turnStream";
 import { useChatThread } from "../lib/useChatThread";
 import { REASONING_HINT } from "../lib/useReasoningPreference";
+import { type UseVoiceResult, useVoice, type VoiceIO } from "../lib/useVoice";
 import { DEFAULT_VOICE_CONFIG, type VoiceConfig } from "../lib/voiceConfig";
 import { resetChatApi, stubChatApi } from "../test/chatApi";
 import { mountForInteraction, textOf, waitFor } from "../test/render";
@@ -162,6 +164,32 @@ let thread: ReturnType<typeof useChatThread> | null = null;
 let screen: string | undefined;
 function ThreadHarness() {
   thread = useChatThread({ getContext: () => screen });
+  return null;
+}
+
+let voice: UseVoiceResult | null = null;
+/** Stands in for the turn detector: hands `voice` a finished turn. */
+let finishSpokenTurn: () => void = () => {};
+const spokenIO = {
+  loadConfig: async () => ({
+    ...DEFAULT_VOICE_CONFIG,
+    sttProvider: "custom:a",
+    sttModel: "stt",
+    continuous: true,
+  }),
+  startDetector: async () => ({ state: "running", log: [], error: null }),
+  openStream: async (_url: string, handlers: TurnStreamHandlers) => {
+    finishSpokenTurn = () => handlers.onTurn(new Blob(["pcm"]));
+    return { close: () => {} };
+  },
+  transcribe: async () => "spoken follow-up",
+} as unknown as VoiceIO;
+
+/** A thread with voice around it, as the chat surfaces have. */
+function SpokenThreadHarness() {
+  const chat = useChatThread({});
+  thread = chat;
+  voice = useVoice({ ...chat, visible: true, io: spokenIO });
   return null;
 }
 
@@ -871,6 +899,46 @@ describe("useChatThread", () => {
     await thread?.newChat();
     await settle();
     expect(thread?.queued).toEqual([]);
+    expect(sent).toHaveLength(1);
+  });
+
+  /** Starts a turn that waits on a gate, then holds a spoken message behind it. */
+  async function speakDuringTurn() {
+    scripted = [{ type: "gate" }, { type: "delta", text: "a reply" }, { type: "done" }];
+    const mounted = await mountForInteraction(createElement(SpokenThreadHarness));
+    unmount = mounted.unmount;
+    await waitFor(() => thread?.model !== "" && voice?.ready.stt === true, "chat and voice setup");
+    voice?.startListening();
+    await waitFor(() => voice?.recording === true, "the mic to open");
+    void thread?.send("first question");
+    await waitFor(() => gates.length === 1, "the first turn to start");
+    finishSpokenTurn();
+    await waitFor(() => voice?.queued === 1, "the spoken message to be held");
+  }
+
+  it("sends a typed and a spoken message queued in one reply as separate turns", async () => {
+    await speakDuringTurn();
+    thread?.enqueue("typed follow-up");
+    await waitFor(() => thread?.queued.length === 1, "the typed message to queue");
+
+    gates.shift()?.();
+    await waitFor(() => gates.length > 0, "the next turn to start");
+    expect(sent.map((body) => body.message)).toEqual(["first question", "typed follow-up"]);
+    expect(voice?.queued).toBe(1);
+
+    gates.shift()?.();
+    await waitFor(() => sent.length === 3 && gates.length === 1, "the spoken turn to start");
+    expect(sent[2]?.message).toBe("spoken follow-up");
+    gates.shift()?.();
+    await waitFor(() => thread?.busy === false, "the last turn to finish");
+  });
+
+  it("drops a held spoken message when the user starts a new chat", async () => {
+    await speakDuringTurn();
+    await thread?.newChat();
+    await waitFor(() => voice?.queued === 0, "the held message to drop");
+    gates.shift()?.();
+    await waitFor(() => thread?.busy === false, "the old chat's turn to end");
     expect(sent).toHaveLength(1);
   });
 
