@@ -29,7 +29,8 @@ A PR's header here has **Open in review workspace** to move it there.
    matched to its job: Opus at high effort for risk and malicious intent,
    which feed the merge gate, and for the optional
    [second opinion](review-workspaces.md#second-opinion); Haiku at low effort for comment quality and
-   observability; Sonnet at medium effort for the rest.
+   observability; Sonnet at high effort for security and bugs; Sonnet at
+   medium effort for the rest.
 3. To start a workspace from a PR, register its repo under **Settings →
    Repositories**. See [Workspaces](workspaces.md).
 
@@ -304,7 +305,7 @@ the background, and the attention bell tells you when they're done.
   after another, starting the next only when the last one's checks have
   ended, so a dozen agent runs per PR don't all start at once. You can name a
   preset: **quick** (summary, change map and risk), **security** (claims,
-  risk, malicious intent and tests), **standard** (the default: every check
+  risk, malicious intent, security and tests), **standard** (the default: every check
   but the flow diagram, the second opinion and the repo's own checks) or
   **full** (every check but the second opinion, which needs the others
   finished first; the repo's own checks are included where the repo's settings

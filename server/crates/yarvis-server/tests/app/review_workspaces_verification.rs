@@ -101,6 +101,7 @@ fn report() -> Value {
         },
         "risk": { "level": "low", "clientImpact": "None: internal only.", "mitigations": [], "concerns": [] },
         "malice": pass(),
+        "security": pass(),
         // The same problem from two checks: the server keeps the first section's (tests).
         "tests": { "status": "issues", "findings": [at("b is never read, and untested", 2)] },
         "complexity": pass(),

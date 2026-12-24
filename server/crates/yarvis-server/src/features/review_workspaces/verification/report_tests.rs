@@ -45,6 +45,7 @@ fn report_with(overrides: Value) -> Value {
         "claims": { "items": [], "gaps": [] },
         "risk": { "level": "low", "clientImpact": "None: internal only.", "mitigations": [], "concerns": [] },
         "malice": pass(),
+        "security": pass(),
         "tests": pass(),
         "complexity": pass(),
         "performance": pass(),
@@ -1829,6 +1830,26 @@ fn the_second_opinion_never_replaces_what_another_check_said() {
     let concern = &deduped["risk"]["concerns"][0];
     assert_eq!(concern["detail"], "Every login waits.");
     assert!(concern.get("alsoIn").is_none());
+}
+
+#[test]
+fn keeps_a_security_hole_as_a_finding_that_holds_the_pr_not_as_a_risk_concern() {
+    let hole = || {
+        at(
+            "Email text reaches the agent prompt unfenced",
+            10,
+            "src/a.ts",
+        )
+    };
+    let Value::Object(report) = report_with(json!({
+        "security": issues(vec![hole()]),
+        "risk": { "level": "low", "clientImpact": "", "mitigations": [], "concerns": [hole()] },
+    })) else {
+        unreachable!()
+    };
+    let deduped = cross_check(&report, &mut ReportAudit::default());
+    assert_eq!(titles(&deduped, "security").len(), 1);
+    assert_eq!(deduped["risk"]["concerns"], json!([]));
 }
 
 #[test]

@@ -35,12 +35,13 @@ use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
 mod views;
 
 /// The verification report's sections, in report order.
-const REPORT_SECTIONS: [&str; 17] = [
+const REPORT_SECTIONS: [&str; 18] = [
     "summary",
     "changeMap",
     "claims",
     "risk",
     "malice",
+    "security",
     "bugs",
     "tests",
     "performance",
@@ -862,6 +863,17 @@ async fn archive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repo_can_pick_every_check_but_the_second_opinion() {
+        use crate::features::review_workspaces::verification::{REPORT_SECTIONS, ReportSection};
+        let every: Vec<String> = REPORT_SECTIONS
+            .into_iter()
+            .filter(|s| *s != ReportSection::SecondOpinion)
+            .map(|s| s.as_str().to_string())
+            .collect();
+        assert_eq!(verification_checks(every.clone()).unwrap(), every);
+    }
 
     #[test]
     fn verification_checks_keep_report_order_and_drop_repeats() {

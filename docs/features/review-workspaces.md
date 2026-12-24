@@ -264,7 +264,8 @@ theme:
   tests, so it starts from its own tab, where you agree to that: its row shows
   the latest pass's verdict and **Open** takes you there. The
   [second opinion](#second-opinion) is here too once you turn it on.
-- **Risk and impact**: the risk score and the malicious-intent check.
+- **Risk and impact**: the risk score, the malicious-intent check and the
+  security check.
 - **Maintainability**: complexity, code quality, comment quality,
   improvements, and whether there is a simpler way to do what the PR does.
 - **This repo's own checks**: repo verification and playbook verification
@@ -387,7 +388,7 @@ under the questions a review answers:
 1. **What is it trying to do?** The summary, the must-read files and the
    change map.
 2. **Does it do what it claims?** The claims.
-3. **Is it safe to ship?** Risk, test quality, bugs, performance,
+3. **Is it safe to ship?** Risk, security, test quality, bugs, performance,
    observability, and what the second opinion found the others missed.
 4. **Anything malicious or unrelated?** The malicious-intent check, and the
    change map's outliers.
@@ -467,6 +468,12 @@ file and line in the report opens the diff there.
   judges each one, and the report lists them under the check whatever it
   decided, so you can confirm them yourself. It lists the 40 most telling and
   counts the rest. Most tripwires are harmless.
+- **Security** looks for holes the change opens without meaning to. It follows
+  untrusted input and sensitive data through the code to where they end up: a
+  missing access check, injection, an email or web page reaching a model's
+  prompt unmarked, a guard that lets things through, or personal data in logs,
+  traces or files. Each finding names who can do what. Unlike a risk concern,
+  a high one means changes are needed and a medium one holds the approval.
 - **Observability** looks for errors that are swallowed, logging at the wrong
   level (errors for failures someone must look at, warnings for things that
   matter when they pile up), logging that is too noisy or missing where a
@@ -529,8 +536,8 @@ there isn't one. See
 The report shows only the checks that have a result. When two sections found
 the same problem in results for the same head, it is shown once. Check
 findings, unfinished work and risk concerns are all compared. The problem
-stays under the first of: malicious intent, bugs, unfinished work, the other
-checks in report order, then risk. Risk comes last because the suggested
+stays under the first of: malicious intent, security, bugs, unfinished work, the
+other checks in report order, then risk. Risk comes last because the suggested
 decision counts findings by severity but not risk concerns, so folding a
 finding into a concern would stop it holding the PR. It is marked **also
 reported by** with the other sections, and keeps the highest severity any of
@@ -1191,7 +1198,8 @@ PR, it:
    `maxConcurrentVerifications` in the `reviewPrep` section of
    `~/.yarvis/settings.json` (see [Configuration](../configuration.md)).
    - A **small** PR (20 changed lines or fewer in at most 2 files, and no
-     binary files) gets only the summary, risk and malicious-intent checks,
+     binary files) gets only the summary, risk, malicious-intent and
+     security checks,
      plus the repo's own checks if you turned them on for it, since reading it
      is quicker than waiting for more. The bug-hunting and improvement checks
      are left out of a small PR; normal and big PRs get them with the repo's

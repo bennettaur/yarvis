@@ -92,8 +92,9 @@ pub struct ReadVolume {
 
 /// The verification checks that read every patch, by their subagent type, in
 /// the order their gaps are listed.
-pub const LANE_CHECKS: [(&str, &str); 9] = [
+pub const LANE_CHECKS: [(&str, &str); 10] = [
     ("yarvis-review:risk-reviewer", "Risk"),
+    ("yarvis-review:security-reviewer", "Security"),
     ("yarvis-review:test-reviewer", "Test quality"),
     ("yarvis-review:complexity-reviewer", "Complexity"),
     ("yarvis-review:performance-reviewer", "Performance"),
@@ -968,8 +969,9 @@ mod tests {
         assert_eq!(gaps["Risk"], everything);
         // A lane per check that reads every patch, the bug and improvement hunts included.
         assert_eq!(gaps["Bugs"], everything);
+        assert_eq!(gaps["Security"], everything);
         assert_eq!(gaps["Improvements"], everything);
-        assert_eq!(gaps.len(), 9);
+        assert_eq!(gaps.len(), 10);
         // A check the run wasn't asked for has no lane to miss.
         let picked: HashSet<String> = [
             "yarvis-review:test-reviewer",

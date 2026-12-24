@@ -69,6 +69,7 @@ fn report() -> Value {
         "performance": pass,
         "comments": pass,
         "malice": pass,
+        "security": pass,
         "observability": pass,
         "bugs": pass,
         "improvements": pass,

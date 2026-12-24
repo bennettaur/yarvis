@@ -46,7 +46,7 @@ result (bugs); complexity,
 over-abstraction and duplicating an existing helper (complexity); code
 comments (comments); logging, and a failure nobody can see because it was
 caught with no log or result (observability); input reaching a query, shell,
-file path or HTML (risk). Also not quality: formatting and lint the tools
+file path or HTML (security). Also not quality: formatting and lint the tools
 enforce, personal preference, and code the PR didn't touch.
 
 ## Output rules

@@ -417,6 +417,7 @@ type Question = keyof typeof QUESTIONS;
 /** Which question each check helps answer. */
 const CHECK_QUESTION: Record<VerificationCheckKey, Question> = {
   malice: "unrelated",
+  security: "safety",
   tests: "safety",
   bugs: "safety",
   performance: "safety",
@@ -432,6 +433,8 @@ const CHECK_QUESTION: Record<VerificationCheckKey, Question> = {
 
 const CHECK_PURPOSE: Record<VerificationCheckKey, string> = {
   malice: "Hidden behaviour: backdoors, data sent out, weakened checks, tampered tests.",
+  security:
+    "Holes the change opens without meaning to: missing access checks, injection, untrusted text reaching a model, and sensitive data in logs or traces.",
   tests: "Whether the tests would catch a mistake in this change.",
   performance: "Slow paths, repeated work, or growth with no bound.",
   observability: "Whether a failure here would show up in logs or metrics.",
