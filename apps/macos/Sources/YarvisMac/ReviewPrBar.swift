@@ -163,6 +163,11 @@ struct ReviewPrActionsRow: View {
             if let error = bar.workspaceError { Text(error).font(.caption).foregroundStyle(.red) }
         }
         .task(id: pr.ref.key) { await bar.loadSigningPage() }
+        .onChange(of: bar.canReadKeys) { _, _ in Task { await bar.loadSigningPage() } }
+        // Keys are added and revoked in the browser too.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await bar.loadSigningPage() }
+        }
         .sheet(item: $bar.pendingMerge) { pending in
             let ask = mergeConfirmation(pending.op, method: pending.method, pr: prLabel(pr.ref),
                                         baseRef: detail?.baseRef ?? "", head: pending.head)

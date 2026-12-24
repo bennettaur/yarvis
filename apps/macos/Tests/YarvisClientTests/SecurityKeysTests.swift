@@ -96,18 +96,33 @@ private let head = String(repeating: "a", count: 40)
             == url("http://localhost:7878"))
     }
 
+    @Test func aLocalhostKeyFromAnotherPortIsNotThisServer() {
+        let origins = ["http://localhost:1420", "http://localhost:7878"]
+        for server in ["http://localhost:7878", "http://127.0.0.1:7878", "http://127.0.0.2:7878"] {
+            #expect(SecurityKeyRules.signingPage(origins: origins, server: url(server)) == url("http://localhost:7878"))
+        }
+        #expect(SecurityKeyRules.signingPage(origins: ["http://localhost:1420"], server: url("http://localhost:7878"))
+            == nil)
+    }
+
+    @Test func prefersHttpsWhenNoKeyWorksOnTheAppsOwnAddress() {
+        let origins = ["http://localhost:7878", "https://other.example.com"]
+        #expect(SecurityKeyRules.signingPage(origins: origins, server: url("http://127.0.0.2:7878"))
+            == url("https://other.example.com"))
+    }
+
     @Test func noUsableKeyMeansNoPage() {
         #expect(SecurityKeyRules.signingPage(origins: [], server: base) == nil)
         #expect(SecurityKeyRules.signingPage(origins: ["http://plain.example.com", "file:///x"], server: base) == nil)
     }
 }
 
-@Suite struct SignedApprovalButtonTests {
+@Suite struct SignedApprovalStateTests {
     private let ref = PrRef.github(owner: "acme", repo: "web", number: 1)
 
     private func button(_ ref: PrRef, _ status: PrUiStatus = .awaitingReview, page: URL? = base,
-                        head: String? = head, refusal: String? = nil) -> SignedApprovalButton {
-        signedApprovalButton(ref, status: status, page: page, head: head, refusal: refusal)
+                        head: String? = head, refusal: String? = nil) -> SignedApprovalState {
+        signedApprovalState(ref, status: status, page: page, head: head, refusal: refusal)
     }
 
     @Test func isReadyOnAnOpenGithubPr() {
@@ -142,17 +157,124 @@ private let head = String(repeating: "a", count: 40)
     }
 
     @Test func changesAfterTheRestOfTheSave() {
-        #expect(change(repo(required: false), to: true) == .init(required: true, first: false))
-        #expect(change(repo(required: true), to: false) == .init(required: false, first: false))
+        #expect(change(repo(required: false), to: true) == .init(required: true, beforeRepoUpdate: false))
+        #expect(change(repo(required: true), to: false) == .init(required: false, beforeRepoUpdate: false))
     }
 
     @Test func turnsOffFirstWhenTheCloneUrlChanges() {
-        #expect(change(repo(required: true), to: false, cloneUrl: "v") == .init(required: false, first: true))
-        #expect(change(repo(required: false), to: true, cloneUrl: "v") == .init(required: true, first: false))
+        #expect(change(repo(required: true), to: false, cloneUrl: "v") == .init(required: false, beforeRepoUpdate: true))
+        #expect(change(repo(required: false), to: true, cloneUrl: "v") == .init(required: true, beforeRepoUpdate: false))
     }
 
     @Test func leavesAnUntouchedRequirementAlone() {
         #expect(change(repo(required: true), to: true, cloneUrl: "v") == nil)
         #expect(change(repo(required: true, identity: "user"), to: false) == nil)
+    }
+
+    @Test func anOldDraftNeverUndoesAChangeMadeElsewhere() {
+        let d = ReposRules.Draft(repo(required: false))
+        #expect(ReposRules.signingChange(d, saved: repo(required: true), cloneUrl: "u") == nil)
+        #expect(ReposRules.signingChange(d, saved: repo(required: true), cloneUrl: "v") == nil)
+    }
+
+    @Test func rebasingKeepsTheUsersEditAndFollowsTheServerOtherwise() {
+        var untouched = ReposRules.Draft(repo(required: false))
+        untouched.rebaseSigning(on: repo(required: true))
+        #expect(untouched.requireSignedApproval && !untouched.signingEdited)
+
+        var edited = ReposRules.Draft(repo(required: true))
+        edited.requireSignedApproval = false
+        edited.rebaseSigning(on: repo(required: true))
+        #expect(!edited.requireSignedApproval && edited.signingEdited)
+    }
+}
+
+/// Answers a repo save, failing the PATCH while `failing` is set.
+private final class RepoServer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _failing: Bool
+
+    init(failing: Bool) { _failing = failing }
+
+    var failing: Bool {
+        get { lock.withLock { _failing } }
+        set { lock.withLock { _failing = newValue } }
+    }
+
+    func client() -> (YarvisClient, String) {
+        let (session, id) = StubProtocol.session { [self] req, _ in
+            req.httpMethod == "PATCH" && failing ? (400, json(#"{"error":"bad clone URL"}"#)) : (200, json("{}"))
+        }
+        return (YarvisClient(baseURL: base, token: "tok", session: session), id)
+    }
+}
+
+@Suite struct RepoSaveTests {
+    private let saved = Repo(id: "r", name: "n", owner: "o", repo: "r", cloneUrl: "u", githubIdentity: "app",
+                             requireSignedApproval: true)
+
+    private func methods(_ id: String) -> [String] { StubProtocol.recorded(id).map { $0.0.httpMethod ?? "" } }
+
+    private func save(_ c: YarvisClient, _ d: ReposRules.Draft, saved: Repo) async throws {
+        let input = try ReposRules.input(d).get()
+        try await c.updateRepo(id: "r", input,
+                               signing: ReposRules.signingChange(d, saved: saved, cloneUrl: input.cloneUrl)) { _ in nil }
+    }
+
+    @Test func sendsTheRequirementLast() async throws {
+        let (c, id) = RepoServer(failing: false).client()
+        var d = ReposRules.Draft(saved)
+        d.requireSignedApproval = false
+        try await save(c, d, saved: saved)
+        #expect(methods(id) == ["PATCH", "PUT"])
+    }
+
+    @Test func sendsOnlyTheRepoWhenTheRequirementIsUntouched() async throws {
+        let (c, id) = RepoServer(failing: false).client()
+        try await save(c, ReposRules.Draft(saved), saved: saved)
+        #expect(methods(id) == ["PATCH"])
+    }
+
+    @Test func aFailedUpdateLeavesTheRequirementAlone() async throws {
+        let (c, id) = RepoServer(failing: true).client()
+        var d = ReposRules.Draft(saved)
+        d.requireSignedApproval = false
+        await #expect(throws: YarvisError.http(status: 400, error: "bad clone URL", detail: nil)) {
+            try await save(c, d, saved: saved)
+        }
+        #expect(methods(id) == ["PATCH"])
+    }
+
+    @Test func aRefusedCodeStopsAnOffFirstSaveBeforeTheUpdate() async throws {
+        let (session, id) = StubProtocol.session { _, _ in (403, json(#"{"error":"reauth_required"}"#)) }
+        let c = YarvisClient(baseURL: base, token: "tok", session: session)
+        var d = ReposRules.Draft(saved)
+        d.requireSignedApproval = false
+        d.cloneUrl = "v"
+        await #expect(throws: YarvisError.reauthRequired) { try await save(c, d, saved: saved) }
+        #expect(methods(id) == ["PUT"])
+    }
+
+    @Test func aFailedOffFirstSaveSaysSigningIsOffAndRetriesOnlyTheUpdate() async throws {
+        let server = RepoServer(failing: true)
+        let (c, id) = server.client()
+        var d = ReposRules.Draft(saved)
+        d.requireSignedApproval = false
+        d.cloneUrl = "v"
+        do {
+            try await save(c, d, saved: saved)
+            Issue.record("expected the update to fail")
+        } catch {
+            #expect(error.localizedDescription
+                == "Require a signed approval is now off for this repo, but the rest wasn't saved: bad clone URL")
+        }
+        #expect(methods(id) == ["PUT", "PATCH"])
+
+        var refreshed = saved
+        refreshed.requireSignedApproval = false
+        d.rebaseSigning(on: refreshed)
+        server.failing = false
+        try await save(c, d, saved: refreshed)
+        #expect(methods(id) == ["PUT", "PATCH", "PATCH"])
     }
 }

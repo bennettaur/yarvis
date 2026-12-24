@@ -3,7 +3,8 @@ import SwiftUI
 import YarvisClient
 
 /// Approves a PR with a security key, in the browser. It never marks the PR
-/// approved itself: coming back to the app reads the PR from the server again.
+/// approved itself: each return to the app reads the PR from the server again,
+/// until the sheet is closed.
 struct SignedApproveButton: View {
     let pr: any PrProviderSource
     let bar: ReviewPrBarModel
@@ -23,8 +24,8 @@ struct SignedApproveButton: View {
         // A container that stays put, so the sheet and the re-read survive the
         // button hiding.
         HStack(spacing: 0) {
-            switch signedApprovalButton(pr.ref, status: status, page: bar.signingPage, head: pr.mergePin.head,
-                                        refusal: pr.mergePin.refusal) {
+            switch signedApprovalState(pr.ref, status: status, page: bar.signingPage, head: pr.mergePin.head,
+                                       refusal: pr.mergePin.refusal) {
             case .hidden:
                 EmptyView()
             case .disabled(let reason):
@@ -36,12 +37,11 @@ struct SignedApproveButton: View {
                         + "the base branch's rules allow")
             }
         }
-        .sheet(item: $signing) { signing in
-            SignInBrowserSheet(ref: pr.ref, page: signing.page, head: signing.head) { openedBrowser = true }
+        .sheet(item: $signing, onDismiss: { openedBrowser = false }) { signing in
+            SignInBrowserSheet(ref: pr.ref, page: signing.page, head: signing.head, opened: $openedBrowser)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard openedBrowser else { return }
-            openedBrowser = false
             pr.loadDetail(force: true)
             pr.loadStack(force: true)
             pr.invalidateLastReview()
@@ -53,7 +53,7 @@ private struct SignInBrowserSheet: View {
     let ref: PrRef
     let page: URL
     let head: String
-    let onOpen: () -> Void
+    @Binding var opened: Bool
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -68,22 +68,26 @@ private struct SignInBrowserSheet: View {
                     if let link = ref.webURL { CopyButton(text: link.absoluteString, help: "Copy the PR's link") }
                 }
             }
-            LabeledContent("Commit") { Text(head).font(.caption.monospaced()).textSelection(.enabled) }
+            LabeledContent("Commit") {
+                HStack(spacing: 4) {
+                    Text(head).font(.caption.monospaced()).textSelection(.enabled)
+                    CopyButton(text: head, help: "Copy the commit's SHA")
+                }
+            }
             Text("There, paste the PR's link into the box on the PRs page, check the commit is this one, and click "
                 + "Approve with key.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Open in browser") {
-                    onOpen()
+                    opened = true
                     openWebLink(page)
-                    dismiss()
                 }
+                Button(opened ? "Done" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 500)
     }
 }

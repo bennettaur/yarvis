@@ -491,6 +491,20 @@ public enum ReposRules {
         /// Only a repo that builds as the yarvis GitHub App can require signatures.
         public var buildsAsApp = false
         public var requireSignedApproval = false
+        /// The server's value the user's choice started from. Another device
+        /// can change it while the form is open, so only a difference from
+        /// this counts as the user's edit.
+        private var openedRequireSignedApproval = false
+
+        var signingEdited: Bool { requireSignedApproval != openedRequireSignedApproval }
+
+        /// Starts the choice from the repo as just read, after a save that
+        /// may have partly gone through. The user's own edit is kept.
+        public mutating func rebaseSigning(on r: Repo) {
+            let current = r.requireSignedApproval ?? false
+            if !signingEdited { requireSignedApproval = current }
+            openedRequireSignedApproval = current
+        }
 
         public init() {}
 
@@ -509,6 +523,7 @@ public enum ReposRules {
             verificationChecks = r.verificationChecks
             buildsAsApp = r.githubIdentity == "app"
             requireSignedApproval = r.requireSignedApproval ?? false
+            openedRequireSignedApproval = requireSignedApproval
         }
     }
 
@@ -516,16 +531,17 @@ public enum ReposRules {
     public struct SigningChange: Sendable, Equatable {
         public var required: Bool
         /// Sent before the rest of the repo rather than after it.
-        public var first: Bool
+        public var beforeRepoUpdate: Bool
     }
 
-    /// What Save does to the requirement, or nil to leave it alone. It changes
-    /// last, so a failed save keeps it, except that the server refuses a new
-    /// clone URL while signatures are required, so turning it off then goes first.
+    /// What Save does to the requirement, or nil when the user left it alone.
+    /// It changes last, so a failed save keeps it, except that the server
+    /// refuses a new clone URL while signatures are required, so turning it
+    /// off then goes first.
     public static func signingChange(_ d: Draft, saved: Repo?, cloneUrl: String) -> SigningChange? {
-        guard d.buildsAsApp, d.requireSignedApproval != (saved?.requireSignedApproval ?? false) else { return nil }
+        guard d.buildsAsApp, d.signingEdited else { return nil }
         return SigningChange(required: d.requireSignedApproval,
-                             first: !d.requireSignedApproval && cloneUrl != saved?.cloneUrl)
+                             beforeRepoUpdate: !d.requireSignedApproval && cloneUrl != saved?.cloneUrl)
     }
 
     /// What Save sends, or the web's refusal.

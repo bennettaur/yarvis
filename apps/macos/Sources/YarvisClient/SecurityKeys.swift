@@ -66,20 +66,23 @@ public enum SecurityKeyRules {
     }
 
     /// The page a registered key can sign on, or nil when none can from this
-    /// Mac. Prefers the address this app uses. A `localhost` key counts only
-    /// when the server is on this Mac, since anywhere else `localhost` is
-    /// another machine.
+    /// Mac. Prefers the address this app uses, then any over https. A
+    /// `localhost` key counts only on the port of a server on this Mac: another
+    /// port, or another machine's `localhost`, isn't this server.
     public static func signingPage(origins: [String], server: URL) -> URL? {
         let pages = origins.compactMap { try? parseServerURL($0) }.filter { page in
-            !isLoopback(bareHost(page)) || isLoopback(bareHost(server))
+            !isLoopback(bareHost(page)) || (isLoopback(bareHost(server)) && port(page) == port(server))
         }
         let own = registrationPage(server: server).map(address)
-        return pages.first { address($0) == own } ?? pages.first
+        return pages.first { address($0) == own } ?? pages.first { $0.scheme == "https" } ?? pages.first
     }
 
     private static func address(_ url: URL) -> String {
-        let port = url.port ?? (url.scheme == "https" ? 443 : 80)
-        return "\(url.scheme ?? "")://\(bareHost(url)):\(port)"
+        "\(url.scheme ?? "")://\(bareHost(url)):\(port(url))"
+    }
+
+    private static func port(_ url: URL) -> Int {
+        url.port ?? (url.scheme == "https" ? 443 : 80)
     }
 
     private static func bareHost(_ url: URL) -> String {
@@ -92,7 +95,7 @@ public enum SecurityKeyRules {
 }
 
 /// The "Approve with key" button on a PR's header.
-public enum SignedApprovalButton: Sendable, Equatable {
+public enum SignedApprovalState: Sendable, Equatable {
     case hidden
     /// Shown but off, with the reason.
     case disabled(String)
@@ -102,13 +105,22 @@ public enum SignedApprovalButton: Sendable, Equatable {
 
 /// Offered on an open GitHub PR when a registered key can sign from this Mac.
 /// `head` is the commit on screen; without one there is nothing reviewed to sign.
-public func signedApprovalButton(_ ref: PrRef, status: PrUiStatus, page: URL?, head: String?,
-                                 refusal: String?) -> SignedApprovalButton {
+public func signedApprovalState(_ ref: PrRef, status: PrUiStatus, page: URL?, head: String?,
+                                refusal: String?) -> SignedApprovalState {
     guard case .github = ref, status != .merged, status != .closed, let page else { return .hidden }
     guard let head, isFullSha(head) else {
         return .disabled(refusal ?? "There's no reviewed commit to sign yet")
     }
     return .ready(page: page, head: head)
+}
+
+/// A repo save that turned the signed-approval requirement off and then failed.
+public struct SigningTurnedOffError: Error, LocalizedError {
+    public let cause: any Error
+
+    public var errorDescription: String? {
+        "Require a signed approval is now off for this repo, but the rest wasn't saved: \(cause.localizedDescription)"
+    }
 }
 
 extension YarvisClient {
@@ -132,5 +144,29 @@ extension YarvisClient {
     public func setRequireSignedApproval(repoId: String, required: Bool) async throws {
         try await send("PUT", Self.sidecar("/api/repos/\(encodePathSegment(repoId))/signed-approval"),
                        body: .object(["required": .bool(required)]))
+    }
+
+    /// Saves a repo and any change to its signed-approval requirement, in the
+    /// order the change asks for. `code` answers the server's request for a
+    /// fresh code, as in `withFreshCode`.
+    public func updateRepo(id: String, _ input: RepoInput, signing: ReposRules.SigningChange?,
+                           code: @Sendable (_ refusal: String?) async -> String?) async throws {
+        if let signing, signing.beforeRepoUpdate {
+            try await withFreshCode(code) {
+                try await self.setRequireSignedApproval(repoId: id, required: signing.required)
+            }
+            do {
+                try await updateRepo(id: id, input)
+            } catch {
+                throw SigningTurnedOffError(cause: error)
+            }
+            return
+        }
+        try await updateRepo(id: id, input)
+        if let signing {
+            try await withFreshCode(code) {
+                try await self.setRequireSignedApproval(repoId: id, required: signing.required)
+            }
+        }
     }
 }

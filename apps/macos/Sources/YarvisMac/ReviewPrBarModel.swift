@@ -202,9 +202,15 @@ final class ReviewPrBarModel {
 
     /// Only a device with `admin` can read the keys, so for any other the
     /// button stays hidden, as on the web.
+    var canReadKeys: Bool { app.device?.has(.admin) == true }
+
+    /// A failed read keeps the last answer.
     func loadSigningPage() async {
-        guard case .github = source?.ref, app.device?.has(.admin) == true,
-              let export = try? await client.exportSecurityKeys() else { return }
+        guard case .github = source?.ref, canReadKeys else {
+            signingPage = nil
+            return
+        }
+        guard let export = try? await client.exportSecurityKeys() else { return }
         signingPage = SecurityKeyRules.signingPage(origins: export.origins, server: client.baseURL)
     }
 
