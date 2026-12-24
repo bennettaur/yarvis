@@ -65,8 +65,8 @@ internal fun PageErrors(loadErrors: List<String>, actionError: String?, onDismis
 }
 
 @Composable
-internal fun Heading(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.titleSmall, modifier = modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp))
+internal fun Heading(text: String) {
+    Text(text, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp))
 }
 
 @Composable

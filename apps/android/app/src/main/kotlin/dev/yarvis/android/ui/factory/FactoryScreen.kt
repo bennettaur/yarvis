@@ -52,7 +52,12 @@ import dev.yarvis.android.api.FactoryRun
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FactoryScreen(viewModel: FactoryViewModel, serverUrl: String, modifier: Modifier = Modifier) {
+fun FactoryScreen(
+    viewModel: FactoryViewModel,
+    serverUrl: String,
+    onOpenRun: (runId: String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val inputs by viewModel.answerer.inputs.collectAsStateWithLifecycle()
     LifecycleResumeEffect(viewModel) {
@@ -75,7 +80,7 @@ fun FactoryScreen(viewModel: FactoryViewModel, serverUrl: String, modifier: Modi
                 } else if (state.runs?.isEmpty() == true) {
                     item(key = "empty") { Muted("Nothing queued yet.", Modifier.padding(16.dp)) }
                 }
-                board(state, viewModel)
+                board(state, viewModel, onOpenRun)
                 if (state.skips.isNotEmpty()) item(key = "skips") { FeedSkips(state) }
             }
         }
@@ -202,7 +207,7 @@ private fun LazyListScope.requests(
     }
 }
 
-private fun LazyListScope.board(state: FactoryState, viewModel: FactoryViewModel) {
+private fun LazyListScope.board(state: FactoryState, viewModel: FactoryViewModel, onOpenRun: (runId: String) -> Unit) {
     val runs = state.runs.orEmpty()
     for (lane in boardLanes(runs, state.lines)) {
         item(key = "lane:${lane.key}") { Heading(lane.name) }
@@ -214,6 +219,7 @@ private fun LazyListScope.board(state: FactoryState, viewModel: FactoryViewModel
                     open = state.requests.filter { it.runId == run.id },
                     moves = queueMoves(run, runs),
                     busy = state.busy,
+                    onOpen = { onOpenRun(run.id) },
                     onMove = { up -> viewModel.move(run, up) },
                 )
             }
@@ -227,11 +233,13 @@ private fun RunCard(
     open: List<FactoryRequest>,
     moves: QueueMoves?,
     busy: Boolean,
+    onOpen: () -> Unit,
     onMove: (up: Boolean) -> Unit,
 ) {
     val needsYou = open.isNotEmpty()
     val many = hasManyTickets(run)
     OutlinedCard(
+        onClick = onOpen,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         border = BorderStroke(1.dp, if (needsYou) Amber else MaterialTheme.colorScheme.outlineVariant),
     ) {

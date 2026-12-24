@@ -80,6 +80,8 @@ import dev.yarvis.android.ui.chat.ChatListScreen
 import dev.yarvis.android.ui.chat.ChatListViewModel
 import dev.yarvis.android.ui.chat.ChatThreadScreen
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
+import dev.yarvis.android.ui.factory.FactoryRunScreen
+import dev.yarvis.android.ui.factory.FactoryRunViewModel
 import dev.yarvis.android.ui.factory.FactoryScreen
 import dev.yarvis.android.ui.factory.FactoryViewModel
 import dev.yarvis.android.ui.more.MoreScreen
@@ -205,6 +207,9 @@ internal sealed interface Route {
     data object Factory : Route
 
     @Serializable
+    data class FactoryRun(val id: String) : Route
+
+    @Serializable
     data object TerminalSessions : Route
 
     @Serializable
@@ -256,6 +261,8 @@ internal data class NavState(
         }
         is AttentionDestination.Terminal ->
             show(Tab.More, listOf(Route.More, Route.TerminalSessions, Route.Terminal(destination.sessionKey, "Terminal", cwd = null)))
+        is AttentionDestination.FactoryRun ->
+            show(Tab.More, listOf(Route.More, Route.Factory, Route.FactoryRun(destination.runId)))
         is AttentionDestination.ChatThread -> show(Tab.Chat, listOf(Route.ChatList, Route.ChatThread(destination.sessionId)))
     }
 
@@ -478,7 +485,21 @@ private fun RouteContent(
         }
         Route.Factory -> {
             val vm = viewModel(key = "factory:${session.id}") { FactoryViewModel(session.client, session.client) }
-            FactoryScreen(vm, serverUrl = session.serverUrl.toString())
+            FactoryScreen(
+                vm,
+                serverUrl = session.serverUrl.toString(),
+                onOpenRun = { id -> navigate { it.push(Route.FactoryRun(id)) } },
+            )
+        }
+        is Route.FactoryRun -> {
+            val vm = viewModel(key = "factory-run:${session.id}:${top.id}") {
+                FactoryRunViewModel(session.client, session.client, top.id)
+            }
+            FactoryRunScreen(
+                vm,
+                serverUrl = session.serverUrl.toString(),
+                onOpenWorkspace = { id -> navigate { it.push(Route.Workspace(id, "Workspace")) } },
+            )
         }
         Route.TerminalSessions -> TerminalSessionsScreen(
             pty = session.client,
@@ -512,6 +533,7 @@ private fun title(route: Route): String = when (route) {
     Route.More -> "More"
     Route.Tasks -> "Tasks"
     Route.Factory -> "Factory"
+    is Route.FactoryRun -> "Factory run"
     Route.TerminalSessions -> "Terminal"
     is Route.Terminal -> route.title
     Route.Attention -> "Attention"
