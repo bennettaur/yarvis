@@ -75,11 +75,16 @@ internal fun MentionText(
 
 /**
  * What a pass wrote. It can quote things a pass read, so its links open only a
- * workspace the user has, or a web page in the browser.
+ * workspace the user has, or a web page in the browser. Text whose links can't
+ * be trusted to name their workspace shows without markdown.
  */
 @Composable
 internal fun PassMarkdown(content: String, links: WorkspaceLinks) {
     val linked = remember(content, links) { linkWorkspaceMentions(content, links.names) }
+    if (linked == null) {
+        MentionText(content, links)
+        return
+    }
     val references = remember(content) { referenceLinks(content) }
     WebLinksOnly(
         openInApp = { url ->

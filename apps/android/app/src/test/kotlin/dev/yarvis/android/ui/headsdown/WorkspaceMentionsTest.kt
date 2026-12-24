@@ -8,7 +8,9 @@ import org.intellij.markdown.ast.getTextInNode
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.parser.MarkdownParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorkspaceMentionsTest {
@@ -84,7 +86,7 @@ class WorkspaceMentionsTest {
 
     /** The text of every link in what the page shows for [written] that opens a workspace, found as the renderer does. */
     private fun workspaceLinkTexts(written: String): List<String> {
-        val shown = linkWorkspaceMentions(written, names)
+        val shown = linkWorkspaceMentions(written, names) ?: error("shown without markdown: $written")
         val references = referenceLinks(written)
         // The renderer hands its handler every link it meets.
         references.store("[r]", "yarvis://workspace/$id")
@@ -134,9 +136,36 @@ class WorkspaceMentionsTest {
             "[a [Label][r]](https://x.dev)\n\n[r]: $own" to 0,
             "[a [Label]($own)][r]\n\n[r]: yarvis://workspace/$other" to 0,
             "[[Label]](yarvis://workspace/$other)($own)" to 0,
+            // The words left of an unknown workspace's link are only words.
+            "[Label][($own)](yarvis://workspace/$other)" to 0,
+            "[~~~](yarvis://workspace/$other)\n\n~~~\n[Label]($own)\n~~~" to 0,
+            "[- a](yarvis://workspace/$other)\n\n    [Label]($own)" to 0,
+            "[1. a](yarvis://workspace/$other)\n\n    [Label]($own)" to 0,
+            "[\t- a](yarvis://workspace/$other)\n\n    [Label]($own)" to 0,
         )) {
             assertEquals(written, List(expected) { name }, workspaceLinkTexts(written))
         }
+    }
+
+    @Test
+    fun `an unknown workspace's link keeps its words, on one line`() {
+        assertEquals(
+            "See \\*Click\\* here\\!\\[1\\] now.",
+            linkWorkspaceMentions("See [ *Click*\nhere\\!\\[1\\] now](yarvis://workspace/$other).", names),
+        )
+    }
+
+    @Test
+    fun `markdown that opens a workspace under another name is refused`() {
+        val own = "yarvis://workspace/$id"
+        for (bad in listOf("[Label]($own)", "a\n\n> - [Label](yarvis\\://workspace/$id)", "[a [Label]($own)][r]", "<$own>", "$link [Label]($own)")) {
+            assertFalse(bad, workspaceLinksShowNames(bad, names))
+        }
+        for (good in listOf("See $link and [here](https://x.dev)", "[Label](yarvis://workspace/$other)", "`[Label]($own)`", "[Label][r]\n\n[r]: $own")) {
+            assertTrue(good, workspaceLinksShowNames(good, names))
+        }
+        // The rewriting leaves an image alone, so only the check stops this one.
+        assertNull(linkWorkspaceMentions("![a [Label]($own)](https://x.dev/i.png)", names))
     }
 
     @Test

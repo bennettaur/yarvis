@@ -70,8 +70,34 @@ private class Span(val range: IntRange, val text: String?)
  * chose, and becomes plain text when the user has no such workspace. Code
  * blocks, bare URLs and other links stay as they are, as does inline code with
  * more in it than one id.
+ *
+ * Null when the result would still open a workspace under another name. The
+ * text must then be shown without markdown.
  */
-fun linkWorkspaceMentions(markdown: String, names: Map<String, String>): String {
+fun linkWorkspaceMentions(markdown: String, names: Map<String, String>): String? =
+    rewriteMentions(markdown, names).takeIf { workspaceLinksShowNames(it, names) }
+
+/**
+ * Whether every link in [markdown] that opens a workspace shows its name. The
+ * rewritten text is parsed again to be shown, and an edit can change what the
+ * text around it means.
+ */
+internal fun workspaceLinksShowNames(markdown: String, names: Map<String, String>): Boolean {
+    fun check(node: ASTNode): Boolean {
+        val source = node.source(markdown)
+        val target = when (node.type) {
+            MarkdownElementTypes.INLINE_LINK -> node.child(MarkdownElementTypes.LINK_DESTINATION)?.source(markdown)
+            MarkdownElementTypes.AUTOLINK -> source
+            // [referenceLinks] never opens a workspace.
+            else -> null
+        }
+        val id = target?.let { linkedWorkspace(linkTarget(it), names) }
+        return (id == null || source == workspaceLink(id, names.getValue(id))) && node.children.all(::check)
+    }
+    return check(PARSER.buildMarkdownTreeFromString(markdown as CharSequence))
+}
+
+private fun rewriteMentions(markdown: String, names: Map<String, String>): String {
     val spans = mutableListOf<Span>()
     val tree = PARSER.buildMarkdownTreeFromString(markdown as CharSequence)
     collectSpans(tree, markdown, names, definitionsIn(tree, markdown), spans)
@@ -194,14 +220,19 @@ private fun ASTNode.child(vararg types: IElementType): ASTNode? = children.first
 /** What replaces a workspace link the text wrote, or null for a link to anywhere else. */
 private fun ownWorkspaceLink(url: String, label: String, names: Map<String, String>): String? {
     val id = workspaceIdOf(url) ?: return null
-    // Escaped, so what is left of the label can't form a link of its own.
-    return names[id]?.let { workspaceLink(id, it) } ?: label.replace(LINK_SYNTAX) { if (it.value.length > 1) it.value else "\\" + it.value }
+    return names[id]?.let { workspaceLink(id, it) } ?: plainText(label)
 }
+
+/** [label] on one line, with its punctuation escaped so none of it reads as markdown. */
+private fun plainText(label: String): String =
+    label.trim().replace(LINE_BREAK, " ").replace(PUNCTUATION) { if (it.value.length > 1) it.value else "\\" + it.value }
 
 private fun workspaceLink(id: String, name: String): String =
     "[${name.replace(MARKDOWN_SPECIALS) { "\\" + it.value }}]($WORKSPACE_SCHEME$id)"
 
-/** What can start or end a link, or an escaped character, which stays as it is. */
-private val LINK_SYNTAX = Regex("\\\\.|[\\[\\]<]")
+private val LINE_BREAK = Regex("\\s*[\\r\\n]\\s*")
+
+/** ASCII punctuation. A character that is already escaped matches with its backslash, and stays as it is. */
+private val PUNCTUATION = Regex("\\\\?[!-/:-@\\[-`{-~]")
 
 private val MARKDOWN_SPECIALS = Regex("[\\\\`*_\\[\\]<>|~]")
