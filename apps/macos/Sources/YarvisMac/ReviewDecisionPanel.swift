@@ -21,7 +21,8 @@ struct ReviewDecisionPanel: View {
     private var pr: ReviewPrModel { context.pr }
 
     var body: some View {
-        let drafts = draftComments(report: report, evidence: evidence, currentSections: currentSections)
+        let drafts = draftComments(report: report, evidence: evidence, currentSections: currentSections,
+                                   changedPaths: pr.changedFiles.value.map { Set($0.files.map(\.path)) })
         let postedIds = model.postedIds(head: pr.pr.headSha ?? "")
         let busy = model.deciding
         VStack(alignment: .leading, spacing: 8) {

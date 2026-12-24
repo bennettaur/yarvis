@@ -232,6 +232,27 @@ mod questions {
     }
 
     #[tokio::test]
+    async fn keeps_an_approval_of_one_call_out_of_decision_memory() {
+        let api = Api::new().await;
+        let db = api.db();
+        let args = json!({ "workspaceId": WORKSPACE_ID });
+        let question = ask_question(db, &approval("archive_workspace", args))
+            .await
+            .unwrap();
+        let answered = answer(db, question.id, choice("approve")).await.unwrap();
+        assert_eq!(answered.status, QuestionStatus::Answered);
+
+        let stored = MemoryStore::new(db.clone())
+            .list(&MemoryListOptions {
+                kinds: vec![MemoryKind::Decision],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(stored.is_empty(), "{stored:?}");
+    }
+
+    #[tokio::test]
     async fn wont_answer_a_question_twice() {
         let api = Api::new().await;
         let db = api.db();

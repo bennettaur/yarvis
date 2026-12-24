@@ -283,12 +283,16 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public var risk: VerificationRisk?
     public var malice: MaliceCheck?
     public var security: VerificationCheck?
+    public var bugs: VerificationCheck?
     public var tests: VerificationCheck?
     public var complexity: VerificationCheck?
     public var performance: VerificationCheck?
     public var comments: VerificationCheck?
     public var observability: VerificationCheck?
     public var quality: VerificationCheck?
+    public var repoVerify: VerificationCheck?
+    public var playbookVerify: VerificationCheck?
+    public var improvements: VerificationCheck?
     public var secondOpinion: SecondOpinionCheck?
     public var approach: VerificationApproach?
     public var flow: VerificationFlow?
@@ -300,12 +304,16 @@ public struct VerificationReport: Codable, Sendable, Equatable {
         switch key {
         case "malice": return malice.map { VerificationCheck(status: $0.status, findings: $0.findings) }
         case "security": return security
+        case "bugs": return bugs
         case "tests": return tests
         case "complexity": return complexity
         case "performance": return performance
         case "comments": return comments
         case "observability": return observability
         case "quality": return quality
+        case "repoVerify": return repoVerify
+        case "playbookVerify": return playbookVerify
+        case "improvements": return improvements
         case "secondOpinion": return secondOpinion.map { VerificationCheck(status: $0.status, findings: $0.findings) }
         default: return nil
         }
@@ -369,11 +377,22 @@ public struct VerificationChecklist: Codable, Sendable, Equatable {
 
 /// The report's sections, in report order, as the server lists them.
 public enum VerificationSections {
-    public static let checks = ["malice", "security", "tests", "complexity", "performance", "comments", "observability", "quality", "secondOpinion"]
+    public static let checks = [
+        "malice", "security", "bugs", "tests", "complexity", "performance", "comments", "observability", "quality",
+        "repoVerify", "playbookVerify", "improvements", "secondOpinion",
+    ]
     public static let all = ["summary", "changeMap", "claims", "risk"] + checks + ["approach", "flow"]
-    /// What runs when none are picked: everything but the diagram, and the
-    /// second opinion, which judges the others once they have finished.
-    public static let defaults = all.filter { $0 != "flow" && $0 != "secondOpinion" }
+    /// What runs when none are picked: everything but the diagram, the second
+    /// opinion, which judges the others once they have finished, and the
+    /// repo's own checks.
+    public static let defaults = all.filter {
+        $0 != "flow" && $0 != "secondOpinion" && !ReposRules.repoSections.contains($0)
+    }
+    /// The one check whose findings are follow-ups: they never hold the PR,
+    /// and a run of it that hasn't happened isn't waited on.
+    public static let followUp = "improvements"
+    /// The checks whose findings can hold the PR.
+    public static let holding = checks.filter { $0 != followUp }
     /// Mirrors the server's `MAX_NAMED_TICKETS`.
     public static let maxNamedTickets = 5
 }
@@ -650,12 +669,16 @@ public enum MutationProgressEvent: Sendable, Equatable {
 public let verificationCheckLabels: [String: String] = [
     "malice": "Malicious intent",
     "security": "Security",
+    "bugs": "Bugs",
     "tests": "Test quality",
     "complexity": "Complexity",
     "performance": "Performance",
     "comments": "Comment quality",
     "observability": "Observability",
     "quality": "Code quality",
+    "repoVerify": "Repo verification",
+    "playbookVerify": "Playbook verification",
+    "improvements": "Improvements",
     "secondOpinion": "Second opinion",
 ]
 
@@ -666,10 +689,6 @@ public func findingListLabel(_ key: String) -> String? {
     switch key {
     case "gaps": return "Unfinished work"
     case "concerns": return "Risk"
-    case "bugs": return "Bugs"
-    case "improvements": return "Improvements"
-    case "repoVerify": return "Repo verification"
-    case "playbookVerify": return "Playbook verification"
     default: return verificationCheckLabels[key]
     }
 }

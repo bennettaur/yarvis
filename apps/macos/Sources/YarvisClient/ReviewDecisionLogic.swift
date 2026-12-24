@@ -37,7 +37,7 @@ public struct ReviewAssessment: Sendable, Equatable {
 private let highImpactBand = 4
 
 private func countFindings(_ report: VerificationReport, severity: String) -> Int {
-    let inChecks = VerificationSections.checks.flatMap { report.check($0)?.findings ?? [] }
+    let inChecks = VerificationSections.holding.flatMap { report.check($0)?.findings ?? [] }
     return (inChecks + (report.claims?.gaps ?? [])).filter { $0.severity == severity }.count
 }
 
@@ -53,7 +53,9 @@ public func assessReview(report: VerificationReport?, evidence: [EvidenceItem]?,
                          mutation: MutationRun? = nil, upstack: VerificationUpstack? = nil) -> ReviewAssessment {
     var blockers: [String] = []
     var concerns: [String] = []
-    let judged = items.filter { VerificationSections.defaults.contains($0.section) }
+    let judged = items.filter {
+        VerificationSections.defaults.contains($0.section) && $0.section != VerificationSections.followUp
+    }
     let notRun = judged.filter { $0.result?.current != true }.map(\.label)
 
     if let ci = evidence?.first(where: { $0.id == "ci-checks" }) {
@@ -88,7 +90,7 @@ public func assessReview(report: VerificationReport?, evidence: [EvidenceItem]?,
         // only point at where a fix may be. Only results for the current
         // commit have line numbers the layer's can be matched against.
         let current = Set(items.filter { $0.result?.current == true }.map(\.section))
-        let above = VerificationSections.checks.filter(current.contains)
+        let above = VerificationSections.holding.filter(current.contains)
             .flatMap { report.check($0)?.findings ?? [] }
             .filter { $0.severity == "high" }
             .compactMap { changedUpstack(upstack, path: $0.path, line: $0.line) }
@@ -155,13 +157,16 @@ public struct DraftComment: Sendable, Equatable, Identifiable {
 /// unfinished work, high and medium findings, risk concerns, and failing CI.
 /// Only results for the PR's head go on a line, since an older head's line
 /// numbers may point at different code now; `currentSections` names those.
+/// So do only lines in `changedPaths`, when given: GitHub refuses a comment on
+/// a file the PR doesn't change, which a bug or improvement can cite.
 public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?,
-                          currentSections: Set<String>) -> [DraftComment] {
+                          currentSections: Set<String>, changedPaths: Set<String>? = nil) -> [DraftComment] {
     var drafts: [DraftComment] = []
     var ids = Set<String>()
     func add(section: String, source: String, title: String, detail: String, severity: String,
              path: String? = nil, line: Int? = nil, pickedByDefault: Bool) {
         let located = currentSections.contains(section) && path?.isEmpty == false && (line ?? 0) != 0
+            && changedPaths?.contains(path ?? "") != false
         let base = "\(section):\(path ?? ""):\(line.map(String.init) ?? ""):\(title)"
         var id = base
         // Two identical results would share an id; the next gets a suffix.
@@ -198,7 +203,8 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
         for key in VerificationSections.checks {
             for f in report.check(key)?.findings ?? [] where f.severity != "low" {
                 add(section: key, source: verificationCheckLabels[key] ?? key, title: f.title, detail: f.detail,
-                    severity: f.severity, path: f.path, line: f.line, pickedByDefault: f.severity == "high")
+                    severity: f.severity, path: f.path, line: f.line,
+                    pickedByDefault: f.severity == "high" && key != VerificationSections.followUp)
             }
         }
         for c in report.risk?.concerns ?? [] {
@@ -253,7 +259,7 @@ public func whereToLook(_ report: VerificationReport?) -> [ReviewPlace] {
         for f in t.files { add(f.path, f.lines?.start, "High risk: \(t.title)") }
     }
     for m in report.mustRead ?? [] { add(m.path, m.lines?.start, m.reason) }
-    for key in VerificationSections.checks {
+    for key in VerificationSections.holding {
         for f in report.check(key)?.findings ?? [] where f.severity == "high" {
             if let path = f.path { add(path, f.line, "\(verificationCheckLabels[key] ?? key): \(f.title)") }
         }

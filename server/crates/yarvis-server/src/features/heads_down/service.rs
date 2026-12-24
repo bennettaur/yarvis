@@ -744,10 +744,11 @@ pub enum AnswerError {
     Memory(#[from] MemoryError),
 }
 
-/// Records the user's answer and stores it as a decision memory, so the same
-/// question can be settled from it next time. Recorded here rather than by
-/// the model because this is the one place that knows the answer is the
-/// user's own.
+/// Records the user's answer. An answer to a question is also stored as a
+/// decision memory, so the same question can be settled from it next time.
+/// Recorded here rather than by the model because this is the one place that
+/// knows the answer is the user's own. An approval is about one call with one
+/// set of arguments, so it stays on its row, where auto-approve reads it.
 pub async fn answer_question(
     db: &PgPool,
     memory: &MemoryStore,
@@ -788,6 +789,10 @@ pub async fn answer_question(
     let Some(row) = row else {
         return Err(AnswerError::Refused(NO_OPEN_QUESTION));
     };
+
+    if row.kind == QuestionKind::Approval {
+        return Ok(row);
+    }
 
     let detail = DecisionDetail {
         situation: row.situation.clone().unwrap_or_default(),

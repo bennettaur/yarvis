@@ -101,6 +101,30 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(a.blockers == ["1 high finding"])
     }
 
+    @Test(arguments: ["bugs", "repoVerify", "playbookVerify"]) func holdsThePROnAHighFindingFrom(_ section: String) throws {
+        let json = #"{"\#(section)":{"status":"issues","findings":[{"title":"t","detail":"d","severity":"high"}]}}"#
+        let report = try JSONDecoder().decode(VerificationReport.self, from: Data(json.utf8))
+        #expect(assessReview(report: report, evidence: green, items: items()).blockers == ["1 high finding"])
+    }
+
+    @Test func neverHoldsThePROnAnImprovement() {
+        var report = clean
+        report.improvements = VerificationCheck(status: "issues", findings: [finding("Share the helper", "high")])
+        let a = assessReview(report: report, evidence: green, items: items(notRun: ["improvements"]))
+        #expect(a == ReviewAssessment(suggestion: .approve, blockers: [], concerns: [], notRun: []))
+        #expect(whereToLook(report).isEmpty)
+        #expect(draftComments(report: report, evidence: nil, currentSections: ["improvements"]).map(\.pickedByDefault) == [false])
+    }
+
+    @Test func keepsACommentOnAFileThePRDoesNotChangeOffTheDiff() {
+        var report = clean
+        report.bugs = VerificationCheck(status: "issues", findings: [finding("Caller breaks", "high")])
+        let elsewhere = draftComments(report: report, evidence: nil, currentSections: ["bugs"], changedPaths: ["src/b.ts"])
+        #expect(elsewhere.map(\.isOnLine) == [false])
+        let changed = draftComments(report: report, evidence: nil, currentSections: ["bugs"], changedPaths: ["src/a.ts"])
+        #expect(changed.map(\.isOnLine) == [true])
+    }
+
     @Test func wontSuggestApprovingOnACheckThatCoveredOnlyPartOfTheChange() {
         var partial = items()
         let quality = partial.firstIndex { $0.section == "quality" }!
