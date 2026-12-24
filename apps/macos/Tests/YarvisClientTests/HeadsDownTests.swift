@@ -611,9 +611,12 @@ private var utc: Calendar {
     }
 
     @Test func theSafeToShipMarkIsSetAndTakenBack() async throws {
-        let (c, id) = client()
-        try await c.markSafeToShip(id: "s")
-        try await c.unmarkSafeToShip(id: "s")
+        let (c, id) = client(200, #"""
+        {"id":"s","title":"t","status":"active","priority":"high","updatedAt":"x","ship":{"repo":"acme/api","number":12,
+          "stage":"ci","stages":{},"log":[],"safeToShip":{"headSha":"abc1234def","at":"x"}}}
+        """#)
+        #expect(try await c.markSafeToShip(id: "s").safeToShip?.headSha == "abc1234def")
+        _ = try await c.unmarkSafeToShip(id: "s")
         let reqs = recorded(id)
         #expect(reqs.map(\.method) == ["POST", "DELETE"])
         #expect(reqs.map(\.path) == Array(repeating: "/api/sidecar/api/work-streams/s/safe-to-ship", count: 2))
@@ -681,6 +684,13 @@ private var utc: Calendar {
         #expect(try line("met") == "Review gate met at abc1234: Two approvals.")
         #expect(try line("overridden") == "Review gate overridden at abc1234: Two approvals.")
         #expect(try stream(ship: ship(stage: "merge")).ship.flatMap(reviewGateLine) == nil)
+    }
+
+    @Test func theMarkNamesThePrItCovers() throws {
+        let s = try #require(try stream(ship: ship(stage: "ci")).ship)
+        #expect(s.prName == "acme/api#12")
+        #expect(markSafeToShipHelp(s)
+            == "Lets heads-down mode merge and deploy acme/api#12's current commit without asking")
     }
 
     @Test func onlyAnUnfinishedShipStreamCanBeMarked() throws {

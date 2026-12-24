@@ -169,12 +169,20 @@ extension YarvisClient {
     }
 
     /// Marks a ship stream's PR safe to ship at the head commit GitHub shows now.
-    public func markSafeToShip(id: String) async throws {
-        try await send("POST", Self.sidecar("/api/work-streams/\(encodePathSegment(id))/safe-to-ship"))
+    /// Returns the stream's `ship` with the mark on it.
+    public func markSafeToShip(id: String) async throws -> WorkStreamShip {
+        try await changeSafeToShip("POST", id: id)
     }
 
-    public func unmarkSafeToShip(id: String) async throws {
-        try await send("DELETE", Self.sidecar("/api/work-streams/\(encodePathSegment(id))/safe-to-ship"))
+    public func unmarkSafeToShip(id: String) async throws -> WorkStreamShip {
+        try await changeSafeToShip("DELETE", id: id)
+    }
+
+    private func changeSafeToShip(_ method: String, id: String) async throws -> WorkStreamShip {
+        // The answer is a stream without its links, so it doesn't decode as a `WorkStream`.
+        struct Changed: Decodable { var ship: WorkStreamShip }
+        let path = Self.sidecar("/api/work-streams/\(encodePathSegment(id))/safe-to-ship")
+        return try Self.decode(Changed.self, await send(method, path)).ship
     }
 
     /// Review prep's PRs, shown on the Overview.

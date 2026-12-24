@@ -319,6 +319,7 @@ public func workStreamStatusLabel(_ status: String) -> String {
 public let shipStages = ["ci", "reviewer", "feedback", "staging_test", "merge", "deploy", "monitor_deploy",
                          "monitor_production", "test_production", "done"]
 
+/// Mirrors `stage_label` in the server's `features/work_streams/ship.rs`, which titles its attention items.
 public func shipStageLabel(_ stage: String) -> String {
     switch stage {
     case "ci": return "CI"
@@ -394,6 +395,11 @@ public enum SafeToShipControl: Sendable, Equatable {
     case mark
     /// Marked at this commit, shortened.
     case marked(sha: String)
+}
+
+/// What marking a PR safe to ship does. Names the PR, since a stream's title may not match it.
+public func markSafeToShipHelp(_ ship: WorkStreamShip) -> String {
+    "Lets heads-down mode merge and deploy \(ship.prName)'s current commit without asking"
 }
 
 /// Nil when the stream ships no PR, or has finished.

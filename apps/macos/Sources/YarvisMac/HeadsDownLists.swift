@@ -54,7 +54,7 @@ private struct HeadsDownStreamCard: View {
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             if let ship = stream.ship { HeadsDownShipStages(ship: ship).padding(.top, 4) }
-            if let control = safeToShipControl(stream) { safeToShip(control) }
+            if let ship = stream.ship, let control = safeToShipControl(stream) { safeToShip(control, ship) }
             if let waiting = stream.waitingOn {
                 (Text("Waiting on: ") + Text(headsDownMentions(waiting, names: names))).font(.caption).foregroundStyle(.orange)
             }
@@ -77,17 +77,19 @@ private struct HeadsDownStreamCard: View {
         .headsDownCard()
     }
 
-    private func safeToShip(_ control: SafeToShipControl) -> some View {
+    private func safeToShip(_ control: SafeToShipControl, _ ship: WorkStreamShip) -> some View {
         let id = stream.id
         return HStack(spacing: 8) {
+            Text(ship.prName).foregroundStyle(.secondary)
             switch control {
             case .marked(let sha):
                 badge("Safe to ship at \(sha)", .green)
-                Button("Unmark") { runWrite { try await $0.unmarkSafeToShip(id: id) } }
-                    .accessibilityLabel("Unmark \(stream.title) safe to ship")
+                Button("Unmark") { run { try await model.changeShip(id) { try await $0.unmarkSafeToShip(id: id) } } }
+                    .accessibilityLabel("Unmark \(stream.title) safe to ship, \(ship.prName)")
             case .mark:
-                Button("Mark safe to ship") { runWrite { try await $0.markSafeToShip(id: id) } }
-                    .help("Lets heads-down mode merge and deploy the PR's current commit without asking")
+                Button("Mark safe to ship") { run { try await model.changeShip(id) { try await $0.markSafeToShip(id: id) } } }
+                    .accessibilityLabel("Mark \(stream.title) safe to ship, \(ship.prName)")
+                    .help(markSafeToShipHelp(ship))
             }
         }
         .buttonStyle(.link)
@@ -130,16 +132,16 @@ private struct HeadsDownStreamCard: View {
 
     private func patch(status: String? = nil, paused: Bool? = nil) {
         let id = stream.id
-        runWrite { try await $0.updateWorkStream(id: id, status: status, paused: paused) }
+        run { try await model.perform { try await $0.updateWorkStream(id: id, status: status, paused: paused) } }
     }
 
-    private func runWrite(_ write: @escaping @Sendable (YarvisClient) async throws -> Void) {
+    private func run(_ write: @escaping () async throws -> Void) {
         busy = true
         error = nil
         Task {
             defer { busy = false }
             do {
-                try await model.perform(write)
+                try await write()
             } catch {
                 self.error = error.localizedDescription
             }

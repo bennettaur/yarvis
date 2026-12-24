@@ -569,6 +569,9 @@ public struct WorkStreamShip: Decodable, Sendable, Equatable {
         public var headSha: String
     }
 
+    /// `owner/name`.
+    public var repo: String
+    public var number: Int
     /// The stage it is at, one of `shipStages`.
     public var stage: String
     /// How each finished stage went, by stage.
@@ -578,6 +581,9 @@ public struct WorkStreamShip: Decodable, Sendable, Equatable {
     public var log: [LogEntry]
     public var reviewGate: ReviewGate?
     public var safeToShip: SafeToShip?
+
+    /// The PR it ships, as `owner/name#12`.
+    public var prName: String { "\(repo)#\(number)" }
 }
 
 public struct WorkStream: Decodable, Sendable, Identifiable, Equatable {
