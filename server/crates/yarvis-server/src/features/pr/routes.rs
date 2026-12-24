@@ -654,7 +654,7 @@ async fn post_comment(
                 pr_id: *pr_id,
             };
             client
-                .post_comment(&target, comment)
+                .post_comment(&target, comment, viewed_head)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(None)

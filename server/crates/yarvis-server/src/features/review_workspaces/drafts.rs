@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
-use yarvis_forge::azure::{AzureRef, is_allowed_azure_org_url, org_from_org_url};
+use yarvis_forge::azure::{AzureRef, ClientError, is_allowed_azure_org_url, org_from_org_url};
 use yarvis_forge::github::{CommentReview, ReviewLineComment, review_external_id};
 
 use super::checklist::{checklist_entry, report_at_head};
@@ -732,6 +732,7 @@ impl DraftPoster for DefaultDraftPoster {
                     pr_id: *pr_id,
                 };
                 let mut posted = Vec::new();
+                let mut refused = None;
                 for d in &review.drafts {
                     let comment = NewComment {
                         path: d.path.clone(),
@@ -741,18 +742,28 @@ impl DraftPoster for DefaultDraftPoster {
                         start_line: None,
                         start_side: None,
                     };
-                    if let Err(e) = client.post_comment(&azure_ref, &comment).await {
-                        return DraftPostResult {
-                            posted,
-                            error: Some(e.to_string()),
-                            review_node_id: None,
-                        };
+                    match client
+                        .post_comment(&azure_ref, &comment, Some(&review.head_sha))
+                        .await
+                    {
+                        Ok(()) => posted.push(d.id),
+                        // A retry would refuse it again, so it mustn't hold up the rest.
+                        Err(e @ ClientError::Refused(_)) => {
+                            refused.get_or_insert(e.to_string());
+                        }
+                        Err(e) => {
+                            return DraftPostResult {
+                                posted,
+                                error: Some(e.to_string()),
+                                review_node_id: None,
+                            };
+                        }
                     }
-                    posted.push(d.id);
                 }
                 DraftPostResult {
                     posted,
-                    ..DraftPostResult::default()
+                    error: refused,
+                    review_node_id: None,
                 }
             }
         }

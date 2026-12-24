@@ -97,6 +97,9 @@ fn respond(method: &Method, uri: &Uri, result: RouteResult) -> Response {
             Json(json!({ "error": "azure devops not configured", "reason": gate.as_str() })),
         )
             .into_response(),
+        Err(Failure::Azure(ClientError::Refused(message))) => {
+            ApiError::conflict(message).into_response()
+        }
         Err(Failure::Azure(e)) => {
             tracing::error!("[azure] {method} {} failed: {e}", uri.path());
             let unauthorized =
@@ -559,7 +562,8 @@ async fn post_comment(
             start_line: comment.start_line,
             start_side: comment.start_side,
         };
-        az.post_comment(&r, &input).await?;
+        az.post_comment(&r, &input, comment.seen.head_sha.as_deref())
+            .await?;
         record_azure_seen(&state, &az, &r, &comment.seen, ReviewMarkSource::Comment).await;
         let payload = json!({ "ref": pr_ref(&az, &r).key(), "path": comment.path });
         emit(&db, EventType::PrCommented, payload).await;
