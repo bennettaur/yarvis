@@ -80,13 +80,14 @@ internal fun MentionText(
 @Composable
 internal fun PassMarkdown(content: String, links: WorkspaceLinks) {
     val linked = remember(content, links) { linkWorkspaceMentions(content, links.names) }
+    val references = remember(content) { referenceLinks(content) }
     WebLinksOnly(
         openInApp = { url ->
             val id = linkedWorkspace(url, links.names)
             if (id != null) links.open(id, links.names.getValue(id))
             id != null
         },
-    ) { Markdown(content = linked) }
+    ) { Markdown(content = linked, referenceLinkHandler = references) }
 }
 
 private val PrettyJson = Json { prettyPrint = true }

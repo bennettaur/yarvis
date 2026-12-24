@@ -1,5 +1,7 @@
 package dev.yarvis.android.ui.headsdown
 
+import com.mikepenz.markdown.model.ReferenceLinkHandler
+import com.mikepenz.markdown.utils.EntityConverter
 import org.intellij.markdown.IElementType
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
@@ -54,6 +56,11 @@ private val LEFT_ALONE = setOf(
     MarkdownElementTypes.IMAGE, MarkdownElementTypes.LINK_DEFINITION, MarkdownTokenTypes.HTML_TAG, GFMTokenTypes.GFM_AUTOLINK,
 )
 
+private val LINKS = setOf(
+    MarkdownElementTypes.INLINE_LINK, MarkdownElementTypes.FULL_REFERENCE_LINK, MarkdownElementTypes.SHORT_REFERENCE_LINK,
+    MarkdownElementTypes.AUTOLINK,
+)
+
 /** A stretch of the markdown to replace, or with a null [text] to leave alone. */
 private class Span(val range: IntRange, val text: String?)
 
@@ -65,12 +72,9 @@ private class Span(val range: IntRange, val text: String?)
  * more in it than one id.
  */
 fun linkWorkspaceMentions(markdown: String, names: Map<String, String>): String {
-    if (!EXACT_ID.containsMatchIn(markdown)) return markdown
     val spans = mutableListOf<Span>()
     val tree = PARSER.buildMarkdownTreeFromString(markdown as CharSequence)
-    val definitions = mutableMapOf<String, String>()
-    collectDefinitions(tree, markdown, definitions)
-    collectSpans(tree, markdown, names, definitions, spans)
+    collectSpans(tree, markdown, names, definitionsIn(tree, markdown), spans)
     val mentions = MENTION.findAll(markdown).mapNotNull { match ->
         val id = match.value.lowercase()
         val name = names[id]
@@ -88,6 +92,25 @@ fun linkWorkspaceMentions(markdown: String, names: Map<String, String>): String 
     }
 }
 
+/**
+ * Resolves the reference-style links [linkWorkspaceMentions] left in
+ * [markdown]. The renderer's own handler also takes every inline link as a
+ * definition, so `[Label][api]` could open whatever a link reading "api" does.
+ */
+fun referenceLinks(markdown: String): ReferenceLinkHandler {
+    val definitions = definitionsIn(PARSER.buildMarkdownTreeFromString(markdown as CharSequence), markdown)
+    return object : ReferenceLinkHandler {
+        override fun store(label: String, destination: String?) = Unit
+
+        // A workspace opens only from a link that shows its name. An empty target opens nothing.
+        override fun find(label: String): String =
+            definitions[referenceKey(label)]?.takeIf { workspaceIdOf(it) == null }.orEmpty()
+    }
+}
+
+private fun definitionsIn(tree: ASTNode, markdown: String): Map<String, String> =
+    mutableMapOf<String, String>().also { collectDefinitions(tree, markdown, it) }
+
 /** Fills [definitions] with the target of each `[ref]: target` line, by its [referenceKey]. */
 private fun collectDefinitions(node: ASTNode, markdown: String, definitions: MutableMap<String, String>) {
     if (node.type != MarkdownElementTypes.LINK_DEFINITION) {
@@ -97,8 +120,13 @@ private fun collectDefinitions(node: ASTNode, markdown: String, definitions: Mut
     val ref = node.child(MarkdownElementTypes.LINK_LABEL)?.source(markdown) ?: return
     val url = node.child(MarkdownElementTypes.LINK_DESTINATION)?.source(markdown) ?: return
     // Markdown goes by the first definition when a reference has several.
-    definitions.getOrPut(referenceKey(ref)) { url.removeSurrounding("<", ">") }
+    definitions.getOrPut(referenceKey(unescape(ref))) { linkTarget(url) }
 }
+
+/** [text] as the renderer reads it, with backslash escapes and entities such as `&#58;` resolved. */
+private fun unescape(text: String): String = EntityConverter.replaceEntities(text, true, true)
+
+private fun linkTarget(source: String): String = unescape(source.removeSurrounding("<", ">"))
 
 /** Markdown matches references whatever their case and spacing. */
 private fun referenceKey(ref: String): String =
@@ -125,19 +153,37 @@ private fun collectSpans(
             // A target written as <url> parses as an autolink, not a destination.
             val url = node.child(MarkdownElementTypes.LINK_DESTINATION, MarkdownElementTypes.AUTOLINK)?.source(markdown).orEmpty()
             val label = node.child(MarkdownElementTypes.LINK_TEXT)?.source(markdown).orEmpty().removeSurrounding("[", "]")
-            spans += Span(range, ownWorkspaceLink(url.removeSurrounding("<", ">"), label, names))
+            spans += Span(range, ownWorkspaceLink(linkTarget(url), label, names))
         }
         MarkdownElementTypes.FULL_REFERENCE_LINK, MarkdownElementTypes.SHORT_REFERENCE_LINK -> {
             val ref = node.child(MarkdownElementTypes.LINK_LABEL)?.source(markdown).orEmpty()
             // `[ref]` and `[ref][]` have no text of their own, so they show the reference.
             val label = (node.child(MarkdownElementTypes.LINK_TEXT)?.source(markdown) ?: ref).removeSurrounding("[", "]")
-            spans += Span(range, definitions[referenceKey(ref)]?.let { ownWorkspaceLink(it, label, names) })
+            val replacement = definitions[referenceKey(unescape(ref))]?.let { ownWorkspaceLink(it, label, names) }
+            spans += Span(range, replacement)
+            if (replacement == null) collectNestedLinks(node, markdown, names, definitions, spans)
         }
         MarkdownElementTypes.AUTOLINK -> {
             val url = source.removeSurrounding("<", ">")
-            spans += Span(range, ownWorkspaceLink(url, url, names))
+            spans += Span(range, ownWorkspaceLink(unescape(url), url, names))
         }
         else -> node.children.forEach { collectSpans(it, markdown, names, definitions, spans) }
+    }
+}
+
+/**
+ * The renderer opens a link inside a reference-style link's text, so those are
+ * named too. An inline link's text can't hold another inline link.
+ */
+private fun collectNestedLinks(
+    node: ASTNode,
+    markdown: String,
+    names: Map<String, String>,
+    definitions: Map<String, String>,
+    spans: MutableList<Span>,
+) {
+    for (child in node.children) {
+        if (child.type in LINKS) collectSpans(child, markdown, names, definitions, spans) else collectNestedLinks(child, markdown, names, definitions, spans)
     }
 }
 
@@ -148,10 +194,14 @@ private fun ASTNode.child(vararg types: IElementType): ASTNode? = children.first
 /** What replaces a workspace link the text wrote, or null for a link to anywhere else. */
 private fun ownWorkspaceLink(url: String, label: String, names: Map<String, String>): String? {
     val id = workspaceIdOf(url) ?: return null
-    return names[id]?.let { workspaceLink(id, it) } ?: label
+    // Escaped, so what is left of the label can't form a link of its own.
+    return names[id]?.let { workspaceLink(id, it) } ?: label.replace(LINK_SYNTAX) { if (it.value.length > 1) it.value else "\\" + it.value }
 }
 
 private fun workspaceLink(id: String, name: String): String =
     "[${name.replace(MARKDOWN_SPECIALS) { "\\" + it.value }}]($WORKSPACE_SCHEME$id)"
+
+/** What can start or end a link, or an escaped character, which stays as it is. */
+private val LINK_SYNTAX = Regex("\\\\.|[\\[\\]<]")
 
 private val MARKDOWN_SPECIALS = Regex("[\\\\`*_\\[\\]<>|~]")

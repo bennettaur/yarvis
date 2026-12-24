@@ -1,5 +1,12 @@
 package dev.yarvis.android.ui.headsdown
 
+import com.mikepenz.markdown.utils.getUnescapedTextInNode
+import org.intellij.markdown.MarkdownElementTypes
+import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.ast.findChildOfType
+import org.intellij.markdown.ast.getTextInNode
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.parser.MarkdownParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -73,6 +80,78 @@ class WorkspaceMentionsTest {
         )) {
             assertEquals(kept, linkWorkspaceMentions(kept, names))
         }
+    }
+
+    /** The text of every link in what the page shows for [written] that opens a workspace, found as the renderer does. */
+    private fun workspaceLinkTexts(written: String): List<String> {
+        val shown = linkWorkspaceMentions(written, names)
+        val references = referenceLinks(written)
+        // The renderer hands its handler every link it meets.
+        references.store("[r]", "yarvis://workspace/$id")
+        val texts = mutableListOf<String>()
+        fun visit(node: ASTNode) {
+            val target = node.findChildOfType(MarkdownElementTypes.LINK_DESTINATION)?.getUnescapedTextInNode(shown)
+                ?: node.findChildOfType(MarkdownElementTypes.LINK_LABEL)?.let { references.find(it.getUnescapedTextInNode(shown)) }
+            if (node.type != MarkdownElementTypes.LINK_DEFINITION && target != null && linkedWorkspace(target, names) != null) {
+                texts += node.findChildOfType(MarkdownElementTypes.LINK_TEXT)!!.getTextInNode(shown).toString()
+            }
+            node.children.forEach(::visit)
+        }
+        visit(MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(shown))
+        return texts
+    }
+
+    @Test
+    fun `no link opens a workspace under a label the text chose`() {
+        val own = "yarvis://workspace/$id"
+        val name = "[api \\[v2\\]]"
+        for ((written, expected) in listOf(
+            // The first definition counts, in either order.
+            "[Label][r]\n\n[r]: https://x.dev\n[r]: $own" to 0,
+            "[Label][r]\n\n[r]: $own\n[r]: https://x.dev" to 1,
+            // Near-duplicates.
+            "[Label][a b]\n\n[a  b]: https://x.dev\n[A B]: $own" to 0,
+            "[Label][a  b]\n\n[A B]: $own\n[a  b]: https://x.dev" to 1,
+            "[Label][r!]\n\n[r\\!]: $own" to 1,
+            // Definitions inside other blocks.
+            "[Label][r]\n\n> [r]: $own" to 1,
+            "[Label][r]\n\n- [r]: $own" to 1,
+            "[Label][r]\n\n> [r]: https://x.dev\n\n[r]: $own" to 0,
+            // An inline link is not a definition.
+            "[Label][r] and [r]($own)" to 1,
+            "[Label][api \\[v2\\]] and $id" to 1,
+            // Escaped targets and ids.
+            "[Label](yarvis\\://workspace/$id)" to 1,
+            "[Label](<yarvis\\://workspace/$id>)" to 1,
+            "[Label](yarvis&#58;//workspace/$id)" to 1,
+            "[Label](yarvis://workspace/${id.replace("-", "\\-")})" to 1,
+            "[Label][r]\n\n[r]: yarvis\\://workspace/$id" to 1,
+            "[r]\n\n[r]: <yarvis&colon;//workspace/$id>" to 1,
+            // Links inside another link's text.
+            "[a [Label]($own)][r]\n\n[r]: https://x.dev" to 1,
+            "[a [Label]($own)][missing]" to 1,
+            "[**[Label]($own)** and **[Label]($own)**][missing]" to 2,
+            "[a [Label][r]](https://x.dev)\n\n[r]: $own" to 0,
+            "[a [Label]($own)][r]\n\n[r]: yarvis://workspace/$other" to 0,
+            "[[Label]](yarvis://workspace/$other)($own)" to 0,
+        )) {
+            assertEquals(written, List(expected) { name }, workspaceLinkTexts(written))
+        }
+    }
+
+    @Test
+    fun `an escaped autolink isn't a link`() {
+        for (written in listOf("<yarvis\\://workspace/$id>", "<yarvis&#58;//workspace/$id>")) {
+            assertEquals(emptyList<String>(), workspaceLinkTexts(written))
+        }
+    }
+
+    @Test
+    fun `a reference-style web link still opens its page`() {
+        val references = referenceLinks("[here][My  Ref]\n\n[my ref]: https://x.dev/a\\_b\n[w]: yarvis://workspace/$id")
+        assertEquals("https://x.dev/a_b", references.find("[My  Ref]"))
+        assertEquals("", references.find("[missing]"))
+        assertEquals("", references.find("[w]"))
     }
 
     @Test
