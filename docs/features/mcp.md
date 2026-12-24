@@ -436,6 +436,15 @@ cancelled one lists its commits once its harness has stopped, a few seconds
 later.
 Archiving the workspace stops its tasks.
 
+One thing a task is refused is merging a pull request past its branch rules:
+`gh pr merge --admin`, or a merge through `gh api`, which skips the rules
+without a flag for someone allowed to. That stays
+[your call](pr-review.md#merge-past-branch-rules). A plain
+`gh pr merge` still works when the rules allow it. The rule reads the
+command's text, so a commit message that quotes the whole refused command is
+refused too. It stops a task from doing this on its own initiative, but it
+isn't a security boundary: the task runs with your GitHub login.
+
 Only one of the workspace's own terminals can queue a harness task, since it
 adds a worktree as `add_worktree` does. A factory builder's can't on
 a repo that builds as the GitHub App, since the harness would have the git and

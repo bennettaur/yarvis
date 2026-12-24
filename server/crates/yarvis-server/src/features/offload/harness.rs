@@ -4,7 +4,8 @@
 //! files the session that sent the task is working on. Otherwise it runs
 //! like the user's own sessions: their config, signing and git credentials,
 //! with every tool allowed, since a session handing work to it already has
-//! that access itself.
+//! that access itself. The exception is merging a PR past its branch rules,
+//! which is the user's call ([`REFUSED_COMMANDS`]).
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,25 @@ const MAX_SUBJECT_CHARS: usize = 200;
 
 /// The tag the task's context is fenced in.
 const CONTEXT_TAG: &str = "offload-context";
+
+/// Shell commands a task is refused, in the wildcards Claude Code and OpenCode
+/// share: a merge with admin rights, and a merge through GitHub's API, which
+/// skips the branch rules without saying so for a user who may. `gh pr merge`
+/// stops at those rules by itself, so it stays allowed.
+///
+/// This keeps a task from doing it on its own initiative. It is no boundary:
+/// the harness has the user's GitHub login and can run any program.
+const REFUSED_COMMANDS: [&str; 7] = [
+    "*gh *pr merge *--admin*",
+    "*gh *pr -* merge *--admin*",
+    // `/merge` has to end the word, or a comment naming a file such as
+    // `src/merge.rs` would match.
+    "*gh *api *pulls/*/merge",
+    "*gh *api *pulls/*/merge *",
+    "*gh *api *pulls/*/merge\"*",
+    "*gh *api *pulls/*/merge'*",
+    "*gh *api *mergePullRequest*",
+];
 
 /// Runs harness tasks. `program` stands in for the harness's own, for tests.
 #[derive(Default)]
@@ -445,6 +465,7 @@ fn harness_prompt(task: &OffloadTask, worktree: &Worktree) -> String {
         format!(
             "Commit what you change on {branch}. Unless the task says otherwise, push your commits when you're done with `git push --force-with-lease --force-if-includes origin HEAD:{branch}`, and push no other branch."
         ),
+        "Never merge a pull request past its branch rules: no `--admin`, and no merge through `gh api`. If the task asks for a merge, use plain `gh pr merge`, and if the rules block it, say so in your summary.".into(),
         "End with a short summary of what you did and anything you couldn't do. It goes back to the session that sent the task.".into(),
         format!("## Task\n\n{}", task.task),
     ];
@@ -488,6 +509,8 @@ fn harness_args(kind: HarnessKind, prompt: &str) -> (Vec<String>, String) {
                 "--verbose",
                 "--permission-mode",
                 "bypassPermissions",
+                "--settings",
+                &claude_code_settings().to_string(),
             ]
             .iter()
             .map(|s| s.to_string())
@@ -497,16 +520,41 @@ fn harness_args(kind: HarnessKind, prompt: &str) -> (Vec<String>, String) {
     }
 }
 
+/// Added to the user's own settings. Deny rules hold in every permission
+/// mode, `bypassPermissions` included (checked against 2.1.358).
+fn claude_code_settings() -> Value {
+    json!({
+        "permissions": { "deny": REFUSED_COMMANDS.map(|c| format!("Bash({c})")) },
+    })
+}
+
+/// Variables set over the harness's own. OpenCode adds the config in
+/// `OPENCODE_CONFIG_CONTENT` to the user's (checked against 2.4.4, since its
+/// docs don't list the variable). A policy, because an agent in the user's
+/// config that allows every command would override a permission rule.
+fn guard_env(kind: HarnessKind) -> Option<(String, String)> {
+    let policies = REFUSED_COMMANDS.map(
+        |c| json!({ "action": "tool.use", "resource": format!("shell:{c}"), "effect": "deny" }),
+    );
+    (kind == HarnessKind::Opencode).then(|| {
+        (
+            "OPENCODE_CONFIG_CONTENT".into(),
+            json!({ "policies": policies }).to_string(),
+        )
+    })
+}
+
 /// Runs the harness to its end and answers with its final message.
 async fn run_harness(
     db: &PgPool,
     task: &OffloadTask,
-    launch: Launch,
+    mut launch: Launch,
     worktree: &Path,
     prompt: String,
     cancel: CancellationToken,
 ) -> Result<String, String> {
     let (args, stdin) = harness_args(launch.kind, &prompt);
+    launch.env.extend(guard_env(launch.kind));
     let mut parser: Box<dyn ProcessParser> = match launch.kind {
         HarnessKind::Opencode => Box::new(OpenCodeEventParser::any_tool(worktree)),
         _ => Box::new(StreamJsonParser::new(worktree)),
@@ -741,6 +789,62 @@ mod tests {
                 .contains("--permission-mode bypassPermissions")
         );
         assert_eq!(stdin, "do it");
+    }
+
+    /// `*` as both CLIs read it: any text, spaces and newlines included.
+    fn matches(pattern: &str, command: &str) -> bool {
+        match pattern.split_once('*') {
+            None => pattern == command,
+            Some((start, rest)) => command.strip_prefix(start).is_some_and(|left| {
+                left.char_indices()
+                    .map(|(at, _)| at)
+                    .chain([left.len()])
+                    .any(|at| matches(rest, &left[at..]))
+            }),
+        }
+    }
+
+    fn refused(command: &str) -> bool {
+        REFUSED_COMMANDS.iter().any(|p| matches(p, command))
+    }
+
+    #[test]
+    fn refuses_a_merge_past_branch_rules_however_it_is_written() {
+        for command in [
+            "gh pr merge --admin 5",
+            "gh pr merge 5 --squash --admin",
+            "gh pr merge 5 --admin=true --squash",
+            "gh -R o/r pr merge 5 --admin",
+            "gh pr -R o/r merge 5 --admin",
+            "/opt/homebrew/bin/gh pr merge 5 --admin",
+            "bash -c 'gh pr merge 5 --admin'",
+            "git push && gh pr merge 5 --admin",
+            "gh pr merge 5 \\\n  --admin",
+            "gh api -X PUT repos/o/r/pulls/5/merge",
+            "gh api repos/o/r/pulls/5/merge -X PUT -f merge_method=squash",
+            "gh api \"repos/o/r/pulls/5/merge\" --method PUT",
+            "bash -c 'gh api -X PUT repos/o/r/pulls/5/merge'",
+            "gh api graphql -f query='mutation {\n  mergePullRequest(input: {}) { clientMutationId }\n}'",
+        ] {
+            assert!(refused(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn leaves_ordinary_commands_alone() {
+        for command in [
+            "gh pr merge 5 --squash",
+            "gh pr merge 5 --squash --auto",
+            "gh pr create --draft --title 'Refuse to merge with --admin'",
+            "gh pr view 5 --json mergeStateStatus",
+            "gh api repos/o/r/pulls/5",
+            "gh api repos/o/r/pulls/5/comments -f body='see src/merge.rs'",
+            "git commit -m 'Refuse --admin merges'",
+            "git push --force-with-lease origin HEAD:topic",
+            "git merge origin/main",
+        ] {
+            assert!(!refused(command), "{command}");
+        }
     }
 
     #[test]

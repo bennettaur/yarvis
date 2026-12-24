@@ -1222,6 +1222,14 @@ git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm "Harness
         assert!(prompt.contains("the review comment"), "{prompt}");
         let args = h.out("args.txt").unwrap();
         assert!(args.contains("bypassPermissions"), "{args}");
+        let (_, settings) = args.split_once("--settings ").unwrap();
+        let settings: Value = serde_json::from_str(settings).unwrap();
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        assert!(
+            deny.contains(&json!("Bash(*gh *pr merge *--admin*)")),
+            "{deny:?}"
+        );
+        assert!(prompt.contains("past its branch rules"), "{prompt}");
     }
 
     #[tokio::test]
@@ -1341,6 +1349,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"used %s"
     async fn runs_an_opencode_harness_whatever_tools_it_uses() {
         let h = Harnessed::new(
             r#"echo "$@" > "$OUT/args.txt"
+printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$OUT/config.json"
 printf '%s\n' '{"type":"tool_use","part":{"tool":"bash","state":{"status":"completed","input":{"command":"ls"}}}}'
 printf '%s\n' '{"type":"text","part":{"text":"Done with OpenCode."}}'
 printf '%s\n' '{"type":"step_finish","part":{"reason":"stop"}}'"#,
@@ -1363,6 +1372,16 @@ printf '%s\n' '{"type":"step_finish","part":{"reason":"stop"}}'"#,
         );
         let args = h.out("args.txt").unwrap();
         assert!(args.starts_with("run --standalone --auto"), "{args}");
+        let config: Value = serde_json::from_str(&h.out("config.json").unwrap()).unwrap();
+        let policies = config["policies"].as_array().unwrap();
+        assert!(
+            policies.contains(&json!({
+                "action": "tool.use",
+                "resource": "shell:*gh *pr merge *--admin*",
+                "effect": "deny",
+            })),
+            "{policies:?}"
+        );
     }
 
     #[tokio::test]
