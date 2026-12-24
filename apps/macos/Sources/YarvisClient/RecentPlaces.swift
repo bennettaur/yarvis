@@ -1,7 +1,7 @@
 import Foundation
 
 /// A workspace or review workspace the user has had open.
-public struct RecentPlace: Codable, Sendable, Equatable, Hashable {
+public struct RecentPlace: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable {
         case workspace, review
     }

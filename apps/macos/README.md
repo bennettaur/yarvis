@@ -115,10 +115,10 @@ worded as the web's cheat sheet. The Dock icon's badge counts what the
 bell does: attention items plus ringing alarms.
 
 Open chat tabs, the model pick, terminal layouts, the selected
-workspace and the quick switcher's recent places are saved on this Mac per server, since they hold that
-server's ids; signing in to another server shows that server's own. The
-last page and display choices (the Chats sidebar, Thinking, Show
-archived) are shared.
+workspace and the quick switcher's recent places are saved on this Mac
+per server, since they hold that server's ids; signing in to another
+server shows that server's own. The last page and display choices (the
+Chats sidebar, Thinking, Show archived) are shared.
 
 Native:
 

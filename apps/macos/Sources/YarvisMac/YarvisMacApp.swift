@@ -254,11 +254,17 @@ struct CodePromptView: View {
 @MainActor @discardableResult
 func showMainWindow() -> Bool {
     NSApplication.shared.activate(ignoringOtherApps: true)
-    let main = NSApplication.shared.windows.first {
-        !($0 is NSPanel) && $0.identifier?.rawValue.hasPrefix(mainWindowId) == true
-    }
+    let main = mainWindow()
     main?.makeKeyAndOrderFront(nil)
     return main != nil
+}
+
+/// Yarvis's main window, whichever window is in front.
+@MainActor
+func mainWindow() -> NSWindow? {
+    NSApplication.shared.windows.first {
+        !($0 is NSPanel) && $0.identifier?.rawValue.hasPrefix(mainWindowId) == true
+    }
 }
 
 /// The id of the main window; its AppKit identifier starts with it.
@@ -309,7 +315,9 @@ struct AppCommands: Commands {
             Button("Quick Switcher") {
                 // Holding the keys would otherwise flicker it open and shut.
                 if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
-                inMainWindow { app.toggleQuickSwitch() }
+                // Read before the main window is brought forward.
+                let inFront = mainWindow()?.isKeyWindow == true
+                inMainWindow { app.toggleQuickSwitch(inFront: inFront) }
             }
             .keyboardShortcut("k", modifiers: .command)
             .disabled(app.client == nil || app.settings?.vaultNeedsUnlock == true)

@@ -417,13 +417,15 @@ final class AppModel {
 
     // MARK: The quick switcher
 
-    /// Opens the quick switcher, or closes it. It stays shut under a sheet or
-    /// a ringing alarm, which would cover it.
-    func toggleQuickSwitch() {
+    /// Opens the quick switcher, or closes it when the user is already looking
+    /// at it (`inFront`). It stays shut under a sheet or a ringing alarm,
+    /// which would cover it.
+    func toggleQuickSwitch(inFront: Bool) {
+        let window = mainWindow()
         if quickSwitch != nil {
-            quickSwitch = nil
-        } else if let client, !alarmTakeoverShowing, NSApp.mainWindow?.attachedSheet == nil {
-            quickSwitch = QuickSwitchModel(app: self, client: client)
+            if inFront { quickSwitch = nil }
+        } else if let client, !alarmTakeoverShowing, window?.attachedSheet == nil {
+            quickSwitch = QuickSwitchModel(app: self, client: client, window: window)
         }
     }
 

@@ -73,6 +73,15 @@ private func rank(_ query: String, recent: [RecentPlace] = [], onScreen: RecentP
         #expect(rank("poller").first?.target == .review(id: "r1", prId: "r1-pr0"))
     }
 
+    @Test(arguments: ["hubot", "retry-backoff"])
+    func findsAReviewPrByAuthorAndBranch(query: String) {
+        let pr = ReviewWorkspacePr(id: "p", workspaceId: "r", ref: .github(owner: "acme", repo: "api", number: 7),
+                                   title: "Slow down", author: "hubot", headRef: "hubot/retry-backoff")
+        let rows = rankSwitchItems(reviewSwitchItems([ReviewWorkspace(id: "r", name: "Friday", prs: [pr])]),
+                                   query: query, recent: [], onScreen: nil)
+        #expect(rows.map(\.target) == [.review(id: "r", prId: "p")])
+    }
+
     @Test func findsAWorkspaceByItsPrNumber() {
         #expect(rank("812").map(\.title) == ["Calendar sync fix"])
     }
@@ -118,14 +127,58 @@ private func rank(_ query: String, recent: [RecentPlace] = [], onScreen: RecentP
 }
 
 @Suite struct QuickSwitchStateTests {
+    private struct ReadFailed: LocalizedError { var errorDescription: String? { "No connection" } }
+
     private func state(recent: [RecentPlace] = [], onScreen: RecentPlace? = nil, loaded: Bool = true) -> QuickSwitchState {
-        var state = QuickSwitchState(pages: pages, recent: recent, onScreen: onScreen)
-        if loaded {
-            state.workspaces = workspaces
-            state.reviews = reviews
-            state.loading = false
-        }
-        return state
+        QuickSwitchState(pages: pages, recent: recent, onScreen: onScreen,
+                         workspaces: loaded ? workspaces : [], reviews: loaded ? reviews : [])
+    }
+
+    @Test func showsRowsAtOnceWhenBothListsAreCached() {
+        let state = state()
+        #expect(!state.loading)
+        #expect(state.rows.first?.title == "Auth token refresh")
+    }
+
+    @Test func waitsForTheOtherListWhenOnlyOneIsCached() {
+        var state = QuickSwitchState(pages: pages, recent: [RecentPlace(.review, id: "r1")], onScreen: nil,
+                                     workspaces: workspaces)
+        #expect(state.loading)
+        #expect(state.rows.isEmpty)
+        state.query = "auth"
+        #expect(state.activeRow?.target == .workspace(id: "w1"))
+        state.query = ""
+        state.finishLoading(workspaces: .success(workspaces), reviews: .success(reviews))
+        #expect(!state.loading)
+        #expect(state.error == nil)
+        #expect(state.activeRow?.target == .review(id: "r1", prId: nil))
+    }
+
+    @Test func showsTheOtherListWhenOneFails() {
+        var failedReviews = state(loaded: false)
+        failedReviews.finishLoading(workspaces: .success(workspaces), reviews: .failure(ReadFailed()))
+        #expect(!failedReviews.loading)
+        #expect(failedReviews.error == "No connection")
+        #expect(failedReviews.rows.first?.title == "Auth token refresh")
+
+        var failedWorkspaces = state(loaded: false)
+        failedWorkspaces.finishLoading(workspaces: .failure(ReadFailed()), reviews: .success(reviews))
+        #expect(failedWorkspaces.error == "No connection")
+        #expect(failedWorkspaces.rows.first?.title == "Friday reviews")
+    }
+
+    @Test func keepsCachedRowsWhenTheirReadFails() {
+        var state = state()
+        state.finishLoading(workspaces: .failure(ReadFailed()), reviews: .success([]))
+        #expect(state.rows.first?.title == "Auth token refresh")
+        #expect(state.reviews.isEmpty)
+    }
+
+    @Test func arrowsCarryOnFromAPickedRow() {
+        var state = state()
+        state.select(2)
+        state.move(by: 1)
+        #expect(state.activeRow == state.rows[3])
     }
 
     @Test func opensOnThePreviousWorkspace() {
@@ -162,7 +215,7 @@ private func rank(_ query: String, recent: [RecentPlace] = [], onScreen: RecentP
     @Test func keepsTheSelectionInsideAListThatShrank() {
         var state = state()
         state.move(by: -1)
-        state.workspaces = []
+        state.finishLoading(workspaces: .success([]), reviews: .success(reviews))
         #expect(state.activeRow == state.rows.last)
     }
 

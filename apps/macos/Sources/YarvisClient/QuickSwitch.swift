@@ -114,11 +114,12 @@ public func rankSwitchItems(_ items: [SwitchItem], query: String, recent: [Recen
 /// The open quick switcher: what's typed, what's loaded and which row is
 /// selected. As the web's `QuickSwitcher.tsx`.
 public struct QuickSwitchState: Sendable {
-    /// Nil until the list has loaded.
-    public var workspaces: [WorkspaceSummary]?
-    public var reviews: [ReviewWorkspace]?
-    /// A read is running for a list there is nothing to show for yet.
-    public var loading = true
+    public private(set) var workspaces: [WorkspaceSummary]
+    public private(set) var reviews: [ReviewWorkspace]
+    /// True until every list has rows from its page or its first read is over.
+    public private(set) var loading: Bool
+    /// Why a list couldn't be read. The other list's rows still show.
+    public private(set) var error: String?
     public var query = "" {
         didSet { if query != oldValue { selected = 0 } }
     }
@@ -127,17 +128,40 @@ public struct QuickSwitchState: Sendable {
     private let recent: [RecentPlace]
     private let onScreen: RecentPlace?
 
-    public init(pages: [(id: String, title: String)], recent: [RecentPlace], onScreen: RecentPlace?) {
+    /// Starts from the lists the Workspaces and Review pages hold, which show
+    /// at once while they are read again. An empty one counts as still
+    /// loading, since its page may not have read it yet.
+    public init(pages: [(id: String, title: String)], recent: [RecentPlace], onScreen: RecentPlace?,
+                workspaces: [WorkspaceSummary] = [], reviews: [ReviewWorkspace] = []) {
+        self.workspaces = workspaces
+        self.reviews = reviews
+        loading = workspaces.isEmpty || reviews.isEmpty
         tabs = tabSwitchItems(pages)
         self.recent = recent
         self.onScreen = onScreen
+    }
+
+    /// Both reads are over. A list whose read failed keeps the rows it had.
+    public mutating func finishLoading(workspaces: Result<[WorkspaceSummary], Error>,
+                                       reviews: Result<[ReviewWorkspace], Error>) {
+        var failures: [Error] = []
+        switch workspaces {
+        case .success(let list): self.workspaces = list
+        case .failure(let failure): failures.append(failure)
+        }
+        switch reviews {
+        case .success(let list): self.reviews = list
+        case .failure(let failure): failures.append(failure)
+        }
+        error = failures.first?.localizedDescription
+        loading = false
     }
 
     /// With nothing typed, Return means "back to the previous place", which can
     /// be in a list still loading. Showing the rest early would send Return elsewhere.
     public var rows: [SwitchItem] {
         if loading && query.allSatisfy(\.isWhitespace) { return [] }
-        let items = workspaceSwitchItems(workspaces ?? []) + reviewSwitchItems(reviews ?? []) + tabs
+        let items = workspaceSwitchItems(workspaces) + reviewSwitchItems(reviews) + tabs
         return rankSwitchItems(items, query: query, recent: recent, onScreen: onScreen)
     }
 

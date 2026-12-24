@@ -10,30 +10,33 @@ import YarvisClient
 final class QuickSwitchModel {
     private unowned let app: AppModel
     var state: QuickSwitchState
-    private(set) var error: String?
+    /// What had the keyboard when the switcher opened.
+    @ObservationIgnored private weak var previousFocus: NSView?
+    @ObservationIgnored private var chose = false
     /// Where the pointer last was, so a row that opens or scrolls under a
     /// still pointer doesn't take the selection from the arrow keys.
     @ObservationIgnored private var pointer = NSEvent.mouseLocation
 
-    init(app: AppModel, client: YarvisClient) {
+    init(app: AppModel, client: YarvisClient, window: NSWindow?) {
         self.app = app
+        previousFocus = focusedView(in: window)
         state = QuickSwitchState(pages: Section.allCases.map { ($0.rawValue, $0.title) },
-                                 recent: app.recentPlaces.places, onScreen: app.placeOnScreen)
-        // A list its page has already loaded shows at once, and is read again behind it.
-        if let loaded = app.workspaces?.workspaces, !loaded.isEmpty { state.workspaces = loaded }
-        if let loaded = app.review?.workspaces, !loaded.isEmpty { state.reviews = loaded }
-        state.loading = state.workspaces == nil || state.reviews == nil
+                                 recent: app.recentPlaces.places, onScreen: app.placeOnScreen,
+                                 workspaces: app.workspaces?.workspaces ?? [], reviews: app.review?.workspaces ?? [])
         Task { await load(client) }
     }
 
     private func load(_ client: YarvisClient) async {
-        async let workspaces = client.workspaceList(badges: false)
-        async let reviews = client.reviewWorkspaces()
-        var failure: Error?
-        do { state.workspaces = try await workspaces } catch { failure = error }
-        do { state.reviews = try await reviews } catch { failure = failure ?? error }
-        state.loading = false
-        error = failure?.localizedDescription
+        async let workspaces = result { try await client.workspaceList(badges: false) }
+        async let reviews = result { try await client.reviewWorkspaces() }
+        await state.finishLoading(workspaces: workspaces, reviews: reviews)
+    }
+
+    /// Gives the keyboard back to whatever had it, unless a row was chosen or
+    /// that view has gone.
+    func restoreFocus() {
+        guard !chose, let previousFocus, let window = previousFocus.window else { return }
+        window.makeFirstResponder(previousFocus)
     }
 
     func close() {
@@ -41,6 +44,7 @@ final class QuickSwitchModel {
     }
 
     func choose(_ item: SwitchItem) {
+        chose = true
         close()
         switch item.target {
         case .workspace(let id): app.openWorkspace(id: id)
@@ -67,6 +71,18 @@ final class QuickSwitchModel {
         }
         return true
     }
+}
+
+private func result<T: Sendable>(_ read: @Sendable () async throws -> T) async -> Result<T, Error> {
+    do { return .success(try await read()) } catch { return .failure(error) }
+}
+
+/// The view holding `window`'s keyboard focus. A text field being edited lends
+/// focus to the window's shared field editor, so the field itself is returned.
+@MainActor
+private func focusedView(in window: NSWindow?) -> NSView? {
+    if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor { return editor.delegate as? NSView }
+    return window?.firstResponder as? NSView
 }
 
 /// The search panel over the main window: type a few words of a workspace's
@@ -97,6 +113,8 @@ struct QuickSwitcherView: View {
         .onDisappear {
             keys.remove()
             model.close()
+            // After SwiftUI has finished removing the search field, which clears the focus.
+            DispatchQueue.main.async { [model] in model.restoreFocus() }
         }
     }
 
@@ -112,7 +130,7 @@ struct QuickSwitcherView: View {
                 .font(.title3)
                 .focused($focused)
                 .accessibilityLabel("Search workspaces, reviews, PRs and views")
-            if let error = model.error {
+            if let error = model.state.error {
                 Text("Some workspaces couldn't be loaded: \(error)").font(.caption).foregroundStyle(.orange)
             }
             if rows.isEmpty {
@@ -133,6 +151,8 @@ struct QuickSwitcherView: View {
                         }
                     }
                     .onChange(of: rows[active].id) { _, id in scroll.scrollTo(id) }
+                    // Typing can move the selected row without changing which one it is.
+                    .onChange(of: active) { _, index in scroll.scrollTo(rows[index].id) }
                 }
             }
             Text("↑↓ to move · Enter to open · Esc to close").font(.caption).foregroundStyle(.tertiary)
@@ -197,8 +217,11 @@ private final class QuickSwitchKeys {
     }
 
     private func handle(_ event: NSEvent, _ model: QuickSwitchModel) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // Shift with an arrow selects text in the search field.
+        let isArrow = [kVK_UpArrow, kVK_DownArrow].contains(Int(event.keyCode))
         guard let window, event.window === window, window.attachedSheet == nil,
-              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              modifiers.isEmpty || (modifiers == .shift && !isArrow),
               // Text an input method is still composing gets the key instead.
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
         return model.handle(keyCode: event.keyCode)
