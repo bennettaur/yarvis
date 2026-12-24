@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useEffect, useRef } from "react";
 
 const WIDTH = 160;
+/** The menu's rough rendered height, used to keep it on screen. */
 const HEIGHT = 120;
 const ITEM =
   "block w-full rounded px-2 py-1 text-left text-sm text-zinc-200 enabled:hover:bg-zinc-800 enabled:focus:bg-zinc-800 focus:outline-none disabled:opacity-40";

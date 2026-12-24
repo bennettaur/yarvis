@@ -11,14 +11,23 @@ const SESSIONS = [
 let projects: (typeof PROJECT)[] = [PROJECT];
 let sessions: typeof SESSIONS = SESSIONS;
 let failure: string | null = null;
+/** The project whose sessions fail to load. */
+let failingDir: string | null = null;
+let plansFailure: string | null = null;
 
 mock.module("../lib/cc", () => ({
   listProjects: async () => {
     if (failure) throw new Error(failure);
     return projects;
   },
-  listSessions: async () => sessions,
-  listPlans: async () => [],
+  listSessions: async (dir: string) => {
+    if (dir === failingDir) throw new Error("sessions unreadable");
+    return sessions;
+  },
+  listPlans: async () => {
+    if (plansFailure) throw new Error(plansFailure);
+    return [];
+  },
   getTranscript: async () => [],
   getPlan: async () => ({ content: "" }),
 }));
@@ -27,6 +36,8 @@ afterEach(() => {
   projects = [PROJECT];
   sessions = SESSIONS;
   failure = null;
+  failingDir = null;
+  plansFailure = null;
 });
 
 describe("SessionsPanel", () => {
@@ -80,5 +91,31 @@ describe("SessionsPanel", () => {
     const html = await renderToHtml(createElement(SessionsPanel));
     expect(html).toContain("server not ready");
     expect(html).not.toContain("No Claude Code projects found.");
+  });
+
+  it("hides only the failed list's empty state, until the project changes", async () => {
+    sessions = [];
+    plansFailure = "plans unreadable";
+    projects = [PROJECT, { dir: "other", path: "/work/other", sessionCount: 0 }];
+    failingDir = "proj";
+    const { host, unmount } = await mountForInteraction(createElement(SessionsPanel));
+    try {
+      const says = (text: string) => host.textContent?.includes(text) ?? false;
+      await waitFor(() => says("sessions unreadable") && says("plans unreadable"), "the errors");
+      expect(says("No sessions in this project.")).toBe(false);
+
+      const picker = host.querySelector("select") as HTMLSelectElement;
+      picker.value = "other";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+      await waitFor(() => says("No sessions in this project."), "the empty state");
+      expect(says("sessions unreadable")).toBe(false);
+
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Plans")?.click();
+      await waitFor(() => !says("No sessions in this project."), "the plans tab");
+      expect(says("plans unreadable")).toBe(true);
+      expect(says("No saved plans.")).toBe(false);
+    } finally {
+      unmount();
+    }
   });
 });

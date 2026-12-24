@@ -13,6 +13,8 @@ import {
 import { ccSessionRows, ccSessionTitle } from "../lib/ccSessions";
 import LoadingIndicator from "./LoadingIndicator";
 
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 type View = "sessions" | "plans";
 
 export default function SessionsPanel() {
@@ -24,7 +26,10 @@ export default function SessionsPanel() {
   const [transcript, setTranscript] = useState<CcTranscriptEntry[] | null>(null);
   const [plans, setPlans] = useState<CcPlan[]>([]);
   const [planContent, setPlanContent] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // One per list, so a failed read hides only its own empty state.
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [plansError, setPlansError] = useState<string | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [plansLoading, setPlansLoading] = useState(true);
   const [sessionsLoading, setSessionsLoading] = useState(false);
@@ -34,11 +39,6 @@ export default function SessionsPanel() {
   // already left can't overwrite the current one or clear its spinner.
   const latestProject = useRef(0);
 
-  const fail = useCallback(
-    (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
-    [],
-  );
-
   useEffect(() => {
     void (async () => {
       try {
@@ -46,38 +46,42 @@ export default function SessionsPanel() {
         setProjects(p);
         if (p[0]) {
           setProjectDir(p[0].dir);
-          setSessions(await listSessions(p[0].dir));
+          const seq = latestProject.current;
+          try {
+            const next = await listSessions(p[0].dir);
+            if (seq === latestProject.current) setSessions(next);
+          } catch (e) {
+            if (seq === latestProject.current) setSessionsError(messageOf(e));
+          }
         }
       } catch (e) {
-        fail(e);
+        setProjectsError(messageOf(e));
       } finally {
         setInitialLoading(false);
       }
     })();
     void listPlans()
       .then(setPlans)
-      .catch(fail)
+      .catch((e) => setPlansError(messageOf(e)))
       .finally(() => setPlansLoading(false));
-  }, [fail]);
+  }, []);
 
-  const selectProject = useCallback(
-    async (dir: string) => {
-      const seq = ++latestProject.current;
-      setProjectDir(dir);
-      setTranscript(null);
-      setTranscriptLoading(false);
-      setSessionsLoading(true);
-      try {
-        const next = await listSessions(dir);
-        if (seq === latestProject.current) setSessions(next);
-      } catch (e) {
-        if (seq === latestProject.current) fail(e);
-      } finally {
-        if (seq === latestProject.current) setSessionsLoading(false);
-      }
-    },
-    [fail],
-  );
+  const selectProject = useCallback(async (dir: string) => {
+    const seq = ++latestProject.current;
+    setProjectDir(dir);
+    setTranscript(null);
+    setSessionsError(null);
+    setTranscriptLoading(false);
+    setSessionsLoading(true);
+    try {
+      const next = await listSessions(dir);
+      if (seq === latestProject.current) setSessions(next);
+    } catch (e) {
+      if (seq === latestProject.current) setSessionsError(messageOf(e));
+    } finally {
+      if (seq === latestProject.current) setSessionsLoading(false);
+    }
+  }, []);
 
   const openTranscript = useCallback(
     async (id: string) => {
@@ -87,27 +91,24 @@ export default function SessionsPanel() {
         const next = await getTranscript(projectDir, id);
         if (seq === latestProject.current) setTranscript(next);
       } catch (e) {
-        if (seq === latestProject.current) fail(e);
+        if (seq === latestProject.current) setSessionsError(messageOf(e));
       } finally {
         if (seq === latestProject.current) setTranscriptLoading(false);
       }
     },
-    [projectDir, fail],
+    [projectDir],
   );
 
-  const openPlan = useCallback(
-    async (name: string) => {
-      setPlanLoading(true);
-      try {
-        setPlanContent((await getPlan(name)).content);
-      } catch (e) {
-        fail(e);
-      } finally {
-        setPlanLoading(false);
-      }
-    },
-    [fail],
-  );
+  const openPlan = useCallback(async (name: string) => {
+    setPlanLoading(true);
+    try {
+      setPlanContent((await getPlan(name)).content);
+    } catch (e) {
+      setPlansError(messageOf(e));
+    } finally {
+      setPlanLoading(false);
+    }
+  }, []);
 
   const tab = (v: View, label: string) => (
     <button
@@ -171,7 +172,7 @@ export default function SessionsPanel() {
             </div>
           ) : projects.length === 0 ? (
             // After a failed read the error shows instead, since there may be some.
-            !error && empty("No Claude Code projects found.")
+            !projectsError && empty("No Claude Code projects found.")
           ) : (
             <>
               <input
@@ -183,7 +184,7 @@ export default function SessionsPanel() {
                 className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm"
               />
               {sessions.length === 0 ? (
-                !error && empty("No sessions in this project.")
+                !sessionsError && empty("No sessions in this project.")
               ) : rows.length === 0 ? (
                 empty("No sessions match your search.")
               ) : (
@@ -228,7 +229,7 @@ export default function SessionsPanel() {
               </pre>
             </div>
           ) : plans.length === 0 ? (
-            !error && empty("No saved plans.")
+            !plansError && empty("No saved plans.")
           ) : (
             <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
               {plans.map((p) => (
@@ -247,7 +248,9 @@ export default function SessionsPanel() {
         </div>
       )}
 
-      {error && <p className="text-sm text-red-400">{error}</p>}
+      {projectsError && <p className="text-sm text-red-400">{projectsError}</p>}
+      {sessionsError && <p className="text-sm text-red-400">{sessionsError}</p>}
+      {plansError && <p className="text-sm text-red-400">{plansError}</p>}
     </div>
   );
 }

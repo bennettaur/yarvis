@@ -6,7 +6,7 @@ export function ccSessionTitle(session: CcSession): string {
   return session.title ?? session.firstPrompt?.slice(0, 70) ?? session.id ?? "";
 }
 
-export interface CcSessionRow {
+interface CcSessionRow {
   key: string;
   session: CcSession;
 }

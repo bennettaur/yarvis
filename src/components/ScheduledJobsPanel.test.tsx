@@ -426,6 +426,26 @@ describe("the job list's search, menu and unsaved edits", () => {
     await waitFor(() => field(host, "Morning sweep")?.value === "Repo audit", "the other job");
   });
 
+  it("keeps what was typed while a save ran, as unsaved edits", async () => {
+    await editMorningSweep();
+    let release = () => {};
+    saveGate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const reads = listReads();
+    button(host, "Save changes").click();
+    await waitFor(() => sent.length > 0, "the save to start");
+    type(host, "What this job is for", "edited again");
+    await waitFor(() => field(host, "What this job is for")?.value === "edited again", "the edit");
+    release();
+    await waitFor(() => listReads() > reads && !button(host, "Save changes").disabled, "the save");
+    expect(sent[0]).toMatchObject({ description: "edited" });
+    expect(field(host, "What this job is for")?.value).toBe("edited again");
+
+    row(host, "Repo audit").click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
+  });
+
   it("leaves the job the user moved to alone when a slow save answers", async () => {
     await editMorningSweep();
     let release = () => {};
@@ -449,7 +469,10 @@ describe("the job list's search, menu and unsaved edits", () => {
       release = resolve;
     });
     button(await openMenu(host, "Morning sweep"), "Run now").click();
-    await waitFor(() => row(host, "Morning sweep").textContent?.includes("running") ?? false, "it");
+    await waitFor(
+      () => row(host, "Morning sweep").textContent?.includes("running") ?? false,
+      "the running label",
+    );
     expect(requested).toContain(`POST /api/jobs/agent-jobs/${JOB.id}/run`);
 
     expect(button(await openMenu(host, "Morning sweep"), "Run now").disabled).toBe(true);

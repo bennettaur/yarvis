@@ -36,6 +36,9 @@ import ConfirmDialog from "./review/ConfirmDialog";
 const JOBS_KEY = "jobs:agent-jobs";
 const runsKey = (id: string) => `jobs:agent-jobs:${id}:runs`;
 
+/** What the editor can switch to: a saved job, or a blank one. */
+type EditorTarget = { kind: "job"; id: string } | { kind: "new" };
+
 const NO_JOBS: ScheduledJobStatus[] = [];
 const NO_RUNS: ScheduledJobRun[] = [];
 const NO_SPECIALISTS: Specialist[] = [];
@@ -69,7 +72,7 @@ export default function ScheduledJobsPanel() {
   const [startedHere, setStartedHere] = useState<ReadonlySet<string>>(new Set());
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   // A switch held while the user decides whether to drop their edits.
-  const [pendingSwitch, setPendingSwitch] = useState<{ to: string } | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<EditorTarget | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ScheduledJobStatus | null>(null);
   // The job open now, for a run that answers after the user moved on.
   const openId = useRef<string | null>(null);
@@ -97,35 +100,35 @@ export default function ScheduledJobsPanel() {
     return jobsRes.refresh();
   };
 
-  const showSaved = (id: string | null, input: ScheduledJobInput | null) => {
+  const setOpenJob = (id: string | null, input: ScheduledJobInput | null) => {
     openId.current = id;
     setSelectedId(id);
-    setDraft(input);
     setBaseline(input);
   };
 
   const openEditor = (id: string | null, input: ScheduledJobInput | null) => {
     editorGeneration.current += 1;
-    showSaved(id, input);
+    setOpenJob(id, input);
+    setDraft(input);
     setError(null);
     setRunNotice(null);
   };
 
   const closeEditor = () => openEditor(null, null);
 
-  const switchTo = (to: string) => {
-    if (to === "new") {
+  const switchTo = (to: EditorTarget) => {
+    if (to.kind === "new") {
       openEditor(null, emptyJobInput());
       return;
     }
-    const status = jobs.find((s) => s.job.id === to);
-    if (status) openEditor(to, jobInputFrom(status.job));
+    const status = jobs.find((s) => s.job.id === to.id);
+    if (status) openEditor(to.id, jobInputFrom(status.job));
   };
 
   /** Opens a job or a blank one, first asking whether to drop unsaved edits. */
-  const requestSwitch = (to: string) => {
-    if (to === selectedId) return;
-    if (jobDraftIsDirty(draft, baseline)) setPendingSwitch({ to });
+  const requestSwitch = (to: EditorTarget) => {
+    if (to.kind === "job" && to.id === selectedId) return;
+    if (jobDraftIsDirty(draft, baseline)) setPendingSwitch(to);
     else switchTo(to);
   };
 
@@ -138,7 +141,12 @@ export default function ScheduledJobsPanel() {
       const saved = selectedId
         ? await updateScheduledJob(selectedId, draft)
         : await createScheduledJob(draft);
-      if (generation === editorGeneration.current) showSaved(saved.id, jobInputFrom(saved));
+      if (generation === editorGeneration.current) {
+        const input = jobInputFrom(saved);
+        setOpenJob(saved.id, input);
+        // Edits typed while the save ran stay, as unsaved edits.
+        setDraft((current) => (jobDraftIsDirty(current, draft) ? current : input));
+      }
       await reloadJobs();
     } catch (e) {
       if (generation === editorGeneration.current) {
@@ -172,7 +180,7 @@ export default function ScheduledJobsPanel() {
   };
 
   // Answers only when the run ends. The notice is for the open job; a run
-  // started from another row's menu reports a failure with the list.
+  // started from another row's menu reports a failed request with the list.
   const runNow = async (id: string) => {
     if (!canRunNow(id)) return;
     setStartedHere((ids) => new Set(ids).add(id));
@@ -208,7 +216,7 @@ export default function ScheduledJobsPanel() {
           <button
             type="button"
             className="ml-auto rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600"
-            onClick={() => requestSwitch("new")}
+            onClick={() => requestSwitch({ kind: "new" })}
           >
             New job
           </button>
@@ -241,7 +249,7 @@ export default function ScheduledJobsPanel() {
                     ? "border-indigo-700 bg-indigo-950/30"
                     : "border-zinc-800 bg-zinc-900/50 hover:border-zinc-700"
                 }`}
-                onClick={() => requestSwitch(status.job.id)}
+                onClick={() => requestSwitch({ kind: "job", id: status.job.id })}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setMenu({ id: status.job.id, x: e.clientX, y: e.clientY });
@@ -326,7 +334,7 @@ export default function ScheduledJobsPanel() {
           y={menu.y}
           canRun={canRunNow(menu.id)}
           onRun={() => void runNow(menu.id)}
-          onEdit={() => requestSwitch(menu.id)}
+          onEdit={() => requestSwitch({ kind: "job", id: menu.id })}
           onDelete={() => setPendingDelete(jobs.find((s) => s.job.id === menu.id) ?? null)}
           onClose={() => setMenu(null)}
         />
@@ -339,7 +347,7 @@ export default function ScheduledJobsPanel() {
           cancelLabel="Keep editing"
           onConfirm={async () => {
             setPendingSwitch(null);
-            switchTo(pendingSwitch.to);
+            switchTo(pendingSwitch);
           }}
           onClose={() => setPendingSwitch(null)}
         >
