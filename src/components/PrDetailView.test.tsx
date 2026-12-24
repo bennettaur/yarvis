@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test"
 import { useRef } from "react";
 import { flushSync } from "react-dom";
 import { usePrDetail, usePrFiles } from "../lib/pr/cache";
-import type { PrRef } from "../lib/pr/types";
+import type { PrRef, ReviewThread } from "../lib/pr/types";
 import { usePrViewedFiles } from "../lib/pr/viewed";
 import { clearResourceCache } from "../lib/resourceCache";
 import { mountForInteraction, typeInto, waitFor } from "../test/render";
@@ -13,6 +13,7 @@ import PrFileDiffs from "./pr/PrFileDiffs";
 import PrNewCommits from "./pr/PrNewCommits";
 import { prFileAnchorId } from "./pr/shared";
 import { useLivePr } from "./pr/useLivePr";
+import { clearReplyDrafts } from "./pr/useThreadActions";
 
 const ref: PrRef = { provider: "github", owner: "octo", repo: "repo", number: 7 };
 const BASE = "/api/github/pr/octo/repo/7";
@@ -27,8 +28,14 @@ let patch = "@@ -1 +1 @@\n-old\n+first";
 let viewed: string[] = [];
 let detailFails = false;
 let filesFail = false;
+/** Whether the file list leaves its commit out, as when a push lands mid-read. */
+let filesUnpinned = false;
+let threads: ReviewThread[] = [];
 let detailReads = 0;
 let filesReads = 0;
+/** The commit each Azure patch was asked for at. */
+let patchRefs: (string | null)[] = [];
+let comments = 0;
 let viewedWrites: { path: string; viewed: boolean }[] = [];
 /** The commit each merge and review was sent with. */
 let sent: { action: string; headSha?: string }[] = [];
@@ -59,7 +66,7 @@ const detail = () => ({
   canEnableAutoMerge: false,
   canDisableAutoMerge: false,
   checks: [],
-  reviewThreads: [],
+  reviewThreads: threads,
   reviewers: [],
 });
 
@@ -76,11 +83,17 @@ stubSidecarApi({
       if (holdDetail) await holdDetail;
       return detailFails ? json({ error: "rate limited" }, 502) : json(answer);
     }
+    if (path.endsWith("/comments") && init?.method === "POST") {
+      comments++;
+      return json({ ok: true, placement: "line" });
+    }
     if (path.startsWith(`${AZURE_BASE}/file?`)) {
+      patchRefs.push(new URLSearchParams(path.split("?")[1]).get("ref"));
       return json({ filename: "a.ts", status: "modified", additions: 1, deletions: 1, patch });
     }
-    if (path === `${BASE}/files` || path === `${AZURE_BASE}/files`) {
+    if (path === `${BASE}/files` || path === `${AZURE_BASE}/files?withHead=true`) {
       filesReads++;
+      const headSha = filesUnpinned ? null : head;
       if (holdFiles) await holdFiles;
       if (filesFail) return json({ error: "files refused" }, 502);
       const files = ["a.ts", "b.ts", "c.ts"].map((filename) => ({
@@ -90,9 +103,7 @@ stubSidecarApi({
         deletions: 1,
         patch,
       }));
-      return json(
-        path.startsWith(AZURE_BASE) ? files : { headSha: head, files, incomplete: false },
-      );
+      return json({ headSha, files, incomplete: false });
     }
     if (path === `${BASE}/viewed`) {
       if (init?.method !== "POST") return json(viewed);
@@ -118,6 +129,11 @@ beforeEach(() => {
   viewed = [];
   detailFails = false;
   filesFail = false;
+  filesUnpinned = false;
+  threads = [];
+  patchRefs = [];
+  comments = 0;
+  clearReplyDrafts();
   sent = [];
   detailReads = 0;
   filesReads = 0;
@@ -260,15 +276,18 @@ describe("PrDetailView keys", () => {
   });
 });
 
-describe("PrDetailView after a push", () => {
-  const approve = async () => {
-    await clickButton("Approve");
-    const prompt = () => mounted?.host.querySelector('[role="dialog"]');
-    await waitFor(() => !!prompt(), "the prompt");
-    await clickButton("Approve");
-    await waitFor(() => !prompt(), "the prompt to close");
-  };
+const prompt = () => mounted?.host.querySelector('[role="dialog"]');
+const openApprove = async () => {
+  await clickButton("Approve");
+  await waitFor(() => !!prompt(), "the prompt");
+  await clickButton("Approve");
+};
+const approve = async () => {
+  await openApprove();
+  await waitFor(() => !prompt(), "the prompt to close");
+};
 
+describe("PrDetailView after a push", () => {
   it("merges and approves the commit on screen until the new ones are loaded", async () => {
     mounted = await mountView(ref);
     await waitFor(() => text().includes("first"), "the diff");
@@ -306,12 +325,88 @@ describe("PrDetailView after a push", () => {
     await approve();
     await waitFor(() => sent.length === 2, "both votes");
     expect(sent.map((s) => s.headSha)).toEqual([OLD, OLD]);
+    expect(text()).toContain("your vote covers the whole PR");
+    expect(new Set(patchRefs)).toEqual(new Set([OLD]));
 
+    patch = "@@ -1 +1 @@\n-old\n+second";
     await clickButton("Load new commits");
+    await waitFor(() => text().includes("second"), "the new patch");
+    expect(patchRefs).toContain(NEW);
     await waitFor(() => !text().includes("New commits were pushed"), "the notice to go");
     await approve();
     await waitFor(() => sent.length === 3, "the third vote");
     expect(sent[2]?.headSha).toBe(NEW);
+  });
+});
+
+describe("PrDetailView with a diff whose commit isn't known", () => {
+  for (const prRef of [ref, azureRef]) {
+    it(`refuses reviews and comments on ${prRef.provider} until it is reloaded`, async () => {
+      filesUnpinned = true;
+      mounted = await mountView(prRef);
+      await waitFor(() => text().includes("first"), "the diff");
+
+      await openApprove();
+      await waitFor(() => text().includes("nothing to review yet"), "the refusal");
+      await clickButton("Cancel");
+
+      const box = await openComposer();
+      typeInto(box, "half a thought");
+      await clickButton("Comment");
+      await waitFor(() => text().includes("could land on the wrong line"), "the refusal");
+      expect(box.value).toBe("half a thought");
+      expect(sent).toEqual([]);
+      expect(comments).toBe(0);
+      await clickButton("Cancel");
+
+      filesUnpinned = false;
+      await clickButton("Reload the diff");
+      await waitFor(() => !text().includes("commit isn't known, most"), "the notice to go");
+      await approve();
+      expect(sent.map((s) => s.headSha)).toEqual([OLD]);
+    });
+  }
+
+  it("still has no commit to merge on Azure", async () => {
+    mounted = await mountView(azureRef);
+    await waitFor(() => text().includes("first"), "the diff");
+    await clickButton("Merge");
+    await clickButton("Squash and merge");
+    await waitFor(() => text().includes("no reviewed commit to merge"), "the refusal");
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("PrDetailView reply drafts", () => {
+  it("keeps a half-written reply when its thread turns outdated", async () => {
+    const thread: ReviewThread = {
+      id: "T1",
+      path: "a.ts",
+      line: 1,
+      side: "RIGHT",
+      isResolved: false,
+      isOutdated: false,
+      canReply: true,
+      canResolve: false,
+      canUnresolve: false,
+      comments: [{ id: "1", author: "dana", body: "why?", createdAt: "", url: "" }],
+    };
+    threads = [thread];
+    mounted = await mountView(ref);
+    await clickButton("Reply");
+    const boxes = () => [...(mounted?.host.querySelectorAll("textarea") ?? [])];
+    await waitFor(() => boxes().length === 1, "the reply box");
+    typeInto(boxes()[0] as HTMLTextAreaElement, "because");
+
+    threads = [{ ...thread, line: null, isOutdated: true }];
+    await approve();
+    await waitFor(() => text().includes("outdated"), "the outdated thread");
+    expect(boxes().map((box) => box.value)).toEqual(["because"]);
+
+    await clickButton("Cancel");
+    await clickButton("Reply");
+    await waitFor(() => boxes().length === 1, "a new reply box");
+    expect(boxes()[0]?.value).toBe("");
   });
 });
 
@@ -345,6 +440,46 @@ describe("PrDetailView refresh button", () => {
     refresh();
     await waitFor(() => text().includes("second"), "the new diff");
   });
+
+  it("drops a new diff that lands after a comment was started", async () => {
+    mounted = await mountView(ref);
+    await waitFor(() => text().includes("first"), "the diff");
+    patch = "@@ -5 +5 @@\n-old\n+second";
+    let release = () => {};
+    holdFiles = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    refresh();
+    await waitFor(() => filesReads === 2, "the files read");
+    typeInto(await openComposer(), "half a thought");
+    release();
+    await waitFor(() => text().includes("Post or clear the comment"), "the reason");
+    expect(mounted.host.querySelector("textarea")?.value).toBe("half a thought");
+    expect(text()).toContain("first");
+  });
+
+  it("keeps the diff beside the reason when the files can't be read", async () => {
+    mounted = await mountView(ref);
+    await waitFor(() => text().includes("first"), "the diff");
+    filesFail = true;
+    refresh();
+    await waitFor(() => text().includes("files refused"), "the failure");
+    expect(text()).toContain("first");
+  });
+
+  it("tries again when the first read of the detail failed", async () => {
+    detailFails = true;
+    mounted = await mountView(ref);
+    await waitFor(() => text().includes("rate limited"), "the failure");
+    await waitFor(() => text().includes("first"), "the diff");
+    typeInto(await openComposer(), "half a thought");
+    detailFails = false;
+    head = NEW;
+    refresh();
+    await waitFor(() => !text().includes("rate limited"), "the failure to clear");
+    await waitFor(() => text().includes("shown are for the new commits"), "the newer detail");
+    expect(mounted.host.querySelector("textarea")?.value).toBe("half a thought");
+  });
 });
 
 describe("useLivePr", () => {
@@ -355,7 +490,7 @@ describe("useLivePr", () => {
     const detailRes = usePrDetail(ref);
     const files = usePrFiles(ref);
     const viewedFiles = usePrViewedFiles(ref);
-    const { error, diffHead, newCommits } = useLivePr(
+    const { error, newCommits } = useLivePr(
       ref,
       root,
       { detail: detailRes, files, reloadViewed: viewedFiles.reload },
@@ -365,7 +500,13 @@ describe("useLivePr", () => {
       <div ref={root}>
         <p>by {detailRes.data?.author}</p>
         <p>{error}</p>
-        {newCommits && <PrNewCommits newCommits={newCommits} diffHead={diffHead} />}
+        {newCommits && (
+          <PrNewCommits
+            newCommits={newCommits}
+            diffHead={files.data?.headSha ?? null}
+            provider="github"
+          />
+        )}
         <p>{viewedFiles.viewed.size} viewed</p>
         <PrFileDiffs prRef={ref} viewed={viewedFiles.viewed} onToggleViewed={() => {}} />
       </div>

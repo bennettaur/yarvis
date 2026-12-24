@@ -402,7 +402,7 @@ function FileDiff({
     };
   }, [reveal]);
 
-  const { data: loaded, loading } = usePrFileDiff(prRef, file, open);
+  const { data: loaded, loading } = usePrFileDiff(prRef, file, headSha || null, open);
   const patch = loaded?.patch ?? file.patch;
   const highlight = focusRange(focus);
   const fileThreads = useMemo(
@@ -554,7 +554,6 @@ export default function PrFileDiffs({
   prUrl = "",
   viewed,
   onToggleViewed,
-  diffHead,
   focus = null,
 }: {
   prRef: PrRef;
@@ -566,8 +565,6 @@ export default function PrFileDiffs({
   prUrl?: string;
   viewed: Set<string>;
   onToggleViewed: (path: string) => void;
-  /** The commit the diff was read at, from a host that tracks it. Azure's file list doesn't name one. */
-  diffHead?: string | null;
   /** Where a guided review wants the reader looking, if one is running. */
   focus?: DiffFocus | null;
 }) {
@@ -588,7 +585,8 @@ export default function PrFileDiffs({
     [data],
   );
 
-  if (error) return <p className="text-sm text-red-400">{error}</p>;
+  const problem = error && <p className="text-sm text-red-400">{error}</p>;
+  if (problem && !data) return problem;
   if (loading || !data) return <LoadingIndicator label="Loading diff…" />;
   if (data.length === 0) return <p className="text-sm text-zinc-600">No file changes.</p>;
 
@@ -596,6 +594,7 @@ export default function PrFileDiffs({
 
   return (
     <div className="space-y-2">
+      {problem}
       <div className="flex items-center gap-2 text-xs text-zinc-500">
         <span>
           {data.length} {data.length === 1 ? "file" : "files"}
@@ -650,7 +649,7 @@ export default function PrFileDiffs({
           onToggleViewed={onToggleViewed}
           foldAll={foldAll}
           split={split}
-          headSha={diffHead ?? fileSet.data?.headSha ?? detail.data?.headSha ?? ""}
+          headSha={fileSet.data?.headSha ?? ""}
           focus={focus?.path === f.filename ? focus : null}
           insights={insights}
         />

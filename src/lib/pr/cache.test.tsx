@@ -46,8 +46,16 @@ function Probe({ subject }: { subject: PrRef | null }) {
 const azure7: PrRef = { provider: "azure", org: "o", project: "p", repo: "r", prId: 7 };
 const azure70: PrRef = { ...azure7, prId: 70 };
 
-function DiffProbe({ subject, patch = null }: { subject: PrRef; patch?: string | null }) {
-  const { data } = usePrFileDiff(subject, { filename: "a.ts", patch } as PrFile, true);
+function DiffProbe({
+  subject,
+  patch = null,
+  sha = null,
+}: {
+  subject: PrRef;
+  patch?: string | null;
+  sha?: string | null;
+}) {
+  const { data } = usePrFileDiff(subject, { filename: "a.ts", patch } as PrFile, sha, true);
   return createElement("span", null, data ? (data.patch ?? "loaded") : "loading");
 }
 
@@ -233,6 +241,18 @@ describe("invalidatePrReview", () => {
       m.root.unmount();
       m.host.remove();
     }
+  });
+
+  it("asks for an Azure patch again when the file list is for another commit", async () => {
+    const { host, root } = mount(createElement(DiffProbe, { subject: azure7, sha: "old" }));
+    await settle();
+    const before = diffFetchCount;
+    root.render(createElement(DiffProbe, { subject: azure7, sha: "new" }));
+    await settle();
+    expect(diffFetchCount).toBe(before + 1);
+
+    root.unmount();
+    host.remove();
   });
 
   it("shows a GitHub file's own patch, so a reloaded list isn't drawn with the old one", async () => {

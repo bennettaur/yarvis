@@ -297,7 +297,6 @@ export default function PrDetailView({
         pr={pr}
         detail={detail}
         diffHeadSha={fileSet?.headSha ?? null}
-        reviewHeadSha={fileSet ? live.diffHead : detail?.headSha}
         diffIncomplete={fileSet?.incomplete ?? false}
         loading={loading}
         refreshing={refreshing || live.refreshing}
@@ -307,7 +306,13 @@ export default function PrDetailView({
         onToggleStar={onToggleStar}
       />
 
-      {live.newCommits && <PrNewCommits newCommits={live.newCommits} diffHead={live.diffHead} />}
+      {live.newCommits && (
+        <PrNewCommits
+          newCommits={live.newCommits}
+          diffHead={fileSet?.headSha ?? null}
+          provider={prRef.provider}
+        />
+      )}
 
       {/* The vertical padding lives on the inner wrapper, not this scroll
           container: a sticky file header uses `top-0` against this container, and
@@ -382,7 +387,6 @@ export default function PrDetailView({
                     prUrl={pr.url}
                     viewed={viewedFiles.viewed}
                     onToggleViewed={viewedFiles.toggle}
-                    diffHead={live.diffHead}
                     focus={guide.focus}
                   />
                 </div>
@@ -400,7 +404,6 @@ export default function PrDetailView({
                       prUrl={pr.url}
                       viewed={viewedFiles.viewed}
                       onToggleViewed={viewedFiles.toggle}
-                      diffHead={live.diffHead}
                       onCollapse={() => setFileListCollapsed(true)}
                       selected={pickedFile}
                       onSelect={pickFile}
@@ -414,7 +417,6 @@ export default function PrDetailView({
                       prUrl={pr.url}
                       viewed={viewedFiles.viewed}
                       onToggleViewed={viewedFiles.toggle}
-                      diffHead={live.diffHead}
                       focus={guide.focus}
                     />
                   </div>

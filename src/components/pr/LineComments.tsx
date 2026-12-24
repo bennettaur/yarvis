@@ -159,6 +159,12 @@ export function useLineComments(
   }, [pending, posted.length]);
 
   const submit = async (target: CommentTarget, body: string) => {
+    // Without the commit, the line could mean something else on the newest one.
+    if (seen && !seen.headSha) {
+      throw new Error(
+        "The commit of this diff isn't known, so the comment could land on the wrong line. Copy it, reload the diff, then post it.",
+      );
+    }
     const { placement } = await postPrComment(
       prRef,
       {

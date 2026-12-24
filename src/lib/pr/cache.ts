@@ -133,13 +133,20 @@ export function usePrStack(ref: PrRef | null): Resource<PrStack | null> {
  * Queued rather than fired immediately: Azure has no unified-diff endpoint, so
  * each file costs two content fetches, and "Expand all" on a large PR would
  * otherwise open hundreds of connections at once and collect rate-limit errors.
+ *
+ * Keyed by `sha`, the file list's commit, so a patch never shows under another.
  */
-export function usePrFileDiff(ref: PrRef, file: PrFile, enabled: boolean): Resource<PrFile> {
+export function usePrFileDiff(
+  ref: PrRef,
+  file: PrFile,
+  sha: string | null,
+  enabled: boolean,
+): Resource<PrFile> {
   const onFile = ref.provider === "github";
-  const key = enabled && !onFile ? `${prFileDiffPrefix(ref)}${file.filename}` : null;
+  const key = enabled && !onFile ? `${prFileDiffPrefix(ref)}${sha ?? ""}:${file.filename}` : null;
   const resource = useCachedResource(
     key,
-    () => queued(() => fetchPrFileDiff(ref, file)),
+    () => queued(() => fetchPrFileDiff(ref, file, sha)),
     PROVIDER_FRESHNESS,
   );
   return onFile ? { ...resource, data: file } : resource;

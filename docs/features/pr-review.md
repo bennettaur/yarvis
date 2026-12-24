@@ -152,9 +152,14 @@ header's refresh button works then too, but leaves the diff as it is.
 When someone pushes, the diff stays on the commit you are reading, and so does
 anything you approve or merge. A line under the header says new commits were
 pushed; **Load new commits** brings in the diff, checks and viewed files. If the
-checks on screen are already for the new commits, that line says so. On Azure
-DevOps, a file you first open after the push already shows its newest diff, but a
-review is still recorded at the commit you started on.
+checks on screen are already for the new commits, that line says so. If a
+force-push removed the commit you are reading, GitHub refuses the review and
+Yarvis asks you to reload. An Azure DevOps vote covers the whole PR, new commits
+included, and the line says that instead.
+
+If a push lands while the diff itself is loading, Yarvis can't tell which commit
+it shows. Approving, requesting changes and commenting are refused until you
+press **Reload the diff**.
 
 ### Read a diff
 
@@ -241,7 +246,8 @@ Some differences between the providers:
   counts as resolved too.
 - **GitHub** tags a thread **outdated** when a push moves the code out from
   under it. An outdated thread can't be placed on a line any more, so it is
-  listed under **Comments** in the PR's description instead. A range someone
+  listed under **Comments** in the PR's description instead, along with any
+  reply you were writing to it. A range someone
   made on github.com can start in the old file and end in the new one; its
   label names both.
 - A PR with more than 50 threads loads the rest in further pages, up to 550 in

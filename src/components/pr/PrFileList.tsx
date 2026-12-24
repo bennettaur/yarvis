@@ -32,7 +32,6 @@ export default function PrFileList({
   onCollapse,
   viewed,
   onToggleViewed,
-  diffHead,
   selected: hostSelected,
   onSelect,
 }: {
@@ -44,8 +43,6 @@ export default function PrFileList({
   /** Paths the viewer has marked viewed. */
   viewed: Set<string>;
   onToggleViewed: (path: string) => void;
-  /** The commit the diff was read at, from a host that tracks it. Azure's file list doesn't name one. */
-  diffHead?: string | null;
   /** The picked file, for a host that also moves it from the keyboard. Kept here when left out. */
   selected?: string | null;
   onSelect?: (path: string) => void;
@@ -53,9 +50,9 @@ export default function PrFileList({
   const fileSet = usePrFiles(prRef);
   const { error, loading } = fileSet;
   const data = fileSet.data?.files;
-  // Review threads for the per-file comment counts, and the head commit the file
-  // links are pinned to. Beside the diffs this is already subscribed; a standalone
-  // Omni widget pays one detail fetch so its counts show too.
+  // Review threads for the per-file comment counts. Beside the diffs this is
+  // already subscribed; a standalone Omni widget pays one detail fetch so its
+  // counts show too.
   const detail = usePrDetail(prRef);
   const [ownSelected, setOwnSelected] = useState<string | null>(null);
   const selected = hostSelected === undefined ? ownSelected : hostSelected;
@@ -71,7 +68,8 @@ export default function PrFileList({
   );
   const tree = useMemo(() => (data ? buildFileTree(data, (f) => f.filename) : []), [data]);
 
-  if (error) return <p className="text-sm text-red-400">{error}</p>;
+  // With files on screen the diffs beside them say why a reload failed.
+  if (error && !data) return <p className="text-sm text-red-400">{error}</p>;
   if (loading || !data) return <LoadingIndicator label="Loading files…" />;
   if (data.length === 0) return <p className="text-sm text-zinc-600">No file changes.</p>;
 
@@ -112,7 +110,7 @@ export default function PrFileList({
               onToggleViewed={onToggleViewed}
               prRef={prRef}
               prUrl={prUrl}
-              headSha={diffHead ?? fileSet.data?.headSha ?? detail.data?.headSha ?? ""}
+              headSha={fileSet.data?.headSha ?? ""}
               commentCount={commentCounts.get(node.file.filename) ?? 0}
             />
           )}

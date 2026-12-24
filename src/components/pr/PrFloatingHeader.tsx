@@ -333,6 +333,9 @@ function reviewStateFor(action: Exclude<ReviewAction, "publish">): ReviewerState
   return action === "approve" ? "approved" : "changes_requested";
 }
 
+const NO_DIFF_COMMIT =
+  "The commit of the diff on this page isn't known, so there's nothing to review yet. Wait for the diff, or reload it, then try again.";
+
 const TOO_MANY_FILES =
   "GitHub lists only the first 3,000 changed files, so not all of this PR is shown here. Merge it on GitHub.";
 
@@ -354,8 +357,11 @@ export function usePrActions(
   {
     mergeHeadSha = seen?.headSha,
     mergeRefusal,
+    reviewRefusal,
   }: {
     mergeHeadSha?: string | null;
+    /** Why there's no commit to review. Set, it stops approvals and requests for changes. */
+    reviewRefusal?: string;
     /** Why there's no commit to pin to, when it isn't that none is known yet. */
     mergeRefusal?: string;
   } = {},
@@ -385,6 +391,10 @@ export function usePrActions(
   const clearSubmittedReview = useCallback(() => setSubmittedReview(null), []);
 
   const run = async (action: ReviewAction, body?: string) => {
+    if (action !== "publish" && reviewRefusal) {
+      setError(reviewRefusal);
+      return;
+    }
     setPending(action);
     setError(null);
     try {
@@ -716,7 +726,6 @@ export default function PrFloatingHeader({
   pr,
   detail,
   diffHeadSha = null,
-  reviewHeadSha = null,
   diffIncomplete = false,
   loading = false,
   refreshing = false,
@@ -728,12 +737,11 @@ export default function PrFloatingHeader({
   pr: PrSummary;
   detail: PrDetail | null;
   /**
-   * The commit the diff on screen was read at. Merge is pinned to it, and is
-   * refused while it's unknown (still loading, or a push landed mid-read).
+   * The commit the diff on screen was read at. Reviews and merges are pinned
+   * to it, and refused while it's unknown (still loading, or a push landed
+   * mid-read).
    */
   diffHeadSha?: string | null;
-  /** The commit a review records where the diff doesn't name its own (Azure). */
-  reviewHeadSha?: string | null;
   /** Whether the diff on screen stops short of the PR's last file. Merge is refused then. */
   diffIncomplete?: boolean;
   /**
@@ -752,14 +760,18 @@ export default function PrFloatingHeader({
   onToggleStar: (pr: PrSummary, starred: boolean) => Promise<void>;
 }) {
   const prRef: PrRef = pr.ref;
-  // Merge takes only the commit the diff names, and only when the diff holds
-  // every file.
+  // Merge is GitHub-only, and needs a diff that holds every file.
   const actions = usePrActions(
     prRef,
-    { headSha: diffHeadSha ?? reviewHeadSha },
-    diffIncomplete
-      ? { mergeHeadSha: null, mergeRefusal: TOO_MANY_FILES }
-      : { mergeHeadSha: diffHeadSha },
+    { headSha: diffHeadSha },
+    {
+      reviewRefusal: diffHeadSha ? undefined : NO_DIFF_COMMIT,
+      ...(prRef.provider !== "github"
+        ? { mergeHeadSha: null }
+        : diffIncomplete
+          ? { mergeHeadSha: null, mergeRefusal: TOO_MANY_FILES }
+          : { mergeHeadSha: diffHeadSha }),
+    },
   );
   const [starPending, setStarPending] = useState(false);
   // The summary's title can be empty when the entry came from the workspace

@@ -6,6 +6,7 @@ import type {
   PostedCommentResult,
   PrDetail,
   PrFile,
+  PrFileSet,
   PrRef,
   PrStatus,
   PrSummary,
@@ -114,9 +115,17 @@ export async function azPrSummary(ref: PrRef): Promise<PrSummary> {
 
 export const azPrStatus = (ref: PrRef) => get<PrStatus>(refApiPath(ref));
 export const azPrDetail = (ref: PrRef) => get<PrDetail>(`${refApiPath(ref)}/detail`);
-export const azPrFiles = (ref: PrRef) => get<PrFile[]>(`${refApiPath(ref)}/files`);
-export const azPrFileDiff = (ref: PrRef, path: string) =>
-  get<PrFile>(`${refApiPath(ref)}/file?path=${encodeURIComponent(path)}`);
+/** A server older than `withHead` answers with the bare list, which names no commit. */
+export const azPrFiles = async (ref: PrRef): Promise<PrFileSet> => {
+  const answer = await get<PrFileSet | PrFile[]>(`${refApiPath(ref)}/files?withHead=true`);
+  return Array.isArray(answer) ? { headSha: null, files: answer, incomplete: false } : answer;
+};
+export const azPrFileDiff = (ref: PrRef, path: string, sha: string | null) =>
+  get<PrFile>(
+    `${refApiPath(ref)}/file?path=${encodeURIComponent(path)}${
+      sha ? `&ref=${encodeURIComponent(sha)}` : ""
+    }`,
+  );
 export const azFileContent = (ref: PrRef, path: string, sha: string) =>
   get<{ content: string }>(
     `${refApiPath(ref)}/content?path=${encodeURIComponent(path)}&ref=${encodeURIComponent(sha)}`,

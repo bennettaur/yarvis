@@ -25,12 +25,12 @@ import { isWriting } from "./usePageKeys";
 const LIVE_POLL_MS = 60_000;
 
 const FINISH_COMMENT =
-  "Post or clear the comment you're writing first. Loading the new commits would lose it.";
+  "Post or clear the comment you're writing first. Loading the diff again would lose it.";
 
 const isBusy = (resource: Resource<unknown>) => resource.loading || resource.refreshing;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Commits pushed since the diff on screen was read. */
+/** Commits pushed since the diff on screen was read, or a diff whose own commit isn't known. */
 export interface NewCommits {
   /** Whether the checks and reviews on screen belong to them, rather than to the diff's commit. */
   detailIsNewer: boolean;
@@ -41,14 +41,12 @@ export interface NewCommits {
 }
 
 export interface LivePr {
-  /** Why the last background read failed, or null. */
+  /** Why the last background read or refresh failed, or null. */
   error: string | null;
-  /** The commit the diff on screen was read at, or null while it isn't known. */
-  diffHead: string | null;
   newCommits: NewCommits | null;
   /** The header's refresh button. Leaves the diff alone while a comment is being written. */
   refresh: () => void;
-  /** Whether that button's read is running beside a comment being written. */
+  /** Whether that button's read, or a load of new commits, is running. */
   refreshing: boolean;
 }
 
@@ -87,20 +85,7 @@ export function useLivePr(
   const [refreshing, setRefreshing] = useState(false);
   /** A newer head the poll saw, whose detail was kept off the screen. */
   const [pushedHead, setPushedHead] = useState<string | null>(null);
-
-  // Azure's file list doesn't name its commit, so the detail's head at the time
-  // the list landed stands for it. `readyKey` holds that back for one render,
-  // until a background reload begun on mount shows as busy.
-  const [readyKey, setReadyKey] = useState<string | null>(null);
-  useEffect(() => setReadyKey(key), [key]);
-  const [listedAt, setListedAt] = useState<{ files: PrFileSet; head: string } | null>(null);
-  const needsHead = fileSet !== null && !fileSet.headSha && listedAt?.files !== fileSet;
-  const settled = readyKey === key && !isBusy(files) && !isBusy(detail);
-  useEffect(() => {
-    if (needsHead && settled && detailHead) setListedAt({ files: fileSet, head: detailHead });
-  }, [needsHead, settled, detailHead, fileSet]);
-  const diffHead =
-    fileSet?.headSha ?? (fileSet && listedAt?.files === fileSet ? listedAt.head : null);
+  const diffHead = fileSet?.headSha ?? null;
 
   const latest = useRef({ key, detail, diffHead });
   latest.current = { key, detail, diffHead };
@@ -123,7 +108,7 @@ export function useLivePr(
     const next = detailRead.value;
     const { detail: now, diffHead: reading } = latest.current;
     // Its checks and threads belong to commits the diff doesn't show.
-    if (reading && next.headSha !== reading && next.headSha !== now.data?.headSha) {
+    if (reading && now.data && next.headSha !== reading && next.headSha !== now.data.headSha) {
       setPushedHead(next.headSha);
       return;
     }
@@ -140,8 +125,12 @@ export function useLivePr(
   readDetailRef.current = readDetail;
 
   const refresh = () => {
-    if (!isWriting(root.current)) {
+    if (!files.data) {
       invalidatePrReview(prRef);
+      return;
+    }
+    if (!isWriting(root.current)) {
+      void load();
       return;
     }
     setRefreshing(true);
@@ -177,7 +166,6 @@ export function useLivePr(
         setLoadError(FINISH_COMMENT);
         return;
       }
-      // Detail first, so its head is there to stand for an Azure file list.
       primeCache(prDetailKey(prRef), nextDetail);
       primeCache(prFilesKey(prRef), nextFiles);
       invalidatePrefix(prFileDiffPrefix(prRef));
@@ -206,14 +194,15 @@ export function useLivePr(
 
   const detailIsNewer = readHead !== null && detailHead !== readHead;
   const pushed = pushedHead !== null && readHead !== null && pushedHead !== readHead;
+  const unknownHead = shown !== null && fileSet !== null && !diffHead;
+  const newCommits =
+    (detailIsNewer || pushed || unknownHead) && !isBusy(files)
+      ? { detailIsNewer, loading, error: loadError, load }
+      : null;
   return {
-    error,
-    diffHead,
-    newCommits:
-      (detailIsNewer || pushed) && !isBusy(files)
-        ? { detailIsNewer, loading, error: loadError, load }
-        : null,
+    error: error ?? (newCommits ? null : loadError),
+    newCommits,
     refresh,
-    refreshing,
+    refreshing: refreshing || loading,
   };
 }
