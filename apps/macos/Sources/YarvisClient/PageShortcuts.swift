@@ -52,6 +52,7 @@ public let macShortcutGroups: [ShortcutGroup] = [
         ShortcutRow("⌘W", "Close the tab (asks first if something is running)"),
         ShortcutRow("⌘D", "Split the pane to the right"),
         ShortcutRow("⌘⇧D", "Split the pane below"),
+        ShortcutRow("⌘\\", "Show the workspace tab beside the others, or on the other side"),
         ShortcutRow("⌘=", "Larger terminal text"),
         ShortcutRow("⌘-", "Smaller terminal text"),
         ShortcutRow("⌘0", "Reset terminal text size"),

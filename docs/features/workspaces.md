@@ -452,6 +452,10 @@ Workspace tabs are terminals, so everything in [Terminals](terminals.md)
 applies, including splits. A workspace's tabs can also hold diffs, the file
 editor, setup logs, and the **Run** pane for a repo's run script.
 
+To keep a file or diff open beside the agent, drag its tab over the content
+area. See [Two tabs at once](terminals.md#two-tabs-at-once). Each workspace
+remembers its own split.
+
 ### Remote Control
 
 Remote Control lets you pick up a Claude Code session from claude.ai/code or

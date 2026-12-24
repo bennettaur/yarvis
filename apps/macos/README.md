@@ -215,7 +215,11 @@ Native:
   to comment on a range; a markdown file has Diff and Preview) or in an
   editor (Cmd-S saves) that won't overwrite
   a change made since it loaded. New workspaces are created with repos and
-  branches. Lists are polled only while the page is on screen. A linked
+  branches. Dragging a tab (Terminals, a file, a diff, a setup log or a run)
+  onto a half of the content shows two at once, side by side or, with Option
+  held, top and bottom; Side by side (Cmd-\) does it from the keyboard. The
+  split lasts for the visit, as the open files do, where the web remembers
+  it. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
   week. Mine, Yarvis and All choose whose tasks show. Your open tasks
