@@ -163,6 +163,7 @@ struct PrsView: View {
     private var tabContent: some View {
         switch model.tab {
         case .mine:
+            if model.showsMergeQueue { MergeQueueSection(model: model) }
             PrGroupedList(model: model, prs: model.filtered(model.currentLists.mine))
         case .review:
             PrGroupedList(model: model, prs: model.filtered(model.currentLists.review))

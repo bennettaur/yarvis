@@ -43,6 +43,7 @@ final class PrsModel {
     private(set) var reviewing: ReviewingList?
     private(set) var reviewingLoading = false
     private(set) var filterSearch = PrFilterSearch()
+    let mergeQueue: MergeQueueModel
     /// PRs opened lately on any device, newest first.
     private(set) var recent: [RecentPr] = []
     private(set) var recentError: String?
@@ -93,6 +94,7 @@ final class PrsModel {
         self.app = app
         self.client = client
         self.persistsPlace = persistsPlace
+        mergeQueue = MergeQueueModel(client: client)
         serverDefaults = ServerDefaults(server: client.baseURL)
         let place = persistsPlace ? PrsPlace.restored(from: serverDefaults.data("prs.place")) : PrsPlace()
         provider = place.provider
@@ -121,6 +123,7 @@ final class PrsModel {
         if !azureProbing { probeAzure() }
         reloadLists()
         loadRecent()
+        if showsMergeQueue { mergeQueue.load() }
         if tab == .reviewing { loadReviewing() }
     }
 
@@ -208,6 +211,9 @@ final class PrsModel {
     }
 
     func selectTab(_ next: PrsTab) { tab = next }
+
+    /// The queue is GitHub-only, and sits at the top of My PRs.
+    var showsMergeQueue: Bool { tab == .mine && provider == .github && available.contains(.github) }
 
     // MARK: Lists
 

@@ -1,0 +1,179 @@
+import Foundation
+
+// The My PRs tab's Ready to merge queue, from the web's `MergeQueueSection`.
+// The server decides what is ready and writes each blocker's label.
+
+/// Why a PR can't merge yet.
+public struct MergeBlocker: Decodable, Sendable, Equatable, Hashable {
+    public var kind: String
+    public var label: String
+
+    public init(kind: String, label: String) {
+        self.kind = kind
+        self.label = label
+    }
+}
+
+/// One of the user's open PRs, judged for the queue. GitHub only.
+public struct MergeQueueEntry: Sendable, Equatable {
+    public var summary: PrSummary
+    /// The commit the verdict is about; a merge from the queue is pinned to it.
+    public var headSha: String
+    public var mergeMethod: MergeMethod?
+    public var ready: Bool
+    public var blockers: [MergeBlocker]
+
+    public init(summary: PrSummary, headSha: String, mergeMethod: MergeMethod?, ready: Bool, blockers: [MergeBlocker]) {
+        self.summary = summary
+        self.headSha = headSha
+        self.mergeMethod = mergeMethod
+        self.ready = ready
+        self.blockers = blockers
+    }
+}
+
+/// `GET /api/github/merge-queue`.
+public struct MergeQueue: Sendable, Equatable {
+    /// Ready PRs first, oldest first (the order "Merge all" takes), then the rest.
+    public var entries: [MergeQueueEntry]
+    /// The user has more open PRs than the queue read.
+    public var truncated: Bool
+
+    public init(entries: [MergeQueueEntry], truncated: Bool) {
+        self.entries = entries
+        self.truncated = truncated
+    }
+
+    public var ready: [MergeQueueEntry] { entries.filter(\.ready) }
+    public var blocked: [MergeQueueEntry] { entries.filter { !$0.ready } }
+}
+
+/// What a "Merge all" did: the PRs it merged, and the one it stopped at, if any.
+public struct QueueMergeResult: Sendable, Equatable {
+    public struct Stopped: Sendable, Equatable {
+        public var ref: PrRef
+        public var reason: String
+
+        public init(ref: PrRef, reason: String) {
+            self.ref = ref
+            self.reason = reason
+        }
+    }
+
+    public var merged: [PrRef]
+    public var stopped: Stopped?
+
+    public init(merged: [PrRef], stopped: Stopped?) {
+        self.merged = merged
+        self.stopped = stopped
+    }
+
+    public var message: String {
+        let numbers = merged.map { "#\($0.number)" }.joined(separator: ", ")
+        let done = numbers.isEmpty ? "Nothing merged." : "Merged \(numbers)."
+        guard let stopped else { return done }
+        return "\(done) Stopped at #\(stopped.ref.number): \(stopped.reason)"
+    }
+}
+
+extension MergeMethod {
+    /// As a ready PR's row names it.
+    public var queueLabel: String {
+        switch self {
+        case .merge: return "merge commit"
+        case .squash: return "squash"
+        case .rebase: return "rebase"
+        }
+    }
+}
+
+public func mergeQueueButtonLabel(ready: Int, merging: Bool) -> String {
+    if merging { return "Merging…" }
+    return ready == 1 ? "Merge" : "Merge all \(ready)"
+}
+
+public func mergeQueueConfirmation(ready: Int) -> String {
+    "Merge \(ready == 1 ? "this PR" : "these \(ready) PRs, in order")?"
+}
+
+/// The section's state: the queue on show, the inline confirm and the last merge run.
+public struct MergeQueueState: Sendable, Equatable {
+    public private(set) var queue: MergeQueue?
+    public private(set) var loadError: String?
+    public private(set) var confirming = false
+    public private(set) var merging = false
+    public private(set) var message: String?
+    public private(set) var mergeError: String?
+    private var loadRun = 0
+
+    public init() {}
+
+    /// Returns the run to finish the load with, or nil while a merge runs,
+    /// since the queue is read again when it ends.
+    public mutating func startLoad() -> Int? {
+        guard !merging else { return nil }
+        loadRun += 1
+        return loadRun
+    }
+
+    public mutating func loaded(_ run: Int, _ queue: MergeQueue) {
+        guard run == loadRun else { return }
+        // The user agreed to the PRs and commits that were on show, not to these.
+        if self.queue?.ready.map(Pin.init) != queue.ready.map(Pin.init) { confirming = false }
+        self.queue = queue
+        loadError = nil
+    }
+
+    public mutating func loadFailed(_ run: Int, _ message: String) {
+        guard run == loadRun else { return }
+        loadError = message
+    }
+
+    public mutating func askToMerge() {
+        guard !merging, let queue, !queue.ready.isEmpty else { return }
+        confirming = true
+    }
+
+    public mutating func cancelMerge() { confirming = false }
+
+    /// The PRs to merge, in the order shown. Nil unless the user was asked
+    /// first, so a second click can't start a second run.
+    public mutating func startMerge() -> [MergeQueueEntry]? {
+        guard confirming, !merging, let queue else { return nil }
+        confirming = false
+        merging = true
+        message = nil
+        mergeError = nil
+        // A load already on its way could answer with the queue from before the merge.
+        loadRun += 1
+        return queue.ready
+    }
+
+    public mutating func merged(_ result: QueueMergeResult) {
+        merging = false
+        message = result.message
+    }
+
+    public mutating func mergeFailed(_ message: String) {
+        merging = false
+        mergeError = message
+    }
+
+    /// The section went off screen, which ends the confirm and dismisses the
+    /// last result. A run still going reports when it ends.
+    public mutating func left() {
+        confirming = false
+        message = nil
+        mergeError = nil
+    }
+
+    private struct Pin: Equatable {
+        var ref: PrRef
+        var headSha: String
+
+        init(_ entry: MergeQueueEntry) {
+            ref = entry.summary.ref
+            headSha = entry.headSha
+        }
+    }
+}

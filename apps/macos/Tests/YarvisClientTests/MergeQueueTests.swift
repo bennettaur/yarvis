@@ -1,0 +1,160 @@
+import Foundation
+import Testing
+@testable import YarvisClient
+
+private let head1 = String(repeating: "1", count: 40)
+private let head2 = String(repeating: "2", count: 40)
+
+private func ref(_ n: Int) -> PrRef { .github(owner: "o", repo: "r", number: n) }
+
+private func entry(_ n: Int, _ head: String, ready: Bool = true) -> MergeQueueEntry {
+    MergeQueueEntry(summary: PrSummary(ref: ref(n), title: "pr \(n)", url: "https://github.com/o/r/pull/\(n)", author: "me",
+                                       draft: false, state: "open", createdAt: "", updatedAt: ""),
+                    headSha: head, mergeMethod: .squash, ready: ready,
+                    blockers: ready ? [] : [MergeBlocker(kind: "draft", label: "Draft")])
+}
+
+private func queue(_ entries: MergeQueueEntry...) -> MergeQueue { MergeQueue(entries: entries, truncated: false) }
+
+private func begin(_ state: inout MergeQueueState) throws -> Int {
+    let run = state.startLoad()
+    return try #require(run)
+}
+
+private func loadedState(_ queue: MergeQueue) throws -> MergeQueueState {
+    var state = MergeQueueState()
+    let run = try begin(&state)
+    state.loaded(run, queue)
+    return state
+}
+
+private func client(_ body: String, status: Int = 200) -> (YarvisClient, String) {
+    let (session, id) = StubProtocol.session { _, _ in (status, json(body)) }
+    return (YarvisClient(baseURL: URL(string: "https://yarvis.test")!, token: "tok", session: session), id)
+}
+
+@Suite struct MergeQueueAPITests {
+    @Test func theQueueReadsEachPrBesideItsVerdict() async throws {
+        let pr = #""title":"t","url":"u","owner":"o","repo":"r","author":"me","draft":false,"state":"open","createdAt":"c","updatedAt":"d","baseRef":"main""#
+        let (c, id) = client(#"""
+        {"truncated":true,"entries":[
+          {"number":1,\#(pr),"headSha":"\#(head1)","mergeMethod":"SQUASH","ready":true,"blockers":[]},
+          {"number":3,\#(pr),"headSha":"\#(head2)","mergeMethod":null,"ready":false,"stackedOn":1,
+           "blockers":[{"kind":"a_kind_from_a_newer_server","label":"Stacked on #1, which hasn't merged"}]}]}
+        """#)
+        let queue = try await c.mergeQueue()
+        let (req, _) = try #require(StubProtocol.recorded(id).last)
+        #expect(req.httpMethod == "GET")
+        #expect(req.url?.path == "/api/sidecar/api/github/merge-queue")
+        #expect(queue.truncated)
+        #expect(queue.ready.map(\.summary.ref) == [ref(1)])
+        #expect(queue.ready.first?.headSha == head1)
+        #expect(queue.ready.first?.mergeMethod == .squash)
+        #expect(queue.blocked.map(\.summary.ref) == [ref(3)])
+        #expect(queue.blocked.first?.mergeMethod == nil)
+        #expect(queue.blocked.first?.blockers.map(\.label) == ["Stacked on #1, which hasn't merged"])
+    }
+
+    @Test func aMergeSendsThePrsInOrderPinnedToTheirHeads() async throws {
+        let (c, id) = client(#"""
+        {"merged":[{"owner":"o","repo":"r","number":2}],
+         "stopped":{"owner":"o","repo":"r","number":1,"reason":"Checks failing"}}
+        """#)
+        let result = try await c.mergeQueued([entry(2, head2), entry(1, head1)])
+        let sent = StubProtocol.recorded(id)
+        #expect(sent.count == 1)
+        let (req, body) = try #require(sent.last)
+        #expect(req.httpMethod == "POST")
+        #expect(req.url?.path == "/api/sidecar/api/github/merge-queue/merge")
+        #expect(req.timeoutInterval == YarvisClient.queueMergeTimeout)
+        #expect(bodyJSON(body) == .object(["prs": .array([
+            .object(["owner": .string("o"), "repo": .string("r"), "number": .number(2), "headSha": .string(head2)]),
+            .object(["owner": .string("o"), "repo": .string("r"), "number": .number(1), "headSha": .string(head1)]),
+        ])]))
+        #expect(result == QueueMergeResult(merged: [ref(2)], stopped: .init(ref: ref(1), reason: "Checks failing")))
+    }
+
+    @Test func aRunThatMergedEverythingHasNoStop() async throws {
+        let (c, _) = client(#"{"merged":[{"owner":"o","repo":"r","number":1}],"stopped":null}"#)
+        #expect(try await c.mergeQueued([entry(1, head1)]) == QueueMergeResult(merged: [ref(1)], stopped: nil))
+    }
+}
+
+@Suite struct MergeQueueLogicTests {
+    @Test func theResultSaysWhatMergedAndWhereItStopped() {
+        let stopped = QueueMergeResult.Stopped(ref: ref(3), reason: "Checks failing")
+        #expect(QueueMergeResult(merged: [ref(1), ref(2)], stopped: nil).message == "Merged #1, #2.")
+        #expect(QueueMergeResult(merged: [ref(1)], stopped: stopped).message == "Merged #1. Stopped at #3: Checks failing")
+        #expect(QueueMergeResult(merged: [], stopped: stopped).message == "Nothing merged. Stopped at #3: Checks failing")
+    }
+
+    @Test func theButtonAndConfirmCountThePrs() {
+        #expect(mergeQueueButtonLabel(ready: 1, merging: false) == "Merge")
+        #expect(mergeQueueButtonLabel(ready: 3, merging: false) == "Merge all 3")
+        #expect(mergeQueueButtonLabel(ready: 3, merging: true) == "Merging…")
+        #expect(mergeQueueConfirmation(ready: 1) == "Merge this PR?")
+        #expect(mergeQueueConfirmation(ready: 3) == "Merge these 3 PRs, in order?")
+    }
+
+    @Test func nothingMergesUntilConfirmedAndOnlyOnce() throws {
+        var state = try loadedState(queue(entry(2, head2), entry(1, head1), entry(3, head1, ready: false)))
+        let unasked = state.startMerge()
+        #expect(unasked == nil)
+        state.askToMerge()
+        state.cancelMerge()
+        let cancelled = state.startMerge()
+        #expect(cancelled == nil)
+        state.askToMerge()
+        let confirmed = state.startMerge()
+        #expect(confirmed == [entry(2, head2), entry(1, head1)])
+        #expect(state.merging)
+        state.askToMerge()
+        let second = state.startMerge()
+        #expect(second == nil)
+    }
+
+    @Test func thereIsNothingToConfirmWithNoReadyPr() throws {
+        var state = try loadedState(queue(entry(3, head1, ready: false)))
+        state.askToMerge()
+        #expect(!state.confirming)
+    }
+
+    @Test func aReloadThatChangesTheReadyPrsWithdrawsTheConfirm() throws {
+        var state = try loadedState(queue(entry(1, head1)))
+        state.askToMerge()
+        var run = try begin(&state)
+        state.loaded(run, queue(entry(1, head1), entry(3, head1, ready: false)))
+        #expect(state.confirming)
+        run = try begin(&state)
+        state.loaded(run, queue(entry(1, head2)))
+        #expect(!state.confirming)
+    }
+
+    @Test func aLoadFromBeforeTheMergeIsDropped() throws {
+        var state = try loadedState(queue(entry(1, head1)))
+        let stale = try begin(&state)
+        state.askToMerge()
+        _ = state.startMerge()
+        let whileMerging = state.startLoad()
+        #expect(whileMerging == nil)
+        state.merged(QueueMergeResult(merged: [ref(1)], stopped: nil))
+        let fresh = try begin(&state)
+        state.loaded(fresh, queue())
+        state.loaded(stale, queue(entry(1, head1)))
+        #expect(state.queue == queue())
+        #expect(state.message == "Merged #1.")
+    }
+
+    @Test func leavingDismissesAResultButNotARunStillGoing() throws {
+        var state = try loadedState(queue(entry(1, head1)))
+        state.askToMerge()
+        _ = state.startMerge()
+        state.left()
+        #expect(state.merging)
+        state.mergeFailed("Timed out")
+        #expect(state.mergeError == "Timed out")
+        #expect(!state.merging)
+        state.left()
+        #expect(state.mergeError == nil)
+    }
+}
