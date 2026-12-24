@@ -45,8 +45,13 @@ data class NewWorkspaceState(
 )
 
 /** The new-workspace form, with the web's and the Mac app's labels and validation. */
-class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
-    private val _state = MutableStateFlow(NewWorkspaceState())
+class NewWorkspaceViewModel(
+    private val api: WorkspacesApi,
+    name: String = "",
+    taskId: String? = null,
+    private val startWork: Boolean = false,
+) : ViewModel() {
+    private val _state = MutableStateFlow(NewWorkspaceState(name = name, taskId = taskId))
     val state: StateFlow<NewWorkspaceState> = _state.asStateFlow()
 
     init {
@@ -143,6 +148,7 @@ class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
             repoIds = repoIds,
             existingBranches = branches.ifEmpty { null },
             taskId = current.taskId,
+            startWork = if (startWork) true else null,
             harness = current.pickedHarness,
         )
         _state.update { it.copy(busy = true, error = null) }

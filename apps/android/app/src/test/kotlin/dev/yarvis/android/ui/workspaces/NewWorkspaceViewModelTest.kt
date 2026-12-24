@@ -117,6 +117,23 @@ class NewWorkspaceViewModelTest {
     }
 
     @Test
+    fun `a form opened from a task starts with its name and link, and sends startWork only when asked`() = runTest {
+        for (startWork in listOf(false, true)) {
+            api.calls.clear()
+            val vm = NewWorkspaceViewModel(api, name = "Ship it", taskId = "t1", startWork = startWork)
+            advanceUntilIdle()
+            assertEquals("Ship it", vm.state.value.name)
+            assertEquals("t1", vm.state.value.taskId)
+
+            vm.create()
+            advanceUntilIdle()
+
+            val sent = NewWorkspace("Ship it", repoIds = emptyList(), taskId = "t1", startWork = if (startWork) true else null)
+            assertEquals("create:$sent", api.calls.single { it.startsWith("create") })
+        }
+    }
+
+    @Test
     fun `it loads the configured harnesses for the picker`() = runTest {
         api.config = AgentConfig(
             harnesses = listOf(AgentHarness("claude", "Claude"), AgentHarness("pi", "Pi")),

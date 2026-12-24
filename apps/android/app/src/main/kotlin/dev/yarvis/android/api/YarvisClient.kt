@@ -85,7 +85,7 @@ class YarvisClient(
     /** For the SSE streams and terminal sockets, which need no read timeout. */
     private val streamHttp: OkHttpClient = http,
     private val codePrompt: CodePrompt,
-) : ChatApi, AttentionApi, WorkspacesApi, PtyApi {
+) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi {
     private val rest = Rest(baseUrl, http, token)
 
     /**
@@ -317,6 +317,35 @@ class YarvisClient(
 
     override suspend fun stopAgent(workspaceId: String) {
         rest.postEmpty("$SIDECAR/workspaces/${encode(workspaceId)}/agent/stop")
+    }
+
+    // ---- tasks ----
+
+    override suspend fun openTasks(owner: TaskOwner): List<UserTask> =
+        rest.get("$SIDECAR/tasks?status=open&owner=${ownerParam(owner)}", ListSerializer(UserTask.serializer()))
+
+    override suspend fun doneTasks(owner: TaskOwner, limit: Int): List<UserTask> =
+        rest.get("$SIDECAR/tasks?status=done&owner=${ownerParam(owner)}&limit=$limit", ListSerializer(UserTask.serializer()))
+
+    override suspend fun createTask(new: NewTask) {
+        rest.post("$SIDECAR/tasks", new, NewTask.serializer(), Unit.serializer())
+    }
+
+    override suspend fun completeTask(id: String) {
+        rest.postEmpty("$SIDECAR/tasks/${encode(id)}/complete")
+    }
+
+    override suspend fun reopenTask(id: String) {
+        rest.patch("$SIDECAR/tasks/${encode(id)}", TaskStatusPatch("open"), TaskStatusPatch.serializer())
+    }
+
+    override suspend fun deleteTask(id: String) {
+        rest.delete("$SIDECAR/tasks/${encode(id)}")
+    }
+
+    private fun ownerParam(owner: TaskOwner): String = when (owner) {
+        TaskOwner.User -> "user"
+        TaskOwner.Yarvis -> "yarvis"
     }
 
     // ---- terminals ----
