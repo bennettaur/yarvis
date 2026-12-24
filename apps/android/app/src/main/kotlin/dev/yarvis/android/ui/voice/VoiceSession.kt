@@ -59,7 +59,8 @@ data class VoiceState(
     /** Continuous mode transcribes while the mic stays open, so only push-to-talk waits for a transcription. */
     val micEnabled: Boolean get() = config.canTranscribe && (!transcribing || config.continuous)
 
-    val canStop: Boolean get() = recording || starting || transcribing || speaking
+    /** Queued turns count, so the user can take one back before it is sent. */
+    val canStop: Boolean get() = recording || starting || transcribing || speaking || queued > 0
 
     /** What voice is doing, or null when it is idle. */
     val status: String?

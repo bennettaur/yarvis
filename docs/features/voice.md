@@ -141,8 +141,8 @@ A few things differ from the web:
   taking over the sound.
 - Pressing the microphone to record a message stops the spoken reply first.
 - A message you record while the assistant is replying, or waiting for an
-  approval, shows as **queued** and is sent when the reply ends. On the web it
-  is dropped.
+  approval, shows as **queued** and is sent when the reply ends. **Stop** beside
+  the microphone takes it back before then. On the web it is dropped.
 - A reply that starts while you're talking isn't spoken. The text still arrives.
 - Stopping the reply with the message box's own **Stop** silences it too.
 - Unplugging or disconnecting headphones stops the spoken reply, so it doesn't

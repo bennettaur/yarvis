@@ -293,6 +293,22 @@ class VoiceSessionTest {
     }
 
     @Test
+    fun `a queued message can be taken back with the mic closed`() = runTest {
+        val voice = voice()
+        startTurn()
+        voice.say()
+        assertFalse(voice.state.value.recording)
+        assertNull(voice.state.value.status)
+        assertTrue(voice.state.value.canStop)
+
+        voice.cancel()
+        assertEquals(0, voice.state.value.queued)
+        assertFalse(voice.state.value.canStop)
+        endTurn()
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
     fun `a reply that starts during a recording stays silent to its end`() = runTest {
         val voice = voice()
         voice.startListening()
