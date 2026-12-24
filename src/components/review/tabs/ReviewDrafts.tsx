@@ -14,6 +14,7 @@ import {
   postReviewDrafts,
   type ReviewDraft,
   type ReviewDrafts,
+  sameAsShown,
 } from "../../../lib/reviewWorkspaces/drafts";
 import { invalidateLastReview, seenAt } from "../../../lib/reviewWorkspaces/sinceReview";
 import Markdown from "../../Markdown";
@@ -105,7 +106,8 @@ export function useDraftActions(
  * so it renders through the same markdown as comments, which never renders HTML.
  */
 export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: DraftActions }) {
-  const editing = useDraftEdits().get(draft.id);
+  const edit = useDraftEdits().get(draft.id);
+  const changed = edit !== undefined && !sameAsShown(edit.shown, draft);
   const accepted = draft.status === "accepted";
 
   return (
@@ -123,21 +125,38 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
           </span>
         )}
       </div>
-      {editing !== undefined ? (
+      {edit ? (
         <>
+          {changed && (
+            <div className="mb-1 rounded border border-amber-800 p-2 text-zinc-300">
+              <p role="alert" className="text-amber-400">
+                This draft changed since you started editing. It is now on {draft.path}:{draft.line}
+                {" and reads:"}
+              </p>
+              <Markdown>{draftText(draft)}</Markdown>
+              <button
+                type="button"
+                disabled={actions.busy}
+                onClick={() => setDraftEdit(draft.id, { ...edit, shown: draft })}
+                className={BUTTON}
+              >
+                Keep my edit
+              </button>
+            </div>
+          )}
           <GrowingTextarea
             aria-label="Draft comment"
-            value={editing}
-            onChange={(e) => setDraftEdit(draft.id, e.target.value)}
+            value={edit.text}
+            onChange={(e) => setDraftEdit(draft.id, { ...edit, text: e.target.value })}
             rows={5}
             className="w-full rounded-md border border-zinc-700 bg-zinc-800 p-2 text-sm text-zinc-100"
           />
           <div className="mt-1 flex gap-2">
             <button
               type="button"
-              disabled={actions.busy || !editing.trim()}
+              disabled={actions.busy || changed || !edit.text.trim()}
               onClick={async () => {
-                if (await actions.answer(draft, { action: "accept", body: editing })) {
+                if (await actions.answer(edit.shown, { action: "accept", body: edit.text })) {
                   clearDraftEdit(draft.id);
                 }
               }}
@@ -181,7 +200,7 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
             <button
               type="button"
               disabled={actions.busy}
-              onClick={() => setDraftEdit(draft.id, draftText(draft))}
+              onClick={() => setDraftEdit(draft.id, { text: draftText(draft), shown: draft })}
               className={BUTTON}
             >
               Edit

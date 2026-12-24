@@ -2489,6 +2489,13 @@ async fn refuses_an_accept_or_a_post_of_a_draft_that_changed_since_it_was_shown(
     let second = by_key(&drafts(&env, &ws, &pr).await, "x").clone();
     assert_eq!(second["status"], "open");
 
+    // The reviewer's own words post instead of the draft's, so only a move refuses them.
+    let mut elsewhere = shown(&second);
+    elsewhere["line"] = json!(4);
+    let own_words = json!({ "action": "accept", "body": "mine", "shown": elsewhere });
+    let (status, _) = env.call("PATCH", &path, Some(own_words)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
     let accept_second = json!({ "action": "accept", "shown": shown(&second) });
     let (status, _) = env.call("PATCH", &path, Some(accept_second)).await;
     assert_eq!(status, StatusCode::OK);
@@ -2503,6 +2510,12 @@ async fn refuses_an_accept_or_a_post_of_a_draft_that_changed_since_it_was_shown(
             "The accepted drafts changed since they were shown, so nothing was posted. \
              Check them, then post again."
         );
+    }
+    for malformed in [json!("x"), json!({}), json!([{ "id": second["id"] }])] {
+        let (status, _) = env
+            .call("POST", &post, Some(json!({ "shown": malformed })))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
     assert!(env.poster.posts.lock().unwrap().is_empty());
 

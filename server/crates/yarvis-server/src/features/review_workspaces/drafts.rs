@@ -476,14 +476,15 @@ impl ShownDraft {
         }
     }
 
-    /// Whether accepting `row` accepts what was shown. The reviewer's own text
-    /// replaces the draft's, so then only its place counts.
-    fn covers(&self, row: &ReviewDraft, own_text: bool) -> bool {
-        let mut current = Self::of(row);
-        if own_text {
-            current.text.clone_from(&self.text);
-        }
-        *self == current
+    fn same_place(&self, row: &ReviewDraft) -> bool {
+        self.id == row.id
+            && self.path == row.path
+            && self.line == row.line
+            && self.head_sha == row.head_sha
+    }
+
+    fn same_text(&self, row: &ReviewDraft) -> bool {
+        self.text == Self::of(row).text
     }
 }
 
@@ -539,7 +540,12 @@ pub async fn answer_review_draft(
     let (status, outcome, edited_body) = match answer {
         DraftAction::Accept { body, shown } => {
             let own_text = body.filter(|b| !b.trim().is_empty());
-            if shown.is_some_and(|s| !s.covers(&row, own_text.is_some())) {
+            // The reviewer's own text replaces the draft's, so then only its
+            // place has to match.
+            let as_shown = shown.is_none_or(|shown| {
+                shown.same_place(&row) && (own_text.is_some() || shown.same_text(&row))
+            });
+            if !as_shown {
                 return Err(ReviewWorkspaceError::conflict(
                     "This draft changed since it was shown, so it wasn't accepted. Read it again.",
                 ));

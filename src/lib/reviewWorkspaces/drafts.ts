@@ -1,4 +1,4 @@
-import { ensureOk, sidecarFetch } from "../api";
+import { ensureOk, SidecarError, sidecarFetch } from "../api";
 import type { SeenCommits } from "../pr/types";
 
 /**
@@ -60,6 +60,10 @@ const asShown = (d: ReviewDraft) => ({
   text: draftText(d),
 });
 
+/** Whether a draft still has the place and text it had when it was `shown`. */
+export const sameAsShown = (shown: ReviewDraft, current: ReviewDraft): boolean =>
+  JSON.stringify(asShown(shown)) === JSON.stringify(asShown(current));
+
 /** `ensureOk`, but a 409's reason is already a sentence for the user. */
 async function ensureDraftOk(res: Response, context: string): Promise<void> {
   if (res.status === 409) {
@@ -67,12 +71,12 @@ async function ensureDraftOk(res: Response, context: string): Promise<void> {
       .clone()
       .json()
       .catch(() => null)) as { error?: unknown } | null;
-    if (typeof body?.error === "string") throw new Error(body.error);
+    if (typeof body?.error === "string") throw new SidecarError(body.error, res.status);
   }
   await ensureOk(res, context);
 }
 
-/** `draft` is the one on screen: an accept is refused if it has changed since. */
+/** `draft` is the one the user saw: an accept is refused if it has changed since. */
 export async function answerReviewDraft(
   workspaceId: string,
   prId: string,
@@ -92,9 +96,8 @@ export async function answerReviewDraft(
 
 /**
  * Posts every accepted draft as one review, if they are still the ones
- * `shown`. Resolves with how many went up
- * and, when some didn't, why: Azure posts one thread at a time, so it can stop
- * part way.
+ * `shown`. Resolves with how many went up and, when some didn't, why: Azure
+ * posts one thread at a time, so it can stop part way.
  */
 export async function postReviewDrafts(
   workspaceId: string,
@@ -127,7 +130,7 @@ export const draftText = (d: Pick<ReviewDraft, "body" | "editedBody">) => d.edit
  */
 export const acceptedDraftBeingEdited = (
   accepted: readonly ReviewDraft[],
-  edits: ReadonlyMap<string, string>,
+  edits: ReadonlyMap<string, unknown>,
 ): ReviewDraft | undefined => accepted.find((d) => edits.has(d.id));
 
 /** Drafts grouped by the line they hang under, in line order, each group in the order given. */

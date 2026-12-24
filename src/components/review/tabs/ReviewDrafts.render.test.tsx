@@ -235,6 +235,39 @@ describe("review drafts", () => {
     expect(host.textContent).toContain("1 to answer · 0 accepted");
   });
 
+  it("keeps the typed text and asks again when the draft moved during the edit", async () => {
+    stored = [draft({})];
+    const host = await mount();
+    await waitFor(() => button(host, "Edit") !== undefined, "the draft");
+    button(host, "Edit")?.click();
+    await waitFor(() => host.querySelector("textarea") !== null, "the editor");
+    typeInto(host.querySelector("textarea") as HTMLTextAreaElement, "My own words");
+
+    const moved = draft({ line: 40, body: "Reworded finding" });
+    stored = [moved];
+    refuse = "This draft changed since it was shown, so it wasn't accepted. Read it again.";
+    const save = () => button(host, "Save and accept") as HTMLButtonElement;
+    save().click();
+    await waitFor(() => host.textContent?.includes("Reworded finding") ?? false, "the new text");
+    expect(last(requests.filter((r) => r.method === "PATCH"))?.body).toMatchObject({
+      shown: shownAs(draft({})),
+    });
+    expect(host.querySelector("textarea")?.value).toBe("My own words");
+    expect(host.textContent).toContain("It is now on src/a.ts:40");
+    await waitFor(() => button(host, "Keep my edit")?.disabled === false, "the answer to finish");
+    expect(save().disabled).toBe(true);
+
+    refuse = null;
+    button(host, "Keep my edit")?.click();
+    await waitFor(() => !save().disabled, "saving to be offered again");
+    save().click();
+    await waitFor(() => host.textContent?.includes("Accepted, edited") ?? false, "the accept");
+    expect(last(requests.filter((r) => r.method === "PATCH"))?.body).toMatchObject({
+      body: "My own words",
+      shown: shownAs(moved),
+    });
+  });
+
   it("says why nothing was posted when the accepted drafts changed", async () => {
     stored = [draft({ status: "accepted", outcome: "accepted" })];
     const host = await mount();

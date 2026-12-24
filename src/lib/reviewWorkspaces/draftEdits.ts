@@ -1,13 +1,23 @@
 import { useSyncExternalStore } from "react";
+import type { ReviewDraft } from "./drafts";
+
+export interface DraftEdit {
+  text: string;
+  /**
+   * The draft as the user last saw it while editing. The edit outlives its
+   * tab, so by the time it is saved the draft can have moved.
+   */
+  shown: ReviewDraft;
+}
 
 /**
- * Text being edited, per draft comment id. Every diff tab can post every draft
+ * Edits in progress, per draft comment id. Every diff tab can post every draft
  * of the PR, so each has to know what another has open.
  */
-let edits: ReadonlyMap<string, string> = new Map();
+let edits: ReadonlyMap<string, DraftEdit> = new Map();
 const listeners = new Set<() => void>();
 
-function replace(next: ReadonlyMap<string, string>): void {
+function replace(next: ReadonlyMap<string, DraftEdit>): void {
   edits = next;
   for (const listener of listeners) listener();
 }
@@ -19,8 +29,8 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-export function setDraftEdit(draftId: string, text: string): void {
-  replace(new Map(edits).set(draftId, text));
+export function setDraftEdit(draftId: string, edit: DraftEdit): void {
+  replace(new Map(edits).set(draftId, edit));
 }
 
 export function clearDraftEdit(draftId: string): void {
@@ -30,7 +40,7 @@ export function clearDraftEdit(draftId: string): void {
   replace(next);
 }
 
-export function useDraftEdits(): ReadonlyMap<string, string> {
+export function useDraftEdits(): ReadonlyMap<string, DraftEdit> {
   return useSyncExternalStore(subscribe, () => edits);
 }
 

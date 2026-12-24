@@ -209,29 +209,27 @@ fn puts_drafts_outside_the_diff_in_the_review_body_with_their_path_made_inert() 
 }
 
 #[test]
-fn accepts_only_the_text_and_place_shown() {
+fn tells_a_moved_draft_from_a_reworded_one() {
     let current = row(Uuid::nil(), "src/a.ts", 3, None);
     let shown = ShownDraft::of(&current);
-    assert!(shown.covers(&current, false));
+    assert!(shown.same_place(&current) && shown.same_text(&current));
 
     let mut reworded = current.clone();
     reworded.body = "other".into();
-    assert!(!shown.covers(&reworded, false));
-    // The reviewer's own text posts instead, so the new wording doesn't matter.
-    assert!(shown.covers(&reworded, true));
-
     let edited = row(Uuid::nil(), "src/a.ts", 3, Some("mine"));
-    assert!(!shown.covers(&edited, false));
+    for changed in [reworded, edited] {
+        assert!(shown.same_place(&changed) && !shown.same_text(&changed));
+    }
 
-    let mut pushed = current.clone();
+    let mut pushed = current;
     pushed.head_sha = "b".repeat(40);
     for moved in [
         row(Uuid::nil(), "src/a.ts", 4, None),
         row(Uuid::nil(), "src/b.ts", 3, None),
+        row(Uuid::from_u128(1), "src/a.ts", 3, None),
         pushed,
     ] {
-        assert!(!shown.covers(&moved, false));
-        assert!(!shown.covers(&moved, true));
+        assert!(!shown.same_place(&moved) && shown.same_text(&moved));
     }
 }
 
