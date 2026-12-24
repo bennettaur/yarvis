@@ -91,6 +91,39 @@ class NewWorkspaceViewModelTest {
     }
 
     @Test
+    fun `a typed branch is sent trimmed, even for a repo whose list failed to load`() = runTest {
+        val vm = NewWorkspaceViewModel(api)
+        advanceUntilIdle()
+        vm.setName("x")
+        vm.toggle("r2")
+        advanceUntilIdle()
+        assertTrue(vm.state.value.branches["r2"] is Branches.Failed)
+        vm.toggle("r1")
+        vm.chooseBranch("r1", " fix/typed ")
+        vm.chooseBranch("r2", "pasted")
+
+        vm.create()
+        advanceUntilIdle()
+
+        val sent = NewWorkspace(name = "x", repoIds = listOf("r1", "r2"), existingBranches = mapOf("r1" to "fix/typed", "r2" to "pasted"))
+        assertEquals("create:$sent", api.calls.single { it.startsWith("create") })
+    }
+
+    @Test
+    fun `a blank branch field asks for a new branch`() = runTest {
+        val vm = NewWorkspaceViewModel(api)
+        advanceUntilIdle()
+        vm.setName("x")
+        vm.toggle("r1")
+        vm.chooseBranch("r1", "  ")
+
+        vm.create()
+        advanceUntilIdle()
+
+        assertEquals("create:${NewWorkspace(name = "x", repoIds = listOf("r1"))}", api.calls.single { it.startsWith("create") })
+    }
+
+    @Test
     fun `a scratch workspace sends no repos and no branches`() = runTest {
         val vm = NewWorkspaceViewModel(api)
         advanceUntilIdle()
