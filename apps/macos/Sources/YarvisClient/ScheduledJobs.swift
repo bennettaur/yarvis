@@ -275,6 +275,13 @@ public func jobDraftIsDirty(_ draft: ScheduledJobInput?, baseline: ScheduledJobI
     return draft != baseline
 }
 
+/// The editor's draft once a save answers: the job as saved, or what the user
+/// typed while the save ran, which stays as unsaved edits.
+public func jobDraftAfterSave(_ current: ScheduledJobInput?, sent: ScheduledJobInput,
+                              saved: ScheduledJobInput) -> ScheduledJobInput? {
+    jobDraftIsDirty(current, baseline: sent) ? current : saved
+}
+
 /// Running on its schedule, or a Run now from this app still waiting. The
 /// list's `running` only changes when it is read again, after the run.
 public func jobIsRunning(_ status: ScheduledJobStatus, startedHere: Set<String>) -> Bool {

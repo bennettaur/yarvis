@@ -258,6 +258,19 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
         #expect(jobDraftIsDirty(ScheduledJobInput(), baseline: nil))
     }
 
+    @Test func aSaveKeepsWhatWasTypedWhileItRan() throws {
+        let sent = ScheduledJobInput(try status().job)
+        var saved = sent
+        saved.name = "Morning sweep, as the server stored it"
+        #expect(jobDraftAfterSave(sent, sent: sent, saved: saved) == saved)
+
+        var typed = sent
+        typed.prompt += " again"
+        let kept = jobDraftAfterSave(typed, sent: sent, saved: saved)
+        #expect(kept == typed)
+        #expect(jobDraftIsDirty(kept, baseline: saved))
+    }
+
     @Test func runNowWaitsForARunAlreadyGoing() throws {
         var idle = try status()
         #expect(!jobIsRunning(idle, startedHere: []))

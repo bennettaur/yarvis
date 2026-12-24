@@ -187,8 +187,9 @@ final class JobsModel {
                 selectedId = saved.id
                 Task { await loadRuns(saved.id) }
             }
-            self.draft = ScheduledJobInput(saved)
-            baseline = self.draft
+            let input = ScheduledJobInput(saved)
+            self.draft = jobDraftAfterSave(self.draft, sent: draft, saved: input)
+            baseline = input
             await reload()
         } catch {
             guard generation == editorGeneration else { return }
