@@ -99,9 +99,8 @@ it can merge.
   and where it stopped. This holds even where your account could merge past the
   repo's rules.
 - A [factory](factory.md) PR is held to the same rules as when you merge it
-  alone: the run stops at one that is still being built or reviewed, that
-  changed after its review, or that the factory's app opened and you haven't
-  approved. Merging one needs a device with the approve scope.
+  alone: the run stops at one that is still being built or reviewed, or that
+  changed after its review. Merging one needs a device with the approve scope.
 - **Not ready** lists the rest with what holds each one up: a draft, conflicts,
   failing or running checks, unresolved threads, changes requested, a review
   still owed (or a code owner's, where the branch requires one), unsigned
