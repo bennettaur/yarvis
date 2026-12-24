@@ -503,10 +503,13 @@ async fn a_factory_pr_is_approved_at_the_commit_its_review_read() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_factory_run_that_moves_on_during_the_approval_isnt_merged() {
     // The bot's review comes before auto-merge is tried, and the refused
-    // auto-merge before the merge.
-    for moves_on_at in ["/reviews", "enablePullRequestAutoMerge"] {
+    // auto-merge before the merge. Only the second case has that refusal, so
+    // the first can't be caught by the check before the merge instead.
+    for (moves_on_at, auto_merge_refusal) in
+        [("/reviews", None), ("enablePullRequestAutoMerge", CLEAN)]
+    {
         let mut a = Approval::new().await;
-        a.gh().auto_merge_refusal = CLEAN;
+        a.gh().auto_merge_refusal = auto_merge_refusal;
         add_factory_pr(&a.api, PR, "pr_open", HEAD).await;
         let (gh, db) = (a.gh.clone(), a.api.db().clone());
         a.fake.answer(move |seen| {
