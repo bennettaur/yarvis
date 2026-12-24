@@ -3,7 +3,7 @@ import Foundation
 // The feature routes behind the Credentials, LLM Providers, Tools & MCP and
 // Repositories tabs, typed after the web's `lib/modelCatalog.ts`,
 // `lib/customProviders.ts`, `lib/decisionModel.ts`, `lib/githubAuth.ts`,
-// `lib/mcp.ts` and `lib/repos.ts`.
+// `lib/mcp.ts`, `lib/repos.ts` and `lib/disk.ts`.
 
 private func optionalString(_ s: String?) -> JSONValue { s.map(JSONValue.string) ?? .null }
 
@@ -340,6 +340,89 @@ public struct RepoInput: Sendable, Equatable {
         ]
         if let name { o["name"] = .string(name) }
         return .object(o)
+    }
+}
+
+// MARK: Disk space
+
+public struct DiskVolume: Codable, Sendable, Equatable, Identifiable {
+    /// The watched folder this volume was measured at.
+    public var path: String
+    public var availableBytes: Int64
+    public var totalBytes: Int64
+    public var id: String { path }
+}
+
+public struct DiskStatus: Codable, Sendable, Equatable {
+    /// In bytes; zero turns that check off.
+    public struct Thresholds: Codable, Sendable, Equatable {
+        public var warningBytes: Int64
+        public var criticalBytes: Int64
+    }
+
+    public var volumes: [DiskVolume]
+    public var thresholds: Thresholds
+}
+
+public struct BuildFolder: Codable, Sendable, Equatable, Identifiable {
+    public var workspaceId: String
+    public var workspaceName: String
+    /// `archived` or `merged` when the cleanup may remove it.
+    public var cleanReason: String?
+    public var path: String
+    public var bytes: Int64
+    public var id: String { path }
+}
+
+public struct SizedFolder: Codable, Sendable, Equatable {
+    public var path: String
+    public var bytes: Int64
+}
+
+public struct BuildFolderScan: Codable, Sendable, Equatable {
+    /// Largest first.
+    public var folders: [BuildFolder]
+    public var sharedCargoTarget: SizedFolder?
+}
+
+public struct CleanOutcome: Codable, Sendable, Equatable {
+    public struct Failure: Codable, Sendable, Equatable {
+        public var path: String
+        public var message: String
+    }
+
+    public var removed: [SizedFolder]
+    public var errors: [Failure]
+    public var freedBytes: Int64
+}
+
+extension YarvisClient {
+    /// A scan or a cleanup walks every workspace folder and answers only when
+    /// done, which can outlast the default 60 seconds.
+    static let buildFolderTimeout: TimeInterval = 10 * 60
+
+    public func diskStatus() async throws -> DiskStatus {
+        try await get(DiskStatus.self, Self.sidecar("/api/workspaces/disk"))
+    }
+
+    public func scanBuildFolders() async throws -> BuildFolderScan {
+        try await buildFolders(BuildFolderScan.self, "GET", "/api/workspaces/disk/build-folders")
+    }
+
+    /// The server checks each workspace again and skips any that is no longer
+    /// archived or merged.
+    public func cleanBuildFolders(workspaceIds: [String]) async throws -> CleanOutcome {
+        try await buildFolders(CleanOutcome.self, "POST", "/api/workspaces/disk/build-folders/clean",
+                               body: .object(["workspaceIds": .array(workspaceIds.map(JSONValue.string))]))
+    }
+
+    private func buildFolders<T: Decodable>(_ type: T.Type, _ method: String, _ path: String,
+                                            body: JSONValue? = nil) async throws -> T {
+        var req = try request(method, Self.sidecar(path), body: body)
+        req.timeoutInterval = Self.buildFolderTimeout
+        let (data, res) = try await session.data(for: req, delegate: SameOriginRedirects(origin: baseURL))
+        try checkAuthed(data, res)
+        return try Self.decode(type, data)
     }
 }
 

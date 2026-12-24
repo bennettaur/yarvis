@@ -687,3 +687,70 @@ public enum ReposRules {
                             name: preset.label, kind: kind, command: preset.command)
     }
 }
+
+// MARK: Disk space
+
+/// Mirrors `DiskSection.tsx`.
+public enum DiskRules {
+    public static let help = "Each workspace builds in its own folders, so many agents at once can fill the disk. Below the warning line the attention bell tells you; below the pause line new agent sessions don't start until space recovers. Terminals always open."
+
+    /// How many of the largest build folders the scan lists.
+    public static let listedFolders = 15
+
+    public enum Level: Sendable, Equatable { case ok, warning, critical }
+
+    /// A volume's level against the thresholds; a zero threshold is off.
+    public static func level(_ availableBytes: Int64, _ thresholds: DiskStatus.Thresholds) -> Level {
+        if availableBytes < thresholds.criticalBytes { return .critical }
+        if availableBytes < thresholds.warningBytes { return .warning }
+        return .ok
+    }
+
+    public static func formatGb(_ bytes: Int64) -> String {
+        String(format: "%.1f GB", Double(bytes) / 1e9)
+    }
+
+    /// A whole number of GB, or nil for a blank field.
+    public static func gb(_ raw: String, label: String) -> Result<Int?, SettingsFormError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .success(nil) }
+        guard let number = Double(trimmed), let value = Int(exactly: number), value >= 0 else {
+            return .failure(SettingsFormError("\(label): enter a whole number of GB, or leave it blank for the default."))
+        }
+        return .success(value)
+    }
+
+    private static func buildFolders(_ n: Int) -> String {
+        "\(n) build folder\(n == 1 ? "" : "s")"
+    }
+
+    /// What one Clean click would delete, fixed when the scan is read so the
+    /// confirmation and the request can't disagree.
+    public struct CleanPlan: Sendable, Equatable {
+        public var folderCount: Int
+        public var bytes: Int64
+        public var workspaceIds: [String]
+
+        /// Takes every cleanable folder of the scan, listed or not.
+        public init(_ scan: BuildFolderScan) {
+            let cleanable = scan.folders.filter { $0.cleanReason != nil }
+            folderCount = cleanable.count
+            bytes = cleanable.reduce(0) { $0 + $1.bytes }
+            var seen = Set<String>()
+            workspaceIds = cleanable.map(\.workspaceId).filter { seen.insert($0).inserted }
+        }
+
+        public var buttonLabel: String {
+            "Clean \(DiskRules.buildFolders(folderCount)) of archived or merged workspaces (\(DiskRules.formatGb(bytes)))"
+        }
+
+        public var confirmation: String {
+            "Delete \(DiskRules.buildFolders(folderCount)) (\(DiskRules.formatGb(bytes))) from archived or merged workspaces? They are build caches; the next build in that workspace recreates them."
+        }
+    }
+
+    public static func cleanNotice(_ outcome: CleanOutcome) -> String {
+        let failed = outcome.errors.isEmpty ? "" : " \(outcome.errors.count) couldn't be removed."
+        return "Removed \(buildFolders(outcome.removed.count)), freeing \(formatGb(outcome.freedBytes)).\(failed)"
+    }
+}

@@ -2,7 +2,7 @@ import SwiftUI
 import YarvisClient
 
 /// Settings → Repositories, as the web's `ReposSection`, `AgentSection`
-/// (with `AgentHarnessesField`) and `TerminalSection`.
+/// (with `AgentHarnessesField`), `TerminalSection` and `DiskSection`.
 struct SettingsReposTab: View {
     @State private var model: ReposTabModel
 
@@ -16,6 +16,7 @@ struct SettingsReposTab: View {
             ReposCard(model: model)
             AgentCard(model: model)
             TerminalsCard(model: model)
+            DiskCard(model: model)
         }
         .task { await model.load() }
         .onDisappear { model.stop() }
@@ -430,6 +431,105 @@ private struct TerminalsCard: View {
                     Text("Blank uses the default of \(cap).").font(.caption).foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+}
+
+// MARK: Disk space
+
+private struct DiskCard: View {
+    @Bindable var model: ReposTabModel
+
+    var body: some View {
+        SettingsCard(title: "Disk space", help: DiskRules.help) {
+            ErrorLine(text: model.diskError)
+            NoticeLine(text: model.diskNotice)
+            if let status = model.diskStatus {
+                ForEach(status.volumes) { v in
+                    let free = Text("\(DiskRules.formatGb(v.availableBytes)) free of \(DiskRules.formatGb(v.totalBytes))")
+                        .foregroundStyle(color(DiskRules.level(v.availableBytes, status.thresholds)))
+                    Text("\(free) \(Text("(\(v.path))").font(.caption).foregroundStyle(.secondary))")
+                        .textSelection(.enabled)
+                }
+            }
+            HStack(alignment: .bottom) {
+                LabeledField(label: "Warn below (GB)") {
+                    TextField("", text: $model.diskWarning, prompt: Text(model.core?.defaultDiskWarningFreeGb.map(String.init) ?? ""))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                }
+                LabeledField(label: "Pause agents below (GB)") {
+                    TextField("", text: $model.diskCritical, prompt: Text(model.core?.defaultDiskCriticalFreeGb.map(String.init) ?? ""))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                }
+                Button(model.diskBusy == .thresholds ? "Saving…" : "Save thresholds") { Task { await model.saveDiskThresholds() } }
+                    .disabled(model.core == nil || model.diskBusy != nil)
+                Text("Blank uses the default; 0 turns a check off.").font(.caption).foregroundStyle(.secondary)
+            }
+            LabeledField(label: "Shared Cargo build folder") {
+                TextField("", text: $model.sharedCargo, prompt: Text("Off: each worktree builds into its own target/"))
+                    .textFieldStyle(.roundedBorder)
+            }
+            Text("An absolute path given to workspace terminals and agent sessions as CARGO_TARGET_DIR, so Rust worktrees share one build folder instead of one each. Builds in different workspaces then wait on each other's lock, and binaries at the same path overwrite each other.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button(model.diskBusy == .cargo ? "Saving…" : "Save folder") { Task { await model.saveSharedCargo() } }
+                .disabled(model.core == nil || model.diskBusy != nil)
+            Button(model.diskBusy == .scan ? "Scanning…" : "Scan build folders") { Task { await model.scanBuildFolders() } }
+                .disabled(model.diskBusy != nil)
+            if let scan = model.buildScan, !scan.folders.isEmpty { results(scan) }
+        }
+        .confirmationDialog(model.cleaning?.confirmation ?? "",
+                            isPresented: Binding(get: { model.cleaning != nil }, set: { if !$0 { model.cleaning = nil } }),
+                            presenting: model.cleaning) { plan in
+            Button("Delete", role: .destructive) { Task { await model.clean(plan) } }
+        }
+    }
+
+    @ViewBuilder private func results(_ scan: BuildFolderScan) -> some View {
+        let plan = DiskRules.CleanPlan(scan)
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
+            GridRow {
+                Text("Workspace")
+                Text("Folder")
+                Text("Size").gridColumnAlignment(.trailing)
+            }
+            .foregroundStyle(.secondary)
+            ForEach(scan.folders.prefix(DiskRules.listedFolders)) { f in
+                Divider()
+                GridRow {
+                    HStack(spacing: 6) {
+                        Text(f.workspaceName)
+                        if let reason = f.cleanReason {
+                            Text(reason)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 3))
+                        }
+                    }
+                    Text(f.path)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(DiskRules.formatGb(f.bytes)).fixedSize()
+                }
+            }
+        }
+        .font(.caption)
+        if let shared = scan.sharedCargoTarget {
+            Text("Shared Cargo folder: \(DiskRules.formatGb(shared.bytes)) (\(shared.path))")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Button(model.diskBusy == .clean ? "Cleaning…" : plan.buttonLabel) { model.cleaning = plan }
+            .disabled(model.diskBusy != nil || plan.folderCount == 0)
+    }
+
+    private func color(_ level: DiskRules.Level) -> Color {
+        switch level {
+        case .ok: .primary
+        case .warning: .orange
+        case .critical: .red
         }
     }
 }

@@ -3,7 +3,8 @@ import Observation
 import YarvisClient
 
 /// The Repositories tab: the repo registry, the workspace agent with its
-/// harnesses, slash commands and channel switch, and the terminal cap.
+/// harnesses, slash commands and channel switch, the terminal cap, and disk
+/// space with its build folder cleanup.
 /// Each part saves on its own and keeps its own messages, so saving one
 /// never discards another's edits.
 @MainActor @Observable
@@ -57,6 +58,18 @@ final class ReposTabModel {
     private(set) var ptyError: String?
     private(set) var ptyNotice: String?
 
+    // Disk space
+    enum DiskBusy { case thresholds, cargo, scan, clean }
+    private(set) var diskStatus: DiskStatus?
+    var diskWarning = ""
+    var diskCritical = ""
+    var sharedCargo = ""
+    private(set) var buildScan: BuildFolderScan?
+    private(set) var diskBusy: DiskBusy?
+    private(set) var diskError: String?
+    private(set) var diskNotice: String?
+    var cleaning: DiskRules.CleanPlan?
+
     init(settings: SettingsModel) {
         self.settings = settings
     }
@@ -65,7 +78,8 @@ final class ReposTabModel {
         async let a: Void = refreshRepos()
         async let b: Void = loadCore()
         async let c: Void = refreshHarnessSecrets()
-        _ = await (a, b, c)
+        async let d: Void = refreshDiskStatus()
+        _ = await (a, b, c, d)
     }
 
     func stop() {
@@ -126,9 +140,11 @@ final class ReposTabModel {
             adoptHarnesses(next)
             slashCommands = ReposRules.formatCommands(next.allowedSlashCommands)
             ptyCap = next.maxPtySessions.map(String.init) ?? ""
+            adoptDisk(next)
         } catch {
             agentError = error.localizedDescription
             ptyError = error.localizedDescription
+            diskError = error.localizedDescription
         }
     }
 
@@ -327,6 +343,72 @@ final class ReposTabModel {
             ptyNotice = "Saved. Applies to the next terminal you open."
         } catch {
             ptyError = error.localizedDescription
+        }
+    }
+
+    // MARK: Disk space
+
+    private func adoptDisk(_ next: CoreSettings) {
+        core = next
+        diskWarning = next.diskWarningFreeGb.map(String.init) ?? ""
+        diskCritical = next.diskCriticalFreeGb.map(String.init) ?? ""
+        sharedCargo = next.sharedCargoTargetDir ?? ""
+    }
+
+    private func refreshDiskStatus() async {
+        do {
+            diskStatus = try await client.diskStatus()
+        } catch {
+            diskError = error.localizedDescription
+        }
+    }
+
+    private func runDisk(_ kind: DiskBusy, _ action: () async throws -> String?) async {
+        diskError = nil
+        diskNotice = nil
+        diskBusy = kind
+        defer { diskBusy = nil }
+        do {
+            diskNotice = try await action()
+        } catch {
+            diskError = error.localizedDescription
+        }
+    }
+
+    func saveDiskThresholds() async {
+        await runDisk(.thresholds) {
+            let warning = try DiskRules.gb(diskWarning, label: "Warn below").get()
+            let critical = try DiskRules.gb(diskCritical, label: "Pause agents below").get()
+            adoptDisk(try await client.setDiskThresholds(warningGb: warning, criticalGb: critical))
+            await refreshDiskStatus()
+            return "Saved. Applies to the next check and the next agent session."
+        }
+    }
+
+    func saveSharedCargo() async {
+        await runDisk(.cargo) {
+            let folder = sharedCargo.trimmingCharacters(in: .whitespacesAndNewlines)
+            adoptDisk(try await client.setSharedCargoTargetDir(folder.isEmpty ? nil : folder))
+            return "Saved. Applies to terminals and agent sessions started from now on."
+        }
+    }
+
+    func scanBuildFolders() async {
+        await runDisk(.scan) {
+            let result = try await client.scanBuildFolders()
+            buildScan = result
+            return result.folders.isEmpty ? "No build folders found in any workspace." : nil
+        }
+    }
+
+    func clean(_ plan: DiskRules.CleanPlan) async {
+        await runDisk(.clean) {
+            let outcome = try await client.cleanBuildFolders(workspaceIds: plan.workspaceIds)
+            await refreshDiskStatus()
+            // The folders are gone whatever the rescan does, so a failed rescan
+            // clears the list rather than hiding what was removed.
+            buildScan = try? await client.scanBuildFolders()
+            return DiskRules.cleanNotice(outcome)
         }
     }
 }
