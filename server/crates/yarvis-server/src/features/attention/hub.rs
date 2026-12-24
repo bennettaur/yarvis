@@ -15,20 +15,28 @@
 //! behind `db_notify`'s queue. A stream that falls behind the hub's own buffer
 //! ends the same way, alone. The web UI and the native apps reconnect when a
 //! stream ends and re-read `GET /api/attention` first, so they catch up.
+//!
+//! The hub is also where attention triage starts ([`super::triage`]), since
+//! it hears of every new item and knows whether anyone is there to notify.
+//! With triage on, a new item is sent at once marked `deciding`, and sent
+//! again when the decision is in or has run out of time.
 
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
 use sqlx::PgPool;
-use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
-use yarvis_db::Db;
+use yarvis_llm::decision::DecisionMode;
 
 use super::service::AttentionItem;
-use crate::db_notify::{DbNotice, DbNotify};
+use super::triage::{may_triage, triage};
+use crate::AppState;
+use crate::db_notify::DbNotice;
+use crate::features::agents::decide::decision_model_config;
 use crate::features::parse_uuid;
 
 /// The channel the trigger notifies on.
@@ -69,6 +77,21 @@ pub struct AttentionHub {
 struct Inner {
     tx: broadcast::Sender<HubMessage>,
     started: OnceLock<()>,
+    /// Items this server is asking the decision model about.
+    deciding: Mutex<HashSet<Uuid>>,
+}
+
+impl Inner {
+    fn deciding(&self) -> std::sync::MutexGuard<'_, HashSet<Uuid>> {
+        self.deciding.lock().expect("attention deciding lock")
+    }
+
+    fn mark_deciding(&self, items: &mut [AttentionItem]) {
+        let deciding = self.deciding();
+        for item in items {
+            item.deciding = deciding.contains(&item.id);
+        }
+    }
 }
 
 impl Default for AttentionHub {
@@ -77,6 +100,7 @@ impl Default for AttentionHub {
             inner: Arc::new(Inner {
                 tx: broadcast::channel(STREAM_BUFFER).0,
                 started: OnceLock::new(),
+                deciding: Mutex::default(),
             }),
         }
     }
@@ -86,28 +110,52 @@ impl AttentionHub {
     /// Messages for one stream. Starts the fan-out on first use, and waits
     /// briefly for the listener so the stream sees changes made once this
     /// returns.
-    pub async fn subscribe(&self, notify: &DbNotify, db: &Db) -> broadcast::Receiver<HubMessage> {
+    pub async fn subscribe(&self, state: &AppState) -> broadcast::Receiver<HubMessage> {
+        let notify = &state.db_notify;
         if self.inner.started.set(()).is_ok() {
             let notices = notify.subscribe(CHANNEL);
-            tokio::spawn(fan_out(notices, db.clone(), self.inner.clone()));
+            tokio::spawn(fan_out(notices, state.clone(), self.inner.clone()));
         }
         let rx = self.inner.tx.subscribe();
         let _ = tokio::time::timeout(LISTEN_WAIT, notify.listening()).await;
         rx
     }
+
+    /// The items a decision is still coming for.
+    pub fn deciding(&self) -> HashSet<Uuid> {
+        self.inner.deciding().clone()
+    }
+
+    /// Flags the items a decision is still coming for, so a client that reads
+    /// the list meanwhile doesn't notify early.
+    pub fn mark_deciding(&self, items: &mut [AttentionItem]) {
+        self.inner.mark_deciding(items);
+    }
 }
 
-async fn fan_out(mut notices: broadcast::Receiver<DbNotice>, db: Db, hub: Arc<Inner>) {
+async fn fan_out(mut notices: broadcast::Receiver<DbNotice>, state: AppState, hub: Arc<Inner>) {
     let mut ids = Vec::new();
+    // Decided items come back here so this loop does all the reading and
+    // sending, and an older read can't arrive after a newer one.
+    let (decided_tx, mut decided) = mpsc::unbounded_channel::<Uuid>();
     loop {
         let mut reset = false;
-        match notices.recv().await {
-            Ok(notice) => reset |= collect(notice, &mut ids),
-            Err(RecvError::Lagged(n)) => {
-                tracing::warn!("[attention] fell {n} changes behind; ending open streams");
-                reset = true;
+        // Not judged a second time when its frame goes out again.
+        let mut just_decided = None;
+        tokio::select! {
+            notice = notices.recv() => match notice {
+                Ok(notice) => reset |= collect(notice, &mut ids),
+                Err(RecvError::Lagged(n)) => {
+                    tracing::warn!("[attention] fell {n} changes behind; ending open streams");
+                    reset = true;
+                }
+                Err(RecvError::Closed) => return,
+            },
+            Some(id) = decided.recv() => {
+                hub.deciding().remove(&id);
+                ids.push(id);
+                just_decided = Some(id);
             }
-            Err(RecvError::Closed) => return,
         }
         // One statement can change many rows, each its own notice: take what
         // is already queued and read it all in one query.
@@ -132,14 +180,16 @@ async fn fan_out(mut notices: broadcast::Receiver<DbNotice>, db: Db, hub: Arc<In
             ids.clear();
             continue;
         }
-        let read = match db.pool() {
-            Ok(pool) => frames_for(pool, &ids).await.map_err(|e| e.to_string()),
+        let read = match state.db.pool() {
+            Ok(pool) => changed_items(pool, &ids).await.map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
         match read {
-            Ok(frames) => {
-                for frame in frames {
-                    let _ = hub.tx.send(HubMessage::Frame(frame));
+            Ok(mut items) => {
+                start_triage(&state, &hub, &items, just_decided, &decided_tx).await;
+                hub.mark_deciding(&mut items);
+                for item in &items {
+                    let _ = hub.tx.send(HubMessage::Frame(frame_for(item)));
                 }
             }
             Err(e) => {
@@ -167,10 +217,66 @@ fn collect(notice: DbNotice, ids: &mut Vec<Uuid>) -> bool {
     }
 }
 
-/// The frames for `ids`, in commit order, one per row. A row that changed
-/// more than once in the batch is sent once, where it last changed, with
-/// its latest state.
-async fn frames_for(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<Vec<Arc<str>>> {
+/// Asks the decision model about the new items it may judge, if the user
+/// switched that on. Only `on` marks them `deciding`: a trial changes nothing
+/// the user sees.
+async fn start_triage(
+    state: &AppState,
+    hub: &Arc<Inner>,
+    items: &[AttentionItem],
+    just_decided: Option<Uuid>,
+    decided: &mpsc::UnboundedSender<Uuid>,
+) {
+    let new: Vec<&AttentionItem> = {
+        let deciding = hub.deciding();
+        items
+            .iter()
+            .filter(|item| {
+                may_triage(item) && just_decided != Some(item.id) && !deciding.contains(&item.id)
+            })
+            .collect()
+    };
+    if new.is_empty() {
+        return;
+    }
+    let config = decision_model_config(state).await;
+    if config.triage_attention == DecisionMode::Off || config.model.is_none() {
+        return;
+    }
+    for item in new {
+        let holds_notification = config.triage_attention == DecisionMode::On;
+        if holds_notification {
+            hub.deciding().insert(item.id);
+        }
+        let (state, config, item) = (state.clone(), config.clone(), item.clone());
+        // Dropped however the task ends, so a panic can't leave the item
+        // waiting for a decision that never comes.
+        let release = holds_notification.then(|| Release {
+            id: item.id,
+            decided: decided.clone(),
+        });
+        tokio::spawn(async move {
+            let _release = release;
+            triage(&state, &config, &item).await;
+        });
+    }
+}
+
+/// Reports an item decided when dropped.
+struct Release {
+    id: Uuid,
+    decided: mpsc::UnboundedSender<Uuid>,
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        let _ = self.decided.send(self.id);
+    }
+}
+
+/// The rows for `ids`, in commit order. A row that changed more than once in
+/// the batch comes once, where it last changed, with its latest state.
+async fn changed_items(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<Vec<AttentionItem>> {
     let last: HashMap<Uuid, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
     let unique: Vec<Uuid> = last.keys().copied().collect();
     let mut items: Vec<AttentionItem> =
@@ -179,12 +285,11 @@ async fn frames_for(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<Vec<Arc<str>>> 
             .fetch_all(pool)
             .await?;
     items.sort_by_key(|item| last[&item.id]);
-    Ok(items
-        .iter()
-        .map(|item| {
-            serde_json::to_string(&StreamEvent::Item { item })
-                .expect("an attention item always serializes")
-                .into()
-        })
-        .collect())
+    Ok(items)
+}
+
+fn frame_for(item: &AttentionItem) -> Arc<str> {
+    serde_json::to_string(&StreamEvent::Item { item })
+        .expect("an attention item always serializes")
+        .into()
 }

@@ -450,7 +450,8 @@ Native:
   - LLM Providers: the model catalogue (capability tags, the per-model
     summarize threshold, reset to the built-in list) and custom
     providers with their API key and header values.
-  - Tools & MCP: the decision model, its features and playground; MCP
+  - Tools & MCP: the decision model, its features, what it decided beside what
+    happened, and its playground; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
@@ -508,7 +509,7 @@ Native:
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
   workspace or terminal pane it names, a PR, an issue, or the web UI. New
   items and approvals post a macOS notification from the wrapped app, one
-  thread per workspace. Clicking one opens its item, waiting for the list
+  thread per workspace, except items the decision model kept quiet. Clicking one opens its item, waiting for the list
   when the click launched the app; an approval's has Approve (which needs
   the Mac unlocked) and Deny, which answer only while it's still pending.
   While the bar is collapsed, a new item or approval also shows

@@ -136,6 +136,9 @@ const BUILTIN_FILES: &[(&str, &str)] = &[
     definition!("merge-reviewer"),
     definition!("complexity-router"),
     definition!("specialist-picker"),
+    definition!("attention-triage"),
+    definition!("memory-save"),
+    definition!("memory-replace"),
     definition!("offload-agent"),
 ];
 

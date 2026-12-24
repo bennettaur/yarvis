@@ -8,6 +8,7 @@ mod activity;
 mod agent_runs;
 mod agent_tools;
 mod agents;
+mod agents_decision_uses;
 mod agents_research;
 mod alarms;
 mod artifacts;
