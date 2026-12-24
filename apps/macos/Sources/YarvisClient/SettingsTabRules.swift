@@ -720,12 +720,19 @@ public enum DiskRules {
         return .success(value)
     }
 
+    /// The shared Cargo folder to save; a blank field turns it off.
+    public static func cargoFolder(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     private static func buildFolders(_ n: Int) -> String {
         "\(n) build folder\(n == 1 ? "" : "s")"
     }
 
-    /// What one Clean click would delete, fixed when the scan is read so the
-    /// confirmation and the request can't disagree.
+    /// What one Clean click asks to delete, as the scan found it. The request
+    /// names only the workspaces; the server finds their folders again, so
+    /// what it removes can differ from the count and size shown here.
     public struct CleanPlan: Sendable, Equatable {
         public var folderCount: Int
         public var bytes: Int64

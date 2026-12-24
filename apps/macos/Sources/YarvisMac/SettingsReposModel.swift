@@ -140,7 +140,8 @@ final class ReposTabModel {
             adoptHarnesses(next)
             slashCommands = ReposRules.formatCommands(next.allowedSlashCommands)
             ptyCap = next.maxPtySessions.map(String.init) ?? ""
-            adoptDisk(next)
+            adoptThresholds(next)
+            adoptSharedCargo(next)
         } catch {
             agentError = error.localizedDescription
             ptyError = error.localizedDescription
@@ -348,11 +349,20 @@ final class ReposTabModel {
 
     // MARK: Disk space
 
-    private func adoptDisk(_ next: CoreSettings) {
+    private func adoptThresholds(_ next: CoreSettings) {
         core = next
         diskWarning = next.diskWarningFreeGb.map(String.init) ?? ""
         diskCritical = next.diskCriticalFreeGb.map(String.init) ?? ""
+    }
+
+    private func adoptSharedCargo(_ next: CoreSettings) {
+        core = next
         sharedCargo = next.sharedCargoTargetDir ?? ""
+    }
+
+    func diskEdited() {
+        diskNotice = nil
+        diskError = nil
     }
 
     private func refreshDiskStatus() async {
@@ -379,7 +389,7 @@ final class ReposTabModel {
         await runDisk(.thresholds) {
             let warning = try DiskRules.gb(diskWarning, label: "Warn below").get()
             let critical = try DiskRules.gb(diskCritical, label: "Pause agents below").get()
-            adoptDisk(try await client.setDiskThresholds(warningGb: warning, criticalGb: critical))
+            adoptThresholds(try await client.setDiskThresholds(warningGb: warning, criticalGb: critical))
             await refreshDiskStatus()
             return "Saved. Applies to the next check and the next agent session."
         }
@@ -387,8 +397,7 @@ final class ReposTabModel {
 
     func saveSharedCargo() async {
         await runDisk(.cargo) {
-            let folder = sharedCargo.trimmingCharacters(in: .whitespacesAndNewlines)
-            adoptDisk(try await client.setSharedCargoTargetDir(folder.isEmpty ? nil : folder))
+            adoptSharedCargo(try await client.setSharedCargoTargetDir(DiskRules.cargoFolder(sharedCargo)))
             return "Saved. Applies to terminals and agent sessions started from now on."
         }
     }

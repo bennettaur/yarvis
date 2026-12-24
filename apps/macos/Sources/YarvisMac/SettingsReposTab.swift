@@ -454,12 +454,12 @@ private struct DiskCard: View {
             }
             HStack(alignment: .bottom) {
                 LabeledField(label: "Warn below (GB)") {
-                    TextField("", text: $model.diskWarning, prompt: Text(model.core?.defaultDiskWarningFreeGb.map(String.init) ?? ""))
+                    TextField("", text: $model.diskWarning.onEdit(model.diskEdited), prompt: Text(model.core?.defaultDiskWarningFreeGb.map(String.init) ?? ""))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 90)
                 }
                 LabeledField(label: "Pause agents below (GB)") {
-                    TextField("", text: $model.diskCritical, prompt: Text(model.core?.defaultDiskCriticalFreeGb.map(String.init) ?? ""))
+                    TextField("", text: $model.diskCritical.onEdit(model.diskEdited), prompt: Text(model.core?.defaultDiskCriticalFreeGb.map(String.init) ?? ""))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 90)
                 }
@@ -468,7 +468,7 @@ private struct DiskCard: View {
                 Text("Blank uses the default; 0 turns a check off.").font(.caption).foregroundStyle(.secondary)
             }
             LabeledField(label: "Shared Cargo build folder") {
-                TextField("", text: $model.sharedCargo, prompt: Text("Off: each worktree builds into its own target/"))
+                TextField("", text: $model.sharedCargo.onEdit(model.diskEdited), prompt: Text("Off: each worktree builds into its own target/"))
                     .textFieldStyle(.roundedBorder)
             }
             Text("An absolute path given to workspace terminals and agent sessions as CARGO_TARGET_DIR, so Rust worktrees share one build folder instead of one each. Builds in different workspaces then wait on each other's lock, and binaries at the same path overwrite each other.")
