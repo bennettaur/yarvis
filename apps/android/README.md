@@ -1,7 +1,7 @@
 # Yarvis for Android
 
 A small native client for a Yarvis server. The bottom bar has Chat, Workspaces,
-Attention and More, and More lists Terminal and Tasks. It does five things:
+Attention and More, and More lists Terminal, Tasks and Factory. It does six things:
 
 - **Chat** with the assistant: the thread list (chats idle for two weeks fold
   under Older, and each can be deleted after a confirmation), a thread's
@@ -18,8 +18,8 @@ Attention and More, and More lists Terminal and Tasks. It does five things:
   workspace or session in one request. Tapping a row answers it in place when
   it is a permission prompt or a question. Otherwise the app marks it read and
   goes where it points: a workspace, a workspace's agent or shell (opened over
-  the workspace, so Back returns to it), a Terminal-page session, or a chat
-  thread. Targets only the web opens, such as a PR or an issue, open in a
+  the workspace, so Back returns to it), a Terminal-page session, a chat
+  thread, or a factory run. Targets only the web opens, such as a PR or an issue, open in a
   sheet. You can approve or deny, answer a question (choices, several choices,
   or free text), or dismiss an item. New items raise a local notification,
   except while the Attention tab is on screen, and the list scrolls to one
@@ -42,6 +42,14 @@ Attention and More, and More lists Terminal and Tasks. It does five things:
   **Create workspace** and **Start work**, which open the New workspace form
   for that task, and **Delete task**, which asks first for one of Yarvis's
   tasks.
+- **Factory**: the software factory, as on the web. Queue a GitHub issue or a
+  description, answer what it's waiting on you for, pause it, and see the
+  board, with each line's runs listed under their stage. A run's page has its
+  criteria, steps, reviews and timeline, and can pause, move, cancel or leave
+  the run a note. Shaping runs start here too: open the session in a terminal,
+  edit the requirements, and review and accept the plan. Lines are edited in
+  Settings on the web or in the Mac app. A PR that needs a security key's
+  signature is approved in a browser.
 
 - **App lock**: the app asks for your fingerprint, face or screen lock when it
   opens, and again after a minute in the background. It's on by default
@@ -132,6 +140,12 @@ devices list, so you can revoke it there.
 - Tasks go through the server's `/api/tasks` routes. The list reloads when the
   page comes on screen, after each change, and on a pull to refresh. "Today" is
   the UTC day, as on the web, so every client groups a task the same way.
+- The factory goes through the server's `/api/factory` routes, polled while a
+  page is on screen (every 10 seconds, or 4 for a shaping run). An answer names
+  only its request, so the app reads the request again first and sends nothing
+  if it changed or is gone. Approving a PR also needs the commit on the card to
+  still be the one the factory ships. Accepting a plan sends the hash of the
+  plan on screen, and the server refuses it if the session has changed the plan.
 - Terminals attach over `/api/pty/{id}` with OkHttp (`api/PtyConnection.kt`).
   The token goes in the first message, a reconnect resumes from the last byte
   received, and an agent session's id is checked with `pty_exists` before each

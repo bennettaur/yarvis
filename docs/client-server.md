@@ -488,10 +488,11 @@ bodies (`{ "error": "...", "detail": "..." }`), and WebSocket messages as
 tagged JSON (`{"type": "...", ...}`).
 
 **Android app.** A Kotlin and Jetpack Compose app in `apps/android/`, scoped to
-chat, the attention stream, workspaces, terminals and tasks: answering tool approvals,
+chat, the attention stream, workspaces, terminals, tasks and the factory: answering tool approvals,
 permission prompts, questions and server approvals from a phone, creating,
 following and archiving workspaces, attaching to their agent sessions and
-shells over `/api/pty/{id}`, and working through the task list. Terminals render with xterm.js in a local WebView.
+shells over `/api/pty/{id}`, working through the task list, and queueing,
+answering and shaping factory runs. Terminals render with xterm.js in a local WebView.
 It signs in with the passphrase and a code, keeps its token encrypted with a
 Keystore key, and needs an HTTPS origin, normally a `tailscale serve` name. It follows the attention
 SSE stream for the bell's items and `/api/events` for server approvals. It has

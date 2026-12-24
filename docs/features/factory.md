@@ -1345,6 +1345,23 @@ by repo and numbered through from the first repo to the last, and requests and
 bell items use the same numbers. A repo built again moves to the end of the
 list, so the numbers can change then.
 
+### On Android
+
+The Android app has the page under **More → Factory**, with these differences:
+
+- The requests waiting on you come first, and shaping is at the bottom.
+- The board lists each line's runs under their stage, and leaves out the
+  stages with no runs.
+- The ship stream's stage is shown as text, since the app has no Heads down
+  page.
+- A shaping run's session opens full screen with **Open session**, rather than
+  beside the requirements.
+- An answer isn't sent if the request changed or was answered elsewhere after
+  it was shown. Approving a PR also stops if the commit on the card is no
+  longer the one the factory ships.
+- A repo that needs [a signed approval](#building-as-the-github-app) sends you
+  to the browser to approve.
+
 ## Pausing a run and leaving it a note
 
 **Pause this run** on a queued or building run's page holds that one run.
