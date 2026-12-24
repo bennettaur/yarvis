@@ -23,7 +23,10 @@ final class SessionsModel {
     private(set) var plans: [CcPlan] = []
     /// The open plan's text; nil shows the list.
     var planContent: String?
-    private(set) var error: String?
+    /// One per list, so a failed read hides only its own empty state.
+    private(set) var projectsError: String?
+    private(set) var sessionsError: String?
+    private(set) var plansError: String?
 
     private(set) var initialLoading = true
     private(set) var plansLoading = true
@@ -58,11 +61,11 @@ final class SessionsModel {
     }
 
     private func load(initial: Bool) async {
-        error = nil
         async let plansDone: Void = loadPlans()
         do {
             let found = try await client.ccProjects()
             projects = found
+            projectsError = nil
             // Read after the await, so a project picked while it ran is kept.
             if !initial, found.contains(where: { $0.dir == projectDir }) {
                 await refreshSessions()
@@ -72,10 +75,11 @@ final class SessionsModel {
                 latestProject += 1
                 projectDir = ""
                 sessions = []
+                sessionsError = nil
                 transcript = nil
             }
         } catch {
-            fail(error)
+            projectsError = error.localizedDescription
         }
         initialLoading = false
         await plansDone
@@ -86,17 +90,20 @@ final class SessionsModel {
         let seq = latestProject
         do {
             let next = try await client.ccSessions(projectDir: projectDir)
-            if seq == latestProject { sessions = next }
+            guard seq == latestProject else { return }
+            sessions = next
+            sessionsError = nil
         } catch {
-            if seq == latestProject { fail(error) }
+            if seq == latestProject { sessionsError = error.localizedDescription }
         }
     }
 
     private func loadPlans() async {
         do {
             plans = try await client.ccPlans()
+            plansError = nil
         } catch {
-            fail(error)
+            plansError = error.localizedDescription
         }
         plansLoading = false
     }
@@ -106,13 +113,14 @@ final class SessionsModel {
         let seq = latestProject
         projectDir = dir
         transcript = nil
+        sessionsError = nil
         transcriptLoading = false
         sessionsLoading = true
         do {
             let next = try await client.ccSessions(projectDir: dir)
             if seq == latestProject { sessions = next }
         } catch {
-            if seq == latestProject { fail(error) }
+            if seq == latestProject { sessionsError = error.localizedDescription }
         }
         if seq == latestProject { sessionsLoading = false }
     }
@@ -125,7 +133,7 @@ final class SessionsModel {
             let next = try await client.ccTranscript(projectDir: projectDir, sessionId: id)
             if seq == latestProject { transcript = next }
         } catch {
-            if seq == latestProject { fail(error) }
+            if seq == latestProject { sessionsError = error.localizedDescription }
         }
         if seq == latestProject { transcriptLoading = false }
     }
@@ -135,12 +143,8 @@ final class SessionsModel {
         do {
             planContent = try await client.ccPlan(name: plan.name)
         } catch {
-            fail(error)
+            plansError = error.localizedDescription
         }
         planLoading = false
-    }
-
-    private func fail(_ error: Error) {
-        self.error = error.localizedDescription
     }
 }
