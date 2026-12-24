@@ -608,7 +608,7 @@ pub async fn factory_merge(
                 (t.shipped_head_sha IS NOT NULL AND t.shipped_head_sha <> $4)
                   OR EXISTS (SELECT 1 FROM factory_requests q
                              WHERE q.ticket_id = t.id AND q.status = 'open' AND q.purpose = $5),
-                t.github_identity = 'app'
+                t.github_identity IS NOT DISTINCT FROM 'app'
                   AND (t.published_head_sha IS DISTINCT FROM $4
                        OR t.approval_sha IS DISTINCT FROM $4)
          FROM factory_tickets t JOIN repos p ON p.id = t.repo_id
