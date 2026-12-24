@@ -235,7 +235,7 @@ Native:
   the card shows the commit it saved. The question cards and work streams
   disable their buttons for a moment when anything they show or sit under
   changes (`QuestionCardsShown`, `StreamCardsShown`). A held merge whose
-  feedback couldn't be checked reads its arguments from
+  feedback couldn't be checked reads its tool and arguments from
   `/api/heads-down/questions`, since the attention item doesn't carry them.
   Always allow answers the question first, then sends
   `PUT /allowed-tools/:id` (`approveAndAlwaysAllow`).

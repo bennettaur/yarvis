@@ -164,16 +164,21 @@ private struct HeadsDownFieldCard: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let error { Text(error).font(.caption).foregroundStyle(.red) }
                     if let question {
-                        HeadsDownQuestionCard(model: model, question: question, onSending: { card.sending(true) }) { allowError in
-                            if let allowError {
-                                // Still held as sending, so the card stays up to say it until it's closed.
-                                error = allowError
-                                self.question = nil
-                            } else {
-                                card.sending(false)
+                        ArmedWhileUnchanged(
+                            shown: QuestionPromptShown(question: question, error: error, workspaceNames: model.workspaceNames),
+                            delay: popupArmingDelay) { armed in
+                            HeadsDownQuestionCard(model: model, question: question, armed: armed,
+                                                  onSending: { card.sending(true) }) { allowError in
+                                if let allowError {
+                                    // Still held as sending, so the card stays up to say it until it's closed.
+                                    error = allowError.message
+                                    self.question = nil
+                                } else {
+                                    card.sending(false)
+                                }
+                                app.attention?.markAnswered(item)
+                                card.answered()
                             }
-                            app.attention?.markAnswered(item)
-                            card.answered()
                         }
                         // The question can load long after the card itself began to accept clicks.
                         .armedAfterAppearing(id: question.id, delay: popupArmingDelay)

@@ -153,13 +153,15 @@ extension YarvisClient {
     /// Approves an MCP tool's call, then lets heads-down mode call the tool
     /// without asking. In that order, so a refused answer allows nothing.
     /// Returns why the tool still asks when only the second step failed.
-    public func approveAndAlwaysAllow(_ tool: String, questionId: String) async throws -> String? {
+    public func approveAndAlwaysAllow(_ tool: String, questionId: String) async throws -> ToolAllowError? {
         try await answerHeadsDownQuestion(id: questionId, choice: "approve")
         do {
             try await setHeadsDownToolAllowed(tool, allowed: true)
             return nil
         } catch {
-            return "The call was approved, but \(tool) still asks each time: \(error.localizedDescription)"
+            return ToolAllowError(
+                tool: tool,
+                message: "The call was approved, but \(tool) still asks each time: \(error.localizedDescription)")
         }
     }
 

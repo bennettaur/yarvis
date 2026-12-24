@@ -82,7 +82,7 @@ private struct HeadsDownStreamCard: View {
             }
         }
         .headsDownCard()
-        .onChange(of: error) { _, error in model.noteCardError(stream.id, error) }
+        .onChange(of: error, initial: true) { _, error in model.noteCardError(stream.id, error) }
     }
 
     private func safeToShip(_ control: SafeToShipControl, _ ship: WorkStreamShip) -> some View {
@@ -250,7 +250,7 @@ private struct HeadsDownStreamComments: View {
             if let error { Text(error).foregroundStyle(.red) }
         }
         .font(.caption)
-        .onChange(of: error) { _, error in model.noteCardError("comment:\(stream.id)", error) }
+        .onChange(of: error, initial: true) { _, error in model.noteCardError("comment:\(stream.id)", error) }
     }
 
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }

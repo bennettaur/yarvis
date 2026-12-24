@@ -21,7 +21,7 @@ struct HeadsDownView: View {
                         if model.refreshing { ProgressView().controlSize(.small).padding(8).allowsHitTesting(false) }
                     }
                 if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
-                if let error = model.allowError { Text(error).font(.caption).foregroundStyle(.red) }
+                if let error = model.allowError { Text(error.message).font(.caption).foregroundStyle(.red) }
                 if let questions = model.questions, !questions.isEmpty {
                     HeadsDownSection("Needs you (\(questions.count))") {
                         // Every card's buttons wait a moment when anything they show or sit under
@@ -239,7 +239,7 @@ struct HeadsDownRunHeader: View {
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         }
         .headsDownCard()
-        .onChange(of: error) { _, error in model.noteCardError("run", error) }
+        .onChange(of: error, initial: true) { _, error in model.noteCardError("run", error) }
     }
 
     private func running(_ state: HeadsDownState, _ run: HeadsDownRun) -> some View {

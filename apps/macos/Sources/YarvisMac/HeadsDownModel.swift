@@ -51,7 +51,7 @@ final class HeadsDownModel {
     private(set) var error: String?
     private(set) var settingsError: String?
     /// Why a tool the user just allowed still asks. Its card is gone by then, so the page says it.
-    private(set) var allowError: String?
+    private(set) var allowError: ToolAllowError?
     /// The errors shown in the header and on the cards, by what they are on. Showing one moves the cards below.
     private(set) var cardErrors: [String: String] = [:]
     private(set) var refreshing = false
@@ -103,7 +103,7 @@ final class HeadsDownModel {
     }
 
     var questionCardsShown: QuestionCardsShown {
-        QuestionCardsShown(questions: questions ?? [], state: state, loadError: error, allowError: allowError,
+        QuestionCardsShown(questions: questions ?? [], state: state, loadError: error, allowError: allowError?.message,
                            cardErrors: cardErrors, workspaceNames: workspaceNames)
     }
 
@@ -138,6 +138,7 @@ final class HeadsDownModel {
                 var load = await HeadsDownLoad.read(client)
                 if generation != shipGeneration { load.streams = nil }
                 apply(load, reconcilingLive: reconcile)
+                if allowError != nil, let tools = try? await client.headsDownAllowedTools() { showAllowedTools(tools) }
                 await conversationRead?.value
             } while reloadAgain
             refreshing = false
@@ -167,6 +168,11 @@ final class HeadsDownModel {
         if let fresh, self[keyPath: key] != fresh { self[keyPath: key] = fresh }
     }
 
+    private func showAllowedTools(_ tools: [HeadsDownAllowedTool]) {
+        update(\.allowedTools, tools)
+        if allowError?.isSettled(by: tools) == true { allowError = nil }
+    }
+
     /// Read when its tab opens, and with the lists while it stays open.
     func loadConversation() async {
         conversationGeneration += 1
@@ -189,7 +195,7 @@ final class HeadsDownModel {
             async let config = client.headsDownConfig()
             async let tools = client.headsDownAllowedTools()
             update(\.config, try await config)
-            update(\.allowedTools, try await tools)
+            showAllowedTools(try await tools)
             if providers == nil { providers = try await client.chatProviders().filter { !$0.models.isEmpty } }
             settingsError = nil
         } catch {
@@ -264,7 +270,7 @@ final class HeadsDownModel {
 
     /// A question on the page was answered. Its card may have allowed a tool,
     /// so the Settings tab, when showing, reads its list again too.
-    func questionAnswered(allowError: String?) {
+    func questionAnswered(allowError: ToolAllowError?) {
         self.allowError = allowError
         reload()
         if tab == .settings { Task { await loadSettings() } }
@@ -341,7 +347,7 @@ final class HeadsDownModel {
     }
 
     /// The front question was answered or dismissed: show the next, or close.
-    func dialogAnswered(allowError: String?) {
+    func dialogAnswered(allowError: ToolAllowError?) {
         questionFlow?.answered(allowError: allowError)
         if following { reload() }
         loadDialog()

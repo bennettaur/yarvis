@@ -581,6 +581,19 @@ public func orderQuestions(_ open: [HeadsDownQuestion], first: String?) -> [Head
     return oldestFirst.filter { $0.id == first } + oldestFirst.filter { $0.id != first }
 }
 
+/// An approved call whose tool couldn't be allowed for good.
+public struct ToolAllowError: Equatable, Sendable {
+    /// `mcp:<server>:<tool>`.
+    public var tool: String
+    /// Says the tool still asks, and why.
+    public var message: String
+
+    /// The tool was allowed since, from a later approval or another client, so it no longer asks.
+    public func isSettled(by allowed: [HeadsDownAllowedTool]) -> Bool {
+        allowed.contains { $0.id == tool }
+    }
+}
+
 // MARK: - What the cards show
 
 /// Everything that decides what the question cards say and where they sit. A
@@ -620,7 +633,7 @@ public struct StreamCardsShown: Equatable, Sendable {
     public init(cards: QuestionCardsShown, approvals: [HeadsDownQuestion], streams: [WorkStream]) {
         self.cards = cards
         self.approvals = approvals
-        // It isn't on the card, and a pass moves it without changing what the card says.
+        // `updatedAt` isn't on the card, and a pass moves it without changing what the card says.
         self.streams = streams.map { stream in
             var shown = stream
             shown.updatedAt = ""
@@ -656,6 +669,32 @@ public func mergeReview(of item: AttentionItem) -> MergeReview? {
           let data = try? JSONEncoder().encode(review)
     else { return nil }
     return try? JSONDecoder().decode(MergeReview.self, from: data)
+}
+
+/// The exact call approving a held merge would let run, read from its open
+/// question, since the attention item doesn't carry it.
+public enum HeldCall: Equatable, Sendable {
+    /// `args` is nil when the tool is called with no arguments.
+    case call(tool: String, args: JSONValue?)
+    /// It can't be shown, so it can't be approved either; says why.
+    case unavailable(String)
+
+    public init(questionId: String, in open: [HeadsDownQuestion]) {
+        guard let question = open.first(where: { $0.id == questionId }) else {
+            self = .unavailable("Heads-down mode isn't waiting on you any more.")
+            return
+        }
+        guard let tool = question.action, !tool.isEmpty else {
+            self = .unavailable("It doesn't say which tool it would call.")
+            return
+        }
+        self = .call(tool: tool, args: question.toolArgs)
+    }
+
+    public var canApprove: Bool {
+        if case .call = self { return true }
+        return false
+    }
 }
 
 extension MergeAnnouncement {
@@ -836,7 +875,7 @@ public struct HeadsDownQuestionFlow: Equatable, Sendable {
     /// card stays on screen, inert, until then.
     public private(set) var reloading = false
     /// Why a tool the user just allowed still asks. Its question is gone by then, so the dialog says it.
-    public private(set) var allowError: String?
+    public private(set) var allowError: ToolAllowError?
 
     public enum Load: Equatable, Sendable {
         case loaded([HeadsDownQuestion])
@@ -849,7 +888,7 @@ public struct HeadsDownQuestionFlow: Equatable, Sendable {
 
     public var current: HeadsDownQuestion? { questions?.first }
 
-    public mutating func answered(allowError: String? = nil) {
+    public mutating func answered(allowError: ToolAllowError? = nil) {
         reloading = true
         self.allowError = allowError
     }

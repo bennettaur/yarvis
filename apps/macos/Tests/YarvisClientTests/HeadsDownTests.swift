@@ -633,7 +633,14 @@ private var utc: Calendar {
     @Test func aToolThatCouldntBeAllowedSaysItStillAsks() async throws {
         let (c, _) = answering(["/allowed-tools": 500])
         #expect(try await c.approveAndAlwaysAllow("mcp:gh:merge", questionId: "q")
-            == "The call was approved, but mcp:gh:merge still asks each time: nope")
+            == ToolAllowError(tool: "mcp:gh:merge",
+                              message: "The call was approved, but mcp:gh:merge still asks each time: nope"))
+    }
+
+    @Test func theWarningIsSettledOnceThatToolIsAllowed() {
+        let warning = ToolAllowError(tool: "mcp:gh:merge", message: "still asks")
+        #expect(!warning.isSettled(by: [HeadsDownAllowedTool(id: "mcp:gh:read", name: "read")]))
+        #expect(warning.isSettled(by: [HeadsDownAllowedTool(id: "mcp:gh:merge", name: "merge")]))
     }
 
     @Test func theSafeToShipMarkIsSetAndTakenBack() async throws {
@@ -810,9 +817,9 @@ private var utc: Calendar {
     @Test func aToolThatStillAsksKeepsTheDialogOpenUntilTheNextAnswer() {
         var flow = HeadsDownQuestionFlow(firstId: nil)
         _ = flow.apply(.loaded([q("a", "1")]))
-        flow.answered(allowError: "still asks")
+        flow.answered(allowError: ToolAllowError(tool: "mcp:gh:merge", message: "still asks"))
         let closes = flow.apply(.loaded([]))
-        #expect(!closes && flow.allowError == "still asks")
+        #expect(!closes && flow.allowError?.message == "still asks")
         flow.answered()
         #expect(flow.allowError == nil)
     }
@@ -836,6 +843,36 @@ private var utc: Calendar {
         let closes6 = empty.apply(.failed("x"))
         #expect(!closes6)
         #expect(empty.questions == nil)
+    }
+}
+
+@Suite struct HeldCallTests {
+    private func question(action: String?, args: String) throws -> HeadsDownQuestion {
+        let action = action.map { "\"\($0)\"" } ?? "null"
+        return try JSONDecoder().decode(HeadsDownQuestion.self, from: json("""
+        {"id":"q9","kind":"approval","question":"Merge?","options":[],"action":\(action),"toolArgs":\(args),
+         "status":"open","createdAt":"1"}
+        """))
+    }
+
+    @Test func itNamesTheToolAndItsArguments() throws {
+        let open = [try question(action: "mcp:github:merge", args: #"{"pull_number":12}"#)]
+        let call = HeldCall(questionId: "q9", in: open)
+        #expect(call == .call(tool: "mcp:github:merge", args: .object(["pull_number": .number(12)])))
+        #expect(call.canApprove)
+    }
+
+    @Test func aCallWithNoArgumentsCanStillBeApproved() throws {
+        let call = HeldCall(questionId: "q9", in: [try question(action: "mcp:ci:merge", args: "null")])
+        #expect(call == .call(tool: "mcp:ci:merge", args: nil))
+        #expect(call.canApprove)
+    }
+
+    @Test func aCallItCantShowCantBeApproved() throws {
+        let unnamed = HeldCall(questionId: "q9", in: [try question(action: nil, args: "null")])
+        #expect(unnamed == .unavailable("It doesn't say which tool it would call."))
+        #expect(!unnamed.canApprove)
+        #expect(HeldCall(questionId: "gone", in: []) == .unavailable("Heads-down mode isn't waiting on you any more."))
     }
 }
 

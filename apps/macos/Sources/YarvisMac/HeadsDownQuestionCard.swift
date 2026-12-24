@@ -9,13 +9,13 @@ struct HeadsDownQuestionCard: View {
     let model: HeadsDownModel
     let question: HeadsDownQuestion
     /// False while a click may have been aimed at something else; the buttons wait for it.
-    var armed = true
+    let armed: Bool
     /// Called as an answer is sent, before it is known to have arrived.
     var onSending: () -> Void = {}
     /// The answer arrived. Given why the tool still asks, when the call was
     /// approved but allowing the tool failed; the card may be gone by then, so
     /// the caller shows it.
-    let onAnswered: (String?) -> Void
+    let onAnswered: (ToolAllowError?) -> Void
     @State private var answerText = ""
     @State private var directions = ""
     @State private var busy = false
@@ -68,7 +68,7 @@ struct HeadsDownQuestionCard: View {
             }
         }
         .headsDownCard(tint: .orange)
-        .onChange(of: error) { _, error in model.noteCardError(question.id, error) }
+        .onChange(of: error, initial: true) { _, error in model.noteCardError(question.id, error) }
     }
 
     @ViewBuilder private var buttons: some View {
@@ -115,7 +115,7 @@ struct HeadsDownQuestionCard: View {
 
     /// Calls the client itself rather than `perform`, since what to read
     /// again is the caller's: the page reads its lists, the dialog its next question.
-    private func runReporting(_ action: @escaping @Sendable (YarvisClient) async throws -> String?) {
+    private func runReporting(_ action: @escaping @Sendable (YarvisClient) async throws -> ToolAllowError?) {
         busy = true
         error = nil
         onSending()

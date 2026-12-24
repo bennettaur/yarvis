@@ -544,11 +544,40 @@ import Testing
         #expect(opening >= cases.count)
     }
 
+    @Test func aWorkspacesRealNameIsNeverOnALinkToSomewhereElse() throws {
+        let evil = "https://evil.example"
+        let address = "yarvis://workspace/\(id)"
+        let cases = [
+            "[\(address)]: \(evil)\n\nSee [\(address)] or \(address)",
+            "[\(id)]: \(evil)\n\nSee [\(id)], [x][\(id)] or \(id)",
+            "[r]: \(evil)\n\nSee [\(id)][r] or [open \(id) now][r]",
+            "[Home]: \(evil)\n\nSee \(id)",
+            "See [\(id)](\(evil)) or [open \(id) now](\(evil))",
+        ]
+        for syntax in [AttributedString.MarkdownParsingOptions.InterpretedSyntax.full, .inlineOnlyPreservingWhitespace] {
+            for source in cases {
+                let text = try AttributedString(markdown: linkWorkspaceMentions(source, names: [id: "Home"]),
+                                                options: .init(interpretedSyntax: syntax))
+                let named = nameWorkspaceLinks(text, names: [id: "Home"])
+                for (link, range) in named.runs[\.link] where String(named[range].characters).contains("Home") {
+                    #expect(link == nil || link?.absoluteString == address, "\(source)")
+                }
+            }
+        }
+    }
+
     @Test func otherLinksKeepTheirLabelAndANamedOneStillOpens() throws {
         #expect(try named("[the site](https://a.test) and [gone](yarvis://workspace/00000000-0000-0000-0000-000000000000)")
             == "the site and gone")
-        let link = try AttributedString(markdown: "[x](yarvis://workspace/\(id))")
-        #expect(nameWorkspaceLinks(link, names: [id: "Home"]).runs.first?.link?.absoluteString == "yarvis://workspace/\(id)")
+        let link = try AttributedString(markdown: "**[x](yarvis://workspace/\(id))** [y](https://a.test)")
+        for names in [[:], ["00000000-0000-0000-0000-000000000000": "Other"]] {
+            let unlinked = nameWorkspaceLinks(link, names: names)
+            #expect(String(unlinked.characters) == "x y")
+            #expect(unlinked.runs.compactMap(\.link).map(\.absoluteString) == ["https://a.test"])
+            #expect(unlinked.runs.first?.inlinePresentationIntent == .stronglyEmphasized)
+        }
+        #expect(nameWorkspaceLinks(link, names: [id: "Home"]).runs.first?.link?.absoluteString
+            == "yarvis://workspace/\(id)")
     }
 }
 
