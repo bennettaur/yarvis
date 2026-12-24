@@ -4,7 +4,7 @@
 //!
 //! The server runs through `uvx` from pinned package specs rather than the
 //! repo's `pyproject.toml`, because a packaged app has no repo checkout to run
-//! `uv sync` in. The specs mirror that file.
+//! `uv sync` in. Their versions come from `uv.lock`.
 //!
 //! Only the instance that started a server stops it. Any other mlx-audio
 //! server on the port shows up as `external`: one another Yarvis instance
@@ -47,11 +47,15 @@ use crate::features::custom_providers::{
 };
 use crate::settings::{SectionError, SectionUpdate, SettingsStore};
 
+/// Exact versions, so a new release of these isn't installed untested. `uvx`
+/// still picks the versions of what they depend on. They match `uv.lock`, which
+/// `scripts/speechPackages.test.ts` checks.
 const SERVER_PACKAGES: [&str; 3] = [
-    "mlx-audio[server]>=0.4.8",
-    "misaki[en]>=0.9.4",
-    "setuptools<81",
+    "mlx-audio[server]==0.4.8",
+    "misaki[en]==0.9.4",
+    "setuptools==80.10.2",
 ];
+const DOWNLOAD_PACKAGE: &str = "huggingface_hub==1.27.0";
 
 pub const DEFAULT_SPEECH_SERVER_PORT: u16 = 8000;
 
@@ -1001,7 +1005,7 @@ impl LocalSpeechServer {
         }
         let request = SpawnRequest {
             program: "uvx".into(),
-            args: ["--from", "huggingface_hub", "hf", "download", model]
+            args: ["--from", DOWNLOAD_PACKAGE, "hf", "download", model]
                 .map(String::from)
                 .to_vec(),
             env: speech_child_env(),
@@ -1246,6 +1250,12 @@ mod tests {
         assert_eq!(first.program, "uvx");
         assert_eq!(first.cwd, env.dir.path());
         let args = first.args;
+        let packages: Vec<_> = args
+            .windows(2)
+            .filter(|w| w[0] == "--from" || w[0] == "--with")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(packages, SERVER_PACKAGES);
         assert!(args.contains(&"mlx_audio.server".to_string()));
         let after = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
         assert_eq!(after("--host"), "127.0.0.1");
@@ -1587,7 +1597,7 @@ mod tests {
             child.args,
             [
                 "--from",
-                "huggingface_hub",
+                DOWNLOAD_PACKAGE,
                 "hf",
                 "download",
                 "mlx-community/Kokoro-82M-bf16"

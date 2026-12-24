@@ -542,6 +542,45 @@ and that read updates the badges too.
 A workspace with something waiting on you is also marked in the list. See
 [The attention bell](#the-attention-bell).
 
+### Linking work
+
+**Link work** in a workspace's header attaches an open task, a GitHub issue
+from one of its repos, or a JIRA ticket by key or URL.
+
+**New ticket** writes one for work that started without a ticket:
+
+1. Pick the repo. The ticket goes where that repo's
+   [Tickets go to](issues-and-tasks.md#which-tracker-a-repo-uses) setting says:
+   GitHub issues, JIRA or Azure Boards. With nothing set, a repo on GitHub uses
+   its own issues.
+2. Press **Draft ticket**. A model writes a title and description from the
+   workspace's brief, that repo's commit messages and list of changed files,
+   and a recap of the Claude Code session if there is one. In a workspace with
+   several repos it gets only the chosen repo's commit messages and list of
+   changed files. It isn't given the code itself.
+3. Edit the draft. You can also skip the draft and write it yourself.
+4. Press **File ticket**. Nothing is filed before that. The new ticket is linked
+   to the workspace.
+
+Yarvis warns you when the ticket goes to a public GitHub repo, or when it can't
+tell. Secrets Yarvis stores, and text that looks like a key or token, are masked
+before the model sees them. A ticket that holds a stored secret or a common token
+format, such as a GitHub or AWS key, is refused. Neither check catches
+everything, so read the draft first.
+
+The brief and the recap cover every repo in a workspace. They are left out when
+there are several, so a ticket in a public repo can't pick up a private repo's
+work from them. The same goes for a workspace the factory opened to build a plan
+you shaped, since each repo's build shares the whole plan.
+
+If the ticket is filed but can't be linked, the dialog shows the ticket and a
+**Try linking again** button, which doesn't file it a second time. If the tracker
+stops answering partway through, look there for the ticket before you file again:
+Yarvis can't tell whether it was created.
+
+The `ticket-drafter` specialist writes the draft, on your medium complexity
+model. See [The assistant](assistant.md) for how to change a specialist.
+
 ### Linking a pull request
 
 A workspace keeps every pull request it finds or is given, for each repo. The
@@ -1300,6 +1339,10 @@ points at, if anything.
   Yarvis forward and opens the item, as clicking its row in the bell would.
   If it was answered or dismissed in the meantime, the click still takes you
   to where it came from.
+- **Quiet when it can wait.** The decision model can judge whether a new item is
+  worth a notification, if you turn that on. It is off by default, and a quieted
+  item still shows in the bar and counts on the bell. See
+  [Uses you can try first](assistant.md#uses-you-can-try-first).
 - **Marked where it happened.** A workspace with something pending is marked in
   the workspace list, and its tab is marked in the tab strip.
 - **Notifications you can click (Mac app).** In the native Mac app, clicking an

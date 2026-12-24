@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { listProviders, type ProviderInfo } from "../lib/chat";
 import {
   DEFAULT_DECISION_MODEL_CONFIG,
+  type DecisionMode,
   type DecisionModelConfig,
   getDecisionModelConfig,
   saveDecisionModelConfig,
 } from "../lib/decisionModel";
 import { modelTakesEffort, withModel } from "../lib/effort";
 import DecisionPlayground from "./DecisionPlayground";
+import DecisionRecords from "./DecisionRecords";
 import EffortSelect from "./EffortSelect";
 
 /**
@@ -19,11 +21,47 @@ import EffortSelect from "./EffortSelect";
 const FIELD =
   "w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500";
 
+/** A use that can be tried before it acts. */
+function ModeSetting({
+  title,
+  mode,
+  disabled,
+  onChange,
+  children,
+}: {
+  title: string;
+  mode: DecisionMode;
+  disabled: boolean;
+  onChange: (mode: DecisionMode) => void;
+  children: ReactNode;
+}) {
+  return (
+    <label className="block text-sm text-zinc-300">
+      <span className="flex items-center justify-between gap-2">
+        {title}
+        <select
+          className="rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-sm outline-none focus:border-zinc-500 disabled:opacity-50"
+          aria-label={title}
+          value={mode}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value as DecisionMode)}
+        >
+          <option value="off">Off</option>
+          <option value="trial">Trial</option>
+          <option value="on">On</option>
+        </select>
+      </span>
+      <span className="block text-xs text-zinc-600">{children}</span>
+    </label>
+  );
+}
+
 export default function DecisionModelSection() {
   const [config, setConfig] = useState<DecisionModelConfig>(DEFAULT_DECISION_MODEL_CONFIG);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [playgroundOpen, setPlaygroundOpen] = useState(false);
+  const [recordsOpen, setRecordsOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -220,6 +258,46 @@ export default function DecisionModelSection() {
             </span>
           </span>
         </label>
+
+        <ModeSetting
+          title="Keep unimportant notifications quiet"
+          mode={config.triageAttention}
+          disabled={!selection}
+          onChange={(triageAttention) => void save({ triageAttention })}
+        >
+          The decision model judges finished work and what the assistant reports back, such as a
+          scheduled task's result, and one that can wait comes in without a notification. It still
+          shows in the attention bar. Everything else always notifies, questions and approvals
+          included. While it decides, a notification can arrive up to 8 seconds late. The item's
+          title and text are sent to the decision model.
+        </ModeSetting>
+
+        <ModeSetting
+          title="Save facts and replace outdated memories"
+          mode={config.decideMemory}
+          disabled={!selection}
+          onChange={(decideMemory) => void save({ decideMemory })}
+        >
+          After each message you type in chat, the decision model checks whether it holds a fact
+          worth keeping. If it does, and the assistant didn't change its memory on that turn, your
+          chat model writes the fact down and it is saved. When the assistant remembers a fact in
+          chat, the decision model also checks whether it replaces a similar stored one. The old one
+          is kept, marked as replaced. Your messages and similar memories are sent to the decision
+          model.
+        </ModeSetting>
+
+        <p className="text-xs text-zinc-600">
+          Trial records what the decision model would have done, without doing it.
+        </p>
+
+        <button
+          type="button"
+          onClick={() => setRecordsOpen((open) => !open)}
+          className="block text-xs text-zinc-500 underline hover:text-zinc-300"
+        >
+          {recordsOpen ? "Hide past decisions" : "Show past decisions"}
+        </button>
+        {recordsOpen && <DecisionRecords />}
 
         {selection && (
           <>
