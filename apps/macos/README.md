@@ -282,7 +282,10 @@ Native:
     stretches fold (Show 20 more, Show all, or Whole file). Hover a line
     number for + (comment) or ? (ask about the lines); drag or
     shift-click line numbers, or drag from the +, to cover a range. Cmd-F finds in the file.
-    Copying is by whole line. A markdown file's diff has Diff and Preview,
+    Copying is by whole line. Draft comments from the verification report
+    sit under their lines in a diff as one closed row, which opens to
+    Accept, Edit and Drop (Undo once accepted); the Draft comments bar
+    above posts the accepted ones. A markdown file's diff has Diff and Preview,
     which renders the head version.
   - Cmd-click or F12 goes to a definition and Shift-F12 finds
     references, using the checkout's text search. There are no

@@ -100,6 +100,9 @@ final class ReviewPrModel {
         }
     }
     private(set) var insights = Loaded<[PrInsight]>()
+    private(set) var drafts = Loaded<ReviewDrafts>()
+    /// What `drafts` was last read for (`draftsKey`).
+    private var draftsReadFor: String?
 
     // Worked out once per answer rather than on every draw.
     /// The changed files as the nav's tree.
@@ -219,6 +222,41 @@ final class ReviewPrModel {
     func loadInsights(force: Bool = false) {
         let ref = ref
         load(\.insights, force: force) { try await $0.prInsights(ref) }
+    }
+
+    /// Reads the drafts when the head or the report's results changed since
+    /// the last read, or that read failed.
+    func loadDrafts(force: Bool = false) {
+        let key = draftsKey(headSha: pr.headSha, checklist: checklist.value)
+        let force = force || key != draftsReadFor || drafts.error != nil
+        draftsReadFor = key
+        let (ws, id) = (workspaceId, prId)
+        load(\.drafts, force: force) { try await $0.reviewDrafts(workspaceId: ws, prId: id) }
+    }
+
+    /// Shows an answer at once, then reads the list again: a read already
+    /// running may have started before the answer was saved.
+    func draftAnswered(_ draft: ReviewDraft) {
+        if let i = drafts.value?.drafts.firstIndex(where: { $0.id == draft.id }) {
+            drafts.value?.drafts[i] = draft
+        }
+        loadDrafts(force: true)
+    }
+
+    /// Reads the drafts and returns once they are in.
+    func refreshDrafts() async {
+        drafts.generation += 1
+        let generation = drafts.generation
+        do {
+            let next = try await client.reviewDrafts(workspaceId: workspaceId, prId: prId)
+            guard drafts.generation == generation else { return }
+            drafts.value = next
+            drafts.error = nil
+        } catch {
+            guard drafts.generation == generation else { return }
+            drafts.error = error.localizedDescription
+        }
+        drafts.loading = false
     }
 
     /// After a comment, review or mark: the last review moved. The commits

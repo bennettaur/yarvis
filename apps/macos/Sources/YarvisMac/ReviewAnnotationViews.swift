@@ -2,8 +2,8 @@ import SwiftUI
 import YarvisClient
 
 /// What hangs in one file's code view: its review threads, comments posted
-/// this session, the comment composer, and the reviewer's questions and
-/// answers. The same for a diff tab and a file tab, so a thread reads and
+/// this session, the comment composer, the reviewer's questions and
+/// answers, and in a diff the drafted comments. Otherwise the same for a diff tab and a file tab, so a thread reads and
 /// behaves the same wherever the file is open.
 @MainActor
 struct ReviewFileAnnotations {
@@ -13,6 +13,8 @@ struct ReviewFileAnnotations {
     let headContent: String
     /// Providers take line comments only on files the PR changes.
     let canComment: Bool
+    /// Nil where drafts don't show, which is everywhere but a changed file's diff.
+    var draftActions: ReviewDraftActions?
 
     var store: ReviewAnnotationStore { ReviewAnnotationStore.of(context.pr) }
     private var threads: [PrThread] { context.pr.detail.value?.reviewThreads ?? [] }
@@ -28,7 +30,13 @@ struct ReviewFileAnnotations {
         let asking = store.asking?.path == path ? store.asking?.endLine : nil
         let insights = insightLines(insightsByPath(context.pr.insights.value ?? [])[path] ?? [], asking: asking)
             .map { CodeAnnotationSlot(kind: .insight, side: .right, line: $0) }
-        return comments + insights
+        return comments + insights + draftSlots
+    }
+
+    private var draftSlots: [CodeAnnotationSlot] {
+        guard draftActions != nil else { return [] }
+        let drafts = inlineDrafts(context.pr.drafts.value?.drafts ?? [], path: path, headSha: context.pr.pr.headSha)
+        return draftsByLine(drafts).map { CodeAnnotationSlot(kind: .draft, side: .right, line: $0.line) }
     }
 
     func view(for slot: CodeAnnotationSlot) -> AnyView {
@@ -40,6 +48,9 @@ struct ReviewFileAnnotations {
                 newLineText: { headLines.indices.contains($0 - 1) ? headLines[$0 - 1] : nil }))
         case .insight:
             return AnyView(ReviewInsightBlock(context: context, path: path, line: slot.line))
+        case .draft:
+            guard let draftActions else { return AnyView(EmptyView()) }
+            return AnyView(ReviewDraftLine(pr: context.pr, path: path, line: slot.line, actions: draftActions))
         }
     }
 

@@ -2,10 +2,10 @@ import AppKit
 import SwiftUI
 import YarvisClient
 
-/// Something that hangs below a line: its comment threads and composer, or
-/// its questions and answers.
+/// Something that hangs below a line: its comment threads and composer, its
+/// questions and answers, or the comments drafted for it.
 struct CodeAnnotationSlot: Hashable {
-    enum Kind: Hashable { case comment, insight }
+    enum Kind: Hashable { case comment, insight, draft }
     var kind: Kind
     var side: DiffSide
     var line: Int
@@ -141,6 +141,10 @@ struct CodeMetrics {
     static let actionWidth: CGFloat = 38
     static let markerWidth: CGFloat = charWidth + 6
     static let foldHeight: CGFloat = 26
+    /// A line's drafts closed. Known before the row is measured, so the code
+    /// doesn't move when drafts arrive or scroll into view.
+    static let draftRowHeight: CGFloat = 24
+    static let annotationPadding: CGFloat = 4
     /// Wide enough that thread text stays readable on a wide window.
     static let maxAnnotationWidth: CGFloat = 820
 }
@@ -442,7 +446,10 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         guard row < rows.count, let doc = document else { return CodeMetrics.lineHeight }
         switch rows[row] {
         case .fold: return CodeMetrics.foldHeight
-        case .annotation(let slot): return heights[slot.id] ?? 44
+        case .annotation(let slot):
+            let unmeasured = slot.kind == .draft
+                ? CodeMetrics.draftRowHeight + 2 * CodeMetrics.annotationPadding : 44
+            return heights[slot.id] ?? unmeasured
         case .pair(let i):
             let pair = doc.pairs[i]
             var wraps = 1
@@ -497,7 +504,7 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         // state (an open reply box) nor skips reporting its height.
         let content = view.annotation(slot)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 4)
+            .padding(.vertical, CodeMetrics.annotationPadding)
             .fixedSize(horizontal: false, vertical: true)
             .background(GeometryReader { proxy in
                 Color.clear.preference(key: CodeHeightKey.self, value: proxy.size.height)
