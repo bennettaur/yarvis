@@ -438,6 +438,7 @@ final class AppModel {
 
     func openFactory(runId: String) {
         section = .factory
+        factory?.openShapingId = nil
         factory?.openRunId = runId
     }
 

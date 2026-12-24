@@ -3,8 +3,8 @@ import Observation
 import YarvisClient
 
 /// The Factory page: the board, the requests waiting on the user, the form
-/// that queues a ticket, and which run's page is open. The server runs
-/// everything; this page queues, reorders and shows.
+/// that queues a ticket, and which run's or shaping run's page is open. The
+/// server runs everything; this page queues, reorders and shows.
 @MainActor @Observable
 final class FactoryModel {
     unowned let app: AppModel
@@ -14,6 +14,8 @@ final class FactoryModel {
     static let pollInterval = Duration.seconds(10)
 
     var openRunId: String?
+    /// Stays set under an open run, so Back from a build it started returns here.
+    var openShapingId: String?
 
     /// Nil until the first load answers, so the page says nothing is queued
     /// only once it knows.
@@ -25,6 +27,8 @@ final class FactoryModel {
     private(set) var lines: [FactoryLine]?
     private(set) var warningAt: Int?
     private(set) var skips: [FactoryFeedSkip] = []
+    private(set) var shapingRuns: [ShapingRun] = []
+    private(set) var shapingLoadError: String?
     private(set) var refreshing = false
     private(set) var loadError: String?
     private(set) var surroundingsError: String?
@@ -33,6 +37,18 @@ final class FactoryModel {
     private(set) var actionError: String?
     var form = FactoryQueueForm()
     var timeLimit = ""
+
+    var shapingKind = ShapingKind.pitch
+    var shapingTitle = "" {
+        didSet {
+            if shapingTitle.count > ShapingRun.maxTitle { shapingTitle = String(shapingTitle.prefix(ShapingRun.maxTitle)) }
+        }
+    }
+    var pitch = "" {
+        didSet { if pitch.count > ShapingRun.maxPitch { pitch = String(pitch.prefix(ShapingRun.maxPitch)) } }
+    }
+    private(set) var startingShaping = false
+    private(set) var shapingError: String?
 
     private var generation = 0
     private var started = false
@@ -59,14 +75,26 @@ final class FactoryModel {
         await load()
         while !Task.isCancelled {
             do { try await Task.sleep(for: Self.pollInterval) } catch { return }
-            await refresh()
+            async let board: Void = refresh()
+            async let shaping: Void = loadShaping()
+            _ = await (board, shaping)
         }
     }
 
     private func load() async {
         async let board: Void = refresh()
+        async let shaping: Void = loadShaping()
         async let around: Void = loadSurroundings()
-        _ = await (board, around)
+        _ = await (board, shaping, around)
+    }
+
+    private func loadShaping() async {
+        do {
+            shapingRuns = try await client.shapingRuns()
+            shapingLoadError = nil
+        } catch {
+            if !Task.isCancelled { shapingLoadError = error.localizedDescription }
+        }
     }
 
     /// The runs and the open requests.
@@ -118,6 +146,30 @@ final class FactoryModel {
 
     /// The lines whose feeder may have passed over issues.
     var fedLines: [FactoryLine] { (lines ?? []).filter { $0.feeder != nil } }
+
+    // MARK: Shaping
+
+    var canStartShaping: Bool {
+        !startingShaping && !shapingTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !pitch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func startShaping() async {
+        guard canStartShaping else { return }
+        startingShaping = true
+        shapingError = nil
+        do {
+            let run = try await client.startShapingRun(
+                kind: shapingKind, title: shapingTitle.trimmingCharacters(in: .whitespacesAndNewlines),
+                pitch: pitch.trimmingCharacters(in: .whitespacesAndNewlines))
+            shapingTitle = ""
+            pitch = ""
+            openShapingId = run.id
+        } catch {
+            shapingError = error.localizedDescription
+        }
+        startingShaping = false
+    }
 
     // MARK: Actions
 

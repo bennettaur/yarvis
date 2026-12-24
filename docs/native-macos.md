@@ -209,7 +209,11 @@ Native:
   `FactoryRunLogic.swift`, ported from the web's `factory/board.ts` and
   `FactoryRunPage.tsx`, and a stage or request purpose this build doesn't
   know still decodes. Approving a PR on a repo with `requireSignedApproval`
-  isn't sent from here, since only the web UI can sign it.
+  isn't sent from here, since only the web UI can sign it. A shaping run
+  (`ShapingRunModel`) attaches to its workspace's agent session only while
+  `pty_exists` says it runs. Its plan is edited as a `PlanDraft`, sent with
+  the hash of the version loaded, and `HiddenText.swift` finds what a
+  rendered page would hide in it.
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and

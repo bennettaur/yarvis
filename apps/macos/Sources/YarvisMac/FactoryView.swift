@@ -2,13 +2,16 @@ import SwiftUI
 import YarvisClient
 
 /// The Factory page: the form that queues a ticket, the requests waiting on
-/// the user, and the board of runs by line and stage. Opening a run shows its page.
+/// the user, and the board of runs by line and stage. Opening a run, or a
+/// shaping run, shows its page.
 struct FactoryView: View {
     @Bindable var model: FactoryModel
 
     var body: some View {
         if let id = model.openRunId {
             FactoryRunView(runId: id, factory: model).id(id)
+        } else if let id = model.openShapingId {
+            ShapingRunView(runId: id, factory: model).id(id)
         } else {
             FactoryBoardPage(model: model)
         }
@@ -44,6 +47,7 @@ private struct FactoryBoardPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
+                ShapingSection(model: model)
                 intro
                 lineCounts
                 FactoryQueueCard(model: model)

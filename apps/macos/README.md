@@ -415,6 +415,14 @@ Native:
   seconds. Request buttons ignore clicks for a moment after a request
   comes, goes or changes. A repo that needs a security key signature to approve its
   PR says so here, with Open in Browser, since the key works only in the web UI.
+  Shape an idea starts a shaping run and lists them. Its page has the
+  session's terminal beside the requirements doc (Copy markdown, Edit),
+  and Finish, which ends the session and deletes its workspace but keeps
+  the doc. Build it opens the plan to edit before Accept and build: its
+  title, its line, each repo's criteria, and Drop to leave a repo out.
+  The plan and the doc show as raw text, with a warning for invisible
+  characters, HTML comments, collapsed sections and links that name
+  another site.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Start automatically with its notice, Use for voice, the models with Download, and the server output,
     read again every 2 seconds while it starts, a model downloads, or it
