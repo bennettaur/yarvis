@@ -51,8 +51,7 @@ private val PARSER = MarkdownParser(GFMFlavourDescriptor(), true, CancellationTo
 // Where an id is never a mention: code, HTML, and links that go somewhere else.
 private val LEFT_ALONE = setOf(
     MarkdownElementTypes.CODE_FENCE, MarkdownElementTypes.CODE_BLOCK, MarkdownElementTypes.HTML_BLOCK,
-    MarkdownElementTypes.IMAGE, MarkdownElementTypes.FULL_REFERENCE_LINK, MarkdownElementTypes.SHORT_REFERENCE_LINK,
-    MarkdownElementTypes.LINK_DEFINITION, MarkdownTokenTypes.HTML_TAG, GFMTokenTypes.GFM_AUTOLINK,
+    MarkdownElementTypes.IMAGE, MarkdownElementTypes.LINK_DEFINITION, MarkdownTokenTypes.HTML_TAG, GFMTokenTypes.GFM_AUTOLINK,
 )
 
 /** A stretch of the markdown to replace, or with a null [text] to leave alone. */
@@ -68,7 +67,10 @@ private class Span(val range: IntRange, val text: String?)
 fun linkWorkspaceMentions(markdown: String, names: Map<String, String>): String {
     if (!EXACT_ID.containsMatchIn(markdown)) return markdown
     val spans = mutableListOf<Span>()
-    collectSpans(PARSER.buildMarkdownTreeFromString(markdown as CharSequence), markdown, names, spans)
+    val tree = PARSER.buildMarkdownTreeFromString(markdown as CharSequence)
+    val definitions = mutableMapOf<String, String>()
+    collectDefinitions(tree, markdown, definitions)
+    collectSpans(tree, markdown, names, definitions, spans)
     val mentions = MENTION.findAll(markdown).mapNotNull { match ->
         val id = match.value.lowercase()
         val name = names[id]
@@ -86,7 +88,31 @@ fun linkWorkspaceMentions(markdown: String, names: Map<String, String>): String 
     }
 }
 
-private fun collectSpans(node: ASTNode, markdown: String, names: Map<String, String>, spans: MutableList<Span>) {
+/** Fills [definitions] with the target of each `[ref]: target` line, by its [referenceKey]. */
+private fun collectDefinitions(node: ASTNode, markdown: String, definitions: MutableMap<String, String>) {
+    if (node.type != MarkdownElementTypes.LINK_DEFINITION) {
+        node.children.forEach { collectDefinitions(it, markdown, definitions) }
+        return
+    }
+    val ref = node.child(MarkdownElementTypes.LINK_LABEL)?.source(markdown) ?: return
+    val url = node.child(MarkdownElementTypes.LINK_DESTINATION)?.source(markdown) ?: return
+    // Markdown goes by the first definition when a reference has several.
+    definitions.getOrPut(referenceKey(ref)) { url.removeSurrounding("<", ">") }
+}
+
+/** Markdown matches references whatever their case and spacing. */
+private fun referenceKey(ref: String): String =
+    ref.removeSurrounding("[", "]").trim().replace(WHITESPACE, " ").lowercase()
+
+private val WHITESPACE = Regex("\\s+")
+
+private fun collectSpans(
+    node: ASTNode,
+    markdown: String,
+    names: Map<String, String>,
+    definitions: Map<String, String>,
+    spans: MutableList<Span>,
+) {
     val range = node.startOffset until node.endOffset
     val source = node.source(markdown)
     when (node.type) {
@@ -101,11 +127,17 @@ private fun collectSpans(node: ASTNode, markdown: String, names: Map<String, Str
             val label = node.child(MarkdownElementTypes.LINK_TEXT)?.source(markdown).orEmpty().removeSurrounding("[", "]")
             spans += Span(range, ownWorkspaceLink(url.removeSurrounding("<", ">"), label, names))
         }
+        MarkdownElementTypes.FULL_REFERENCE_LINK, MarkdownElementTypes.SHORT_REFERENCE_LINK -> {
+            val ref = node.child(MarkdownElementTypes.LINK_LABEL)?.source(markdown).orEmpty()
+            // `[ref]` and `[ref][]` have no text of their own, so they show the reference.
+            val label = (node.child(MarkdownElementTypes.LINK_TEXT)?.source(markdown) ?: ref).removeSurrounding("[", "]")
+            spans += Span(range, definitions[referenceKey(ref)]?.let { ownWorkspaceLink(it, label, names) })
+        }
         MarkdownElementTypes.AUTOLINK -> {
             val url = source.removeSurrounding("<", ">")
             spans += Span(range, ownWorkspaceLink(url, url, names))
         }
-        else -> node.children.forEach { collectSpans(it, markdown, names, spans) }
+        else -> node.children.forEach { collectSpans(it, markdown, names, definitions, spans) }
     }
 }
 
