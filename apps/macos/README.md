@@ -205,6 +205,8 @@ Native:
   Retry. Its
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.
+  Its tab leads the strip until you drag it, or another tab, elsewhere; the
+  order is saved with the layout.
   It shows the provisioning log, with retry and ignore. The side panel has
   changed files, all files, review comments with Copy for Claude followed by each PR's review threads, PR
   checks (every check, the failing ones on top with Fix with Claude), and
