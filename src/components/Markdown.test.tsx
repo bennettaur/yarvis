@@ -264,13 +264,20 @@ describe("Markdown workspaceNames", () => {
       `[Billing invoices]: ${evil}\n\nSee ${ID}`,
     ];
     for (const text of cases) {
-      const html = await renderToHtml(<Markdown workspaceNames={NAMES}>{text}</Markdown>, 20);
+      // Each case also mentions the id on its own, so there is always a named link to check.
+      const html = await renderToHtml(
+        <Markdown workspaceNames={NAMES}>{`${text}\n\nAlso ${ID}.`}</Markdown>,
+        20,
+      );
       const view = document.createElement("div");
       view.innerHTML = html;
+      let named = 0;
       for (const link of view.querySelectorAll("a")) {
         if (!link.textContent?.includes("Billing invoices")) continue;
+        named++;
         expect(link.getAttribute("href")).toBe(address);
       }
+      expect(named).toBeGreaterThan(0);
     }
   });
 
@@ -281,7 +288,10 @@ describe("Markdown workspaceNames", () => {
         {`[\\[x\\](yarvis://workspace/${ID})](yarvis://workspace/${gone})`}
       </Markdown>,
     );
-    expect(html).not.toMatch(/<a [^>]*>(?!Billing invoices)/);
+    const view = document.createElement("div");
+    view.innerHTML = html;
+    expect(view.textContent).toContain(`[x](yarvis://workspace/${ID})`);
+    expect(view.querySelectorAll("a")).toHaveLength(0);
   });
 
   it("leaves an id inside a path or URL alone", async () => {

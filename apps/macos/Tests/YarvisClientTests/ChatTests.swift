@@ -556,12 +556,18 @@ import Testing
         ]
         for syntax in [AttributedString.MarkdownParsingOptions.InterpretedSyntax.full, .inlineOnlyPreservingWhitespace] {
             for source in cases {
-                let text = try AttributedString(markdown: linkWorkspaceMentions(source, names: [id: "Home"]),
+                // Each case also mentions the id on its own, so there is always a named link to check.
+                let mentioning = source + "\n\nAlso \(id)."
+                let text = try AttributedString(markdown: linkWorkspaceMentions(mentioning, names: [id: "Home"]),
                                                 options: .init(interpretedSyntax: syntax))
                 let named = nameWorkspaceLinks(text, names: [id: "Home"])
+                var checked = 0
                 for (link, range) in named.runs[\.link] where String(named[range].characters).contains("Home") {
-                    #expect(link == nil || link?.absoluteString == address, "\(source)")
+                    guard let link else { continue }
+                    checked += 1
+                    #expect(link.absoluteString == address, "\(source)")
                 }
+                #expect(checked > 0, "\(source)")
             }
         }
     }
