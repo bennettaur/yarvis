@@ -93,6 +93,32 @@ describe("SessionsPanel", () => {
     expect(html).not.toContain("No Claude Code projects found.");
   });
 
+  it("drops the last project's sessions when the next one's fail to load", async () => {
+    projects = [PROJECT, { dir: "other", path: "/work/other", sessionCount: 1 }];
+    failingDir = "other";
+    const { host, unmount } = await mountForInteraction(createElement(SessionsPanel));
+    try {
+      const says = (text: string) => host.textContent?.includes(text) ?? false;
+      const pick = (dir: string) => {
+        const picker = host.querySelector("select") as HTMLSelectElement;
+        picker.value = dir;
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      await waitFor(() => says("Fix the flaky test"), "the first project's sessions");
+
+      pick("other");
+      await waitFor(() => says("sessions unreadable") && !says("Loading sessions…"), "the error");
+      expect(says("Fix the flaky test")).toBe(false);
+      expect(says("No sessions in this project.")).toBe(false);
+
+      pick("proj");
+      await waitFor(() => says("Fix the flaky test"), "the sessions again");
+      expect(says("sessions unreadable")).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
   it("hides only the failed list's empty state, until the project changes", async () => {
     sessions = [];
     plansFailure = "plans unreadable";

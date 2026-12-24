@@ -112,6 +112,7 @@ final class SessionsModel {
         latestProject += 1
         let seq = latestProject
         projectDir = dir
+        sessions = []
         transcript = nil
         sessionsError = nil
         transcriptLoading = false

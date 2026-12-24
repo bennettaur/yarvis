@@ -69,6 +69,7 @@ export default function SessionsPanel() {
   const selectProject = useCallback(async (dir: string) => {
     const seq = ++latestProject.current;
     setProjectDir(dir);
+    setSessions([]);
     setTranscript(null);
     setSessionsError(null);
     setTranscriptLoading(false);
