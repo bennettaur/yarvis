@@ -85,7 +85,7 @@ class YarvisClient(
     /** For the SSE streams and terminal sockets, which need no read timeout. */
     private val streamHttp: OkHttpClient = http,
     private val codePrompt: CodePrompt,
-) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi {
+) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, FactoryApi {
     private val rest = Rest(baseUrl, http, token)
 
     /**
@@ -348,6 +348,60 @@ class YarvisClient(
         TaskOwner.Yarvis -> "yarvis"
     }
 
+    // ---- factory ----
+
+    override suspend fun factoryRuns(): List<FactoryRun> = rest.get("$FACTORY/runs", FactoryRunList.serializer()).runs
+
+    override suspend fun factoryRun(id: String): FactoryRunDetail = rest.get(factoryRunPath(id), FactoryRunDetail.serializer())
+
+    override suspend fun enqueueFactoryRun(new: NewFactoryRun) {
+        rest.post("$FACTORY/runs", new, NewFactoryRun.serializer(), Unit.serializer())
+    }
+
+    override suspend fun cancelFactoryRun(id: String) {
+        rest.postEmpty("${factoryRunPath(id)}/cancel")
+    }
+
+    override suspend fun retryFactoryTicket(runId: String, ticketId: String) {
+        rest.postEmpty("${factoryRunPath(runId)}/tickets/${encode(ticketId)}/retry")
+    }
+
+    override suspend fun moveFactoryRun(id: String, up: Boolean) {
+        rest.post("${factoryRunPath(id)}/move", FactoryMove(if (up) "up" else "down"), FactoryMove.serializer(), Unit.serializer())
+    }
+
+    override suspend fun setFactoryRunPaused(id: String, paused: Boolean) {
+        rest.postEmpty("${factoryRunPath(id)}/${if (paused) "pause" else "resume"}")
+    }
+
+    override suspend fun tellFactoryRun(id: String, text: String): Boolean = rest.post(
+        "${factoryRunPath(id)}/notes",
+        FactoryNoteText(text),
+        FactoryNoteText.serializer(),
+        FactoryNoteSent.serializer(),
+    ).delivered
+
+    override suspend fun factoryRequests(): List<FactoryRequest> =
+        rest.get("$FACTORY/requests", FactoryRequestList.serializer()).requests
+
+    override suspend fun answerFactoryRequest(id: String, answer: FactoryAnswer) {
+        withFreshAuth {
+            rest.post("$FACTORY/requests/${encode(id)}/answer", answer, FactoryAnswer.serializer(), Unit.serializer())
+        }
+    }
+
+    override suspend fun factoryConfig(): FactoryConfig = rest.get("$FACTORY/config", FactoryConfig.serializer())
+
+    override suspend fun saveFactoryConfig(config: FactoryConfig): FactoryConfig =
+        rest.put("$FACTORY/config", config, FactoryConfig.serializer(), FactoryConfig.serializer())
+
+    override suspend fun factorySettings(): FactorySettings = core("get_settings", FactorySettings.serializer())
+
+    override suspend fun factoryFeedSkips(): List<FactoryFeedSkip> =
+        rest.get("$FACTORY/feed-skips", FactoryFeedSkipList.serializer()).skips
+
+    private fun factoryRunPath(id: String) = "$FACTORY/runs/${encode(id)}"
+
     // ---- terminals ----
 
     override suspend fun ptySessions(): List<PtySession> = rest.get("api/pty", PtySessionList.serializer()).sessions
@@ -374,6 +428,7 @@ class YarvisClient(
 
     private companion object {
         const val SIDECAR = "api/sidecar/api"
+        const val FACTORY = "$SIDECAR/factory"
         const val MAX_CODE_ATTEMPTS = 3
 
         /**
@@ -403,6 +458,9 @@ internal class Rest(private val baseUrl: HttpUrl, private val http: OkHttpClient
 
     suspend fun <B, T> post(path: String, body: B, bodySerializer: SerializationStrategy<B>, responseSerializer: DeserializationStrategy<T>): T =
         send(request(path).post(json(body, bodySerializer)).build(), responseSerializer)
+
+    suspend fun <B, T> put(path: String, body: B, bodySerializer: SerializationStrategy<B>, responseSerializer: DeserializationStrategy<T>): T =
+        send(request(path).put(json(body, bodySerializer)).build(), responseSerializer)
 
     suspend fun postEmpty(path: String) {
         send(request(path).post(ByteArray(0).toRequestBody(null)).build(), Unit.serializer())
