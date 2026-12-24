@@ -681,7 +681,8 @@ fn unread_follow_up(
         // Named apart from the numbered groups, so what an agent does only for
         // GROUP=1 isn't done twice.
         let name = format!("{}-unread-{}", part + 1, pass + 1);
-        let (left, total) = (items.len(), group.items.len());
+        let paths: BTreeSet<&str> = items.iter().map(|i| i.path.as_str()).collect();
+        let (left, total) = (paths.len(), group.items.len());
         let file = Path::new(&context_dir).join(format!("groups/{name}.md"));
         let unread = ReadingGroup { items, bytes: 0 };
         if let Err(e) = std::fs::write(&file, group_file(&unread, &name)) {
@@ -692,10 +693,11 @@ fn unread_follow_up(
             description: format!("group {}, {left} of {total} patches unread", part + 1),
             agent: agent.into(),
             prompt: format!(
-                "{task}\nGROUP={name}\nAn earlier pass of this check read the rest of group {} and \
-                 left these patches unopened. Open every one of them, then answer for these \
-                 patches only.",
-                part + 1
+                "{task}\nGROUP={name}\nAn earlier pass of this check answered for the rest of \
+                 group {n}. It never opened these patches, or stopped partway through them. Open \
+                 every one, then answer for these only. They belong to group {n} in index.md, so \
+                 where your instructions say which group owns a change, these are yours.",
+                n = part + 1
             ),
             fallback: None,
         })
@@ -894,10 +896,11 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                     cwd: &cwd,
                     context_dir: &context_str,
                 };
-                let unread: BTreeSet<String> = unread_items(given, &index, &activity.reads, at)
-                    .into_iter()
-                    .map(|i| i.path)
-                    .collect();
+                let unread: BTreeSet<String> =
+                    unread_items(given, &index, &activity.answered_reads, at)
+                        .into_iter()
+                        .map(|i| i.path)
+                        .collect();
                 report.insert(UNREAD_KEY.into(), json!(unread));
             }
             // What the claims were checked against is the server's record, not the agent's.

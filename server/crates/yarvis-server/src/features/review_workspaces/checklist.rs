@@ -581,12 +581,14 @@ fn incomplete(report: &Report, section: ReportSection) -> Option<String> {
         .iter()
         .flat_map(|key| list(answer.and_then(|a| a.get(key))))
         .any(|f| f.get("title").and_then(Value::as_str) == Some(CHECK_FAILED_TITLE));
-    match (unread, failed) {
-        (0, false) => None,
-        (0, true) => Some("part of it failed".into()),
-        (1, _) => Some("1 changed file not read".into()),
-        (n, _) => Some(format!("{n} changed files not read")),
-    }
+    let unread = match unread {
+        0 => None,
+        1 => Some("1 changed file not read".to_string()),
+        n => Some(format!("{n} changed files not read")),
+    };
+    let failed = failed.then(|| "part of it failed".to_string());
+    let reasons: Vec<String> = unread.into_iter().chain(failed).collect();
+    (!reasons.is_empty()).then(|| reasons.join(", and "))
 }
 
 /// A stored report's answer for one section, as the report's fields.
@@ -777,6 +779,32 @@ mod tests {
     use serde_json::json;
 
     use crate::features::review_workspaces::coverage::LaneGap;
+
+    #[test]
+    fn says_what_a_checks_answer_leaves_out() {
+        let of = |unread: Value, findings: Value| {
+            let report = json!({ "unread": unread, "tests": { "findings": findings } });
+            let Value::Object(report) = report else {
+                unreachable!()
+            };
+            incomplete(&report, ReportSection::Tests)
+        };
+        let failed = json!([{ "title": CHECK_FAILED_TITLE, "severity": "low" }]);
+        assert_eq!(of(json!([]), json!([{ "title": "No test" }])), None);
+        assert_eq!(of(Value::Null, json!([])), None);
+        assert_eq!(
+            of(json!(["a.ts"]), json!([])).as_deref(),
+            Some("1 changed file not read")
+        );
+        assert_eq!(
+            of(json!([]), failed.clone()).as_deref(),
+            Some("part of it failed")
+        );
+        assert_eq!(
+            of(json!(["a.ts", "b.ts"]), failed).as_deref(),
+            Some("2 changed files not read, and part of it failed")
+        );
+    }
 
     fn coverage(edit: impl FnOnce(&mut Coverage)) -> Coverage {
         let mut c = Coverage {

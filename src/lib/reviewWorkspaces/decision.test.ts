@@ -184,6 +184,13 @@ describe("the suggested decision", () => {
       concerns: ["bugs is incomplete: 3 changed files not read"],
       notRun: [],
     });
+    // An older commit's result is only listed as not run.
+    const stale = items().map((i) =>
+      i.section === "bugs"
+        ? { ...i, result: { ...run(false), incomplete: "part of it failed" } }
+        : i,
+    );
+    expect(assessReview(clean, green, stale)).toMatchObject({ concerns: [], notRun: ["bugs"] });
   });
 
   it("puts a finding on a file the PR doesn't change into the summary, not on a line", () => {

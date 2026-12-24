@@ -1830,3 +1830,38 @@ fn the_second_opinion_never_replaces_what_another_check_said() {
     assert_eq!(concern["detail"], "Every login waits.");
     assert!(concern.get("alsoIn").is_none());
 }
+
+#[test]
+fn keeps_one_copy_of_what_a_follow_up_pass_reports_again() {
+    let finding = |title: &str, line: u32, severity: &str| json!({ "title": title, "detail": "d", "severity": severity, "path": "src/a.ts", "line": line });
+    let first = json!({ "status": "issues", "findings": [
+        finding("saveFeedback drops the second save", 10, "low"),
+        finding("saveFeedback drops the second save", 11, "low"),
+    ] });
+    let again = json!({ "status": "issues", "findings": [
+        finding("saveFeedback drops the second save", 12, "high"),
+        finding("saveFeedback drops the second save", 90, "medium"),
+    ] });
+    let combined = combine_section_answers(ReportSection::Bugs, &[first, again], &[false, false]);
+    let kept: Vec<_> = combined["bugs"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["line"].as_u64().unwrap(), f["severity"].as_str().unwrap()))
+        .collect();
+    // One pass's own findings both stay, and the more severe copy wins.
+    assert_eq!(kept, [(12, "high"), (90, "medium"), (11, "low")]);
+
+    let risk = |title: &str| {
+        json!({
+            "level": "low", "clientImpact": "", "mitigations": [], "concerns": [],
+            "changes": [{ "title": title, "kind": "logic", "path": "src/a.ts", "line": 10 }],
+        })
+    };
+    let answers = [
+        risk("Retry a failed charge once"),
+        risk("Retry a failed charge once"),
+    ];
+    let combined = combine_section_answers(ReportSection::Risk, &answers, &[false, false]);
+    assert_eq!(combined["risk"]["changes"].as_array().unwrap().len(), 1);
+}

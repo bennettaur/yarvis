@@ -74,6 +74,9 @@ const EVENT_TEXT_RETENTION_DAYS: i64 = 30;
 pub struct RunActivity {
     /// Every Read call, the run's subagents' included.
     pub reads: Vec<FileRead>,
+    /// The Read calls of a fan-out run's processes whose answers were kept. What
+    /// a process read before it failed says nothing about the answers in hand.
+    pub answered_reads: Vec<FileRead>,
     /// Each delegation's subagent type, by the delegation id a read carries.
     pub subagents: HashMap<String, String>,
 }
@@ -97,7 +100,7 @@ pub type AfterAnswer =
     Box<dyn FnOnce(Value, CancellationToken) -> BoxFuture<'static, Result<Value, String>> + Send>;
 
 /// Asked after each of a part's answers, with the part's index, the extra
-/// passes it has had and every Read it has made: what to run next when the
+/// passes it has had and the Reads behind the answers it has given: what to run next when the
 /// answer left work undone, or `None` when it's complete. The next pass runs
 /// on the same lane, and its answer reaches `combine` beside the part's own.
 pub type FollowUp = Arc<dyn Fn(usize, usize, &[FileRead]) -> Option<RunPart> + Send + Sync>;
@@ -776,8 +779,10 @@ pub async fn start_claude_run(
             &emit,
         )
         .await;
+        let reads = parser.file_reads();
         let activity = RunActivity {
-            reads: parser.file_reads(),
+            answered_reads: reads.clone(),
+            reads,
             subagents: parser.subagents(),
         };
         let outcome = match ending_outcome(
@@ -881,6 +886,7 @@ struct FanOut {
     follow_up: Option<FollowUp>,
     prepare: Prepare,
     reads: Mutex<Vec<FileRead>>,
+    answered_reads: Mutex<Vec<FileRead>>,
     subagents: Mutex<HashMap<String, String>>,
     costs: Mutex<Vec<f64>>,
 }
@@ -972,14 +978,16 @@ impl FanOut {
         for event in parser.close_open_delegations() {
             emit(event);
         }
-        Self::lock(&self.reads).extend(parser.file_reads().into_iter().map(|mut read| {
-            if read.subagent_id.is_none() {
-                read.subagent_id = Some(lane.to_string());
-            }
-            read
-        }));
+        let mut reads = parser.file_reads();
+        for read in &mut reads {
+            read.subagent_id.get_or_insert_with(|| lane.to_string());
+        }
         Self::lock(&self.subagents).extend(parser.subagents());
         let (result, cost) = self.read_part_ending(ending, parser.estimated_cost_usd());
+        if matches!(result, PartResult::Answered(_)) {
+            Self::lock(&self.answered_reads).extend(reads.iter().cloned());
+        }
+        Self::lock(&self.reads).extend(reads);
         if let Some(cost) = cost {
             Self::lock(&self.costs).push(cost);
         }
@@ -1036,7 +1044,7 @@ impl FanOut {
             if self.signal.is_cancelled() || self.remaining(reserve) < self.timeout / 5 {
                 break;
             }
-            let reads: Vec<FileRead> = Self::lock(&self.reads)
+            let reads: Vec<FileRead> = Self::lock(&self.answered_reads)
                 .iter()
                 .filter(|r| r.subagent_id.as_deref() == Some(lane))
                 .cloned()
@@ -1236,6 +1244,7 @@ pub async fn start_claude_fan_out_run(
         follow_up: options.follow_up,
         prepare,
         reads: Mutex::default(),
+        answered_reads: Mutex::default(),
         subagents: Mutex::default(),
         costs: Mutex::default(),
     });
@@ -1374,6 +1383,7 @@ fn finish_fan_out(fan_out: &FanOut, end: FanOutEnd) -> AgentRunOutcome {
     };
     let activity = RunActivity {
         reads: FanOut::lock(&fan_out.reads).clone(),
+        answered_reads: FanOut::lock(&fan_out.answered_reads).clone(),
         subagents: FanOut::lock(&fan_out.subagents).clone(),
     };
     answer_outcome(

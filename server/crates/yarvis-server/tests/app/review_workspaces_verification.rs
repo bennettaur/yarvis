@@ -347,6 +347,17 @@ ctx=""; prev=""
 for a in "$@"; do [ "$prev" = "--add-dir" ] && ctx="$a"; prev="$a"; done
 while [ -d "{d}" ] && [ ! -f "{d}/release" ]; do sleep 0.02; done
 printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
+# A follow-up pass: keep its prompt and group, and read the group once the test says to.
+group=$(printf '%s\n' "$input" | sed -n 's/^GROUP=\(.*-unread-.*\)/\1/p')
+if [ -n "$group" ]; then
+  printf '%s' "$input" > "{d}/$group.txt"
+  cp "$ctx/groups/$group.md" "{d}/$group.md"
+  if [ -f "{d}/read-rest" ]; then
+    grep '^patches/' "$ctx/groups/$group.md" | sed 's/ lines .*//' | while read -r p; do
+      printf '{{"type":"assistant","parent_tool_use_id":null,"message":{{"id":"msg_%s","content":[{{"type":"tool_use","id":"toolu_%s","name":"Read","input":{{"file_path":"%s","limit":1000000}}}}]}}}}\n' "$p" "$p" "$ctx/$p"
+    done
+  fi
+fi
 {answer}"#,
             answer = print_agent_answer(fake.path()),
         );
@@ -1426,6 +1437,37 @@ async fn asks_a_check_again_for_the_patches_it_skipped_and_says_when_some_stay_u
         .filter(|m| m.starts_with("Following up: group 1, "))
         .count();
     assert_eq!(asked, 2);
+
+    // What it was asked: only the patches it skipped, as part of group 1.
+    let prompt = v.read_fake("1-unread-1.txt");
+    assert!(prompt.contains("\nGROUP=1-unread-1\n"), "{prompt}");
+    assert!(
+        prompt.contains("They belong to group 1 in index.md"),
+        "{prompt}"
+    );
+    let group = v.read_fake("1-unread-1.md");
+    assert!(group.contains("\npatches/big.txt.diff\n"), "{group}");
+    assert!(!group.contains("src/a.ts"), "{group}");
+    // Each group is asked for its own.
+    let second = v.read_fake("2-unread-1.md");
+    assert!(
+        second.contains("\npatches/huge.txt.diff lines 1-"),
+        "{second}"
+    );
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn counts_a_check_complete_once_a_follow_up_reads_what_it_skipped() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    std::fs::write(v.fake_file("read-rest"), "").unwrap();
+    v.release();
+    v.verify_sections(&ws, &pr, &["tests"]).await;
+    v.wait_for_result(&ws, &pr, "tests").await;
+    let list = v.checklist(&ws, &pr).await;
+    assert_eq!(item(&list, "tests")["result"].get("incomplete"), None);
+    assert!(!v.fake_file("1-unread-2.txt").exists());
     v.finish().await;
 }
 
