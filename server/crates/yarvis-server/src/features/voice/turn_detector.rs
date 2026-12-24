@@ -27,7 +27,7 @@ use super::processes::{
     speech_child_env,
 };
 use crate::settings::SettingsStore;
-use yarvis_llm::error::redact_secrets;
+use yarvis_llm::error::LineRedactor;
 
 /// The server script, shipped inside the binary.
 pub const TURN_SERVER_SCRIPT: &str = include_str!("../../../assets/voice/turn_server.py");
@@ -147,6 +147,7 @@ struct Inner {
     port: Option<u16>,
     token: String,
     log: Vec<String>,
+    redactor: LineRedactor,
     error: Option<String>,
 }
 
@@ -160,7 +161,7 @@ impl Inner {
             return;
         }
         // Served to clients: a uv error can echo an index URL with its credentials.
-        self.log.push(redact_secrets(line));
+        self.log.push(self.redactor.redact(line));
         if self.log.len() > LOG_TAIL_LINES {
             let extra = self.log.len() - LOG_TAIL_LINES;
             self.log.drain(..extra);
@@ -224,6 +225,7 @@ impl TurnDetector {
             }
             inner.port = None;
             inner.log.clear();
+            inner.redactor = LineRedactor::default();
             inner.error = None;
             inner.token = (self.deps.new_token)();
             inner.next_id += 1;

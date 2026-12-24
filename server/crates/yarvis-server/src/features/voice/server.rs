@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::Notify;
 use yarvis_llm::catalog::ProviderModelInput;
-use yarvis_llm::error::redact_secrets;
+use yarvis_llm::error::LineRedactor;
 use yarvis_llm::registry::{CUSTOM_PROVIDER_PREFIX, CustomProviderApiKind};
 
 use super::autostart::{AutoStart, Crash, Generation, RestartTiming};
@@ -522,6 +522,7 @@ pub(super) struct Inner {
     pub(super) child: Option<OwnedChild>,
     pub(super) next_id: u64,
     log: Vec<String>,
+    redactor: LineRedactor,
     pub(super) error: Option<String>,
     port: u16,
     pub(super) auto: AutoStart,
@@ -762,6 +763,7 @@ impl LocalSpeechServer {
             }
             inner.port = port;
             inner.log.clear();
+            inner.redactor = LineRedactor::default();
             inner.error = None;
             inner.auto.launched();
             inner.next_id += 1;
@@ -838,10 +840,11 @@ impl LocalSpeechServer {
                 ChildEvent::Stdout(chunk) | ChildEvent::Stderr(chunk) => {
                     let mut inner = lock(&inner);
                     let text = String::from_utf8_lossy(&chunk);
-                    inner.log.extend(
+                    let Inner { log, redactor, .. } = &mut *inner;
+                    log.extend(
                         text.split('\n')
                             .filter(|l| !l.is_empty())
-                            .map(redact_secrets),
+                            .map(|l| redactor.redact(l)),
                     );
                     let extra = inner.log.len().saturating_sub(LOG_TAIL_LINES);
                     inner.log.drain(..extra);
@@ -1521,6 +1524,30 @@ mod tests {
         let status = server.status().await.unwrap();
         assert_eq!(status.state, SpeechServerState::Failed);
         assert!(status.log.contains(&"ImportError: no module".to_string()));
+    }
+
+    #[tokio::test]
+    async fn keeps_a_private_key_printed_line_by_line_out_of_the_log() {
+        let env = env();
+        let (server, spawned) = env.manager(|_| {});
+        server.start().await.unwrap();
+        let sink = spawned.lock().unwrap()[0].sink.clone();
+        sink(ChildEvent::Stderr(
+            b"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n".to_vec(),
+        ));
+        sink(ChildEvent::Stderr(
+            b"Ab==\n-----END PRIVATE KEY-----\nready\n".to_vec(),
+        ));
+        assert_eq!(
+            server.status().await.unwrap().log,
+            [
+                "[redacted-token]",
+                "[redacted-token]",
+                "[redacted-token]",
+                "[redacted-token]",
+                "ready"
+            ]
+        );
     }
 
     #[tokio::test]

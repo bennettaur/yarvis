@@ -248,9 +248,22 @@ pub fn credential_shapes() -> &'static [(Regex, &'static str)] {
 /// JSON-encoded, which is how a gateway echoes back the request it rejected),
 /// the [`CREDENTIAL_SHAPES`], anything named like a credential whatever its
 /// format, a credential in a query string, Set-Cookie, and a Postgres
-/// connection string with embedded credentials.
+/// connection string with embedded credentials. Private keys go first, since
+/// the name-based patterns would take the start of a BEGIN line off a key and
+/// leave the rest.
 static REDACT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    let patterns: [(&str, &str); 10] = [
+    let patterns: [(&str, &str); 12] = [
+        (
+            r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+            "[redacted-token]",
+        ),
+        // A key cut off before its END line: only what follows and looks like
+        // key text goes, since a message can name a BEGIN line and carry on.
+        // Line breaks may be escaped, as in JSON.
+        (
+            r"(?m)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?:\s|\\+[nrt])*(?:(?:Proc-Type|DEK-Info):[^\n\\]*|[A-Za-z0-9+/=]{16,}))+(?:(?:\s|\\+[nrt])+[A-Za-z0-9+/=]{1,15}\r?$)?)?",
+            "[redacted-token]",
+        ),
         (
             r#"(?i)(authorization"?\s*[:=]\s*"?\s*bearer\s+)[^\s",}]+"#,
             "${1}[redacted]",
@@ -314,6 +327,40 @@ pub fn redact_secrets(text: &str) -> String {
         }
     }
     out
+}
+
+static KEY_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----").expect("valid regex"));
+
+/// Key text on a line of its own, or a full line of it after a log prefix.
+static KEY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*[A-Za-z0-9+/=]+\s*$|[A-Za-z0-9+/=]{40,}").expect("valid regex")
+});
+
+/// [`redact_secrets`] for output that arrives one line at a time. Only the
+/// first line of a private key says BEGIN, so this remembers that one is open.
+#[derive(Debug, Default)]
+pub struct LineRedactor {
+    inside_key: bool,
+}
+
+impl LineRedactor {
+    pub fn redact(&mut self, line: &str) -> String {
+        let was_inside = self.inside_key;
+        let first = KEY_MARKER.captures(line);
+        if let Some(last) = KEY_MARKER.captures_iter(line).last() {
+            self.inside_key = &last[1] == "BEGIN";
+        }
+        if !was_inside {
+            return redact_secrets(line);
+        }
+        if let Some(end) = first.filter(|m| &m[1] == "END") {
+            let rest = &line[end.get(0).map_or(0, |m| m.end())..];
+            return format!("[redacted-token]{}", redact_secrets(rest));
+        }
+        // Another line doesn't close the key: two streams can share one log.
+        redact_secrets(&KEY_TEXT.replace_all(line, "[redacted-token]"))
+    }
 }
 
 /// How much of a provider response body a log line keeps.
@@ -553,6 +600,63 @@ mod tests {
                 .collect();
             assert_eq!(named, [kind], "{token}");
         }
+    }
+
+    const KEY_LINE: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+
+    #[test]
+    fn redacts_a_whole_private_key() {
+        let key = format!(
+            "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n{KEY_LINE}\nAb==\n-----END RSA PRIVATE KEY-----"
+        );
+        assert_eq!(
+            redact_secrets(&format!("a {key} b {key} c")),
+            "a [redacted-token] b [redacted-token] c"
+        );
+        // Named like a credential, and with its line breaks escaped.
+        let json = format!(r#"{{"secret":"{}","ok":1}}"#, key.replace('\n', "\\n"));
+        assert_eq!(redact_secrets(&json), r#"{"secret":"[redacted]","ok":1}"#);
+    }
+
+    #[test]
+    fn redacts_a_private_key_cut_off_before_its_end() {
+        for (key, rest) in [
+            (format!("{KEY_LINE}\n{KEY_LINE}\nAb=="), "\nnext line"),
+            (format!("{KEY_LINE}\\n{KEY_LINE}"), "\" is not valid"),
+            (format!("DEK-Info: AES-128-CBC,00\n\n{KEY_LINE}"), ""),
+        ] {
+            assert_eq!(
+                redact_secrets(&format!("-----BEGIN PRIVATE KEY-----\n{key}{rest}")),
+                format!("[redacted-token]{rest}")
+            );
+        }
+        assert_eq!(
+            redact_secrets("expected -----BEGIN PRIVATE KEY-----\nfound nothing"),
+            "expected [redacted-token]\nfound nothing"
+        );
+    }
+
+    #[test]
+    fn redacts_a_private_key_that_arrives_line_by_line() {
+        let mut redactor = LineRedactor::default();
+        let mut redact = |line: &str| redactor.redact(line);
+        assert_eq!(redact("loading"), "loading");
+        assert_eq!(
+            redact("key: -----BEGIN PRIVATE KEY-----"),
+            "key: [redacted-token]"
+        );
+        assert_eq!(redact(KEY_LINE), "[redacted-token]");
+        // Another stream's line, then the rest of the key.
+        assert_eq!(redact("still loading"), "still loading");
+        assert_eq!(redact(&format!("err: {KEY_LINE}")), "err: [redacted-token]");
+        assert_eq!(redact("Ab=="), "[redacted-token]");
+        assert_eq!(
+            redact("-----END PRIVATE KEY----- then -----BEGIN PRIVATE KEY-----"),
+            "[redacted-token] then [redacted-token]"
+        );
+        assert_eq!(redact(KEY_LINE), "[redacted-token]");
+        assert_eq!(redact("-----END PRIVATE KEY-----"), "[redacted-token]");
+        assert_eq!(redact("done"), "done");
     }
 
     #[test]
