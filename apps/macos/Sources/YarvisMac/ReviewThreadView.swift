@@ -10,7 +10,6 @@ struct PrThreadView: View {
     let thread: PrThread
     var showsLocation = false
 
-    @State private var replying = false
     @State private var toggling = false
     @State private var toggleError: String?
 
@@ -25,6 +24,7 @@ struct PrThreadView: View {
     }
 
     private var store: ReviewAnnotationStore { ReviewAnnotationStore.of(pr) }
+    private var replying: Bool { store.openReplies.contains(thread.id) }
 
     var body: some View {
         let (shown, pending) = store.shown(thread)
@@ -49,14 +49,14 @@ struct PrThreadView: View {
             if replying {
                 ReviewCommentComposer(placeholder: "Reply…", submitLabel: "Reply") { body in
                     try await store.reply(pr, to: thread, body: body)
-                    replying = false
+                    store.setReplying(thread, false)
                 } cancel: {
-                    replying = false
+                    store.setReplying(thread, false)
                 }
             } else if shown.canReply || mayToggle {
                 HStack(spacing: 8) {
                     if shown.canReply {
-                        Button("Reply") { replying = true }
+                        Button("Reply") { store.setReplying(thread, true) }
                     }
                     if mayToggle {
                         Button(shown.isResolved ? "Unresolve" : "Resolve") { toggle(to: !shown.isResolved) }

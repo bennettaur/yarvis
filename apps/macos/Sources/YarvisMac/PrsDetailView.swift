@@ -122,6 +122,7 @@ private struct PrsDetailHeader: View {
             ReviewPrActionsRow(pr: detail, bar: detail.bar, status: status)
             ReviewConflictBanner(pr: detail, bar: detail.bar)
             PrSinceReviewNote(model: model, detail: detail)
+            PrNewCommitsNote(detail: detail)
             if let error = starError ?? detail.bar.actionError {
                 Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
@@ -159,6 +160,32 @@ private struct PrsDetailHeader: View {
                 reviewError = error.localizedDescription
             }
             openingReview = false
+        }
+    }
+}
+
+/// A line under the header when the PR was pushed to since the diff on
+/// screen was read, and the button that loads the new commits.
+private struct PrNewCommitsNote: View {
+    let detail: PrsDetailModel
+
+    var body: some View {
+        if detail.newCommitsText != nil || detail.loadLatestError != nil {
+            HStack(spacing: 8) {
+                if let text = detail.newCommitsText {
+                    Text(text)
+                    Button(detail.loadingLatest ? "Loading…" : "Load new commits") { detail.loadLatest() }
+                        .disabled(detail.loadingLatest)
+                }
+                if let error = detail.loadLatestError {
+                    Text(error).foregroundStyle(.red).textSelection(.enabled)
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.caption)
+            .controlSize(.small)
+            .padding(6)
+            .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
         }
     }
 }
@@ -231,7 +258,7 @@ private struct PrsDetailBody: View {
                             PrStackList(model: model, stack: stack, current: detail.ref)
                         }
                     }
-                    section("Checks", summary: detail.detail.value.map { checksSummary($0.checks) },
+                    section("Checks", summary: detail.detail.value.map(checksLine),
                             open: $checksOpen) {
                         if let value = detail.detail.value {
                             HStack { PrChecksCount(checks: value.checks) }
@@ -283,6 +310,11 @@ private struct PrsDetailBody: View {
         } else if detail.detail.error == nil {
             ProgressView().controlSize(.small)
         }
+    }
+
+    private func checksLine(_ value: PrDetail) -> String {
+        [checksSummary(value.checks), detail.detailIsNewer ? "for the new commits, not this diff" : ""]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private func section<Content: View>(_ title: String, summary: String?, open: Binding<Bool>,

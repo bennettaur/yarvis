@@ -316,6 +316,61 @@ public func prsMergePin(_ files: PrFileSet?) -> (head: String?, refusal: String?
     return (files?.headSha, nil)
 }
 
+/// The commit the PRs page's diff was read at, which a review, comment or
+/// merge acts on. A push never moves it: only `loaded` does, when the user
+/// asks for the new commits.
+public struct PrDiffCommit: Sendable, Equatable {
+    public private(set) var head: String?
+    /// A newer head a poll saw, whose detail was kept off the screen.
+    private var pushed: String?
+
+    public init() {}
+
+    /// Takes the commit of the first file list to land. Azure's list doesn't
+    /// name one, so there the detail's head stands for it once that is in.
+    public mutating func start(_ files: PrFileSet?, detailHead: String?) {
+        if head == nil, let files { head = Self.commit(files, detailHead) }
+    }
+
+    /// The user asked for the PR's latest commits, and both reads are in.
+    public mutating func loaded(_ files: PrFileSet, detailHead: String?) {
+        head = Self.commit(files, detailHead)
+        pushed = nil
+    }
+
+    private static func commit(_ files: PrFileSet, _ detailHead: String?) -> String? {
+        files.headSha ?? detailHead.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Whether a polled detail may replace the one on screen, whose head is
+    /// `shown`. Not when it is for a newer commit, since its checks and
+    /// threads would then sit beside a diff they don't belong to.
+    public mutating func admits(polled: String?, shown: String?) -> Bool {
+        if let head, polled != head, polled != shown {
+            pushed = polled
+            return false
+        }
+        pushed = nil
+        return true
+    }
+
+    /// Whether the detail on screen is for another commit than the diff, as
+    /// after a review, which reads the detail again.
+    public func differs(from shown: String?) -> Bool {
+        guard let head, let shown else { return false }
+        return shown != head
+    }
+
+    /// The line that says the PR was pushed to, or nil when the diff is current.
+    public func newCommitsText(shown: String?) -> String? {
+        guard let head, differs(from: shown) || (pushed != nil && pushed != head) else { return nil }
+        let text = "New commits were pushed. The diff, and anything you approve or merge, stays at "
+            + "\(head.prefix(7)) until you load them."
+        return differs(from: shown)
+            ? text + " The status, checks and reviews shown are for the new commits." : text
+    }
+}
+
 // MARK: Keyboard and filtering
 
 /// The PRs whose title, repo, author or number hold every word of `query`,

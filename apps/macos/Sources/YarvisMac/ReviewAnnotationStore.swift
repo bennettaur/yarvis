@@ -50,6 +50,18 @@ final class ReviewAnnotationStore {
         return (out, replies.filter { $0.threadId == thread.id && replyIsPending($0, threads: byId) })
     }
 
+    /// Threads whose reply box is open.
+    private(set) var openReplies: Set<String> = []
+
+    func setReplying(_ thread: PrThread, _ open: Bool) {
+        if open { openReplies.insert(thread.id) } else { openReplies.remove(thread.id) }
+    }
+
+    /// Whether a comment or reply box is open on one of `threads` or files.
+    func isWriting(threads: [PrThread], paths: Set<String>) -> Bool {
+        composers.keys.contains(where: paths.contains) || threads.contains { openReplies.contains($0.id) }
+    }
+
     /// Forgets writes the server now agrees with, so a later change made
     /// elsewhere (someone reopening the thread) isn't masked by them.
     func settle(_ threads: [PrThread]) {

@@ -189,6 +189,61 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         #expect(none.head == nil && none.refusal == nil)
     }
 
+    @Test func aPushLeavesTheDiffsCommitUntilTheNewOnesAreLoaded() {
+        var diff = PrDiffCommit()
+        diff.start(PrFileSet(headSha: "old", files: [], incomplete: false), detailHead: nil)
+        let current = diff.admits(polled: "old", shown: "old")
+        #expect(current)
+        #expect(diff.newCommitsText(shown: "old") == nil)
+
+        let pushed = diff.admits(polled: "new", shown: "old")
+        #expect(!pushed)
+        #expect(diff.head == "old")
+        #expect(diff.newCommitsText(shown: "old")?.contains("stays at old until") == true)
+        #expect(diff.newCommitsText(shown: "old")?.contains("checks") == false)
+
+        diff.loaded(PrFileSet(headSha: "new", files: [], incomplete: false), detailHead: "new")
+        #expect(diff.head == "new")
+        #expect(diff.newCommitsText(shown: "new") == nil)
+    }
+
+    @Test func aDetailReadAfterAReviewIsLabelledAsNewer() {
+        var diff = PrDiffCommit()
+        diff.start(PrFileSet(headSha: "old", files: [], incomplete: false), detailHead: "old")
+        #expect(diff.differs(from: "new"))
+        #expect(diff.newCommitsText(shown: "new")?.contains("checks and reviews shown are for the new commits") == true)
+        // Polls go on updating a detail that is already for the new commit.
+        let sameAsShown = diff.admits(polled: "new", shown: "new")
+        #expect(sameAsShown)
+        let newerStill = diff.admits(polled: "newer", shown: "new")
+        #expect(!newerStill)
+        #expect(diff.head == "old")
+    }
+
+    @Test func anAzureDiffKeepsTheHeadTheDetailHadWhenItLanded() {
+        let files = PrFileSet(headSha: nil, files: [], incomplete: false)
+        var diff = PrDiffCommit()
+        diff.start(files, detailHead: nil)
+        diff.start(files, detailHead: "")
+        #expect(diff.head == nil)
+        diff.start(files, detailHead: "old")
+        diff.start(files, detailHead: "new")
+        #expect(diff.head == "old")
+        // The same file list again is still a newer commit's.
+        diff.loaded(files, detailHead: "new")
+        #expect(diff.head == "new")
+    }
+
+    @Test func aPushUndoneByAForcePushClearsTheLine() {
+        var diff = PrDiffCommit()
+        diff.start(PrFileSet(headSha: "old", files: [], incomplete: false), detailHead: "old")
+        let pushed = diff.admits(polled: "new", shown: "old")
+        #expect(!pushed)
+        let undone = diff.admits(polled: "old", shown: "old")
+        #expect(undone)
+        #expect(diff.newCommitsText(shown: "old") == nil)
+    }
+
     @Test func fileLinksComeFromThePrsOwnLink() {
         #expect(prFileURL(prUrl: "https://github.com/o/api/pull/12/files", provider: .github, headSha: "abc",
                           path: "src/a b.ts") == "https://github.com/o/api/blob/abc/src/a%20b.ts")

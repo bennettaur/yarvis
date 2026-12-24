@@ -208,7 +208,7 @@ private struct PrsFileDiff: View {
     @State private var previewText: String?
     @State private var previewError: String?
 
-    private var headSha: String { detail.files.value?.headSha ?? detail.detail.value?.headSha ?? "" }
+    private var headSha: String { detail.seen.headSha ?? "" }
     /// A removed file has no new version to render, and without a head commit
     /// there is nothing to read the file at.
     private var canPreview: Bool { isMarkdownPath(file.filename) && file.status != "removed" && !headSha.isEmpty }

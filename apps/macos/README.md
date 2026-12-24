@@ -251,8 +251,10 @@ Native:
   to the provider. Keys: J and K for the next or previous file, N for
   the next unviewed one, V to mark the picked file viewed, Esc or ⌘[
   to go back. While the app is in front the open PR is read again every
-  minute, so checks and reviews update, and a new push reloads the
-  diff. A failed read has a Retry, and a view that couldn't be recorded
+  minute, so checks and reviews update. After a push the diff, and what
+  you approve or merge, stays on the commit you are reading; a line under
+  the header says so and Load new commits brings the rest in, though not
+  over a comment you are writing. A failed read has a Retry, and a view that couldn't be recorded
   in Activity says so. The provider, list and open PR come back after a
   relaunch.
   - Not as on the web: no "?" questions about lines, and no guided

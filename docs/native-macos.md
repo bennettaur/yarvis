@@ -116,7 +116,9 @@ Native:
   `checkLogRunId`). The open PR
   re-reads `{PR}` and `/api/pr/stack` every minute while the app is
   active (the server sends no event for a provider's checks or
-  reviews), and `{PR}/files` plus the viewed set when the head moves.
+  reviews). A new head doesn't replace what is on screen: `PrDiffCommit`
+  in `PrsLogic.swift` holds the diff's commit, which reviews, comments and
+  merges use, until the user loads the new commits (`loadLatest`).
   The list filter, row order for the arrow keys (`filterPrs`,
   `visiblePrOrder`, `stepSelection`) and N's next unviewed file
   (`nextUnviewedFile`) are in `PrsLogic.swift`.
