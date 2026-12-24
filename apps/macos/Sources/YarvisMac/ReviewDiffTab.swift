@@ -80,11 +80,15 @@ private struct ReviewChangedFileDiff: View {
         .onAppear {
             pr.loadDetail()
             pr.loadInsights()
-            pr.loadChecklist()
             pr.loadTree()
             if pr.viewed == nil { pr.loadViewed() }
         }
-        .onChange(of: draftsKey(headSha: pr.pr.headSha, checklist: pr.checklist.value), initial: true) { pr.loadDrafts() }
+        .onChange(of: context.isActive, initial: true) {
+            guard context.isActive else { return }
+            pr.loadChecklist(force: true)
+            pr.loadDrafts(force: true)
+        }
+        .onChange(of: draftsKey(headSha: pr.pr.headSha, checklist: pr.checklist.value)) { pr.loadDrafts() }
         .onChange(of: spec.revealRequest, initial: true) { reveal.follow(line: spec.revealLine) }
         .task(id: "\(ReviewCodeReads.loadKey(pr.pr)):\(context.diffMode.rawValue):\(attempt)") { await load() }
     }

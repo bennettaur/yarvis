@@ -124,6 +124,12 @@ final class ReviewAnnotationStore {
         pr.loadDetail(force: true)
     }
 
+    // MARK: Draft comments
+
+    /// Text being edited, per draft id. Every diff tab can post every draft
+    /// of the PR, so each has to know what another has open.
+    var draftEdits: [String: String] = [:]
+
     // MARK: Questions
 
     private(set) var asking: ReviewAsk?

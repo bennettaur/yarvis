@@ -265,7 +265,7 @@ extension YarvisClient {
             body: .object(body)))
     }
 
-    /// Posts every accepted draft as one review.
+    /// Posts every accepted draft: one review on GitHub, one thread each on Azure.
     public func postReviewDrafts(workspaceId: String, prId: String, summary: String,
                                  seen: SeenCommits) async throws -> PostedDrafts {
         var body = seen.fields

@@ -896,20 +896,16 @@ final class CodeTableView: NSTableView {
             guard at.spot == .comment || coordinator.canAsk(on: at.side),
                   coordinator.actionSides(row: at.row).contains(at.side),
                   let line = coordinator.line(row: at.row, side: at.side) else { return }
-            if at.spot == .comment, !shift {
-                startCommentDrag(side: at.side, line: line)
+            if at.spot == .comment {
+                pressComment(side: at.side, line: line, extend: shift)
             } else {
-                coordinator.lineAction(at.spot == .comment ? .comment : .ask, side: at.side, line: line, extend: shift)
+                coordinator.lineAction(.ask, side: at.side, line: line, extend: shift)
             }
         case .number:
             guard coordinator.actionSides(row: at.row).contains(at.side),
                   let line = coordinator.line(row: at.row, side: at.side) else { return }
             if coordinator.view?.commentsOnNumberClick == true {
-                if shift {
-                    coordinator.lineAction(.comment, side: at.side, line: line, extend: true)
-                } else {
-                    startCommentDrag(side: at.side, line: line)
-                }
+                pressComment(side: at.side, line: line, extend: shift)
                 return
             }
             if shift, let current = coordinator.selection, current.side == at.side {
@@ -949,9 +945,14 @@ final class CodeTableView: NSTableView {
         if coordinator.commentDrag != nil { coordinator.commentDrag = range } else { coordinator.selection = range }
     }
 
-    private func startCommentDrag(side: DiffSide, line: Int) {
+    /// Shift stretches the open composer to the line; otherwise a drag starts there.
+    private func pressComment(side: DiffSide, line: Int, extend: Bool) {
         guard let coordinator, coordinator.canAct else { return }
-        coordinator.commentDrag = CodeLineRange(side: side, line: line)
+        if extend {
+            coordinator.lineAction(.comment, side: side, line: line, extend: true)
+        } else {
+            coordinator.commentDrag = CodeLineRange(side: side, line: line)
+        }
     }
 
     override func mouseUp(with event: NSEvent) {

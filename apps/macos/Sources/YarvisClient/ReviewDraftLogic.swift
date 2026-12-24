@@ -35,6 +35,7 @@ public struct ReviewDraft: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct ReviewDrafts: Codable, Sendable, Equatable {
+    /// The head the server read them at, which is the one it posts for.
     public var headSha: String?
     public var drafts: [ReviewDraft]
 }
@@ -46,8 +47,8 @@ public enum DraftAnswer: Sendable, Equatable {
     case reopen
 }
 
-/// How many drafts went up and, when some didn't, why: Azure posts one
-/// thread at a time, so it can stop part way.
+/// How many drafts went up and, when some didn't, why. GitHub takes them as
+/// one review; Azure takes one thread each, so it can stop part way.
 public struct PostedDrafts: Codable, Sendable, Equatable {
     public var posted: Int
     public var error: String?
@@ -60,26 +61,27 @@ public func inlineDrafts(_ drafts: [ReviewDraft], path: String, headSha: String?
     drafts.filter { $0.path == path && !$0.stale && $0.headSha == headSha && $0.isLive }
 }
 
-/// Drafts grouped by the line they hang under, in line order, each group in the order given.
-public func draftsByLine(_ drafts: [ReviewDraft]) -> [(line: Int, drafts: [ReviewDraft])] {
-    Dictionary(grouping: drafts, by: \.line).sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+/// The lines with drafts under them, top to bottom.
+public func draftLines(_ drafts: [ReviewDraft]) -> [Int] {
+    Set(drafts.map(\.line)).sorted()
 }
 
 /// What the drafts bar counts, over every file of the PR.
 public struct ReviewDraftSummary: Sendable, Equatable {
     public var open = 0
-    public var accepted = 0
-    /// Answered or not, those whose finding the latest verification no longer reports.
+    /// What posting sends.
+    public var accepted: [ReviewDraft] = []
+    /// Open or accepted drafts whose finding is no longer reported.
     public var stale: [ReviewDraft] = []
 
     public init(_ drafts: [ReviewDraft], headSha: String?) {
         let current = drafts.filter { !$0.stale && $0.headSha == headSha }
         open = current.filter { $0.status == "open" }.count
-        accepted = current.filter(\.isAccepted).count
+        accepted = current.filter(\.isAccepted)
         stale = drafts.filter { $0.stale && $0.isLive }
     }
 
-    public var isEmpty: Bool { open + accepted + stale.count == 0 }
+    public var isEmpty: Bool { open + accepted.count + stale.count == 0 }
 }
 
 /// Changes with the head and the report's newest results, so a push or a
@@ -88,6 +90,37 @@ public struct ReviewDraftSummary: Sendable, Equatable {
 public func draftsKey(headSha: String?, checklist: VerificationChecklist?) -> String {
     let results = checklist?.items.map { $0.result?.id ?? "" }.joined(separator: ",") ?? ""
     return "\(headSha ?? ""):\(results)"
+}
+
+/// Whether to read the drafts again: `key` moved on from the one they were
+/// last read for, or that read failed.
+public func draftsNeedReading(key: String, lastKey: String?, failed: Bool) -> Bool {
+    key != lastKey || failed
+}
+
+// MARK: Posting only what was shown
+
+/// Whether an answer was saved on the draft as it was shown. A verification
+/// that finished meanwhile can move a draft or reword it, and an accept names
+/// only its id. A user's own text replaces the draft's, so only its place counts.
+public func answeredAsShown(_ shown: ReviewDraft, _ saved: ReviewDraft, _ answer: DraftAnswer) -> Bool {
+    guard case .accept(let ownText) = answer else { return true }
+    return saved.path == shown.path && saved.line == shown.line && saved.headSha == shown.headSha
+        && (ownText != nil || saved.text == shown.text)
+}
+
+/// Whether the drafts about to post are the ones shown, in any order.
+public func postsAsShown(_ shown: [ReviewDraft], _ current: [ReviewDraft]) -> Bool {
+    func contents(_ drafts: [ReviewDraft]) -> Set<[String]> {
+        Set(drafts.map { [$0.id, $0.path, String($0.line), $0.headSha, $0.text] })
+    }
+    return contents(shown) == contents(current)
+}
+
+/// The first accepted draft open in an editor. Posting would send its old
+/// text and lose the edit.
+public func acceptedDraftBeingEdited(_ accepted: [ReviewDraft], edits: [String: String]) -> ReviewDraft? {
+    accepted.first { edits[$0.id] != nil }
 }
 
 // MARK: Labels
@@ -111,6 +144,10 @@ public func acceptedDraftNote(_ draft: ReviewDraft) -> String {
 /// The post button: GitHub takes the drafts as one review, Azure one thread each.
 public func postDraftsLabel(_ count: Int, github: Bool) -> String {
     github ? "Post \(count) as one review" : "Post \(reportPlural(count, "comment", "comments"))"
+}
+
+public func partlyPostedMessage(_ count: Int, error: String) -> String {
+    "\(count) posted, then: \(error)"
 }
 
 public func postedDraftsNotice(_ count: Int) -> String {

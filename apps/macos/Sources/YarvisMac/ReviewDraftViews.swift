@@ -10,30 +10,55 @@ final class ReviewDraftActions {
     private(set) var error: String?
     private(set) var notice: String?
 
-    /// True when the answer was saved.
+    /// True when the answer was saved. An accept that landed on a draft
+    /// other than the one shown is undone, since it would post text or a line
+    /// the reviewer never saw.
     func answer(_ pr: ReviewPrModel, _ draft: ReviewDraft, _ answer: DraftAnswer) async -> Bool {
         begin()
         defer { busy = false }
         do {
-            pr.draftAnswered(try await pr.client.answerReviewDraft(
-                workspaceId: pr.workspaceId, prId: pr.prId, draftId: draft.id, answer))
-            return true
+            let saved = try await send(pr, draft, answer)
+            pr.draftAnswered(saved)
+            if answeredAsShown(draft, saved, answer) { return true }
+            do {
+                pr.draftAnswered(try await send(pr, draft, .reopen))
+                error = "This draft changed since it was shown, so it wasn't accepted. Read it again."
+            } catch {
+                self.error = "This draft changed since it was shown, and undoing the accept failed: "
+                    + error.localizedDescription
+            }
+            return false
         } catch {
             self.error = error.localizedDescription
             return false
         }
     }
 
-    /// True when everything accepted went up.
-    func post(_ pr: ReviewPrModel, summary: String) async -> Bool {
+    private func send(_ pr: ReviewPrModel, _ draft: ReviewDraft, _ answer: DraftAnswer) async throws -> ReviewDraft {
+        try await pr.client.answerReviewDraft(workspaceId: pr.workspaceId, prId: pr.prId, draftId: draft.id, answer)
+    }
+
+    /// Posts the accepted drafts if they are still the ones `shown`. True
+    /// when everything went up.
+    func post(_ pr: ReviewPrModel, shown: [ReviewDraft], summary: String) async -> Bool {
         begin()
         defer { busy = false }
+        guard let latest = await pr.refreshDrafts() else {
+            error = "The drafts couldn't be read again, so nothing was posted."
+            return false
+        }
+        guard postsAsShown(shown, ReviewDraftSummary(latest.drafts, headSha: latest.headSha).accepted) else {
+            error = "The accepted drafts changed since they were shown, so nothing was posted. Check them, then post again."
+            return false
+        }
+        // An editor can open in another tab while the drafts are read.
+        guard acceptedDraftBeingEdited(shown, edits: ReviewAnnotationStore.of(pr).draftEdits) == nil else { return false }
         var done = false
         do {
             let result = try await pr.client.postReviewDrafts(
                 workspaceId: pr.workspaceId, prId: pr.prId, summary: summary, seen: pr.seen)
             if let failure = result.error {
-                error = "\(result.posted) posted, then: \(failure)"
+                error = partlyPostedMessage(result.posted, error: failure)
             } else {
                 notice = postedDraftsNotice(result.posted)
                 done = true
@@ -103,7 +128,8 @@ private struct ReviewDraftCard: View {
     let pr: ReviewPrModel
     let draft: ReviewDraft
     let actions: ReviewDraftActions
-    @State private var editing: String?
+
+    private var store: ReviewAnnotationStore { ReviewAnnotationStore.of(pr) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -113,16 +139,17 @@ private struct ReviewDraftCard: View {
                 if draft.isAccepted { Text(acceptedDraftNote(draft)).foregroundStyle(.green) }
             }
             .font(.caption)
-            if let text = editing {
-                GrowingTextEditor(text: Binding(get: { editing ?? "" }, set: { editing = $0 }),
+            if let text = store.draftEdits[draft.id] {
+                GrowingTextEditor(text: Binding(get: { store.draftEdits[draft.id] ?? "" },
+                                                set: { store.draftEdits[draft.id] = $0 }),
                                   font: .callout, minHeight: 90, label: "Draft comment")
                 HStack(spacing: 8) {
                     Button("Save and accept") {
-                        Task { if await actions.answer(pr, draft, .accept(body: text)) { editing = nil } }
+                        Task { if await actions.answer(pr, draft, .accept(body: text)) { store.draftEdits[draft.id] = nil } }
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(actions.busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Cancel") { editing = nil }
+                    Button("Cancel") { store.draftEdits[draft.id] = nil }.disabled(actions.busy)
                 }
             } else {
                 MarkdownText(draft.text)
@@ -132,7 +159,7 @@ private struct ReviewDraftCard: View {
                     } else {
                         Button("Accept") { answer(.accept()) }
                     }
-                    Button("Edit") { editing = draft.text }
+                    Button("Edit") { store.draftEdits[draft.id] = draft.text }
                     Button("Drop") { answer(.drop) }
                 }
                 .disabled(actions.busy)
@@ -152,8 +179,8 @@ private struct ReviewDraftCard: View {
 }
 
 /// The PR's drafts at a glance: how many are left to answer, posting the
-/// accepted ones as one review, and the stale ones, whose finding the latest
-/// verification no longer reports.
+/// accepted ones (one review on GitHub, one thread each on Azure), and the
+/// stale ones, whose finding is no longer reported.
 struct ReviewDraftsBar: View {
     let context: ReviewTabContext
     let actions: ReviewDraftActions
@@ -162,12 +189,20 @@ struct ReviewDraftsBar: View {
     var body: some View {
         let pr = context.pr
         let counts = ReviewDraftSummary(pr.drafts.value?.drafts ?? [], headSha: pr.pr.headSha)
-        if pr.drafts.value != nil, !counts.isEmpty || actions.notice != nil || actions.error != nil {
+        if !counts.isEmpty || pr.drafts.error != nil || actions.notice != nil || actions.error != nil {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text("Draft comments").fontWeight(.medium).foregroundStyle(.purple)
-                    Text("\(counts.open) to answer · \(counts.accepted) accepted")
-                    if counts.accepted > 0 { postControls(counts.accepted) }
+                    if pr.drafts.value != nil {
+                        Text("\(counts.open) to answer · \(counts.accepted.count) accepted")
+                    }
+                    if !counts.accepted.isEmpty { postControls(counts.accepted) }
+                }
+                if let error = pr.drafts.error {
+                    HStack(spacing: 8) {
+                        ReviewErrorText("Couldn't read the draft comments: \(error)")
+                        Button("Retry") { pr.loadDrafts(force: true) }
+                    }
                 }
                 ForEach(counts.stale) { ReviewStaleDraft(context: context, draft: $0, actions: actions) }
                 if let error = actions.error { ReviewErrorText(error) }
@@ -184,18 +219,22 @@ struct ReviewDraftsBar: View {
     }
 
     @ViewBuilder
-    private func postControls(_ accepted: Int) -> some View {
+    private func postControls(_ accepted: [ReviewDraft]) -> some View {
+        let edited = acceptedDraftBeingEdited(accepted, edits: ReviewAnnotationStore.of(context.pr).draftEdits)
         let github = context.pr.ref.prProvider == .github
         if github {
             TextField("Review summary (optional)", text: $summary)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Review summary")
         }
-        Button(postDraftsLabel(accepted, github: github)) {
-            Task { if await actions.post(context.pr, summary: summary) { summary = "" } }
+        Button(postDraftsLabel(accepted.count, github: github)) {
+            Task { if await actions.post(context.pr, shown: accepted, summary: summary) { summary = "" } }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(actions.busy)
+        .disabled(actions.busy || edited != nil)
+        if let edited {
+            Text("Save or cancel the edit on \(edited.path):\(edited.line) first.").foregroundStyle(.secondary)
+        }
     }
 }
 

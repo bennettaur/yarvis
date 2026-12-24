@@ -40,10 +40,45 @@ private let draftJSON = #"""
         #expect(inlineDrafts([draft("open")], path: "src/a.ts", headSha: nil).isEmpty)
     }
 
-    @Test func draftsGroupByLineInOrder() {
-        let groups = draftsByLine([draft("a", line: 9), draft("b", line: 2), draft("c", line: 9)])
-        #expect(groups.map(\.line) == [2, 9])
-        #expect(groups.map { $0.drafts.map(\.id) } == [["b"], ["a", "c"]])
+    @Test func eachLineWithDraftsComesOnceInOrder() {
+        #expect(draftLines([draft("a", line: 9), draft("b", line: 2), draft("c", line: 9)]) == [2, 9])
+    }
+
+    @Test func anAcceptCountsOnlyOnTheDraftShown() {
+        let shown = draft("a")
+        #expect(answeredAsShown(shown, draft("a", status: "accepted"), .accept()))
+        for moved in [draft("a", path: "src/b.ts"), draft("a", line: 5), draft("a", headSha: "other")] {
+            #expect(!answeredAsShown(shown, moved, .accept()))
+            #expect(!answeredAsShown(shown, moved, .accept(body: "mine")))
+            #expect(answeredAsShown(shown, moved, .drop))
+        }
+        let reworded = draft("a", edited: "other text")
+        #expect(!answeredAsShown(shown, reworded, .accept()))
+        #expect(answeredAsShown(shown, reworded, .accept(body: "other text")))
+    }
+
+    @Test func postingNeedsTheSameDraftsAsShown() {
+        let shown = [draft("a"), draft("b", line: 9)]
+        #expect(postsAsShown(shown, [draft("b", line: 9), draft("a")]))
+        #expect(!postsAsShown(shown, [draft("a")]))
+        #expect(!postsAsShown(shown, shown + [draft("c")]))
+        #expect(!postsAsShown(shown, [draft("a", edited: "new"), draft("b", line: 9)]))
+        #expect(!postsAsShown(shown, [draft("a", line: 5), draft("b", line: 9)]))
+        #expect(!postsAsShown(shown, [draft("a", path: "src/b.ts"), draft("b", line: 9)]))
+        #expect(!postsAsShown(shown, [draft("a", headSha: "other"), draft("b", line: 9)]))
+    }
+
+    @Test func anOpenEditOnAnAcceptedDraftIsFound() {
+        let accepted = [draft("a"), draft("b")]
+        #expect(acceptedDraftBeingEdited(accepted, edits: ["b": "text"])?.id == "b")
+        #expect(acceptedDraftBeingEdited(accepted, edits: ["c": "text"]) == nil)
+    }
+
+    @Test func draftsAreReadAgainOnANewKeyOrAfterAFailure() {
+        #expect(draftsNeedReading(key: "h:", lastKey: nil, failed: false))
+        #expect(draftsNeedReading(key: "h:r1", lastKey: "h:", failed: false))
+        #expect(draftsNeedReading(key: "h:", lastKey: "h:", failed: true))
+        #expect(!draftsNeedReading(key: "h:", lastKey: "h:", failed: false))
     }
 
     @Test func theBarCountsEveryFileAndListsStaleOnes() {
@@ -53,7 +88,7 @@ private let draftJSON = #"""
             draft("f", status: "dropped", stale: true),
         ], headSha: head)
         #expect(summary.open == 1)
-        #expect(summary.accepted == 1)
+        #expect(summary.accepted.map(\.id) == ["b"])
         #expect(summary.stale.map(\.id) == ["e"])
         #expect(!summary.isEmpty)
         #expect(ReviewDraftSummary([draft("c", status: "posted")], headSha: head).isEmpty)
@@ -80,6 +115,7 @@ private let draftJSON = #"""
         #expect(postDraftsLabel(2, github: true) == "Post 2 as one review")
         #expect(postDraftsLabel(1, github: false) == "Post 1 comment")
         #expect(postDraftsLabel(2, github: false) == "Post 2 comments")
+        #expect(partlyPostedMessage(1, error: "Azure said no") == "1 posted, then: Azure said no")
         #expect(postedDraftsNotice(1) == "Posted 1 comment.")
         #expect(draft("a", edited: "mine").text == "mine")
         #expect(draft("a").text == "body")
@@ -115,7 +151,10 @@ private let draftJSON = #"""
         let (c, id) = client(201, #"{"posted":2}"#)
         let result = try await c.postReviewDrafts(workspaceId: "w", prId: "p", summary: " \n", seen: SeenCommits(headSha: sha))
         #expect(result == PostedDrafts(posted: 2, error: nil))
-        #expect(try last(id).body == .object(["headSha": .string(sha)]))
+        let sent = try last(id)
+        #expect(sent.method == "POST")
+        #expect(sent.path == "/api/sidecar/api/review-workspaces/w/prs/p/drafts/post")
+        #expect(sent.body == .object(["headSha": .string(sha)]))
         _ = try await c.postReviewDrafts(workspaceId: "w", prId: "p", summary: "Hi", seen: SeenCommits())
         #expect(try last(id).body == .object(["summary": .string("Hi")]))
     }
