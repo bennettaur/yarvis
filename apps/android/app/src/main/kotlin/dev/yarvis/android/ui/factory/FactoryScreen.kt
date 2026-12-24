@@ -82,7 +82,15 @@ fun FactoryScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                requestCards("board", shown, onPage = shown, inputs, viewModel.answerer, serverUrl)
+                requestCards(
+                    "board",
+                    shown,
+                    onPage = shown,
+                    pageErrors = state.loadErrorLines + listOfNotNull(state.actionError),
+                    inputs,
+                    viewModel.answerer,
+                    serverUrl,
+                )
                 item(key = "header") { FactoryHeader(state, viewModel) }
                 item(key = "form") { QueueFormFields(state, viewModel) }
                 if (state.loading) {

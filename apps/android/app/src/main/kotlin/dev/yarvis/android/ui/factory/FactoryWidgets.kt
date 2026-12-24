@@ -106,17 +106,18 @@ internal fun <T> Choice(label: String, choices: List<T>, chosen: T?, name: (T) -
     }
 }
 
-/** [requests] with their answers, under a heading. [onPage] is every request the page shows, in all its sections. */
+/** [requests] with their answers, under a heading. [onPage] is every request the page shows, in all its sections, and [pageErrors] what [PageErrors] shows above them. */
 internal fun LazyListScope.requestCards(
     section: String,
     requests: List<ShownRequest>,
     onPage: List<ShownRequest>,
+    pageErrors: List<String>,
     inputs: Map<String, RequestInput>,
     answerer: RequestAnswerer,
     serverUrl: String,
 ) {
     if (requests.isEmpty()) return
-    val armingKey = armingKey(onPage)
+    val armingKey = armingKey(onPage, pageErrors, inputs)
     item(key = "requests:$section") { Heading("Waiting on you (${requests.size})") }
     items(requests, key = { "request:${it.request.id}" }) { shown ->
         val id = shown.request.id

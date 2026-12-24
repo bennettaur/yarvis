@@ -70,16 +70,30 @@ class RequestRulesTest {
     fun `the buttons wait again when a request comes or goes, or its body or commit changes`() {
         val approve = ShownRequest(request("a", purpose = "approve_pr").copy(body = "PR #4"), commit = "abc")
         val gate = ShownRequest(request("g", purpose = "gate"))
-        val key = armingKey(listOf(approve, gate))
+        val key = armingKey(listOf(approve, gate), emptyList(), emptyMap())
 
-        assertEquals(key, armingKey(listOf(approve.copy(), gate.copy())))
+        assertEquals(key, armingKey(listOf(approve.copy(), gate.copy()), emptyList(), emptyMap()))
         val changed = listOf(
             listOf(approve),
             listOf(gate, approve),
             listOf(approve.copy(request = approve.request.copy(body = "Approved on GitHub\n\nPR #4")), gate),
             listOf(approve.copy(commit = "def"), gate),
         )
-        for (shown in changed) assertNotEquals(key, armingKey(shown))
+        for (shown in changed) assertNotEquals(key, armingKey(shown, emptyList(), emptyMap()))
+    }
+
+    @Test
+    fun `the buttons wait again when an error comes or goes, but not while the user types`() {
+        val shown = listOf(ShownRequest(request("a")), ShownRequest(request("g")))
+        fun key(pageErrors: List<String> = emptyList(), input: RequestInput = RequestInput()) =
+            armingKey(shown, pageErrors, mapOf("a" to input))
+
+        assertNotEquals(key(), key(listOf("Couldn't load runs: offline")))
+        assertNotEquals(key(listOf("Couldn't load runs: offline")), key(listOf("Couldn't load runs: timeout")))
+        assertNotEquals(key(), key(input = RequestInput(error = "the run is paused")))
+        assertNotEquals(key(), key(input = RequestInput(needsSignature = true)))
+        assertEquals(key(), key(input = RequestInput(text = "use v2")))
+        assertEquals(key(), armingKey(shown, emptyList(), emptyMap()))
     }
 
     @Test

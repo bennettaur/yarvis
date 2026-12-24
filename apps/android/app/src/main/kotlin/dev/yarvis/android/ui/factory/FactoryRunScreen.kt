@@ -85,8 +85,10 @@ private fun LazyListScope.runPage(
     val open = openRequests(detail)
     val shown = open.map { shownRequest(it, run) }
 
+    val pageErrors = listOfNotNull(state.loadError, state.actionError)
+
     fun requests(section: String, belongs: (FactoryRequest) -> Boolean) =
-        requestCards(section, shown.filter { belongs(it.request) }, onPage = shown, inputs, viewModel.answerer, serverUrl)
+        requestCards(section, shown.filter { belongs(it.request) }, onPage = shown, pageErrors, inputs, viewModel.answerer, serverUrl)
 
     fun steps(section: String, steps: List<FactoryStep>) {
         if (steps.isEmpty()) return

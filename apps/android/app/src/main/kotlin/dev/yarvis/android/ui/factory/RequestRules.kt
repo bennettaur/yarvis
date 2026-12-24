@@ -28,11 +28,14 @@ data class ShownRequest(val request: FactoryRequest, val commit: String? = null)
 fun shownRequest(request: FactoryRequest, run: FactoryRun?) = ShownRequest(request, commitToApprove(request, run))
 
 /**
- * Changes whenever anything a page's request cards show does. The server can
- * add to an open request's body, which moves the buttons as much as a request
- * coming or going.
+ * Changes whenever something that can move a page's answer buttons does: a
+ * request coming, going or changing (the server can add to an open one's
+ * body), an error above the list, or a message on a card.
  */
-fun armingKey(shown: List<ShownRequest>): String = shown.joinToString("\n")
+fun armingKey(shown: List<ShownRequest>, pageErrors: List<String>, inputs: Map<String, RequestInput>): String {
+    val messages = shown.map { inputs[it.request.id] }.map { it?.error to (it?.needsSignature == true) }
+    return listOf(shown, pageErrors, messages).joinToString("\n")
+}
 
 fun isQuestion(request: FactoryRequest): Boolean = request.kind == "question"
 
