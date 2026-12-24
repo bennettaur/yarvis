@@ -564,28 +564,27 @@ export default function FactoryLinesSection() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const adopt = useCallback((next: Settings) => {
-    setSettings(next);
-    setDraft(next.factoryLines ?? []);
-    setWarningDraft(next.factoryInFlightWarning?.toString() ?? "");
-  }, []);
-
   useEffect(() => {
     Promise.all([getSettings(), listRepos()])
       .then(([s, r]) => {
-        adopt(s);
+        setSettings(s);
+        setDraft(s.factoryLines ?? []);
+        setWarningDraft(s.factoryInFlightWarning?.toString() ?? "");
         setRepos(r);
       })
       .catch((e) => setError(errorText(e)));
-  }, [adopt]);
+  }, []);
 
+  /** `adopt` takes on only what was saved, so unsaved edits to the rest stay. */
   const save = useCallback(
-    async (action: () => Promise<Settings>, message: string) => {
+    async (action: () => Promise<Settings>, adopt: (next: Settings) => void, message: string) => {
       setError(null);
       setNotice(null);
       setBusy(true);
       try {
-        adopt(await action());
+        const next = await action();
+        setSettings(next);
+        adopt(next);
         // The Factory page shows the lines and the threshold from its cache.
         invalidate(FACTORY_CACHE_KEYS.settings);
         setNotice(message);
@@ -595,8 +594,28 @@ export default function FactoryLinesSection() {
         setBusy(false);
       }
     },
-    [adopt],
+    [],
   );
+
+  const saveLines = () =>
+    save(
+      () => setFactoryLines(draft),
+      // Lines edited while the save ran stay as edited.
+      (next) => setDraft((now) => (now === draft ? (next.factoryLines ?? []) : now)),
+      "Lines saved.",
+    );
+
+  const saveWarning = () => {
+    const typed = warningDraft.trim();
+    return save(
+      () => setFactoryInFlightWarning(typed ? Number(typed) : null),
+      (next) =>
+        setWarningDraft((now) =>
+          now === warningDraft ? (next.factoryInFlightWarning?.toString() ?? "") : now,
+        ),
+      "Warning saved.",
+    );
+  };
 
   const edit = (index: number, next: FactoryLine) => {
     setNotice(null);
@@ -612,7 +631,6 @@ export default function FactoryLinesSection() {
     return error ? <p className="text-sm text-red-400">{error}</p> : null;
   }
   const harnesses = harnessChoices(settings);
-  const trimmedWarning = warningDraft.trim();
 
   return (
     <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
@@ -652,7 +670,7 @@ export default function FactoryLinesSection() {
         <button
           type="button"
           disabled={busy}
-          onClick={() => void save(() => setFactoryLines(draft), "Lines saved.")}
+          onClick={() => void saveLines()}
           className="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
         >
           {busy ? "Saving…" : "Save lines"}
@@ -679,12 +697,7 @@ export default function FactoryLinesSection() {
         <button
           type="button"
           disabled={busy}
-          onClick={() =>
-            void save(
-              () => setFactoryInFlightWarning(trimmedWarning ? Number(trimmedWarning) : null),
-              "Warning saved.",
-            )
-          }
+          onClick={() => void saveWarning()}
           className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
         >
           Save warning

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   enqueueFactoryRun,
   FACTORY_CACHE_KEYS,
@@ -51,10 +51,17 @@ function ConfigNumber({
   onSave: (value: number) => Promise<unknown>;
 }) {
   const [draft, setDraft] = useState(String(value));
-  useEffect(() => setDraft(String(value)), [value]);
+  const shown = useRef(value);
+  // A number being typed stays when a reload brings a different saved one.
+  useEffect(() => {
+    const previous = String(shown.current);
+    shown.current = value;
+    setDraft((typed) => (typed === previous ? String(value) : typed));
+  }, [value]);
   const commit = () => {
     const next = Number(draft);
     if (Number.isInteger(next) && next >= min && next <= max && next !== value) {
+      setDraft(String(next));
       void onSave(next);
     } else {
       setDraft(String(value));
