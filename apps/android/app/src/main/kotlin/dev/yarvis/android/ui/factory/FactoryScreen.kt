@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,6 +57,7 @@ fun FactoryScreen(
     viewModel: FactoryViewModel,
     serverUrl: String,
     onOpenRun: (runId: String) -> Unit,
+    onOpenShaping: (runId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -63,6 +65,13 @@ fun FactoryScreen(
     LifecycleResumeEffect(viewModel) {
         viewModel.resume()
         onPauseOrDispose { viewModel.pause() }
+    }
+    val startedShaping by viewModel.startedShaping.collectAsStateWithLifecycle()
+    LaunchedEffect(startedShaping) {
+        startedShaping?.let {
+            viewModel.shapingOpened()
+            onOpenShaping(it)
+        }
     }
     Column(modifier.fillMaxSize().imePadding()) {
         PageErrors(state.loadErrorLines, state.actionError, onDismiss = viewModel::dismissActionError)
@@ -72,9 +81,9 @@ fun FactoryScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                requests(state, inputs, viewModel.answerer, serverUrl)
                 item(key = "header") { FactoryHeader(state, viewModel) }
                 item(key = "form") { QueueFormFields(state, viewModel) }
-                requests(state, inputs, viewModel.answerer, serverUrl)
                 if (state.loading) {
                     item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp)) }
                 } else if (state.runs?.isEmpty() == true) {
@@ -82,6 +91,7 @@ fun FactoryScreen(
                 }
                 board(state, viewModel, onOpenRun)
                 if (state.skips.isNotEmpty()) item(key = "skips") { FeedSkips(state) }
+                shaping(state, viewModel, onOpenShaping)
             }
         }
     }

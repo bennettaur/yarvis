@@ -10,6 +10,8 @@ import dev.yarvis.android.api.FactoryRequest
 import dev.yarvis.android.api.FactoryRun
 import dev.yarvis.android.api.FactorySettings
 import dev.yarvis.android.api.Repo
+import dev.yarvis.android.api.ShapingApi
+import dev.yarvis.android.api.ShapingRun
 import dev.yarvis.android.api.WorkspacesApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -25,6 +27,7 @@ import kotlinx.coroutines.launch
 enum class FactoryPart(val label: String) {
     Runs("runs"),
     Requests("requests"),
+    Shaping("shaping runs"),
     Settings("the factory lines"),
     Repos("repos"),
     Config("the factory's settings"),
@@ -36,15 +39,17 @@ data class FactoryState(
     val runs: List<FactoryRun>? = null,
     /** The open requests from every run, oldest first. */
     val requests: List<FactoryRequest> = emptyList(),
+    val shaping: List<ShapingRun> = emptyList(),
     val settings: FactorySettings? = null,
     val repos: List<Repo> = emptyList(),
     val config: FactoryConfig? = null,
     val skips: List<FactoryFeedSkip> = emptyList(),
     val refreshing: Boolean = false,
     val loadErrors: Map<FactoryPart, String> = emptyMap(),
-    /** Why queueing, moving, answering or saving failed. It stays until the user dismisses it or acts again. */
+    /** Why queueing, moving, answering, saving or starting to shape failed. It stays until the user dismisses it or acts again. */
     val actionError: String? = null,
     val form: QueueForm = QueueForm(),
+    val shapingForm: ShapingForm = ShapingForm(),
     /** The time limit while the user edits it; null shows the saved one. */
     val timeLimitDraft: String? = null,
     val busy: Boolean = false,
@@ -61,10 +66,18 @@ data class FactoryState(
         }
 }
 
-/** The Factory page: the queue form, the requests waiting on the user, and the board. */
-class FactoryViewModel(private val api: FactoryApi, private val workspaces: WorkspacesApi) : ViewModel() {
+/** The Factory page: the queue form, the requests waiting on the user, the board and the shaping runs. */
+class FactoryViewModel(
+    private val api: FactoryApi,
+    private val shaping: ShapingApi,
+    private val workspaces: WorkspacesApi,
+) : ViewModel() {
     private val _state = MutableStateFlow(FactoryState())
     val state: StateFlow<FactoryState> = _state.asStateFlow()
+
+    /** A shaping run that was just started, for the screen to open. */
+    private val _startedShaping = MutableStateFlow<String?>(null)
+    val startedShaping: StateFlow<String?> = _startedShaping.asStateFlow()
 
     val answerer = RequestAnswerer(
         api,
@@ -124,6 +137,7 @@ class FactoryViewModel(private val api: FactoryApi, private val workspaces: Work
         board = viewModelScope.launch {
             launch { load(FactoryPart.Runs, api::factoryRuns) { state, runs -> state.copy(runs = runs) } }
             launch { load(FactoryPart.Requests, api::factoryRequests) { state, requests -> state.copy(requests = requests) } }
+            launch { load(FactoryPart.Shaping, shaping::shapingRuns) { state, runs -> state.copy(shaping = runs) } }
         }
     }
 
@@ -170,6 +184,22 @@ class FactoryViewModel(private val api: FactoryApi, private val workspaces: Work
             _state.update { if (it.form == current.form) it.copy(form = it.form.cleared()) else it }
             reloadBoard()
         }
+    }
+
+    fun editShapingForm(edit: (ShapingForm) -> ShapingForm) = _state.update { it.copy(shapingForm = edit(it.shapingForm)) }
+
+    fun startShaping() {
+        val form = _state.value.shapingForm
+        val new = form.toSend() ?: return
+        act("Couldn't start shaping") {
+            val run = shaping.startShapingRun(new)
+            _state.update { if (it.shapingForm == form) it.copy(shapingForm = ShapingForm(form.kind)) else it }
+            _startedShaping.value = run.id
+        }
+    }
+
+    fun shapingOpened() {
+        _startedShaping.value = null
     }
 
     fun move(run: FactoryRun, up: Boolean) = act("Couldn't move the run") {

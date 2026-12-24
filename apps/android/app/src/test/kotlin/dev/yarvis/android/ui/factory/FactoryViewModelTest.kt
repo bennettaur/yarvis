@@ -29,15 +29,16 @@ class FactoryViewModelTest {
         requests = listOf(request("q1"))
         settings = FactorySettings(listOf(line("main", repos = listOf("r1"))))
     }
+    private val shaping = FakeShapingApi().apply { runs = listOf(shapingRun()) }
     private val workspaces = FakeWorkspacesApi().apply { repos = listOf(repo("r1")) }
 
-    private fun loaded() = FactoryViewModel(api, workspaces).also { it.refresh() }
+    private fun loaded() = FactoryViewModel(api, shaping, workspaces).also { it.refresh() }
 
     private val FactoryViewModel.now get() = state.value
 
     @Test
     fun `it loads every part, and the skips only when a line has a feeder`() = runTest {
-        val vm = FactoryViewModel(api, workspaces)
+        val vm = FactoryViewModel(api, shaping, workspaces)
         assertTrue(vm.now.loading)
         vm.refresh()
 
@@ -88,7 +89,7 @@ class FactoryViewModelTest {
 
     @Test
     fun `it re-reads runs and requests every ten seconds until the page is left`() = runTest {
-        val vm = FactoryViewModel(api, workspaces)
+        val vm = FactoryViewModel(api, shaping, workspaces)
         vm.resume()
         advanceTimeBy(20_001)
         assertEquals(3, api.reads.count { it == "runs" })
@@ -102,7 +103,7 @@ class FactoryViewModelTest {
 
     @Test
     fun `the timer waits for a slow answer rather than starting over`() = runTest {
-        val vm = FactoryViewModel(api, workspaces)
+        val vm = FactoryViewModel(api, shaping, workspaces)
         val gate = CompletableDeferred<Unit>()
         api.gates["runs"] = gate
         vm.resume()
@@ -204,5 +205,22 @@ class FactoryViewModelTest {
         assertEquals(REQUEST_GONE, vm.now.actionError)
         assertEquals(emptyList<Any>(), vm.now.requests)
         assertEquals(emptyList<String>(), api.writes)
+    }
+
+    @Test
+    fun `starting to shape clears the form and opens the run`() = runTest {
+        val vm = loaded()
+        assertEquals(listOf("s1"), vm.now.shaping.map { it.id })
+        vm.startShaping()
+        assertEquals(emptyList<String>(), shaping.writes)
+
+        vm.editShapingForm { it.copy(kind = ShapingKind.Feature, title = "Refunds", pitch = "Money back") }
+        vm.startShaping()
+
+        assertEquals(1, shaping.writes.size)
+        assertEquals("started", vm.startedShaping.value)
+        assertEquals(ShapingForm(ShapingKind.Feature), vm.now.shapingForm)
+        vm.shapingOpened()
+        assertNull(vm.startedShaping.value)
     }
 }

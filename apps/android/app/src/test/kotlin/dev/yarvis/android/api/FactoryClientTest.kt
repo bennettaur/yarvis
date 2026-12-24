@@ -175,4 +175,64 @@ class FactoryClientTest {
         assertEquals("/api/sidecar/api/factory/requests", server.next().url.encodedPath)
         assertEquals("/api/sidecar/api/factory/feed-skips", server.next().url.encodedPath)
     }
+
+    private val shapingJson = """{"id":"s1","kind":"pitch","title":"Refunds","pitch":"Money back","status":"active","workspaceId":"w1",
+        "workspaceStatus":"active","workspaceError":null,"createdAt":"2026-12-13T10:00:00Z","finishedAt":null}"""
+
+    @Test
+    fun `shaping runs are listed, started, read, saved and finished`() = runTest {
+        server.enqueue(json(200, """{"runs":[$shapingJson]}"""))
+        server.enqueue(json(200, """{"run":$shapingJson}"""))
+        server.enqueue(
+            json(200, """{"run":$shapingJson,"doc":{"content":"# Doc","hash":"h1","problem":null},"builds":[{"id":"f1","repo":"acme/api","status":"pr_open"}]}"""),
+        )
+        server.enqueue(json(200, """{"hash":"h2"}"""))
+        server.enqueue(json(200, """{"ok":true}"""))
+
+        assertEquals("Refunds", client.shapingRuns().single().title)
+        assertEquals("s1", client.startShapingRun(NewShapingRun("pitch", "Refunds", "Money back")).id)
+        val detail = client.shapingRun("s/1")
+        assertEquals(ShapingDoc("# Doc", "h1"), detail.doc)
+        assertEquals(PlanBuild("f1", "acme/api", "pr_open"), detail.builds.single())
+        assertEquals("h2", client.saveShapingDoc("s1", "# New", "h1"))
+        client.finishShapingRun("s1")
+
+        val requests = List(5) { server.next() }
+        val base = "/api/sidecar/api/factory/shaping"
+        assertEquals(
+            listOf("GET $base", "POST $base", "GET $base/s%2F1", "PUT $base/s1/doc", "POST $base/s1/finish"),
+            requests.map { "${it.method} ${it.url.encodedPath}" },
+        )
+        assertJson("""{"kind":"pitch","title":"Refunds","pitch":"Money back"}""", requests[1].text)
+        assertJson("""{"content":"# New","hash":"h1"}""", requests[3].text)
+    }
+
+    @Test
+    fun `a plan is accepted under its hash, after a code when the server wants one`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """{"hash":"h1","doc":"# Doc","title":"Refunds","repos":[{"cloneUrl":"u","criteria":["a"],"buildAndTest":"b","tooling":"t","registered":null}],
+                    "lines":[{"id":"default","name":"Default","repos":null}],"problem":null}""",
+            ),
+        )
+        server.enqueue(json(403, """{"error":"reauth_required"}"""))
+        server.enqueue(json(200, """{"verifiedAt":1,"validUntil":2}"""))
+        server.enqueue(json(200, """{"builds":[]}"""))
+
+        val plan = client.shapingPlan("s1")
+        assertEquals(PlanLine("default", "Default", null), plan.lines.single())
+        client.acceptShapingPlan("s1", AcceptedPlan("h1", "Refunds", "default", listOf(AcceptedRepo("u", listOf("a"), "b", ""))))
+
+        assertEquals("/api/sidecar/api/factory/shaping/s1/plan", server.next().url.encodedPath)
+        val accept = server.next()
+        assertEquals("/api/sidecar/api/factory/shaping/s1/accept", accept.url.encodedPath)
+        assertJson(
+            """{"hash":"h1","title":"Refunds","lineId":"default","repos":[{"cloneUrl":"u","criteria":["a"],"buildAndTest":"b","tooling":""}]}""",
+            accept.text,
+        )
+        assertEquals("/api/auth/reverify", server.next().url.encodedPath)
+        assertEquals(accept.text, server.next().text)
+        assertEquals(1, codesAsked)
+    }
 }

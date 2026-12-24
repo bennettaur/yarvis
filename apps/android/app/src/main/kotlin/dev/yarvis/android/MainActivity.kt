@@ -84,6 +84,10 @@ import dev.yarvis.android.ui.factory.FactoryRunScreen
 import dev.yarvis.android.ui.factory.FactoryRunViewModel
 import dev.yarvis.android.ui.factory.FactoryScreen
 import dev.yarvis.android.ui.factory.FactoryViewModel
+import dev.yarvis.android.ui.factory.PlanReviewScreen
+import dev.yarvis.android.ui.factory.PlanReviewViewModel
+import dev.yarvis.android.ui.factory.ShapingRunScreen
+import dev.yarvis.android.ui.factory.ShapingRunViewModel
 import dev.yarvis.android.ui.more.MoreScreen
 import dev.yarvis.android.ui.signin.SignInScreen
 import dev.yarvis.android.ui.signin.SignInViewModel
@@ -208,6 +212,13 @@ internal sealed interface Route {
 
     @Serializable
     data class FactoryRun(val id: String) : Route
+
+    @Serializable
+    data class ShapingRun(val id: String) : Route
+
+    /** The plan a shaping run wrote, over that run's page. */
+    @Serializable
+    data class PlanReview(val runId: String) : Route
 
     @Serializable
     data object TerminalSessions : Route
@@ -484,12 +495,31 @@ private fun RouteContent(
             TasksScreen(vm, onNewWorkspace = { task, startWork -> navigate { it.openNewWorkspace(task, startWork) } })
         }
         Route.Factory -> {
-            val vm = viewModel(key = "factory:${session.id}") { FactoryViewModel(session.client, session.client) }
+            val vm = viewModel(key = "factory:${session.id}") { FactoryViewModel(session.client, session.client, session.client) }
             FactoryScreen(
                 vm,
                 serverUrl = session.serverUrl.toString(),
                 onOpenRun = { id -> navigate { it.push(Route.FactoryRun(id)) } },
+                onOpenShaping = { id -> navigate { it.push(Route.ShapingRun(id)) } },
             )
+        }
+        is Route.ShapingRun -> {
+            val vm = viewModel(key = "shaping-run:${session.id}:${top.id}") {
+                ShapingRunViewModel(session.client, session.client, top.id)
+            }
+            ShapingRunScreen(
+                vm,
+                onOpenTerminal = openTerminal,
+                onOpenWorkspace = { id -> navigate { it.push(Route.Workspace(id, "Workspace")) } },
+                onOpenBuild = { id -> navigate { it.push(Route.FactoryRun(id)) } },
+                onReviewPlan = { navigate { it.push(Route.PlanReview(top.id)) } },
+            )
+        }
+        is Route.PlanReview -> {
+            val vm = viewModel(key = "plan-review:${session.id}:${top.runId}") { PlanReviewViewModel(session.client, top.runId) }
+            // Leaves only this screen: the reply may land after the user has gone elsewhere.
+            val close = { navigate { if (it.top == top) it.pop() else it } }
+            PlanReviewScreen(vm, onAccepted = close, onBack = close)
         }
         is Route.FactoryRun -> {
             val vm = viewModel(key = "factory-run:${session.id}:${top.id}") {
@@ -534,6 +564,8 @@ private fun title(route: Route): String = when (route) {
     Route.Tasks -> "Tasks"
     Route.Factory -> "Factory"
     is Route.FactoryRun -> "Factory run"
+    is Route.ShapingRun -> "Shaping"
+    is Route.PlanReview -> "Review the plan"
     Route.TerminalSessions -> "Terminal"
     is Route.Terminal -> route.title
     Route.Attention -> "Attention"

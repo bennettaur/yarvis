@@ -85,7 +85,7 @@ class YarvisClient(
     /** For the SSE streams and terminal sockets, which need no read timeout. */
     private val streamHttp: OkHttpClient = http,
     private val codePrompt: CodePrompt,
-) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, FactoryApi {
+) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, FactoryApi, ShapingApi {
     private val rest = Rest(baseUrl, http, token)
 
     /**
@@ -400,6 +400,28 @@ class YarvisClient(
     override suspend fun factoryFeedSkips(): List<FactoryFeedSkip> =
         rest.get("$FACTORY/feed-skips", FactoryFeedSkipList.serializer()).skips
 
+    override suspend fun shapingRuns(): List<ShapingRun> = rest.get(SHAPING, ShapingRunList.serializer()).runs
+
+    override suspend fun startShapingRun(new: NewShapingRun): ShapingRun =
+        rest.post(SHAPING, new, NewShapingRun.serializer(), ShapingStarted.serializer()).run
+
+    override suspend fun shapingRun(id: String): ShapingDetail = rest.get(shapingPath(id), ShapingDetail.serializer())
+
+    override suspend fun saveShapingDoc(id: String, content: String, hash: String): String =
+        rest.put("${shapingPath(id)}/doc", ShapingDocSave(content, hash), ShapingDocSave.serializer(), ShapingDocSaved.serializer()).hash
+
+    override suspend fun finishShapingRun(id: String) {
+        rest.postEmpty("${shapingPath(id)}/finish")
+    }
+
+    override suspend fun shapingPlan(id: String): PlanReview = rest.get("${shapingPath(id)}/plan", PlanReview.serializer())
+
+    override suspend fun acceptShapingPlan(id: String, plan: AcceptedPlan) {
+        withFreshAuth { rest.post("${shapingPath(id)}/accept", plan, AcceptedPlan.serializer(), Unit.serializer()) }
+    }
+
+    private fun shapingPath(id: String) = "$SHAPING/${encode(id)}"
+
     private fun factoryRunPath(id: String) = "$FACTORY/runs/${encode(id)}"
 
     // ---- terminals ----
@@ -429,6 +451,7 @@ class YarvisClient(
     private companion object {
         const val SIDECAR = "api/sidecar/api"
         const val FACTORY = "$SIDECAR/factory"
+        const val SHAPING = "$FACTORY/shaping"
         const val MAX_CODE_ATTEMPTS = 3
 
         /**

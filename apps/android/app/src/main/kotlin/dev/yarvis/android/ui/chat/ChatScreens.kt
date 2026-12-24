@@ -429,11 +429,11 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
 private const val ARGS_PREVIEW_CHARS = 600
 
 /**
- * Replies are model-written, so their links may open only as web pages, never
+ * For model-written markdown, whose links may open only as web pages, never
  * as another app's deep link or an intent: URI.
  */
 @Composable
-private fun WebLinksOnly(content: @Composable () -> Unit) {
+internal fun WebLinksOnly(content: @Composable () -> Unit) {
     val system = LocalUriHandler.current
     val handler = remember(system) {
         object : UriHandler {
