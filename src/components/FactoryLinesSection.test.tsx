@@ -177,6 +177,46 @@ describe("FactoryLinesSection", () => {
     unmount();
   });
 
+  const field = (host: HTMLElement, label: string) => {
+    const found = host.querySelector<HTMLInputElement>(`[aria-label='${label}']`);
+    if (!found) throw new Error(`no ${label}`);
+    return found;
+  };
+
+  it("keeps unsaved lines when the warning is saved, and the other way round", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[aria-label='Line name']") !== null, "the line");
+    type(field(host, "Line name"), "Renamed");
+    type(field(host, "In-flight warning"), "4");
+    await waitFor(() => field(host, "In-flight warning").value === "4", "the typed warning");
+    button(host, "Save warning").click();
+    await waitFor(() => host.textContent?.includes("Warning saved.") ?? false, "the save");
+    expect(stored.factoryInFlightWarning).toBe(4);
+    expect(field(host, "Line name").value).toBe("Renamed");
+
+    type(field(host, "In-flight warning"), "5");
+    await waitFor(() => field(host, "In-flight warning").value === "5", "the new warning");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the lines' save");
+    expect(stored.factoryLines?.[0]?.name).toBe("Renamed");
+    expect(field(host, "In-flight warning").value).toBe("5");
+    unmount();
+  });
+
+  it("keeps a line edited while its save is running", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[aria-label='Line name']") !== null, "the line");
+    type(field(host, "Line name"), "First");
+    await waitFor(() => field(host, "Line name").value === "First", "the typed name");
+    button(host, "Save lines").click();
+    // Typed in the same tick as the click, so before the save can answer.
+    type(field(host, "Line name"), "Second");
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    expect(stored.factoryLines?.[0]?.name).toBe("First");
+    expect(field(host, "Line name").value).toBe("Second");
+    unmount();
+  });
+
   it("sends a container builder's model calls to a local server when the line says so", async () => {
     const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
     const credential = () =>

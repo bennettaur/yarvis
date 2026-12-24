@@ -2,6 +2,8 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement, useState } from "react";
 import {
   ENDS_ONE_REPO,
+  FACTORY_CACHE_KEYS,
+  type FactoryConfig,
   type FactoryEvent,
   type FactoryFeedSkip,
   type FactoryRequest,
@@ -14,7 +16,7 @@ import {
 } from "../../lib/factory";
 import type { ShapingRun } from "../../lib/factoryShaping";
 import type { Repo } from "../../lib/repos";
-import { clearResourceCache } from "../../lib/resourceCache";
+import { clearResourceCache, invalidate } from "../../lib/resourceCache";
 import type { FactoryLine } from "../../lib/settings";
 import { resetCore, stubCore } from "../../test/coreApi";
 import { mountForInteraction, waitFor } from "../../test/render";
@@ -134,6 +136,7 @@ let requests: FactoryRequest[] = [];
 let events: FactoryEvent[] = [];
 const posts: { path: string; body: unknown }[] = [];
 let runsReads = 0;
+let config: FactoryConfig = { paused: false, buildTimeoutMinutes: 120 };
 /** When set, answering fails with this status. */
 let answerStatus: number | null = null;
 let unreadNoteIds: string[] = [];
@@ -197,7 +200,7 @@ stubSidecarApi({
       feedSkipReads += 1;
       return json({ skips: feedSkips });
     }
-    if (path === "/api/factory/config") return json({ paused: false, buildTimeoutMinutes: 120 });
+    if (path === "/api/factory/config") return json(config);
     const detail = path.match(/^\/api\/factory\/runs\/([^/]+)$/);
     if (detail) {
       const found = runs.find((r) => r.id === detail[1]);
@@ -228,6 +231,7 @@ afterAll(() => {
 beforeEach(() => {
   clearResourceCache();
   shapingRuns = [];
+  config = { paused: false, buildTimeoutMinutes: 120 };
   posts.length = 0;
   lines = [line({})];
   warningAt = null;
@@ -1260,6 +1264,65 @@ describe("FactoryPanel", () => {
       choice: "Answer and refine again",
       answer: "It is the devices page",
     });
+    unmount();
+  });
+
+  it("keeps a time limit being typed when a reload brings another saved one", async () => {
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const limit = () =>
+      [...host.querySelectorAll("label")]
+        .find((l) => l.textContent?.includes("Time limit (min)"))
+        ?.querySelector("input");
+    await waitFor(() => limit()?.value === "120", "the saved limit");
+
+    config = { paused: false, buildTimeoutMinutes: 90 };
+    invalidate(FACTORY_CACHE_KEYS.config);
+    await waitFor(() => limit()?.value === "90", "the new saved limit");
+
+    const input = limit();
+    if (!input) throw new Error("no time limit");
+    await typeInto(input, "45");
+    // Paused as well, so the page shows when the reload has landed.
+    config = { paused: true, buildTimeoutMinutes: 60 };
+    invalidate(FACTORY_CACHE_KEYS.config);
+    await waitFor(() => host.textContent?.includes("Resume factory") ?? false, "the reload");
+    expect(limit()).toBe(input);
+    expect(input.value).toBe("45");
+    unmount();
+  });
+
+  it("writes out what a request's text hides, and warns of it", async () => {
+    runs = [];
+    requests = [
+      request({
+        sourceTitle: "Fix\u200D it",
+        body: "Keep\u200B it? <!-- psst -->",
+        purpose: "gate",
+        checkerNotes: "Fine\u202E",
+        options: [{ label: "Keep\u2060 it", recommended: false }],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("Keep⟦U+200B⟧ it? <!-- psst -->") ?? false,
+      "the body",
+    );
+    expect(host.textContent).toContain("Fix⟦U+200D⟧ it");
+    expect(host.textContent).toContain("Fine⟦U+202E⟧");
+    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toContain(
+      "Keep⟦U+2060⟧ it",
+    );
+    const one = "This has 1 invisible or direction-changing character(s)";
+    expect([...host.querySelectorAll("[role=alert]")].map((a) => a.textContent)).toEqual([
+      `${one}.`,
+      `${one}, 1 HTML comment(s).`,
+      `${one}.`,
+      `${one}.`,
+    ]);
     unmount();
   });
 

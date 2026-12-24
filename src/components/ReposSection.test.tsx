@@ -202,6 +202,53 @@ describe("ReposSection signed approvals", () => {
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
     expect(order).toEqual(["identity: app"]);
   });
+
+  /** An open form whose repo's setting was changed elsewhere, after a failed
+   *  save re-read the list. The next save goes through. */
+  async function formOpenedBefore(change: { from: boolean; to: boolean }) {
+    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: change.from };
+    stubReposApi({
+      updateRepo: async () => {
+        listed = { ...listed, requireSignedApproval: change.to };
+        throw new Error("update repo failed");
+      },
+    });
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => signedBox(host)?.checked === change.from, "the edit form");
+    button(host, "Save")?.click();
+    await waitFor(() => host.textContent?.includes("update repo failed") ?? false, "the error");
+    stubReposApi({
+      updateRepo: async (_id: string, input: UpdateRepoInput) => {
+        order.push(`identity: ${input.githubIdentity}`);
+        return REPO;
+      },
+    });
+    return host;
+  }
+
+  it("doesn't turn off a requirement turned on elsewhere while the form was open", async () => {
+    const host = await formOpenedBefore({ from: false, to: true });
+    button(host, "Save")?.click();
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(order).toEqual(["identity: app"]);
+  });
+
+  it("doesn't turn on a requirement turned off elsewhere while the form was open", async () => {
+    const host = await formOpenedBefore({ from: true, to: false });
+    button(host, "Save")?.click();
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(order).toEqual(["identity: app"]);
+  });
+
+  it("leaves a requirement the form never showed for the server to refuse", async () => {
+    const host = await formOpenedBefore({ from: false, to: true });
+    pick(host, "user");
+    await waitFor(() => !signedBox(host), "the box gone");
+    button(host, "Save")?.click();
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(order).toEqual(["identity: user"]);
+  });
 });
 
 describe("ReposSection container setup", () => {
