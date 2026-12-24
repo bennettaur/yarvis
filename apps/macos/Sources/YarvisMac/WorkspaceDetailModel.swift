@@ -636,7 +636,7 @@ final class WorkspaceDetailModel {
         return failure
     }
 
-    /// Links a GitHub or JIRA issue. Returns the failure, or nil.
+    /// Links an issue. Returns the failure, or nil.
     func linkIssue(_ input: LinkIssueInput) async -> String? {
         var failure: String?
         if await perform({ failure = $0 }, { [client = self.client, id = self.id] in
@@ -645,6 +645,11 @@ final class WorkspaceDetailModel {
             await reloadAfterChange(list: false)
         }
         return failure
+    }
+
+    /// Shows a ticket the server filed and linked.
+    func ticketLinked() async {
+        await reloadAfterChange(list: false)
     }
 
     func trackCurrentBranch(repo workspaceRepoId: String) {

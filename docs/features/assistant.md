@@ -512,7 +512,10 @@ need it turned on. When you ask, the assistant sends that workspace's latest
 few prompts and the end of the agent's reply to the low complexity tier's
 model to write the recap, with credential-shaped strings such as API keys and
 tokens removed first. The recap isn't saved as a memory. It's kept in memory
-only until the session moves on.
+only until the session moves on. **Draft ticket** in a workspace's
+[Link work dialog](workspaces.md#linking-work) makes the same recap when the
+workspace has one repo, then sends it to the medium complexity tier's model with
+the rest of what the draft is written from.
 
 ## What it asks before doing
 
@@ -797,7 +800,8 @@ The shipped specialists:
 | `project-manager` | Reconciles a project's tracked tickets against JIRA. Files new tickets only when asked. | You, via chat |
 | `activity-consolidator` | Summarizes a window of events into prose. | The background jobs |
 | `session-summarizer` | Summarizes one Claude Code transcript into work, decisions and feedback. Has no tools, on purpose. | The transcript digest |
-| `workspace-recap` | Says in a few sentences what a workspace's agent session is working on and where it got to. Has no tools, on purpose. | The assistant, when you ask about workspace activity |
+| `workspace-recap` | Says in a few sentences what a workspace's agent session is working on and where it got to. Has no tools, on purpose. | The assistant, when you ask about workspace activity, and **Draft ticket** in a workspace |
+| `ticket-drafter` | Drafts a ticket for work under way in a workspace. Has no tools, on purpose, and files nothing. | **New ticket** in a workspace's **Link work** dialog |
 | `yarvis-guide` | Answers "where is X?" and "how do I set up Y?" about Yarvis itself, from these docs. Replies with steps and links that open the right page or Settings tab. | You, via chat or **Help → Ask Yarvis** |
 | `complexity-router` | A decision specialist. Picks the low, medium or max tier for a specialist that names no model of its own. | Delegated runs and scheduled jobs, when **Pick a model tier for specialists** is on |
 | `offload-agent` | Does a task a Claude Code session [offloaded](mcp.md#offloading-tasks) to Yarvis: looks up PR, CI, workspace, ticket, memory and activity state and answers briefly. Reads only. | Claude Code sessions, through the MCP endpoint |
