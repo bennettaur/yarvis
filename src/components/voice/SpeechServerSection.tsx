@@ -8,6 +8,7 @@ import {
   registerSpeechServerProvider,
   type SpeechServerState,
   type SpeechServerStatus,
+  setSpeechServerAutoStart,
   setSpeechServerPort,
   startSpeechServer,
   stopSpeechServer,
@@ -45,8 +46,11 @@ export default function SpeechServerSection({ onProviderReady }: { onProviderRea
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   const status = server.data;
+  // A server Yarvis keeps running can crash and restart while the page is open.
   const changing =
-    status?.state === "starting" || models.data?.some((m) => m.state === "downloading");
+    status?.state === "starting" ||
+    (status?.state === "running" && status.autoStart) ||
+    models.data?.some((m) => m.state === "downloading");
 
   useEffect(() => {
     if (!changing) return;
@@ -153,6 +157,20 @@ export default function SpeechServerSection({ onProviderReady }: { onProviderRea
         </button>
       </div>
 
+      <label className="flex items-center gap-2 text-sm text-zinc-300">
+        <input
+          type="checkbox"
+          checked={status?.autoStart ?? false}
+          disabled={busy || !status}
+          onChange={(e) => {
+            const autoStart = e.target.checked;
+            void run(() => setSpeechServerAutoStart(autoStart));
+          }}
+        />
+        Start automatically with Yarvis, and restart after a crash
+      </label>
+
+      {status?.notice && <p className="text-sm text-amber-300">{status.notice}</p>}
       {status?.error && <p className="text-sm text-red-400">{status.error}</p>}
       {message && (
         <p className={`text-sm ${message.ok ? "text-emerald-400" : "text-red-400"}`}>

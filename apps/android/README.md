@@ -2,9 +2,10 @@
 
 A small native client for a Yarvis server. It does four things:
 
-- **Chat** with the assistant: the thread list, a thread's history, sending a
-  message with the reply streamed in as markdown, the tools the turn ran,
-  stopping a turn, and answering the turn's tool approvals.
+- **Chat** with the assistant: the thread list (chats idle for two weeks fold
+  under Older, and each can be deleted after a confirmation), a thread's
+  history, sending a message with the reply streamed in as markdown, the tools
+  the turn ran, stopping a turn, and answering the turn's tool approvals.
 - **Attention**: what the web UI's attention bell shows. That is Claude Code
   permission prompts, `ask_user` questions from the assistant and from coding
   agents, heads-down questions and approvals, items the assistant or the app
@@ -20,7 +21,7 @@ A small native client for a Yarvis server. It does four things:
   thread. Targets only the web opens, such as a PR or an issue, open in a
   sheet. You can approve or deny, answer a question (choices, several choices,
   or free text), or dismiss an item. New items raise a local notification,
-  except while the Attention tab is on screen, and the list scrolls to one
+  except ones the decision model kept quiet or while the Attention tab is on screen, and the list scrolls to one
   that arrives above what's on screen. A git signature can also be approved for 1, 4 or
   8 hours, or a custom number of minutes, as on the web. On every other tab,
   the oldest waiting server approval shows in a banner above the page, with
@@ -62,8 +63,8 @@ mise exec -- ./gradlew testDebugUnitTest assembleDebug lint
 
 The debug APK lands in `app/build/outputs/apk/debug/app-debug.apk`. CI runs the
 same command (the `android` job in `.github/workflows/ci.yml`) on pull requests
-that change this folder and on pushes to main. The nightly workflow runs it too
-and attaches the APK to the `nightly` release as `yarvis-android-debug.apk`.
+and pushes to main that change this folder, and every night. The nightly
+release workflow runs it too and attaches the APK to the `nightly` release as `yarvis-android-debug.apk`.
 
 ## Install on a phone
 
@@ -140,7 +141,7 @@ devices list, so you can revoke it there.
 ## Notifications and background delivery
 
 The app keeps its streams open while it's on screen and for 10 minutes after
-you leave it. In that window, a new item posts a local notification. After
+you leave it. In that window, a new item posts a local notification, unless the decision model kept it quiet. After
 that, the streams close, and Android may freeze the app anyway.
 
 Real background delivery needs push. That would take:

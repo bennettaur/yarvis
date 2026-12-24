@@ -11,26 +11,71 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::types::Json;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_forge::github::{BranchCommit, GithubClient, RevertPr};
-use yarvis_forge::types::pr::PrRef;
+use yarvis_forge::types::pr::{AllPrFiles, PrDetail, PrRef, ReviewComment};
 
 use super::detect::{reverted_pr_number, reverted_sha_of};
-use super::prompt::{InvestigationSeed, ROOT_CAUSE_FILE, RevertKind, build_investigation_prompt};
+use super::prompt::{
+    InvestigationSeed, MAX_TEXT, PrFilePatch, PrRecord, ROOT_CAUSE_FILE, RevertKind,
+    build_investigation_prompt,
+};
 use crate::AppState;
 use crate::features::attention::nav_target::{AttentionNavTarget, pr_nav_target};
 use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::work_streams::ship::{AFTER_MERGE_STAGES, stage_label};
+use crate::features::work_streams::types::WorkStreamShip;
+use crate::features::workspaces::files::read_worktree_file;
+use crate::features::workspaces::harnesses::list_agent_harnesses;
 use crate::features::workspaces::service::{
     CreateWorkspaceInput, ProvisionOptions, Repo, WorkspaceStatus, create_workspace, get_workspace,
-    provision_and_wait,
+    provision_and_wait, workspace_repo_folder,
 };
+use crate::harness::HarnessKind;
 use crate::settings::SectionUpdate;
 
 const SETTINGS_KEY: &str = "revertInvestigation";
+
+/// Claude Code tools an investigation starts without: the ones that run a
+/// command, reach outside the machine or start another agent, since its brief
+/// quotes text anyone could have written. It keeps the read tools, and Write
+/// for its findings. A write outside the workspace is left to the session's
+/// permission mode, which asks by default.
+const INVESTIGATOR_DENIED_TOOLS: [&str; 10] = [
+    "Agent",
+    "Bash",
+    "Monitor",
+    "NotebookEdit",
+    "WebFetch",
+    "WebSearch",
+    "Artifact",
+    "RemoteTrigger",
+    "SendMessage",
+    "mcp__*",
+];
+
+/// [`INVESTIGATOR_DENIED_TOOLS`], plus edits to the repo and to the session's
+/// own settings. A leading `/` is the workspace root in these rules.
+fn investigator_denied_tools(repo: &Repo) -> Result<Vec<String>, String> {
+    let folder = workspace_repo_folder(&repo.name, &repo.owner, &Default::default())?;
+    let mut denied: Vec<String> = INVESTIGATOR_DENIED_TOOLS.map(String::from).into();
+    denied.push(format!("Edit(/{folder}/**)"));
+    denied.push("Edit(/.claude/**)".into());
+    Ok(denied)
+}
+
+/// Whether the session would honor the denied tools. Only Claude Code reads
+/// them; any other harness has just the brief.
+fn default_harness_takes_denied_tools(state: &AppState) -> bool {
+    list_agent_harnesses(state)
+        .iter()
+        .any(|h| h.is_default && h.kind == HarnessKind::ClaudeCode)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,6 +161,54 @@ pub trait RevertGithub: Send + Sync {
     async fn pr_body(&self, owner: &str, repo: &str, number: i64) -> Result<String, String>;
     async fn pr_headline(&self, owner: &str, repo: &str, number: i64)
     -> Result<PrHeadline, String>;
+    async fn pr_record(&self, owner: &str, repo: &str, number: i64) -> Result<PrRecord, String>;
+}
+
+fn describe_comment(place: &str, comment: &ReviewComment) -> String {
+    format!(
+        "{} {}{place}: {}",
+        comment.created_at, comment.author, comment.body
+    )
+}
+
+fn record_of(detail: PrDetail, files: AllPrFiles) -> PrRecord {
+    let mut incomplete = files.incomplete
+        || detail.review_threads_truncated == Some(true)
+        || detail.conversation_truncated == Some(true);
+    let mut comments: Vec<(String, String)> = detail
+        .conversation
+        .iter()
+        .flatten()
+        .map(|c| (c.created_at.clone(), describe_comment("", c)))
+        .collect();
+    for thread in &detail.review_threads {
+        incomplete |= thread.comments_truncated == Some(true);
+        let place = match (&thread.path, thread.line) {
+            (Some(path), Some(line)) => format!(" on {path}:{line}"),
+            (Some(path), None) => format!(" on {path}"),
+            (None, _) => String::new(),
+        };
+        comments.extend(
+            thread
+                .comments
+                .iter()
+                .map(|c| (c.created_at.clone(), describe_comment(&place, c))),
+        );
+    }
+    comments.sort_by(|a, b| a.0.cmp(&b.0));
+    PrRecord {
+        body: detail.body,
+        comments: comments.into_iter().map(|(_, text)| text).collect(),
+        files: files
+            .files
+            .into_iter()
+            .map(|f| PrFilePatch {
+                name: format!("{} ({})", f.filename, f.status),
+                patch: f.patch.unwrap_or_else(|| "(no patch)".into()),
+            })
+            .collect(),
+        incomplete,
+    }
 }
 
 #[async_trait]
@@ -195,6 +288,15 @@ impl RevertGithub for GithubClient {
             })
             .map_err(|e| e.to_string())
     }
+
+    async fn pr_record(&self, owner: &str, repo: &str, number: i64) -> Result<PrRecord, String> {
+        let (detail, files) = tokio::try_join!(
+            self.pr_detail(owner, repo, number),
+            self.all_pr_files(owner, repo, number)
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(record_of(detail, files))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -216,11 +318,46 @@ async fn github_for(
         .map(|client| Arc::new(client) as Arc<dyn RevertGithub>))
 }
 
-/// Deploy and monitoring notes a ship stream recorded for this PR. Nothing
-/// records them yet; this is where that lands, and the seed already carries
-/// whatever it returns.
-pub async fn deploy_notes_for(_db: &PgPool, _repo: &Repo, _original_number: i64) -> Option<String> {
-    None
+/// What a ship stream logged about this PR after its merge, oldest first, from
+/// the latest stream that logged anything. When it is too long for the brief
+/// the oldest lines go, since a revert follows what was seen last.
+pub async fn deploy_notes_for(
+    db: &PgPool,
+    repo: &Repo,
+    original_number: i64,
+) -> sqlx::Result<Option<String>> {
+    let ships: Vec<Json<WorkStreamShip>> = sqlx::query_scalar(
+        "SELECT ship FROM work_streams
+         WHERE lower(ship->>'repo') = lower($1) AND ship->>'number' = $2
+         ORDER BY updated_at DESC",
+    )
+    .bind(repo_label(repo))
+    .bind(original_number.to_string())
+    .fetch_all(db)
+    .await?;
+    Ok(ships.iter().find_map(|ship| after_merge_notes(ship)))
+}
+
+const OLDER_LEFT_OUT: &str = "(older lines left out)";
+
+fn after_merge_notes(ship: &WorkStreamShip) -> Option<String> {
+    let mut lines = Vec::new();
+    let mut left = MAX_TEXT - OLDER_LEFT_OUT.len() - 1;
+    for entry in ship.log.iter().rev() {
+        if !AFTER_MERGE_STAGES.contains(&entry.stage) {
+            continue;
+        }
+        let line = format!("{} {}: {}", entry.at, stage_label(entry.stage), entry.text);
+        let length = line.chars().count() + 1;
+        if length > left {
+            lines.push(OLDER_LEFT_OUT.into());
+            break;
+        }
+        left -= length;
+        lines.push(line);
+    }
+    lines.reverse();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// One row of `revert_investigations`.
@@ -359,7 +496,8 @@ pub async fn detect_reverts(
     };
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let login = gh.viewer_login().await?;
-    let auto_start = get_revert_investigation_settings(state).await?.auto_start;
+    let auto_start = get_revert_investigation_settings(state).await?.auto_start
+        && default_harness_takes_denied_tools(state);
     let mut result = DetectResult::default();
 
     let repos: Vec<Repo> = sqlx::query_as("SELECT * FROM repos")
@@ -459,7 +597,7 @@ async fn record_candidate(
         // A start that failed falls back to asking, so the revert isn't left
         // with no item.
         if !matches!(started, Some(Ok(_))) {
-            ask_to_investigate(db, repo, &row)
+            ask_to_investigate(state, db, repo, &row)
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -479,14 +617,22 @@ async fn record_candidate(
 }
 
 async fn ask_to_investigate(
+    state: &AppState,
     db: &PgPool,
     repo: &Repo,
     row: &RevertInvestigation,
 ) -> sqlx::Result<()> {
+    let session = if default_harness_takes_denied_tools(state) {
+        "a Claude Code session, with no shell, web or MCP tools, that writes up what was missed. Nothing is posted anywhere."
+    } else {
+        "a session with your default agent that writes up what was missed. That agent isn't Claude Code, so Yarvis can't limit its tools, and the brief quotes PR comments other people wrote."
+    };
     raise_attention(
         db,
         RaiseAttention {
-            body: Some("Ask Yarvis to start the revert investigation. It opens a workspace and a Claude Code session that writes up what was missed. Nothing is posted anywhere.".into()),
+            body: Some(format!(
+                "Ask Yarvis to start the revert investigation. It opens a workspace and {session}"
+            )),
             nav_target: Some(pr_nav_target(&PrRef::Github {
                 owner: repo.owner.clone(),
                 repo: repo.repo.clone(),
@@ -509,9 +655,9 @@ async fn ask_to_investigate(
 }
 
 /// Opens a workspace on the repo's default branch and starts a session
-/// seeded with the investigation brief. The session has no PR to push to:
-/// the brief forbids pushing and commenting, and the workspace is cut from
-/// the default branch with no branch of its own to publish.
+/// seeded with the investigation brief. A Claude Code session can't push or
+/// comment, since it has no shell, web or MCP tools
+/// ([`INVESTIGATOR_DENIED_TOOLS`]). Any other harness is only told not to.
 ///
 /// The outer error is a database failure; the inner one is a start that was
 /// refused or failed, which the user is told.
@@ -573,6 +719,13 @@ async fn open_investigation_workspace(
     let gh = github_for(state, deps).await?;
     let revert_text = fetch_revert_text(gh.as_deref(), &repo, kind, &claimed.revert_ref).await?;
     let original_number = i64::from(claimed.original_number);
+    let original = match &gh {
+        Some(gh) => Some(
+            gh.pr_record(&repo.owner, &repo.repo, original_number)
+                .await?,
+        ),
+        None => None,
+    };
     let brief = build_investigation_prompt(&InvestigationSeed {
         repo: repo_label(&repo),
         original_number,
@@ -583,7 +736,10 @@ async fn open_investigation_workspace(
         revert_title: claimed.revert_title.clone(),
         revert_url: claimed.revert_url.clone(),
         revert_text,
-        deploy_notes: deploy_notes_for(db, &repo, original_number).await,
+        deploy_notes: deploy_notes_for(db, &repo, original_number)
+            .await
+            .map_err(|e| e.to_string())?,
+        original,
     });
     let workspace = create_workspace(
         state,
@@ -598,7 +754,7 @@ async fn open_investigation_workspace(
             task_id: None,
             brief: Some(brief),
             harness: None,
-            denied_tools: Vec::new(),
+            denied_tools: investigator_denied_tools(&repo)?,
             factory_app_builder: false,
             factory_builder_isolation: None,
             code_in_container: false,
@@ -678,6 +834,65 @@ pub async fn list_investigations(db: &PgPool) -> sqlx::Result<Vec<RevertInvestig
         .await
 }
 
+/// A finished investigation's write-up, as its workspace holds it.
+#[derive(Debug, Clone)]
+pub struct WriteUp {
+    pub owner: String,
+    pub repo: String,
+    pub original_number: i32,
+    pub original_title: String,
+    /// `None` when the file can't be read, such as after its workspace was
+    /// archived.
+    pub text: Option<String>,
+}
+
+/// The write-ups of investigations that finished since `since`, newest first.
+pub async fn finished_write_ups(
+    db: &PgPool,
+    since: Timestamp,
+    limit: i64,
+) -> sqlx::Result<Vec<WriteUp>> {
+    let rows: Vec<(String, String, i32, String, Option<String>)> = sqlx::query_as(
+        "SELECT r.owner, r.repo, i.original_number, i.original_title, w.root_path
+         FROM revert_investigations i
+         JOIN repos r ON r.id = i.repo_id
+         LEFT JOIN workspaces w ON w.id = i.workspace_id
+         WHERE i.status = 'ready' AND i.ready_at >= $1
+         ORDER BY i.ready_at DESC LIMIT $2",
+    )
+    .bind(since)
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+    let mut write_ups = Vec::with_capacity(rows.len());
+    for (owner, repo, original_number, original_title, root_path) in rows {
+        let text = match root_path {
+            Some(root_path) => read_root_cause(root_path).await,
+            None => None,
+        };
+        write_ups.push(WriteUp {
+            owner,
+            repo,
+            original_number,
+            original_title,
+            text,
+        });
+    }
+    Ok(write_ups)
+}
+
+/// The session can write its workspace folder, so the file is read the way a
+/// worktree's is, which refuses a link out of the folder.
+async fn read_root_cause(root_path: String) -> Option<String> {
+    tokio::task::spawn_blocking(move || {
+        read_worktree_file(Path::new(&root_path), ROOT_CAUSE_FILE)
+            .ok()?
+            .content
+    })
+    .await
+    .ok()?
+}
+
 /// Tells the user about each started investigation whose session has written
 /// its root-cause file.
 pub async fn settle_finished(db: &PgPool) -> sqlx::Result<usize> {
@@ -724,4 +939,60 @@ pub async fn settle_finished(db: &PgPool) -> sqlx::Result<usize> {
         ready += 1;
     }
     Ok(ready)
+}
+
+#[cfg(test)]
+mod tests {
+    use yarvis_forge::types::pr::PrFile;
+
+    use super::*;
+
+    fn comment(author: &str, at: &str, body: &str) -> Value {
+        json!({ "id": at, "author": author, "body": body, "createdAt": at })
+    }
+
+    #[test]
+    fn records_a_prs_conversation_and_line_comments_in_the_order_they_were_written() {
+        let detail: PrDetail = serde_json::from_value(json!({
+            "number": 12, "title": "Add x", "body": "Adds x", "state": "MERGED", "draft": false,
+            "author": "octocat", "baseRef": "main", "headRef": "x", "fromFork": false,
+            "headSha": "abc", "additions": 1, "deletions": 0, "mergeable": "UNKNOWN",
+            "hasConflicts": false, "mergeMethods": [], "autoMergeEnabled": false,
+            "canEnableAutoMerge": false, "canDisableAutoMerge": false, "checks": [],
+            "reviewers": [],
+            "conversation": [comment("bot", "2026-11-03T00:00:00Z", "Verification report")],
+            "reviewThreads": [{
+                "id": "t", "path": "src/x.rs", "line": 3, "side": "RIGHT", "isResolved": true,
+                "isOutdated": false, "canReply": false, "canResolve": false,
+                "canUnresolve": false, "commentsTruncated": true,
+                "comments": [comment("amy", "2026-11-02T00:00:00Z", "is this safe?")],
+            }],
+        }))
+        .unwrap();
+        let files = AllPrFiles {
+            files: vec![PrFile {
+                filename: "src/x.rs".into(),
+                previous_filename: None,
+                status: "added".into(),
+                additions: 1,
+                deletions: 0,
+                patch: Some("+let x = 1;".into()),
+            }],
+            incomplete: false,
+        };
+        let record = record_of(detail, files);
+        assert_eq!(
+            record.comments,
+            [
+                "2026-11-02T00:00:00Z amy on src/x.rs:3: is this safe?",
+                "2026-11-03T00:00:00Z bot: Verification report",
+            ]
+        );
+        let file = &record.files[0];
+        assert_eq!(
+            (file.name.as_str(), file.patch.as_str()),
+            ("src/x.rs (added)", "+let x = 1;")
+        );
+        assert!(record.incomplete, "a cut-off thread counts as incomplete");
+    }
 }

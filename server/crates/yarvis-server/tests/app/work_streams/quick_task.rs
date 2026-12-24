@@ -189,3 +189,23 @@ async fn links_the_workspace_and_trusts_its_prs_which_the_prompt_describes() {
         repo.name
     )));
 }
+
+#[tokio::test]
+async fn takes_a_pr_link_typed_in_the_request() {
+    let api = Api::new().await;
+    let (decide, _) = decider(answer());
+    let proposal = propose_quick_task(
+        api.db(),
+        input("ship https://github.com/o/r/pull/9", None, None),
+        &decide,
+    )
+    .await
+    .unwrap();
+    assert_eq!(proposal.kind, QuickTaskKind::Ship);
+    assert_eq!(
+        link_json(&proposal),
+        vec![
+            json!({ "ref": { "kind": "pr", "provider": "github", "url": "https://github.com/o/r/pull/9" } })
+        ]
+    );
+}

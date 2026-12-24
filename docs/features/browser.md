@@ -156,8 +156,12 @@ titles and addresses go to the model that chat uses.
 
 Yarvis asks you before looking in the side panel, in a chat that has heard a
 meeting, and once it has read one of your tabs, a web page or other text someone
-else wrote in that turn. After it has looked, it asks before saving a memory or a
-note, and before anything it can't undo.
+else wrote in that turn. For the rest of the turn after it has looked, it asks
+before saving a memory or a note, creating or changing a task, putting something
+in the bell, and anything it can't undo. Claude Code sessions can read your
+memories and tasks, so approve one only if it may leave the chat.
+[Web search](assistant.md#searching-the-web) is off for the rest of that chat, so
+the pages you viewed can't end up in a query.
 
 ## Sites it knows
 
@@ -202,6 +206,12 @@ provider and is kept in the chat history like any other tool result. Page
 addresses are shared without their query strings. The pages you view are only
 recorded if you turn on [Browsing history](#browsing-history). Leave the extension off in
 incognito, which is Chrome's default.
+
+Once a chat has read your browser, or you have used it from the side panel, web
+search and deep research are off for the rest of that chat, so nothing from a
+page can end up in a search query. A
+[research run](assistant.md#deep-research) reads your browser only when you
+allow it for that run.
 
 ## Troubleshooting
 

@@ -203,6 +203,17 @@ pub struct VerificationRunConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     pub harness_models: BTreeMap<String, HarnessModels>,
+    pub second_opinion: SecondOpinionConfig,
+}
+
+/// The check that challenges the others' findings. Its model and effort are
+/// its section's override, like any check's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SecondOpinionConfig {
+    pub enabled: bool,
+    /// The harness it runs with, by id; `None` uses the checks' own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 pub const DEFAULT_VERIFICATION_BUDGET_USD: f64 = 2.0;
@@ -214,6 +225,7 @@ impl Default for VerificationRunConfig {
             sections: BTreeMap::new(),
             harness: None,
             harness_models: BTreeMap::new(),
+            second_opinion: SecondOpinionConfig::default(),
         }
     }
 }
@@ -273,17 +285,28 @@ fn harness_models_from(stored: Option<&Value>) -> BTreeMap<String, HarnessModels
 /// failing every run. A `model` stored before sections had their own is ignored.
 fn verification_config_from(stored: Option<&Value>) -> VerificationRunConfig {
     let field = |name: &str| stored.and_then(|s| s.get(name));
+    let harness_id = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .filter(|id| harness::is_valid_id(id))
+            .map(str::to_string)
+    };
+    let second_opinion = field("secondOpinion");
     VerificationRunConfig {
         max_budget_usd: field("maxBudgetUsd")
             .and_then(Value::as_f64)
             .filter(|b| valid_budget(*b))
             .unwrap_or(DEFAULT_VERIFICATION_BUDGET_USD),
         sections: sections_from(field("sections")),
-        harness: field("harness")
-            .and_then(Value::as_str)
-            .filter(|id| harness::is_valid_id(id))
-            .map(str::to_string),
+        harness: harness_id(field("harness")),
         harness_models: harness_models_from(field("harnessModels")),
+        second_opinion: SecondOpinionConfig {
+            enabled: second_opinion
+                .and_then(|s| s.get("enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
+            harness: harness_id(second_opinion.and_then(|s| s.get("harness"))),
+        },
     }
 }
 
@@ -306,6 +329,9 @@ pub struct VerificationRunConfigPatch {
     pub harness: Option<Option<String>>,
     /// Replaces each named harness's tiers; `None` (or no tiers) clears them.
     pub harness_models: Option<BTreeMap<String, Option<HarnessModels>>>,
+    pub second_opinion_enabled: Option<bool>,
+    /// `Some(None)` goes back to the checks' harness.
+    pub second_opinion_harness: Option<Option<String>>,
 }
 
 /// Merges the given fields onto the stored settings and writes them back.
@@ -334,6 +360,12 @@ pub async fn save_verification_run_config(
                     Some(tiers) => next.harness_models.insert(id, tiers),
                     None => next.harness_models.remove(&id),
                 };
+            }
+            if let Some(enabled) = input.second_opinion_enabled {
+                next.second_opinion.enabled = enabled;
+            }
+            if let Some(harness) = input.second_opinion_harness {
+                next.second_opinion.harness = harness;
             }
             (SectionUpdate::Save(as_section(&next)), next)
         })

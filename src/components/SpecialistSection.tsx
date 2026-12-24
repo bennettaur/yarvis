@@ -67,11 +67,12 @@ export default function SpecialistSection() {
         The assistant hands multi-step work to these, each in its own context with only the tools
         its file lists. Add your own by dropping a markdown file in{" "}
         <code className="text-zinc-400">{catalog?.userDir ?? "~/.yarvis/agents"}</code> — YAML
-        frontmatter for <code>tools</code>, <code>model</code> (or <code>complexity</code>) and{" "}
-        <code>maxSteps</code>, and the body as the prompt. A file named after one that ships
-        replaces it. A file with <code>extends: &lt;name&gt;</code> adds its <code>tools</code> and
-        body to a shipped one instead. A file with <code>kind: decision</code> is a decision
-        specialist instead: it has no tools and picks one of a set of options on the decision model.
+        frontmatter for <code>tools</code>, <code>model</code> (or <code>complexity</code>),{" "}
+        <code>maxSteps</code> and <code>maxMinutes</code>, and the body as the prompt. A file named
+        after one that ships replaces it. A file with <code>extends: &lt;name&gt;</code> adds its{" "}
+        <code>tools</code> and body to a shipped one instead. A file with{" "}
+        <code>kind: decision</code> is a decision specialist instead: it has no tools and picks one
+        of a set of options on the decision model.
         {catalog?.userDir && (
           <button
             type="button"

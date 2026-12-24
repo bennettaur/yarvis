@@ -34,7 +34,7 @@ const MemoryPanel = (await import("./MemoryPanel")).default;
 describe("MemoryPanel", () => {
   it("offers the four views of what the assistant knows", async () => {
     const text = textOf(await renderToHtml(createElement(MemoryPanel)));
-    for (const label of ["Memories", "Activity", "Agent todos", "Projects"]) {
+    for (const label of ["Memories", "Activity", "Artifacts", "Projects"]) {
       expect(text).toContain(label);
     }
   });

@@ -16,6 +16,8 @@ func sheetBodyMaxHeight() -> CGFloat {
 /// short sheet stays compact and a long one scrolls instead of being cut off.
 struct FittedScrollView<Content: View>: View {
     var maxHeight: CGFloat
+    /// Gives up height when its container is shorter, so what sits beside it stays on screen.
+    var shrinks = false
     @ViewBuilder var content: Content
     @State private var contentHeight: CGFloat = 0
 
@@ -23,6 +25,6 @@ struct FittedScrollView<Content: View>: View {
         ScrollView {
             content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
-        .frame(height: min(contentHeight, maxHeight))
+        .frame(minHeight: shrinks ? 0 : min(contentHeight, maxHeight), maxHeight: min(contentHeight, maxHeight))
     }
 }

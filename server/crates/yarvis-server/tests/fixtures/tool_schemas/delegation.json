@@ -1,6 +1,6 @@
 {
   "delegate": {
-    "description": "Hand a whole piece of work to a specialist and get its report back. Use it for work that needs several steps of its own — surveying dangling work, reconciling a project's tickets, summarizing something long — rather than doing it step by step yourself. Give the task in full: the specialist cannot see this conversation, only what you write here. Its answer is a report to you, not a message to the user, so relay it in your own words.",
+    "description": "Hand a whole piece of work to a specialist and get its report back. Use it for work that needs several steps of its own — surveying dangling work, reconciling a project's tickets, summarizing something long — rather than doing it step by step yourself. Give the task in full: the specialist cannot see this conversation, only what you write here. Its answer is a report to you, not a message to the user, so relay it in your own words. For a question that needs several web sources, use deep-researcher: it takes some minutes and saves a cited report as an artifact.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -21,6 +21,10 @@
           "description": "Reference text it should work from, if any",
           "type": "string",
           "maxLength": 20000
+        },
+        "browser": {
+          "description": "Let a research run read the pages open in the user's signed-in Chrome. Asks the user first, every time. Set it only when they asked for it or the answer needs a page behind their login.",
+          "type": "boolean"
         }
       },
       "required": ["task"],

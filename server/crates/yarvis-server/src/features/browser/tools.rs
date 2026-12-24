@@ -22,11 +22,12 @@ use yarvis_llm::generate::{Tool, ToolContext, ToolError};
 use yarvis_llm::schema::typed_tool;
 use yarvis_llm::types::ToolSpec;
 
-use super::bridge::{BrowserBridge, BrowserCommand, CommandResult, REQUEST_TIMEOUT};
+use super::bridge::{BrowserBridge, BrowserCommand, CommandResult, NOT_CONNECTED, REQUEST_TIMEOUT};
 use crate::features::chat::tool_family::{
     Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy, UntrustedReads,
 };
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
+use crate::features::web::usage::{MAX_RUN_PAGE_CHARS, WebUse};
 
 /// Default and ceiling for a page's text, so one tall page can't fill the context.
 const DEFAULT_PAGE_CHARS: i64 = 20_000;
@@ -37,36 +38,87 @@ const SAFE_INT: i64 = 9_007_199_254_740_991;
 
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let mut family = build(deps.state.browser.clone());
-    for entry in &mut family.tools {
-        entry.tool = Arc::new(PageReader {
-            inner: entry.tool.clone(),
+    for tool in &mut family.tools {
+        tool.tool = Arc::new(RecordsBrowserRead {
+            inner: tool.tool.clone(),
+            web: deps.web.clone(),
             reads: deps.untrusted_reads.clone(),
         });
     }
     family
 }
 
-/// Notes that the turn has read text from the user's tabs. Every browser tool
-/// returns some, if only a page's title.
-struct PageReader {
+/// Every tool here, by name. All of them return text from the user's
+/// signed-in tabs, if only a title.
+pub const BROWSER_TOOLS: [&str; 7] = [
+    "list_browser_tabs",
+    "read_browser_page",
+    "list_browser_elements",
+    "inspect_browser_page",
+    "click_browser_element",
+    "scroll_browser_page",
+    "navigate_browser_tab",
+];
+
+/// What a stored tool result starts with when it may quote the signed-in
+/// browser. First, so it survives the cut a stored result gets; later turns
+/// look for it there.
+pub const BROWSER_READ_MARK: &str = r#"{"accessed":"browser""#;
+
+/// Whether a browser tool's result says there was no browser to ask, so
+/// nothing was read.
+pub fn found_no_browser(result: &Value) -> bool {
+    result.get("error").and_then(Value::as_str) == Some(NOT_CONNECTED)
+}
+
+/// A browser tool that first records the read, which ends web searching for
+/// the turn or run.
+struct RecordsBrowserRead {
     inner: Arc<dyn Tool>,
+    web: Arc<WebUse>,
     reads: Arc<UntrustedReads>,
 }
 
-impl Tool for PageReader {
+impl Tool for RecordsBrowserRead {
     fn spec(&self) -> &ToolSpec {
         self.inner.spec()
     }
 
     fn execute<'a>(
         &'a self,
-        input: Value,
+        mut input: Value,
         context: ToolContext,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
-        self.reads
-            .has_read_browser_page
-            .store(true, Ordering::Relaxed);
-        self.inner.execute(input, context)
+        let started = self.web.start_browser_read();
+        async move {
+            if let Err(refusal) = started {
+                return Ok(json!({ "error": refusal }));
+            }
+            if self.web.is_research()
+                && let Some(max) = input.get_mut("maxChars")
+                && max.as_f64().is_some_and(|n| n > MAX_RUN_PAGE_CHARS as f64)
+            {
+                *max = json!(MAX_RUN_PAGE_CHARS);
+            }
+            let output = self.inner.execute(input, context).await?;
+            if found_no_browser(&output) {
+                self.web.no_browser_to_read();
+                return Ok(output);
+            }
+            self.reads
+                .has_read_browser_page
+                .store(true, Ordering::Relaxed);
+            if self.web.is_research() {
+                // A research run's report quotes these pages, so its caller
+                // has to treat it like any other page.
+                self.reads.has_read_web_page.store(true, Ordering::Relaxed);
+                for text in output.as_object().into_iter().flat_map(|o| o.values()) {
+                    self.web.learn_links(text.as_str().unwrap_or_default());
+                }
+            }
+            Ok(output)
+        }
+        .boxed()
     }
 }
 
@@ -909,6 +961,18 @@ mod tests {
         }
     }
 
+    // Runs and later turns recognise a browser tool by this list.
+    #[test]
+    fn lists_every_browser_tool_by_name() {
+        let family = build(BrowserBridge::default());
+        let names: Vec<&str> = family
+            .tools
+            .iter()
+            .map(|t| t.tool.spec().name.as_str())
+            .collect();
+        assert_eq!(names, BROWSER_TOOLS);
+    }
+
     fn tool(family: &ToolFamily, name: &str) -> Arc<dyn Tool> {
         family
             .tools
@@ -1005,6 +1069,31 @@ mod tests {
             let family = build(BrowserBridge::default());
             let out = run(&family, "list_browser_tabs", json!({})).await;
             assert!(str_of(&out, "error").contains("No browser is connected"));
+        }
+
+        #[tokio::test]
+        async fn notes_a_page_was_read_only_when_a_browser_answered() {
+            let bridge = BrowserBridge::default();
+            let mut family = build(bridge.clone());
+            let reads = Arc::new(UntrustedReads::default());
+            for tool in &mut family.tools {
+                tool.tool = Arc::new(RecordsBrowserRead {
+                    inner: tool.tool.clone(),
+                    web: Arc::default(),
+                    reads: reads.clone(),
+                });
+            }
+            let noted = || reads.has_read_browser_page.load(Ordering::Relaxed);
+            run(&family, "list_browser_tabs", json!({})).await;
+            assert!(!noted());
+
+            let answered = recording(&bridge, 1, ok(json!([])));
+            while bridge.profiles().is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            run(&family, "list_browser_tabs", json!({})).await;
+            answered.await.unwrap();
+            assert!(noted());
         }
 
         #[tokio::test]

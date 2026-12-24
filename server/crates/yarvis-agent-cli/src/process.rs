@@ -184,24 +184,31 @@ pub async fn process_start_time(pid: i32) -> std::io::Result<Option<String>> {
 /// group is alive, so a live group whose leader is gone is still ours; a live
 /// leader must have the start time recorded for it.
 pub async fn kill_leftover_group(pgid: i32, recorded_start: Option<&str>) -> bool {
-    if pgid <= 0 {
-        return false;
-    }
-    let leader_start = match process_start_time(pgid).await {
-        Ok(start) => start,
-        Err(e) => {
+    try_kill_leftover_group(pgid, recorded_start)
+        .await
+        .unwrap_or_else(|e| {
             tracing::error!("[agent-runs] could not check process {pgid}; leaving it alone: {e}");
-            return false;
-        }
-    };
-    let ours = match leader_start {
+            false
+        })
+}
+
+/// [`kill_leftover_group`], for a caller that must know the group is gone: an
+/// error means it couldn't be checked and may still be running.
+pub async fn try_kill_leftover_group(
+    pgid: i32,
+    recorded_start: Option<&str>,
+) -> std::io::Result<bool> {
+    if pgid <= 0 {
+        return Ok(false);
+    }
+    let ours = match process_start_time(pgid).await? {
         None => group_alive(pgid),
         Some(start) => recorded_start == Some(start.as_str()),
     };
     if ours {
         kill_group(pgid, libc::SIGKILL);
     }
-    ours
+    Ok(ours)
 }
 
 /// Runs `launch` to the end, handing each stdout line to `on_line` and the
@@ -293,9 +300,7 @@ pub async fn launch_streaming(
                 // Anything still in the group once the CLI exits was started
                 // by the run and left behind. Nothing is left to read its
                 // output, and while it holds the pipes open they never close.
-                if pgid > 0 {
-                    kill_group(pgid, libc::SIGTERM);
-                }
+                stop(&mut force_kill);
             }
             read = async { stdout.as_mut().unwrap().read(&mut out_buf).await }, if stdout.is_some() => {
                 match read {
@@ -580,6 +585,26 @@ mod tests {
         wait_for(|| !group_alive(pid)).await;
         cancel.cancel();
         let _ = task.await;
+    }
+
+    #[tokio::test]
+    async fn kills_what_a_finished_run_left_behind_even_when_it_ignores_sigterm() {
+        let dir = tempfile::tempdir().unwrap();
+        // The child holds stdout open, so the run can't end until it is gone.
+        let ready = dir.path().join("ready");
+        let program = fake(
+            dir.path(),
+            "straggler",
+            &format!(
+                "(trap '' TERM; : > '{0}'; while :; do sleep 0.1; done) &\nuntil [ -f '{0}' ]; do sleep 0.05; done\necho done",
+                ready.display()
+            ),
+        );
+        let mut l = launch(dir.path(), program);
+        l.timeout = Duration::from_secs(60);
+        let (exit, lines) = run(l).await;
+        assert!(!exit.unwrap().timed_out);
+        assert_eq!(lines, ["done"]);
     }
 
     #[tokio::test]

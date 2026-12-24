@@ -1,5 +1,6 @@
 import { leaf, type Pane, type PaneId } from "./paneTree";
 import { storageKeyFor } from "./sessionIds";
+import { addTab, closeInSplit, parseSplit, selectTab, type TabSplit, viewOf } from "./tabSplit";
 
 /**
  * The persisted shape of one terminal surface, and the rules for what it holds
@@ -89,6 +90,8 @@ export interface SurfaceState {
    * pinned tabs first and regular tabs in `tabs` order.
    */
   order?: string[];
+  /** Set while two tabs show at once; see `tabSplit`. */
+  split?: TabSplit;
 }
 
 /**
@@ -103,7 +106,6 @@ export type InitialTab = "terminal" | "none";
 const PINNED_PREFIX = "pinned:";
 export const pinnedTabId = (key: string) => `${PINNED_PREFIX}${key}`;
 export const isPinnedTabId = (id: string) => id.startsWith(PINNED_PREFIX);
-export const pinnedKeyOf = (id: string) => id.slice(PINNED_PREFIX.length);
 
 let uidCounter = 0;
 export const uid = (kind: "t" | "p") =>
@@ -143,6 +145,7 @@ export function loadState(key: string, initialTab: InitialTab): SurfaceState {
     if (!Array.isArray(parsed.order) || !parsed.order.every((id) => typeof id === "string")) {
       delete parsed.order;
     }
+    parsed.split = parseSplit(parsed.split);
     return parsed;
   } catch {
     return defaultState(initialTab);
@@ -172,7 +175,7 @@ export function stateAfterOpenEditor(
       t.worktree === file.worktree,
   );
   if (existing) {
-    return prev.activeTabId === existing.id ? prev : { ...prev, activeTabId: existing.id };
+    return selectTab(prev, existing.id);
   }
   const tab: EditorTab = {
     id: uid("t"),
@@ -182,7 +185,7 @@ export function stateAfterOpenEditor(
     path: file.path,
     ...(file.worktree ? { worktree: file.worktree } : {}),
   };
-  return { ...prev, tabs: [...prev.tabs, tab], activeTabId: tab.id };
+  return addTab(prev, tab);
 }
 
 /**
@@ -190,23 +193,26 @@ export function stateAfterOpenEditor(
  * case: a surface that owns no default tab may sit empty — its pinned tab is the
  * point, and respawning a shell there is exactly the tab the user was trying to
  * get rid of — while anywhere else reopens one, so the surface is never left with
- * nothing to show. `fallbackPinnedKey` is what to select in that empty case, or
- * `null` to leave nothing selected. The caller kills the tab's sessions; this
- * only moves state.
+ * nothing to show. The empty case selects the first of `pinnedIds`, or nothing
+ * when there are none. While split, the closed tab's own side picks what to show
+ * next. The caller kills the tab's sessions; this only moves state.
  */
 export function stateAfterCloseTab(
   prev: SurfaceState,
   tabId: string,
   initialTab: InitialTab,
-  fallbackPinnedKey: string | null,
+  pinnedIds: string[],
 ): SurfaceState {
   const remaining = prev.tabs.filter((t) => t.id !== tabId);
   const { [tabId]: _omit, ...focused } = prev.focused;
+  if (remaining.length === 0 && initialTab !== "none") return freshState();
+  if (viewOf(prev, pinnedIds).split) {
+    return { ...closeInSplit(prev, tabId, pinnedIds), tabs: remaining, focused };
+  }
   if (remaining.length === 0) {
-    if (initialTab !== "none") return freshState();
     return {
       tabs: [],
-      activeTabId: fallbackPinnedKey ? pinnedTabId(fallbackPinnedKey) : "",
+      activeTabId: pinnedIds[0] ?? "",
       focused: {},
     };
   }

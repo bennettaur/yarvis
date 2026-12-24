@@ -15,6 +15,7 @@ use uuid::Uuid;
 use yarvis_llm::generate::Tool;
 
 use crate::AppState;
+use crate::features::web::usage::WebUse;
 
 /// Everything a family's factory may read. One per turn. Built inert for the
 /// registry's metadata read (`ToolDeps::for_metadata`), so a factory must not
@@ -42,6 +43,8 @@ pub struct ToolDeps {
     pub specialist_run: bool,
     /// What a task scheduled from this turn inherits. `None` off a chat turn.
     pub scheduled_task: Option<ScheduledTaskTurnContext>,
+    /// What the turn or run did on the web and in the user's browser.
+    pub web: Arc<WebUse>,
     /// Every registered repo that is, or shares an owner and name with, a repo
     /// some line's feeder reads. The issue tools ask before a chat call on
     /// one. Read once per turn, since a confirm check can't reach the database.
@@ -62,6 +65,7 @@ impl ToolDeps {
             unattended: false,
             specialist_run: false,
             scheduled_task: None,
+            web: Arc::default(),
             feeder_repos: Arc::default(),
         }
     }
@@ -187,13 +191,30 @@ pub enum Confirm {
     /// holds for the call's arguments. Used for `send_workspace_slash_command`
     /// (anything but a bare `/compact`), `start_pr_verification_report`
     /// (`confirmed`, `model` or `effort` given), `start_pr_guided_review`
-    /// (`regenerate`), and `create_repo_issue` and `update_repo_issue` (a repo
+    /// (`regenerate`), `delegate` (`browser`), and `create_repo_issue` and `update_repo_issue` (a repo
     /// some line's feeder reads).
     DestructiveOr(ConfirmWhen),
     /// Asks when `when` holds. Used for `update_artifact`, `read_web_page`,
-    /// `search_browsing_history` and saving a memory, whose conditions read
-    /// `spoken` and `reads` themselves.
+    /// `search_browsing_history` and [`Confirm::after_browsing_history`], whose
+    /// conditions read `spoken` and `reads` themselves.
     When(ConfirmWhen),
+}
+
+impl Confirm {
+    /// Asks once the turn has read the browsing history, for a tool whose text
+    /// would outlive that history or be read outside the chat. Only a turn at
+    /// the app can read it, so other surfaces never ask.
+    pub fn after_browsing_history(deps: &ToolDeps) -> Self {
+        if !deps.at_the_app {
+            return Self::Never;
+        }
+        Self::When(Arc::new(|input| {
+            input
+                .reads
+                .has_read_browsing_history
+                .load(Ordering::Relaxed)
+        }))
+    }
 }
 
 /// Decided at call time, so it can read the turn's `UntrustedReads` and

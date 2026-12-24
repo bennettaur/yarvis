@@ -590,6 +590,7 @@ mod browser_chat_turn {
             elements: serde_json::from_value(elements).unwrap(),
             writer: ArtifactWriter::Chat,
             untrusted: false,
+            from_browser: false,
         };
         let diagram = create_diagram(api.db(), &api.state.artifacts, new)
             .await

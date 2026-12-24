@@ -51,8 +51,9 @@ export interface PlanReview {
   problem: string | null;
 }
 
-/** A build run started from a plan. */
+/** One repo's build in a run started from a plan. */
 export interface PlanBuild {
+  /** The run's, so a plan's repos share it. */
   id: string;
   repo: string;
   status: string;
@@ -87,7 +88,7 @@ export const getShapingRun = (id: string) =>
 
 export const getShapingPlan = (id: string) => request<PlanReview>(`${runPath(id)}/plan`);
 
-/** Starts a build per repo. Refused when the plan is no longer version `hash`. */
+/** Starts one run with a ticket per repo. Refused when the plan is no longer version `hash`. */
 export const acceptShapingPlan = (
   id: string,
   plan: { hash: string; title: string; lineId: string; repos: RepoPlan[] },

@@ -79,6 +79,7 @@ pub const SECRET_KEYS: &[&str] = &[
     "azure_devops_token",
     "jira_api_token",
     "google_client_secret",
+    "parallel_api_key",
     "verify_agent_signing_key",
     "telegram_bot_token",
     "telegram_allowed_chat_ids",

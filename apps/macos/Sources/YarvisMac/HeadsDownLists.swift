@@ -68,6 +68,9 @@ private struct HeadsDownStreamCard: View {
                 }
                 .padding(.top, 4)
             }
+            if let comments = stream.comments {
+                HeadsDownStreamComments(model: model, stream: stream, comments: comments).padding(.top, 4)
+            }
         }
         .headsDownCard()
     }
@@ -120,6 +123,84 @@ private struct HeadsDownStreamCard: View {
     }
 }
 
+/// What the user told heads-down mode about one work stream, and a box to add to it.
+private struct HeadsDownStreamComments: View {
+    let model: HeadsDownModel
+    let stream: WorkStream
+    let comments: [HeadsDownMessage]
+    @State private var writing = false
+    @State private var draft = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(comments) { comment in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text("\(headsDownDateTime(comment.createdAt)) · \(commentReadState(comment, streamPaused: stream.pausedAt != nil))")
+                            .foregroundStyle(.secondary)
+                        if comment.seenAt == nil {
+                            Button("Delete") { run { try await $0.deleteWorkStreamComment(id: comment.id) } }
+                                .buttonStyle(.link)
+                                .disabled(busy)
+                                .accessibilityLabel("Delete comment: \(comment.body)")
+                        }
+                    }
+                    Text(comment.body).textSelection(.enabled)
+                }
+            }
+            if writing {
+                TextField("e.g. Ask Sam to review this one", text: $draft, axis: .vertical)
+                    .lineLimit(2...6)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Comment on \(stream.title)")
+                HStack {
+                    Button("Send comment", action: send).disabled(busy || trimmed.isEmpty)
+                    Button("Cancel", action: close).buttonStyle(.link).disabled(busy)
+                }
+            } else {
+                Button("Add a comment") { writing = true }
+                    .buttonStyle(.link)
+                    .accessibilityLabel("Add a comment on \(stream.title)")
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+        }
+        .font(.caption)
+    }
+
+    private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func close() {
+        writing = false
+        draft = ""
+        error = nil
+    }
+
+    private func send() {
+        let text = trimmed
+        let id = stream.id
+        guard !text.isEmpty else { return }
+        run(then: close) { try await $0.addWorkStreamComment(streamId: id, text) }
+    }
+
+    private func run(then done: @escaping () -> Void = {},
+                     _ action: @escaping @Sendable (YarvisClient) async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await model.perform(action)
+                done()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
 // MARK: - Passes
 
 /// What heads-down mode has been doing: the pass in flight, live, and the ones before it.
@@ -150,7 +231,7 @@ struct HeadsDownPassList: View {
 
 /// The pass in flight. The only view that reads it, so a streamed token
 /// redraws this card and not the page.
-private struct HeadsDownLivePassView: View {
+struct HeadsDownLivePassView: View {
     let model: HeadsDownModel
 
     var body: some View {

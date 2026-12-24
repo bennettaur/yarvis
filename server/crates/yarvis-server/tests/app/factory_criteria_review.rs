@@ -244,7 +244,13 @@ cat "{d}/answer-$n.jsonl""#
     /// The build's brief, once the tick started the build.
     async fn build_brief(&self) -> String {
         self.refine.tick().await;
-        let workspace = self.refine.run().await.workspace_id.expect("a build");
+        let workspace = self
+            .refine
+            .run()
+            .await
+            .ticket
+            .workspace_id
+            .expect("a build");
         sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
             .bind(workspace)
             .fetch_one(self.api().db())
@@ -889,13 +895,13 @@ async fn a_run_paused_after_gate_a_waits_in_the_build_queue_until_resumed() {
     checker.refine.tick().await;
     let run = checker.refine.run().await;
     assert_eq!(run.stage.as_deref(), Some("build_queued"));
-    assert_eq!(run.workspace_id, None);
+    assert_eq!(run.ticket.workspace_id, None);
 
     checker.set_paused(false).await;
     checker.refine.tick().await;
     let run = checker.refine.run().await;
     assert_eq!(run.stage.as_deref(), Some("build"));
-    assert!(run.workspace_id.is_some());
+    assert!(run.ticket.workspace_id.is_some());
 }
 
 // ---- what a server that died leaves behind, recovered by the tick ----

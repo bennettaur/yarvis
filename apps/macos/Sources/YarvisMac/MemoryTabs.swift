@@ -22,13 +22,26 @@ struct MemoryEventsView: View {
                 Spacer()
                 Button("Search") { model.apply() }
                 MemoryRefreshing(active: model.refreshing && model.page != nil)
-                Text(eventRangeLabel(offset: model.offset, pageSize: MemoryEventsModel.pageSize, total: model.total))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !model.range.isReversed {
+                    Text(eventRangeLabel(offset: model.offset, pageSize: MemoryEventsModel.pageSize, total: model.total))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 12) {
+                RangeEnd(label: "From", date: $model.range.from, initial: model.range.starting())
+                RangeEnd(label: "To", date: $model.range.to, initial: model.range.ending())
+                ForEach(EventQuickRange.allCases, id: \.self) { quick in
+                    Button(quick.rawValue) { model.range = quick.range() }
+                }
+                Button("Clear") { model.range = EventRange() }
+                    .disabled(model.range == EventRange())
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if model.loading {
+                    if model.range.isReversed {
+                        Text(EventRange.reversedMessage).foregroundStyle(.red)
+                    } else if model.loading {
                         MemoryLoading(label: "Loading events…")
                     } else if let page = model.page, !page.items.isEmpty {
                         VStack(spacing: 0) {
@@ -50,6 +63,32 @@ struct MemoryEventsView: View {
                     MemoryError(text: model.typesError ?? model.error)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+/// One end of the date range. `DatePicker` can't be empty, so an unset end is
+/// a button that fills it in.
+private struct RangeEnd: View {
+    let label: String
+    @Binding var date: Date?
+    let initial: Date
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            if let value = date {
+                DatePicker(label, selection: Binding(get: { value }, set: { date = $0 }),
+                           displayedComponents: [.date, .hourAndMinute])
+                    .labelsHidden()
+                Button { date = nil } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.borderless)
+                    .help("Clear the \(label.lowercased()) date and time")
+                    .accessibilityLabel("Clear \(label)")
+            } else {
+                Button("Any time") { date = initial }
+                    .help("Set the \(label.lowercased()) date and time")
             }
         }
     }
@@ -83,104 +122,6 @@ private struct EventRow: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-    }
-}
-
-// MARK: - Agent todos
-
-struct AgentTodosView: View {
-    let model: AgentTodosModel
-    @State private var pendingDelete: AgentTodo?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("What the assistant has taken on. Its own list — your tasks live on the Tasks tab.")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                MemoryRefreshing(active: model.refreshing && model.todos != nil)
-                Button(model.showClosed ? "Hide closed" : "Show closed") { model.showClosed.toggle() }
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if model.loading {
-                        MemoryLoading(label: "Loading todos…")
-                    } else if let todos = model.todos, !todos.isEmpty {
-                        VStack(spacing: 0) {
-                            ForEach(todos) { todo in
-                                TodoRow(todo: todo, model: model) { pendingDelete = todo }
-                                if todo.id != todos.last?.id { Divider() }
-                            }
-                        }
-                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
-                    } else if model.todos != nil {
-                        Text("Nothing on the assistant's list.").foregroundStyle(.secondary)
-                    }
-                    MemoryError(text: model.error)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .confirmDeletion(of: $pendingDelete, title: "Delete this todo?", preview: \.title) { todo in
-            Task { await model.delete(todo.id) }
-        }
-    }
-}
-
-private func todoStatusColor(_ status: TodoStatus) -> Color {
-    switch status {
-    case .pending: return .gray
-    case .inProgress: return .indigo
-    case .blocked: return .orange
-    case .done: return .green
-    case .wontDo: return .secondary
-    }
-}
-
-private func priorityTextColor(_ priority: String) -> Color {
-    switch priority {
-    case "urgent": return .red
-    case "high": return .orange
-    case "low": return .secondary.opacity(0.6)
-    default: return .secondary
-    }
-}
-
-private struct TodoRow: View {
-    let todo: AgentTodo
-    let model: AgentTodosModel
-    let delete: () -> Void
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            MemoryPill(text: todo.status.label, color: todoStatusColor(todo.status))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(todo.title).textSelection(.enabled)
-                (Text(todo.priority).foregroundColor(priorityTextColor(todo.priority))
-                    + Text((todo.dueAt.map { " · due \(memoryDate($0))" } ?? "")
-                        + (todo.details.map { " · \($0)" } ?? "")))
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                // The progress log is why a blocked todo is worth keeping: it
-                // carries what it is blocked on.
-                ForEach(Array(todo.recentNotes.enumerated()), id: \.offset) { _, note in
-                    Text("\(memoryDate(note.at)) — \(note.text)").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 0)
-            if !todo.status.isClosed {
-                Button("Done") { Task { await model.markDone(todo.id) } }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .help("Mark done")
-            }
-            Button(action: delete) { Image(systemName: "xmark") }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
-                .help("Delete")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 }
 
@@ -378,7 +319,8 @@ struct MemoryProjectsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top) {
                     Text("Tell the assistant about a project in chat and it appears here, with the tickets and "
-                        + "priorities it is tracking.")
+                        + "priorities it is tracking. These link to work kept elsewhere. Your own to-dos are on "
+                        + "the Tasks tab.")
                         .foregroundStyle(.secondary)
                     MemoryRefreshing(active: model.refreshing && model.projects != nil)
                 }

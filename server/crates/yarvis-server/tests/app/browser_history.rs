@@ -17,7 +17,7 @@ use yarvis_server::auth::Scope;
 use yarvis_server::features::browser::history::prune;
 use yarvis_server::features::browser::history_tools::tools;
 use yarvis_server::features::chat::tool_family::{
-    Confirm, ConfirmInput, ToolDeps, ToolFamily, UntrustedReads,
+    Confirm, ConfirmInput, FamilyTool, ToolDeps, ToolFamily, UntrustedReads,
 };
 use yarvis_server::features::jobs::registry::find_job;
 use yarvis_server::settings::SectionUpdate;
@@ -289,8 +289,8 @@ mod the_chat_tool {
         family.tools[0].tool.execute(input, context).await.unwrap()
     }
 
-    fn asks(family: &ToolFamily, reads: &UntrustedReads) -> bool {
-        let Confirm::When(when) = &family.tools[0].confirm else {
+    fn asks(tool: &FamilyTool, reads: &UntrustedReads) -> bool {
+        let Confirm::When(when) = &tool.confirm else {
             panic!("expected a condition");
         };
         when(&ConfirmInput {
@@ -334,6 +334,8 @@ mod the_chat_tool {
                 .contains("browsing-history-")
         );
         assert!(deps.untrusted_reads.any());
+        // No web search may carry these pages to an outside service.
+        assert!(deps.web.start_search().is_err());
     }
 
     #[tokio::test]
@@ -405,6 +407,7 @@ mod the_chat_tool {
         assert!(found.get("visits").is_none());
         assert!(found["note"].as_str().unwrap().contains("off until"));
         assert!(!deps.untrusted_reads.any());
+        assert!(deps.web.start_search().is_ok());
     }
 
     #[tokio::test]
@@ -421,16 +424,16 @@ mod the_chat_tool {
     async fn asks_first_when_the_turn_holds_someone_elses_words() {
         let api = Api::without_db().await;
         let family = tools(&deps(&api));
-        assert!(!asks(&family, &UntrustedReads::default()));
-        assert!(asks(&family, &UntrustedReads::new(true)));
+        assert!(!asks(&family.tools[0], &UntrustedReads::default()));
+        assert!(asks(&family.tools[0], &UntrustedReads::new(true)));
         let meeting = UntrustedReads {
             message_is_meeting: true,
             ..UntrustedReads::default()
         };
-        assert!(asks(&family, &meeting));
+        assert!(asks(&family.tools[0], &meeting));
         let own_tab = UntrustedReads::default();
         own_tab.has_read_browser_page.store(true, Ordering::Relaxed);
-        assert!(asks(&family, &own_tab));
+        assert!(asks(&family.tools[0], &own_tab));
         // Only this tool asks because of it.
         assert!(!own_tab.any());
         // Its own earlier result doesn't make a second search ask.
@@ -438,48 +441,29 @@ mod the_chat_tool {
         again
             .has_read_browsing_history
             .store(true, Ordering::Relaxed);
-        assert!(!asks(&family, &again));
+        assert!(!asks(&family.tools[0], &again));
     }
 
     #[tokio::test]
-    async fn reading_a_tab_or_the_history_is_noted_for_the_tools_that_ask() {
+    async fn what_would_outlive_the_history_asks_once_it_was_read() {
         let api = Api::without_db().await;
         let deps = deps(&api);
-        let context = ToolContext {
-            tool_call_id: "test".into(),
-            messages: Arc::new(Vec::new()),
-            cancel: tokio_util::sync::CancellationToken::new(),
-        };
-        let browser = yarvis_server::features::browser::tools::tools(&deps);
-        let _ = browser.tools[0].tool.execute(json!({}), context).await;
-        assert!(
-            deps.untrusted_reads
-                .has_read_browser_page
-                .load(Ordering::Relaxed)
-        );
-
-        let memory = yarvis_server::features::memory::tools::tools(&deps);
-        let remember = memory
-            .tools
-            .iter()
-            .find(|t| t.tool.spec().name == "remember")
-            .unwrap();
-        let Confirm::When(when) = &remember.confirm else {
-            panic!("expected a condition");
-        };
-        let asks = |reads: &UntrustedReads| {
-            when(&ConfirmInput {
-                args: &json!({}),
-                spoken: false,
-                reads,
-                is_user_given_url: &|_| false,
-            })
-        };
-        assert!(!asks(&UntrustedReads::default()));
-        let reads = UntrustedReads::default();
-        reads
-            .has_read_browsing_history
+        let families = [
+            yarvis_server::features::memory::tools::tools(&deps),
+            yarvis_server::features::tasks::tools::tools(&deps),
+            yarvis_server::features::attention::tools::tools(&deps),
+        ];
+        let read = UntrustedReads::default();
+        read.has_read_browsing_history
             .store(true, Ordering::Relaxed);
-        assert!(asks(&reads));
+        for name in ["remember", "create_task", "update_task", "raise_attention"] {
+            let tool = families
+                .iter()
+                .flat_map(|f| &f.tools)
+                .find(|t| t.tool.spec().name == name)
+                .unwrap();
+            assert!(!asks(tool, &UntrustedReads::default()), "{name}");
+            assert!(asks(tool, &read), "{name}");
+        }
     }
 }

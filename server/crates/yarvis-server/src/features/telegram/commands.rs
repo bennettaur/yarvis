@@ -42,7 +42,7 @@ pub const HELP_TEXT: &str = "Yarvis remote control. Just send a message to chat.
 /whoami — show your Telegram chat id
 /help — show this message
 
-When OTP is enabled: /unlock <code> — unlock with your authenticator code; /lock — lock now";
+When OTP is enabled: /unlock <code> — unlock with your authenticator code; /lock — lock now; /tailscale <code> — put Yarvis on your tailnet (needs a new code every time)";
 
 /// How many sessions `/chats` lists.
 const CHATS_LISTED: usize = 20;

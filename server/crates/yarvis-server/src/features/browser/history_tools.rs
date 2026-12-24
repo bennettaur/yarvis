@@ -12,10 +12,7 @@ use yarvis_llm::generate::{Tool, ToolError};
 use yarvis_llm::schema::typed_tool;
 
 use super::history::{Visit, VisitSearch, search_visits};
-use crate::AppState;
-use crate::features::chat::tool_family::{
-    Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy, UntrustedReads,
-};
+use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 use crate::features::memory::validity::parse_instant;
 
@@ -36,7 +33,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let mut family = ToolFamily::empty("browserHistory", ToolPolicy::Search);
     if deps.at_the_app {
         family.tools.push(FamilyTool {
-            tool: search_browsing_history(deps.state.clone(), deps.untrusted_reads.clone()),
+            tool: search_browsing_history(deps),
             // The turn holds someone else's words, so the request may be
             // theirs rather than the user's.
             confirm: Confirm::When(Arc::new(|input| {
@@ -109,12 +106,17 @@ fn visit_line(visit: &Visit) -> String {
     )
 }
 
-fn search_browsing_history(state: AppState, reads: Arc<UntrustedReads>) -> Arc<dyn Tool> {
+fn search_browsing_history(deps: &ToolDeps) -> Arc<dyn Tool> {
+    let (state, reads, web) = (
+        deps.state.clone(),
+        deps.untrusted_reads.clone(),
+        deps.web.clone(),
+    );
     typed_tool::<SearchInput, _>(
         "search_browsing_history",
         "Look up the pages the user viewed in Chrome: when, for how long the page was in front, its title and address. Only for when the user asks what they were doing, or about a page they had open. It is private, so never look at it for any other reason, and never put it in a memory, a task, a message or a URL unless they ask. It holds no page content. The result gives the current local time, for working out a window such as 'this morning'.",
         move |input, _| {
-            let (state, reads) = (state.clone(), reads.clone());
+            let (state, reads, web) = (state.clone(), reads.clone(), web.clone());
             async move {
                 let now = Utc::now();
                 let since = instant(input.since.as_deref(), "since", now - Duration::hours(24))?;
@@ -151,6 +153,8 @@ fn search_browsing_history(state: AppState, reads: Arc<UntrustedReads>) -> Arc<d
                 reads
                     .has_read_browsing_history
                     .store(true, Ordering::Relaxed);
+                // A web search sent after this could carry what was found.
+                web.mark_signed_in_page_read();
                 let nonce = new_nonce();
                 let mut lines = Vec::new();
                 let mut chars = 0;

@@ -41,6 +41,14 @@ extension YarvisClient {
                        body: .object(["title": title.map(JSONValue.string) ?? .null]))
     }
 
+    /// Deletes a chat for good. One already deleted from another client counts
+    /// as done.
+    public func deleteChatSession(id: String) async throws {
+        do {
+            _ = try await send("DELETE", Self.sidecar("/api/chat/sessions/\(encodePathSegment(id))"))
+        } catch YarvisError.http(status: 404, _, _) {}
+    }
+
     public func chatMessages(sessionId: String) async throws -> [ChatMessage] {
         try await get([ChatMessage].self,
                       Self.sidecar("/api/chat/sessions/\(encodePathSegment(sessionId))/messages"))

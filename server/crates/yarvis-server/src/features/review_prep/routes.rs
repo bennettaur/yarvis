@@ -1,13 +1,15 @@
+use axum::body::Bytes;
 use axum::extract::State as AxumState;
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use yarvis_db::Timestamp;
 
-use super::config::get_review_prep_config;
+use super::config::{MAX_READY, ReviewPrepConfig, get_review_prep_config, save_max_ready};
 use super::service::{ReviewPrepRow, SLOT_STATES, backlog_preps};
 use crate::AppState;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
+use crate::features::json_body;
 use crate::features::review_workspaces::kickoff::short_pr_name;
 
 /// What the review stream holds: the PRs holding a slot, and the backlog behind them.
@@ -35,7 +37,34 @@ struct StreamBacklogged {
 }
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/stream", get(stream))
+    Router::new()
+        .route("/stream", get(stream))
+        .route("/config", get(get_config).patch(patch_config))
+}
+
+async fn get_config(AxumState(state): AxumState<AppState>) -> Json<ReviewPrepConfig> {
+    Json(get_review_prep_config(&state.settings).await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConfigPatch {
+    max_ready: usize,
+}
+
+async fn patch_config(
+    AxumState(state): AxumState<AppState>,
+    body: Bytes,
+) -> ApiResult<Json<ReviewPrepConfig>> {
+    let patch: ConfigPatch = json_body(&body)?;
+    if !(1..=MAX_READY).contains(&patch.max_ready) {
+        return Err(ApiError::bad_request(format!(
+            "maxReady must be from 1 to {MAX_READY}"
+        )));
+    }
+    Ok(Json(
+        save_max_ready(&state.settings, patch.max_ready).await?,
+    ))
 }
 
 async fn stream(AxumState(state): AxumState<AppState>) -> ApiResult<Json<ReviewStream>> {

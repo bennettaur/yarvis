@@ -260,7 +260,8 @@ private func client(_ body: String) -> (YarvisClient, String) {
     @Test func describesWhatIsWorthAnAlert() {
         #expect(describeSecurityEvent(event(1, "unlock"))?.title == "Telegram unlocked")
         #expect(describeSecurityEvent(event(1, "lockout"))?.title == "Telegram locked out")
-        #expect(describeSecurityEvent(event(1, "failed"))?.title == "Telegram unlock failed")
+        #expect(describeSecurityEvent(event(1, "failed"))?.title == "Telegram code refused")
+        #expect(describeSecurityEvent(event(1, "tailscale"))?.title == "Telegram asked for Tailscale")
         #expect(describeSecurityEvent(event(1, "lock")) == nil)
     }
 
