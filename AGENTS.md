@@ -45,9 +45,9 @@ the design):
   belong there, as another narrow method — not as a route that writes to
   a PTY. `harness_run_env` is the one method that hands a secret back to the
   feature code: one Claude Code, OpenCode or Pi harness's kind, program and
-  environment, its secret variables included, for a verification run. The
-  harness is the one the user set in Settings or picked for a run on the
-  Verification tab; the assistant's tools take none, though the runs it
+  environment, its secret variables included, for a verification run or an
+  offloaded coding task. The harness is the one the user set in Settings or
+  picked for a run on the Verification tab; the assistant's tools take none, though the runs it
   starts use the Settings one. The values go only into the run's
   environment, never a log or a row, and a harness setting a variable that
   would move what the run may not read (`HOME`, `CLAUDE_CONFIG_DIR`, the
@@ -419,7 +419,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   server owns the speech server process (`voice/server.rs`). Only one can
   listen on a port, so only the instance that started it may stop it; who
   started it is recorded per instance beside `settings.json`, with the
-  process's start time so a reused pid isn't adopted. Continuous mode's turn
+  process's start time so a reused pid isn't adopted. Starting it unasked and
+  restarting it after a crash is `voice/autostart.rs`'s supervisor, on the
+  instance with background workers, and it never undoes the user's Stop.
+  Continuous mode's turn
   detector (`voice/turn_detector.rs`) is different: Silero VAD plus smart-turn
   in a Python script embedded in the server
   (`server/crates/yarvis-server/assets/voice/turn_server.py`) and run with
@@ -511,12 +514,31 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   because the user wrote them. Any other source (a verification finding the
   user chose to add) is fenced there and kept out of the event log; a new
   writer gets a source of its own rather than `user`.
+  Any caller also gets the `offload_*` tools (`features/offload/`), which
+  queue a task for the `offload-agent` specialist, a read-only delegated run,
+  and hand its answer back fenced. A task is scoped to the workspace the
+  header names, which is convenience, not a boundary: the agent reads every
+  workspace and memory, so the bare MCP token now reaches those reads too.
+  Since the token's holder writes the task, a run refuses an `offload-agent`
+  file with an `unattended` grant. A `harness` task instead runs the
+  Settings harness headless (`offload/harness.rs`), with the user's own
+  config and every tool allowed, like the session that sent it. That is
+  deliberate: what keeps it from the session's work is the worktree, added
+  through `add_extra_worktree` (so only a proven terminal can queue one, and
+  never an app or locked builder's) on a branch no other live task holds. The
+  harness's process is recorded on the task's row, and a later task on the
+  branch, an archive and the sweep after a crash all see it ended before they
+  touch the worktree. The queue is one table for the whole
+  database, claimed under an advisory lock so instances share
+  `offload.maxConcurrent`, and a heartbeat both keeps a claim alive and
+  carries a cancel sent through another instance.
   The agent terminal of a live factory step (`features/factory/`) also gets
   the `factory_*` tools; its step comes from the session token, never the
   model. While its run is in flight, step or no step,
-  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory and task writes and the
-  blocking asks from the terminals of the run's workspaces, and on a repo not
-  known to be private `recall`, `list_memories` and `list_tasks` go too, since a ticket can be
+  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory and task writes, the
+  blocking asks and the offload tools from the terminals of the run's
+  workspaces, and on a repo not known to be private `recall`,
+  `list_memories` and `list_tasks` go too, since a ticket can be
   written by anyone. The text those tools show the agent lives in
   `factory/protocol.rs`. Answers to a factory request are routed on the
   purpose the app filed it with, never on an option's label, and a session
@@ -917,7 +939,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   consent from its own answers. The precedent is read from the approval rows
   the page writes, not from decision memory: a chat turn and a pass's own
   `ask_user` question can both add decision memories, and neither is the user
-  approving a tool.
+  approving a tool. The user's work stream comments can only take such an
+  approval back (`heads_down/comment_veto.rs`): they are checked only
+  after the review approved. Once any pass has been shown a comment, the
+  review must also approve seeing only the call and the user's request, not the
+  conversation, since anything a pass wrote or read back can repeat one. When
+  the call's stream can't be told, any comment on a live stream leaves the call
+  to the user.
 - A pop-up that opens on its own ignores clicks and Escape until armed, and
   focuses the dialog, never a button (`src/lib/useArmed.ts`), so input already
   on its way can't answer it.
@@ -1325,12 +1353,19 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     rule as auto mode: a failed or unsure decision model means the old
     behavior, never a guessed answer. `run_specialist_definition` refuses one, so
     it can't be delegated to or scheduled. A task specialist with `unattended`
-    grants is kept out of both shipped uses: the picker never offers it and
+    grants is kept out of delegation's two uses: the picker never offers it and
     complexity routing never changes its model, because the task text it is
     judged on can be shaped by what other people wrote. The picker only
     suggests: `delegate` with no name returns the pick and runs nothing, so a
     run always takes a call that names its specialist, which is what an
     approval prompt on `delegate` shows.
+    A use with a trial mode (`DecisionMode`) calls `judge` instead and stores
+    every answer in `decision_records`, acted on or not. Attention triage
+    (`attention/triage.rs`) can only set an item's `quiet` flag, and
+    `may_triage` lists what it may judge by source and kind. An app item
+    (`System`) is judged only as `Completed`, so never raise one that needs
+    the user under that kind. Memory decisions
+    (`memory/auto.rs`) only add or supersede, never delete.
   - A user file with `extends: <built-in>` adds tools to a shipped task
     specialist and appends its body to the prompt (`apply_extension`), keeping
     the rest. It may set only `extends`, `name`, `tools` and `enabled`, so an
@@ -1480,11 +1515,14 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   connect *out*, so the direction is reversed: a native-messaging host
   (`yarvis-server browser-host`, `features/browser/host/`) long-polls the
   server's `/browser/next` on the session listener and posts
-  answers to `/browser/result`, behind a scoped token like attention-ingest and
+  answers to `/browser/result` and viewed pages to `/browser/history`, behind a scoped token like attention-ingest and
   `/mcp`. The token and the (per-launch) port reach the host through one file per
   instance in `~/.yarvis/browser/instances/`, and the host polls every live
-  instance — nothing about the browser is singular to the machine, so this is
-  deliberately not behind `instance.rs`. Each Chrome profile polls under an id
+  instance — driving the browser isn't singular to the machine, so this is
+  deliberately not behind `instance.rs`. Viewed pages are the exception: they go
+  only to the instance named `main`. Only `search_browsing_history` may read them
+  (`browser/history.rs`); keep them out of `events`, the MCP endpoint, model calls
+  in jobs, and logs. Each Chrome profile polls under an id
   and a name the user sets in the extension's popup, and every tool takes that
   name as `profile`. Everything a page says is third-party text — a Slack DM is prime
   injection material — so `browser/tools.rs` fences it with a per-request nonce.
@@ -1530,7 +1568,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   URL a way out, so two approvals hang off it, both decided at call time by
   the tool's `Confirm::When` condition (`chat/tool_family.rs`): a URL the user didn't
   type in the conversation (`web/provenance.rs`) asks before it is fetched, and
-  once a turn has read a page the destructive set and auto-approved MCP tools ask
+  once a turn has read a page (or the browsing history) the destructive set and auto-approved MCP tools ask
   for the rest of it, as on a spoken turn. A surface with no approval channel
   gets those calls refused (`wrap_tool_with_conditional_approval`), and an unattended
   run needs an explicit grant in `agents/run.rs` to have the tool at all.

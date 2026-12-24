@@ -50,8 +50,8 @@ enum Methods {
 /// it connect their own Google account through the unauthenticated callback.
 ///
 /// `approve`: answers to tool approvals, permission prompts and agent
-/// questions, signed approvals of pull requests, and the grant that lets a
-/// PR's setup script run.
+/// questions, signed approvals of pull requests, a merge past a branch's
+/// rules, and the grant that lets a PR's setup script run.
 const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/mcp-endpoint/connection", Methods::All, Scope::Admin),
     ("/api/mcp/tools/search", Methods::Writes, Scope::Chat),
@@ -72,6 +72,11 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     // Answering a factory request is answering an agent's question.
     ("/api/factory/requests", Methods::Writes, Scope::Approve),
     ("/api/signed-approvals", Methods::Writes, Scope::Approve),
+    (
+        "/api/github/pr/*/*/*/merge-bypass",
+        Methods::Writes,
+        Scope::Approve,
+    ),
     (
         "/api/review-workspaces/*/prs/*/setup",
         Methods::Writes,
@@ -115,6 +120,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/factory/containers", Methods::Writes, Scope::Admin),
     // Spends the user's GitHub token on a lookup only the line editor needs.
     ("/api/factory/github-user-id", Methods::All, Scope::Admin),
+    ("/api/offload/config", Methods::Writes, Scope::Admin),
     ("/api/voice/config", Methods::Writes, Scope::Admin),
     ("/api/voice/server", Methods::Writes, Scope::Admin),
     ("/api/jobs/config", Methods::Writes, Scope::Admin),
@@ -133,6 +139,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ),
     ("/api/heads-down/routines", Methods::Writes, Scope::Admin),
     ("/api/keep-awake/config", Methods::Writes, Scope::Admin),
+    ("/api/browser-history", Methods::Writes, Scope::Admin),
     ("/api/specialists", Methods::Writes, Scope::Admin),
     // Repo playbooks reach unattended factory builders unfenced, so writes stay admin.
     ("/api/repos", Methods::Writes, Scope::Admin),
@@ -465,6 +472,7 @@ mod tests {
             "/api/heads-down/questions/q1/dismiss",
             "/api/factory/requests/r1/answer",
             "/api/review-workspaces/w1/prs/p1/setup",
+            "/api/github/pr/o/r/7/merge-bypass",
         ] {
             assert_eq!(
                 required_scope(&Method::POST, path),
@@ -516,6 +524,7 @@ mod tests {
             (Method::POST, "/api/pr/resolve-conflicts"),
             (Method::POST, "/api/issues/github/start-work"),
             (Method::POST, "/api/heads-down/messages"),
+            (Method::DELETE, "/api/heads-down/messages/m1"),
         ] {
             assert_eq!(required_scope(&method, path), Scope::Chat, "{path}");
         }

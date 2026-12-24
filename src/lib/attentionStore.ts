@@ -29,11 +29,19 @@ const listeners = new Set<() => void>();
 /** Backoff before reopening the stream after it ends or errors. */
 const RECONNECT_MS = 2_000;
 
+/** Longer than the server takes to decide whether an item notifies. */
+const RECHECK_MS = 10_000;
+
 let controller: AbortController | null = null;
 let running = false;
 // Suppresses notifications for the items present at hydrate — opening the app
 // shouldn't replay a backlog as fresh alerts.
 let primed = false;
+
+// Items on screen the user hasn't been told about: the server is still deciding
+// whether they notify, or decided not to. One raised again with new text stops
+// being quiet, and is announced then.
+const unannounced = new Set<string>();
 
 // Listeners for items raised live, so the app can react to an arrival without
 // diffing snapshots.
@@ -48,8 +56,8 @@ function emit(): void {
 
 /**
  * Calls `listener` with each pending item that arrives over the live stream
- * after the first hydrate. Backlog and refreshes of an item already pending
- * don't count. Returns an unsubscribe function.
+ * after the first hydrate. Backlog, refreshes of an item already pending and
+ * items the decision model quieted don't count. Returns an unsubscribe function.
  */
 export function onAttentionArrived(listener: (item: AttentionItem) => void): () => void {
   arrivalListeners.add(listener);
@@ -133,24 +141,27 @@ function isBacklogged(id: string): boolean {
 function hydrateFrom(items: AttentionItem[]): void {
   snapshot = [...items].sort(bySeqDesc);
   backlog.clear();
-  for (const item of items) backlog.add(item.id);
+  // The frame that settled an item may have been missed while disconnected.
+  const settled = items.filter((i) => unannounced.has(i.id) && !isHeld(i));
+  unannounced.clear();
+  for (const item of items) {
+    backlog.add(item.id);
+    if (isHeld(item)) unannounced.add(item.id);
+  }
   emit();
+  for (const item of settled) announce(item);
 }
 
-/**
- * Applies one streamed item to the live snapshot, notifying on genuinely-new
- * items and passing them to arrival listeners. An item whose origin is already
- * on screen doesn't notify — the user is looking straight at it, and the
- * auto-clear pass is about to drop it anyway.
- */
-function applyItem(item: AttentionItem): void {
-  const { list, added, changed } = applyAttentionItem(snapshot, item);
-  if (!changed) return;
-  snapshot = list;
-  // Streamed while the app was watching, so it is no longer backlog.
-  backlog.delete(item.id);
-  emit();
-  if (!added || !primed) return;
+/** Whether an item shows without a notification, for now or for good. */
+function isHeld(item: AttentionItem): boolean {
+  return Boolean(item.deciding || item.quiet);
+}
+
+/** Notifies about a new item and passes it to arrival listeners. */
+function announce(item: AttentionItem): void {
+  if (!primed) return;
+  // An item whose origin is on screen doesn't notify: the user is looking
+  // straight at it, and the auto-clear pass is about to drop it anyway.
   if (!isInView(getViewedScope(), item)) {
     void notify(item.title, item.body ?? "Wants your attention", () =>
       emitNotificationClicked(item),
@@ -166,12 +177,47 @@ function applyItem(item: AttentionItem): void {
   }
 }
 
-async function hydrate(): Promise<void> {
+/**
+ * Applies one streamed item to the live snapshot, announcing genuinely-new
+ * items. One still being decided shows at once and is announced by the frame
+ * that settles it.
+ */
+function applyItem(item: AttentionItem): void {
+  const { list, added, changed } = applyAttentionItem(snapshot, item);
+  const isNew = unannounced.delete(item.id) || added;
+  if (!changed) return;
+  snapshot = list;
+  // Streamed while the app was watching, so it is no longer backlog.
+  backlog.delete(item.id);
+  emit();
+  if (!isNew || item.status !== "pending") return;
+  if (isHeld(item)) unannounced.add(item.id);
+  else announce(item);
+}
+
+async function hydrate(): Promise<boolean> {
   try {
     hydrateFrom(await getAttention("pending"));
+    return true;
   } catch (e) {
     // Server not ready yet; the stream loop re-hydrates on the next attempt.
     console.warn("[attention] hydrate failed (will retry):", e);
+    return false;
+  }
+}
+
+/**
+ * Reads items that still show as being decided once more. The frame that
+ * settled one can fall between a hydrate and the stream opening.
+ */
+async function recheckDeciding(): Promise<void> {
+  const deciding = new Set(snapshot.filter((i) => i.deciding).map((i) => i.id));
+  if (deciding.size === 0) return;
+  try {
+    const items = await getAttention("pending");
+    for (const item of items) if (deciding.has(item.id)) applyItem(item);
+  } catch (e) {
+    console.warn("[attention] recheck failed:", e);
   }
 }
 
@@ -186,6 +232,7 @@ function start(): void {
     await hydrate();
     primed = true;
     while (!signal.aborted) {
+      const recheck = setTimeout(() => void recheckDeciding(), RECHECK_MS);
       try {
         for await (const event of streamAttention(signal)) {
           if (event.type === "item") applyItem(event.item);
@@ -193,11 +240,15 @@ function start(): void {
       } catch (e) {
         // Stream dropped (server restart, network blip) — fall through to reconnect.
         if (!signal.aborted) console.warn("[attention] stream dropped, reconnecting:", e);
+      } finally {
+        clearTimeout(recheck);
       }
       if (signal.aborted) break;
-      // Re-hydrate on reconnect so anything missed while disconnected reappears.
-      await hydrate();
-      await new Promise((resolve) => setTimeout(resolve, RECONNECT_MS));
+      // Re-hydrate right before the stream reopens, so anything missed while
+      // disconnected reappears.
+      do {
+        await new Promise((resolve) => setTimeout(resolve, RECONNECT_MS));
+      } while (!signal.aborted && !(await hydrate()));
     }
   })();
 }
@@ -205,6 +256,7 @@ function start(): void {
 function stop(): void {
   running = false;
   primed = false;
+  unannounced.clear();
   controller?.abort();
   controller = null;
 }

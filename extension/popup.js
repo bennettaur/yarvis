@@ -1,3 +1,10 @@
+import {
+  changeHistoryConfig,
+  DEFAULT_EXCLUDED,
+  isRecording,
+  loadHistoryConfig,
+  parseExcluded,
+} from "./history.js";
 import { loadProfile, saveProfileName } from "./profile.js";
 
 const nameInput = document.getElementById("name");
@@ -73,4 +80,52 @@ document.getElementById("side-panel").addEventListener("click", (event) => {
     });
 });
 
+const historyOn = document.getElementById("history-on");
+const historyState = document.getElementById("history-state");
+const historyPause = document.getElementById("history-pause");
+const excluded = document.getElementById("excluded");
+const excludedNote = document.getElementById("excluded-note");
+
+function renderHistory(config) {
+  const recording = isRecording(config);
+  historyOn.checked = config.enabled;
+  historyState.classList.toggle("recording", recording);
+  if (recording) historyState.textContent = "● Recording the pages you view";
+  else historyState.textContent = config.enabled ? "Paused. Nothing is recorded." : "Off";
+  historyPause.hidden = !config.enabled;
+  historyPause.textContent = config.paused ? "Resume" : "Pause";
+}
+
+historyOn.addEventListener("change", async () => {
+  renderHistory(await changeHistoryConfig({ enabled: historyOn.checked, paused: false }));
+});
+
+historyPause.addEventListener("click", async () => {
+  const { paused } = await loadHistoryConfig();
+  renderHistory(await changeHistoryConfig({ paused: !paused }));
+});
+
+document.getElementById("excluded-save").addEventListener("click", async () => {
+  const { invalid } = parseExcluded(excluded.value);
+  if (invalid.length > 0) {
+    excludedNote.textContent = `Not saved. These lines aren't sites: ${invalid.join(", ")}`;
+    return;
+  }
+  await changeHistoryConfig({ excluded: excluded.value });
+  excludedNote.textContent = "Saved. Pages Yarvis already has stay until you delete them there.";
+});
+
+document.getElementById("excluded-reset").addEventListener("click", async () => {
+  await changeHistoryConfig({ excluded: null });
+  excluded.value = DEFAULT_EXCLUDED;
+  excludedNote.textContent = "Back to the default list.";
+});
+
+async function initHistory() {
+  const config = await loadHistoryConfig();
+  renderHistory(config);
+  excluded.value = config.excluded ?? DEFAULT_EXCLUDED;
+}
+
 init();
+initHistory();

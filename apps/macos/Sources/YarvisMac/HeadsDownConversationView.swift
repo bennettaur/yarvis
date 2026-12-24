@@ -54,7 +54,7 @@ private struct HeadsDownConversationRow: View {
         HStack {
             Spacer(minLength: 80)
             VStack(alignment: .leading, spacing: 2) {
-                Text("You · \(headsDownDateTime(message.createdAt)) · \(message.seenAt == nil ? "not read yet" : "read")")
+                Text("\(messageAuthor(message)) · \(headsDownDateTime(message.createdAt)) · \(message.seenAt == nil ? "not read yet" : "read")")
                     .font(.caption).foregroundStyle(.secondary)
                 Text(message.body).textSelection(.enabled)
             }

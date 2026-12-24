@@ -424,6 +424,8 @@ async fn starts_the_oldest_backlogged_pr_first() {
     prep(&env, &github(3)).await;
     prep(&env, &github(2)).await;
     release_held(&env).await;
+    // Held so PR 3 can't fail and free its slot for PR 2 before the checks below.
+    env.hold_checkouts();
     assert_eq!(
         start_backlog(&env).await,
         BacklogResult {
@@ -432,6 +434,8 @@ async fn starts_the_oldest_backlogged_pr_first() {
         }
     );
     assert!(started(&env, &github(3)).await);
+    assert_eq!(env.state_of(&github(2)).await.as_deref(), Some("backlog"));
+    env.release_checkouts();
     env.settled().await;
     // PR 3's checkout failed, which freed its slot for PR 2 without a pass or the job.
     assert_eq!(env.state_of(&github(2)).await.as_deref(), Some("failed"));

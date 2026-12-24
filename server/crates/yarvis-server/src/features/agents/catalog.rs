@@ -130,12 +130,17 @@ const BUILTIN_FILES: &[(&str, &str)] = &[
     definition!("activity-consolidator"),
     definition!("session-summarizer"),
     definition!("workspace-recap"),
+    definition!("ticket-drafter"),
     definition!("planner"),
     definition!("yarvis-guide"),
     definition!("deep-researcher"),
     definition!("merge-reviewer"),
     definition!("complexity-router"),
     definition!("specialist-picker"),
+    definition!("attention-triage"),
+    definition!("memory-save"),
+    definition!("memory-replace"),
+    definition!("offload-agent"),
 ];
 
 /// `~/.yarvis/agents`, or `YARVIS_AGENTS_DIR` so a second instance can point

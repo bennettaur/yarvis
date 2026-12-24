@@ -420,6 +420,7 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             "merged": gh.pr_state == "MERGED",
             "mergeable": "MERGEABLE",
             "mergeStateStatus": gh.merge_state,
+            "isMergeQueueEnabled": false,
             "isDraft": gh.draft,
             "baseRefName": gh.base,
             "headRefOid": gh.head,

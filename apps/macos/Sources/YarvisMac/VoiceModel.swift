@@ -183,6 +183,10 @@ final class VoiceModel {
     func startServer() async { await runServer { _ = try await self.client.startSpeechServer() } }
     func stopServer() async { await runServer { _ = try await self.client.stopSpeechServer() } }
 
+    func setAutoStart(_ on: Bool) async {
+        await runServer { _ = try await self.client.setSpeechServerAutoStart(on) }
+    }
+
     func download(_ model: LocalModelStatus) async {
         await runServer { try await self.client.downloadLocalSpeechModel(model.id) }
     }

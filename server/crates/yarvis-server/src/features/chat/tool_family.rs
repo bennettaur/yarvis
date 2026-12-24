@@ -99,6 +99,11 @@ pub struct UntrustedReads {
     pub has_read_untrusted_artifact: AtomicBool,
     /// A workspace session's reply, which it may have written from what it read.
     pub has_read_session_reply: AtomicBool,
+    /// Page titles from the browsing history, which the pages wrote.
+    pub has_read_browsing_history: AtomicBool,
+    /// Text from the user's own tabs. Only the browsing history asks because
+    /// of it, so moving around a site like Slack doesn't ask at every step.
+    pub has_read_browser_page: AtomicBool,
     /// The message itself quotes a page (side panel). Set when the turn starts.
     pub message_quotes_page: AtomicBool,
     /// The message is what people said in a meeting.
@@ -117,6 +122,13 @@ impl UntrustedReads {
     /// Whether the turn's next request may come from something it read rather
     /// than from the user.
     pub fn any(&self) -> bool {
+        self.has_read_browsing_history.load(Ordering::Relaxed)
+            || self.any_besides_browsing_history()
+    }
+
+    /// [`any`](Self::any) without the browsing history, so a second search of
+    /// it in one turn doesn't ask because of the first.
+    pub fn any_besides_browsing_history(&self) -> bool {
         self.has_read_web_page.load(Ordering::Relaxed)
             || self.has_read_untrusted_artifact.load(Ordering::Relaxed)
             || self.has_read_session_reply.load(Ordering::Relaxed)
@@ -182,10 +194,27 @@ pub enum Confirm {
     /// (`regenerate`), `delegate` (`browser`), and `create_repo_issue` and `update_repo_issue` (a repo
     /// some line's feeder reads).
     DestructiveOr(ConfirmWhen),
-    /// Asks when `when` holds. Used for `update_artifact` and
-    /// `read_web_page`, whose conditions read `spoken` and `reads`
-    /// themselves.
+    /// Asks when `when` holds. Used for `update_artifact`, `read_web_page`,
+    /// `search_browsing_history` and [`Confirm::after_browsing_history`], whose
+    /// conditions read `spoken` and `reads` themselves.
     When(ConfirmWhen),
+}
+
+impl Confirm {
+    /// Asks once the turn has read the browsing history, for a tool whose text
+    /// would outlive that history or be read outside the chat. Only a turn at
+    /// the app can read it, so other surfaces never ask.
+    pub fn after_browsing_history(deps: &ToolDeps) -> Self {
+        if !deps.at_the_app {
+            return Self::Never;
+        }
+        Self::When(Arc::new(|input| {
+            input
+                .reads
+                .has_read_browsing_history
+                .load(Ordering::Relaxed)
+        }))
+    }
 }
 
 /// Decided at call time, so it can read the turn's `UntrustedReads` and

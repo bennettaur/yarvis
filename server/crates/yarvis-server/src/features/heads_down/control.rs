@@ -12,7 +12,7 @@ use super::config::{
 };
 use super::hub::HeadsDownStreamEvent;
 use super::service::{
-    HeadsDownRun, StopAtChange, delete_all_messages, get_active_run, pass_limit_reached, pause_run,
+    HeadsDownRun, StopAtChange, clear_messages, get_active_run, pass_limit_reached, pause_run,
     resume_run, set_stop_at, start_run, stop_run,
 };
 use crate::AppState;
@@ -258,7 +258,7 @@ async fn clear_holding_lease(state: &AppState, db: &PgPool) -> Result<Cleared, C
         return Err(ControlError::Refused(CLEAR_WHILE_RUNNING));
     }
     let dropped = drop_open_streams(db).await?;
-    let deleted_messages = delete_all_messages(db).await?;
+    let deleted_messages = clear_messages(db).await?;
     dismiss_open_questions(db).await?;
     changed(state);
     Ok(Cleared {

@@ -374,6 +374,8 @@ impl JiraClient {
         Ok(to_comment(&comment))
     }
 
+    /// Files an issue. Once JIRA has answered with a key this never fails: a
+    /// caller told of an error would retry and file a second one.
     pub async fn create_issue(&self, input: &NewJiraIssue) -> Result<IssueSummary, ClientError> {
         let mut fields = json!({
             "project": { "key": input.project_key },
@@ -389,7 +391,17 @@ impl JiraClient {
         let key = created["key"]
             .as_str()
             .ok_or_else(|| ClientError::Response("jira create returned no issue key".into()))?;
-        self.issue_summary_by_key(key).await
+        Ok(match self.issue_summary_by_key(key).await {
+            Ok(summary) => summary,
+            Err(_) => self.to_summary(&json!({
+                "key": key,
+                "fields": {
+                    "summary": input.summary,
+                    "project": { "key": input.project_key },
+                    "issuetype": { "name": input.issue_type_name },
+                },
+            })),
+        })
     }
 
     pub async fn issue_summary_by_key(&self, key: &str) -> Result<IssueSummary, ClientError> {

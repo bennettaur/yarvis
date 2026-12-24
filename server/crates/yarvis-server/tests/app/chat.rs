@@ -85,6 +85,15 @@ mod destructive_tools {
             // Ask before a chat call on a repo some line's feeder reads.
             "create_repo_issue",
             "update_repo_issue",
+            // Asks once the turn holds someone else's words.
+            "search_browsing_history",
+            // Ask once the turn has read the browsing history.
+            "remember",
+            "correct_memory",
+            "take_note",
+            "create_task",
+            "update_task",
+            "raise_attention",
         ];
 
         pub const SCHEDULED_TASK: &[&str] = &[

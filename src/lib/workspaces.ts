@@ -1,5 +1,5 @@
 import { sidecarFetch, streamSSE } from "./api";
-import type { IssueLink } from "./issues/types";
+import type { IssueLink, IssueProvider, IssueSummary } from "./issues/types";
 import type { MergeMethod, PrRef, PrStack } from "./pr/types";
 import type { Repo } from "./repos";
 import type { Task } from "./tasks";
@@ -697,10 +697,10 @@ export async function unlinkWorkspaceTask(workspaceId: string, taskId: string): 
   if (!res.ok) return readError(res, "unlink task");
 }
 
-/** A GitHub or JIRA issue to attach to a workspace, keyed by the source-agnostic
+/** An issue to attach to a workspace, keyed by the source-agnostic
  *  triple (provider, sourceKey, externalId). */
 export interface LinkIssueInput {
-  provider: "github" | "jira";
+  provider: IssueProvider;
   sourceKey: string;
   externalId: string;
   title?: string | null;
@@ -717,6 +717,79 @@ export async function linkWorkspaceIssue(
     body: JSON.stringify(input),
   });
   if (!res.ok) return readError(res, "link issue");
+  return res.json();
+}
+
+/** Where one of a workspace's repos files its tickets, from its "Tickets go to" setting. */
+export interface TicketTarget {
+  workspaceRepoId: string;
+  repoName: string;
+  /** Null when the repo has nowhere to file; `problem` says why. */
+  provider: IssueProvider | null;
+  destination: string | null;
+  /** Null when GitHub didn't say, or the ticket goes to another tracker. */
+  private: boolean | null;
+  /** Ticket types to pick from; empty on GitHub, or when they couldn't be listed. */
+  types: string[];
+  defaultType: string | null;
+  problem: string | null;
+  /** The draft leaves out the brief and session, which cover other repos too. */
+  branchOnly: boolean;
+}
+
+export interface TicketDraft {
+  title: string;
+  body: string;
+}
+
+export interface FileTicketInput extends TicketDraft {
+  /** One per ticket, sent again on a retry so the server doesn't file it twice. */
+  requestId: string;
+  workspaceRepoId: string;
+  provider: IssueProvider;
+  destination: string;
+  issueType?: string | null;
+}
+
+export interface FiledTicket {
+  issue: IssueSummary;
+  /** Set when the ticket was filed but couldn't be linked to the workspace. */
+  linkError: string | null;
+  /** An earlier try had already filed it, so later edits aren't in it. */
+  changesNotFiled: boolean;
+}
+
+export async function workspaceTicketTargets(workspaceId: string): Promise<TicketTarget[]> {
+  const res = await sidecarFetch(`/api/workspaces/${workspaceId}/ticket-targets`);
+  if (!res.ok) return readError(res, "load ticket settings");
+  return res.json();
+}
+
+/** Has a model draft a ticket for a repo's work. Files nothing. */
+export async function draftWorkspaceTicket(
+  workspaceId: string,
+  workspaceRepoId: string,
+): Promise<TicketDraft> {
+  const res = await sidecarFetch(`/api/workspaces/${workspaceId}/ticket-draft`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workspaceRepoId }),
+  });
+  if (!res.ok) return readError(res, "draft ticket");
+  return res.json();
+}
+
+/** Files a ticket and links it to the workspace. */
+export async function fileWorkspaceTicket(
+  workspaceId: string,
+  input: FileTicketInput,
+): Promise<FiledTicket> {
+  const res = await sidecarFetch(`/api/workspaces/${workspaceId}/ticket`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) return readError(res, "file ticket");
   return res.json();
 }
 

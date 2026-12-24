@@ -343,7 +343,7 @@ fn render_message(message: &Message) -> (&'static str, String) {
 
 /// One line, bounded: the reason is model-written and may quote the
 /// conversation.
-fn log_reason(reason: &str) -> String {
+pub(crate) fn log_reason(reason: &str) -> String {
     let line = reason.split_whitespace().collect::<Vec<_>>().join(" ");
     truncate(&line, 200)
 }

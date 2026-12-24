@@ -106,6 +106,15 @@ private struct SpeechServerSection: View {
                     .help("Add the server under LLM Providers and tag its models for speech.")
                 Spacer()
             }
+            Toggle("Start automatically with Yarvis, and restart after a crash", isOn: Binding(
+                get: { status?.autoStart ?? false },
+                set: { on in Task { await model.setAutoStart(on) } }
+            ))
+            .toggleStyle(.checkbox)
+            .disabled(model.serverBusy || status?.autoStart == nil)
+            if model.serverCheck.error == nil, let notice = status?.notice {
+                Text(notice).foregroundStyle(.orange)
+            }
             if let error = model.serverCheck.error {
                 Text("Couldn't check the speech server: \(error)").foregroundStyle(.red)
             } else if let error = status?.error {
