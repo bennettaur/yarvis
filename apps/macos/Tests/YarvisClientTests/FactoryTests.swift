@@ -63,6 +63,7 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         let expected: [(FactoryRequestPurpose, String)] = [
             (.question, "Question"), (.blocked, "Blocked"), (.unreported, "No report"), (.gate, "Gate A"),
             (.vagueRefine, "Vague ticket"), (.reviewFailed, "Criteria check failed"),
+            (.publishFailed, "Publish failed"),
             (.prReviewUnresolved, "PR review"), (.prReviewFailed, "PR review failed"),
             (.shipStalled, "Ship stream stalled"), (.prClosed, "PR closed"), (.streamDropped, "Ship stream gone"),
             (.prHeadChanged, "PR changed"), (.fedConfirm, "Start fed ticket"), (.approvePr, "Approve the PR"),
@@ -191,6 +192,12 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(form.source == .description(title: String(repeating: "x", count: 256), text: "why"))
         form.clear()
         #expect(form.source == nil && form.kind == .description)
+    }
+
+    @Test func aTimeLimitBeingTypedStaysWhenTheSavedOneChanges() {
+        #expect(factoryTimeLimitText("", previous: nil, saved: 120) == "120")
+        #expect(factoryTimeLimitText("120", previous: 120, saved: 90) == "90")
+        #expect(factoryTimeLimitText("45", previous: 90, saved: 60) == "45")
     }
 
     @Test func theTimeLimitSavesOnlyAChangeInRange() {

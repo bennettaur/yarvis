@@ -137,10 +137,8 @@ final class FactoryModel {
     }
 
     private func show(_ config: FactoryConfig) {
-        // A limit being typed stays unless the saved one changed.
-        if config.buildTimeoutMinutes != self.config?.buildTimeoutMinutes {
-            timeLimit = String(config.buildTimeoutMinutes)
-        }
+        timeLimit = factoryTimeLimitText(timeLimit, previous: self.config?.buildTimeoutMinutes,
+                                         saved: config.buildTimeoutMinutes)
         self.config = config
     }
 
@@ -216,6 +214,8 @@ final class FactoryModel {
             timeLimit = String(next.buildTimeoutMinutes)
             return
         }
+        // Otherwise a typed "07" stays on screen after 7 saves.
+        timeLimit = String(minutes)
         next.buildTimeoutMinutes = minutes
         await act { show(try await client.saveFactoryConfig(next)) }
     }

@@ -327,7 +327,7 @@ private struct PlanTextField: View {
 }
 
 /// Says what a rendered page would hide in `text`.
-private struct HiddenWarning: View {
+struct HiddenWarning: View {
     let text: String
 
     var body: some View {

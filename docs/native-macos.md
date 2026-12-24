@@ -212,8 +212,8 @@ Native:
   isn't sent from here, since only the web UI can sign it. A shaping run
   (`ShapingRunModel`) attaches to its workspace's agent session only while
   `pty_exists` says it runs. Its plan is edited as a `PlanDraft`, sent with
-  the hash of the version loaded, and `HiddenText.swift` finds what a
-  rendered page would hide in it.
+  the hash of the version loaded. `HiddenText.swift` finds what a rendered
+  page would hide in it, and in a request.
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and

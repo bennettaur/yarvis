@@ -95,6 +95,7 @@ extension FactoryRequestPurpose {
         case .gate: return "Gate A"
         case .vagueRefine: return "Vague ticket"
         case .reviewFailed: return "Criteria check failed"
+        case .publishFailed: return "Publish failed"
         case .prReviewUnresolved: return "PR review"
         case .prReviewFailed: return "PR review failed"
         case .shipStalled: return "Ship stream stalled"
@@ -345,6 +346,13 @@ public struct FactoryQueueForm: Sendable, Equatable {
         title = ""
         description = ""
     }
+}
+
+/// What the time limit field shows once `saved` is read. A limit being typed
+/// stays, so only one still showing the last saved value changes.
+public func factoryTimeLimitText(_ typed: String, previous: Int?, saved: Int) -> String {
+    guard let previous, typed != String(previous) else { return String(saved) }
+    return typed
 }
 
 /// The time limit typed into the header, or nil when there's nothing valid to save.

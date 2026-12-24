@@ -51,12 +51,19 @@ final class FactoryLinesModel {
     }
 
     func saveLines() async {
-        await save("Lines saved.") { self.adoptLines(try await self.client.setFactoryLines(self.drafts.map(\.line))) }
+        let sent = drafts
+        await save("Lines saved.") {
+            let settings = try await self.client.setFactoryLines(sent.map(\.line))
+            // Lines edited while the save ran stay as edited.
+            if self.drafts == sent { self.adoptLines(settings) }
+        }
     }
 
     func saveWarning() async {
+        let sent = warning
         await save("Warning saved.") {
-            self.adoptWarning(try await self.client.setFactoryInFlightWarning(FactoryLineRules.warning(self.warning)))
+            let settings = try await self.client.setFactoryInFlightWarning(FactoryLineRules.warning(sent))
+            if self.warning == sent { self.adoptWarning(settings) }
         }
     }
 
