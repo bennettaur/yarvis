@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { createElement } from "react";
+import { createElement, StrictMode } from "react";
+import { getMergeRun, resetMergeRun } from "../../lib/pr/mergeRun";
 import type { PrSummary } from "../../lib/pr/types";
 import { clearResourceCache } from "../../lib/resourceCache";
 import { mountForInteraction, waitFor } from "../../test/render";
@@ -14,6 +15,14 @@ interface SentRequest {
 const sent: SentRequest[] = [];
 let mergeReply: unknown = null;
 let holdMerge: Promise<void> | null = null;
+let releaseMerge = () => {};
+
+/** Keeps the next merge request open until `releaseMerge`. */
+function holdNextMerge() {
+  holdMerge = new Promise<void>((resolve) => {
+    releaseMerge = resolve;
+  });
+}
 
 const HEAD_1 = "1".repeat(40);
 const HEAD_2 = "2".repeat(40);
@@ -80,20 +89,26 @@ beforeEach(() => {
   clearResourceCache();
 });
 
-afterEach(() => unmount());
+afterEach(async () => {
+  unmount();
+  releaseMerge();
+  await waitFor(() => !getMergeRun().merging, "the run to end");
+  resetMergeRun();
+});
 afterAll(() => {
   clearResourceCache();
   resetSidecarApi();
 });
 
-async function mount() {
+async function mount({ strict = false } = {}) {
+  const section = createElement(MergeQueueSection, {
+    onReview: (pr: PrSummary) => opened.push(pr),
+    onMerged: () => {
+      mergedCalls++;
+    },
+  });
   const mounted = await mountForInteraction(
-    createElement(MergeQueueSection, {
-      onReview: (pr: PrSummary) => opened.push(pr),
-      onMerged: () => {
-        mergedCalls++;
-      },
-    }),
+    strict ? createElement(StrictMode, null, section) : section,
   );
   unmount = mounted.unmount;
   await waitFor(() => (mounted.host.textContent ?? "").includes("pr 1"), "the queue");
@@ -162,10 +177,7 @@ describe("MergeQueueSection", () => {
 
   it("keeps a run going when the section is left, and reports it on return", async () => {
     mergeReply = { merged: [{ owner: "o", repo: "r", number: 1 }], stopped: null };
-    let release = () => {};
-    holdMerge = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    holdNextMerge();
     const first = await mount();
     button(first, "Merge all 2")?.click();
     await waitFor(() => button(first, "Merge")?.disabled === false, "the confirmation");
@@ -175,13 +187,28 @@ describe("MergeQueueSection", () => {
 
     const second = await mount();
     expect(button(second, "Merging…")?.disabled).toBe(true);
-    release();
+    releaseMerge();
     await waitFor(() => (second.textContent ?? "").includes("Merged #1."), "the result");
     expect(button(second, "Merge all 2")?.disabled).toBe(false);
     unmount();
 
     // The result has been seen, so it isn't shown again.
     expect((await mount()).textContent).not.toContain("Merged #1.");
+  });
+
+  it("reports a run that ended while the section was closed, in StrictMode too", async () => {
+    mergeReply = { merged: [{ owner: "o", repo: "r", number: 1 }], stopped: null };
+    holdNextMerge();
+    const first = await mount();
+    button(first, "Merge all 2")?.click();
+    await waitFor(() => button(first, "Merge")?.disabled === false, "the confirmation");
+    button(first, "Merge")?.click();
+    await waitFor(() => button(first, "Merging…") !== undefined, "the run");
+    unmount();
+    releaseMerge();
+    await waitFor(() => !getMergeRun().merging, "the run to end");
+
+    expect((await mount({ strict: true })).textContent).toContain("Merged #1.");
   });
 
   it("opens a PR from its row", async () => {

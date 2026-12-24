@@ -1,12 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { prsListPrefix } from "../../lib/pr/cacheKeys";
 import { ghMergeQueue, ghMergeQueued } from "../../lib/pr/github";
-import {
-  dismissMergeResult,
-  finishMergeRun,
-  startMergeRun,
-  useMergeRun,
-} from "../../lib/pr/mergeRun";
+import { finishMergeRun, startMergeRun, useMergeRun } from "../../lib/pr/mergeRun";
 import { refDisplayRepo, refNumber } from "../../lib/pr/ref";
 import type { MergeMethod, MergeQueueEntry, PrSummary, QueueMergeResult } from "../../lib/pr/types";
 import { PROVIDER_FRESHNESS, useCachedResource } from "../../lib/resourceCache";
@@ -71,7 +66,6 @@ export default function MergeQueueSection({
   const [confirming, setConfirming] = useState(false);
   const armed = useArmed(confirming ? "confirm" : null, ARMING_MS);
   const { merging, message, error: mergeError } = useMergeRun();
-  useEffect(() => dismissMergeResult, []);
 
   const entries = queue.data?.entries;
   const ready = useMemo(() => (entries ?? []).filter((e) => e.ready), [entries]);

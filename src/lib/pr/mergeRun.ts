@@ -31,16 +31,30 @@ export function finishMergeRun(result: { message: string } | { error: string }):
   set({ ...IDLE, ...result });
 }
 
-/** Clears the last result. A run still going keeps its state, so it can report when it ends. */
-export function dismissMergeResult(): void {
-  if (!run.merging) set(IDLE);
+/** For tests, which share this module's state. */
+export function resetMergeRun(): void {
+  set(IDLE);
 }
 
+export function getMergeRun(): MergeRun {
+  return run;
+}
+
+/**
+ * A result is dropped once nothing shows it any more. A run still going keeps
+ * its state, so it can report when it ends.
+ */
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  return () => {
+    listeners.delete(listener);
+    // Waits a moment because StrictMode unsubscribes and subscribes again on mount.
+    queueMicrotask(() => {
+      if (listeners.size === 0 && !run.merging) run = IDLE;
+    });
+  };
 }
 
 export function useMergeRun(): MergeRun {
-  return useSyncExternalStore(subscribe, () => run);
+  return useSyncExternalStore(subscribe, getMergeRun);
 }
