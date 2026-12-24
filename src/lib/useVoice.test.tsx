@@ -569,6 +569,33 @@ describe("useVoice", () => {
     expect(spoken).toEqual([REPLY.trim()]);
   });
 
+  for (const leave of ["Stop", "hiding the chat"] as const) {
+    it(`never opens the microphone after ${leave} during the permission prompt`, async () => {
+      storedConfig = { ...configured };
+      active = await mountVoice();
+      const permission = deferred<unknown>();
+      let released = 0;
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: { getUserMedia: () => permission.promise },
+      });
+      active.voice.startListening();
+      await waitFor(() => active?.voice.opening === true, "the prompt");
+
+      if (leave === "Stop") active.voice.cancel();
+      else await active.rerender({ streaming: "", busy: false, visible: false });
+      await waitFor(() => active?.voice.opening === false, "the start to be cancelled");
+      permission.resolve({ getTracks: () => [{ stop: () => released++ }] });
+      await waitFor(() => released === 1, "the late stream to be stopped");
+      expect(deliverUtterance).toBeNull();
+      expect(active.voice.recording).toBe(false);
+
+      // The user isn't counted as still talking, so the next reply is spoken.
+      await active.rerender({ streaming: REPLY, busy: true });
+      expect(spoken).toEqual([REPLY.trim()]);
+    });
+  }
+
   it("holds a message recorded while a reply runs or an approval waits, and sends it after", async () => {
     storedConfig = { ...configured };
     active = await mountVoice();

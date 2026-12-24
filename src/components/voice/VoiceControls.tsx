@@ -25,6 +25,8 @@ export default function VoiceControls({
   const { config, updateConfig, ready, recording, phase } = voice;
   const status = listeningStatus(voice) ?? PHASE_LABEL[phase];
   const level = useLevel(voice.level);
+  const canStop =
+    voice.opening || recording || voice.starting || phase !== "idle" || voice.queued > 0;
 
   if (!ready.stt && !ready.tts) {
     return (
@@ -95,7 +97,7 @@ export default function VoiceControls({
         </span>
       )}
 
-      {(recording || voice.starting || phase !== "idle" || voice.queued > 0) && (
+      {canStop && (
         <button
           type="button"
           onClick={voice.cancel}

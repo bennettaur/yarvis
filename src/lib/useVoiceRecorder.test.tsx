@@ -263,7 +263,48 @@ describe("useVoiceRecorder", () => {
     grantPermission?.();
 
     expect(await starting).toBe(false);
+    await settle();
     // The mic must not stay live with no component left to stop it.
+    expect(openStreams).toBe(0);
+  });
+
+  it("cancels a start when stopped before the permission prompt is answered", async () => {
+    active = await mountRecorder();
+    permissionMode = "hold";
+    const starting = active.recorder.start();
+    await settle();
+    expect(active.recorder.starting).toBe(true);
+
+    active.recorder.stop();
+    // Settles now, not once the prompt is answered.
+    expect(await starting).toBe(false);
+    await settle();
+    expect(active.recorder.starting).toBe(false);
+
+    grantPermission?.();
+    await settle();
+    expect(openStreams).toBe(0);
+    expect(currentRecorder).toBeNull();
+    expect(active.recorder.recording).toBe(false);
+  });
+
+  it("keeps a new recording when a cancelled start's stream arrives during it", async () => {
+    active = await mountRecorder();
+    permissionMode = "hold";
+    const first = active.recorder.start();
+    const grantFirst = grantPermission;
+    active.recorder.stop({ discard: true });
+    expect(await first).toBe(false);
+
+    permissionMode = "grant";
+    expect(await active.recorder.start()).toBe(true);
+    grantFirst?.();
+    await settle();
+
+    expect(openStreams).toBe(1);
+    active.recorder.stop();
+    await settle();
+    expect(active.utterances).toHaveLength(1);
     expect(openStreams).toBe(0);
   });
 

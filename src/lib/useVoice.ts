@@ -123,6 +123,8 @@ export interface UseVoiceResult {
   /** Persists a change and applies it locally; used by the two toggles. */
   updateConfig: (patch: Partial<VoiceConfig>) => Promise<void>;
   ready: { stt: boolean; tts: boolean };
+  /** Push-to-talk is waiting for the microphone, usually on the permission prompt. */
+  opening: boolean;
   /** The microphone is open, push-to-talk or continuous. */
   recording: boolean;
   /** Continuous mode is waiting on the turn detector or the microphone. */
@@ -141,7 +143,8 @@ export interface UseVoiceResult {
   /** Push-to-talk: ends the recording and sends it. Continuous: closes the mic. */
   stopListening: () => void;
   /**
-   * Abandons everything in progress: drops the recording, any transcription
+   * Abandons everything in progress: drops the recording, or stops one from
+   * starting while the browser asks for the microphone, drops any transcription
    * still running, and held turns, silences queued speech, and closes
    * continuous mode's microphone.
    */
@@ -580,6 +583,7 @@ export function useVoice({
     config,
     updateConfig,
     ready: voiceReadiness(config),
+    opening: recorder.starting,
     recording: recorder.recording || continuousListening.listening,
     starting: continuousListening.starting,
     startingDetail: continuousListening.startingDetail,

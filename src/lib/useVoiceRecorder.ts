@@ -27,16 +27,28 @@ function pickMimeType(): string | undefined {
   return CANDIDATE_MIME_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
 }
 
+const releaseStream = (stream: MediaStream) => {
+  for (const track of stream.getTracks()) track.stop();
+};
+
 export interface VoiceRecorder {
+  /** Waiting for the microphone, usually on the browser's permission prompt. */
+  starting: boolean;
   recording: boolean;
   /** Recent loudness, 0..1, for a mic meter. */
   level: number;
   /** Name of the microphone being recorded, when the browser gives one. */
   microphone: string | null;
   error: string | null;
-  /** Opens the mic. Resolves false when it could not start, or was already open. */
+  /**
+   * Opens the mic. Resolves false when it could not start, was already open, or
+   * was stopped first, without waiting for the permission prompt to be answered.
+   */
   start: () => Promise<boolean>;
-  /** Ends the recording. `discard` throws the audio away instead of sending it. */
+  /**
+   * Ends the recording, or cancels a start still waiting for the microphone.
+   * `discard` throws the audio away instead of sending it.
+   */
   stop: (options?: { discard?: boolean }) => void;
 }
 
@@ -60,6 +72,7 @@ export function useVoiceRecorder({
   onEnd,
   maxUtteranceMs = MAX_UTTERANCE_MS,
 }: VoiceRecorderOptions): VoiceRecorder {
+  const [starting, setStarting] = useState(false);
   const [recording, setRecording] = useState(false);
   const [level, setLevel] = useState(0);
   const [microphone, setMicrophone] = useState<string | null>(null);
@@ -72,11 +85,13 @@ export function useVoiceRecorder({
   // Set before the `getUserMedia` await so a second `start` during that window
   // can't open a second stream onto the same microphone.
   const startingRef = useRef(false);
+  /** Settles a `start` that is still waiting for the microphone. */
+  const cancelStartRef = useRef<(() => void) | null>(null);
   /**
    * Bumped by every teardown. `start` captures it before awaiting permission
-   * and re-checks after: an unmount during that await has nothing to tear down
-   * yet, so without this the stream it was granted would stay open with no
-   * component left to stop it — a live microphone and no recording indicator.
+   * and re-checks after: a stop or an unmount during that await has nothing to
+   * tear down yet, so without this the stream it was granted would stay open
+   * with nothing left to stop it — a live microphone and no recording indicator.
    */
   const generationRef = useRef(0);
   /** How the current recording ended, read by `onstop`. */
@@ -93,6 +108,8 @@ export function useVoiceRecorder({
 
   const teardown = useCallback(() => {
     generationRef.current++;
+    cancelStartRef.current?.();
+    cancelStartRef.current = null;
     if (timerRef.current !== null) {
       clearInterval(timerRef.current);
       timerRef.current = null;
@@ -110,6 +127,7 @@ export function useVoiceRecorder({
     streamRef.current = null;
     recorderRef.current = null;
     startingRef.current = false;
+    setStarting(false);
     setLevel(0);
     setMicrophone(null);
     setRecording(false);
@@ -125,8 +143,11 @@ export function useVoiceRecorder({
   }, []);
 
   const stop = useCallback(
-    (options: { discard?: boolean } = {}) => endRecording(options.discard ? "discard" : "user"),
-    [endRecording],
+    (options: { discard?: boolean } = {}) => {
+      if (startingRef.current && !recorderRef.current) teardown();
+      else endRecording(options.discard ? "discard" : "user");
+    },
+    [endRecording, teardown],
   );
 
   const start = useCallback(async (): Promise<boolean> => {
@@ -137,25 +158,34 @@ export function useVoiceRecorder({
       return false;
     }
     startingRef.current = true;
+    setStarting(true);
     const generation = generationRef.current;
 
-    let stream: MediaStream;
+    const opening = openMicrophone();
+    const cancelled = new Promise<null>((resolve) => {
+      cancelStartRef.current = () => resolve(null);
+    });
+    let stream: MediaStream | null;
     try {
-      stream = await openMicrophone();
+      stream = await Promise.race([opening, cancelled]);
     } catch (e) {
+      if (generation !== generationRef.current) return false;
       startingRef.current = false;
+      cancelStartRef.current = null;
+      setStarting(false);
       setError(
         e instanceof Error ? `microphone unavailable: ${e.message}` : "microphone unavailable",
       );
       return false;
     }
 
-    // Torn down while the permission prompt was up: release what we were just
-    // granted rather than wiring it to a component that is gone.
-    if (generation !== generationRef.current) {
-      for (const track of stream.getTracks()) track.stop();
+    // Stopped or torn down while the permission prompt was up: release the
+    // stream whenever it is granted. A refusal by then is no longer news.
+    if (!stream || generation !== generationRef.current) {
+      void opening.then(releaseStream, () => {});
       return false;
     }
+    cancelStartRef.current = null;
     streamRef.current = stream;
 
     const mimeType = pickMimeType();
@@ -216,6 +246,7 @@ export function useVoiceRecorder({
 
     recorder.start(LEVEL_INTERVAL_MS);
     setMicrophone(stream.getTracks()[0]?.label || null);
+    setStarting(false);
     setRecording(true);
     return true;
   }, [endRecording, teardown]);
@@ -224,5 +255,5 @@ export function useVoiceRecorder({
   // an unmount mid-recording drops it rather than stopping cleanly.
   useEffect(() => teardown, [teardown]);
 
-  return { recording, level, microphone, error, start, stop };
+  return { starting, recording, level, microphone, error, start, stop };
 }
