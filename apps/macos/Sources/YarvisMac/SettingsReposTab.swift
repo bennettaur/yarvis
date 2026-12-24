@@ -96,6 +96,16 @@ private struct RepoEditor: View {
                     TextField("", text: field(\.jiraProjectKey, ""), prompt: Text("PROJ")).textFieldStyle(.roundedBorder)
                 }
             }
+            if model.draft?.buildsAsApp == true {
+                Toggle(isOn: field(\.requireSignedApproval, false)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Require a signed approval")
+                        Text("Yarvis approves factory PRs on this repo only with a security key. It doesn't stop a merge on GitHub itself. Add your keys in Settings → Devices first. Changing this may ask for a code from your authenticator app.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
+            }
             playbooks
             verificationChecks
             HStack {

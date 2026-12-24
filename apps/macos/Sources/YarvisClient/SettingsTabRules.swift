@@ -488,6 +488,9 @@ public enum ReposRules {
         public var playbooks: [String: String] = [:]
         /// Nil keeps Yarvis's default checks, which change with the app.
         public var verificationChecks: [String]?
+        /// Only a repo that builds as the yarvis GitHub App can require signatures.
+        public var buildsAsApp = false
+        public var requireSignedApproval = false
 
         public init() {}
 
@@ -504,7 +507,25 @@ public enum ReposRules {
             jiraProjectKey = r.tracker?.provider == "jira" ? r.tracker?.projectKey ?? "" : ""
             playbooks = r.playbooks ?? [:]
             verificationChecks = r.verificationChecks
+            buildsAsApp = r.githubIdentity == "app"
+            requireSignedApproval = r.requireSignedApproval ?? false
         }
+    }
+
+    /// A change to a repo's signed-approval requirement, which has a route of its own.
+    public struct SigningChange: Sendable, Equatable {
+        public var required: Bool
+        /// Sent before the rest of the repo rather than after it.
+        public var first: Bool
+    }
+
+    /// What Save does to the requirement, or nil to leave it alone. It changes
+    /// last, so a failed save keeps it, except that the server refuses a new
+    /// clone URL while signatures are required, so turning it off then goes first.
+    public static func signingChange(_ d: Draft, saved: Repo?, cloneUrl: String) -> SigningChange? {
+        guard d.buildsAsApp, d.requireSignedApproval != (saved?.requireSignedApproval ?? false) else { return nil }
+        return SigningChange(required: d.requireSignedApproval,
+                             first: !d.requireSignedApproval && cloneUrl != saved?.cloneUrl)
     }
 
     /// What Save sends, or the web's refusal.

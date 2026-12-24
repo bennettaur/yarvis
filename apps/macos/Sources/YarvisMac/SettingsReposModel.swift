@@ -95,15 +95,28 @@ final class ReposTabModel {
         case .success(let input):
             do {
                 if let id = d.id {
+                    let signing = ReposRules.signingChange(d, saved: repos.first { $0.id == id },
+                                                           cloneUrl: input.cloneUrl)
+                    if let signing, signing.first { try await setRequireSignedApproval(id, signing.required) }
                     try await client.updateRepo(id: id, input)
+                    if let signing, !signing.first { try await setRequireSignedApproval(id, signing.required) }
                 } else {
                     try await client.createRepo(input)
                 }
                 await refreshRepos()
                 draft = nil
             } catch {
+                // Part of the save may have gone through, and the next one
+                // compares against this list.
+                await refreshRepos()
                 reposError = error.localizedDescription
             }
+        }
+    }
+
+    private func setRequireSignedApproval(_ id: String, _ required: Bool) async throws {
+        try await settings.app.withFreshCode { [client] in
+            try await client.setRequireSignedApproval(repoId: id, required: required)
         }
     }
 
