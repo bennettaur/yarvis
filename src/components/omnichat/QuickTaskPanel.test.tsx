@@ -8,7 +8,7 @@ import QuickTaskPanel from "./QuickTaskPanel";
 const calls: { path: string; body: Record<string, unknown> }[] = [];
 const proposal = {
   title: "Merge billing PR",
-  kind: "ship",
+  kind: "general",
   focus: "When CI is green.",
   priority: "high",
   links: [{ ref: { kind: "workspace", workspaceId: "w1" }, title: "billing" }],
@@ -21,16 +21,18 @@ const json = (body: unknown) =>
 
 /** What the next propose call answers; reset to the plain proposal after each test. */
 let proposeReply: () => Response = () => json(proposal);
+let confirmReply: () => Response = () => json({ ...proposal, id: "s1" });
 
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
     calls.push({ path, body: JSON.parse(String(init?.body ?? "{}")) });
-    return path.endsWith("/propose") ? proposeReply() : json({ ...proposal, id: "s1" });
+    return path.endsWith("/propose") ? proposeReply() : confirmReply();
   },
 });
 afterEach(() => {
   calls.length = 0;
   proposeReply = () => json(proposal);
+  confirmReply = () => json({ ...proposal, id: "s1" });
 });
 afterAll(resetSidecarApi);
 
@@ -123,6 +125,24 @@ describe("QuickTaskPanel", () => {
       "pr: https://github.com/o/r/pull/10",
       "ticket: ABC-12",
     ]);
+    view.unmount();
+  });
+
+  it("shows why a task was refused and keeps the proposal", async () => {
+    confirmReply = () =>
+      new Response(JSON.stringify({ error: "Heads-down mode is already shipping o/r#9." }), {
+        status: 409,
+        headers: { "content-type": "application/json" },
+      });
+    const view = await parse("ship it");
+    await waitFor(() => buttonIn(view.host, "Add to heads down") !== undefined, "the proposal");
+    buttonIn(view.host, "Add to heads down")?.click();
+    await waitFor(() => view.host.querySelector('[role="alert"]') !== null, "the error");
+
+    expect(view.host.querySelector('[role="alert"]')?.textContent).toContain(
+      "already shipping o/r#9",
+    );
+    expect((view.host.querySelector("input") as HTMLInputElement).value).toBe("Merge billing PR");
     view.unmount();
   });
 

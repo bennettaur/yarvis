@@ -29,6 +29,36 @@ A robot marks a Claude Code session. A brain marks Yarvis's own work.
 | Brain, named after a specialist | A run you or the assistant delegated to that specialist |
 | Brain, named `job …` | A scheduled job running |
 
+## Answer agents from the field
+
+When something needs an answer, a prompt in the field's own style appears over
+it, so you don't have to leave the page:
+
+- a coding agent's question
+- a Claude Code permission prompt
+- a heads-down question or approval
+- a tool call from a chat that isn't on screen
+
+Each prompt shows what its usual dialog shows, including the exact call and its
+arguments, and offers the same answers. A long one scrolls.
+
+Prompts turn up in different places, but never on top of each other. One that
+is showing stays where it is unless the window gets too small for it. When
+there's no room for more, a line at the top says how many are waiting, and the
+next takes the first free place. A window too small to show a prompt properly
+shows none, and they wait in the attention bar. A new prompt ignores clicks for just over a
+second, so a click meant for something else can't answer it.
+
+**✕** hides a prompt. It stays in the attention bar, and comes back here if its
+session asks again. A chat's tool call has no **✕**: it stays until you answer
+it or go back to that chat. Opening an item from the attention bar shows its usual
+dialog instead, and takes the prompt off the field until you close it.
+
+Prompts work before the audio is started, and in fullscreen. Two kinds of
+approval stay out of the field: a merge heads-down mode is holding for review
+feedback has its own pop-up, and Git signatures are approved from the lock in
+the top bar. Neither shows in fullscreen.
+
 ## Keys
 
 | Key | Action |
@@ -39,16 +69,19 @@ A robot marks a Claude Code session. A brain marks Yarvis's own work.
 | 1–8 | Fire test events (read, edit, bash, search, spawn, subagent done, done, error) |
 | H | Hide the HUD |
 | F | Fullscreen |
+| Tab | Move to a prompt, then through its buttons |
+| Escape | Hide the prompt you're in, other than a chat's tool call |
 
-The keys do nothing while you're typing in a text field, while a dialog or
-Omni Chat has focus, or with Cmd, Control, Option or Shift held.
+The other keys do nothing while you're in a prompt or typing in a text field,
+while a dialog or Omni Chat has focus, or with Cmd, Control, Option or Shift held.
 
 The field flashes. An error flashes the screen red and glitches it at any
 intensity. Crossing about 55% sets off a bright white flash. Above about 65%
 the picture glitches more and more often, and above about 92% whole frames
 sometimes invert. Turn on **Reduce motion** in macOS's Accessibility settings
 to drop the flashes, glitches and inverted frames, or press **A** and keep the
-slider low.
+slider low. Prompts have a solid background, so they stay readable while the
+field flashes, and with **Reduce motion** on they appear without an animation.
 
 ## Where the events come from
 

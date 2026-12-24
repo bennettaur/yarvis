@@ -1020,3 +1020,541 @@ async fn a_locked_builder_is_told_the_new_worktree_commits_after_a_restart() {
     let note = added.note.expect("no note for a locked builder");
     assert!(note.contains("after the session restarts"), "{note}");
 }
+
+/// Offloaded harness tasks, which work in an extra worktree. A fake `claude`
+/// stands in for the harness: it records its prompt, commits one file and
+/// answers.
+mod offload_harness {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::time::Duration;
+
+    use yarvis_agent_cli::process::{group_alive, process_start_time};
+    use yarvis_server::features::offload::State as OffloadState;
+    use yarvis_server::features::offload::harness::{HarnessExecutor, resolve_target};
+    use yarvis_server::features::offload::runner::{Assistants, YarvisExecutor, pump};
+    use yarvis_server::features::offload::store::{self, NewTask, OffloadTask, TaskStatus};
+
+    use super::*;
+
+    const COMMIT: &str = r#"echo change > harness.txt
+git add harness.txt
+git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm "Harness change""#;
+    const SUCCEED: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Made the change."}'"#;
+
+    /// A clone whose harness tasks run a shell script in place of the CLI.
+    struct Harnessed {
+        f: Fixture,
+        dir: tempfile::TempDir,
+    }
+
+    impl Harnessed {
+        /// `$OUT` in the script is a folder the test can read.
+        async fn new(script: &str) -> Self {
+            let mut f = with_real_clone().await;
+            let dir = tempfile::tempdir().unwrap();
+            let program = dir.path().join("cli");
+            fs::write(
+                &program,
+                format!(
+                    "#!/bin/sh\nexport GIT_CONFIG_GLOBAL=/dev/null\nOUT='{}'\n{script}\n",
+                    dir.path().display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            f.api.state.offload = OffloadState::with_executor(Arc::new(Assistants {
+                yarvis: YarvisExecutor,
+                harness: HarnessExecutor::with_program(program.to_string_lossy()),
+            }));
+            Self { f, dir }
+        }
+
+        /// Beats every 50ms and stops a task after `timeout`.
+        fn with_timeout(mut self, timeout: Duration) -> Self {
+            let offload = self.f.api.state.offload.clone();
+            self.f.api.state.offload = offload.with_timings(Duration::from_millis(50), timeout);
+            self
+        }
+
+        fn save_settings(&self, settings: Value) {
+            fs::write(self.f.api.state.settings.path(), settings.to_string()).unwrap();
+        }
+
+        async fn queue(&self, branch: Option<&str>) -> OffloadTask {
+            self.queue_from(branch, None).await
+        }
+
+        async fn queue_from(&self, branch: Option<&str>, base: Option<&str>) -> OffloadTask {
+            let (repo, branch) =
+                resolve_target(&self.f.api.state, self.f.workspace_id, None, branch)
+                    .await
+                    .unwrap();
+            let task = store::enqueue(
+                self.f.api.db(),
+                NewTask {
+                    workspace_id: Some(self.f.workspace_id),
+                    assistant: "harness",
+                    task: "Fix the typo in base.ts",
+                    context: Some("the review comment"),
+                    repo: Some(&repo),
+                    branch: Some(&branch),
+                    base,
+                },
+            )
+            .await
+            .unwrap();
+            pump(&self.f.api.state).await.unwrap();
+            task
+        }
+
+        async fn get(&self, id: Uuid) -> OffloadTask {
+            store::get_task(self.f.api.db(), id, Some(self.f.workspace_id))
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        async fn finished(&self, id: Uuid) -> OffloadTask {
+            crate::common::until("the task to finish", || async {
+                let task = self.get(id).await;
+                task.status.is_finished().then_some(task)
+            })
+            .await
+        }
+
+        async fn run(&self, branch: Option<&str>) -> OffloadTask {
+            let task = self.queue(branch).await;
+            self.finished(task.id).await
+        }
+
+        fn out(&self, name: &str) -> Option<String> {
+            fs::read_to_string(self.dir.path().join(name)).ok()
+        }
+
+        async fn harness_pid(&self) -> i32 {
+            crate::common::until("the harness to be recorded", || async {
+                sqlx::query_scalar::<_, i32>(
+                    "SELECT harness_pid FROM offload_tasks WHERE harness_pid IS NOT NULL",
+                )
+                .fetch_optional(self.f.api.db())
+                .await
+                .unwrap()
+            })
+            .await
+        }
+
+        /// A process group recorded on a running task of `runner` that last
+        /// beat `beat_ago` ago, with nothing here running it.
+        async fn orphan(&self, runner: &str, beat_ago: &str) -> std::process::Child {
+            let orphan = Command::new("/bin/sleep")
+                .arg("300")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let pid = orphan.id() as i32;
+            sqlx::query(
+                "INSERT INTO offload_tasks (workspace_id, assistant, task, repo, branch, status, runner,
+                                            heartbeat_at, harness_pid, harness_pid_started_at)
+                 VALUES ($1, 'harness', 'edit', 'widget', 'stack/base', 'running', $5,
+                         now() - $2::interval, $3, $4)",
+            )
+            .bind(self.f.workspace_id)
+            .bind(beat_ago)
+            .bind(pid)
+            .bind(process_start_time(pid).await.unwrap())
+            .bind(runner)
+            .execute(self.f.api.db())
+            .await
+            .unwrap();
+            orphan
+        }
+
+        async fn cancel(&self, id: Uuid) {
+            store::cancel(self.f.api.db(), id, Some(self.f.workspace_id))
+                .await
+                .unwrap();
+            self.f.api.state.offload.cancel_local(id);
+        }
+    }
+
+    fn work(task: &OffloadTask) -> &Value {
+        task.work.as_ref().expect("the task's work")
+    }
+
+    fn subjects(task: &OffloadTask) -> Vec<&str> {
+        work(task)["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["subject"].as_str().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn commits_on_a_fresh_branch_in_its_own_worktree_and_lists_the_commits() {
+        let h = Harnessed::new(&format!(
+            "cat > \"$OUT/prompt.txt\"\necho \"$@\" > \"$OUT/args.txt\"\n{COMMIT}\n{SUCCEED}"
+        ))
+        .await;
+
+        let done = h.run(None).await;
+
+        assert_eq!(done.status, TaskStatus::Succeeded, "{:?}", done.error);
+        assert_eq!(done.result.as_deref(), Some("Made the change."));
+        let branch = done.branch.clone().unwrap();
+        assert!(branch.starts_with("offload/"), "{branch}");
+        assert_eq!(work(&done)["branch"], branch.as_str());
+        let worktree = PathBuf::from(work(&done)["worktree"].as_str().unwrap());
+        assert_eq!(
+            git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            branch
+        );
+        assert_eq!(subjects(&done), ["Harness change"]);
+        assert_eq!(work(&done)["pushed"], false);
+        // The session's own checkout is untouched.
+        assert_ne!(worktree, h.f.worktree);
+        assert!(!h.f.worktree.join("harness.txt").exists());
+
+        let prompt = h.out("prompt.txt").unwrap();
+        assert!(prompt.contains(&format!("on branch {branch}")), "{prompt}");
+        assert!(prompt.contains("--force-with-lease"), "{prompt}");
+        assert!(prompt.contains("Fix the typo in base.ts"), "{prompt}");
+        assert!(prompt.contains("the review comment"), "{prompt}");
+        let args = h.out("args.txt").unwrap();
+        assert!(args.contains("bypassPermissions"), "{args}");
+    }
+
+    #[tokio::test]
+    async fn lists_only_its_own_commits_after_a_rebase_and_says_they_were_pushed() {
+        let h = Harnessed::new(&format!(
+            "{COMMIT}\ngit -c user.name=t -c user.email=t@t rebase -q origin/develop\n\
+             git push -q --force-with-lease --force-if-includes origin HEAD:stack/top\n{SUCCEED}"
+        ))
+        .await;
+        let remote = h.dir.path().join("remote.git");
+        git(
+            &h.f.clone,
+            &["init", "-q", "--bare", remote.to_str().unwrap()],
+        );
+        git(
+            &h.f.clone,
+            &["remote", "set-url", "origin", remote.to_str().unwrap()],
+        );
+
+        let done = h.run(Some("stack/top")).await;
+
+        assert_eq!(done.status, TaskStatus::Succeeded, "{:?}", done.error);
+        let worktree = PathBuf::from(work(&done)["worktree"].as_str().unwrap());
+        assert!(worktree.join("develop.ts").exists(), "the rebase ran");
+        assert_eq!(subjects(&done), ["Harness change"]);
+        assert_eq!(work(&done)["pushed"], true);
+    }
+
+    #[tokio::test]
+    async fn reports_the_work_of_a_task_that_failed() {
+        let h = Harnessed::new(&format!(
+            r#"{COMMIT}
+printf '%s\n' '{{"type":"result","subtype":"error_max_turns","is_error":true,"result":"gave up"}}'"#
+        ))
+        .await;
+
+        let failed = h.run(None).await;
+
+        assert_eq!(failed.status, TaskStatus::Failed);
+        assert!(failed.error.as_deref().unwrap().contains("gave up"));
+        assert_eq!(subjects(&failed), ["Harness change"]);
+    }
+
+    #[tokio::test]
+    async fn doesnt_claim_a_running_task_committed_nothing() {
+        let h = Harnessed::new("while :; do sleep 0.1; done").await;
+        let task = h.queue(None).await;
+        h.harness_pid().await;
+
+        let running = h.get(task.id).await;
+
+        assert_eq!(work(&running)["branch"], running.branch.as_deref().unwrap());
+        assert_eq!(work(&running).get("commits"), None);
+        assert_eq!(work(&running).get("pushed"), None);
+        h.f.archive(true).await;
+    }
+
+    #[tokio::test]
+    async fn cuts_a_new_branch_from_the_base_the_task_names() {
+        let h = Harnessed::new(SUCCEED).await;
+        let task = h.queue_from(Some("stack/two"), Some("develop")).await;
+
+        let done = h.finished(task.id).await;
+
+        assert_eq!(done.status, TaskStatus::Succeeded, "{:?}", done.error);
+        let worktree = PathBuf::from(work(&done)["worktree"].as_str().unwrap());
+        assert!(worktree.join("develop.ts").exists());
+    }
+
+    #[tokio::test]
+    async fn gives_a_saved_harness_its_variables_and_hides_their_credentials() {
+        let h = Harnessed::new(
+            r#"echo "$ANTHROPIC_BASE_URL" > "$OUT/base_url"
+printf '{"type":"result","subtype":"success","is_error":false,"result":"used %s"}\n' "$ANTHROPIC_AUTH_TOKEN""#,
+        )
+        .await;
+        h.save_settings(json!({
+            "agentHarnesses": [{
+                "id": "gateway", "name": "Gateway", "kind": "claude-code", "command": "claude",
+                "env": {
+                    "ANTHROPIC_BASE_URL": "http://localhost:4000",
+                    "ANTHROPIC_AUTH_TOKEN": "gateway-pass-123",
+                },
+            }],
+            "offload": { "harness": "gateway" },
+        }));
+
+        let done = h.run(None).await;
+
+        assert_eq!(
+            done.result.as_deref(),
+            Some("used [redacted]"),
+            "{:?}",
+            done.error
+        );
+        assert_eq!(
+            h.out("base_url").as_deref(),
+            Some("http://localhost:4000\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_harness_that_is_neither_claude_code_nor_opencode() {
+        let h = Harnessed::new(SUCCEED).await;
+        h.save_settings(json!({
+            "agentHarnesses": [{ "id": "pi", "name": "Pi", "kind": "pi", "command": "pi" }],
+            "offload": { "harness": "pi" },
+        }));
+
+        let failed = h.run(None).await;
+
+        let error = failed.error.unwrap();
+        assert!(error.contains("is neither"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn runs_an_opencode_harness_whatever_tools_it_uses() {
+        let h = Harnessed::new(
+            r#"echo "$@" > "$OUT/args.txt"
+printf '%s\n' '{"type":"tool_use","part":{"tool":"bash","state":{"status":"completed","input":{"command":"ls"}}}}'
+printf '%s\n' '{"type":"text","part":{"text":"Done with OpenCode."}}'
+printf '%s\n' '{"type":"step_finish","part":{"reason":"stop"}}'"#,
+        )
+        .await;
+        h.save_settings(json!({
+            "agentHarnesses": [
+                { "id": "oc", "name": "OpenCode", "kind": "opencode", "command": "opencode" },
+            ],
+            "offload": { "harness": "oc" },
+        }));
+
+        let done = h.run(None).await;
+
+        assert_eq!(
+            done.result.as_deref(),
+            Some("Done with OpenCode."),
+            "{:?}",
+            done.error
+        );
+        let args = h.out("args.txt").unwrap();
+        assert!(args.starts_with("run --standalone --auto"), "{args}");
+    }
+
+    #[tokio::test]
+    async fn reuses_the_worktree_the_session_added_for_the_branch() {
+        let h = Harnessed::new(&format!("{COMMIT}\n{SUCCEED}")).await;
+        let added = h.f.add("stack/base", None).await.unwrap();
+
+        let done = h.run(Some("stack/base")).await;
+
+        assert_eq!(work(&done)["worktree"], added.path.as_str());
+        assert!(PathBuf::from(&added.path).join("harness.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn refuses_a_worktree_holding_the_sessions_uncommitted_work() {
+        let h = Harnessed::new(&format!("{COMMIT}\n{SUCCEED}")).await;
+        let added = h.f.add("stack/base", None).await.unwrap();
+        let draft = PathBuf::from(&added.path).join("draft.ts");
+        fs::write(&draft, "half done").unwrap();
+
+        let failed = h.run(Some("stack/base")).await;
+
+        assert_eq!(failed.status, TaskStatus::Failed);
+        let error = failed.error.unwrap();
+        assert!(error.contains("uncommitted changes"), "{error}");
+        assert!(!PathBuf::from(&added.path).join("harness.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn refuses_a_worktree_switched_to_another_branch() {
+        let h = Harnessed::new(&format!("{COMMIT}\n{SUCCEED}")).await;
+        let added = h.f.add("stack/base", None).await.unwrap();
+        git(
+            Path::new(&added.path),
+            &["checkout", "-q", "-b", "elsewhere"],
+        );
+
+        let failed = h.run(Some("stack/base")).await;
+
+        assert_eq!(failed.status, TaskStatus::Failed);
+        let error = failed.error.unwrap();
+        assert!(error.contains("is on elsewhere, not stack/base"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn refuses_the_branch_the_session_works_on() {
+        let f = with_real_clone().await;
+        let err = resolve_target(
+            &f.api.state,
+            f.workspace_id,
+            None,
+            Some(&f.branch.to_uppercase()),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("the branch the session works on"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn starts_on_a_branch_only_once_a_cancelled_run_there_is_gone() {
+        // The first run ignores SIGTERM, so it lives until the SIGKILL.
+        let h = Harnessed::new(&format!(
+            r#"if [ -f "$OUT/first" ]; then
+  kill -0 "$(cat "$OUT/first")" 2>/dev/null && echo yes > "$OUT/overlap"
+  {SUCCEED}
+  exit 0
+fi
+trap '' TERM
+echo $$ > "$OUT/first.tmp" && mv "$OUT/first.tmp" "$OUT/first"
+while :; do sleep 0.1; done"#
+        ))
+        .await;
+        let first = h.queue(Some("stack/base")).await;
+        crate::common::until("the first run to start", || async { h.out("first") }).await;
+        h.harness_pid().await;
+        h.cancel(first.id).await;
+
+        let second = h.run(Some("stack/base")).await;
+
+        assert_eq!(second.status, TaskStatus::Succeeded, "{:?}", second.error);
+        assert_eq!(h.out("overlap"), None);
+        assert_eq!(h.get(first.id).await.status, TaskStatus::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn an_archive_stops_the_workspaces_harness() {
+        let h = Harnessed::new("while :; do sleep 0.1; done").await;
+        let task = h.queue(None).await;
+        let pid = h.harness_pid().await;
+
+        h.f.archive(true).await;
+
+        assert!(!group_alive(pid));
+        assert_eq!(h.get(task.id).await.status, TaskStatus::Cancelled);
+    }
+
+    /// Its signal once it is killed.
+    async fn killed_by(mut orphan: std::process::Child) -> Option<i32> {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::task::spawn_blocking(move || orphan.wait().unwrap()),
+        )
+        .await
+        .expect("the orphan to be killed")
+        .unwrap()
+        .signal()
+    }
+
+    #[tokio::test]
+    async fn an_archive_kills_a_harness_no_server_is_running() {
+        let h = Harnessed::new(SUCCEED)
+            .await
+            .with_timeout(Duration::from_secs(600));
+        let orphan = h.orphan("another-instance", "0 seconds").await;
+        // Reaped as it dies, since a zombie still counts as alive.
+        let killed = tokio::task::spawn_blocking(move || {
+            let mut orphan = orphan;
+            orphan.wait().unwrap().signal()
+        });
+
+        h.f.archive(true).await;
+
+        assert!(killed.is_finished(), "the archive outran the kill");
+        assert_eq!(killed.await.unwrap(), Some(9));
+    }
+
+    #[tokio::test]
+    async fn kills_only_what_this_instance_left_running_when_it_crashed() {
+        let h = Harnessed::new(SUCCEED).await;
+        let mut others = h.orphan("another-instance", "1 hour").await;
+        let own = h.orphan(&h.f.api.state.instance.name, "1 hour").await;
+
+        pump(&h.f.api.state).await.unwrap();
+
+        assert_eq!(killed_by(own).await, Some(9));
+        assert!(others.try_wait().unwrap().is_none());
+        others.kill().unwrap();
+        others.wait().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stops_a_harness_it_cant_record() {
+        let h = Harnessed::new("while :; do sleep 0.1; done").await;
+        sqlx::query("ALTER TABLE offload_tasks ADD CHECK (harness_pid IS NULL)")
+            .execute(h.f.api.db())
+            .await
+            .unwrap();
+
+        let failed = h.run(None).await;
+
+        let error = failed.error.unwrap();
+        assert!(error.contains("couldn't be recorded"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_archive_keeps_the_worktrees_when_the_tasks_cant_be_stopped() {
+        let h = Harnessed::new(SUCCEED).await;
+        let done = h.run(None).await;
+        let worktree = PathBuf::from(work(&done)["worktree"].as_str().unwrap());
+        sqlx::query("ALTER TABLE offload_tasks RENAME harness_pid TO harness_pid_gone")
+            .execute(h.f.api.db())
+            .await
+            .unwrap();
+
+        h.f.archive(true).await;
+
+        assert!(worktree.exists());
+        let status: String =
+            sqlx::query_scalar("SELECT status::text FROM workspaces WHERE id = $1")
+                .bind(h.f.workspace_id)
+                .fetch_one(h.f.api.db())
+                .await
+                .unwrap();
+        assert_eq!(status, "archiving");
+    }
+
+    #[tokio::test]
+    async fn leaves_its_own_harness_running_after_the_mac_slept() {
+        let h = Harnessed::new("while :; do sleep 0.1; done").await;
+        let task = h.queue(None).await;
+        let pid = h.harness_pid().await;
+        // What the row looks like on waking, before the next beat.
+        sqlx::query("UPDATE offload_tasks SET heartbeat_at = now() - interval '1 hour'")
+            .execute(h.f.api.db())
+            .await
+            .unwrap();
+
+        pump(&h.f.api.state).await.unwrap();
+
+        assert!(group_alive(pid));
+        assert_eq!(h.harness_pid().await, pid);
+        assert_eq!(h.get(task.id).await.status, TaskStatus::Running);
+        h.f.archive(true).await;
+    }
+}

@@ -7,6 +7,7 @@ use sqlx::types::Json;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
+use super::running::RunningTurns;
 use super::types::{ChatMessageMetadata, MessageSource, ToolActivity};
 use crate::features::events::{EventType, NewEvent, emit_event};
 
@@ -112,6 +113,61 @@ pub async fn list_sessions(db: &PgPool) -> sqlx::Result<Vec<ChatSession>> {
     sqlx::query_as("SELECT * FROM chat_sessions WHERE hidden = false ORDER BY updated_at DESC")
         .fetch_all(db)
         .await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteOutcome {
+    Deleted,
+    NotFound,
+    /// A turn is running in it.
+    Running,
+    /// It is a heads-down pass's transcript.
+    HeadsDown,
+}
+
+/// Deletes a chat for good, with its messages and the tasks scheduled in it.
+/// Records that only point back at it (tasks made there, the Telegram chat
+/// it was open in) stay and lose the link, by their foreign keys.
+pub async fn delete_session(
+    db: &PgPool,
+    running: &RunningTurns,
+    id: Uuid,
+) -> sqlx::Result<DeleteOutcome> {
+    let mut tx = db.begin().await?;
+    // Locked before the check for a running turn: a turn that starts after the
+    // check waits on this lock (`exists_after_deletes`), then finds the chat gone.
+    let heads_down: Option<bool> = sqlx::query_scalar(
+        "SELECT hidden OR EXISTS (SELECT 1 FROM heads_down_passes WHERE chat_session_id = $1)
+         FROM chat_sessions WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match heads_down {
+        None => return Ok(DeleteOutcome::NotFound),
+        Some(true) => return Ok(DeleteOutcome::HeadsDown),
+        Some(false) => {}
+    }
+    if running.is_running(id) {
+        return Ok(DeleteOutcome::Running);
+    }
+    sqlx::query("DELETE FROM chat_sessions WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(DeleteOutcome::Deleted)
+}
+
+/// Whether the chat still exists, once any delete in progress has settled. A
+/// turn calls this after it is marked running, so a later delete sees it.
+pub async fn exists_after_deletes(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    let row: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM chat_sessions WHERE id = $1 FOR KEY SHARE")
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+    Ok(row.is_some())
 }
 
 pub async fn get_messages(db: &PgPool, session_id: Uuid) -> sqlx::Result<Vec<ChatMessage>> {

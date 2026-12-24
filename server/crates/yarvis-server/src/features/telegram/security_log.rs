@@ -14,6 +14,8 @@ pub enum SecurityEventType {
     Lock,
     Failed,
     Lockout,
+    /// A valid code asked for the server to be published on the tailnet.
+    Tailscale,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

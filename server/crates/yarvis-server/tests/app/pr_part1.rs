@@ -421,6 +421,7 @@ fn deps(api: &Api) -> ToolDeps {
         unattended: false,
         specialist_run: false,
         scheduled_task: None,
+        web: Default::default(),
         feeder_repos: Arc::default(),
     }
 }
@@ -1104,6 +1105,57 @@ async fn verification_offers_only_claude_code_and_opencode_harnesses_that_run_th
     ));
     let (_, cleared) = patch_verification(&api, json!({ "harness": null })).await;
     assert!(cleared.get("harness").is_none());
+}
+
+#[tokio::test]
+async fn verification_keeps_the_second_opinion_off_until_it_is_turned_on_and_names_shared_models() {
+    let api = Api::without_db().await;
+    write_settings(
+        &api,
+        json!({
+            "agentHarnesses": [{ "id": "oc", "name": "OC", "kind": "opencode", "command": "opencode" }],
+        }),
+    );
+    let (_, body) = api.get("/api/pr-models/verification").await;
+    assert_eq!(body["secondOpinion"], json!({ "enabled": false }));
+    assert_eq!(body["secondOpinionSameModel"], json!(["risk", "malice"]));
+
+    let (_, on) = patch_verification(
+        &api,
+        json!({ "secondOpinion": { "enabled": true, "harness": "oc" } }),
+    )
+    .await;
+    assert_eq!(
+        on["secondOpinion"],
+        json!({ "enabled": true, "harness": "oc" })
+    );
+    assert_eq!(on["secondOpinionSameModel"], json!([]));
+    // One field at a time, and the checks' own harness stays as it was.
+    let (_, back) = patch_verification(&api, json!({ "secondOpinion": { "harness": null } })).await;
+    assert_eq!(back["secondOpinion"], json!({ "enabled": true }));
+    assert!(back.get("harness").is_none());
+
+    let (status, unknown) =
+        patch_verification(&api, json!({ "secondOpinion": { "harness": "nope" } })).await;
+    assert_eq!(status, 400);
+    assert!(
+        unknown["error"].as_str().unwrap().contains("harness"),
+        "{unknown}"
+    );
+    for refused in [
+        json!({ "harness": "Bad Id!" }),
+        json!({ "enabled": null }),
+        json!({ "on": true }),
+    ] {
+        let (status, _) = patch_verification(&api, json!({ "secondOpinion": refused })).await;
+        assert_eq!(status, 400);
+    }
+    write_settings(
+        &api,
+        json!({ "prVerification": { "secondOpinion": { "enabled": "yes", "harness": 4 } } }),
+    );
+    let (_, odd) = api.get("/api/pr-models/verification").await;
+    assert_eq!(odd["secondOpinion"], json!({ "enabled": false }));
 }
 
 #[tokio::test]
@@ -1847,11 +1899,28 @@ mod review_start_tools {
         assert!(sections.contains(&ReportSection::Summary));
         for left_out in [
             ReportSection::Flow,
+            ReportSection::SecondOpinion,
             ReportSection::RepoVerify,
             ReportSection::PlaybookVerify,
         ] {
             assert!(!sections.contains(&left_out), "{left_out:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_full_preset_leaves_out_the_second_opinion_which_cant_start_with_the_rest() {
+        let api = api_with(json!({})).await;
+        let starter = Arc::new(FakeStarter::default());
+        call(
+            start_deps(&api, starter.clone(), None),
+            "start_pr_verification_queue",
+            json!({ "pullRequests": [github_pr()], "preset": "full" }),
+        )
+        .await
+        .unwrap();
+        let sections = starter.started.lock().unwrap()[0].1.clone();
+        assert!(sections.contains(&ReportSection::Flow));
+        assert!(!sections.contains(&ReportSection::SecondOpinion));
     }
 
     #[tokio::test]

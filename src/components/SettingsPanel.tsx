@@ -4,6 +4,7 @@ import AccountSection from "./AccountSection";
 import AgentSection from "./AgentSection";
 import AppearanceSection from "./AppearanceSection";
 import ApprovalsList from "./ApprovalsList";
+import BrowserHistorySection from "./BrowserHistorySection";
 import ChatBudgetSection from "./ChatBudgetSection";
 import ComplexityModelSection from "./ComplexityModelSection";
 import CustomProviderSection from "./CustomProviderSection";
@@ -22,9 +23,11 @@ import McpEndpointSection from "./McpEndpointSection";
 import McpServerSection from "./McpServerSection";
 import ModelCatalogSection from "./ModelCatalogSection";
 import MutationTestingSection from "./MutationTestingSection";
+import OffloadSection from "./OffloadSection";
 import PrModelSection from "./PrModelSection";
 import PrReviewSection from "./PrReviewSection";
 import ReposSection from "./ReposSection";
+import ReviewPrepSection from "./ReviewPrepSection";
 import SecretBackendSection from "./SecretBackendSection";
 import SecurityKeysSection from "./SecurityKeysSection";
 import SpecialistSection from "./SpecialistSection";
@@ -105,15 +108,18 @@ export default function SettingsPanel({
         <div className="space-y-5">
           <ChatBudgetSection />
           <ComplexityModelSection />
+          <OffloadSection />
           <SpecialistSection />
           <JobsSection />
           <KeepAwakeSettings />
+          <BrowserHistorySection />
         </div>
       )}
       {active === "prs" && (
         <div className="space-y-5">
           <PrReviewSection />
           <PrModelSection />
+          <ReviewPrepSection />
           <MutationTestingSection />
         </div>
       )}

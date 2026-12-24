@@ -325,6 +325,72 @@
 }
 
 /*
+ * A prompt answered on the Agent Field (`FieldPrompts.tsx`). It holds the same
+ * dialogs as the rest of the app, so the look comes from overriding the colour
+ * variables their classes read, in either theme. The background is solid, so
+ * the text stays readable while the field flashes behind it.
+ */
+.agent-field-prompt {
+  --color-zinc-100: #ffffff;
+  --color-zinc-200: #ffffff;
+  --color-zinc-300: #ffe3e5;
+  --color-zinc-400: #ffb3b8;
+  --color-zinc-500: #d9939a;
+  --color-zinc-600: #b0757b;
+  --color-zinc-700: #a01c28;
+  --color-zinc-800: #4a0d14;
+  --color-zinc-900: #000000;
+  --color-zinc-950: #14040a;
+  --color-indigo-200: #ffffff;
+  --color-indigo-500: #e0202f;
+  --color-indigo-600: #c41625;
+  --color-sky-400: #ff8a94;
+  --color-sky-500: #e0202f;
+  --color-sky-600: #c41625;
+  --color-sky-950: #7a0f18;
+  overflow: hidden;
+  border: 2px solid #ff2a3a;
+  background: #000000;
+  color: #ffffff;
+  font-family: var(--font-mono);
+  box-shadow:
+    0 0 0 2px #000000,
+    0 0 0 4px #7a0f18,
+    8px 8px 0 4px rgba(0, 0, 0, 0.7);
+}
+
+.agent-field-prompt :focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 1px;
+}
+
+/* Plain `rounded` isn't on the radius scale that the theme zeroes. */
+.agent-field-prompt * {
+  border-radius: 0;
+}
+
+/* A card is too narrow for one line, and a hover title can't be reached by keyboard. */
+.agent-field-prompt .truncate {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes agent-field-prompt-in {
+    from {
+      clip-path: inset(-20px -20px 100% -20px);
+    }
+    to {
+      clip-path: inset(-20px);
+    }
+  }
+
+  .agent-field-prompt {
+    animation: agent-field-prompt-in 0.24s steps(6);
+  }
+}
+
+/*
  * Ellipsis at the start rather than the end, for the directory prefix of a file
  * path. The folder nearest the file name is what tells two same-named files
  * apart, so it is the part that has to survive the clip.

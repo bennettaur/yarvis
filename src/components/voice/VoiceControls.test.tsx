@@ -13,6 +13,7 @@ function voice(overrides: Partial<UseVoiceResult> = {}): UseVoiceResult {
     ready: { stt: true, tts: true },
     recording: false,
     starting: false,
+    startingDetail: null,
     hearing: false,
     queued: 0,
     level: createLevelMeter(),
@@ -41,6 +42,13 @@ describe("VoiceControls", () => {
     const { text, stop } = await render(voice({ starting: true }));
     expect(text).toContain("Starting turn detection…");
     expect(stop).toBeDefined();
+  });
+
+  it("shows the detector's latest output while it starts", async () => {
+    const { text } = await render(
+      voice({ starting: true, startingDetail: "Installed 22 packages in 1.2s" }),
+    );
+    expect(text).toContain("Installed 22 packages in 1.2s");
   });
 
   it("offers no Stop when nothing is in progress", async () => {

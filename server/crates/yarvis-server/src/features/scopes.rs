@@ -115,6 +115,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/factory/containers", Methods::Writes, Scope::Admin),
     // Spends the user's GitHub token on a lookup only the line editor needs.
     ("/api/factory/github-user-id", Methods::All, Scope::Admin),
+    ("/api/offload/config", Methods::Writes, Scope::Admin),
     ("/api/voice/config", Methods::Writes, Scope::Admin),
     ("/api/voice/server", Methods::Writes, Scope::Admin),
     ("/api/jobs/config", Methods::Writes, Scope::Admin),
@@ -125,6 +126,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
         Scope::Admin,
     ),
     ("/api/heads-down/config", Methods::Writes, Scope::Admin),
+    ("/api/review-prep/config", Methods::Writes, Scope::Admin),
     (
         "/api/heads-down/allowed-tools",
         Methods::Writes,
@@ -132,6 +134,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ),
     ("/api/heads-down/routines", Methods::Writes, Scope::Admin),
     ("/api/keep-awake/config", Methods::Writes, Scope::Admin),
+    ("/api/browser-history", Methods::Writes, Scope::Admin),
     ("/api/specialists", Methods::Writes, Scope::Admin),
     // Repo playbooks reach unattended factory builders unfenced, so writes stay admin.
     ("/api/repos", Methods::Writes, Scope::Admin),
@@ -433,6 +436,7 @@ mod tests {
             (Method::GET, "/api/mcp-endpoint/connection"),
             (Method::GET, "/api/calendar/auth-url"),
             (Method::PUT, "/api/revert-investigations/settings"),
+            (Method::PATCH, "/api/review-prep/config"),
             (Method::PUT, "/api/factory/config"),
         ] {
             assert_eq!(
@@ -514,6 +518,7 @@ mod tests {
             (Method::POST, "/api/pr/resolve-conflicts"),
             (Method::POST, "/api/issues/github/start-work"),
             (Method::POST, "/api/heads-down/messages"),
+            (Method::DELETE, "/api/heads-down/messages/m1"),
         ] {
             assert_eq!(required_scope(&method, path), Scope::Chat, "{path}");
         }

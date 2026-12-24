@@ -2,6 +2,8 @@
 //! device holding every scope, and requests by the route's own path
 //! (`/api/events`), sent where clients send them (`/api/sidecar/api/events`).
 
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
@@ -11,6 +13,9 @@ use tower::ServiceExt;
 use yarvis_db::Db;
 use yarvis_server::auth::{Scope, create_device};
 use yarvis_server::config::Config;
+use yarvis_server::features::browser::bridge::{
+    BrowserBridge, BrowserProfile, CommandResult, PollResult,
+};
 use yarvis_server::{AppState, app};
 
 /// Where a test's repo `name` would be cloned: in a temp folder named after
@@ -230,4 +235,28 @@ pub fn fenced_under(warning: &Value, tag: &str, text: &str) -> String {
         .and_then(|rest| rest.split('>').next())
         .unwrap_or_else(|| panic!("the warning names no <{tag}-…> nonce: {warning}"));
     format!("<{tag}-{nonce}>\n{text}\n</{tag}-{nonce}>")
+}
+
+/// Connects a Chrome profile that answers every command with `data`, until
+/// the test ends.
+pub async fn answer_browser(bridge: &BrowserBridge, data: Value) {
+    let profile = BrowserProfile {
+        id: "p1".into(),
+        name: "work".into(),
+    };
+    bridge.next(profile.clone(), Duration::from_millis(1)).await;
+    let bridge = bridge.clone();
+    tokio::spawn(async move {
+        loop {
+            let next = bridge.next(profile.clone(), Duration::from_secs(1)).await;
+            if let PollResult::Command(item) = next {
+                let result = CommandResult {
+                    ok: true,
+                    data: Some(data.clone()),
+                    error: None,
+                };
+                bridge.complete(&item.id, result);
+            }
+        }
+    });
 }

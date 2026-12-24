@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use yarvis_llm::complexity::ModelSelection;
 use yarvis_llm::decision::DecisionModelConfig;
+use yarvis_llm::types::Message;
 use yarvis_server::features::chat::tool_review::ToolReviewOutcome;
 use yarvis_server::features::heads_down::auto_approve::{
     PassReviewContext, ReviewDeps, approval_question, approval_situation,
@@ -128,13 +129,23 @@ async fn stream_linking(db: &PgPool, link: WorkStreamLinkRef, by: WorkStreamLink
     stream.id
 }
 
+const PROMPT_WITHOUT_COMMENTS: &str = "It is outside the user's working hours.";
+
 /// Decision model calls that never touch a network; `approves` is its verdict.
 #[derive(Clone)]
 struct FakeDeps {
     approves: bool,
     enabled: bool,
     usable: bool,
+    /// The verdict on a call shown without the comments.
+    approves_without_comments: bool,
+    /// The comment check's answer.
+    comments_object: bool,
     calls: Arc<Mutex<Vec<String>>>,
+    /// The messages each review was shown.
+    messages: Arc<Mutex<Vec<Vec<Message>>>>,
+    /// The comments each comment check was given.
+    comments: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl FakeDeps {
@@ -143,8 +154,16 @@ impl FakeDeps {
             approves,
             enabled: true,
             usable: true,
+            approves_without_comments: approves,
+            comments_object: false,
             calls: Arc::default(),
+            messages: Arc::default(),
+            comments: Arc::default(),
         }
+    }
+
+    fn checked_comments(&self) -> Vec<Vec<String>> {
+        self.comments.lock().unwrap().clone()
     }
 
     fn calls(&self) -> Vec<String> {
@@ -177,14 +196,35 @@ impl ReviewDeps for FakeDeps {
         _cancel: CancellationToken,
     ) -> ToolReviewOutcome {
         self.calls.lock().unwrap().push(call.id.clone());
+        self.messages.lock().unwrap().push(call.messages.to_vec());
+        let comment_free = matches!(
+            call.messages.first(),
+            Some(Message::User { content }) if content == PROMPT_WITHOUT_COMMENTS
+        );
+        let approved = if comment_free {
+            self.approves_without_comments
+        } else {
+            self.approves
+        };
         ToolReviewOutcome {
-            approved: self.approves,
-            reason: if self.approves {
+            approved,
+            reason: if approved {
                 "posts the review request asked for".into()
             } else {
                 "no".into()
             },
         }
+    }
+
+    async fn comments_object(
+        &self,
+        _selection: &ModelSelection,
+        _call: &ReviewCall,
+        comments: &[String],
+        _cancel: CancellationToken,
+    ) -> bool {
+        self.comments.lock().unwrap().push(comments.to_vec());
+        self.comments_object
     }
 }
 
@@ -192,6 +232,7 @@ fn review_context(db: &PgPool, deps: FakeDeps) -> PassReviewContext {
     PassReviewContext {
         db: db.clone(),
         user_request: "Ship the billing PR".into(),
+        prompt_without_comments: None,
         cancel: CancellationToken::new(),
         deps: Arc::new(deps),
     }

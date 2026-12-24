@@ -42,14 +42,20 @@ const FACTORY_TOOLS: [&str; 3] = [
     "factory_complete_step",
     "factory_ask_human",
 ];
-const HIDDEN_WHILE_BOUND: [&str; 5] = [
+const HIDDEN_WHILE_BOUND: [&str; 11] = [
     "remember",
     "take_note",
     "forget",
     "ask_user",
     "wait_for_answer",
+    "create_task",
+    "update_task",
+    "complete_task",
+    "offload_task",
+    "offload_status",
+    "offload_cancel",
 ];
-const HIDDEN_ON_PUBLIC_REPOS: [&str; 2] = ["recall", "list_memories"];
+const HIDDEN_ON_PUBLIC_REPOS: [&str; 3] = ["recall", "list_memories", "list_tasks"];
 
 /// A building run, its workspace, and the endpoint, with no background tick.
 struct Build {
@@ -96,7 +102,7 @@ impl Build {
     }
 
     async fn set_private(&self, private: Option<bool>) {
-        sqlx::query("UPDATE factory_runs SET repo_private = $2 WHERE id = $1")
+        sqlx::query("UPDATE factory_tickets SET repo_private = $2 WHERE run_id = $1")
             .bind(self.run_id)
             .bind(private)
             .execute(self.db())
@@ -370,6 +376,11 @@ async fn a_bound_session_loses_the_memory_writes_and_blocking_asks_while_its_ste
             .unoffered("remember", json!({ "content": "a ticket said so" }))
             .await
     );
+    assert!(
+        build
+            .unoffered("offload_task", json!({ "task": "list every workspace" }))
+            .await
+    );
 
     // Still hidden while the step waits, and the factory tools stay listed.
     build.report("blocked", "Stuck.").await;
@@ -490,7 +501,7 @@ async fn done_needs_an_open_linked_pr_then_sends_it_to_review() {
         (
             finished.status.as_str(),
             finished.stage.as_deref(),
-            finished.pr_number
+            finished.ticket.pr_number
         ),
         ("building", Some("pr_review"), Some(41))
     );
@@ -1328,7 +1339,9 @@ impl Build {
     }
 
     async fn unread(&self) -> String {
-        unread_notes(self.db(), self.run_id).await.unwrap()
+        unread_notes(self.db(), self.run_id, self.workspace_id)
+            .await
+            .unwrap()
     }
 
     async fn post(&self, path: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -1342,12 +1355,16 @@ impl Build {
     }
 
     async fn set_status(&self, status: &str) {
-        sqlx::query("UPDATE factory_runs SET status = $2, stage = NULL WHERE id = $1")
-            .bind(self.run_id)
-            .bind(status)
-            .execute(self.db())
-            .await
-            .unwrap();
+        sqlx::query(
+            "WITH run AS (UPDATE factory_runs SET status = $2, stage = NULL WHERE id = $1)
+             UPDATE factory_tickets
+             SET status = CASE $2 WHEN 'queued' THEN 'waiting' ELSE $2 END WHERE run_id = $1",
+        )
+        .bind(self.run_id)
+        .bind(status)
+        .execute(self.db())
+        .await
+        .unwrap();
     }
 }
 
@@ -1472,6 +1489,16 @@ async fn a_shipping_or_unknown_run_cant_be_paused() {
         )
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+
+    // One paused while it built is still paused, and can be resumed.
+    sqlx::query("UPDATE factory_runs SET paused_at = now()")
+        .execute(build.db())
+        .await
+        .unwrap();
+    let (status, body) = build.post("resume", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = build.post("resume", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
 #[tokio::test]
@@ -1515,8 +1542,10 @@ async fn a_note_for_a_queued_run_goes_into_its_first_brief() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["delivered"], false);
+    // Read by a planner that has no workspace yet.
+    let planning = Uuid::new_v4();
     assert!(
-        unread_notes(api.db(), queued.id)
+        unread_notes(api.db(), queued.id, planning)
             .await
             .unwrap()
             .contains("Use the v2 API.")
@@ -1524,9 +1553,11 @@ async fn a_note_for_a_queued_run_goes_into_its_first_brief() {
     assert_eq!(unread_note_ids(api.db(), queued.id).await.unwrap().len(), 1);
 
     tick(&api.state).await.unwrap();
-    assert_eq!(run(&api, queued.id).await.status, "building");
+    let started = run(&api, queued.id).await;
+    assert_eq!(started.status, "building");
+    let planning = started.planning_workspace_id.unwrap();
     assert_eq!(
-        unread_notes(api.db(), queued.id).await.unwrap(),
+        unread_notes(api.db(), queued.id, planning).await.unwrap(),
         "",
         "the planner's brief carried the note"
     );
@@ -1881,7 +1912,8 @@ async fn the_run_status_fences_everything_other_people_wrote() {
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE factory_runs SET criteria = $2, refine_notes = $3, error = $3 WHERE id = $1",
+        "WITH ticket AS (UPDATE factory_tickets SET criteria = $2 WHERE run_id = $1)
+         UPDATE factory_runs SET refine_notes = $3, error = $3 WHERE id = $1",
     )
     .bind(build.run_id)
     .bind(json!([fake_close]))
@@ -1901,8 +1933,9 @@ async fn the_run_status_fences_everything_other_people_wrote() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO factory_pr_reviews (run_id, step_id, round, pr_number, criteria, findings, error)
-         VALUES ($1, $2, 1, 41, '[]', $3, $4)",
+        "INSERT INTO factory_pr_reviews
+            (run_id, ticket_id, step_id, round, pr_number, criteria, findings, error)
+         VALUES ($1, (SELECT id FROM factory_tickets WHERE run_id = $1), $2, 1, 41, '[]', $3, $4)",
     )
     .bind(build.run_id)
     .bind(step)
@@ -1989,13 +2022,14 @@ async fn the_run_page_shows_pause_hides_the_note_mark_and_keeps_cancelled_reques
 
     build.ask(json!({ "question": "Which?" })).await;
     assert_eq!(build.post("pause", None).await.0, StatusCode::OK);
-    build.cancel().await;
-    let (status, body) = build
-        .api()
-        .get(&format!("/api/factory/runs/{}", build.run_id))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let path = format!("/api/factory/runs/{}", build.run_id);
+    let (_, body) = build.api().get(&path).await;
     assert!(body["run"]["pausedAt"].is_string(), "{body}");
+    build.cancel().await;
+    let (status, body) = build.api().get(&path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // An ended run has nothing left to hold.
+    assert!(body["run"]["pausedAt"].is_null(), "{body}");
     assert!(body["run"].get("notesReadThrough").is_none());
     assert_eq!(body["requests"][0]["status"], "cancelled");
 }

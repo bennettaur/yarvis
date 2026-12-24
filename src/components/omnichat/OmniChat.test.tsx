@@ -1,5 +1,7 @@
 import { afterAll, afterEach, describe, expect, it, mock } from "bun:test";
 import { createElement, useState } from "react";
+import { deleteSession } from "../../lib/chat";
+import { OMNI_CHAT_SESSION_KEY } from "../../lib/omniChat";
 import { DEFAULT_VOICE_CONFIG } from "../../lib/voiceConfig";
 import { resetChatApi, stubChatApi } from "../../test/chatApi";
 import { mountForInteraction, textOf, waitFor } from "../../test/render";
@@ -41,17 +43,22 @@ const json = (body: unknown) =>
     headers: { "content-type": "application/json" },
   });
 
+/** Chats created in this test. */
+let created = 0;
+
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
     if (path.startsWith("/api/chat/providers")) return json(providers);
     if (path === "/api/chat/sessions" && init?.method === "POST") {
+      created += 1;
       return json({
-        id: "omni-session",
+        id: created === 1 ? "omni-session" : `omni-session-${created}`,
         title: null,
         createdAt: "2026-01-01T00:00:00Z",
         updatedAt: "2026-01-01T00:00:00Z",
       });
     }
+    if (init?.method === "DELETE") return new Response(null, { status: 204 });
     if (path.endsWith("/messages")) return json([]);
     if (path === `/api/artifacts/${ARTIFACT_ID}`) return json(artifact);
     if (path === "/api/voice/config") {
@@ -128,6 +135,7 @@ afterEach(() => {
   unmount?.();
   unmount = null;
   scripted = [];
+  created = 0;
   localStorage.clear();
 });
 
@@ -137,6 +145,32 @@ afterAll(() => {
 });
 
 describe("OmniChat", () => {
+  it("starts afresh when the chat it shows is deleted elsewhere", async () => {
+    scripted = [{ type: "delta", text: "The reply" }, { type: "done" }];
+    const { host, unmount: done } = await mountForInteraction(
+      createElement(OmniChat, { open: true, onClose: () => {}, onAttention: () => {} }),
+    );
+    unmount = done;
+    await say(host, "hello");
+    await waitFor(() => host.textContent?.includes("The reply") ?? false, "the reply");
+    await waitFor(
+      () => localStorage.getItem(OMNI_CHAT_SESSION_KEY) === "omni-session",
+      "the session to be remembered",
+    );
+
+    await deleteSession("another-chat");
+    expect(host.textContent).toContain("The reply");
+    await deleteSession("omni-session");
+    await waitFor(() => !host.textContent?.includes("The reply"), "the thread to clear");
+    expect(localStorage.getItem(OMNI_CHAT_SESSION_KEY)).toBeNull();
+
+    await say(host, "hello again");
+    await waitFor(
+      () => localStorage.getItem(OMNI_CHAT_SESSION_KEY) === "omni-session-2",
+      "the next message to start a new chat",
+    );
+  });
+
   it("opens an artifact its reply links to in its own pane", async () => {
     scripted = [
       { type: "delta", text: `Wrote it up: [Launch plan](yarvis://artifact/${ARTIFACT_ID}).` },

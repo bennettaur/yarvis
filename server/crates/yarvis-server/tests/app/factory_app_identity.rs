@@ -22,7 +22,7 @@ use yarvis_git::runner::{exit, stdout};
 use yarvis_git::{FakeGitRunner, HardenedGitRunner};
 use yarvis_server::auth::{Scope, create_device};
 use yarvis_server::features::factory::app_identity::publish::{
-    PublishError, Published, publish_build,
+    PublishError, Published, publish_build, quarantine_repo, sweep_quarantine,
 };
 use yarvis_server::features::factory::app_identity::{
     BUILDER_DENIED_READS, BuilderKind, builder_uses_app, workspace_builder_kind,
@@ -37,8 +37,11 @@ use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::protocol::{APP_BRIEF_REPORTING, not_on_published_message};
 use yarvis_server::features::factory::queue::nudge_paused_publish;
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
+use yarvis_server::features::factory::requests::ENDS_ONE_REPO;
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
-use yarvis_server::features::factory::store::{FactoryRun, fail_run, get_run, set_paused};
+use yarvis_server::features::factory::store::{
+    FactoryRun, NewRun, NewTicket, TicketSummary, enqueue, fail_run, get_run, set_paused,
+};
 use yarvis_server::features::factory::turn_end::{TurnEnd, on_turn_end};
 use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::session_router;
@@ -51,7 +54,10 @@ use crate::agent_runs::{fake_claude, lines, result_line};
 use crate::common::ORIGIN;
 use crate::common::features::Api;
 use crate::common::security_key::FakeKey;
-use crate::factory::{add_repo, no_background_ticks, queue, run, tick_to_build, until_run};
+use crate::factory::{
+    add_repo, add_repo_named, line_json, no_background_ticks, queue, report_refine, run, set_lines,
+    tick_to_build, until_run,
+};
 use crate::factory_steps::call_factory_tool;
 use crate::github::{Fake, Seen, json_reply, setup_with};
 use crate::issues::offline_workspaces;
@@ -79,6 +85,8 @@ struct Gh {
     origin: Option<PathBuf>,
     head: String,
     draft: bool,
+    /// Marking the PR ready works, but the answer is an error.
+    ready_answer_lost: bool,
     /// `OPEN`, `CLOSED` or `MERGED`.
     pr_state: &'static str,
     /// The state of the recorded review; `None` answers 404.
@@ -112,10 +120,10 @@ struct Gh {
     base_rewritten: bool,
     /// The commit GitHub recorded the user's approval on, once one was made.
     approved_on: Option<String>,
-    /// Runs while GitHub records the approval, to change the run meanwhile.
-    during_approval: Option<Box<dyn Fn() + Send>>,
     /// Runs while GitHub lists the PR's commits, just before a merge.
     during_commit_list: Option<Box<dyn Fn() + Send>>,
+    /// Runs while GitHub reads the PR.
+    during_pr_read: Option<Box<dyn Fn() + Send>>,
     /// The mutating calls, in order: `ready`, `merge`, `commit`, `open_pr`,
     /// `dismiss`, `comment`, `close`.
     log: Vec<&'static str>,
@@ -128,6 +136,7 @@ impl Default for Gh {
             origin: None,
             head: PUBLISHED.into(),
             draft: true,
+            ready_answer_lost: false,
             pr_state: "OPEN",
             review: Some("APPROVED"),
             approval_lands_on: None,
@@ -146,8 +155,8 @@ impl Default for Gh {
             open_pr_conflicts: false,
             base_rewritten: false,
             approved_on: None,
-            during_approval: None,
             during_commit_list: None,
+            during_pr_read: None,
             log: Vec::new(),
         }
     }
@@ -163,8 +172,11 @@ fn serve(fake: &Fake, gh: Shared) {
 }
 
 fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
-    let path = seen.path.as_str();
-    match (seen.method.as_str(), path) {
+    // A second repo answers as the first does.
+    let path = seen
+        .path
+        .replacen("/repos/acme/gadget/", "/repos/acme/widget/", 1);
+    match (seen.method.as_str(), path.as_str()) {
         ("GET", "/repos/acme/widget/installation") => {
             json_reply(200, &json!({ "id": 42, "app_slug": "yarvis" }))
         }
@@ -176,9 +188,6 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             &json!({ "token": "ghs_installation", "expires_at": "2099-01-01T00:00:00Z" }),
         ),
         ("POST", "/repos/acme/widget/pulls/5/reviews") => {
-            if let Some(hook) = &gh.during_approval {
-                hook();
-            }
             let commit = gh
                 .approval_lands_on
                 .map(Value::from)
@@ -205,19 +214,24 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             };
             json_reply(200, &reviews)
         }
-        ("GET", "/repos/acme/widget/pulls/5" | "/repos/acme/widget/pulls/6") => json_reply(
-            200,
-            &json!({
-                "number": 5,
-                "draft": gh.draft,
-                "state": if gh.pr_state == "OPEN" { "open" } else { "closed" },
-                "merged": gh.pr_state == "MERGED",
-                "head": { "sha": gh.head, "ref": "factory-7" },
-                "base": { "ref": gh.base, "sha": BASE, "repo": { "full_name": "acme/widget" } },
-                "node_id": "PR_node",
-                "user": { "login": gh.pr_author },
-            }),
-        ),
+        ("GET", "/repos/acme/widget/pulls/5" | "/repos/acme/widget/pulls/6") => {
+            if let Some(hook) = &gh.during_pr_read {
+                hook();
+            }
+            json_reply(
+                200,
+                &json!({
+                    "number": 5,
+                    "draft": gh.draft,
+                    "state": if gh.pr_state == "OPEN" { "open" } else { "closed" },
+                    "merged": gh.pr_state == "MERGED",
+                    "head": { "sha": gh.head, "ref": "factory-7" },
+                    "base": { "ref": gh.base, "sha": BASE, "repo": { "full_name": "acme/widget" } },
+                    "node_id": "PR_node",
+                    "user": { "login": gh.pr_author },
+                }),
+            )
+        }
         ("POST", "/graphql") => graphql(gh, seen),
         ("GET", "/repos/acme/widget/pulls/5/commits") => {
             if let Some(hook) = &gh.during_commit_list {
@@ -344,6 +358,9 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
     if query.contains("markPullRequestReadyForReview") {
         gh.draft = false;
         gh.log.push("ready");
+        if gh.ready_answer_lost {
+            return json_reply(502, &json!({ "message": "Bad Gateway" }));
+        }
         return json_reply(
             200,
             &json!({ "data": { "markPullRequestReadyForReview": { "clientMutationId": null } } }),
@@ -391,6 +408,9 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
                 "statusCheckRollup": { "contexts": { "nodes": contexts } }
             } } } }),
         );
+    }
+    if let Some(hook) = &gh.during_pr_read {
+        hook();
     }
     json_reply(
         200,
@@ -593,11 +613,12 @@ impl AppBuild {
     /// as the bot, reviewed at the commit the engine published.
     async fn publish(&self) {
         sqlx::query(
-            "UPDATE factory_runs SET status = 'pr_open', pr_number = 5,
+            "WITH run AS (UPDATE factory_runs SET status = 'pr_open', stage = NULL WHERE id = $1)
+             UPDATE factory_tickets SET status = 'pr_open', pr_number = 5,
                     pr_url = 'https://github.com/acme/widget/pull/5', published_head_sha = $2,
-                    pr_branch = 'factory-7', stage = NULL, shipped_head_sha = $2,
+                    pr_branch = 'factory-7', shipped_head_sha = $2,
                     shipped_base_ref = 'main'
-             WHERE id = $1",
+             WHERE run_id = $1",
         )
         .bind(self.run_id)
         .bind(PUBLISHED)
@@ -616,10 +637,10 @@ impl AppBuild {
     /// minutes before, past the settle time.
     async fn approved(&self, minutes_ago: i32) {
         sqlx::query(
-            "UPDATE factory_runs SET approval_review_id = 9, approval_sha = $2,
+            "UPDATE factory_tickets SET approval_review_id = 9, approval_sha = $2,
                     approved_at = now() - make_interval(mins => $3),
                     pr_ready_at = now() - make_interval(mins => $3 + 3)
-             WHERE id = $1",
+             WHERE run_id = $1",
         )
         .bind(self.run_id)
         .bind(PUBLISHED)
@@ -634,8 +655,8 @@ impl AppBuild {
     /// had passed since the engine marked it ready.
     async fn past_settle(&self) {
         sqlx::query(
-            "UPDATE factory_runs SET pr_ready_at = pr_ready_at - interval '3 minutes'
-             WHERE id = $1",
+            "UPDATE factory_tickets SET pr_ready_at = pr_ready_at - interval '3 minutes'
+             WHERE run_id = $1",
         )
         .bind(self.run_id)
         .execute(self.db())
@@ -802,7 +823,7 @@ impl AppBuild {
 async fn a_build_on_an_app_repo_takes_the_app_identity_its_brief_and_settings() {
     let build = AppBuild::start().await;
     let started = run(&build.api, build.run_id).await;
-    assert_eq!(started.github_identity.as_deref(), Some("app"));
+    assert_eq!(started.ticket.github_identity.as_deref(), Some("app"));
     assert!(
         builder_uses_app(&build.api.state, build.workspace_id)
             .await
@@ -829,7 +850,7 @@ async fn a_build_on_a_user_repo_keeps_the_users_identity() {
     let queued = queue(&api, repo, 7).await;
     let workspace_id = tick_to_build(&api, queued.id).await;
     assert_eq!(
-        run(&api, queued.id).await.github_identity.as_deref(),
+        run(&api, queued.id).await.ticket.github_identity.as_deref(),
         Some("user")
     );
     assert!(!builder_uses_app(&api.state, workspace_id).await.unwrap());
@@ -861,8 +882,8 @@ async fn a_locked_build_launches_every_session_in_its_workspace_locked() {
     let workspace_id = tick_to_build(&api, queued.id).await;
 
     let recorded: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT f.builder_isolation, w.factory_builder_isolation
-         FROM factory_runs f JOIN workspaces w ON w.id = f.workspace_id WHERE f.id = $1",
+        "SELECT t.builder_isolation, w.factory_builder_isolation
+         FROM factory_tickets t JOIN workspaces w ON w.id = t.workspace_id WHERE t.run_id = $1",
     )
     .bind(queued.id)
     .fetch_one(api.db())
@@ -1051,11 +1072,15 @@ async fn only_the_build_terminal_with_its_own_token_can_read() {
 #[tokio::test]
 async fn a_build_on_the_users_identity_in_another_workspace_cant_read() {
     let build = AppBuild::start().await;
-    sqlx::query("UPDATE factory_runs SET status = 'failed', finished_at = now() WHERE id = $1")
-        .bind(build.run_id)
-        .execute(build.db())
-        .await
-        .unwrap();
+    sqlx::query(
+        "WITH run AS (UPDATE factory_runs SET status = 'failed', finished_at = now()
+                      WHERE id = $1)
+         UPDATE factory_tickets SET status = 'failed' WHERE run_id = $1",
+    )
+    .bind(build.run_id)
+    .execute(build.db())
+    .await
+    .unwrap();
     let (status, body) = build
         .api
         .call(
@@ -1074,6 +1099,155 @@ async fn a_build_on_the_users_identity_in_another_workspace_cant_read() {
     let (status, _) = build.read_checks(&build.builder_key()).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "the failed app run");
     assert!(build.read_gh.calls().is_empty());
+}
+
+impl AppBuild {
+    /// A run building in `acme/widget` and `acme/gadget`, both as the app, in
+    /// place of the one-ticket run a build starts with.
+    async fn start_in_two_repos() -> Self {
+        Self::start_in_two_repos_with(json!({ "githubIdentity": "app" })).await
+    }
+
+    /// [`Self::start_in_two_repos`] with `acme/gadget`'s settings given.
+    async fn start_in_two_repos_with(gadget_settings: Value) -> Self {
+        let mut build = Self::start().await;
+        build.api.state.factory_containers = Containers::with_runner(Arc::new(NoContainers));
+        fail_run(build.db(), build.run_id, "making room")
+            .await
+            .unwrap();
+        let gadget = add_repo_named(&build.api, "gadget").await;
+        let (status, body) = build
+            .api
+            .call(
+                "PATCH",
+                &format!("/api/repos/{gadget}"),
+                Some(gadget_settings),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let repos = [build.repo_id, gadget];
+        let line = set_lines(&build.api, vec![line_json("both", &repos, "hold", 1)])
+            .await
+            .remove(0);
+        let queued = enqueue(
+            build.db(),
+            &NewRun {
+                repo_id: build.repo_id,
+                source_kind: "description",
+                source_number: None,
+                source_title: "Link them",
+                source_body: "Both sides.",
+                source_url: None,
+                source_key: None,
+                priority: 0,
+                line: &line,
+                repo_private: Some(true),
+                fed: None,
+                shaping_run_id: None,
+                accepted: None,
+                more_tickets: &[NewTicket {
+                    repo_id: gadget,
+                    criteria: Vec::new(),
+                    repo_private: Some(true),
+                }],
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        build.run_id = queued.id;
+        build.tick().await;
+        report_refine(
+            &build.api,
+            queued.id,
+            json!({ "verdict": "complete", "repos": [
+                { "repo": "acme/widget", "criteria": ["Widget works"] },
+                { "repo": "acme/gadget", "criteria": ["Gadget works"] },
+            ] }),
+        )
+        .await;
+        build.tick().await;
+        build.workspace_id = build.ticket_in("widget").await.workspace_id.unwrap();
+        build
+    }
+
+    async fn ticket_in(&self, repo: &str) -> TicketSummary {
+        let run = run(&self.api, self.run_id).await;
+        run.current_tickets()
+            .find(|t| t.repo_name == repo)
+            .unwrap()
+            .clone()
+    }
+}
+
+#[tokio::test]
+async fn a_builder_reads_only_its_own_tickets_repo() {
+    let build = AppBuild::start_in_two_repos().await;
+    let widget = build.builder_key();
+    let gadget = build.ticket_in("gadget").await.workspace_id.unwrap();
+    let gadget = format!("ws-claude:{gadget}");
+    for (key, own, other) in [
+        (&widget, "acme/widget", "acme/gadget"),
+        (&gadget, "acme/gadget", "acme/widget"),
+    ] {
+        let before = build.read_gh.calls().len();
+        let (status, body) = build
+            .read(key, &["pr", "checks", "1", "--repo", other])
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(build.read_gh.calls().len(), before);
+        let (status, body) = build.read_checks(key).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(build.read_gh.calls().last().unwrap().last().unwrap(), own);
+    }
+    let (status, _) = build
+        .read_signed(&gadget, &widget, &["pr", "checks", "1"])
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the other ticket's token");
+}
+
+#[tokio::test]
+async fn an_approval_is_only_for_the_ticket_it_was_asked_about() {
+    let build = AppBuild::start_in_two_repos().await;
+    build.publish().await;
+    build.tick().await;
+    let gadget = build.ticket_in("gadget").await.id;
+    let requests: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT id, ticket_id, title FROM factory_requests
+         WHERE run_id = $1 AND purpose = 'approve_pr' AND status = 'open'",
+    )
+    .bind(build.run_id)
+    .fetch_all(build.db())
+    .await
+    .unwrap();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    let (request, _, title) = requests.iter().find(|r| r.1 == gadget).unwrap();
+    assert!(title.contains("gadget#5"), "{title}");
+    // Failing it there ends one repo's part, which the bell says.
+    let bells = build.pending_bells().await;
+    assert_eq!(bells.len(), 2, "{bells:?}");
+    assert!(bells.iter().all(|b| b.contains(ENDS_ONE_REPO)), "{bells:?}");
+    let (status, body) = build.answer(*request, "Approve").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(build.calls("POST", "/repos/acme/gadget/pulls/5/reviews"), 1);
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+    let approved: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM factory_tickets WHERE run_id = $1 AND approval_sha IS NOT NULL",
+    )
+    .bind(build.run_id)
+    .fetch_all(build.db())
+    .await
+    .unwrap();
+    assert_eq!(approved, [gadget]);
+    build.tick().await;
+    let ready: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM factory_tickets WHERE run_id = $1 AND pr_ready_at IS NOT NULL",
+    )
+    .bind(build.run_id)
+    .fetch_all(build.db())
+    .await
+    .unwrap();
+    assert_eq!(ready, [gadget]);
 }
 
 #[tokio::test]
@@ -1135,10 +1309,10 @@ async fn approving_leaves_the_pr_to_the_tick_which_marks_it_ready_then_merges_th
     assert_eq!(review.body["event"], "APPROVE");
     assert_eq!(review.body["commit_id"], PUBLISHED);
     let approved = run(&build.api, build.run_id).await;
-    assert_eq!(approved.approval_review_id, Some(9));
-    assert_eq!(approved.approval_sha.as_deref(), Some(PUBLISHED));
+    assert_eq!(approved.ticket.approval_review_id, Some(9));
+    assert_eq!(approved.ticket.approval_sha.as_deref(), Some(PUBLISHED));
     assert!(build.gh().log.is_empty(), "approving doesn't mark ready");
-    assert!(approved.pr_ready_at.is_none());
+    assert!(approved.ticket.pr_ready_at.is_none());
     assert_eq!(build.request_status(request).await, "answered");
 
     build.tick().await;
@@ -1147,7 +1321,13 @@ async fn approving_leaves_the_pr_to_the_tick_which_marks_it_ready_then_merges_th
         ["ready"],
         "nothing merges in the ready tick"
     );
-    assert!(run(&build.api, build.run_id).await.pr_ready_at.is_some());
+    assert!(
+        run(&build.api, build.run_id)
+            .await
+            .ticket
+            .pr_ready_at
+            .is_some()
+    );
     build.past_settle().await;
 
     build.tick().await;
@@ -1189,6 +1369,27 @@ async fn a_draft_pr_is_marked_ready_in_one_tick_and_merged_in_the_next() {
     build.past_settle().await;
     build.tick().await;
     assert_eq!(build.gh().log, ["ready", "merge"]);
+}
+
+#[tokio::test]
+async fn a_pr_marked_ready_again_settles_even_when_githubs_answer_is_lost() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().draft = true;
+    build.tick().await;
+    build.past_settle().await;
+    // Someone puts it back to draft.
+    build.gh().draft = true;
+    build.gh().ready_answer_lost = true;
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready", "ready"]);
+
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready", "ready"], "it has just left draft");
+    build.past_settle().await;
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready", "ready", "merge"]);
 }
 
 #[tokio::test]
@@ -1349,6 +1550,164 @@ async fn a_paused_run_submits_no_approval() {
     assert_eq!(build.open_request().await.map(|r| r.0), Some(request));
 }
 
+impl AppBuild {
+    /// Pauses the run. On a connection of its own when given to a hook: the
+    /// test's pool runs on the test's runtime, which is blocked inside the
+    /// fake's handler while a hook runs.
+    async fn pause_hook(&self) -> Box<dyn Fn() + Send> {
+        self.hook("UPDATE factory_runs SET paused_at = now() WHERE id = $1")
+            .await
+    }
+
+    /// Runs `sql` on the run's id, on a connection of its own as
+    /// [`Self::pause_hook`] says.
+    async fn hook(&self, sql: &'static str) -> Box<dyn Fn() + Send> {
+        let schema: String = sqlx::query_scalar("SELECT current_schema()")
+            .fetch_one(self.db())
+            .await
+            .unwrap();
+        let options = (*self.db().connect_options())
+            .clone()
+            .options([("search_path", schema)]);
+        let run_id = self.run_id;
+        Box::new(move || {
+            let options = options.clone();
+            std::thread::spawn(move || {
+                tokio::runtime::Runtime::new().unwrap().block_on(async {
+                    use sqlx::Connection;
+                    let mut db = sqlx::PgConnection::connect_with(&options).await.unwrap();
+                    sqlx::query(sql)
+                        .bind(run_id)
+                        .execute(&mut db)
+                        .await
+                        .unwrap();
+                });
+            })
+            .join()
+            .unwrap();
+        })
+    }
+
+    async fn resume(&self) {
+        self.gh().during_pr_read = None;
+        self.gh().during_commit_list = None;
+        assert!(set_paused(self.db(), self.run_id, false).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_pause_that_lands_while_the_merge_is_prepared_holds_it() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    let hook = build.pause_hook().await;
+    build.gh().during_commit_list = Some(hook);
+    build.tick().await;
+    assert!(run(&build.api, build.run_id).await.paused_at.is_some());
+    assert!(build.gh().log.is_empty(), "{:?}", build.gh().log);
+    assert_eq!(run(&build.api, build.run_id).await.status, "pr_open");
+
+    build.resume().await;
+    build.tick().await;
+    assert_eq!(build.gh().log, ["merge"]);
+}
+
+#[tokio::test]
+async fn a_pause_that_lands_while_the_pr_is_read_leaves_it_a_draft() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    sqlx::query("UPDATE factory_tickets SET pr_ready_at = NULL")
+        .execute(build.db())
+        .await
+        .unwrap();
+    build.gh().draft = true;
+    let hook = build.pause_hook().await;
+    build.gh().during_pr_read = Some(hook);
+    build.tick().await;
+    assert!(run(&build.api, build.run_id).await.paused_at.is_some());
+    assert!(build.gh().log.is_empty(), "{:?}", build.gh().log);
+
+    // Nor does a later tick follow the PR until the run resumes.
+    build.gh().during_pr_read = None;
+    build.tick().await;
+    assert!(build.gh().log.is_empty(), "{:?}", build.gh().log);
+    build.resume().await;
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready"]);
+}
+
+#[tokio::test]
+async fn a_pause_that_lands_while_an_approval_is_prepared_stops_it() {
+    let build = awaiting_approval().await;
+    let hook = build.pause_hook().await;
+    build.gh().during_pr_read = Some(hook);
+    let why = refused_approval(&build, "Approve").await;
+    assert!(why.contains("paused"), "{why}");
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+}
+
+#[tokio::test]
+async fn an_approval_answered_elsewhere_meanwhile_isnt_submitted_twice() {
+    let build = awaiting_approval().await;
+    let hook = build
+        .hook("UPDATE factory_requests SET status = 'answered' WHERE run_id = $1")
+        .await;
+    build.gh().during_pr_read = Some(hook);
+    let (request, _) = build.open_request().await.unwrap();
+    let (status, body) = build.answer(request, "Approve").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("already answered"), "{body}");
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+}
+
+#[tokio::test]
+async fn a_container_that_doesnt_start_fails_only_its_own_ticket() {
+    let build = AppBuild::start_in_two_repos_with(json!({
+        "githubIdentity": "app",
+        "containerBuilds": true,
+        "minBuilderIsolation": "container",
+    }))
+    .await;
+    until_run(&build.api, build.run_id, "gadget to fail", async || {
+        (build.ticket_in("gadget").await.status == "failed").then_some(())
+    })
+    .await;
+    let gadget = build.ticket_in("gadget").await;
+    assert_eq!(gadget.builder_isolation.as_deref(), Some("container"));
+    let error = gadget.error.unwrap();
+    assert!(error.contains("container didn't start"), "{error}");
+    let widget = build.ticket_in("widget").await;
+    assert_eq!((widget.status.as_str(), widget.error), ("build", None));
+    assert_eq!(run(&build.api, build.run_id).await.status, "building");
+}
+
+#[tokio::test]
+async fn the_quarantine_sweep_keeps_the_repo_of_every_ticket_being_built() {
+    let build = AppBuild::start_in_two_repos().await;
+    let gadget = build.ticket_in("gadget").await.id;
+    // The first ticket's goes by the run's id.
+    let folders =
+        [build.run_id, gadget, Uuid::new_v4()].map(|key| quarantine_repo(&build.api.state, key));
+    let kept = || folders.each_ref().map(|folder| folder.exists());
+    for folder in &folders {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    sweep_quarantine(&build.api.state, build.db())
+        .await
+        .unwrap();
+    assert_eq!(kept(), [true, true, false]);
+    sqlx::query("UPDATE factory_tickets SET status = 'pr_open' WHERE id = $1")
+        .bind(gadget)
+        .execute(build.db())
+        .await
+        .unwrap();
+    sweep_quarantine(&build.api.state, build.db())
+        .await
+        .unwrap();
+    assert_eq!(kept(), [true, false, false]);
+}
+
 #[tokio::test]
 async fn an_approval_through_the_assistant_is_submitted_and_marked_as_the_chats() {
     let build = AppBuild::start().await;
@@ -1382,7 +1741,7 @@ async fn refused_approval(build: &AppBuild, choice: &str) -> String {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(build.open_request().await.map(|r| r.0), Some(request));
     let refused = run(&build.api, build.run_id).await;
-    assert_eq!(refused.approval_review_id, None);
+    assert_eq!(refused.ticket.approval_review_id, None);
     assert!(build.gh().log.is_empty());
     body.to_string()
 }
@@ -1468,7 +1827,7 @@ async fn a_signed_factory_approval_is_posted_and_submitted_as_the_user() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(build.gh().log, ["comment"], "the tick does the rest");
     let approved = run(&build.api, build.run_id).await;
-    assert_eq!(approved.approval_sha.as_deref(), Some(PUBLISHED));
+    assert_eq!(approved.ticket.approval_sha.as_deref(), Some(PUBLISHED));
 
     let seen = build.fake.seen();
     let posted = |what: &str| {
@@ -1490,7 +1849,13 @@ async fn a_factory_approval_whose_signature_cant_be_posted_isnt_made() {
     let (status, body) = approve_signed(&build, signature).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
-    assert_eq!(run(&build.api, build.run_id).await.approval_review_id, None);
+    assert_eq!(
+        run(&build.api, build.run_id)
+            .await
+            .ticket
+            .approval_review_id,
+        None
+    );
     assert!(build.open_request().await.is_some());
 }
 
@@ -1645,7 +2010,7 @@ async fn an_approval_github_records_on_another_commit_is_refused() {
 }
 
 #[tokio::test]
-async fn an_approval_is_refused_when_the_run_changes_while_github_records_it() {
+async fn an_approval_is_refused_when_the_run_changes_while_it_is_prepared() {
     let build = awaiting_approval().await;
     // Its own connection: the test's pool runs on the test's runtime, which
     // is blocked inside the fake's handler while this runs.
@@ -1657,13 +2022,13 @@ async fn an_approval_is_refused_when_the_run_changes_while_github_records_it() {
         .clone()
         .options([("search_path", schema)]);
     let run_id = build.run_id;
-    build.gh().during_approval = Some(Box::new(move || {
+    build.gh().during_pr_read = Some(Box::new(move || {
         let options = options.clone();
         std::thread::spawn(move || {
             tokio::runtime::Runtime::new().unwrap().block_on(async {
                 use sqlx::Connection;
                 let mut db = sqlx::PgConnection::connect_with(&options).await.unwrap();
-                sqlx::query("UPDATE factory_runs SET published_head_sha = $2 WHERE id = $1")
+                sqlx::query("UPDATE factory_tickets SET published_head_sha = $2 WHERE run_id = $1")
                     .bind(run_id)
                     .bind(OTHER)
                     .execute(&mut db)
@@ -1676,6 +2041,7 @@ async fn an_approval_is_refused_when_the_run_changes_while_github_records_it() {
     }));
     let why = refused_approval(&build, "Approve").await;
     assert!(why.contains("run changed"), "{why}");
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
 }
 
 #[tokio::test]
@@ -1692,7 +2058,7 @@ async fn a_pr_closed_on_github_drops_the_approval_and_asks_as_a_shipping_run_doe
     let build = awaiting_approval().await;
     let (request, _) = build.open_request().await.expect("an approval request");
     assert!(!build.pending_bells().await.is_empty());
-    sqlx::query("UPDATE factory_runs SET approval_review_id = 9 WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET approval_review_id = 9 WHERE run_id = $1")
         .bind(build.run_id)
         .execute(build.db())
         .await
@@ -1776,9 +2142,9 @@ async fn fix_again_on_a_blocked_merge_sends_the_builder_back_and_drops_the_appro
     let fixing = run(&build.api, build.run_id).await;
     assert_eq!(fixing.status, "building");
     assert_eq!(fixing.stage.as_deref(), Some("build"));
-    assert_eq!(fixing.approval_review_id, None);
-    assert_eq!(fixing.approval_sha, None);
-    assert_eq!(fixing.pr_ready_at, None);
+    assert_eq!(fixing.ticket.approval_review_id, None);
+    assert_eq!(fixing.ticket.approval_sha, None);
+    assert_eq!(fixing.ticket.pr_ready_at, None);
     assert_eq!(build.gh().log, ["dismiss"]);
     assert_eq!(build.events("pr_fix_again").await.len(), 1);
     let build_steps: i64 = sqlx::query_scalar(
@@ -1848,11 +2214,13 @@ async fn ci_that_ran_only_on_the_draft_merges_once_the_settle_time_passes() {
     build.tick().await;
     assert_eq!(build.gh().log, ["ready"], "not within the settle time");
 
-    sqlx::query("UPDATE factory_runs SET pr_ready_at = now() - interval '3 minutes' WHERE id = $1")
-        .bind(build.run_id)
-        .execute(build.db())
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE factory_tickets SET pr_ready_at = now() - interval '3 minutes' WHERE run_id = $1",
+    )
+    .bind(build.run_id)
+    .execute(build.db())
+    .await
+    .unwrap();
     build.tick().await;
     assert_eq!(build.gh().log, ["ready", "merge"]);
 }
@@ -2059,10 +2427,10 @@ async fn ship_as_is_on_a_retargeted_app_pr_asks_for_a_new_approval() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(build.gh().log, ["dismiss"]);
     let shipped = run(&build.api, build.run_id).await;
-    assert_eq!(shipped.shipped_base_ref.as_deref(), Some("release"));
-    assert_eq!(shipped.approval_review_id, None);
-    assert_eq!(shipped.approval_sha, None);
-    assert_eq!(shipped.pr_ready_at, None);
+    assert_eq!(shipped.ticket.shipped_base_ref.as_deref(), Some("release"));
+    assert_eq!(shipped.ticket.approval_review_id, None);
+    assert_eq!(shipped.ticket.approval_sha, None);
+    assert_eq!(shipped.ticket.pr_ready_at, None);
     let (_, purpose) = build.open_request().await.expect("an approval request");
     assert_eq!(purpose, "approve_pr");
 
@@ -2106,11 +2474,14 @@ async fn a_cancel_that_lands_while_the_merge_is_prepared_wins() {
             tokio::runtime::Runtime::new().unwrap().block_on(async {
                 use sqlx::Connection;
                 let mut db = sqlx::PgConnection::connect_with(&options).await.unwrap();
-                sqlx::query("UPDATE factory_runs SET status = 'cancelled' WHERE id = $1")
-                    .bind(run_id)
-                    .execute(&mut db)
-                    .await
-                    .unwrap();
+                sqlx::query(
+                    "WITH run AS (UPDATE factory_runs SET status = 'cancelled' WHERE id = $1)
+                     UPDATE factory_tickets SET status = 'cancelled' WHERE run_id = $1",
+                )
+                .bind(run_id)
+                .execute(&mut db)
+                .await
+                .unwrap();
             });
         })
         .join()
@@ -2171,7 +2542,7 @@ async fn lapses(build: &AppBuild, why: &str) {
         "the stale approval is dismissed"
     );
     let lapsed = run(&build.api, build.run_id).await;
-    assert_eq!(lapsed.approval_review_id, None);
+    assert_eq!(lapsed.ticket.approval_review_id, None);
     assert_eq!(lapsed.status, "pr_open");
     assert_eq!(
         build.events("approval_lapsed").await,
@@ -2218,7 +2589,7 @@ async fn a_pr_that_moved_after_the_approval_asks_to_fix_again_or_fail() {
     build.tick().await;
     assert_eq!(build.gh().log, ["dismiss"]);
     let moved = run(&build.api, build.run_id).await;
-    assert_eq!(moved.approval_review_id, None);
+    assert_eq!(moved.ticket.approval_review_id, None);
     assert_eq!(moved.status, "pr_open");
     let (request, purpose) = build.open_request().await.expect("a request");
     assert_eq!(purpose, "app_head_moved");
@@ -2302,7 +2673,7 @@ async fn a_pr_the_builder_linked_doesnt_finish_an_app_build() {
     build.tick().await;
     let still = run(&build.api, build.run_id).await;
     assert_eq!(still.status, "building");
-    assert_eq!(still.pr_number, None);
+    assert_eq!(still.ticket.pr_number, None);
 }
 
 // ---- publishing the builder's commits ----
@@ -2424,7 +2795,7 @@ impl AppBuild {
         }
         sqlx::query(
             "UPDATE repos SET primary_clone_path = $2
-             WHERE id = (SELECT repo_id FROM factory_runs WHERE id = $1)",
+             WHERE id = (SELECT repo_id FROM factory_tickets WHERE run_id = $1)",
         )
         .bind(self.run_id)
         .bind(clone.to_str().unwrap())
@@ -2679,9 +3050,12 @@ async fn done_publishes_the_builders_commits_as_one_bot_commit_and_opens_the_pr(
     let done = run(&build.api, build.run_id).await;
     assert_eq!(done.status, "building");
     assert_eq!(done.stage.as_deref(), Some("pr_review"));
-    assert_eq!(done.pr_number, Some(5));
-    assert_eq!(done.published_head_sha.as_deref(), Some(published.as_str()));
-    assert_eq!(done.pr_branch.as_deref(), Some("factory-7"));
+    assert_eq!(done.ticket.pr_number, Some(5));
+    assert_eq!(
+        done.ticket.published_head_sha.as_deref(),
+        Some(published.as_str())
+    );
+    assert_eq!(done.ticket.pr_branch.as_deref(), Some("factory-7"));
     assert_eq!(
         local_branch(&clone),
         published,
@@ -2714,7 +3088,7 @@ async fn a_change_the_api_cant_carry_holds_the_step_for_the_user() {
     assert!(!build.gh().log.contains(&"commit"), "nothing is published");
     let held = run(&build.api, build.run_id).await;
     assert_eq!(held.status, "building");
-    assert_eq!(held.published_head_sha, None);
+    assert_eq!(held.ticket.published_head_sha, None);
     let body = build.escalation_body().await;
     assert!(body.contains("run.sh has the executable bit set"), "{body}");
     assert!(body.contains("come from the build"), "{body}");
@@ -2860,7 +3234,7 @@ async fn a_second_hand_off_builds_on_the_published_head_without_a_new_branch_or_
     assert_eq!(expected[1], json!(first.head));
     let after = run(&build.api, build.run_id).await;
     assert_eq!(
-        after.published_head_sha.as_deref(),
+        after.ticket.published_head_sha.as_deref(),
         Some(second.head.as_str())
     );
     assert_eq!(local_branch(&clone), second.head);
@@ -2911,8 +3285,8 @@ async fn a_retry_adopts_a_commit_an_earlier_publish_made_but_never_recorded() {
     let first = build.publish_now().await.unwrap();
     // As if the commit landed but nothing after it was recorded.
     sqlx::query(
-        "UPDATE factory_runs SET published_head_sha = NULL, pr_branch = NULL, pr_number = NULL,
-                pr_url = NULL WHERE id = $1",
+        "UPDATE factory_tickets SET published_head_sha = NULL, pr_branch = NULL, pr_number = NULL,
+                pr_url = NULL WHERE run_id = $1",
     )
     .bind(build.run_id)
     .execute(build.db())
@@ -2925,7 +3299,7 @@ async fn a_retry_adopts_a_commit_an_earlier_publish_made_but_never_recorded() {
     assert_eq!(build.gh().log, ["commit", "open_pr", "open_pr"]);
     let after = run(&build.api, build.run_id).await;
     assert_eq!(
-        after.published_head_sha.as_deref(),
+        after.ticket.published_head_sha.as_deref(),
         Some(first.head.as_str())
     );
 }
@@ -2940,7 +3314,11 @@ async fn a_retry_after_the_pr_opened_reuses_it() {
     build.point_at(&clone).await;
     let first = build.publish_now().await.unwrap();
     let recorded = run(&build.api, build.run_id).await;
-    assert_eq!(recorded.pr_number, Some(5), "recorded as soon as it opened");
+    assert_eq!(
+        recorded.ticket.pr_number,
+        Some(5),
+        "recorded as soon as it opened"
+    );
 
     let retried = build.publish_now().await.unwrap();
     assert_eq!(retried, first);
@@ -2958,7 +3336,10 @@ async fn a_pr_already_open_from_the_branch_is_adopted() {
     build.point_at(&clone).await;
     let published = build.publish_now().await.unwrap();
     assert_eq!(published.pr_number, 5);
-    assert_eq!(run(&build.api, build.run_id).await.pr_number, Some(5));
+    assert_eq!(
+        run(&build.api, build.run_id).await.ticket.pr_number,
+        Some(5)
+    );
 }
 
 #[tokio::test]
@@ -2972,8 +3353,8 @@ async fn a_matching_commit_the_app_didnt_make_isnt_adopted() {
     let built = local_branch(&clone);
     build.publish_now().await.unwrap();
     sqlx::query(
-        "UPDATE factory_runs SET published_head_sha = NULL, pr_branch = NULL, pr_number = NULL,
-                pr_url = NULL WHERE id = $1",
+        "UPDATE factory_tickets SET published_head_sha = NULL, pr_branch = NULL, pr_number = NULL,
+                pr_url = NULL WHERE run_id = $1",
     )
     .bind(build.run_id)
     .execute(build.db())
@@ -2989,7 +3370,13 @@ async fn a_matching_commit_the_app_didnt_make_isnt_adopted() {
         format!("{refused:?}").contains("commits the factory didn't publish"),
         "{refused:?}"
     );
-    assert_eq!(run(&build.api, build.run_id).await.published_head_sha, None);
+    assert_eq!(
+        run(&build.api, build.run_id)
+            .await
+            .ticket
+            .published_head_sha,
+        None
+    );
 }
 
 #[tokio::test]
@@ -3007,7 +3394,7 @@ async fn a_pr_another_bot_opened_from_the_branch_isnt_adopted() {
         format!("{refused:?}").contains("opening the PR failed"),
         "{refused:?}"
     );
-    assert_eq!(run(&build.api, build.run_id).await.pr_number, None);
+    assert_eq!(run(&build.api, build.run_id).await.ticket.pr_number, None);
 }
 
 #[tokio::test]
@@ -3181,7 +3568,7 @@ impl AppBuild {
         // the branch the builder commits on, for the reviewer's tamper check.
         let clone: String = sqlx::query_scalar(
             "SELECT primary_clone_path FROM repos
-             WHERE id = (SELECT repo_id FROM factory_runs WHERE id = $1)",
+             WHERE id = (SELECT repo_id FROM factory_tickets WHERE run_id = $1)",
         )
         .bind(self.run_id)
         .fetch_one(self.db())
@@ -3254,6 +3641,7 @@ async fn an_app_run_is_reviewed_then_approved_on_the_reviewed_head_then_merged()
     build.report_done().await;
     let published = run(&build.api, build.run_id)
         .await
+        .ticket
         .published_head_sha
         .expect("a published head");
     assert!(build.open_request().await.is_none());
@@ -3262,9 +3650,12 @@ async fn an_app_run_is_reviewed_then_approved_on_the_reviewed_head_then_merged()
         .tick_until("the review to pass", |r| r.status == "pr_open")
         .await;
     let passed = run(&build.api, build.run_id).await;
-    assert_eq!(passed.shipped_head_sha.as_deref(), Some(published.as_str()));
+    assert_eq!(
+        passed.ticket.shipped_head_sha.as_deref(),
+        Some(published.as_str())
+    );
     assert!(
-        passed.work_stream_id.is_none(),
+        passed.ticket.work_stream_id.is_none(),
         "an app run gets no ship stream"
     );
     let (request, purpose) = build.request_until().await;
@@ -3311,6 +3702,7 @@ async fn a_fix_round_publishes_another_bot_commit_and_the_reviewer_reads_it() {
     build.report_done().await;
     let first = run(&build.api, build.run_id)
         .await
+        .ticket
         .published_head_sha
         .unwrap();
     build
@@ -3327,7 +3719,7 @@ async fn a_fix_round_publishes_another_bot_commit_and_the_reviewer_reads_it() {
     let reply = build.report_done().await;
     assert_eq!(reply["prNumber"], 5);
     let second = run(&build.api, build.run_id).await;
-    let second_head = second.published_head_sha.clone().unwrap();
+    let second_head = second.ticket.published_head_sha.clone().unwrap();
     assert_ne!(second_head, first);
     assert_eq!(second.stage.as_deref(), Some("pr_review"));
     assert_eq!(build.gh().log, ["commit", "open_pr", "commit"]);
@@ -3337,7 +3729,7 @@ async fn a_fix_round_publishes_another_bot_commit_and_the_reviewer_reads_it() {
         .await;
     let passed = run(&build.api, build.run_id).await;
     assert_eq!(
-        passed.shipped_head_sha.as_deref(),
+        passed.ticket.shipped_head_sha.as_deref(),
         Some(second_head.as_str()),
         "the review passed the republished head"
     );
@@ -3359,7 +3751,7 @@ async fn an_approval_is_refused_when_the_review_passed_another_commit() {
     build.publish().await;
     build.tick().await;
     assert!(build.open_request().await.is_some(), "an approval request");
-    sqlx::query("UPDATE factory_runs SET shipped_head_sha = $2 WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET shipped_head_sha = $2 WHERE run_id = $1")
         .bind(build.run_id)
         .bind(OTHER)
         .execute(build.db())
@@ -3374,7 +3766,7 @@ async fn an_approval_is_refused_when_the_review_passed_another_commit() {
 async fn a_reviewed_head_the_factory_didnt_publish_asks_to_review_again_or_fail() {
     let build = AppBuild::start().await;
     build.publish().await;
-    sqlx::query("UPDATE factory_runs SET shipped_head_sha = $2 WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET shipped_head_sha = $2 WHERE run_id = $1")
         .bind(build.run_id)
         .bind(OTHER)
         .execute(build.db())
@@ -3412,7 +3804,7 @@ async fn an_app_build_workspace_is_marked_when_its_created_so_every_session_ther
     assert!(marked);
     // The flag alone is enough, as when the server stopped before the run
     // row named the workspace.
-    sqlx::query("UPDATE factory_runs SET workspace_id = NULL WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET workspace_id = NULL WHERE run_id = $1")
         .bind(build.run_id)
         .execute(build.db())
         .await
@@ -3429,9 +3821,10 @@ async fn the_approval_request_says_when_the_user_shipped_the_pr_as_it_was() {
     let build = AppBuild::start().await;
     sqlx::query(
         "INSERT INTO factory_requests
-             (run_id, kind, title, body, purpose, status, choice, answered_at)
-         VALUES ($1, 'escalation', 'Needs a person', 'b', 'pr_review_unresolved', 'answered',
-                 'Ship it as is', now())",
+             (run_id, ticket_id, kind, title, body, purpose, status, choice, answered_at)
+         VALUES ($1, (SELECT id FROM factory_tickets WHERE run_id = $1), 'escalation',
+                 'Needs a person', 'b', 'pr_review_unresolved', 'answered', 'Ship it as is',
+                 now())",
     )
     .bind(build.run_id)
     .execute(build.db())
@@ -3480,7 +3873,7 @@ async fn yarvis_merges_an_app_pr_only_on_the_approved_published_head() {
 #[tokio::test]
 async fn an_app_run_that_fails_on_the_engines_side_has_its_pr_closed_once() {
     let build = AppBuild::start().await;
-    sqlx::query("UPDATE factory_runs SET pr_number = 5 WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET pr_number = 5 WHERE run_id = $1")
         .bind(build.run_id)
         .execute(build.db())
         .await
@@ -3534,6 +3927,7 @@ async fn fix_again_runs_through_a_new_approval_to_the_merge() {
     build.report_done().await;
     let second = run(&build.api, build.run_id)
         .await
+        .ticket
         .published_head_sha
         .unwrap();
     // CI on the new commit finishes before the user approves it.
@@ -3550,7 +3944,7 @@ async fn fix_again_runs_through_a_new_approval_to_the_merge() {
     let ready = run(&build.api, build.run_id).await;
     // The PR left draft in the first round, so only the time is recorded,
     // and the settle time runs from it.
-    assert!(ready.pr_ready_at.is_some());
+    assert!(ready.ticket.pr_ready_at.is_some());
     assert_eq!(build.gh().log.last(), Some(&"commit"));
     build.tick().await;
     assert_eq!(build.gh().log.last(), Some(&"commit"), "settling");
@@ -3559,7 +3953,7 @@ async fn fix_again_runs_through_a_new_approval_to_the_merge() {
     assert_eq!(build.gh().log.last(), Some(&"merge"));
     let merged = run(&build.api, build.run_id).await;
     assert_eq!(merged.status, "merged");
-    assert_eq!(merged.approval_sha.as_deref(), Some(second.as_str()));
+    assert_eq!(merged.ticket.approval_sha.as_deref(), Some(second.as_str()));
 }
 
 // Someone else pushed to the PR, so closing it would hide their work. The
@@ -3567,7 +3961,7 @@ async fn fix_again_runs_through_a_new_approval_to_the_merge() {
 #[tokio::test]
 async fn a_failed_app_runs_pr_with_someone_elses_commits_is_left_open() {
     let build = AppBuild::start().await;
-    sqlx::query("UPDATE factory_runs SET pr_number = 5 WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET pr_number = 5 WHERE run_id = $1")
         .bind(build.run_id)
         .execute(build.db())
         .await
@@ -3588,6 +3982,19 @@ async fn a_failed_app_runs_pr_with_someone_elses_commits_is_left_open() {
             "left open: the PR has commits the app didn't make".to_string()
         )]
     );
+}
+
+/// `container` where nothing works, so no test reaches the real one.
+struct NoContainers;
+
+impl ContainerRunner for NoContainers {
+    fn run(&self, _call: Invocation) -> RunFuture<'_> {
+        Box::pin(async { Err("no container runtime".into()) })
+    }
+
+    fn run_piped(&self, call: Invocation, _pipes: Pipes) -> RunFuture<'_> {
+        self.run(call)
+    }
 }
 
 /// `container` for a run built in a container. The builder's checkout,
@@ -3694,7 +4101,7 @@ impl AppBuild {
         .execute(self.db())
         .await
         .unwrap();
-        sqlx::query("UPDATE factory_runs SET builder_isolation = 'container' WHERE id = $1")
+        sqlx::query("UPDATE factory_tickets SET builder_isolation = 'container' WHERE run_id = $1")
             .bind(self.run_id)
             .execute(self.db())
             .await
@@ -3742,6 +4149,7 @@ async fn a_container_build_publishes_from_its_bundle_and_moves_the_builders_bran
     assert_eq!(input["fileChanges"]["additions"][0]["path"], "a.txt");
     let published = run(&build.api, build.run_id)
         .await
+        .ticket
         .published_head_sha
         .expect("a published head");
     assert_eq!(local_branch(&checkout), published);
@@ -3866,7 +4274,10 @@ async fn a_failed_move_onto_the_published_commit_is_recorded_and_the_next_publis
     let published = build.publish_now().await.unwrap();
     assert_eq!(published.pr_number, 5);
     assert_eq!(
-        run(&build.api, build.run_id).await.published_head_sha,
+        run(&build.api, build.run_id)
+            .await
+            .ticket
+            .published_head_sha,
         Some(published.head.clone())
     );
     assert_eq!(local_branch(&checkout), built, "the branch stayed put");

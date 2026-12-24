@@ -14,12 +14,14 @@ pub fn all_jobs() -> Vec<JobDefinition> {
         jobs::github_review_sync::jobs(),
         revert_investigation::jobs(),
         factory::jobs(),
+        offload::jobs(),
         jobs::cc_sessions::jobs(),
         jobs::consolidate::jobs(),
         scheduled_tasks::jobs(),
         review_prep::jobs(),
         digest::jobs(),
         workspaces::disk::jobs(),
+        browser::history::jobs(),
     ]
     .concat()
 }

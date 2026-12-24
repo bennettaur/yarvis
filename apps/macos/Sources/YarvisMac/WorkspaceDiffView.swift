@@ -8,6 +8,7 @@ import YarvisClient
 /// its number in the rows) starts a comment; shift-click stretches it to a
 /// range.
 struct WorkspaceDiffView: View {
+    @Environment(\.sideInUse) private var sideInUse
     @Bindable var model: WorkspaceDiffModel
     let detail: WorkspaceDetailModel
     @State private var wholeFile = false
@@ -68,7 +69,7 @@ struct WorkspaceDiffView: View {
                 patchRows(comments: comments)
             }
         }
-        .reviewFindShortcut($find, enabled: model.document != nil)
+        .reviewFindShortcut($find, enabled: sideInUse && model.document != nil)
     }
 
     private func codeView(_ document: ReviewCodeDocument, comments: [ReviewComment]) -> some View {
@@ -272,6 +273,7 @@ private struct CommentComposer: View {
 /// change made on disk since it was opened unless asked to.
 struct WorkspaceEditorView: View {
     @Bindable var model: WorkspaceEditorModel
+    @Environment(\.sideInUse) private var sideInUse
 
     var body: some View {
         VStack(spacing: 0) {
@@ -283,7 +285,7 @@ struct WorkspaceEditorView: View {
                 Button(model.dirty ? "Revert" : "Reload", action: model.revert).controlSize(.small)
                 Button("Save", action: model.save)
                     .controlSize(.small)
-                    .keyboardShortcut("s", modifiers: .command)
+                    .keyboardShortcut(sideInUse ? KeyboardShortcut("s", modifiers: .command) : nil)
                     .disabled(!model.dirty || model.saving)
             }
             .padding(8)

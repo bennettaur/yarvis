@@ -65,6 +65,7 @@ scrollback that has scrolled off screen are not searched.
 | Cmd+W | Close the tab (asks first if something is running) |
 | Cmd+D | Split the pane to the right |
 | Cmd+Shift+D | Split the pane downward |
+| Cmd+\ | Show the tab beside the others, or move it to the other side |
 | Cmd+= / Cmd+- | Larger / smaller text in every terminal |
 | Cmd+0 | Reset the terminal text size |
 | Shift+Enter | New line in Claude Code, instead of submitting |

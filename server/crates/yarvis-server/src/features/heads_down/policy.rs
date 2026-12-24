@@ -210,7 +210,7 @@ fn ticket_key(provider: TicketProvider, key: String) -> String {
     })
 }
 
-fn workspace_key(workspace_id: Uuid) -> String {
+pub(super) fn workspace_key(workspace_id: Uuid) -> String {
     ref_key_of(&WorkStreamLinkRef::Workspace {
         workspace_id: workspace_id.to_string(),
     })
@@ -495,6 +495,52 @@ fn pr_target_in_args(args: &Value) -> Option<MergeTarget> {
         _ => String::new(),
     };
     Some(MergeTarget { repo, number })
+}
+
+/// The one PR a call's arguments name with its repo, or `None` when anything
+/// else in them names another PR, since the tool may act on either.
+pub(super) fn only_pr_named(args: &Value) -> Option<MergeTarget> {
+    let target = pr_target_in_args(args).filter(|t| !t.repo.is_empty())?;
+    let (owner, repo) = target.repo.split_once('/')?;
+    let is_target = |repo: &str, number: i64| {
+        number == target.number && repo.eq_ignore_ascii_case(&target.repo)
+    };
+    let facts = ArgFacts::of(args);
+    let another_repo = string_arg(args, "owner").is_some_and(|o| !o.eq_ignore_ascii_case(owner))
+        || ["repo", "repository"]
+            .iter()
+            .filter_map(|key| string_arg(args, key))
+            .any(|r| !r.eq_ignore_ascii_case(repo) && !r.eq_ignore_ascii_case(&target.repo));
+    let another_number = names_another_number(args, target.number);
+    let another_in_text = facts.strings.iter().any(|text| {
+        let refs = pr_refs_in(text);
+        refs.named.iter().any(|r| !is_target(&r.repo, r.number))
+            || refs.bare_numbers.iter().any(|n| *n != target.number)
+    });
+    (!another_repo && !another_number && !another_in_text).then_some(target)
+}
+
+/// Whether a key that numbers a PR, at any depth, holds anything but
+/// `number`. GitHub's own comment tool takes a PR as `issue_number`, and a
+/// node ID can't be told apart from another PR's.
+fn names_another_number(value: &Value, number: i64) -> bool {
+    let numbers_a_pr = |key: &str| {
+        let lower = key.to_lowercase();
+        PR_NUMBER_ARGS.contains(&key)
+            || ["number", "issue", "pullrequestid", "pull_request_id"]
+                .iter()
+                .any(|word| lower.contains(word))
+    };
+    match value {
+        Value::Object(map) => map.iter().any(|(key, v)| {
+            let differs = numbers_a_pr(key)
+                && (v.is_number() || v.is_string())
+                && pr_number_arg(value, key) != Some(number);
+            differs || names_another_number(v, number)
+        }),
+        Value::Array(items) => items.iter().any(|v| names_another_number(v, number)),
+        _ => false,
+    }
 }
 
 static NOT_A_PR_MERGE: LazyLock<Regex> =
@@ -934,18 +980,18 @@ struct FactoryPr {
 }
 
 /// The factory's PRs the user hasn't handed to heads-down mode: every PR a
-/// factory run has, whatever its status (one still building is in review or a
+/// factory ticket has, whatever its status (one still building is in review or a
 /// fix round), and one the factory ever linked to a stream, open or closed,
 /// so closing the ship stream doesn't lift it. The user merges every factory
 /// PR, and nothing the factory did is them handing it over; a chat link to an
 /// open, unpaused stream is.
 async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
-    type RunRow = (String, String, Option<i32>, Option<String>, Option<String>);
-    let runs: Vec<RunRow> = sqlx::query_as(
-        "SELECT repos.owner, repos.repo, factory_runs.pr_number, factory_runs.pr_url,
-                factory_runs.pr_node_id
-         FROM factory_runs JOIN repos ON repos.id = factory_runs.repo_id
-         WHERE factory_runs.pr_number IS NOT NULL OR factory_runs.pr_url IS NOT NULL",
+    type TicketRow = (String, String, Option<i32>, Option<String>, Option<String>);
+    let tickets: Vec<TicketRow> = sqlx::query_as(
+        "SELECT repos.owner, repos.repo, factory_tickets.pr_number, factory_tickets.pr_url,
+                factory_tickets.pr_node_id
+         FROM factory_tickets JOIN repos ON repos.id = factory_tickets.repo_id
+         WHERE factory_tickets.pr_number IS NOT NULL OR factory_tickets.pr_url IS NOT NULL",
     )
     .fetch_all(db)
     .await?;
@@ -957,7 +1003,7 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
 
     let mut node_ids: HashMap<PrId, String> = HashMap::new();
     let mut protected: BTreeSet<PrId> = BTreeSet::new();
-    for (owner, repo, number, url, node_id) in runs {
+    for (owner, repo, number, url, node_id) in tickets {
         let id = match number {
             Some(n) => PrId::new(&owner, &repo, i64::from(n)),
             None => match url.as_deref().and_then(github_pr_of) {

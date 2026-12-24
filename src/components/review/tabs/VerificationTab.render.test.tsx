@@ -140,6 +140,7 @@ const ENTRY: Record<ReportSection, { theme: ChecklistThemeId; label: string }> =
   quality: { theme: "maintainability", label: "Code quality" },
   comments: { theme: "maintainability", label: "Comment quality" },
   improvements: { theme: "maintainability", label: "Improvements" },
+  secondOpinion: { theme: "correctness", label: "Second opinion" },
   approach: { theme: "maintainability", label: "Simpler approach" },
   repoVerify: { theme: "repo", label: "Repo verification" },
   playbookVerify: { theme: "repo", label: "Playbook verification" },
@@ -777,6 +778,36 @@ describe("findingPoster", () => {
 describe("resultVerdict", () => {
   const finding = (severity: "high" | "medium" | "low") => ({ title: "t", detail: "d", severity });
   const base: VerificationReport = { mustRead: [] };
+
+  it("sums up a second opinion, which is clean only when it settled everything", () => {
+    const second = (
+      tally: Partial<{ agree: number; disagree: number; unsure: number }>,
+      severities: ("high" | "medium")[] = [],
+      unjudged = 0,
+    ): VerificationReport => ({
+      ...base,
+      secondOpinion: {
+        status: severities.length > 0 ? "issues" : "pass",
+        findings: severities.map(finding),
+        unjudged,
+        ranOn: { harness: "claude", model: "opus" },
+        sameModelSections: [],
+        tally: { agree: 0, disagree: 0, unsure: 0, outdated: 0, ...tally },
+      },
+    });
+    const verdict = (report: VerificationReport) => resultVerdict("secondOpinion", report);
+    expect(verdict(second({ agree: 3 }))).toEqual({ text: "Nothing to add", tone: "good" });
+    expect(verdict(second({ agree: 1, unsure: 1 }, [], 2))).toEqual({
+      text: "3 unsettled",
+      tone: "warn",
+    });
+    expect(verdict(second({ disagree: 2 }))).toEqual({ text: "disagrees with 2", tone: "warn" });
+    expect(verdict(second({ disagree: 1 }, ["medium", "high"]))).toEqual({
+      text: "disagrees with 1, found 2 more",
+      tone: "bad",
+    });
+    expect(verdict(base)).toBeNull();
+  });
 
   it("says what each kind of section found, and how worrying it is", () => {
     const cases: [ReportSection, VerificationReport, { text: string; tone: string } | null][] = [

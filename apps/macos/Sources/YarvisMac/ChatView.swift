@@ -97,9 +97,14 @@ private final class ChatShortcuts {
 private struct ChatHistory: View {
     @Bindable var chat: ChatModel
     @State private var query = ""
+    @State private var olderOpen = false
+    @State private var deleting: ChatSession?
 
     var body: some View {
         let shown = filterChatSessions(chat.sessions, query: query)
+        // A search lists every match, since one hidden in a closed section reads as no match.
+        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        let (recent, older) = searching ? (shown, []) : splitChatSessionsByAge(shown)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("Chats").font(.headline)
@@ -116,7 +121,11 @@ private struct ChatHistory: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
-                    ForEach(shown) { row($0) }
+                    ForEach(recent) { row($0) }
+                    if !older.isEmpty {
+                        olderHeader(count: older.count)
+                        if olderOpen { ForEach(older) { row($0) } }
+                    }
                 }
                 .padding(.horizontal, 6)
                 if shown.isEmpty, !chat.sessions.isEmpty {
@@ -124,6 +133,39 @@ private struct ChatHistory: View {
                 }
             }
         }
+        .confirmationDialog(
+            "Delete “\(deleting?.title ?? "Untitled chat")”?",
+            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            presenting: deleting
+        ) { session in
+            Button("Delete", role: .destructive) { chat.delete(session) }
+            Button("Cancel", role: .cancel) { deleting = nil }
+        } message: { _ in
+            Text("Deletes the chat and its messages for good. Anything Yarvis scheduled to do in this chat "
+                + "is cancelled. Tasks, artifacts and memories made in it are kept.")
+        }
+        .alert("Couldn't delete the chat",
+               isPresented: Binding(get: { chat.deleteError != nil }, set: { if !$0 { chat.deleteError = nil } })) {
+            Button("OK") { chat.deleteError = nil }
+        } message: {
+            Text(chat.deleteError ?? "")
+        }
+    }
+
+    private func olderHeader(count: Int) -> some View {
+        Button { olderOpen.toggle() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: olderOpen ? "chevron.down" : "chevron.right").font(.caption2)
+                Text("Older (\(count))").font(.caption)
+            }
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Chats with no activity for two weeks")
+        .accessibilityValue(olderOpen ? "Expanded" : "Collapsed")
     }
 
     private func row(_ s: ChatSession) -> some View {
@@ -147,6 +189,8 @@ private struct ChatHistory: View {
             }
             Divider()
             Button("Copy Title") { copyToPasteboard(title) }
+            Divider()
+            Button("Delete…", role: .destructive) { deleting = s }
         }
     }
 }
