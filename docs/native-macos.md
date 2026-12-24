@@ -254,6 +254,11 @@ Native:
   `DiagnosticsAPI.swift`). The Keep awake switch in the sidebar and its
   settings (in Assistant and on the Heads down page) use
   `/api/keep-awake` and `/api/keep-awake/config` through `KeepAwakeAPI.swift`.
+  Security keys (list, export, revoke, and a repo's
+  `PUT …/repos/{id}/signed-approval`) are in `SecurityKeys.swift`, with the
+  rules for which web address a key can be added or used on. The app is
+  signed ad hoc, so it can't have the associated domain native passkeys need:
+  adding a key and signing an approval happen in the default browser.
   The server uses a saved secret from its next call, so a secret change
   only reloads the pages that read answers given under the old one, and an
   MCP server's secret reconnects that server. MCP OAuth and GitHub sign-in

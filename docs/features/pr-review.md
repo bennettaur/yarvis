@@ -132,6 +132,9 @@ added on and on a device with the `admin` scope.
   your signature.
 - A PR the factory opened is approved from its request on the Factory page
   instead.
+- In the native Mac app, **Approve with key** opens Yarvis in your browser,
+  since a key signs only for a web address. Paste the PR's link into the PRs
+  page there and approve it the same way.
 
 ### Read a diff
 
