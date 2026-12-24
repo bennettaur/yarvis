@@ -165,6 +165,30 @@ loading, or a push landed as it loaded, merging is refused until it reloads.
 GitHub lists at most 3,000 changed files. A bigger PR shows those and says
 the rest aren't shown, and you merge it on GitHub instead.
 
+#### Merge past branch rules
+
+When branch rules block a GitHub PR and GitHub says your account may bypass
+them, the header shows **Merge past branch rules…** in place of **Merge**.
+It opens a confirmation that names the PR and each rule the merge would skip:
+a missing review, changes a reviewer asked for, each required check that is
+failing, still running or hasn't reported, unresolved threads, unsigned
+commits, or a branch that is behind. Some rules, such as code scanning, are in
+force without GitHub saying whether the PR meets them. Those are listed as ones
+that may not be met, and anything Yarvis couldn't read is listed too. Nothing merges
+until you press **Skip these rules and merge**.
+
+- The merge is pinned to the commit on screen, like any other. The server reads
+  the PR again first, and refuses if it was pushed to, if it now merges into
+  another branch, or if the merge would skip something the confirmation didn't list.
+- It isn't offered on a draft, on a PR with conflicts, while GitHub is still
+  working out whether the PR can merge, or on a branch with a merge queue.
+- Only you can do this, and from a device with the approve scope. The
+  assistant and heads-down mode have no tool for it.
+- **Merge** and **Merge all** refuse a PR its branch rules block, one GitHub
+  is still working out, and one whose branch has a merge queue. Auto-merge
+  waits for the rules.
+- Azure DevOps PRs don't have it, since Yarvis doesn't merge those.
+
 **Close** in the header closes an open GitHub PR without merging it. It
 opens a box for an optional comment, and nothing happens until you press
 **Close pull request**. The comment is posted first, so if GitHub refuses

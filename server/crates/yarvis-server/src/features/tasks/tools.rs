@@ -30,9 +30,14 @@ const MAX_AGENT_NOTES_CHARS: usize = 500;
 
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let state = &deps.state;
+    // MCP clients can list the user's tasks.
+    let writes = |tool| FamilyTool {
+        confirm: Confirm::after_browsing_history(deps),
+        ..FamilyTool::plain(tool)
+    };
     ToolFamily {
         tools: vec![
-            FamilyTool::plain(create(state.clone(), deps.session_id.clone())),
+            writes(create(state.clone(), deps.session_id.clone())),
             FamilyTool::plain(find_similar(state.clone())),
             FamilyTool::plain(find_finished(state.clone())),
             FamilyTool::plain(complete_many(state.clone())),
@@ -41,7 +46,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
                 ..FamilyTool::plain(list(state.clone()))
             },
             FamilyTool::plain(complete_one(state.clone())),
-            FamilyTool::plain(update(state.clone())),
+            writes(update(state.clone())),
             // Irreversible, and the system prompt calls it permanent and unlogged.
             FamilyTool {
                 confirm: Confirm::Destructive,

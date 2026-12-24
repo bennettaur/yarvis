@@ -24,6 +24,7 @@ use crate::features::issues::routes::{StartWorkReceipt, len16, length_within};
 use crate::features::issues::service::{
     IssuePromptInput, UpsertLinkInput, build_issue_prompt, upsert_link,
 };
+use crate::features::issues::types::IssueSummary;
 use crate::features::workspaces::service::{
     CreateWorkspaceInput, create_workspace, start_kick_off,
 };
@@ -52,7 +53,7 @@ pub fn router() -> Router<AppState> {
 
 /// The database and a JIRA client, or the answer naming what's missing. The
 /// database is checked first, for every route.
-async fn jira(state: &AppState) -> Result<(PgPool, JiraClient), Failure> {
+pub(crate) async fn jira(state: &AppState) -> Result<(PgPool, JiraClient), Failure> {
     let db = state.db.pool()?.clone();
     let client = TrackerCredentials::read(state)
         .await?
@@ -325,16 +326,26 @@ async fn issue_types_route(State(state): State<AppState>, Path(key): Path<String
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CreateBody {
-    project_key: String,
-    summary: String,
-    description: Option<String>,
-    issue_type_name: String,
+pub(crate) struct CreateBody {
+    pub project_key: String,
+    pub summary: String,
+    pub description: Option<String>,
+    pub issue_type_name: String,
 }
 
 async fn create_route(State(state): State<AppState>, body: Bytes) -> RouteResult {
     let (db, client) = jira(&state).await?;
-    let input: CreateBody = json_body(&body)?;
+    create_issue(&db, &client, json_body(&body)?)
+        .await
+        .map(created)
+}
+
+/// Checks and files an issue, and records that it was.
+pub(crate) async fn create_issue(
+    db: &PgPool,
+    client: &JiraClient,
+    input: CreateBody,
+) -> Result<IssueSummary, Failure> {
     if !is_project_key(&input.project_key) {
         return Err(Failure::bad_request("invalid jira project key"));
     }
@@ -357,7 +368,7 @@ async fn create_route(State(state): State<AppState>, body: Bytes) -> RouteResult
         .await
         .map_err(upstream)?;
     emit_event(
-        &db,
+        db,
         NewEvent {
             source: Some("jira"),
             payload: Some(json!({ "key": issue.external_id, "projectKey": input.project_key })),
@@ -365,7 +376,7 @@ async fn create_route(State(state): State<AppState>, body: Bytes) -> RouteResult
         },
     )
     .await;
-    Ok(created(issue))
+    Ok(issue)
 }
 
 fn default_true() -> bool {

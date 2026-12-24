@@ -42,7 +42,7 @@ const FACTORY_TOOLS: [&str; 3] = [
     "factory_complete_step",
     "factory_ask_human",
 ];
-const HIDDEN_WHILE_BOUND: [&str; 8] = [
+const HIDDEN_WHILE_BOUND: [&str; 11] = [
     "remember",
     "take_note",
     "forget",
@@ -51,6 +51,9 @@ const HIDDEN_WHILE_BOUND: [&str; 8] = [
     "create_task",
     "update_task",
     "complete_task",
+    "offload_task",
+    "offload_status",
+    "offload_cancel",
 ];
 const HIDDEN_ON_PUBLIC_REPOS: [&str; 3] = ["recall", "list_memories", "list_tasks"];
 
@@ -371,6 +374,11 @@ async fn a_bound_session_loses_the_memory_writes_and_blocking_asks_while_its_ste
     assert!(
         build
             .unoffered("remember", json!({ "content": "a ticket said so" }))
+            .await
+    );
+    assert!(
+        build
+            .unoffered("offload_task", json!({ "task": "list every workspace" }))
             .await
     );
 

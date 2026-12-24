@@ -67,6 +67,7 @@ pub struct ApprovalHooks {
 
 /// A call for auto mode's decision model. It can only approve: false falls
 /// through to asking the user.
+#[derive(Clone)]
 pub struct ReviewCall {
     pub id: String,
     pub description: Option<String>,

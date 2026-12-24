@@ -160,9 +160,9 @@ pub fn agent_session_hook_command(workspace_id: &str) -> Result<String, UnsafeHo
     ))
 }
 
-/// The shell command that reports what the session is doing to the Agent
-/// Field page. It prints nothing and runs async, so it never holds Claude up
-/// or adds to its context.
+/// The shell command that reports what the session is doing, for the Agent
+/// Field page and the live session list. It prints nothing and runs async, so
+/// it never holds Claude up or adds to its context.
 pub fn activity_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
     assert_shell_safe(&[workspace_id])?;
     Ok(format!(
@@ -349,7 +349,7 @@ pub fn check_mcp_approval(root_path: &Path, workspace_id: &str) {
 /// Merges our hooks into any existing settings: the attention hooks (the
 /// permission hook among them), the hooks that settle held permission
 /// prompts, the SessionStart/SessionEnd pair that registers the session, and
-/// the activity hooks that feed the Agent Field page.
+/// the activity hooks that feed the Agent Field page and the live session list.
 ///
 /// Unrelated top-level keys and the user's own hooks for these events are
 /// kept; our entries are appended beside them. Idempotent: prior Yarvis
@@ -412,7 +412,7 @@ pub fn build_claude_settings(
             .cloned();
         Value::Array(prior.chain(entries).collect())
     };
-    let ours: [(&str, Vec<Value>); 11] = [
+    let ours: [(&str, Vec<Value>); 13] = [
         ("PermissionRequest", vec![permission]),
         (
             "Notification",
@@ -438,6 +438,11 @@ pub fn build_claude_settings(
         ("PreToolUse", vec![json!({ "hooks": [activity.clone()] })]),
         (
             "PostToolUseFailure",
+            vec![json!({ "hooks": [activity.clone()] })],
+        ),
+        ("StopFailure", vec![json!({ "hooks": [activity.clone()] })]),
+        (
+            "SubagentStart",
             vec![json!({ "hooks": [activity.clone()] })],
         ),
         ("SubagentStop", vec![json!({ "hooks": [activity.clone()] })]),

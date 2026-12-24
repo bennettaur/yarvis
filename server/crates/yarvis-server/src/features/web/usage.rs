@@ -27,7 +27,7 @@ pub const MAX_RUN_PAGE_CHARS: usize = 20_000;
 /// Browser tool calls a research run may make.
 pub const MAX_RUN_BROWSER_READS: usize = 8;
 
-const SIGNED_IN_READ: &str = "Not sent: the user's signed-in browser has been read here, and a search query or URL could carry what it showed. Work with what you already have.";
+const SIGNED_IN_READ: &str = "Not sent: the user's signed-in browser, or their history of viewed pages, has been read here, and a search query or URL could carry what it showed. Work with what you already have.";
 const WRAP_UP: &str = "This run is nearly out of time or steps, so nothing more can be fetched. Write your final report now from what you have, and say what you didn't get to.";
 
 /// The rules of a research run: a specialist run that can search the web with
@@ -115,7 +115,8 @@ impl WebUse {
             || self.browser_reads.load(Ordering::SeqCst) > 0
     }
 
-    /// A specialist's report or an artifact may quote the browser.
+    /// A specialist's report or an artifact may quote the browser, and the
+    /// browsing history says what was open in it.
     pub fn mark_signed_in_page_read(&self) {
         self.holds_signed_in_text.store(true, Ordering::SeqCst);
     }

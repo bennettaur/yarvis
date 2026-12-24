@@ -169,6 +169,7 @@ stubSidecarApi({
         autoMergeEnabled: false,
         canEnableAutoMerge: false,
         canDisableAutoMerge: false,
+        canBypassRules: false,
         checks: [],
         reviewThreads: [],
         reviewers: [],

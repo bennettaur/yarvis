@@ -11,6 +11,7 @@ use uuid::Uuid;
 use yarvis_git::GitRunner;
 
 use super::service::{ArchiveHandle, IssueCloser, ProvisionRun, SessionStarter};
+use super::ticket_draft::TicketFilings;
 use crate::features::lib::keyed_lock::KeyedLock;
 
 #[derive(Clone)]
@@ -31,6 +32,7 @@ struct Inner {
     /// Teardowns in flight, by workspace id, so a second request joins the
     /// running archive instead of racing it over the same worktrees.
     archivals: Mutex<HashMap<Uuid, ArchiveHandle>>,
+    ticket_filings: TicketFilings,
     /// Held while a teardown is started, by workspace id, so two requests
     /// can't both find none running.
     archive_starts: KeyedLock,
@@ -78,6 +80,7 @@ impl State {
                 repo_locks: KeyedLock::new(),
                 provisioning: Mutex::default(),
                 archivals: Mutex::default(),
+                ticket_filings: TicketFilings::default(),
                 archive_starts: KeyedLock::new(),
             }),
         }
@@ -146,6 +149,10 @@ impl State {
 
     pub fn repo_locks(&self) -> &KeyedLock {
         &self.inner.repo_locks
+    }
+
+    pub(crate) fn ticket_filings(&self) -> &TicketFilings {
+        &self.inner.ticket_filings
     }
 
     pub(crate) fn provisioning(

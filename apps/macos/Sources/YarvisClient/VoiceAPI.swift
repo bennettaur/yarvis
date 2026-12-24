@@ -96,6 +96,11 @@ extension YarvisClient {
                                                             body: .object(["port": .number(Double(port))])))
     }
 
+    public func setSpeechServerAutoStart(_ autoStart: Bool) async throws -> SpeechServerStatus {
+        try Self.decode(SpeechServerStatus.self, await send("PATCH", Self.voicePath("/server"),
+                                                            body: .object(["autoStart": .bool(autoStart)])))
+    }
+
     public func startSpeechServer() async throws -> SpeechServerStatus {
         try await post(SpeechServerStatus.self, Self.voicePath("/server/start"))
     }

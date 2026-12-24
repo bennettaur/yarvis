@@ -39,17 +39,18 @@ use super::routines::{
     routine_schedules, set_routine_enabled, with_switches, write_routine_file,
 };
 use super::service::{
-    AnswerError, AnswerInput, HeadsDownPass, ListQuestionsOptions, QuestionStatus, StopAtChange,
-    add_message, answer_question, count_passes_since, dismiss_question, get_active_run, get_pass,
-    last_finished_pass, list_auto_approvals, list_messages, list_passes, list_questions,
-    list_unattended_tools, pass_call_summaries, pass_limit_reached, routine_history,
-    set_tool_unattended,
+    AnswerError, AnswerInput, DeleteComment, HeadsDownPass, ListQuestionsOptions, QuestionStatus,
+    StopAtChange, add_message, add_stream_comment, answer_question, count_passes_since,
+    delete_unread_comment, dismiss_question, get_active_run, get_pass, last_finished_pass,
+    list_auto_approvals, list_messages, list_passes, list_questions, list_unattended_tools,
+    pass_call_summaries, pass_limit_reached, routine_history, set_tool_unattended,
 };
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::chat::service::get_messages;
 use crate::features::memory::embedder::choose_embedder;
 use crate::features::memory::store::MemoryStore;
+use crate::features::work_streams::service::get_stream;
 use crate::features::{Patch, QueryPairs, json_body, parse_uuid};
 
 const HEARTBEAT: Duration = Duration::from_secs(25);
@@ -86,6 +87,7 @@ pub fn router() -> Router<AppState> {
         .route("/passes/{id}", get(pass_route))
         .route("/conversation", get(conversation_route))
         .route("/messages", get(messages_route).post(add_message_route))
+        .route("/messages/{id}", delete(delete_comment_route))
         .route("/questions", get(questions_route))
         .route("/questions/{id}/answer", post(answer_route))
         .route("/questions/{id}/dismiss", post(dismiss_route))
@@ -715,8 +717,11 @@ async fn messages_route(State(state): State<AppState>) -> ApiResult<Json<Value>>
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct MessageBody {
     body: String,
+    /// Leaves the message on this work stream rather than for the whole run.
+    stream_id: Option<uuid::Uuid>,
 }
 
 async fn add_message_route(
@@ -730,10 +735,38 @@ async fn add_message_route(
             "body must be 1 to {MAX_MESSAGE_CHARS} characters"
         )));
     }
-    let message = add_message(state.db.pool()?, text).await?;
+    let db = state.db.pool()?;
+    let (message, on_paused_stream) = match body.stream_id {
+        None => (add_message(db, text).await?, false),
+        Some(id) => {
+            let stream = get_stream(db, id).await?.ok_or_else(ApiError::not_found)?;
+            let comment = add_stream_comment(db, id, text).await?;
+            (comment, stream.paused_at.is_some())
+        }
+    };
     changed(&state);
-    state.heads_down.wake();
+    // No pass reads a paused stream's comment, so there is nothing to wake for.
+    if !on_paused_stream {
+        state.heads_down.wake();
+    }
     Ok((StatusCode::CREATED, Json(json!(message))))
+}
+
+async fn delete_comment_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    match delete_unread_comment(state.db.pool()?, id).await? {
+        DeleteComment::Deleted => {
+            changed(&state);
+            Ok(Json(json!({ "deleted": true })))
+        }
+        DeleteComment::AlreadyRead => Err(ApiError::conflict(
+            "heads-down mode has already read that comment",
+        )),
+        DeleteComment::NotFound => Err(ApiError::not_found()),
+    }
 }
 
 async fn questions_route(
