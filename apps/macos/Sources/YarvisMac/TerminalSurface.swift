@@ -532,8 +532,8 @@ private struct TerminalTabStrip: View {
         .padding(.vertical, 4)
     }
 
-    @ViewBuilder private func chip(_ tab: TerminalSurfaceModel.StripTab, flagged: Set<String>) -> some View {
-        switch tab {
+    @ViewBuilder private func chip(_ stripTab: TerminalSurfaceModel.StripTab, flagged: Set<String>) -> some View {
+        switch stripTab {
         case .pinned(let tab):
             TerminalTabChip(title: tab.title, selected: model.isActive(tab), flagged: model.isFlagged(tab),
                             pinned: true, closable: model.onClosePinned != nil,

@@ -235,6 +235,18 @@ private func minter() -> TerminalUidMinter {
         #expect(s.stripIds(pinnedKeys: ["agent"]) == ["a", "pinned:agent", "c", "b"])
     }
 
+    @Test func aHiddenPinnedTabStaysAfterTheTabsThatCameBeforeIt() {
+        var s = strip(["a", "b", "c"], order: ["a", "b", "pinned:agent", "c"])
+        s.dropTab("a", onto: "b", pinnedKeys: [])
+        #expect(s.order == ["b", "a", "pinned:agent", "c"])
+    }
+
+    @Test func aHiddenPinnedTabThatLedStillLeads() {
+        var s = strip(["a", "b"], order: ["pinned:agent", "a", "b"])
+        s.dropTab("a", onto: "b", pinnedKeys: [])
+        #expect(s.order == ["pinned:agent", "b", "a"])
+    }
+
     @Test func savesTheOrderWithTheLayout() {
         var s = strip(["a", "b"])
         s.dropTab("pinned:agent", onto: "b", pinnedKeys: ["agent"])

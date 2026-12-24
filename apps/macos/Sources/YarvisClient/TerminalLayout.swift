@@ -387,8 +387,9 @@ public struct TerminalSurfaceState: Codable, Equatable, Sendable {
     }
 
     /// The order to save after a drag left the strip as `next`. A pinned tab
-    /// that isn't shown right now keeps its place, so it comes back where the
-    /// user left it. Closed tabs drop out.
+    /// that isn't shown right now goes after the rightmost of the tabs that
+    /// came before it, so it comes back where the user left it. Closed tabs
+    /// drop out.
     private func savedOrder(_ next: [String]) -> [String] {
         let shown = Set(next)
         var saved = next
