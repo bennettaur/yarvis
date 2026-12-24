@@ -427,7 +427,7 @@ checkout:
 
 The harness runs like your own sessions: your Claude Code or OpenCode
 config, your git credentials and commit signing, and every tool allowed
-without asking. It is told to commit on its branch and push with
+without asking (with one exception, below). It is told to commit on its branch and push with
 `git push --force-with-lease`, unless the task says otherwise. Its answer
 comes back with `work`: the worktree, the branch, the commits it made
 (sha and subject) and whether the remote has them. A task that failed, timed
@@ -437,13 +437,13 @@ later.
 Archiving the workspace stops its tasks.
 
 One thing a task is refused is merging a pull request past its branch rules:
-`gh pr merge --admin`, or a merge through `gh api`, which skips the rules
-without a flag for someone allowed to. That stays
+`gh pr merge --admin`, or a merge through `gh api`. That stays
 [your call](pr-review.md#merge-past-branch-rules). A plain
-`gh pr merge` still works when the rules allow it. The rule reads the
-command's text, so a commit message that quotes the whole refused command is
-refused too. It stops a task from doing this on its own initiative, but it
-isn't a security boundary: the task runs with your GitHub login.
+`gh pr merge` still works when the rules allow it. The check reads the text
+of each shell command, so a commit message or search that quotes a refused
+command is refused too. It stops a task from doing this on its own
+initiative, but it isn't a security boundary: the task runs with your GitHub
+login.
 
 Only one of the workspace's own terminals can queue a harness task, since it
 adds a worktree as `add_worktree` does. A factory builder's can't on

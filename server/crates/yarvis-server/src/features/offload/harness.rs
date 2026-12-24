@@ -52,12 +52,14 @@ const CONTEXT_TAG: &str = "offload-context";
 /// Shell commands a task is refused, in the wildcards Claude Code and OpenCode
 /// share: a merge with admin rights, and a merge through GitHub's API, which
 /// skips the branch rules without saying so for a user who may. `gh pr merge`
-/// stops at those rules by itself, so it stays allowed.
+/// stops at those rules by itself, so it stays allowed. Both CLIs check each
+/// part of a compound command by itself.
 ///
 /// This keeps a task from doing it on its own initiative. It is no boundary:
 /// the harness has the user's GitHub login and can run any program.
 const REFUSED_COMMANDS: [&str; 7] = [
     "*gh *pr merge *--admin*",
+    // A flag between the words, as in `gh pr -R o/r merge`.
     "*gh *pr -* merge *--admin*",
     // `/merge` has to end the word, or a comment naming a file such as
     // `src/merge.rs` would match.
@@ -465,7 +467,7 @@ fn harness_prompt(task: &OffloadTask, worktree: &Worktree) -> String {
         format!(
             "Commit what you change on {branch}. Unless the task says otherwise, push your commits when you're done with `git push --force-with-lease --force-if-includes origin HEAD:{branch}`, and push no other branch."
         ),
-        "Never merge a pull request past its branch rules: no `--admin`, and no merge through `gh api`. If the task asks for a merge, use plain `gh pr merge`, and if the rules block it, say so in your summary.".into(),
+        "Never merge a pull request past its branch rules. If the task asks for a merge, use plain `gh pr merge`, never `--admin`, GitHub's API or another tool. If the merge is refused, don't look for another way; say so in your summary.".into(),
         "End with a short summary of what you did and anything you couldn't do. It goes back to the session that sent the task.".into(),
         format!("## Task\n\n{}", task.task),
     ];
@@ -528,20 +530,18 @@ fn claude_code_settings() -> Value {
     })
 }
 
-/// Variables set over the harness's own. OpenCode adds the config in
-/// `OPENCODE_CONFIG_CONTENT` to the user's (checked against 2.4.4, since its
-/// docs don't list the variable). A policy, because an agent in the user's
-/// config that allows every command would override a permission rule.
-fn guard_env(kind: HarnessKind) -> Option<(String, String)> {
+/// The variable whose config OpenCode adds to the user's (checked against
+/// 2.4.4, since its docs don't list it). The commands are refused by policy,
+/// because an agent in the user's config that allows every command would
+/// override a permission rule.
+fn opencode_config_env() -> (String, String) {
     let policies = REFUSED_COMMANDS.map(
         |c| json!({ "action": "tool.use", "resource": format!("shell:{c}"), "effect": "deny" }),
     );
-    (kind == HarnessKind::Opencode).then(|| {
-        (
-            "OPENCODE_CONFIG_CONTENT".into(),
-            json!({ "policies": policies }).to_string(),
-        )
-    })
+    (
+        "OPENCODE_CONFIG_CONTENT".into(),
+        json!({ "policies": policies }).to_string(),
+    )
 }
 
 /// Runs the harness to its end and answers with its final message.
@@ -554,7 +554,9 @@ async fn run_harness(
     cancel: CancellationToken,
 ) -> Result<String, String> {
     let (args, stdin) = harness_args(launch.kind, &prompt);
-    launch.env.extend(guard_env(launch.kind));
+    if launch.kind == HarnessKind::Opencode {
+        launch.env.push(opencode_config_env());
+    }
     let mut parser: Box<dyn ProcessParser> = match launch.kind {
         HarnessKind::Opencode => Box::new(OpenCodeEventParser::any_tool(worktree)),
         _ => Box::new(StreamJsonParser::new(worktree)),

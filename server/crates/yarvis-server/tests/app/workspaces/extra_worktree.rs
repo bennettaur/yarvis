@@ -1229,6 +1229,10 @@ git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm "Harness
             deny.contains(&json!("Bash(*gh *pr merge *--admin*)")),
             "{deny:?}"
         );
+        assert!(
+            deny.contains(&json!("Bash(*gh *api *mergePullRequest*)")),
+            "{deny:?}"
+        );
         assert!(prompt.contains("past its branch rules"), "{prompt}");
     }
 
@@ -1380,6 +1384,12 @@ printf '%s\n' '{"type":"step_finish","part":{"reason":"stop"}}'"#,
                 "resource": "shell:*gh *pr merge *--admin*",
                 "effect": "deny",
             })),
+            "{policies:?}"
+        );
+        assert!(
+            policies
+                .iter()
+                .any(|p| p["resource"] == "shell:*gh *api *mergePullRequest*"),
             "{policies:?}"
         );
     }
