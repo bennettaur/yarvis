@@ -43,7 +43,10 @@ final class FactoryLinesModel {
     // A stale "Lines saved." next to an edited field would claim the new value is stored.
     func edited() { notice = nil }
 
-    func add() { drafts.append(.new(after: drafts)) }
+    func add() {
+        notice = nil
+        drafts.append(.new(after: drafts))
+    }
 
     func remove(_ id: UUID) {
         notice = nil
