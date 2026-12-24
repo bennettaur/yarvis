@@ -48,29 +48,58 @@ export async function listReviewDrafts(workspaceId: string, prId: string): Promi
 
 export type DraftAnswer = { action: "accept"; body?: string } | { action: "drop" | "reopen" };
 
+/**
+ * What the server compares with the draft it has. A verification that finished
+ * meanwhile can move a draft or reword it, and its id stays the same.
+ */
+const asShown = (d: ReviewDraft) => ({
+  id: d.id,
+  path: d.path,
+  line: d.line,
+  headSha: d.headSha,
+  text: draftText(d),
+});
+
+/** `ensureOk`, but a 409's reason is already a sentence for the user. */
+async function ensureDraftOk(res: Response, context: string): Promise<void> {
+  if (res.status === 409) {
+    const body = (await res
+      .clone()
+      .json()
+      .catch(() => null)) as { error?: unknown } | null;
+    if (typeof body?.error === "string") throw new Error(body.error);
+  }
+  await ensureOk(res, context);
+}
+
+/** `draft` is the one on screen: an accept is refused if it has changed since. */
 export async function answerReviewDraft(
   workspaceId: string,
   prId: string,
-  draftId: string,
+  draft: ReviewDraft,
   answer: DraftAnswer,
 ): Promise<ReviewDraft> {
-  const res = await sidecarFetch(`${base(workspaceId, prId)}/${draftId}`, {
+  const res = await sidecarFetch(`${base(workspaceId, prId)}/${draft.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(answer),
+    body: JSON.stringify(
+      answer.action === "accept" ? { ...answer, shown: asShown(draft) } : answer,
+    ),
   });
-  await ensureOk(res, "update the draft");
+  await ensureDraftOk(res, "update the draft");
   return (await res.json()) as ReviewDraft;
 }
 
 /**
- * Posts every accepted draft as one review. Resolves with how many went up
+ * Posts every accepted draft as one review, if they are still the ones
+ * `shown`. Resolves with how many went up
  * and, when some didn't, why: Azure posts one thread at a time, so it can stop
  * part way.
  */
 export async function postReviewDrafts(
   workspaceId: string,
   prId: string,
+  shown: readonly ReviewDraft[],
   summary: string,
   seen: SeenCommits,
 ): Promise<{ posted: number; error?: string }> {
@@ -78,15 +107,28 @@ export async function postReviewDrafts(
   const res = await sidecarFetch(`${base(workspaceId, prId)}/post`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...(summary.trim() && { summary }), ...commits }),
+    body: JSON.stringify({
+      ...(summary.trim() && { summary }),
+      ...commits,
+      shown: shown.map(asShown),
+    }),
   });
   if (res.status === 502) return (await res.json()) as { posted: number; error?: string };
-  await ensureOk(res, "post the review");
+  await ensureDraftOk(res, "post the review");
   return (await res.json()) as { posted: number };
 }
 
 /** The text a draft posts with. */
 export const draftText = (d: Pick<ReviewDraft, "body" | "editedBody">) => d.editedBody ?? d.body;
+
+/**
+ * The first accepted draft open in an editor. Posting would send its old text
+ * and lose the edit.
+ */
+export const acceptedDraftBeingEdited = (
+  accepted: readonly ReviewDraft[],
+  edits: ReadonlyMap<string, string>,
+): ReviewDraft | undefined => accepted.find((d) => edits.has(d.id));
 
 /** Drafts grouped by the line they hang under, in line order, each group in the order given. */
 export function draftsByLine(drafts: readonly ReviewDraft[]): [number, ReviewDraft[]][] {

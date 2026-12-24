@@ -2450,6 +2450,69 @@ async fn asks_again_about_an_accepted_draft_whose_line_moved_and_wont_post_it() 
     assert!(env.poster.posts.lock().unwrap().is_empty());
 }
 
+fn shown(draft: &Value) -> Value {
+    json!({
+        "id": draft["id"],
+        "path": draft["path"],
+        "line": draft["line"],
+        "headSha": draft["headSha"],
+        "text": draft["editedBody"].as_str().or(draft["body"].as_str()),
+    })
+}
+
+#[tokio::test]
+async fn refuses_an_accept_or_a_post_of_a_draft_that_changed_since_it_was_shown() {
+    let env = Env::new().await;
+    let (ws, pr, key) = insert_pr(&env, HEAD_A).await;
+    let sync = |body: &'static str| {
+        sync_review_drafts(
+            &env.api.state,
+            &key,
+            SOURCE,
+            HEAD_A,
+            vec![draft("x", 3, body)],
+        )
+    };
+    sync("first").await.unwrap();
+    let first = by_key(&drafts(&env, &ws, &pr).await, "x").clone();
+    let path = format!("/{ws}/prs/{pr}/drafts/{}", first["id"].as_str().unwrap());
+    let post = format!("/{ws}/prs/{pr}/drafts/post");
+
+    sync("second").await.unwrap();
+    let accept_first = json!({ "action": "accept", "shown": shown(&first) });
+    let (status, body) = env.call("PATCH", &path, Some(accept_first)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"],
+        "This draft changed since it was shown, so it wasn't accepted. Read it again."
+    );
+    let second = by_key(&drafts(&env, &ws, &pr).await, "x").clone();
+    assert_eq!(second["status"], "open");
+
+    let accept_second = json!({ "action": "accept", "shown": shown(&second) });
+    let (status, _) = env.call("PATCH", &path, Some(accept_second)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    for stale in [json!([shown(&first)]), json!([])] {
+        let (status, body) = env
+            .call("POST", &post, Some(json!({ "shown": stale })))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body["error"],
+            "The accepted drafts changed since they were shown, so nothing was posted. \
+             Check them, then post again."
+        );
+    }
+    assert!(env.poster.posts.lock().unwrap().is_empty());
+
+    let (status, result) = env
+        .call("POST", &post, Some(json!({ "shown": [shown(&second)] })))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(result["posted"], 1);
+}
+
 #[tokio::test]
 async fn reopens_only_an_accepted_draft() {
     let env = Env::new().await;

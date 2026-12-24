@@ -1334,7 +1334,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   text quoted). The verification report is synced when the drafts list is
   read. Only `post_accepted_drafts`, from the reviewer's click, sends anything,
   and a sync puts an accepted draft whose text or line changed back to
-  undecided, so what posts is always what the reviewer saw.
+  undecided. A client sends the drafts it showed as `shown`, and an accept or
+  a post is refused when they changed, so what posts is always what the
+  reviewer saw.
 - Delegation is files, not rows. A specialist (`features/agents/`) is a
   markdown file: frontmatter for its tools, model (or complexity tier — see
   `yarvis-llm`'s `complexity.rs`), optional effort and step budget, body as its system prompt.

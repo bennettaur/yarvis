@@ -2,6 +2,12 @@ import { useState } from "react";
 import { invalidate, prDetailKey } from "../../../lib/pr/cache";
 import { primeCache } from "../../../lib/resourceCache";
 import {
+  clearDraftEdit,
+  setDraftEdit,
+  useDraftEdits,
+} from "../../../lib/reviewWorkspaces/draftEdits";
+import {
+  acceptedDraftBeingEdited,
   answerReviewDraft,
   type DraftAnswer,
   draftText,
@@ -19,8 +25,8 @@ const BUTTON =
 
 export interface DraftActions {
   answer: (draft: ReviewDraft, answer: DraftAnswer) => Promise<boolean>;
-  /** Resolves true when everything accepted went up. */
-  post: (summary: string) => Promise<boolean>;
+  /** Posts the accepted drafts `shown`. Resolves true when everything went up. */
+  post: (shown: readonly ReviewDraft[], summary: string) => Promise<boolean>;
   busy: boolean;
   error: string | null;
   notice: string | null;
@@ -44,7 +50,7 @@ export function useDraftActions(
     setError(null);
     setNotice(null);
     try {
-      const updated = await answerReviewDraft(ctx.workspaceId, ctx.pr.id, draft.id, a);
+      const updated = await answerReviewDraft(ctx.workspaceId, ctx.pr.id, draft, a);
       primeCache<ReviewDrafts>(key, (current) => ({
         headSha: current?.headSha ?? ctx.pr.headSha,
         drafts: (current?.drafts ?? []).map((d) => (d.id === updated.id ? updated : d)),
@@ -52,18 +58,26 @@ export function useDraftActions(
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      // It may have been refused because the draft on screen is out of date.
+      await refresh();
       return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const post = async (summary: string) => {
+  const post = async (shown: readonly ReviewDraft[], summary: string) => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const result = await postReviewDrafts(ctx.workspaceId, ctx.pr.id, summary, seenAt(ctx.pr));
+      const result = await postReviewDrafts(
+        ctx.workspaceId,
+        ctx.pr.id,
+        shown,
+        summary,
+        seenAt(ctx.pr),
+      );
       if (result.error) {
         setError(`${result.posted} posted, then: ${result.error}`);
         return false;
@@ -91,7 +105,7 @@ export function useDraftActions(
  * so it renders through the same markdown as comments, which never renders HTML.
  */
 export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: DraftActions }) {
-  const [editing, setEditing] = useState<string | null>(null);
+  const editing = useDraftEdits().get(draft.id);
   const accepted = draft.status === "accepted";
 
   return (
@@ -109,12 +123,12 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
           </span>
         )}
       </div>
-      {editing !== null ? (
+      {editing !== undefined ? (
         <>
           <GrowingTextarea
             aria-label="Draft comment"
             value={editing}
-            onChange={(e) => setEditing(e.target.value)}
+            onChange={(e) => setDraftEdit(draft.id, e.target.value)}
             rows={5}
             className="w-full rounded-md border border-zinc-700 bg-zinc-800 p-2 text-sm text-zinc-100"
           />
@@ -124,14 +138,19 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
               disabled={actions.busy || !editing.trim()}
               onClick={async () => {
                 if (await actions.answer(draft, { action: "accept", body: editing })) {
-                  setEditing(null);
+                  clearDraftEdit(draft.id);
                 }
               }}
               className="rounded-md bg-violet-700 px-3 py-1 text-xs text-white hover:bg-violet-600 disabled:opacity-50"
             >
               Save and accept
             </button>
-            <button type="button" onClick={() => setEditing(null)} className={BUTTON}>
+            <button
+              type="button"
+              disabled={actions.busy}
+              onClick={() => clearDraftEdit(draft.id)}
+              className={BUTTON}
+            >
               Cancel
             </button>
           </div>
@@ -162,7 +181,7 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
             <button
               type="button"
               disabled={actions.busy}
-              onClick={() => setEditing(draftText(draft))}
+              onClick={() => setDraftEdit(draft.id, draftText(draft))}
               className={BUTTON}
             >
               Edit
@@ -305,6 +324,7 @@ export function DraftsBar({
   onJump: (draft: ReviewDraft) => void;
 }) {
   const [summary, setSummary] = useState("");
+  const edits = useDraftEdits();
   const current = drafts.filter((d) => !d.stale && d.headSha === ctx.pr.headSha);
   const open = current.filter((d) => d.status === "open");
   const accepted = current.filter((d) => d.status === "accepted");
@@ -313,6 +333,7 @@ export function DraftsBar({
     return null;
   }
   const github = ctx.prRef.provider === "github";
+  const edited = acceptedDraftBeingEdited(accepted, edits);
 
   return (
     <div className="space-y-1 border-b border-violet-900/60 bg-violet-950/20 px-3 py-1 text-xs text-zinc-300">
@@ -334,9 +355,9 @@ export function DraftsBar({
             )}
             <button
               type="button"
-              disabled={actions.busy}
+              disabled={actions.busy || edited !== undefined}
               onClick={async () => {
-                if (await actions.post(summary)) setSummary("");
+                if (await actions.post(accepted, summary)) setSummary("");
               }}
               className="rounded bg-violet-700 px-2 py-0.5 text-xs text-white hover:bg-violet-600 disabled:opacity-50"
             >
@@ -344,6 +365,11 @@ export function DraftsBar({
                 ? `Post ${accepted.length} as one review`
                 : `Post ${accepted.length} comment${accepted.length === 1 ? "" : "s"}`}
             </button>
+            {edited && (
+              <span className="text-zinc-400">
+                Save or cancel the edit on {edited.path}:{edited.line} first.
+              </span>
+            )}
           </>
         )}
       </div>

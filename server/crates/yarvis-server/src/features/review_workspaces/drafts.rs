@@ -452,12 +452,57 @@ pub async fn list_review_drafts(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<
         .await
 }
 
+/// A draft as the page showed it. A verification that finished meanwhile can
+/// have moved the draft or reworded it, and its id stays the same.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownDraft {
+    pub id: Uuid,
+    pub path: String,
+    pub line: i32,
+    pub head_sha: String,
+    /// The text it would post with.
+    pub text: String,
+}
+
+impl ShownDraft {
+    fn of(row: &ReviewDraft) -> Self {
+        Self {
+            id: row.id,
+            path: row.path.clone(),
+            line: row.line,
+            head_sha: row.head_sha.clone(),
+            text: row.edited_body.clone().unwrap_or_else(|| row.body.clone()),
+        }
+    }
+
+    /// Whether accepting `row` accepts what was shown. The reviewer's own text
+    /// replaces the draft's, so then only its place counts.
+    fn covers(&self, row: &ReviewDraft, own_text: bool) -> bool {
+        let mut current = Self::of(row);
+        if own_text {
+            current.text.clone_from(&self.text);
+        }
+        *self == current
+    }
+}
+
+/// Whether the drafts about to post are the ones shown, in any order.
+fn posts_as_shown(shown: &[ShownDraft], accepted: &[ReviewDraft]) -> bool {
+    let current: BTreeSet<ShownDraft> = accepted.iter().map(ShownDraft::of).collect();
+    shown.iter().cloned().collect::<BTreeSet<_>>() == current
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 pub enum DraftAction {
     Accept {
         #[serde(default)]
         body: Option<String>,
+        /// `None` from a client that doesn't say what it showed, which accepts
+        /// the draft as it is now.
+        #[serde(default)]
+        shown: Option<ShownDraft>,
     },
     Drop,
     Reopen,
@@ -465,8 +510,9 @@ pub enum DraftAction {
 
 /// Records the reviewer's answer to a draft. Accepting with text that differs
 /// from the proposal counts as an edit. A posted draft can't change, a stale
-/// one can only be dropped (its line may point at other code now), and only
-/// an accepted one can be reopened.
+/// one can only be dropped (its line may point at other code now), only an
+/// accepted one can be reopened, and an accept is refused when the draft
+/// changed since it was shown.
 pub async fn answer_review_draft(
     state: &AppState,
     ref_key: &str,
@@ -491,9 +537,14 @@ pub async fn answer_review_draft(
         ));
     }
     let (status, outcome, edited_body) = match answer {
-        DraftAction::Accept { body } => {
-            let text = body
-                .filter(|b| !b.trim().is_empty())
+        DraftAction::Accept { body, shown } => {
+            let own_text = body.filter(|b| !b.trim().is_empty());
+            if shown.is_some_and(|s| !s.covers(&row, own_text.is_some())) {
+                return Err(ReviewWorkspaceError::conflict(
+                    "This draft changed since it was shown, so it wasn't accepted. Read it again.",
+                ));
+            }
+            let text = own_text
                 .or_else(|| row.edited_body.clone())
                 .unwrap_or_else(|| row.body.clone());
             let edited = text.trim() != row.body.trim();
@@ -766,6 +817,10 @@ pub struct PostDraftsRequest {
     pub summary: String,
     #[serde(default)]
     pub seen: SeenCommits,
+    /// The accepted drafts the page showed. `None` from a client that doesn't
+    /// say, which posts whatever is accepted.
+    #[serde(default)]
+    pub shown: Option<Vec<ShownDraft>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -778,7 +833,8 @@ pub struct PostDraftsResult {
 /// Posts every accepted draft at the PR's current head as one review, then
 /// marks them posted. Only the reviewer's click gets here: nothing a source
 /// writes is ever posted on its own. The drafts are synced first, so a draft
-/// whose finding moved since the reviewer accepted it isn't sent.
+/// whose finding moved since the reviewer accepted it isn't sent, and nothing
+/// is when the accepted drafts aren't the ones the page showed.
 pub async fn post_accepted_drafts(
     state: &AppState,
     workspace_id: Uuid,
@@ -807,6 +863,14 @@ pub async fn post_accepted_drafts(
         .into_iter()
         .filter(|d| d.status == ACCEPTED && !d.stale && d.head_sha == head_sha)
         .collect();
+    if let Some(shown) = &request.shown
+        && !posts_as_shown(shown, &accepted)
+    {
+        return Err(ReviewWorkspaceError::conflict(
+            "The accepted drafts changed since they were shown, so nothing was posted. \
+             Check them, then post again.",
+        ));
+    }
     if accepted.is_empty() {
         return Err(ReviewWorkspaceError::bad_request(
             "no accepted drafts to post",
