@@ -1,7 +1,8 @@
 # Yarvis for Android
 
 A small native client for a Yarvis server. The bottom bar has Chat, Workspaces,
-Attention and More, and More lists Terminal and Tasks. It does five things:
+Heads down, Attention and More, and More lists Terminal and Tasks. It does six
+things:
 
 - **Chat** with the assistant: the thread list (chats idle for two weeks fold
   under Older, and each can be deleted after a confirmation), a thread's
@@ -9,15 +10,17 @@ Attention and More, and More lists Terminal and Tasks. It does five things:
   the turn ran, stopping a turn, and answering the turn's tool approvals.
 - **Attention**: what the web UI's attention bell shows. That is Claude Code
   permission prompts, `ask_user` questions from the assistant and from coding
-  agents, heads-down questions and approvals, items the assistant or the app
+  agents, heads-down questions and merge alerts, items the assistant or the app
   surfaced, and server approvals such as git signatures. As on the web, items
   are grouped into one row per workspace (or per terminal session, for one
   outside a workspace), led by the most urgent with a count of the rest, and
   the rows are sorted into Review, Build, Slack and General sections, with
   review PRs ordered by risk. Dismissing a row clears every item in its
   workspace or session in one request. Tapping a row answers it in place when
-  it is a permission prompt or a question. Otherwise the app marks it read and
-  goes where it points: a workspace, a workspace's agent or shell (opened over
+  it is a permission prompt or a question. A heads-down question or merge alert
+  opens the Heads down tab, and stays in the list until you deal with it there.
+  Otherwise the app marks it read and goes where it points: a workspace, a
+  workspace's agent or shell (opened over
   the workspace, so Back returns to it), a Terminal-page session, or a chat
   thread. Targets only the web opens, such as a PR or an issue, open in a
   sheet. You can approve or deny, answer a question (choices, several choices,
@@ -32,6 +35,14 @@ Attention and More, and More lists Terminal and Tasks. It does five things:
   branch per repo, a linked task) with its provisioning log streamed in, and
   archiving. From a workspace you start, open or stop its agent session and
   open its shells.
+- **Heads down**: the web's Heads down page. Start, pause, resume, wake and stop
+  a run, set when it stops, and clear old work. Questions, approvals and held
+  merges wait under **Needs you**, above the tabs, with merge alerts after them.
+  The tabs are the web's: Overview (what it approved on its own, work streams
+  with their comments, the pass in flight and recent ones, messages and the
+  review stream), Conversation, Routines, History and Settings. The web pops up
+  questions, held merges and merge alerts over any page; here they show only on
+  this tab.
 - **Terminals**: every PTY session on the server, the agent sessions and
   shells, opened full screen. New shells open on the Terminal page's surface
   or the workspace's, with ids in the web's shape, so the other clients see
@@ -50,8 +61,8 @@ Attention and More, and More lists Terminal and Tasks. It does five things:
   (Android 13 and later). The lock doesn't cover notifications: on an
   unlocked phone the shade still shows their full text.
 
-Changed files, diffs, the editor, settings, devices and first-time setup stay
-in the web UI.
+Changed files, diffs, the editor, settings (other than heads-down mode's),
+devices and first-time setup stay in the web UI.
 
 ## Build
 
@@ -132,6 +143,13 @@ devices list, so you can revoke it there.
 - Tasks go through the server's `/api/tasks` routes. The list reloads when the
   page comes on screen, after each change, and on a pull to refresh. "Today" is
   the UTC day, as on the web, so every client groups a task the same way.
+- Heads-down mode goes through `/api/heads-down` and `/api/work-streams`. The
+  page's SSE stream at `/api/heads-down/stream` carries the pass in flight and
+  says when to reload the lists. It doesn't replay what was missed, so the app
+  reloads on every connect, and follows it only while the tab is on screen. An
+  answer goes to the question on the card that was tapped, and the cards ignore
+  taps for a moment after they change, so a tap can't land on one that just
+  moved. The rules are in `ui/headsdown/HeadsDownRules.kt`.
 - Terminals attach over `/api/pty/{id}` with OkHttp (`api/PtyConnection.kt`).
   The token goes in the first message, a reconnect resumes from the last byte
   received, and an agent session's id is checked with `pty_exists` before each
