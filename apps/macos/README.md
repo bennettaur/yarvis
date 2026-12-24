@@ -464,8 +464,8 @@ Native:
   before Devices:
   - Credentials: the secret store (Keychain or 1Password, or the one
     server.toml pins), the built-in secrets with Sign in with GitHub, the
-    database URL (read-only), and the Azure DevOps, JIRA and Google
-    settings.
+    database URL (read-only), and the Azure DevOps, JIRA, Google and
+    factory GitHub App settings.
   - LLM Providers: the model catalogue (capability tags, the per-model
     summarize threshold, reset to the built-in list) and custom
     providers with their API key and header values.
@@ -475,9 +475,11 @@ Native:
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
   - Repositories: repos (scripts, issues, tracker, playbooks,
-    verification checks), the workspace agent with its harnesses and
-    their secrets, allowed slash commands, channel messaging, and the
-    terminal session limit.
+    verification checks, how the factory builds in them), the workspace agent with its harnesses and
+    their secrets, allowed slash commands, channel messaging, the factory's
+    lines with their feeders and warning threshold, container builders, and
+    the terminal session limit. Requiring a signed approval for a repo's
+    factory PRs is still set in the web UI.
   - PR review: the "Needs review" search and its presets, the
     "Reviewing" lookback, the review models (guided review, line
     questions, the verification report's budget, harness, per-tier

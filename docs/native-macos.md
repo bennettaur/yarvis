@@ -253,7 +253,9 @@ Native:
   Repositories tabs read (model catalogue, custom providers, decision
   model and its records, GitHub device flow, MCP servers and tools, repos) in
   `SettingsSidecarAPI.swift`, with the web's wording and form checks in
-  `SettingsTabRules.swift`. The PR review, Voice, Embeddings, Telegram,
+  `SettingsTabRules.swift`. The Repositories tab's factory lines, saved
+  with `set_factory_lines`, are in `FactoryLineRules.swift`, and the
+  container builders in `FactoryContainers.swift`. The PR review, Voice, Embeddings, Telegram,
   Work in progress, Assistant, Appearance and Diagnostics tabs read and
   save the same feature routes and core commands as their web sections,
   with the rules (number limits, the `provider/model` check for OpenCode

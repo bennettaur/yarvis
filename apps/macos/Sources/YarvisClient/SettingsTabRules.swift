@@ -51,6 +51,13 @@ public enum CredentialsRules {
                    help: "Lets the assistant and the deep-researcher specialist search the web through parallel.ai. Create one at platform.parallel.ai. Searches are billed to that account."),
         SecretMeta(key: "verify_agent_signing_key", label: "Merge reviewer signing key", placeholder: "One line of base64",
                    help: "Signs the merge reviewer's approvals so a repo's verification gate can trust them. Make one with `bun run verify:agent-key` in the Yarvis repo."),
+        SecretMeta(key: "factory_github_app_private_key", label: "Factory GitHub App private key",
+                   placeholder: "-----BEGIN RSA PRIVATE KEY-----...",
+                   help: "The private key (.pem) of the GitHub App the factory builds as, on repos set to use it. Paste the whole file. The app's client ID goes in Settings → Credentials → Factory GitHub App client ID. Stored as factory_github_app_private_key."),
+        SecretMeta(key: "factory_anthropic_api_key", label: "Factory container API key", placeholder: "sk-ant-...",
+                   help: "The Anthropic API key container builders' model calls are sent with, on lines whose container credential is the API key. Yarvis adds it on the way out, so the container never holds it. Use a key of its own, with a spend limit. Stored as factory_anthropic_api_key."),
+        SecretMeta(key: "factory_claude_oauth_token", label: "Factory container Claude token", placeholder: "sk-ant-oat01-...",
+                   help: "A token from `claude setup-token`, for lines whose container credential is the Claude subscription. Yarvis adds it on the way out, so the container never holds it. Not yet checked against the API: if calls fail, use an API key. Stored as factory_claude_oauth_token."),
     ]
 
     public static let integrationSettings: [IntegrationSettingMeta] = [
@@ -66,6 +73,9 @@ public enum CredentialsRules {
         IntegrationSettingMeta(key: \.googleClientId, command: "set_google_client_id", label: "Google client id",
                                placeholder: "...apps.googleusercontent.com",
                                help: "Google Cloud OAuth client (Desktop app) id for the calendar integration."),
+        IntegrationSettingMeta(key: \.factoryGithubAppClientId, command: "set_factory_github_app_client_id",
+                               label: "Factory GitHub App client ID", placeholder: "Iv23li...",
+                               help: "Client ID of the GitHub App the factory builds as, on repos set to use it. Its private key goes with the secrets above."),
     ]
 
     /// The stores a user can pick; the server's own vault is set only in server.toml.
@@ -396,6 +406,8 @@ public struct PlaybookField: Sendable, Equatable, Identifiable {
     public var key: String
     public var label: String
     public var hint: String
+    /// Shown only for a repo that builds on Linux.
+    public var containerOnly = false
     public var id: String { key }
 }
 
@@ -404,6 +416,13 @@ public enum ReposRules {
     public static let playbookMaxChars = 4000
 
     public static let playbookFields: [PlaybookField] = [
+        PlaybookField(key: "buildAndTest", label: "Build and test",
+                      hint: "How to build, lint and run tests locally beyond the setup script, and which commands are slow or flaky."),
+        PlaybookField(key: "tooling", label: "Tooling",
+                      hint: "Tools to use here and what each is for: CLIs, internal dashboards, MCP servers by name."),
+        PlaybookField(key: "containerSetup", label: "Container setup",
+                      hint: "A shell script run as root, with the network on, when this repo's container image is built: system packages, toolchain versions, services its tests need. Package install scripts run only if this script runs them. Don't put secrets here: what it installs stays in an image every builder for this repo runs.",
+                      containerOnly: true),
         PlaybookField(key: "ci", label: "CI", hint: "How to handle failing or flaky checks."),
         PlaybookField(key: "pickReviewer", label: "Pick a reviewer", hint: "Who should review a PR here, and how to choose."),
         PlaybookField(key: "feedback", label: "Review feedback", hint: "How to handle review comments and change requests."),
@@ -418,6 +437,15 @@ public enum ReposRules {
         PlaybookField(key: "revert", label: "Revert", hint: "How to back a change out when it goes wrong."),
         PlaybookField(key: "verify", label: "Verify a PR",
                       hint: "What to check on a PR here. Runs as the Playbook verification check."),
+    ]
+
+    public static func playbookFields(for d: Draft?) -> [PlaybookField] {
+        playbookFields.filter { d?.containerBuilds == true || !$0.containerOnly }
+    }
+
+    public static let githubIdentityChoices: [(value: String, label: String)] = [
+        ("user", "Your GitHub login"),
+        ("app", "The yarvis GitHub App"),
     ]
 
     /// The report sections a repo can pick, in report order, with their
@@ -488,6 +516,11 @@ public enum ReposRules {
         public var playbooks: [String: String] = [:]
         /// Nil keeps Yarvis's default checks, which change with the app.
         public var verificationChecks: [String]?
+        /// `user` or `app`.
+        public var githubIdentity = "user"
+        /// "" for no floor.
+        public var minBuilderIsolation = ""
+        public var containerBuilds = false
 
         public init() {}
 
@@ -504,6 +537,9 @@ public enum ReposRules {
             jiraProjectKey = r.tracker?.provider == "jira" ? r.tracker?.projectKey ?? "" : ""
             playbooks = r.playbooks ?? [:]
             verificationChecks = r.verificationChecks
+            githubIdentity = r.githubIdentity ?? "user"
+            minBuilderIsolation = r.minBuilderIsolation ?? ""
+            containerBuilds = r.containerBuilds ?? false
         }
     }
 
@@ -541,7 +577,11 @@ public enum ReposRules {
             pullIssues: d.pullIssues,
             tracker: tracker,
             playbooks: playbooks,
-            verificationChecks: d.verificationChecks))
+            verificationChecks: d.verificationChecks,
+            factory: d.id == nil ? nil : RepoFactoryInput(
+                githubIdentity: d.githubIdentity,
+                minBuilderIsolation: d.minBuilderIsolation.isEmpty ? nil : d.minBuilderIsolation,
+                containerBuilds: d.containerBuilds)))
     }
 
     // MARK: Terminals

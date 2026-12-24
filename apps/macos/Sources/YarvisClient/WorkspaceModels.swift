@@ -21,6 +21,12 @@ public struct Repo: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var playbooks: [String: String]?
     /// The verification sections its PRs run when none are picked; nil for Yarvis's defaults.
     public var verificationChecks: [String]?
+    /// How factory builds reach GitHub: `user`, or `app` for the GitHub App.
+    public var githubIdentity: String?
+    /// The least isolation a factory build on this repo gets; nil for none.
+    public var minBuilderIsolation: String?
+    /// The repo builds and tests on Linux, which container builds need.
+    public var containerBuilds: Bool?
     /// Factory PRs are approved only with a security key's signature.
     public var requireSignedApproval: Bool?
 

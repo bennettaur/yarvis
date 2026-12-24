@@ -12,6 +12,15 @@ public struct FactoryLineFeeder: Codable, Sendable, Equatable {
     public var keepQueued = 1
     /// Only issues carrying every one of these labels. Empty means any.
     public var labels: [String] = []
+
+    var json: JSONValue {
+        .object([
+            "kind": .string(kind), "repo": .string(repo),
+            "authorIds": .array(authorIds.map { .number(Double($0)) }),
+            "keepQueued": .number(Double(keepQueued)),
+            "labels": .array(labels.map(JSONValue.string)),
+        ])
+    }
 }
 
 /// How many of a line's tickets build at once. `hold` waits at `limit`
@@ -54,4 +63,21 @@ public struct FactoryLine: Codable, Sendable, Equatable, Identifiable {
     public var containerCredential: String?
     /// The model server a `local` credential sends to, on loopback.
     public var localModelUrl: String?
+
+    /// What the `set_factory_lines` command takes.
+    var json: JSONValue {
+        var o: [String: JSONValue] = [
+            "id": .string(id), "name": .string(name), "priority": .string(priority),
+            "repos": .array(repos.map(JSONValue.string)), "harness": .string(harness), "merge": .string(merge),
+            "inFlight": .object(["limit": .number(Double(inFlight.limit)), "mode": .string(inFlight.mode)]),
+            "maxQuestionRounds": .number(Double(maxQuestionRounds)), "onVague": .string(onVague),
+            "gateA": .string(gateA), "criteriaReview": .string(criteriaReview),
+            "criteriaReviewRounds": .number(Double(criteriaReviewRounds)), "fixRounds": .number(Double(fixRounds)),
+            "feeder": feeder?.json ?? .null, "localModelUrl": localModelUrl.map(JSONValue.string) ?? .null,
+        ]
+        if let confirmFed { o["confirmFed"] = .bool(confirmFed) }
+        if let builderIsolation { o["builderIsolation"] = .string(builderIsolation) }
+        if let containerCredential { o["containerCredential"] = .string(containerCredential) }
+        return .object(o)
+    }
 }

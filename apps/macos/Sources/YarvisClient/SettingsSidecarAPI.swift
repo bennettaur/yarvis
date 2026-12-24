@@ -417,6 +417,8 @@ public struct RepoInput: Sendable, Equatable {
     public var playbooks: [String: String]
     /// Nil keeps Yarvis's default checks.
     public var verificationChecks: [String]?
+    /// Nil for a new repo: the server takes these only on an update.
+    public var factory: RepoFactoryInput?
 
     var json: JSONValue {
         var o: [String: JSONValue] = [
@@ -429,8 +431,21 @@ public struct RepoInput: Sendable, Equatable {
             "verificationChecks": verificationChecks.map { .array($0.map(JSONValue.string)) } ?? .null,
         ]
         if let name { o["name"] = .string(name) }
+        if let factory {
+            o["githubIdentity"] = .string(factory.githubIdentity)
+            o["minBuilderIsolation"] = optionalString(factory.minBuilderIsolation)
+            o["containerBuilds"] = .bool(factory.containerBuilds)
+        }
         return .object(o)
     }
+}
+
+/// How the factory builds in a repo.
+public struct RepoFactoryInput: Sendable, Equatable {
+    public var githubIdentity: String
+    /// Nil for no floor.
+    public var minBuilderIsolation: String?
+    public var containerBuilds: Bool
 }
 
 extension YarvisClient {

@@ -9,7 +9,7 @@ import YarvisClient
 @MainActor @Observable
 final class ReposTabModel {
     private let settings: SettingsModel
-    private var client: YarvisClient { settings.client }
+    var client: YarvisClient { settings.client }
 
     // MARK: Repos
 
