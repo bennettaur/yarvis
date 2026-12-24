@@ -4,6 +4,7 @@ import dev.yarvis.android.api.ChatApi
 import dev.yarvis.android.api.ChatEvent
 import dev.yarvis.android.api.ChatRequest
 import dev.yarvis.android.api.ToolActivity
+import dev.yarvis.android.api.TurnSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -50,6 +51,8 @@ class ChatTurns(
         val sessionId: String?,
         /** The user's message, kept so a failed turn can be sent again. */
         val text: String,
+        /** Kept so a retry asks for the same approvals as the first try. */
+        val source: TurnSource?,
         val started: TimeMark,
         /** The reply so far. */
         val reply: String = "",
@@ -82,14 +85,14 @@ class ChatTurns(
      * Starts a turn on the thread [key]; a null [sessionId] creates the session
      * first. Returns false without sending while the thread already has a turn running.
      */
-    fun send(key: String, sessionId: String?, text: String, provider: String, model: String): Boolean {
+    fun send(key: String, sessionId: String?, text: String, provider: String, model: String, source: TurnSource? = null): Boolean {
         val id = nextId++
         var claimed = false
         turns.update { all ->
             claimed = all.find(key)?.running != true
             if (!claimed) return@update all
             // A failed turn on this thread is replaced by the new one.
-            all.filterNot { key in it.keys } + Turn(id, setOfNotNull(key, sessionId), sessionId, text, clock.markNow())
+            all.filterNot { key in it.keys } + Turn(id, setOfNotNull(key, sessionId), sessionId, text, source, clock.markNow())
         }
         if (!claimed) return false
         // Lazy, so the job is in [jobs] before it can finish and remove itself.
@@ -100,7 +103,7 @@ class ChatTurns(
                 }
                 // The server saves no reply for a turn that ended in an error, so the turn fails.
                 var failure: String? = null
-                api.streamChat(ChatRequest(session, text, provider, model)).collect { event ->
+                api.streamChat(ChatRequest(session, text, provider, model, source)).collect { event ->
                     if (event.type == "error") failure = listOfNotNull(event.message, event.detail).joinToString("\n\n")
                     update(id) { it.apply(event) }
                 }
