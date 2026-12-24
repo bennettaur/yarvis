@@ -1,0 +1,178 @@
+package dev.yarvis.android.ui.factory
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.dp
+import dev.yarvis.android.ui.approvals.APPROVAL_ARMING_MS
+import dev.yarvis.android.ui.workspaces.openUrl
+import kotlinx.coroutines.delay
+
+internal val Amber = Color(0xFFC08A00)
+private val Indigo = Color(0xFF6366F1)
+private val Emerald = Color(0xFF10B981)
+
+@Composable
+internal fun toneColor(tone: FactoryTone): Color = when (tone) {
+    FactoryTone.Waiting -> MaterialTheme.colorScheme.onSurfaceVariant
+    FactoryTone.Working -> Indigo
+    FactoryTone.Good -> Emerald
+    FactoryTone.Bad -> MaterialTheme.colorScheme.error
+    FactoryTone.Over -> MaterialTheme.colorScheme.outline
+}
+
+/** Above the list rather than in it, so a failure shows however far down the user has scrolled. */
+@Composable
+internal fun PageErrors(loadErrors: List<String>, actionError: String?, onDismiss: () -> Unit) {
+    for (error in loadErrors) {
+        Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+    }
+    actionError?.let { error ->
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+            TextButton(onClick = onDismiss) { Text("OK") }
+        }
+    }
+}
+
+@Composable
+internal fun Heading(text: String, modifier: Modifier = Modifier) {
+    Text(text, style = MaterialTheme.typography.titleSmall, modifier = modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp))
+}
+
+@Composable
+internal fun Muted(text: String, modifier: Modifier = Modifier) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = modifier)
+}
+
+@Composable
+internal fun PrLink(number: Int?, url: String) {
+    val context = LocalContext.current
+    TextButton(onClick = { openUrl(context, url) }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("PR #$number") }
+}
+
+/** A labelled button that opens a list to pick from. */
+@Composable
+internal fun <T> Choice(label: String, choices: List<T>, chosen: T?, name: (T) -> String, onChoose: (T) -> Unit, modifier: Modifier = Modifier) {
+    var open by remember { mutableStateOf(false) }
+    val shown = chosen?.let(name) ?: "None"
+    Column(modifier) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box {
+            OutlinedButton(
+                onClick = { open = true },
+                enabled = choices.isNotEmpty(),
+                modifier = Modifier.semantics { contentDescription = "$label: $shown" },
+            ) { Text(shown) }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                for (choice in choices) {
+                    DropdownMenuItem(text = { Text(name(choice)) }, onClick = {
+                        open = false
+                        onChoose(choice)
+                    })
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One request with its answers. [armingKey] names every request the page
+ * shows: when one comes or goes the cards move, so the buttons wait again
+ * before a tap can answer.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun RequestCard(
+    shown: ShownRequest,
+    input: RequestInput,
+    armingKey: String,
+    serverUrl: String,
+    onText: (String) -> Unit,
+    onAnswer: (choice: String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val request = shown.request
+    var armed by remember(armingKey) { mutableStateOf(false) }
+    LaunchedEffect(armingKey) {
+        delay(APPROVAL_ARMING_MS)
+        armed = true
+    }
+    val context = LocalContext.current
+    val ready = armed && !input.busy
+    Card(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(request.title, style = MaterialTheme.typography.titleSmall)
+            Muted(request.sourceTitle)
+            shown.commit?.let { Muted(reviewedAt(it)) }
+            request.body?.takeIf { it.isNotEmpty() }?.let { SpokenText(bodyLabel(request), it) }
+            request.checkerNotes?.takeIf { it.isNotEmpty() }?.let { SpokenText(notesSpeaker(request), it) }
+            if (endsOneRepo(request)) Muted(ENDS_ONE_REPO)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (option in request.options) {
+                    val label = option.label + if (option.recommended) " (recommended)" else ""
+                    val enabled = ready && canSend(request, option.label, input.text)
+                    if (option.recommended) {
+                        Button(enabled = enabled, onClick = { onAnswer(option.label) }) { Text(label) }
+                    } else {
+                        OutlinedButton(enabled = enabled, onClick = { onAnswer(option.label) }) { Text(label) }
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = input.text,
+                onValueChange = onText,
+                label = { Text(if (isQuestion(request)) "Your answer" else "A note for the session") },
+                placeholder = { Text(notePlaceholder(request)) },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (isQuestion(request)) {
+                Button(enabled = ready && canSend(request, null, input.text), onClick = { onAnswer(null) }) { Text("Send") }
+            }
+            if (input.needsSignature) {
+                Text(NEEDS_SIGNATURE, style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { openUrl(context, serverUrl) }) { Text("Open in browser") }
+            }
+            input.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+/** Text a session or a reviewer wrote, under a line saying who. */
+@Composable
+internal fun SpokenText(speaker: String?, text: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        speaker?.let { Muted(it) }
+        Text(text, style = MaterialTheme.typography.bodyMedium)
+    }
+}

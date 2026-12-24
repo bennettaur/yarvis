@@ -95,3 +95,5 @@ fun commitToApprove(request: FactoryRequest, run: FactoryRun?): String? {
 }
 
 fun reviewedAt(sha: String): String = "Reviewed at ${sha.take(7)}"
+
+const val COMMIT_UNKNOWN = "This card doesn't show which commit it approves yet, so nothing was sent. Reload and try again."

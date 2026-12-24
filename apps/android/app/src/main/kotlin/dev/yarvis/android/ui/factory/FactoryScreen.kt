@@ -1,0 +1,297 @@
+package dev.yarvis.android.ui.factory
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.yarvis.android.api.FactoryRequest
+import dev.yarvis.android.api.FactoryRun
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FactoryScreen(viewModel: FactoryViewModel, serverUrl: String, modifier: Modifier = Modifier) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val inputs by viewModel.answerer.inputs.collectAsStateWithLifecycle()
+    LifecycleResumeEffect(viewModel) {
+        viewModel.resume()
+        onPauseOrDispose { viewModel.pause() }
+    }
+    Column(modifier.fillMaxSize().imePadding()) {
+        PageErrors(state.loadErrorLines, state.actionError, onDismiss = viewModel::dismissActionError)
+        PullToRefreshBox(
+            isRefreshing = state.refreshing && !state.loading,
+            onRefresh = viewModel::refresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                item(key = "header") { FactoryHeader(state, viewModel) }
+                item(key = "form") { QueueFormFields(state, viewModel) }
+                requests(state, inputs, viewModel.answerer, serverUrl)
+                if (state.loading) {
+                    item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp)) }
+                } else if (state.runs?.isEmpty() == true) {
+                    item(key = "empty") { Muted("Nothing queued yet.", Modifier.padding(16.dp)) }
+                }
+                board(state, viewModel)
+                if (state.skips.isNotEmpty()) item(key = "skips") { FeedSkips(state) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FactoryHeader(state: FactoryState, viewModel: FactoryViewModel) {
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        state.config?.let { config ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = state.timeLimitDraft ?: config.buildTimeoutMinutes.toString(),
+                    onValueChange = viewModel::editTimeLimit,
+                    label = { Text("Time limit (min)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { viewModel.saveTimeLimit() }),
+                    modifier = Modifier.width(150.dp),
+                )
+                if (state.timeLimitDraft != null) {
+                    TextButton(onClick = viewModel::saveTimeLimit, enabled = !state.busy) { Text("Save") }
+                }
+                OutlinedButton(onClick = viewModel::togglePaused, enabled = !state.busy) {
+                    Text(if (config.paused) "Resume factory" else "Pause factory")
+                }
+            }
+        }
+        Muted(INTRO + if (state.config?.paused == true) " Paused: queued tickets wait until you resume." else "")
+        if (state.lines.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                for (count in inFlightCounts(state.runs.orEmpty(), state.lines, state.settings?.factoryInFlightWarning)) {
+                    val color = if (count.over) Amber else MaterialTheme.colorScheme.onSurfaceVariant
+                    Text(count.text, style = MaterialTheme.typography.bodySmall, color = color)
+                }
+            }
+        } else if (state.settings != null) {
+            Text(NO_LINES, style = MaterialTheme.typography.bodySmall, color = Amber)
+        }
+    }
+}
+
+private const val INTRO =
+    "Queue a GitHub issue, or describe work that has no issue, and the factory builds it: a planner writes acceptance " +
+        "criteria, your line approves them or asks you to, then a builder writes the code in a workspace of its own and opens a " +
+        "draft PR. A PR reviewer checks it against the criteria and sends fixes back, then a ship stream carries it. It stays a " +
+        "draft until you mark it ready, and you merge it."
+
+private const val NO_LINES =
+    "Add a factory line in Settings → Repositories → Factory lines, on the web or in the Mac app, before queueing. A line says " +
+        "which repos it builds in, with which harness, and how many at once."
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QueueFormFields(state: FactoryState, viewModel: FactoryViewModel) {
+    val form = state.form
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Choice("Line", state.lines, form.line(state.lines), { it.name }, { line -> viewModel.editForm { it.copy(lineId = line.id) } })
+            Choice(
+                "Repo",
+                form.repoChoices(state.lines, state.repos),
+                form.repo(state.lines, state.repos),
+                { it.fullName },
+                { repo -> viewModel.editForm { it.copy(repoId = repo.id) } },
+            )
+            Choice("Ticket", TicketKind.entries, form.kind, { it.label }, { kind -> viewModel.editForm { it.copy(kind = kind) } })
+        }
+        when (form.kind) {
+            TicketKind.Issue -> OutlinedTextField(
+                value = form.number,
+                onValueChange = { text -> viewModel.editForm { it.withNumber(text) } },
+                label = { Text("Issue number") },
+                placeholder = { Text("123") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.width(180.dp),
+            )
+            TicketKind.Description -> {
+                OutlinedTextField(
+                    value = form.title,
+                    onValueChange = { text -> viewModel.editForm { it.withTitle(text) } },
+                    label = { Text("Title") },
+                    placeholder = { Text("What to build") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = form.description,
+                    onValueChange = { text -> viewModel.editForm { it.withDescription(text) } },
+                    label = { Text("Description") },
+                    placeholder = { Text("What it should do, and how you'll know it works") },
+                    minLines = 3,
+                    maxLines = 10,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Muted("On a repo that isn't private, the title and the plan written from it are public once the PR opens.")
+            }
+        }
+        Button(onClick = viewModel::queue, enabled = !state.busy && form.toSend(state.lines, state.repos) != null) { Text("Queue") }
+    }
+}
+
+private fun LazyListScope.requests(
+    state: FactoryState,
+    inputs: Map<String, RequestInput>,
+    answerer: RequestAnswerer,
+    serverUrl: String,
+) {
+    if (state.requests.isEmpty()) return
+    val armingKey = state.requests.joinToString(",") { it.id }
+    item(key = "requests") { Heading("Waiting on you (${state.requests.size})") }
+    items(state.requests, key = { "request:${it.id}" }) { request ->
+        val shown = ShownRequest(request, commitToApprove(request, state.runs?.find { it.id == request.runId }))
+        RequestCard(
+            shown = shown,
+            input = inputs[request.id] ?: RequestInput(),
+            armingKey = armingKey,
+            serverUrl = serverUrl,
+            onText = { answerer.setText(request.id, it) },
+            onAnswer = { answerer.answer(shown, it) },
+        )
+    }
+}
+
+private fun LazyListScope.board(state: FactoryState, viewModel: FactoryViewModel) {
+    val runs = state.runs.orEmpty()
+    for (lane in boardLanes(runs, state.lines)) {
+        item(key = "lane:${lane.key}") { Heading(lane.name) }
+        for ((column, inColumn) in lane.columns) {
+            item(key = "column:${lane.key}:$column") { Muted(column.label, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+            items(inColumn, key = { "run:${it.id}" }) { run ->
+                RunCard(
+                    run = run,
+                    open = state.requests.filter { it.runId == run.id },
+                    moves = queueMoves(run, runs),
+                    busy = state.busy,
+                    onMove = { up -> viewModel.move(run, up) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RunCard(
+    run: FactoryRun,
+    open: List<FactoryRequest>,
+    moves: QueueMoves?,
+    busy: Boolean,
+    onMove: (up: Boolean) -> Unit,
+) {
+    val needsYou = open.isNotEmpty()
+    val many = hasManyTickets(run)
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        border = BorderStroke(1.dp, if (needsYou) Amber else MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Muted(ticketRef(run))
+            Text(run.sourceTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                waitingOn(run, open),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (needsYou) Amber else toneColor(tone(run)),
+                fontWeight = if (needsYou) FontWeight.Medium else null,
+            )
+            if (many) {
+                for (ticket in currentTickets(run)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${ticket.repoName}: ${ticketLabel(ticket, open.filter { it.ticketId == ticket.id })}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = toneColor(tone(ticket)),
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        ticket.prUrl?.let { PrLink(ticket.prNumber, it) }
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!many) run.prUrl?.let { PrLink(run.prNumber, it) }
+                if (moves != null) {
+                    IconButton(onClick = { onMove(true) }, enabled = !busy && moves.up) {
+                        Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move up")
+                    }
+                    IconButton(onClick = { onMove(false) }, enabled = !busy && moves.down) {
+                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The issues each line's feeder last passed over, and why. */
+@Composable
+private fun FeedSkips(state: FactoryState) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClickLabel = if (expanded) "Hide" else "Show") { expanded = !expanded }.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Passed over by feeders (${state.skips.size})", modifier = Modifier.weight(1f))
+            Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null)
+        }
+        if (!expanded) return@Column
+        for (line in state.lines.filter { it.feeder != null }) {
+            val skips = state.skips.filter { it.lineId == line.id }
+            if (skips.isEmpty()) continue
+            Heading(line.name)
+            for (skip in skips) {
+                Muted("#${skip.number} ${skip.title} — ${skip.reason}", Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+            }
+        }
+    }
+}

@@ -80,6 +80,8 @@ import dev.yarvis.android.ui.chat.ChatListScreen
 import dev.yarvis.android.ui.chat.ChatListViewModel
 import dev.yarvis.android.ui.chat.ChatThreadScreen
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
+import dev.yarvis.android.ui.factory.FactoryScreen
+import dev.yarvis.android.ui.factory.FactoryViewModel
 import dev.yarvis.android.ui.more.MoreScreen
 import dev.yarvis.android.ui.signin.SignInScreen
 import dev.yarvis.android.ui.signin.SignInViewModel
@@ -162,6 +164,7 @@ internal enum class Tab { Chat, Workspaces, Attention, More }
 internal enum class MorePage(val route: Route) {
     Terminal(Route.TerminalSessions),
     Tasks(Route.Tasks),
+    Factory(Route.Factory),
 }
 
 /** A screen within a tab. Each tab keeps a stack of these, and Back pops it. */
@@ -197,6 +200,9 @@ internal sealed interface Route {
 
     @Serializable
     data object Tasks : Route
+
+    @Serializable
+    data object Factory : Route
 
     @Serializable
     data object TerminalSessions : Route
@@ -470,6 +476,10 @@ private fun RouteContent(
             val vm = viewModel(key = "tasks:${session.id}") { TasksViewModel(session.client) }
             TasksScreen(vm, onNewWorkspace = { task, startWork -> navigate { it.openNewWorkspace(task, startWork) } })
         }
+        Route.Factory -> {
+            val vm = viewModel(key = "factory:${session.id}") { FactoryViewModel(session.client, session.client) }
+            FactoryScreen(vm, serverUrl = session.serverUrl.toString())
+        }
         Route.TerminalSessions -> TerminalSessionsScreen(
             pty = session.client,
             onOpen = { sessionId, title -> openTerminal(TerminalTarget(sessionId, title, null)) },
@@ -501,6 +511,7 @@ private fun title(route: Route): String = when (route) {
     is Route.NewWorkspace -> "New workspace"
     Route.More -> "More"
     Route.Tasks -> "Tasks"
+    Route.Factory -> "Factory"
     Route.TerminalSessions -> "Terminal"
     is Route.Terminal -> route.title
     Route.Attention -> "Attention"
