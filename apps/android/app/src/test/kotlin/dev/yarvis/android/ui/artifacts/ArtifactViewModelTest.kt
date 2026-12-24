@@ -92,6 +92,23 @@ class ArtifactViewModelTest {
     }
 
     @Test
+    fun `a stream that fails keeps the content and connects again`() = follow {
+        val failed = api.frames
+        api.frames = Channel(Channel.UNLIMITED)
+        failed.close(IOException("reset"))
+        runCurrent()
+        assertEquals("one", state.artifact?.content)
+        assertNull(state.error)
+
+        advanceTimeBy(2_001)
+        api.artifact = written("two")
+        api.frames.send("updated")
+        runCurrent()
+        assertEquals(2, api.calls.count { it == "stream:a1" })
+        assertEquals("two", state.artifact?.content)
+    }
+
+    @Test
     fun `a deleted frame ends it for good`() = follow {
         api.frames.send("deleted")
         runCurrent()

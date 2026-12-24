@@ -28,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -39,8 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.yarvis.android.api.ArtifactSummary
-
-internal val Amber = Color(0xFFC08A00)
+import dev.yarvis.android.ui.Amber
 
 /** Every artifact, to open or delete. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -177,17 +175,16 @@ private fun ArtifactRow(
 
 @Composable
 private fun DeleteDialog(deletion: ArtifactDeletion, onDelete: () -> Unit, onDismiss: () -> Unit) {
-    val title = deletion.title
-    val count = deletion.ids.size
+    val undo = "This can't be undone."
+    val (title, text, confirm) = when (deletion) {
+        is ArtifactDeletion.One -> Triple("Delete this artifact?", "“${deletion.title.take(140)}”\n\n$undo", "Delete")
+        is ArtifactDeletion.Several -> Triple("Delete ${deletion.ids.size} for good?", undo, "Delete ${deletion.ids.size}")
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (title != null) "Delete this artifact?" else "Delete $count for good?") },
-        text = { Text(if (title != null) "“${title.take(140)}”\n\nThis can't be undone." else "This can't be undone.") },
-        confirmButton = {
-            TextButton(onClick = onDelete) {
-                Text(if (title != null) "Delete" else "Delete $count", color = MaterialTheme.colorScheme.error)
-            }
-        },
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = { TextButton(onClick = onDelete) { Text(confirm, color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

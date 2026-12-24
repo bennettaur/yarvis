@@ -29,7 +29,7 @@ class DiagramTest {
     fun `it keeps a shape's geometry and style`() {
         val shape = shape(""","backgroundColor":"#a5d8ff","fillStyle":"hachure","opacity":50,"strokeStyle":"dashed","roundness":{"type":3},"label":{"text":"API","fontSize":16}""")
 
-        assertEquals(Box(0f, 0f, 100f, 50f), Box(shape.x, shape.y, shape.width, shape.height))
+        assertEquals(DiagramBox(0f, 0f, 100f, 50f), DiagramBox(shape.x, shape.y, shape.width, shape.height))
         assertEquals(0xFFA5D8FF.toInt(), shape.style.fill)
         assertEquals(false, shape.style.solidFill)
         assertEquals(0.5f, shape.style.opacity)
@@ -114,8 +114,8 @@ class DiagramTest {
     fun `a label sits in the middle of its shape`() {
         val shape = place(box(extra = ""","label":{"text":"abcd"}""")).items.single() as Placed.Shape
 
-        assertEquals(Box(0f, 0f, 100f, 50f), shape.box)
-        assertEquals(Box(30f, 15f, 40f, 20f), shape.label?.box)
+        assertEquals(DiagramBox(0f, 0f, 100f, 50f), shape.box)
+        assertEquals(DiagramBox(30f, 15f, 40f, 20f), shape.label?.box)
     }
 
     @Test
@@ -123,7 +123,7 @@ class DiagramTest {
         // 200px of text in 90px takes three lines of 20px, plus padding.
         val long = "x".repeat(20)
         val rectangle = place(box(extra = ""","label":{"text":"$long"}""")).items.single() as Placed.Shape
-        assertEquals(Box(0f, 0f, 100f, 70f), rectangle.box)
+        assertEquals(DiagramBox(0f, 0f, 100f, 70f), rectangle.box)
 
         // Half the diamond's width leaves 40px, so five lines, in half its height.
         val diamond = place("""{"id":"d","type":"diamond","x":0,"y":0,"width":100,"height":50,"label":{"text":"$long"}}""").items.single() as Placed.Shape
@@ -145,26 +145,56 @@ class DiagramTest {
     }
 
     @Test
+    fun `an arrow's label is centred on it, wraps to it and counts in the bounds`() {
+        fun arrow(length: Int, label: String) =
+            place("""{"id":"x","type":"arrow","x":0,"y":0,"points":[[0,0],[$length,0]],"label":{"text":"$label"}}""")
+
+        val short = arrow(100, "abcd")
+        val path = short.items.single() as Placed.Path
+        assertEquals(DiagramBox(0f, 0f, 100f, 0f), path.box)
+        assertEquals(DiagramBox(30f, -10f, 40f, 20f), path.label?.box)
+        assertEquals(DiagramBox(0f, -10f, 100f, 20f), short.bounds)
+        // 11 times the font size is the least a label gets, then 70% of the arrow.
+        assertEquals(220f, path.label?.wrapWidth)
+        assertEquals(700f, (arrow(1000, "abcd").items.single() as Placed.Path).label!!.wrapWidth!!, 0.01f)
+    }
+
+    @Test
+    fun `a frame at 0,0 moves to its children, and one with only a width keeps that and fits the rest`() {
+        val away = box(x = 300)
+        val zero = place(away, """{"id":"f","type":"frame","x":0,"y":0,"children":["a"]}""").items.last() as Placed.Frame
+        assertEquals(DiagramBox(290f, -10f, 120f, 70f), zero.box)
+
+        val wide = place(away, """{"id":"f","type":"frame","width":500,"children":["a"]}""").items.last() as Placed.Frame
+        assertEquals(DiagramBox(290f, -10f, 500f, 70f), wide.box)
+    }
+
+    @Test
     fun `a frame fits its children and the arrows bound to them`() {
         val arrow = """{"id":"x","type":"arrow","x":100,"y":25,"points":[[0,0],[200,0]],"start":{"id":"a"}}"""
         val alone = place(box(), """{"id":"f","type":"frame","children":["a","missing"]}""").items.last() as Placed.Frame
-        assertEquals(Box(-10f, -10f, 120f, 70f), alone.box)
+        assertEquals(DiagramBox(-10f, -10f, 120f, 70f), alone.box)
 
         val withArrow = place(box(), arrow, """{"id":"f","type":"frame","children":["a"],"name":"Api"}""").items.last() as Placed.Frame
-        assertEquals(Placed.Frame("Api", Box(-10f, -10f, 320f, 70f)), withArrow)
+        assertEquals(Placed.Frame("Api", DiagramBox(-10f, -10f, 320f, 70f)), withArrow)
     }
 
     @Test
     fun `a frame's own position and size win, and one with nothing to fit isn't drawn`() {
         val sized = place("""{"id":"f","type":"frame","children":[],"x":5,"y":6,"width":70,"height":80}""")
-        assertEquals(Box(5f, 6f, 70f, 80f), sized.bounds)
+        assertEquals(DiagramBox(5f, 6f, 70f, 80f), sized.bounds)
         assertNull(place("""{"id":"f","type":"frame","children":["gone"]}""").bounds)
     }
 
     @Test
     fun `bounds hold everything drawn, turned shapes included`() {
-        assertEquals(Box(0f, 0f, 400f, 50f), place(box(), box("b", x = 300)).bounds)
-        val turned = rotated(Box(0f, 0f, 100f, 50f), (Math.PI / 2).toFloat())
+        assertEquals(DiagramBox(0f, 0f, 400f, 50f), place(box(), box("b", x = 300)).bounds)
+        val upright = place(box(extra = ""","angle":${Math.PI / 2}""")).bounds!!
+        assertEquals(25f, upright.left, 0.01f)
+        assertEquals(-25f, upright.top, 0.01f)
+        assertEquals(50f, upright.width, 0.01f)
+        assertEquals(100f, upright.height, 0.01f)
+        val turned = rotated(DiagramBox(0f, 0f, 100f, 50f), (Math.PI / 2).toFloat())
         assertEquals(25f, turned.left, 0.01f)
         assertEquals(50f, turned.width, 0.01f)
         assertEquals(100f, turned.height, 0.01f)
@@ -183,17 +213,37 @@ class DiagramTest {
 
     @Test
     fun `the view centres a small diagram at its own size and shrinks a big one to fit`() {
-        assertEquals(DiagramViewport(2f, 100f, 150f), fitViewport(Box(0f, 0f, 100f, 50f), 400f, 400f, padding = 20f, unit = 2f))
-        val big = fitViewport(Box(0f, 0f, 1000f, 100f), 540f, 400f, padding = 20f, unit = 2f)
+        assertEquals(DiagramViewport(2f, 100f, 150f), fitViewport(DiagramBox(0f, 0f, 100f, 50f), 400f, 400f, padding = 20f, unit = 2f))
+        val big = fitViewport(DiagramBox(0f, 0f, 1000f, 100f), 540f, 400f, padding = 20f, unit = 2f)
         assertEquals(0.5f, big.scale)
         assertEquals(20f, big.dx)
     }
 
     @Test
     fun `zooming keeps what's under the fingers there, within limits`() {
-        val zoomed = DiagramViewport(1f, 0f, 0f).transformed(100f, 50f, panX = 5f, panY = 0f, zoom = 2f)
+        val zoomed = DiagramViewport(1f, 0f, 0f).transformed(100f, 50f, panX = 5f, panY = 0f, zoom = 2f, fittedScale = 1f)
         assertEquals(DiagramViewport(2f, -95f, -50f), zoomed)
-        assertEquals(10f, zoomed.transformed(0f, 0f, 0f, 0f, zoom = 1000f).scale)
+        assertEquals(10f, zoomed.transformed(0f, 0f, 0f, 0f, zoom = 1000f, fittedScale = 1f).scale)
+        assertEquals(0.05f, zoomed.transformed(0f, 0f, 0f, 0f, zoom = 0.0001f, fittedScale = 1f).scale)
+    }
+
+    @Test
+    fun `panning a diagram fitted below the usual smallest zoom keeps its zoom`() {
+        val fit = fitViewport(DiagramBox(0f, 0f, 40_000f, 100f), 440f, 400f, padding = 20f, unit = 2f)
+        assertEquals(0.01f, fit.scale, 0.0001f)
+
+        val panned = fit.transformed(100f, 100f, panX = 7f, panY = 0f, zoom = 1f, fittedScale = fit.scale)
+        assertEquals(fit.scale, panned.scale)
+        assertEquals(fit.dx + 7f, panned.dx, 0.01f)
+        assertEquals(fit.scale, panned.transformed(0f, 0f, 0f, 0f, zoom = 0.5f, fittedScale = fit.scale).scale)
+    }
+
+    @Test
+    fun `a line is a loop when its ends nearly meet`() {
+        val open = listOf(Point(0f, 0f), Point(50f, 0f), Point(0f, 9f))
+        assertEquals(false, isLoop(open))
+        assertTrue(isLoop(open.dropLast(1) + Point(0f, 8f)))
+        assertEquals(false, isLoop(listOf(Point(0f, 0f), Point(1f, 0f))))
     }
 
     @Test

@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -34,6 +35,7 @@ import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.model.rememberMarkdownState
 import dev.yarvis.android.api.Artifact
 import dev.yarvis.android.api.ArtifactsApi
+import dev.yarvis.android.ui.Amber
 
 /**
  * One artifact, followed while it's on screen so the user can watch the
@@ -46,6 +48,18 @@ fun ArtifactPane(
     onOpenArtifact: (String) -> Unit,
     modifier: Modifier = Modifier,
     onClose: (() -> Unit)? = null,
+) {
+    // A link can swap the artifact in place, which must not inherit the last one's scroll or text.
+    key(id) { FollowedArtifact(api, id, onOpenArtifact, modifier, onClose) }
+}
+
+@Composable
+private fun FollowedArtifact(
+    api: ArtifactsApi,
+    id: String,
+    onOpenArtifact: (String) -> Unit,
+    modifier: Modifier,
+    onClose: (() -> Unit)?,
 ) {
     val viewModel = viewModel(key = "artifact:$id") { ArtifactViewModel(api, id) }
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -120,7 +134,7 @@ private fun Content(artifact: Artifact, onOpenArtifact: (String) -> Unit) {
     when {
         artifact.isDiagram -> DiagramView(artifact.content)
         artifact.content.isBlank() -> Note("Nothing written yet.")
-        else -> ModelLinks(onOpenArtifact.takeUnless { artifact.untrusted }) {
+        else -> ModelLinks(linkOpenerFor(artifact, onOpenArtifact)) {
             // The old text stays up while a change is parsed, so the reader keeps their place.
             val markdown = rememberMarkdownState(artifact.content, retainState = true)
             Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) { Markdown(markdown) }

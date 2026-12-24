@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import dev.yarvis.android.api.Artifact
 import dev.yarvis.android.api.ToolActivity
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -40,6 +41,9 @@ fun linkAction(href: String, appLinks: Boolean): LinkAction {
     val artifact = if (appLinks) parseArtifactLink(href) else null
     return artifact?.let(LinkAction::OpenArtifact) ?: LinkAction.Ignore
 }
+
+/** What opens the artifact links in [artifact]'s text: [open], or nothing when it's untrusted. */
+fun linkOpenerFor(artifact: Artifact, open: (String) -> Unit): ((String) -> Unit)? = open.takeUnless { artifact.untrusted }
 
 private val LINKING_TOOLS = setOf("create_artifact", "update_artifact", "create_diagram", "update_diagram")
 private val TOOLS_WITH_ID = setOf("get_artifact", "update_artifact", "update_diagram")

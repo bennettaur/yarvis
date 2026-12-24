@@ -39,6 +39,16 @@ class ArtifactLinksTest {
         }
     }
 
+    @Test
+    fun `an untrusted artifact's text can't open other artifacts, and a trusted one's can`() {
+        val opened = mutableListOf<String>()
+        val trusted = written("[x]($link)")
+
+        linkOpenerFor(trusted, opened::add)?.invoke(id)
+        assertEquals(listOf(id), opened)
+        assertNull(linkOpenerFor(trusted.copy(untrusted = true), opened::add))
+    }
+
     private fun call(name: String, result: String?, args: String = "{}", server: String? = null, status: String = "ok") =
         ToolActivity("c1", name, server, Json.parseToJsonElement(args), status, result)
 

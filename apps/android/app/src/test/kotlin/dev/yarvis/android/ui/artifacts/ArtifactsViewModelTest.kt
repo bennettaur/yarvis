@@ -130,6 +130,21 @@ class ArtifactsViewModelTest {
     }
 
     @Test
+    fun `a failed bulk delete keeps the selection for another try`() = runTest {
+        vm.refresh()
+        vm.toggle("a")
+        vm.toggle("b")
+        api.deleteFailure = IOException("offline")
+        vm.askToDeleteSelected()
+        assertEquals(ArtifactDeletion.Several(listOf("a", "b")), state.pendingDelete)
+        vm.confirmDelete()
+
+        assertEquals("Couldn't delete the artifacts: offline", state.actionError)
+        assertEquals(listOf("a", "b"), state.selected)
+        assertEquals(listOf("a", "b", "c"), shown)
+    }
+
+    @Test
     fun `ticks and a second delete wait while one runs`() = runTest {
         vm.refresh()
         val gate = CompletableDeferred<Unit>()

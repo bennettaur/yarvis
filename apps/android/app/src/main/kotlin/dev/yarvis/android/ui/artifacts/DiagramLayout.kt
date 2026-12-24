@@ -16,7 +16,7 @@ import kotlin.math.sin
  * (`features/artifacts/text_metrics.rs` and `scene.rs`).
  */
 
-data class Box(val left: Float, val top: Float, val width: Float, val height: Float) {
+data class DiagramBox(val left: Float, val top: Float, val width: Float, val height: Float) {
     val right: Float get() = left + width
     val bottom: Float get() = top + height
     val centerX: Float get() = left + width / 2
@@ -28,17 +28,17 @@ data class TextSize(val width: Float, val height: Float)
 /** Measures text in canvas pixels, wrapped to a width, or as written with none. */
 typealias MeasureText = (text: DiagramText, wrapWidth: Float?) -> TextSize
 
-data class PlacedText(val text: DiagramText, val wrapWidth: Float?, val box: Box)
+data class PlacedText(val text: DiagramText, val wrapWidth: Float?, val box: DiagramBox)
 
 sealed interface Placed {
-    data class Shape(val element: DiagramElement.Shape, val box: Box, val label: PlacedText?) : Placed
+    data class Shape(val element: DiagramElement.Shape, val box: DiagramBox, val label: PlacedText?) : Placed
     data class FreeText(val element: DiagramElement.FreeText, val text: PlacedText) : Placed
-    data class Path(val element: DiagramElement.Path, val box: Box, val label: PlacedText?) : Placed
-    data class Frame(val name: String, val box: Box) : Placed
+    data class Path(val element: DiagramElement.Path, val box: DiagramBox, val label: PlacedText?) : Placed
+    data class Frame(val name: String, val box: DiagramBox) : Placed
 }
 
 /** [bounds] is null when there is nothing to draw. */
-data class PlacedDiagram(val items: List<Placed>, val bounds: Box?)
+data class PlacedDiagram(val items: List<Placed>, val bounds: DiagramBox?)
 
 private const val LABEL_PADDING = 5f
 private const val FRAME_PADDING = 10f
@@ -64,18 +64,18 @@ fun placeDiagram(elements: List<DiagramElement>, measure: MeasureText): PlacedDi
 }
 
 private fun placeShape(e: DiagramElement.Shape, measure: MeasureText): Placed.Shape {
-    val label = e.label ?: return Placed.Shape(e, Box(e.x, e.y, e.width, e.height), null)
+    val label = e.label ?: return Placed.Shape(e, DiagramBox(e.x, e.y, e.width, e.height), null)
     val share = labelShare(e.kind)
     val room = max(e.width * share - LABEL_PADDING * 2, 1f)
     val size = measure(label, room)
-    val box = Box(e.x, e.y, e.width, max(e.height, (size.height + LABEL_PADDING * 2) / share))
-    val inner = Box(
+    val box = DiagramBox(e.x, e.y, e.width, max(e.height, (size.height + LABEL_PADDING * 2) / share))
+    val inner = DiagramBox(
         box.left + box.width * (1 - share) / 2 + LABEL_PADDING,
         box.top + box.height * (1 - share) / 2 + LABEL_PADDING,
         room,
         box.height * share - LABEL_PADDING * 2,
     )
-    val at = Box(aligned(label.horizontal, inner.left, inner.width, size.width), aligned(label.vertical, inner.top, inner.height, size.height), size.width, size.height)
+    val at = DiagramBox(aligned(label.horizontal, inner.left, inner.width, size.width), aligned(label.vertical, inner.top, inner.height, size.height), size.width, size.height)
     return Placed.Shape(e, box, PlacedText(label, room, at))
 }
 
@@ -85,7 +85,10 @@ private fun aligned(align: Align, start: Float, room: Float, size: Float) = when
     Align.End -> start + room - size
 }
 
-/** Excalidraw takes a centred or right-aligned text's x as its middle or right edge, and only a middled one's y as its middle. */
+/**
+ * Excalidraw treats x as the text's centre when centred and its right edge when
+ * right-aligned. It treats y as the centre only when vertically centred.
+ */
 private fun placeText(e: DiagramElement.FreeText, measure: MeasureText): Placed.FreeText {
     val size = measure(e.text, null)
     val x = when (e.text.horizontal) {
@@ -94,18 +97,18 @@ private fun placeText(e: DiagramElement.FreeText, measure: MeasureText): Placed.
         Align.End -> e.x - size.width
     }
     val y = if (e.text.vertical == Align.Center) e.y - size.height / 2 else e.y
-    return Placed.FreeText(e, PlacedText(e.text, null, Box(x, y, size.width, size.height)))
+    return Placed.FreeText(e, PlacedText(e.text, null, DiagramBox(x, y, size.width, size.height)))
 }
 
 private fun placePath(e: DiagramElement.Path, measure: MeasureText): Placed.Path {
     val left = e.points.minOf { it.x }
     val top = e.points.minOf { it.y }
-    val box = Box(left, top, e.points.maxOf { it.x } - left, e.points.maxOf { it.y } - top)
+    val box = DiagramBox(left, top, e.points.maxOf { it.x } - left, e.points.maxOf { it.y } - top)
     val label = e.label?.let { text ->
         val wrap = max(box.width * 0.7f, text.fontSize * 11)
         val size = measure(text, wrap)
         val middle = middleOf(e.points)
-        PlacedText(text, wrap, Box(middle.x - size.width / 2, middle.y - size.height / 2, size.width, size.height))
+        PlacedText(text, wrap, DiagramBox(middle.x - size.width / 2, middle.y - size.height / 2, size.width, size.height))
     }
     return Placed.Path(e, box, label)
 }
@@ -124,31 +127,31 @@ private fun placeFrame(e: DiagramElement.Frame, elements: List<DiagramElement>, 
     val bound = elements.filterIsInstance<DiagramElement.Path>().filter { arrow -> arrow.boundTo.any { it in e.children } }.map { it.id }
     val around = union((e.children + bound).mapNotNull { id -> placed[id]?.let(::extent) })
     if (around == null && (e.width == null || e.height == null)) return null
-    val fit = around?.let { Box(it.left - FRAME_PADDING, it.top - FRAME_PADDING, it.width + FRAME_PADDING * 2, it.height + FRAME_PADDING * 2) }
-        ?: Box(0f, 0f, 0f, 0f)
-    return Placed.Frame(e.name ?: "Frame", Box(e.x ?: fit.left, e.y ?: fit.top, e.width ?: fit.width, e.height ?: fit.height))
+    val fit = around?.let { DiagramBox(it.left - FRAME_PADDING, it.top - FRAME_PADDING, it.width + FRAME_PADDING * 2, it.height + FRAME_PADDING * 2) }
+        ?: DiagramBox(0f, 0f, 0f, 0f)
+    return Placed.Frame(e.name ?: "Frame", DiagramBox(e.x ?: fit.left, e.y ?: fit.top, e.width ?: fit.width, e.height ?: fit.height))
 }
 
-private fun extent(item: Placed): Box = when (item) {
+private fun extent(item: Placed): DiagramBox = when (item) {
     is Placed.Shape -> rotated(item.box, item.element.style.angle)
     is Placed.FreeText -> rotated(item.text.box, item.element.style.angle)
     is Placed.Path -> rotated(listOfNotNull(item.box, item.label?.box).let { union(it) ?: item.box }, item.element.style.angle)
     is Placed.Frame -> item.box
 }
 
-private fun union(boxes: List<Box>): Box? {
+private fun union(boxes: List<DiagramBox>): DiagramBox? {
     if (boxes.isEmpty()) return null
     val left = boxes.minOf { it.left }
     val top = boxes.minOf { it.top }
-    return Box(left, top, boxes.maxOf { it.right } - left, boxes.maxOf { it.bottom } - top)
+    return DiagramBox(left, top, boxes.maxOf { it.right } - left, boxes.maxOf { it.bottom } - top)
 }
 
 /** The box around [box] once it's turned about its centre. */
-internal fun rotated(box: Box, angle: Float): Box {
+internal fun rotated(box: DiagramBox, angle: Float): DiagramBox {
     if (angle == 0f) return box
     val width = abs(box.width * cos(angle)) + abs(box.height * sin(angle))
     val height = abs(box.width * sin(angle)) + abs(box.height * cos(angle))
-    return Box(box.centerX - width / 2, box.centerY - height / 2, width, height)
+    return DiagramBox(box.centerX - width / 2, box.centerY - height / 2, width, height)
 }
 
 /** How rounded a corner is on a side of length [side], by Excalidraw's roundness types. */
@@ -164,25 +167,32 @@ sealed interface Arrowhead {
     data class Outline(val points: List<Point>, /** Closed and filled, rather than an open stroke. */ val filled: Boolean) : Arrowhead
 }
 
+/**
+ * An arrowhead's size, from Excalidraw's `getArrowheadSize`, `getArrowheadAngle`
+ * and `getArrowheadPoints`: [length] back from the tip, but at most
+ * [segmentShare] of the segment it's on, with sides [degrees] off the line.
+ */
+private class HeadSize(val length: Float, val segmentShare: Float, val degrees: Float)
+
 /** The head at [tip], on a path arriving from [from]. Null when the segment has no length to point along. */
 fun arrowhead(kind: ArrowheadKind, tip: Point, from: Point, strokeWidth: Float): Arrowhead? {
     val length = hypot(tip.x - from.x, tip.y - from.y)
     if (length == 0f) return null
-    val (full, share, angle) = when (kind) {
-        ArrowheadKind.Arrow -> Triple(25f, 0.5f, 20f)
-        ArrowheadKind.Bar -> Triple(15f, 0.5f, 90f)
-        ArrowheadKind.Diamond -> Triple(12f, 0.25f, 25f)
-        ArrowheadKind.Circle, ArrowheadKind.Triangle -> Triple(15f, 0.5f, 25f)
+    val head = when (kind) {
+        ArrowheadKind.Arrow -> HeadSize(length = 25f, segmentShare = 0.5f, degrees = 20f)
+        ArrowheadKind.Bar -> HeadSize(length = 15f, segmentShare = 0.5f, degrees = 90f)
+        ArrowheadKind.Diamond -> HeadSize(length = 12f, segmentShare = 0.25f, degrees = 25f)
+        ArrowheadKind.Circle, ArrowheadKind.Triangle -> HeadSize(length = 15f, segmentShare = 0.5f, degrees = 25f)
     }
-    val size = min(full, length * share)
+    val size = min(head.length, length * head.segmentShare)
     fun back(distance: Float, degrees: Float): Point {
         val turn = degrees * PI.toFloat() / 180
         val dx = (from.x - tip.x) / length * distance
         val dy = (from.y - tip.y) / length * distance
         return Point(tip.x + dx * cos(turn) - dy * sin(turn), tip.y + dx * sin(turn) + dy * cos(turn))
     }
-    val left = back(size, -angle)
-    val right = back(size, angle)
+    val left = back(size, -head.degrees)
+    val right = back(size, head.degrees)
     return when (kind) {
         ArrowheadKind.Arrow, ArrowheadKind.Bar -> Arrowhead.Outline(listOf(left, tip, right), filled = false)
         ArrowheadKind.Triangle -> Arrowhead.Outline(listOf(tip, left, right), filled = true)
@@ -190,6 +200,12 @@ fun arrowhead(kind: ArrowheadKind, tip: Point, from: Point, strokeWidth: Float):
         ArrowheadKind.Circle -> Arrowhead.Circle(tip, max((size + strokeWidth - 2) / 2, 1f))
     }
 }
+
+/** Excalidraw's `LINE_CONFIRM_THRESHOLD`: a line whose ends are this close is a closed shape, and can be filled. */
+private const val LOOP_DISTANCE = 8f
+
+internal fun isLoop(points: List<Point>): Boolean =
+    points.size > 2 && hypot(points[0].x - points.last().x, points[0].y - points.last().y) <= LOOP_DISTANCE
 
 /** The two control points of the curve from `points[i]` to `points[i + 1]`, so a curved line passes through every point. */
 internal fun curveControls(points: List<Point>, i: Int): Pair<Point, Point> {
@@ -200,18 +216,25 @@ internal fun curveControls(points: List<Point>, i: Int): Pair<Point, Point> {
     return Point(b.x + (c.x - a.x) / 6, b.y + (c.y - a.y) / 6) to Point(c.x - (d.x - b.x) / 6, c.y - (d.y - b.y) / 6)
 }
 
+private const val MIN_SCALE = 0.05f
+private const val MAX_SCALE = 10f
+
 /** Where the canvas sits on the screen: a canvas point is drawn at `point * scale + (dx, dy)`. */
 data class DiagramViewport(val scale: Float, val dx: Float, val dy: Float) {
-    /** Moves by ([panX], [panY]) and zooms, keeping what's under the fingers at ([x], [y]) there. */
-    fun transformed(x: Float, y: Float, panX: Float, panY: Float, zoom: Float): DiagramViewport {
-        val next = (scale * zoom).coerceIn(0.05f, 10f)
+    /**
+     * Moves by ([panX], [panY]) and zooms, keeping what's under the fingers at
+     * ([x], [y]) there. A big diagram's [fittedScale] can be under the usual
+     * minimum, and then it's the minimum, so a pan doesn't zoom in.
+     */
+    fun transformed(x: Float, y: Float, panX: Float, panY: Float, zoom: Float, fittedScale: Float): DiagramViewport {
+        val next = (scale * zoom).coerceIn(minOf(MIN_SCALE, fittedScale, scale), MAX_SCALE)
         val factor = next / scale
         return DiagramViewport(next, x + panX - (x - dx) * factor, y + panY - (y - dy) * factor)
     }
 }
 
 /** Centres [bounds] in the view, shrunk to fit but drawn no larger than its own size. [unit] is one canvas pixel at full size. */
-fun fitViewport(bounds: Box, width: Float, height: Float, padding: Float, unit: Float): DiagramViewport {
+fun fitViewport(bounds: DiagramBox, width: Float, height: Float, padding: Float, unit: Float): DiagramViewport {
     val scale = minOf(
         unit,
         max(width - padding * 2, 1f) / max(bounds.width, 1f),

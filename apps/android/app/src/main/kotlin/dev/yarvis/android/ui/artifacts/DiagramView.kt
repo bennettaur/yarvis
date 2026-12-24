@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -42,14 +44,17 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.font.createFontFamilyResolver
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /**
  * A diagram artifact, redrawn as the assistant changes it. View-only. It's
@@ -58,8 +63,19 @@ import kotlin.math.roundToInt
  */
 @Composable
 fun DiagramView(content: String, modifier: Modifier = Modifier) {
-    val measurer = rememberTextMeasurer(cacheSize = 0)
-    val drawing = remember(content, measurer) { parseDiagram(content)?.let { drawingOf(it, measurer) } }
+    val context = LocalContext.current.applicationContext
+    // Off the main thread, since a big diagram is slow to measure. The last drawing stays up until the next is ready.
+    val read by produceState<ReadDiagram?>(null, content) {
+        value = withContext(Dispatchers.Default) {
+            // Its own, since the composition's isn't safe to use from another thread.
+            val measurer = TextMeasurer(createFontFamilyResolver(context), CanvasDensity, LayoutDirection.Ltr, cacheSize = 0)
+            ReadDiagram(parseDiagram(content)?.let { drawingOf(it, measurer, checkActive = { ensureActive() }) })
+        }
+    }
+    val drawing = when (val current = read) {
+        null -> return Note("Loading the diagram…")
+        else -> current.drawing
+    }
     if (drawing == null) {
         Text("The diagram could not be drawn.", color = MaterialTheme.colorScheme.error, modifier = modifier.padding(16.dp))
         return
@@ -74,7 +90,8 @@ fun DiagramView(content: String, modifier: Modifier = Modifier) {
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
         val unit = LocalDensity.current.density
         val fit = fitViewport(bounds, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(), 16 * unit, unit)
-        val viewport by rememberUpdatedState(moved ?: fit)
+        val viewport = moved ?: fit
+        val fitted by rememberUpdatedState(fit)
         Canvas(
             Modifier
                 .fillMaxSize()
@@ -82,7 +99,7 @@ fun DiagramView(content: String, modifier: Modifier = Modifier) {
                 .pointerInput(Unit) {
                     detectTransformGestures { centroid, pan, zoom, _ ->
                         // From [moved] itself, since two moves can land before the next composition.
-                        moved = (moved ?: viewport).transformed(centroid.x, centroid.y, pan.x, pan.y, zoom)
+                        moved = (moved ?: fitted).transformed(centroid.x, centroid.y, pan.x, pan.y, zoom, fitted.scale)
                     }
                 },
         ) {
@@ -101,6 +118,9 @@ fun DiagramView(content: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** [drawing] is null when the content can't be read. */
+private class ReadDiagram(val drawing: Drawing?)
+
 private class Drawing(val placed: PlacedDiagram, val texts: Map<Pair<DiagramText, Float?>, TextLayoutResult>, val description: String)
 
 // One text pixel per canvas pixel, whatever the phone's font size, since boxes are sized for the text in them.
@@ -108,9 +128,10 @@ private val CanvasDensity = Density(1f, 1f)
 private const val FRAME_NAME_SIZE = 14f
 private const val FRAME_COLOR = 0xFFBBBBBB.toInt()
 
-private fun drawingOf(elements: List<DiagramElement>, measurer: TextMeasurer): Drawing {
+private fun drawingOf(elements: List<DiagramElement>, measurer: TextMeasurer, checkActive: () -> Unit): Drawing {
     val texts = HashMap<Pair<DiagramText, Float?>, TextLayoutResult>()
     fun layout(text: DiagramText, wrap: Float?) = texts.getOrPut(text to wrap) {
+        checkActive()
         val style = TextStyle(
             fontFamily = FontFamily.SansSerif,
             fontSize = text.fontSize.sp,
@@ -171,7 +192,7 @@ private fun DrawScope.drawItem(item: Placed, texts: Map<Pair<DiagramText, Float?
     }
 }
 
-private fun DrawScope.turned(box: Box, angle: Float, draw: DrawScope.() -> Unit) {
+private fun DrawScope.turned(box: DiagramBox, angle: Float, draw: DrawScope.() -> Unit) {
     if (angle == 0f) return draw()
     withTransform({ rotate(Math.toDegrees(angle.toDouble()).toFloat(), Offset(box.centerX, box.centerY)) }, draw)
 }
@@ -228,8 +249,7 @@ private fun DrawScope.drawPathElement(element: DiagramElement.Path, dark: Boolea
             }
         }
     }
-    val loop = points.size > 2 && hypot(points[0].x - points.last().x, points[0].y - points.last().y) <= 8f
-    if (loop) fillOf(style, dark)?.let { drawPath(line, it) }
+    if (isLoop(points)) fillOf(style, dark)?.let { drawPath(line, it) }
     drawPath(line, color, style = strokeOf(style))
     element.startHead?.let { kind -> arrowhead(kind, points[0], points[1], style.strokeWidth)?.let { drawHead(it, style, color) } }
     element.endHead?.let { kind -> arrowhead(kind, points.last(), points[points.lastIndex - 1], style.strokeWidth)?.let { drawHead(it, style, color) } }

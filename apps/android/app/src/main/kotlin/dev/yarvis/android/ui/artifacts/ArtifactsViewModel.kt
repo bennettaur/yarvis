@@ -19,7 +19,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** What the user is asked to confirm. The ids are fixed when it asks, so a refresh can't change what was agreed to. */
-data class ArtifactDeletion(val ids: List<String>, /** Set when deleting one from its own row. */ val title: String? = null)
+sealed interface ArtifactDeletion {
+    /** From the artifact's own row. */
+    data class One(val id: String, val title: String) : ArtifactDeletion
+
+    /** The ticked ones, even when only one is. */
+    data class Several(val ids: List<String>) : ArtifactDeletion
+}
 
 data class ArtifactsState(
     /** Null until the first load answers. */
@@ -75,12 +81,15 @@ class ArtifactsViewModel(private val api: ArtifactsApi) : ViewModel() {
         }
     }
 
-    fun askToDelete(artifact: ArtifactSummary) = ask(ArtifactDeletion(listOf(artifact.id), artifact.title))
+    fun askToDelete(artifact: ArtifactSummary) = ask(ArtifactDeletion.One(artifact.id, artifact.title))
 
-    fun askToDeleteSelected() = ask(ArtifactDeletion(_state.value.selected))
+    fun askToDeleteSelected() {
+        val ids = _state.value.selected
+        if (ids.isNotEmpty()) ask(ArtifactDeletion.Several(ids))
+    }
 
     private fun ask(deletion: ArtifactDeletion) = _state.update {
-        if (it.deleting || deletion.ids.isEmpty()) it else it.copy(pendingDelete = deletion)
+        if (it.deleting) it else it.copy(pendingDelete = deletion)
     }
 
     fun cancelDelete() = _state.update { it.copy(pendingDelete = null) }
@@ -89,18 +98,20 @@ class ArtifactsViewModel(private val api: ArtifactsApi) : ViewModel() {
 
     fun confirmDelete() {
         val deletion = _state.value.pendingDelete ?: return
-        val ids = deletion.ids
         _state.update { it.copy(pendingDelete = null, deleting = true, actionError = null) }
         viewModelScope.launch {
             try {
-                if (deletion.title != null) api.deleteArtifact(ids.single()) else api.deleteArtifacts(ids)
-                _state.update { s -> s.copy(artifacts = s.artifacts?.filterNot { it.id in ids }, ticked = s.ticked - ids.toSet(), deleting = false) }
+                val gone = when (deletion) {
+                    is ArtifactDeletion.One -> setOf(deletion.id).also { api.deleteArtifact(deletion.id) }
+                    is ArtifactDeletion.Several -> deletion.ids.toSet().also { api.deleteArtifacts(deletion.ids) }
+                }
+                _state.update { s -> s.copy(artifacts = s.artifacts?.filterNot { it.id in gone }, ticked = s.ticked - gone, deleting = false) }
                 // Replaces a load that began before the delete, which could bring them back.
                 refresh()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val what = if (ids.size == 1) "the artifact" else "the artifacts"
+                val what = if (deletion is ArtifactDeletion.One) "the artifact" else "the artifacts"
                 _state.update { it.copy(deleting = false, actionError = "Couldn't delete $what: ${e.message}") }
             }
         }
