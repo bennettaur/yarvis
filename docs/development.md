@@ -43,7 +43,8 @@ bun run dev:instance <name>       # a second copy beside your main one
 bun run e2e                       # the server and built UI in Chromium (see docs/client-server.md)
 bun run demo                      # record screenshots and video of the UI (see demo/README.md)
 
-bun run test                      # frontend tests (src/) and dev-script tests (scripts/)
+bun run test:affected             # the tests your change can reach (see Running tests)
+bun run test                      # every frontend test (src/) and dev-script test (scripts/)
 bun run voice:test-turns          # continuous voice's Python turn logic; needs uv
 bun run typecheck                 # frontend tsc --noEmit
 bun run build                     # typecheck + vite build
@@ -60,6 +61,25 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D 
 cargo test --manifest-path src-tauri/Cargo.toml --all-targets
 (cd src-tauri && cargo audit)     # run from src-tauri/ so its accepted-advisory list applies
 ```
+
+### Debug info
+
+Dev and test builds of `server/` and `src-tauri/` keep only file and line debug
+info (`debug = "line-tables-only"` in each `Cargo.toml`), which makes them
+faster to build and smaller: about half the size for the server. Panics and
+backtraces still show file and line, but a debugger can't show variables. To use
+a debugger, build with full debug info:
+
+```bash
+CARGO_PROFILE_DEV_DEBUG=full cargo test --manifest-path server/Cargo.toml -p yarvis-git
+CARGO_PROFILE_DEV_DEBUG=full bun run tauri dev      # the app and its server
+```
+
+Cargo keeps both kinds of build in `target`. To get the space back, run
+`cargo clean --manifest-path server/Cargo.toml`, and the same for
+`src-tauri/Cargo.toml` if you built the app. That removes the normal build too,
+so the next one starts from scratch. Release builds have no debug info either
+way.
 
 ### Changing the schema
 
@@ -79,6 +99,46 @@ approvals, security keys) migrate from
 `server/crates/yarvis-server/migrations/`. Add the file there and append it
 to `MIGRATIONS` in `src/store.rs`; never edit one that has shipped.
 
+## Running tests
+
+While you work, and before you open a pull request, run the tests your change
+can reach:
+
+```bash
+bun run test:affected                 # every suite the change touches
+bun run test:affected server          # one suite: frontend, server, tauri or macos
+bun run test:affected --base HEAD~1   # changes since another commit
+bun run test:affected --all           # every test in those suites
+```
+
+It compares your working tree with where your branch left `origin/main`, and
+prints what it picked and why. The server's tests need `TEST_DATABASE_URL`
+([Test database](#test-database)) and
+[cargo-nextest](https://nexte.st) (`brew install cargo-nextest`).
+
+- **Frontend:** the test files that import a changed file, directly or not
+  (`bun test --changed`). A change Bun can't trace through imports runs the
+  whole suite: the lockfile, `package.json`, the test preloads and config, or
+  `ci.yml` itself. A few tests that read repo files from disk or scan the
+  source tree run every time (`alwaysRun` in `scripts/affected-tests.ts`).
+- **Server:** every unit test, every other crate's tests and the auth, vault
+  and PTY tests always run. Only `tests/app`, where nearly all the time goes,
+  is narrowed. A changed feature (`src/features/<name>`) runs the `tests/app`
+  modules named after it, those named after a feature that uses it directly,
+  and those that call it. The safety modules always run (`ALWAYS_RUN` in
+  `scripts/affected-server-tests.ts`). Everything runs for a change the script
+  can't trace to a feature: a migration, another crate, code outside
+  `src/features`, `Cargo.lock`, the test helpers, or a deleted file. It also
+  does for the few features the rest rely on (`SHARED_FEATURES`).
+- **src-tauri and the Mac app:** the whole suite, when that folder changed.
+
+It doesn't run the Android app's tests (`apps/android/README.md`), the
+end-to-end test or the voice turn tests.
+
+The server's features depend on each other in a loop, so the script stops at
+direct users rather than selecting nearly everything. A change can still break
+a feature further away. The nightly run catches that.
+
 ## Test database
 
 The server's tests run against a real Postgres. Create a separate test
@@ -89,11 +149,10 @@ createdb yarvis_test
 psql -d yarvis_test -c 'CREATE EXTENSION IF NOT EXISTS vector;'
 ```
 
-Then run the suite with `TEST_DATABASE_URL` pointing at it:
+Then run the tests with `TEST_DATABASE_URL` pointing at it:
 
 ```bash
-TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test \
-  cargo test --manifest-path server/Cargo.toml --all-targets
+TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test bun run test:affected server
 ```
 
 The tests fail at once without `TEST_DATABASE_URL`. Never point it at your
@@ -161,27 +220,38 @@ CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
 databases), the frontend and `video/` typechecks, Biome, `bun audit --prod`,
 `cargo fmt --check`, `cargo clippy`, `cargo test` and `cargo audit`.
 
-On a pull request, the frontend job runs only the test files that
-import a changed file, directly or not (`scripts/affected-tests.ts`, built on
-`bun test --changed`). A change Bun can't trace through imports runs the whole
-suite instead: the lockfile, `package.json`, the test preloads and config,
-or `ci.yml` itself. A few tests that read repo files
-from disk or scan the source tree run every time (`alwaysRun` in the script).
-Pushes to main always run every test.
-To run the same selection locally, against where your branch left
-`origin/main`:
+The server's checks are split over several jobs:
 
-```bash
-bun run test:affected
-```
+- **Server lint** runs `cargo fmt --check` and `cargo clippy`.
+- **Server test build** builds the tests once, saves them as a
+  [nextest archive](https://nexte.st/docs/ci-features/archiving/), and runs the
+  doctests.
+- **Server tests** is three jobs that each run a third of the selected tests
+  from that archive, on a Postgres of their own. To change how many there are,
+  edit the `shard` list in `ci.yml`.
+- **Server (fmt, clippy, test)** passes only when all of those did. Use this
+  one as the required check.
 
-Cargo has nothing like `--changed`, so the Rust jobs are gated by folder
-instead: the `src-tauri` jobs (fmt, clippy, tests) run on a pull request only
-when it changes `src-tauri/`, and the server job only when it changes
-`server/`. The native macOS and Android app jobs work the same way for
-`apps/macos/` and `apps/android/`, and the nightly workflow builds and tests
-both apps every night. `cargo audit` always runs, since a new advisory doesn't
-need a code change.
+The archive is kept for three days. After that, re-run every job rather than
+only the failed ones.
+
+On a pull request, the frontend and server jobs run only the tests the change
+can reach, picked as in [Running tests](#running-tests). A push to main does
+the same for what it changed since the commit main was at before. If that
+commit can't be fetched, everything runs.
+
+Whole jobs are gated by folder too: the `src-tauri` jobs (fmt, clippy, tests)
+run only when `src-tauri/` changed, the server jobs only when `server/` or the
+scripts that pick its tests did, and
+the native macOS and Android app jobs work the same way for `apps/macos/` and
+`apps/android/`. `cargo audit` always runs, since a new advisory doesn't need a
+code change.
+
+Every night the same workflow runs everything on main. It also does when
+started by hand (`gh workflow run ci.yml`), and on every push to main once
+`VERIFY_MODE` is `enforce`, because the automatic revert of a bad auto-merge
+acts on the push's own run. GitHub emails a failed nightly run to whoever last
+edited the schedule in `ci.yml`.
 
 ## Verifying a PR for merge
 
@@ -423,7 +493,8 @@ up. Do these in order:
    you could read.
 4. Set the repo variable `APPROVAL_APP_CLIENT_ID` to the app's client ID.
 5. Register at least two security keys in Yarvis, so losing one doesn't lock you
-   out, and merge a PR that puts what `GET /api/security-keys/export` returns in
+   out, and merge a PR that puts what `GET /api/security-keys/export` returns
+   (**Copy public keys** under Settings → Devices copies it) in
    `.github/approval-keys.json`. This is the one step that trusts the server:
    nothing here can tell whether an exported key is really on your device, so do
    it when you have no reason to doubt that machine.
@@ -503,6 +574,7 @@ main one:
 | Stale PR-guide sweep | Deletes rows on a schedule | `YARVIS_BACKGROUND_WORKERS=1` |
 | Alarm scheduler | Two processes would race to ring each alarm | `YARVIS_BACKGROUND_WORKERS=1` |
 | Background jobs | Write memories and the activity log, calling an LLM or GitHub on a schedule. This includes scheduled tasks, so a second instance never runs the ones scheduled in its chats | `YARVIS_BACKGROUND_WORKERS=1` |
+| Starting the speech server automatically | Two instances would race for its port | `YARVIS_BACKGROUND_WORKERS=1` |
 | Global hotkeys (`Control+Shift+Space`, `Control+Shift+V`) | Only one process can hold a hotkey | `YARVIS_GLOBAL_SHORTCUTS=1` |
 
 Set an override to `1` on the instance that should do the work, or `0` on the
@@ -595,7 +667,8 @@ src/            React frontend (Vite + TS + Tailwind)
     pr/         PR dashboard and embedded review: lists, diffs, context expansion,
                 change minimap, guide panel, insight cards, stack list
     issue/      Issues tab views
-    field/      Agent Field: the canvas and chiptune engine, and its page
+    field/      Agent Field: the canvas and chiptune engine, its page, and the
+                prompts answered over it
     files/      shared file-tree rows
     editor/     CodeMirror 6 wrapper behind the workspace file editor
     review/editor/ read-only Monaco file and diff views for PR review: line
@@ -609,7 +682,7 @@ src/            React frontend (Vite + TS + Tailwind)
     shell/      nav rail, top bar, boot screen, tab shortcuts, cheat sheet
     omni/       Omni view, the chat-built widget canvas
     omnichat/   Omni Chat, the summon-from-anywhere chat overlay
-    memory/     memory library, activity log, agent todos, artifacts, projects
+    memory/     memory library, activity log, artifacts, projects
     clipboard/  clipboard palette
     onboarding/ first-run setup guide and the app tour
     find/       find-on-page bar (Cmd+F)
@@ -635,14 +708,16 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       tasks/         daily and weekly tasks, dedupe, "did I already finish this?"
       events/        the local activity log
       memory/        pgvector memory, notes, ingestion, recaps
-      web/           reading public web pages, with hidden text and injections screened
+      web/           reading public web pages, with hidden text and injections screened,
+                     and web search
       projects/      projects: status, focus, tracked tickets with priorities
-      todos/         the assistant's own todo list
+      todos/         the tasks the assistant owns, as its todo tools see them
       artifacts/     markdown documents and diagrams the assistant writes and reads back
       work_streams/  threads of work heads-down mode pushes forward, their links, and watches
       heads_down/    the heads-down loop: passes, its tool policy, questions, messages and routines
       agents/        specialists and bounded delegated runs; decision
-                     specialists (decide.rs) and their playground route
+                     specialists (decide.rs), their playground route and
+                     the record of what they decided
       agent_runs/    headless Claude Code, OpenCode and Pi runs streamed to the
                      UI, and the models.dev catalog OpenCode runs read
       claude_tasks/  tasks the assistant hands to a headless Claude Code run in

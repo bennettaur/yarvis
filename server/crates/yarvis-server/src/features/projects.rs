@@ -432,7 +432,9 @@ pub async fn project_overview(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Proj
         return Ok(None);
     };
     let open_tasks = sqlx::query_as(
-        "SELECT * FROM tasks WHERE project_id = $1 AND status = 'open' ORDER BY target_date ASC, created_at ASC",
+        "SELECT * FROM tasks
+         WHERE project_id = $1 AND owner = 'user' AND status = 'open'
+         ORDER BY target_date ASC, created_at ASC",
     )
     .bind(id)
     .fetch_all(db);

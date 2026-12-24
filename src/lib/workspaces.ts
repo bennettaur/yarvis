@@ -733,6 +733,8 @@ export interface TicketTarget {
   types: string[];
   defaultType: string | null;
   problem: string | null;
+  /** The draft leaves out the brief and session, which cover other repos too. */
+  branchOnly: boolean;
 }
 
 export interface TicketDraft {

@@ -28,7 +28,7 @@ import {
   type VerificationRunConfigPatch,
 } from "../lib/pr/models";
 import { invalidate } from "../lib/resourceCache";
-import type { ReportSection } from "../lib/reviewWorkspaces/verification";
+import { type ReportSection, sameModelWarning } from "../lib/reviewWorkspaces/verification";
 import { BUILTIN_HARNESS_ID } from "../lib/settings";
 import EffortSelect from "./EffortSelect";
 
@@ -229,6 +229,62 @@ function HarnessTierModels({
   );
 }
 
+/** One check's model and effort pickers, as three cells of the grid around it. */
+function SectionRunRow({
+  check,
+  value,
+  onSave,
+}: {
+  check: VerificationRunConfig["sectionDefaults"][number];
+  value: VerificationRunConfig;
+  onSave: (patch: VerificationRunConfigPatch) => void;
+}) {
+  const save = (section: ReportSection, choice: RunChoice) =>
+    onSave({ sections: { [section]: choice } });
+  const saved = value.sections[check.section] ?? {};
+  return (
+    <div className="contents">
+      <span className="text-xs text-zinc-400">{check.label}</span>
+      <select
+        className={FIELD}
+        aria-label={`${check.label} model`}
+        value={saved.model ?? ""}
+        onChange={(e) =>
+          save(check.section, {
+            ...saved,
+            model: (e.target.value || undefined) as VerificationModel | undefined,
+          })
+        }
+      >
+        <option value="">Default ({VERIFICATION_MODEL_LABELS[check.model]})</option>
+        {VERIFICATION_MODELS.map((m) => (
+          <option key={m} value={m}>
+            {VERIFICATION_MODEL_LABELS[m]}
+          </option>
+        ))}
+      </select>
+      <select
+        className={FIELD}
+        aria-label={`${check.label} effort`}
+        value={saved.effort ?? ""}
+        onChange={(e) =>
+          save(check.section, {
+            ...saved,
+            effort: (e.target.value || undefined) as VerificationEffort | undefined,
+          })
+        }
+      >
+        <option value="">Default ({check.effort} effort)</option>
+        {VERIFICATION_EFFORTS.map((effort) => (
+          <option key={effort} value={effort}>
+            {effort} effort
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 /**
  * Each verification check's model and effort. "Default" leaves a check on what
  * Yarvis picked for it; choosing the default value explicitly pins it there.
@@ -243,8 +299,6 @@ function VerificationSectionRuns({
   // A harness deleted or changed since it was picked: shown, so it can be changed.
   const missingHarness =
     value.harness && !value.harnesses.some((h) => h.id === value.harness) ? value.harness : null;
-  const save = (section: ReportSection, choice: RunChoice) =>
-    onSave({ sections: { [section]: choice } });
   const picked = value.harnesses.find((h) => h.id === (value.harness ?? BUILTIN_HARNESS_ID));
   const tierCli = picked?.kind === "opencode" || picked?.kind === "pi" ? picked.kind : null;
   return (
@@ -289,51 +343,94 @@ function VerificationSectionRuns({
         A run started from the checklist or the assistant can override them for that run.
       </p>
       <div className="grid grid-cols-[1fr_1fr_1fr] items-center gap-x-2 gap-y-1">
-        {value.sectionDefaults.map((check) => {
-          const saved = value.sections[check.section] ?? {};
-          return (
-            <div key={check.section} className="contents">
-              <span className="text-xs text-zinc-400">{check.label}</span>
-              <select
-                className={FIELD}
-                aria-label={`${check.label} model`}
-                value={saved.model ?? ""}
-                onChange={(e) =>
-                  save(check.section, {
-                    ...saved,
-                    model: (e.target.value || undefined) as VerificationModel | undefined,
-                  })
-                }
-              >
-                <option value="">Default ({VERIFICATION_MODEL_LABELS[check.model]})</option>
-                {VERIFICATION_MODELS.map((m) => (
-                  <option key={m} value={m}>
-                    {VERIFICATION_MODEL_LABELS[m]}
-                  </option>
-                ))}
-              </select>
-              <select
-                className={FIELD}
-                aria-label={`${check.label} effort`}
-                value={saved.effort ?? ""}
-                onChange={(e) =>
-                  save(check.section, {
-                    ...saved,
-                    effort: (e.target.value || undefined) as VerificationEffort | undefined,
-                  })
-                }
-              >
-                <option value="">Default ({check.effort} effort)</option>
-                {VERIFICATION_EFFORTS.map((effort) => (
-                  <option key={effort} value={effort}>
-                    {effort} effort
-                  </option>
-                ))}
-              </select>
-            </div>
-          );
-        })}
+        {value.sectionDefaults
+          .filter((check) => check.section !== "secondOpinion")
+          .map((check) => (
+            <SectionRunRow key={check.section} check={check} value={value} onSave={onSave} />
+          ))}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The second opinion's own switch, harness and model. It judges what the other
+ * checks found, so running on one of their models is called out.
+ */
+function SecondOpinionSettings({
+  value,
+  onSave,
+}: {
+  value: VerificationRunConfig;
+  onSave: (patch: VerificationRunConfigPatch) => void;
+}) {
+  const { enabled, harness } = value.secondOpinion;
+  const check = value.sectionDefaults.find((c) => c.section === "secondOpinion");
+  const picked = value.harnesses.find((h) => h.id === harness);
+  const missingHarness = harness && !picked ? harness : null;
+  const tierCli = picked?.kind === "opencode" || picked?.kind === "pi" ? picked.kind : null;
+  const warning = sameModelWarning(value.secondOpinionSameModel);
+  return (
+    <div className="space-y-1 border-t border-zinc-800 pt-2">
+      <label className="flex items-center gap-2 text-xs text-zinc-400">
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => onSave({ secondOpinion: { enabled: e.target.checked } })}
+        />
+        Second opinion
+      </label>
+      <p className="text-xs text-zinc-500">
+        Adds a check that challenges what the others found and looks for what they missed. Run it
+        from the checklist once they have finished. It costs about as much as another check.
+      </p>
+      {enabled && (
+        <>
+          {(value.harnesses.length > 1 || missingHarness) && (
+            <label className="flex items-center gap-2 text-xs text-zinc-400">
+              Run it with
+              <select
+                className={FIELD}
+                aria-label="Second opinion harness"
+                value={harness ?? ""}
+                onChange={(e) => onSave({ secondOpinion: { harness: e.target.value || null } })}
+              >
+                <option value="">Same as the checks</option>
+                {value.harnesses.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                  </option>
+                ))}
+                {missingHarness && (
+                  <option value={missingHarness}>
+                    {missingHarness} (no longer saved; the check fails)
+                  </option>
+                )}
+              </select>
+            </label>
+          )}
+          {/* The checks' own harness has its models above. */}
+          {picked && tierCli && picked.id !== value.harness && (
+            <HarnessTierModels
+              key={picked.id}
+              cli={tierCli}
+              harness={picked.id}
+              models={value.harnessModels?.[picked.id] ?? NO_MODELS}
+              onSave={onSave}
+            />
+          )}
+          {check && (
+            <div className="grid grid-cols-[1fr_1fr_1fr] items-center gap-x-2 gap-y-1">
+              <SectionRunRow check={check} value={value} onSave={onSave} />
+            </div>
+          )}
+          {warning && (
+            <p className="text-xs text-amber-300">
+              {warning} Pick another model or harness for a more independent view.
+            </p>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -391,6 +488,14 @@ export default function PrModelSection() {
           ...prev,
           ...(patch.maxBudgetUsd !== undefined && { maxBudgetUsd: patch.maxBudgetUsd }),
           sections: { ...prev.sections, ...patch.sections },
+          secondOpinion: {
+            ...prev.secondOpinion,
+            ...patch.secondOpinion,
+            harness:
+              patch.secondOpinion?.harness === undefined
+                ? prev.secondOpinion.harness
+                : (patch.secondOpinion.harness ?? undefined),
+          },
           ...(patch.harnessModels && {
             harnessModels: Object.fromEntries(
               Object.entries({ ...prev.harnessModels, ...patch.harnessModels }).filter(
@@ -500,10 +605,16 @@ export default function PrModelSection() {
             onSave={({ maxBudgetUsd }) => void saveVerification({ maxBudgetUsd })}
             onError={setError}
           >
-            <VerificationSectionRuns
-              value={verification}
-              onSave={(patch) => void saveVerification(patch)}
-            />
+            <div className="space-y-3">
+              <VerificationSectionRuns
+                value={verification}
+                onSave={(patch) => void saveVerification(patch)}
+              />
+              <SecondOpinionSettings
+                value={verification}
+                onSave={(patch) => void saveVerification(patch)}
+              />
+            </div>
           </ClaudeRunRow>
         )}
         {rereview && (

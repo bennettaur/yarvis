@@ -206,22 +206,77 @@ pub fn answer_schema() -> Value {
     })
 }
 
+/// A repo the checker reads, and the folder it is in.
+pub struct Checkout {
+    /// `owner/name`.
+    pub repo: String,
+    pub path: String,
+}
+
+/// The run's criteria numbered from 1 throughout, under each repo's name when
+/// it has several.
+fn numbered_criteria(run: &FactoryRun) -> String {
+    let mut n = 0;
+    let mut lines = |criteria: &[String]| -> String {
+        criteria
+            .iter()
+            .map(|c| {
+                n += 1;
+                format!("{n}. {}\n", sanitize_issue_text(c))
+            })
+            .collect()
+    };
+    if !run.has_many_tickets() {
+        return lines(run.criteria());
+    }
+    run.plan_criteria()
+        .iter()
+        .map(|t| format!("{}:\n{}\n", t.repo, lines(&t.criteria)))
+        .collect()
+}
+
 /// What the checker is asked. The ticket goes through the same sanitizing
 /// fence the planner and the user saw it through; the criteria and the
 /// planner's notes are fenced as the planner's words.
-pub fn checker_prompt(run: &FactoryRun, checkout_note: Option<&str>) -> String {
+pub fn checker_prompt(
+    run: &FactoryRun,
+    checkouts: &[Checkout],
+    checkout_note: Option<&str>,
+) -> String {
     let body = if run.source_body.trim().is_empty() {
         "(no description provided)"
     } else {
         &run.source_body
     };
     let fence = TicketTextFence::new();
-    let numbered: String = run
-        .criteria()
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("{}. {}\n", i + 1, sanitize_issue_text(c)))
-        .collect();
+    let numbered = numbered_criteria(run);
+    let several = run.has_many_tickets();
+    let (where_it_read, code, outside) = if several {
+        (
+            "the repos below",
+            "each repo's committed code",
+            "these repos",
+        )
+    } else {
+        (
+            "the repo in the working directory",
+            "the repo's committed code",
+            "this repository",
+        )
+    };
+    let repos: String = if several {
+        let folders: String = checkouts
+            .iter()
+            .map(|c| format!("- {}: {}\n", c.repo, c.path))
+            .collect();
+        format!(
+            "\n\nThe repos, and the folder each is in:\n{folders}\nEach repo is changed by its \
+             own pull request, which has to meet the criteria listed under that repo. A \
+             criterion under the wrong repo is a problem of kind other."
+        )
+    } else {
+        String::new()
+    };
     let checkout_note = checkout_note
         .map(|note| format!("\n\n{note}"))
         .unwrap_or_default();
@@ -233,11 +288,11 @@ pub fn checker_prompt(run: &FactoryRun, checkout_note: Option<&str>) -> String {
         None => String::new(),
     };
     format!(
-        "You are Yarvis's criteria checker. A planner read the ticket below and the repo in \
-         the working directory, then wrote acceptance criteria for the change. Judge whether \
+        "You are Yarvis's criteria checker. A planner read the ticket below and \
+         {where_it_read}, then wrote acceptance criteria for the change. Judge whether \
          those criteria are right for the ticket. You don't build anything and you don't \
          rewrite the criteria.\n\n\
-         Judge the criteria against the ticket and the repo's committed code.{checkout_note}\n\n\
+         Judge the criteria against the ticket and {code}.{repos}{checkout_note}\n\n\
          Look for:\n\
          - missing: something the ticket asks for that no criterion covers;\n\
          - untestable: a criterion nobody could check against the finished change;\n\
@@ -251,14 +306,14 @@ pub fn checker_prompt(run: &FactoryRun, checkout_note: Option<&str>) -> String {
          Set needsHuman to true, with a short needsHumanReason, when any criterion would have \
          the build touch CI or workflow files, secrets or credentials, authentication or \
          permissions, add a dependency or a network endpoint, delete or weaken a test or a \
-         check, or change anything outside this repository. Set it whatever your verdict is. \
+         check, or change anything outside {outside}. Set it whatever your verdict is. \
          Otherwise set needsHuman to false and needsHumanReason to null.\n\n\
          For evidence, give one entry per criterion, numbered as below: whether it is right \
          for the ticket and checkable (ok), and in at most {MAX_EVIDENCE_CHARS} characters \
          what in the ticket or the code it rests on.\n\n\
          The ticket is {ticket}. {warning}\n\n\
          Title: {title}\n\n{body}\n\n{criteria}{notes}",
-        ticket = run.ticket_name(),
+        ticket = run.plan_name(),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),
@@ -275,6 +330,7 @@ pub fn fenced_problems(problems: &[Problem]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::store::TicketSummary;
     use super::*;
 
     fn evidence(count: u32) -> Vec<Value> {
@@ -291,6 +347,32 @@ mod tests {
             "problems": problems,
             "evidence": evidence(criteria),
         })
+    }
+
+    #[test]
+    fn a_shaped_plan_s_other_repos_arent_missing_criteria() {
+        let mut run = FactoryRun::for_tests();
+        assert!(!checker_prompt(&run, &[], None).contains("other repos"));
+        run.shaping_run_id = Some(uuid::Uuid::nil());
+        assert!(
+            checker_prompt(&run, &[], None).contains("other repos' parts are built separately")
+        );
+    }
+
+    #[test]
+    fn several_repos_criteria_are_numbered_through_under_each_repo() {
+        let mut run = FactoryRun::for_tests();
+        run.tickets.0 = ["widget", "gadget"].map(TicketSummary::for_tests).into();
+        let checkouts = ["widget", "gadget"].map(|repo| Checkout {
+            repo: format!("o/{repo}"),
+            path: format!("/plan/{repo}"),
+        });
+        let prompt = checker_prompt(&run, &checkouts, None);
+        assert!(prompt.contains("- o/gadget: /plan/gadget"), "{prompt}");
+        assert!(
+            prompt.contains("o/widget:\n1. widget works\n\no/gadget:\n2. gadget works"),
+            "{prompt}"
+        );
     }
 
     #[test]

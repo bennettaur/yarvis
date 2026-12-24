@@ -208,6 +208,11 @@ public struct ToolApprovalRequest: Codable, Sendable, Identifiable, Equatable {
     public var args: JSONValue?
     /// The assistant's own stated reason for the call. Its claim, not the user's.
     public var reason: String?
+
+    /// A delegated run that asks to read the user's signed-in browser.
+    public var readsBrowser: Bool {
+        toolId == "delegate" && args?["browser"] == .bool(true)
+    }
 }
 
 /// One message on a chat turn's SSE stream.
@@ -279,6 +284,11 @@ public struct AttentionItem: Codable, Sendable, Identifiable, Equatable {
     public var category: String? = nil
     /// A prepared PR's verification risk: `low`, `medium` or `high`. See `riskLevel`.
     public var risk: String? = nil
+    /// The decision model judged it not worth a notification.
+    public var quiet: Bool? = nil
+    /// The decision model is still being asked, so the next copy of this item
+    /// says whether to notify.
+    public var deciding: Bool? = nil
 
     /// A heads-down pass's question. It has its own kind and its own answer
     /// routes on the Heads down page, so it isn't a `question` item.

@@ -12,8 +12,18 @@ public struct GhPrConfig: Codable, Sendable, Equatable {
     }
 }
 
+/// The part of review prep's settings the page can change.
+public struct ReviewPrepConfig: Codable, Sendable, Equatable {
+    /// How many PRs may be prepared or being prepared at once.
+    public var maxReady: Int
+
+    public init(maxReady: Int) {
+        self.maxReady = maxReady
+    }
+}
+
 /// The settings page's rules for the PR review tab, matching the web's
-/// `PrReviewSection`, `PrModelSection` and `MutationTestingSection`.
+/// `PrReviewSection`, `PrModelSection`, `ReviewPrepSection` and `MutationTestingSection`.
 public enum PrSettingsRules {
     public struct Preset: Sendable, Equatable {
         public var label: String
@@ -103,6 +113,20 @@ public enum PrSettingsRules {
         n.rounded() == n && abs(n) < 1e15 ? String(Int(n)) : String(n)
     }
 
+    // MARK: Review prep
+
+    public static let maxReadyLabel = "PRs ready at once"
+    /// The server's limit, `MAX_READY` in `review_prep/config.rs`.
+    public static let maxReadyLimit = 50
+
+    /// The number a typed value commits to; nil leaves it as saved.
+    public static func commitMaxReady(_ raw: String, saved: Int) -> Result<Int, NumberProblem>? {
+        guard let value = Int(raw.trimmingCharacters(in: .whitespaces)), (1...maxReadyLimit).contains(value) else {
+            return .failure(NumberProblem(message: "\(maxReadyLabel) must be a whole number from 1 to \(maxReadyLimit)."))
+        }
+        return value == saved ? nil : .success(value)
+    }
+
     // MARK: Review models
 
     public static let featureLabels: [(feature: String, label: String, hint: String)] = [
@@ -180,13 +204,19 @@ public struct VerificationRunConfigPatch: Sendable, Equatable {
     public var harness: String??
     /// A nil tier map clears that harness's.
     public var harnessModels: [String: [String: String]?]?
+    public var secondOpinionEnabled: Bool?
+    /// `.some(nil)` goes back to the checks' harness.
+    public var secondOpinionHarness: String??
 
     public init(maxBudgetUsd: Double? = nil, sections: [String: RunChoice]? = nil, harness: String?? = nil,
-                harnessModels: [String: [String: String]?]? = nil) {
+                harnessModels: [String: [String: String]?]? = nil, secondOpinionEnabled: Bool? = nil,
+                secondOpinionHarness: String?? = nil) {
         self.maxBudgetUsd = maxBudgetUsd
         self.sections = sections
         self.harness = harness
         self.harnessModels = harnessModels
+        self.secondOpinionEnabled = secondOpinionEnabled
+        self.secondOpinionHarness = secondOpinionHarness
     }
 
     /// `config` with this change made, to show before the save returns, so a
@@ -201,6 +231,8 @@ public struct VerificationRunConfigPatch: Sendable, Equatable {
             for (id, tiers) in harnessModels { models[id] = tiers }
             next.harnessModels = models
         }
+        if let secondOpinionEnabled { next.secondOpinion?.enabled = secondOpinionEnabled }
+        if let secondOpinionHarness { next.secondOpinion?.harness = secondOpinionHarness }
         return next
     }
 }
@@ -268,6 +300,10 @@ extension YarvisClient {
                 tiers.map { .object($0.mapValues(JSONValue.string)) } ?? .null
             })
         }
+        var second: [String: JSONValue] = [:]
+        if let enabled = patch.secondOpinionEnabled { second["enabled"] = .bool(enabled) }
+        if let harness = patch.secondOpinionHarness { second["harness"] = harness.map(JSONValue.string) ?? .null }
+        if !second.isEmpty { body["secondOpinion"] = .object(second) }
         return try Self.decode(VerificationRunConfig.self, await send(
             "PATCH", Self.sidecar("/api/pr-models/verification"), body: .object(body)))
     }
@@ -280,6 +316,18 @@ extension YarvisClient {
         if let autoStart { body["autoStart"] = .bool(autoStart) }
         return try Self.decode(RereviewRunConfig.self, await send(
             "PATCH", Self.sidecar("/api/pr-models/rereview"), body: .object(body)))
+    }
+
+    // MARK: Review prep
+
+    public func reviewPrepConfig() async throws -> ReviewPrepConfig {
+        try await get(ReviewPrepConfig.self, Self.sidecar("/api/review-prep/config"))
+    }
+
+    public func saveReviewPrepConfig(_ config: ReviewPrepConfig) async throws -> ReviewPrepConfig {
+        try Self.decode(ReviewPrepConfig.self, await send(
+            "PATCH", Self.sidecar("/api/review-prep/config"),
+            body: .object(["maxReady": .number(Double(config.maxReady))])))
     }
 
     // MARK: Mutation testing

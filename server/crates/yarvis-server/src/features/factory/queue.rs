@@ -8,17 +8,19 @@ use yarvis_forge::github::GithubClient;
 use super::config::get_factory_config;
 use super::engine::tick_soon;
 use super::feeder::file_start_request;
-use super::lines::current_lines;
+use super::lines::{DEFAULT_LINE_ID, current_lines, default_line};
 use super::notes::send_step_message_with;
 use super::protocol::RESUMED_PUBLISH;
 use super::protocol::send_to_session;
-use super::refine::stop_run_sessions;
+use super::refine::stop_sessions_of;
 use super::requests::ring_for;
 use super::review_run::pool;
+use super::shaping::plan::lock_plan;
 use super::ship::drop_ship_stream;
 use super::store::{
-    FactoryRun, FedSource, NewRun, SOURCE_DESCRIPTION, SOURCE_GITHUB_ISSUE, cancel_run, enqueue_in,
-    get_run, set_paused,
+    FactoryRun, FedSource, NewRun, RetryRefusal, SOURCE_DESCRIPTION, SOURCE_GITHUB_ISSUE,
+    cancel_run, enqueue_in, get_run, lock_and_get_ticket_run, lock_claims, replace_ticket_in,
+    set_paused,
 };
 use crate::AppState;
 use crate::factory_lines::{FactoryLine, LinePriority};
@@ -60,6 +62,10 @@ pub struct QueueDescription<'a> {
     /// Where the description came from, such as a feeder's source. A source
     /// that already has a live run is refused.
     pub source_key: Option<&'a str>,
+    /// The shaping run whose plan this builds, and the criteria the user
+    /// accepted with it.
+    pub shaping_run_id: Option<Uuid>,
+    pub accepted: Option<&'a [String]>,
     /// The line's priority when `None`.
     pub priority: Option<i32>,
 }
@@ -111,7 +117,19 @@ pub async fn queue_description(
         .await?
         .ok_or_else(|| QueueError::Refused("repo not found".into()))?;
     let github = github_client(state).await.map_err(QueueError::Internal)?;
-    let run = enqueue_description(state, github.as_ref(), &line, &repo, &copy, priority).await?;
+    let repo_private = match &github {
+        Some(github) => repo_privacy(github, &repo).await,
+        None => None,
+    };
+    let run = NewRun {
+        shaping_run_id: input.shaping_run_id,
+        accepted: input.accepted,
+        ..description_run(&line, &repo, &copy, priority, repo_private)
+    };
+    let run = enqueue_new(state, &run, || {
+        "that source already has a run queued, building or shipping its PR".into()
+    })
+    .await?;
     tick_soon(state);
     Ok(run)
 }
@@ -130,24 +148,71 @@ pub(super) async fn requeue_description(
         state,
         QueueDescription {
             line_id,
-            repo_id: ended.repo_id,
+            repo_id: ended.ticket.repo_id,
             title: &ended.source_title,
             body: &ended.source_body,
             source_key: ended.source_key.as_deref(),
+            shaping_run_id: ended.shaping_run_id,
+            accepted: ended.criteria_accepted.then(|| ended.criteria()),
             priority: None,
         },
     )
     .await
 }
 
+/// Builds one of a several-ticket run's tickets again, after it failed or its
+/// PR was closed: a fresh ticket for the same repo and criteria takes its
+/// place in the run, which is building again. The run's other tickets are
+/// left as they are. Returns the new ticket.
+pub async fn retry_ticket(state: &AppState, ticket_id: Uuid) -> Result<Uuid, QueueError> {
+    let db = pool(state)?;
+    let mut tx = db.begin().await?;
+    // So the plan can't be accepted again while this looks for a live run.
+    let plan: Option<Uuid> = sqlx::query_scalar(
+        "SELECT f.shaping_run_id FROM factory_runs f JOIN factory_tickets t ON t.run_id = f.id
+         WHERE t.id = $1",
+    )
+    .bind(ticket_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    if let Some(plan) = plan {
+        lock_plan(&mut tx, plan).await?;
+    }
+    lock_claims(&mut tx).await?;
+    let run = lock_and_get_ticket_run(&mut tx, ticket_id)
+        .await?
+        .ok_or_else(|| QueueError::Refused("no such ticket".into()))?;
+    let ticket = replace_ticket_in(&mut tx, &run).await?.map_err(|why| {
+        QueueError::Refused(match why {
+            RetryRefusal::NotEnded => {
+                "only a failed or closed ticket of a run with several repos can be built again"
+                    .into()
+            }
+            RetryRefusal::Full => {
+                "the factory is building as much as it can; try again when a build finishes".into()
+            }
+            RetryRefusal::QueuedAgain => "the plan has another run going".into(),
+        })
+    })?;
+    tx.commit().await?;
+    tick_soon(state);
+    Ok(ticket)
+}
+
 /// The line named `line_id` as it is now, if it builds in `repo_id`, and
 /// the priority a run queued on it gets.
-fn line_for(
+pub(super) fn line_for(
     state: &AppState,
     line_id: &str,
     repo_id: Uuid,
     priority: Option<i32>,
 ) -> Result<(FactoryLine, i32), QueueError> {
+    if line_id == DEFAULT_LINE_ID {
+        let line = default_line(state, repo_id).map_err(QueueError::Refused)?;
+        let priority = priority.unwrap_or_else(|| line.priority.run_priority());
+        return Ok((line, clamped(priority)));
+    }
     let lines = current_lines(state);
     if lines.is_empty() {
         return Err(QueueError::Refused(
@@ -165,18 +230,17 @@ fn line_for(
             line.name
         )));
     }
-    // Held to the range the line priorities map onto, so a request can't jump
-    // every line's queue.
-    let priority = priority.map_or_else(
-        || line.priority.run_priority(),
-        |p| {
-            p.clamp(
-                LinePriority::Low.run_priority(),
-                LinePriority::Urgent.run_priority(),
-            )
-        },
-    );
-    Ok((line, priority))
+    let priority = priority.unwrap_or_else(|| line.priority.run_priority());
+    Ok((line, clamped(priority)))
+}
+
+/// Holds a priority to the range the line priorities map onto, so a request
+/// can't jump every line's queue.
+fn clamped(priority: i32) -> i32 {
+    priority.clamp(
+        LinePriority::Low.run_priority(),
+        LinePriority::Urgent.run_priority(),
+    )
 }
 
 /// Copies an open issue and queues it on `line`. The caller has checked that
@@ -267,21 +331,16 @@ impl<'a> DescriptionCopy<'a> {
     }
 }
 
-/// Queues a checked description on `line`. The caller has checked that the
-/// line builds in `repo`.
-pub(super) async fn enqueue_description(
-    state: &AppState,
-    github: Option<&GithubClient>,
-    line: &FactoryLine,
+/// The row for a checked description on `line`. The caller has checked that
+/// the line builds in `repo`.
+pub(super) fn description_run<'a>(
+    line: &'a FactoryLine,
     repo: &Repo,
-    copy: &DescriptionCopy<'_>,
+    copy: &DescriptionCopy<'a>,
     priority: i32,
-) -> Result<FactoryRun, QueueError> {
-    let repo_private = match github {
-        Some(github) => repo_privacy(github, repo).await,
-        None => None,
-    };
-    let run = NewRun {
+    repo_private: Option<bool>,
+) -> NewRun<'a> {
+    NewRun {
         repo_id: repo.id,
         source_kind: SOURCE_DESCRIPTION,
         source_number: None,
@@ -293,17 +352,16 @@ pub(super) async fn enqueue_description(
         line,
         repo_private,
         fed: None,
-    };
-    enqueue_new(state, &run, || {
-        "that source already has a run queued, building or shipping its PR".into()
-    })
-    .await
+        shaping_run_id: None,
+        accepted: None,
+        more_tickets: &[],
+    }
 }
 
 /// Whether the repo is private, snapshotted so a builder on a public repo is
 /// kept from the user's memories. A failed read leaves it unknown, which
 /// counts as public.
-async fn repo_privacy(github: &GithubClient, repo: &Repo) -> Option<bool> {
+pub(super) async fn repo_privacy(github: &GithubClient, repo: &Repo) -> Option<bool> {
     match github.repo_is_private(&repo.owner, &repo.repo).await {
         Ok(private) => private,
         Err(e) => {
@@ -341,6 +399,9 @@ pub(super) async fn enqueue_copy(
         line,
         repo_private: repo_privacy(github, repo).await,
         fed,
+        shaping_run_id: None,
+        accepted: None,
+        more_tickets: &[],
     };
     enqueue_new(state, &run, || {
         format!("issue #{number} is already queued, building or shipping its PR")
@@ -390,24 +451,24 @@ pub async fn abandon_run(state: &AppState, id: Uuid) -> sqlx::Result<bool> {
     // A cancelled run's sessions are stopped, or the builder would carry on,
     // open a PR nobody is waiting for, and run beside the next build past the
     // limit. The engine archives the planning workspace.
-    stop_run_sessions(
-        state,
-        id,
-        [cancelled.workspace_id, cancelled.planning_workspace_id],
-    )
-    .await;
-    // A shipping run's stream is dropped; its PR stays for the user.
-    if let Some(stream) = cancelled.owned_stream_id {
-        drop_ship_stream(db, stream).await;
+    for ticket in &cancelled {
+        stop_sessions_of(state, ticket).await;
+        // A shipping ticket's stream is dropped, unless the factory took it
+        // over; its PR stays for the user.
+        if let Some(stream) = ticket.ticket.work_stream_id
+            && ticket.ticket.work_stream_owned
+        {
+            drop_ship_stream(db, stream).await;
+        }
+        // An approval Yarvis submitted for an app ticket no longer stands
+        // for anything.
+        super::app_identity::approve::dismiss_approval(state, ticket).await;
     }
-    // An approval Yarvis submitted for an app run no longer stands for
-    // anything.
-    super::app_identity::approve::dismiss_approval(state, &cancelled.run).await;
     tick_soon(state);
     Ok(true)
 }
 
-/// Pauses or resumes a queued or building run: the one path for the run
+/// Pauses a queued or building run, or resumes a paused one: the one path for the run
 /// page's button and the assistant's `factory_pause_run`. A resumed run is
 /// picked up on the next tick, so it ticks soon. `false` when nothing
 /// changed.
@@ -459,12 +520,11 @@ where
 /// Why pausing or resuming a run changed nothing, for the route and the
 /// assistant's tool.
 pub fn pause_refusal(paused: bool) -> String {
-    let state = if paused {
-        "already paused"
+    if paused {
+        "no such run, it is finished or shipping, or it is already paused".into()
     } else {
-        "not paused"
-    };
-    format!("no such run, it is finished or shipping, or it is {state}")
+        "no such run, it is finished, or it is not paused".into()
+    }
 }
 
 #[cfg(test)]

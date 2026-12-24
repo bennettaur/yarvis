@@ -6,6 +6,7 @@ import { resetChatApi, stubChatApi } from "../test/chatApi";
 import { mountForInteraction, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import ChatTabs from "./ChatTabs";
+import ToolApprovalBar from "./ToolApprovalBar";
 
 /**
  * The Chat tab's tabs over a stubbed server, each tab a real `ChatPanel`.
@@ -15,12 +16,10 @@ import ChatTabs from "./ChatTabs";
 
 type Session = { id: string; title: string | null; createdAt: string; updatedAt: string };
 
-const session = (id: string, title: string | null): Session => ({
-  id,
-  title,
-  createdAt: "2026-01-01T00:00:00Z",
-  updatedAt: "2026-01-01T00:00:00Z",
-});
+const session = (id: string, title: string | null, idleDays = 0): Session => {
+  const at = new Date(Date.now() - idleDays * 86_400_000).toISOString();
+  return { id, title, createdAt: at, updatedAt: at };
+};
 
 const providers = [
   {
@@ -47,6 +46,10 @@ let createRequested = false;
 let listFailures = 0;
 /** How many times the chats were listed. */
 let listCalls = 0;
+/** Session ids deleted through the route. */
+let deleted: string[] = [];
+/** Why the server refuses the next delete, when it does. */
+let refuseDelete: string | null = null;
 /** How many times a panel checked its MCP connections. */
 let mcpChecks = 0;
 
@@ -78,6 +81,16 @@ stubSidecarApi({
     if (messages) {
       loaded.push(messages[1]!);
       return json([]);
+    }
+    const single = path.match(/^\/api\/chat\/sessions\/([^/]+)$/);
+    if (single && init?.method === "DELETE") {
+      if (refuseDelete) return Response.json({ error: refuseDelete }, { status: 409 });
+      if (!sessions.some((s) => s.id === single[1])) {
+        return Response.json({ error: "This chat was already deleted." }, { status: 404 });
+      }
+      deleted.push(single[1]!);
+      sessions = sessions.filter((s) => s.id !== single[1]);
+      return new Response(null, { status: 204 });
     }
     const approval = path.match(/^\/api\/chat\/approvals\/([^/]+)$/);
     if (approval) {
@@ -138,6 +151,8 @@ afterEach(() => {
   unmount = null;
   sessions = [];
   loaded = [];
+  deleted = [];
+  refuseDelete = null;
   answered = [];
   scripted = [
     { type: "delta", text: "ok" },
@@ -561,5 +576,127 @@ describe("ChatTabs", () => {
     expect(saved.tabs).toHaveLength(2);
     expect(saved.tabs[0].sessionId).toBe("s1");
     await waitFor(() => tabLabels(second.host).includes("Plan my week"), "the restored tab");
+  });
+
+  it("folds chats idle for two weeks under a collapsed Older section", async () => {
+    sessions = [session("s1", "This week", 13), session("s2", "Last month", 30)];
+    const { host } = await mount();
+    await waitFor(() => historyButton(host, "This week") !== undefined, "the history to load");
+
+    const older = historyButton(host, "Older (1)")!;
+    expect(older.getAttribute("aria-expanded")).toBe("false");
+    expect(historyButton(host, "Last month")).toBeUndefined();
+
+    older.click();
+    await waitFor(() => historyButton(host, "Last month") !== undefined, "the section to open");
+    older.click();
+    await waitFor(() => historyButton(host, "Last month") === undefined, "the section to close");
+  });
+
+  it("shows no Older section while every chat is recent", async () => {
+    sessions = [session("s1", "This week")];
+    const { host } = await mount();
+    await waitFor(() => historyButton(host, "This week") !== undefined, "the history to load");
+    expect(host.textContent).not.toContain("Older");
+  });
+
+  const dialog = (host: HTMLElement) => host.querySelector<HTMLElement>('[role="alertdialog"]');
+  const dialogButton = (host: HTMLElement, text: string) =>
+    Array.from(dialog(host)!.querySelectorAll("button")).find((b) => b.textContent === text)!;
+
+  it("deletes a chat once confirmed by name, and closes its tab", async () => {
+    sessions = [session("s1", "Plan my week"), session("s2", "Dentist")];
+    localStorage.setItem(LEGACY_CHAT_SESSION_KEY, "s1");
+    const { host } = await mount();
+    await waitFor(() => tabLabels(host).includes("Plan my week"), "the tab to take its title");
+
+    buttonLabelled(host, "Delete Plan my week")!.click();
+    await waitFor(() => dialog(host) !== null, "the confirmation");
+    expect(dialog(host)!.textContent).toContain("Delete “Plan my week”?");
+    dialogButton(host, "Cancel").click();
+    await waitFor(() => dialog(host) === null, "the confirmation to close");
+    expect(deleted).toEqual([]);
+
+    buttonLabelled(host, "Delete Plan my week")!.click();
+    await waitFor(() => dialog(host) !== null, "the confirmation");
+    dialogButton(host, "Delete").click();
+    await waitFor(() => dialog(host) === null, "the delete to finish");
+    expect(deleted).toEqual(["s1"]);
+    await waitFor(() => historyButton(host, "Plan my week") === undefined, "the row to go");
+    expect(historyButton(host, "Dentist")).toBeDefined();
+    expect(tabLabels(host)).toEqual(["New chat"]);
+  });
+
+  it("says why the server refused a delete, and keeps the chat", async () => {
+    sessions = [session("s1", "Plan my week")];
+    refuseDelete = "A reply is still running in this chat.";
+    localStorage.setItem(LEGACY_CHAT_SESSION_KEY, "s1");
+    const { host } = await mount();
+    await waitFor(() => tabLabels(host).includes("Plan my week"), "the tab to take its title");
+
+    buttonLabelled(host, "Delete Plan my week")!.click();
+    await waitFor(() => dialog(host) !== null, "the confirmation");
+    dialogButton(host, "Delete").click();
+    await waitFor(
+      () => dialog(host)?.textContent?.includes("A reply is still running") ?? false,
+      "the reason",
+    );
+    expect(historyButton(host, "Plan my week")).toBeDefined();
+    expect(tabLabels(host)).toEqual(["Plan my week"]);
+  });
+
+  it("deletes a chat other than the open one, even if another client already did", async () => {
+    sessions = [session("s1", "Plan my week"), session("s2", "Dentist")];
+    localStorage.setItem(LEGACY_CHAT_SESSION_KEY, "s1");
+    const { host } = await mount();
+    await waitFor(() => tabLabels(host).includes("Plan my week"), "the tab to take its title");
+    sessions = sessions.filter((s) => s.id !== "s2");
+
+    buttonLabelled(host, "Delete Dentist")!.click();
+    await waitFor(() => dialog(host) !== null, "the confirmation");
+    dialogButton(host, "Delete").click();
+    await waitFor(() => dialog(host) === null, "the delete to finish");
+    await waitFor(() => historyButton(host, "Dentist") === undefined, "the row to go");
+    expect(tabLabels(host)).toEqual(["Plan my week"]);
+  });
+
+  it("leaves an approval alone while the delete confirmation is open", async () => {
+    sessions = [session("s2", "Dentist")];
+    const approval = {
+      type: "tool_approval_request",
+      toolId: "mcp:server-uuid:t",
+      server: "Notion",
+    };
+    scripted = [{ ...approval, id: "call-1", name: "search_pages", args: {} }, { type: "hang" }];
+    const { host } = await mount();
+    await say(host, "pull the notion doc");
+    await waitFor(() => host.textContent?.includes("search_pages") ?? false, "the approval bar");
+
+    buttonLabelled(host, "Delete Dentist")!.click();
+    await waitFor(() => dialog(host) !== null, "the confirmation");
+    // Arms after the chat's own bar would have, so once this one has answered,
+    // the chat's bar had its chance to.
+    let armed = false;
+    const later = await mountForInteraction(
+      createElement(ToolApprovalBar, {
+        approvals: [{ id: "later", name: "later", server: "Notion", args: {}, reason: null }],
+        visible: true,
+        onRespond: () => {
+          armed = true;
+        },
+      }),
+    );
+    await waitFor(() => {
+      pressA();
+      return armed;
+    }, "the later bar to answer");
+    later.unmount();
+    expect(answered).toEqual([]);
+
+    dialogButton(host, "Cancel").click();
+    await waitFor(() => {
+      pressA();
+      return answered.includes("call-1");
+    }, "the approval to be answered once the dialog is closed");
   });
 });

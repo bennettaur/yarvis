@@ -106,12 +106,28 @@ extension YarvisClient {
         return try await get(Pass.self, Self.headsDownPath("/passes/\(encodePathSegment(id))")).messages
     }
 
+    /// What was said across the passes of the run going now, or of the last one.
+    public func headsDownConversation() async throws -> HeadsDownConversation {
+        try await get(HeadsDownConversation.self, Self.headsDownPath("/conversation"))
+    }
+
     public func headsDownMessages() async throws -> [HeadsDownMessage] {
         try await get([HeadsDownMessage].self, Self.headsDownPath("/messages"))
     }
 
     public func sendHeadsDownMessage(_ body: String) async throws {
         try await send("POST", Self.headsDownPath("/messages"), body: .object(["body": .string(body)]))
+    }
+
+    /// Tells heads-down mode something about one work stream only.
+    public func addWorkStreamComment(streamId: String, _ body: String) async throws {
+        try await send("POST", Self.headsDownPath("/messages"),
+                       body: .object(["body": .string(body), "streamId": .string(streamId)]))
+    }
+
+    /// The server refuses it once a pass has read the comment.
+    public func deleteWorkStreamComment(id: String) async throws {
+        try await send("DELETE", Self.headsDownPath("/messages/\(encodePathSegment(id))"))
     }
 
     // MARK: Questions

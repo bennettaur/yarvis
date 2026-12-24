@@ -30,6 +30,10 @@ export interface EventQuery {
   types?: string[];
   /** Substring match against the type, source and serialized payload. */
   q?: string;
+  /** ISO timestamp; events at or after it. */
+  since?: string;
+  /** ISO timestamp; events strictly before it. */
+  before?: string;
   limit?: number;
   offset?: number;
 }
@@ -39,6 +43,8 @@ export async function listEvents(query: EventQuery = {}): Promise<EventPage> {
   const params = new URLSearchParams();
   for (const type of query.types ?? []) params.append("type", type);
   if (query.q) params.set("q", query.q);
+  if (query.since) params.set("since", query.since);
+  if (query.before) params.set("before", query.before);
   params.set("limit", String(query.limit ?? 50));
   params.set("offset", String(query.offset ?? 0));
   const res = await sidecarFetch(`/api/events?${params.toString()}`);

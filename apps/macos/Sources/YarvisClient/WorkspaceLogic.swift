@@ -386,24 +386,25 @@ public struct TicketTarget: Codable, Sendable, Equatable, Identifiable {
     public var types: [String]
     public var defaultType: String?
     public var problem: String?
+    /// The draft leaves out the brief and session, which cover other repos too.
+    public var branchOnly: Bool
 
     public var id: String { workspaceRepoId }
     public var needsType: Bool { provider != nil && provider != "github" }
     /// The picker's label, naming the repo and where its tickets go.
     public var label: String { destination.map { "\(repoName) → \($0)" } ?? repoName }
 
-    /// What a draft is written from. The server leaves the brief and the session
-    /// out when the workspace has several repos, since they cover all of them.
-    public static func draftNote(repos: Int) -> String {
-        let source = repos > 1
-            ? "This workspace has several repos, so the draft uses only the chosen repo’s commits and changed files."
+    /// What a draft is written from.
+    public var draftNote: String {
+        let source = branchOnly
+            ? "This work may cover several repos, so the draft uses only the chosen repo’s commits and changed files."
             : "Drafts from this workspace’s brief, commits, changed files and session."
         return "\(source) Check it before you file it."
     }
 
     public init(workspaceRepoId: String, repoName: String, provider: String?, destination: String?,
                 private isPrivate: Bool? = nil, types: [String] = [], defaultType: String? = nil,
-                problem: String? = nil) {
+                problem: String? = nil, branchOnly: Bool = false) {
         self.workspaceRepoId = workspaceRepoId
         self.repoName = repoName
         self.provider = provider
@@ -412,6 +413,7 @@ public struct TicketTarget: Codable, Sendable, Equatable, Identifiable {
         self.types = types
         self.defaultType = defaultType
         self.problem = problem
+        self.branchOnly = branchOnly
     }
 
     /// Who will be able to read the ticket, when that needs saying. The web's

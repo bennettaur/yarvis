@@ -189,6 +189,10 @@ data class AttentionItem(
     val payload: JsonElement? = null,
     val createdAt: String,
     val updatedAt: String,
+    /** The decision model judged it not worth a notification. */
+    val quiet: Boolean = false,
+    /** The decision model is still being asked, so the next copy says whether to notify. */
+    val deciding: Boolean = false,
 ) {
     val target: AttentionNavTarget? get() = AttentionNavTarget.from(navTarget)
 

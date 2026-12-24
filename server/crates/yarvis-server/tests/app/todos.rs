@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
+use yarvis_server::features::tasks::{NewTask, TaskScope, create_task, get_task};
 use yarvis_server::features::todos::*;
 
 use crate::common::features::Api;
@@ -442,4 +443,23 @@ async fn routes_answer_503_while_the_database_isnt_ready() {
         .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "database_unavailable");
+}
+
+#[tokio::test]
+async fn cant_read_change_or_delete_a_task_the_user_owns() {
+    let api = Api::new().await;
+    let task = create_task(api.db(), NewTask::new("the user's", TaskScope::Daily))
+        .await
+        .unwrap();
+    assert!(get_todo(api.db(), task.id).await.unwrap().is_none());
+    assert!(
+        update_todo(api.db(), task.id, status(TodoStatus::Done))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!delete_todo(api.db(), task.id).await.unwrap());
+    assert!(open(&api).await.is_empty());
+    let kept = get_task(api.db(), task.id).await.unwrap().unwrap();
+    assert!(kept.completed_at.is_none());
 }

@@ -236,10 +236,10 @@ Yarvis yet. The doc's list of repos says which ones it cloned and which are
 registered.
 
 Registering happens when you accept the plan. A clone the session made is
-only for reading. Registering clones the repo fresh, from the accepted URL and
-base branch, into a folder that must not exist yet, and records the commit. It
-never adopts a folder the session wrote. A build always works in a registered
-repo's own workspace.
+only for reading. Registering takes the accepted URL, and is refused if the
+folder the clone would go in already exists. The first build clones it, on the
+remote's default branch. A build always works in a registered repo's own
+workspace.
 
 The session's clones are deleted when its workspace is archived, and neither
 they nor the typed URLs go into a config export.
@@ -270,7 +270,7 @@ You can export it as markdown.
   target differs from their text called out, since the rendered page can hide
   those;
 - each repo to register, drafted by the session (clone URL with its owner or
-  organization shown plainly, clone path, base branch, and playbook text such
+  organization shown plainly, and playbook text such
   as `buildAndTest` and `tooling`, shown the same raw way), which you can edit
   or drop;
 - the line to build on;
@@ -291,18 +291,19 @@ This is the boundary between a session you watch and work that runs
 unattended, so a few rules apply to what crosses it:
 
 - **The exact version.** The session keeps running while you review, so the
-  page sends back a hash of the exact plan it showed: the doc, the repo drafts
-  and the line. The server refuses the accept if any of it changed since, and
+  page sends back a hash of the doc and the repo drafts it showed, along with
+  the repos, criteria and line you settled on. The server refuses the accept if any of it changed since, and
   the build run starts from a copy of that version, as the feeder copies a
   ticket's text. A later edit needs a new accept.
-- **Findings stay fenced.** The requirements and criteria reach the build run
-  as your words. The findings quote web pages, other people's tickets and
-  code, so they reach it fenced with a per-request nonce, like ticket text.
+- **The doc stays fenced.** It quotes web pages, other people's tickets and
+  code, so the whole doc reaches the build run fenced with a per-request nonce,
+  like ticket text. The criteria are fenced too, and the planner is told you
+  accepted them.
 - **Repo settings are yours once accepted.** Yarvis follows playbook text as
   your own words (see [Per-repo configuration](#per-repo-configuration)), which
-  is why it is part of what you review. A draft setup script is shown but
-  never saved for you, since it runs unsandboxed in every build workspace: you
-  type it yourself, or leave it empty. Once registered, a repo's skills,
+  is why it is part of what you review. A setup script isn't part of the plan,
+  since it runs unsandboxed in every build workspace: you add it in Settings.
+  Once registered, a repo's skills,
   agents and `CLAUDE.md` load in the build sessions that work on it, and the
   review says so.
 
@@ -318,16 +319,15 @@ Building needs a line and registered repos, and the hand-off fills in what's
 missing instead of failing:
 
 - A repo the doc names that isn't registered is in the plan you accept.
-- With no line to pick, the run goes on the built-in **default** line (see
-  [Lines](#lines)). The session can suggest a line in the plan, and you pick
-  it when you accept.
+- You pick the line when you accept. The built-in **default** line (see
+  [Lines](#lines)) is always there to pick.
 - A registered repo with empty playbook keys still builds. The builder gets
   the doc's findings for that repo, fenced, and asks you when it is stuck.
 
-Work across several repos needs build runs that span repos, which the
-[Wealthsimple line](#wealthsimple-work-environment) needs too. Until those
-exist, the hand-off makes one build run per repo, each with the doc and its
-share of the criteria.
+A plan for several repos becomes one build run with a ticket per repo, each
+with its share of the criteria. One planner checks them all in one planning
+workspace, gate A is passed once, and then each ticket is built, reviewed and
+shipped on its own. A plan has one live run at a time.
 
 ## How a run flows
 
@@ -834,7 +834,9 @@ raw criteria or diff, since the model read text other people wrote.
 ## Tickets and trackers
 
 A run's tickets live in the factory's table, and the engine schedules from
-there. Whether they also become tracker items depends on the line:
+there. As built, a run has one ticket per repo of the plan it came from, or one
+for any other source. Each goes through build, PR review and shipping by itself
+once the run's planning is done. Whether they also become tracker items depends on the line:
 
 - **From a source ticket:** the run's ticket mirrors it, and the PR links back.
   If refine splits it, the new tickets become children of the source ticket.
@@ -860,7 +862,9 @@ breakdown read.
 - **Queue:** items in admission order, with drag to reorder. Line filters, each
   line's in-flight count against its limit, and the orchestrator turn queue.
 - **Board:** one row per run, with stages as columns. Each run's tickets are
-  cards under it, at their own stage. A card shows what it waits on in one
+  cards under it, at their own stage. As built, a run is one card at the stage
+  of its ticket least far along, with its tickets, their stages and their PRs
+  listed on it. A card shows what it waits on in one
   line: "Gate B: you", "PR #41: review from @dana, asked 2h ago", "CI: fixing,
   round 2".
 - **Run page:**
@@ -1068,8 +1072,8 @@ either with the same code plus a WebAuthn wrapper.
    token that can edit the repo's rulesets or environments, which an owner's
    classic `repo` token can.
 
-The server side of steps 2 to 4 and the Action are built. No client can sign
-yet, and the status isn't required until the setup in
+The server side of steps 2 to 4, the Action and the web UI are built. The Mac
+and Android apps can't sign yet, and the status isn't required until the setup in
 [development.md](development.md#signed-approvals) is done.
 
 Factory PRs: one needs a signature only on a repo set to require one
@@ -1583,7 +1587,7 @@ call (see below).
   container clones from it onto the ticket branch.
 - **Out.** When the builder reports done, the engine runs `container exec git
   bundle create - <published>..HEAD` and reads the bundle from stdout. It
-  fetches that into a per-run quarantine bare repo beside the snapshot repo,
+  fetches that into a per-ticket quarantine bare repo beside the snapshot repo,
   with `transfer.fsckObjects` on and `hardened_git_env`. Fetching a bundle
   re-hashes every object, which closes the shared-object-store gap for these
   builders. PR 6's publish path then reads the change from there with
@@ -1638,7 +1642,7 @@ it.
 
 - **Inside, with toolchains in the image.** The builder compiles and runs a
   single test as often as it likes, as on the host. Costs image size and a
-  cold first build per run.
+  cold first build per ticket.
 - **Outside, through an MCP tool** (`run_checks`: run the repo's **Build and
   test** command on the commit the engine last published, under
   `test_sandbox.rs`, and return the output). The builder would have to publish
@@ -1668,11 +1672,14 @@ macOS check.
   changes.
 - **No shared writable caches between runs.** A cargo or Bun cache volume
   shared across runs would let one builder plant something the next one
-  runs. Dependencies come from the image, and the build output is per run.
+  runs. Dependencies come from the image, and the build output is per ticket.
   The Rust cold build is slow on the yarvis repo. If it hurts, the layer can
   build at the base commit too, so `target/` starts warm.
 
 **Lifecycle.**
+
+Each ticket of a run gets its own container. `<runId>` below is the run's id
+for its first ticket, and the ticket's own id for any other.
 
 - **Create** at build start: `container run -d --name yarvis-run-<runId>
   --label yarvis.factory=1 --label yarvis.run=<runId> --label
@@ -1688,6 +1695,7 @@ macOS check.
 - **Crash recovery.** The startup sweep, behind `instance.rs`, lists
   `container ls -a -l yarvis.factory=1`. It removes containers whose run has
   ended or that belong to no run, and leaves those whose run is in flight.
+  "Run" here is the ticket the container was made for.
   For those, the engine restarts the bridge and the session.
 - **A container that's gone** (after a reboot, if they don't survive one) is
   recreated from the last published commit. Unpublished work is lost unless
@@ -1918,26 +1926,55 @@ New tables in the `public` schema:
 - `factory_runs`: `id, line_id, stream_id, title, description, source_kind,
   stage, status (active, done, abandoned, failed), paused_at, config jsonb (the
   line as it was at admission), state jsonb, repo_ids, planning_workspace_id,
-  created_at, updated_at`.
+  created_at, updated_at`. As built, `stage` covers only the planning
+  (`refine`, `criteria_review`, `gate_a`), and `status` is `queued`,
+  `building`, `pr_open` or how the run ended. `repo_id` is the repo the source
+  ticket lives in, or the plan's first. Everything about one PR, its criteria
+  included, is on a ticket. The run's `status` follows its tickets: `building`
+  while any is planned, built or reviewed, then `pr_open` while any ships, and
+  then the worst way one ended (`failed`, then `closed`, `cancelled`,
+  `handed_off`, `merged`).
 - `factory_criteria`: `run_id, key, version, text, acceptance_criteria jsonb,
   status (draft, approved, superseded)`.
 - `factory_tickets`: `run_id, key, repo_id, title, scope, covers, depends_on,
   expected_paths, complexity, status, tracker_ref jsonb, workspace_id, pr_url,
-  ship_stream_id, state jsonb`.
+  ship_stream_id, state jsonb`. As built, each run has one per
+  repo, made when the run is queued, and at most one that counts in a repo,
+  which a unique index holds. The columns are
+  `run_id, position, repo_id, criteria, repo_private, error,
+  notes_read_through, replaced_at, status, status_changed_at, workspace_id, github_identity,
+  builder_isolation, builder_instance, container_seeded_at,
+  container_session_stopped_at, pr_number, pr_url, pr_node_id, pr_branch,
+  published_head_sha, shipped_head_sha, shipped_base_ref, pr_checked_at,
+  pr_ready_at, approval_review_id, approval_sha, approved_at,
+  app_claimed_until, work_stream_id, work_stream_owned, ship_stage,
+  ship_stage_changed_at, created_at, updated_at`. `status` is `waiting` until
+  gate A passes, then `build_queued`, `build`, `pr_review`, `pr_open`, and last
+  `merged`, `closed`, `handed_off`, `failed` or `cancelled`. The run's status
+  is written with it in the same transaction. Building a failed or closed
+  ticket again adds a row at the next `position` and sets `replaced_at` on the
+  old one. The ticket at position 0 names its container, quarantine repo and
+  refs by the run's id, and any other by its own. The planned `key`, `title`,
+  `scope`, `covers`, `depends_on`, `expected_paths`, `complexity` and
+  `tracker_ref` come with breakdown.
 - `factory_checks`: `run_id, ticket_id, key, kind, description, plan`.
 - `factory_steps`: `run_id, ticket_id, role, round, harness, workspace_id,
   session_key, agent_run_id, status, outcome, summary, output jsonb,
-  started_at, finished_at`.
+  started_at, finished_at`. `ticket_id` is null for `refine` and
+  `criteria_review`, which are about the whole run, and set for `build` and
+  `pr_review`. One step can be live per ticket, and one for the run itself.
 - `factory_requests`: `run_id, type, blocks, title, body, options, answer,
   answered_by, answered_via, status, attention_item_id, step_id, created_at,
-  answered_at`.
+  answered_at`. As built it also has a `ticket_id`, null when the request is
+  about the whole run. `factory_pr_reviews` has one too, never null.
 - `factory_evidence`: `step_id, check_id, result, summary, artifacts jsonb`.
 - `factory_shaping_runs`: `id, stream_id, title, pitch, status (active,
   accepted, done, abandoned), workspace_id, doc_versions jsonb (each accepted
   version's text and hash), typed_urls jsonb (for the web fetch hook),
   build_run_ids, created_at, updated_at`.
 - `factory_events`: append-only. `run_id, kind, entity, entity_id, before,
-  after, at`.
+  after, at`. As built it also has a `ticket_id`, null when the event is about
+  the whole run.
 
 Changes to existing tables:
 
@@ -2088,7 +2125,8 @@ Each phase is usable on its own.
    - Shaping runs in a scratch workspace: the session, the web fetch hook, the
      requirements doc on the run page, and accepting the plan, with repo
      registration and the built-in default line. See [Shaping](#shaping).
-   - Build runs that span repos, so a shaped feature can be built as one run.
+   - Build runs that span repos, so a shaped feature can be built as one run
+     with a ticket per repo.
    - Refine with questions, criteria review and run gate A.
    - Breakdown and its review, the check plan and run gate B.
    - Parallel tickets with path overlap, the integration check and run gate C.

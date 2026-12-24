@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { AttentionItem } from "../../lib/attention";
 import type { AgentQuestion, QuestionAnswer } from "../../lib/questions";
+import * as questions from "../../lib/questions";
 import { mountForInteraction, waitFor } from "../../test/render";
+import QuestionDialog from "./QuestionDialog";
 
 const QUESTION: AgentQuestion = {
   id: "q1",
@@ -50,19 +52,21 @@ function settleSet(id: string) {
   waiting = waiting.filter((q) => q.id !== id);
 }
 
-mock.module("../../lib/questions", () => ({
-  questionsForItem: async () => waiting,
-  answerQuestion: async (id: string, answers: QuestionAnswer[]) => {
+const spies = [
+  spyOn(questions, "questionsForItem").mockImplementation(async () => waiting),
+  spyOn(questions, "answerQuestion").mockImplementation(async (id, answers) => {
     settleSet(id);
     answered.push({ id, answers });
-  },
-  declineQuestion: async (id: string) => {
+  }),
+  spyOn(questions, "declineQuestion").mockImplementation(async (id) => {
     settleSet(id);
     declined.push(id);
-  },
-}));
+  }),
+];
 
-const QuestionDialog = (await import("./QuestionDialog")).default;
+afterAll(() => {
+  for (const spy of spies) spy.mockRestore();
+});
 
 const ITEM: AttentionItem = {
   id: "a1",

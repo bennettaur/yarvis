@@ -21,6 +21,7 @@ const github: TicketTarget = {
   types: [],
   defaultType: null,
   problem: null,
+  branchOnly: false,
 };
 const jira: TicketTarget = {
   ...github,
@@ -218,7 +219,7 @@ describe("NewTicketTab", () => {
   it("says what the draft is written from, which is less with several repos", async () => {
     const one = await openTab();
     expect(one.host.textContent).toContain("brief, commits, changed files and session");
-    targets = [github, jira];
+    targets = [github, jira].map((t) => ({ ...t, branchOnly: true }));
     const several = await openTab();
     expect(several.host.textContent).toContain(
       "uses only the chosen repo’s commits and changed files",

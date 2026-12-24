@@ -115,6 +115,7 @@ impl HeldSecrets {
     pub async fn read(state: &AppState, run: &FactoryRun) -> Result<Self, String> {
         let tokens = &state.session_tokens;
         let session = run
+            .ticket
             .workspace_id
             .map(|ws| session_token(&tokens.signing_key, &agent_session_key(ws)));
         let mut held = Self::read_shared(state).await?;

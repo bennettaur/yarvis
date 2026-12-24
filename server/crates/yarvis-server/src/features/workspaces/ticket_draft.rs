@@ -211,6 +211,8 @@ struct TicketTarget {
     default_type: Option<String>,
     /// Why nothing can be filed here.
     problem: Option<String>,
+    /// The draft leaves out the brief and the session: see [`covers_other_repos`].
+    branch_only: bool,
 }
 
 async fn load_workspace(state: &AppState, raw_id: &str) -> ApiResult<WorkspaceDetail> {
@@ -233,9 +235,12 @@ async fn targets_route(
 ) -> ApiResult<Json<Vec<TicketTarget>>> {
     let detail = load_workspace(&state, &id).await?;
     let creds = TrackerCredentials::read(&state).await?;
-    Ok(Json(
-        join_all(detail.repos.iter().map(|r| target_for(&state, &creds, r))).await,
-    ))
+    let branch_only = covers_other_repos(&state, &detail).await?;
+    let mut targets = join_all(detail.repos.iter().map(|r| target_for(&state, &creds, r))).await;
+    for target in &mut targets {
+        target.branch_only = branch_only;
+    }
+    Ok(Json(targets))
 }
 
 async fn target_for(
@@ -252,6 +257,7 @@ async fn target_for(
         types: Vec::new(),
         default_type: None,
         problem: None,
+        branch_only: false,
     };
     let destination = match Destination::of(&repo.repo) {
         Ok(destination) => destination,
@@ -331,10 +337,11 @@ async fn draft_route(
     let held = HeldSecrets::read_shared(&state)
         .await
         .map_err(ApiError::internal)?;
-    let material = draft_material(&state, &detail, repo, &held)
+    let branch_only = covers_other_repos(&state, &detail).await?;
+    let material = draft_material(&state, &detail, repo, branch_only, &held)
         .await
         .ok_or_else(|| {
-            ApiError::bad_request(if covers_several_repos(&detail) {
+            ApiError::bad_request(if branch_only {
                 "there's nothing to draft from yet: no commits or changed files in this repo"
             } else {
                 "there's nothing to draft from yet: no brief, commits, changed files or session"
@@ -356,33 +363,51 @@ async fn draft_route(
         .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "the model returned no draft"))
 }
 
-fn covers_several_repos(detail: &WorkspaceDetail) -> bool {
-    detail.repos.len() > 1
+/// Whether the workspace's name, brief and session can describe work in repos
+/// other than the one a ticket is for. True with several repos, and for a
+/// factory run that builds a plan for several: each repo gets a workspace of
+/// its own, but they share the plan's title and requirements.
+async fn covers_other_repos(state: &AppState, detail: &WorkspaceDetail) -> ApiResult<bool> {
+    if detail.repos.len() > 1 {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM factory_runs f
+             WHERE (f.shaping_run_id IS NOT NULL
+                    OR (SELECT count(*) FROM factory_tickets t WHERE t.run_id = f.id) > 1)
+               AND (f.planning_workspace_id = $1
+                    OR EXISTS (SELECT 1 FROM factory_tickets t
+                               WHERE t.run_id = f.id AND t.workspace_id = $1)))",
+    )
+    .bind(detail.workspace.id)
+    .fetch_one(state.db.pool()?)
+    .await?)
 }
 
 /// What the workspace knows about the work, with secrets masked. A source that
 /// can't be read is left out; `None` when there are none.
 ///
-/// The workspace's name, brief and recap cover every repo in it. With several
-/// repos they never reach the model, since a ticket in a public repo could
-/// then mention a private one's work.
+/// With `branch_only` the workspace's name, brief and recap never reach the
+/// model, since a ticket in a public repo could then mention a private one's
+/// work.
 async fn draft_material(
     state: &AppState,
     detail: &WorkspaceDetail,
     repo: &WorkspaceRepoDetail,
+    branch_only: bool,
     held: &HeldSecrets,
 ) -> Option<String> {
-    let several = covers_several_repos(detail);
     let (brief, (commits, files), recap) = tokio::join!(
         async {
-            if several {
+            if branch_only {
                 return None;
             }
             read_brief(detail).await
         },
         read_branch(state, repo.row.id),
         async {
-            if several {
+            if branch_only {
                 return None;
             }
             read_recap(state, detail).await
@@ -406,7 +431,7 @@ async fn draft_material(
         return None;
     }
     let mut heading = format!("Repo: {}", repo.repo.name);
-    if !several {
+    if !branch_only {
         heading = format!("Workspace: {}\n{heading}", detail.workspace.name);
     }
     let heading = held.mask(&heading);

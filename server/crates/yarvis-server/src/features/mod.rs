@@ -39,6 +39,7 @@ pub mod logs;
 pub mod mcp;
 pub mod mcp_server;
 pub mod memory;
+pub mod offload;
 pub mod omni;
 pub mod pr;
 pub mod projects;
@@ -104,7 +105,9 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/azure-boards", azure_boards::router())
         .nest("/chat", chat::router())
         .nest("/decision-playground", agents::decision_playground_router())
+        .nest("/decision-records", agents::decision_records_router())
         .nest("/factory", factory::router())
+        .nest("/offload", offload::router())
         .nest("/github", github::router())
         .nest("/github-auth", github::auth_router())
         .nest("/heads-down", heads_down::routes::router())
@@ -152,6 +155,7 @@ pub fn session_router(state: &AppState) -> Router<AppState> {
         .nest("/agent-session", workspaces::agent_session_ingest::router())
         .nest("/channel", channel::router())
         .nest("/github-read", factory::gh_read::route::router())
+        .nest("/shaping", factory::shaping::web_fetch::router())
         .fallback(|| async { axum::http::StatusCode::NOT_FOUND })
         .layer(axum::middleware::from_extractor_with_state::<
             attention::ingest::IngestToken,

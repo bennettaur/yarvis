@@ -98,52 +98,6 @@ public enum RecapRange: String, Sendable {
     case day, week
 }
 
-// MARK: - Agent todos (the server's todos routes)
-
-/// The statuses an agent todo can have, with the web's labels.
-public enum TodoStatus: String, Decodable, Sendable, CaseIterable {
-    case pending
-    case inProgress = "in_progress"
-    case blocked, done
-    case wontDo = "wont_do"
-
-    public var label: String {
-        switch self {
-        case .pending: return "Pending"
-        case .inProgress: return "In progress"
-        case .blocked: return "Blocked"
-        case .done: return "Done"
-        case .wontDo: return "Won't do"
-        }
-    }
-
-    public static let open: [TodoStatus] = [.pending, .inProgress, .blocked]
-    public static let closed: [TodoStatus] = [.done, .wontDo]
-
-    public var isClosed: Bool { Self.closed.contains(self) }
-}
-
-public struct TodoNote: Decodable, Sendable, Equatable {
-    public var at: String
-    public var text: String
-}
-
-/// Something the assistant has taken on, as opposed to the user's own tasks.
-public struct AgentTodo: Decodable, Sendable, Identifiable, Equatable {
-    public var id: String
-    public var title: String
-    public var details: String?
-    public var status: TodoStatus
-    /// `urgent`, `high`, `medium` or `low`.
-    public var priority: String
-    public var dueAt: String?
-    /// Its progress log, oldest first.
-    public var notes: [TodoNote]
-
-    /// The last three notes, which the row shows: they say what a blocked todo waits on.
-    public var recentNotes: [TodoNote] { Array(notes.suffix(3)) }
-}
-
 // MARK: - Projects (the server's projects routes)
 
 public enum ProjectStatus: String, Codable, Sendable, CaseIterable, Identifiable {
@@ -252,6 +206,67 @@ public func eventDomain(_ type: String) -> String {
 /// The domains in a type list, sorted, for the filter.
 public func eventDomains(_ types: [String]) -> [String] {
     Array(Set(types.map(eventDomain))).sorted()
+}
+
+/// The activity log's date and time filter, as the web's `eventRange.ts`. A nil
+/// end is no bound, and both ends include the whole of the minute they name.
+public struct EventRange: Equatable, Sendable {
+    public var from: Date?
+    public var to: Date?
+
+    public init(from: Date? = nil, to: Date? = nil) {
+        self.from = from
+        self.to = to
+    }
+
+    /// What an unset end starts as: today's edge, unless the other end is on a
+    /// day that would make that a reversed range.
+    public func starting(now: Date = Date(), calendar: Calendar = .current) -> Date {
+        calendar.startOfDay(for: min(now, to ?? now))
+    }
+
+    public func ending(now: Date = Date(), calendar: Calendar = .current) -> Date {
+        let day = calendar.startOfDay(for: max(now, from ?? now))
+        let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day
+        return next.addingTimeInterval(-60)
+    }
+
+    public static let reversedMessage = "The end of the range is before its start."
+
+    public var isReversed: Bool {
+        guard let from, let to else { return false }
+        return Self.minute(to) < Self.minute(from)
+    }
+
+    /// The server takes `since` inclusive.
+    public var since: String? { from.map { Self.minute($0).ISO8601Format() } }
+
+    /// The server leaves `before` itself out, so it is the minute after `to`.
+    public var before: String? { to.map { Self.minute($0).addingTimeInterval(60).ISO8601Format() } }
+
+    private static func minute(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: (date.timeIntervalSince1970 / 60).rounded(.down) * 60)
+    }
+}
+
+public enum EventQuickRange: String, CaseIterable, Sendable {
+    case today = "Today"
+    case yesterday = "Yesterday"
+    case week = "Last 7 days"
+
+    /// Whole days, ending today or yesterday. "Last 7 days" counts today as one.
+    public func range(now: Date = Date(), calendar: Calendar = .current) -> EventRange {
+        let today = calendar.startOfDay(for: now)
+        // Calendar days, not 24-hour steps, so a clock change doesn't move an edge.
+        func day(_ offset: Int) -> Date { calendar.date(byAdding: .day, value: offset, to: today) ?? today }
+        let first = switch self {
+        case .today: 0
+        case .yesterday: -1
+        case .week: -6
+        }
+        let midnightAfterLast = day(self == .yesterday ? 0 : 1)
+        return EventRange(from: day(first), to: midnightAfterLast.addingTimeInterval(-60))
+    }
 }
 
 /// The pager's `1–50 of 120`, or `no events`.

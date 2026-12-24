@@ -22,10 +22,13 @@ import McpEndpointSection from "./McpEndpointSection";
 import McpServerSection from "./McpServerSection";
 import ModelCatalogSection from "./ModelCatalogSection";
 import MutationTestingSection from "./MutationTestingSection";
+import OffloadSection from "./OffloadSection";
 import PrModelSection from "./PrModelSection";
 import PrReviewSection from "./PrReviewSection";
 import ReposSection from "./ReposSection";
+import ReviewPrepSection from "./ReviewPrepSection";
 import SecretBackendSection from "./SecretBackendSection";
+import SecurityKeysSection from "./SecurityKeysSection";
 import SpecialistSection from "./SpecialistSection";
 import TelegramSection from "./TelegramSection";
 import TerminalSection from "./TerminalSection";
@@ -104,6 +107,7 @@ export default function SettingsPanel({
         <div className="space-y-5">
           <ChatBudgetSection />
           <ComplexityModelSection />
+          <OffloadSection />
           <SpecialistSection />
           <JobsSection />
           <KeepAwakeSettings />
@@ -113,6 +117,7 @@ export default function SettingsPanel({
         <div className="space-y-5">
           <PrReviewSection />
           <PrModelSection />
+          <ReviewPrepSection />
           <MutationTestingSection />
         </div>
       )}
@@ -125,6 +130,7 @@ export default function SettingsPanel({
           <ApprovalsList />
           <AccountSection />
           <DevicesSection />
+          <SecurityKeysSection />
         </div>
       )}
       {active === "appearance" && <AppearanceSection />}

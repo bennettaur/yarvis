@@ -48,6 +48,38 @@ private let specialistJSON = #"{"name":"pm","description":"d","kind":"task","pro
         #expect(result.availableProjectDirs == [.init(dir: "-x", path: nil), .init(dir: "-y", path: "/y")])
     }
 
+    @Test func savesTheOffloadConfigWithPut() async throws {
+        let body = #"{"maxConcurrent":2,"timeoutMinutes":30,"yarvisTier":"medium"}"#
+        let (c, id) = client(200, body)
+        let config = OffloadConfig(maxConcurrent: 2, timeoutMinutes: 30, yarvisTier: "medium")
+        #expect(try await c.saveOffloadConfig(config) == config)
+        let r = try sent(id)
+        #expect(r.method == "PUT" && r.path == "/api/sidecar/api/offload/config")
+        #expect(r.body == .object(["maxConcurrent": .number(2), "timeoutMinutes": .number(30), "yarvisTier": .string("medium")]))
+    }
+
+    @Test func readsTheOffloadConfig() async throws {
+        let (c, id) = client(200, #"{"maxConcurrent":3,"timeoutMinutes":45,"yarvisTier":"low"}"#)
+        let config = try await c.offloadConfig()
+        #expect(config == OffloadConfig(maxConcurrent: 3, timeoutMinutes: 45, yarvisTier: "low"))
+        let r = try sent(id)
+        #expect(r.method == "GET" && r.path == "/api/sidecar/api/offload/config")
+    }
+
+    @Test func savesTheOffloadHarnessAndLeavesItOutForTheBuiltInAgent() async throws {
+        let body = #"{"maxConcurrent":1,"timeoutMinutes":15,"yarvisTier":"max","harness":"qwen"}"#
+        let (c, id) = client(200, body)
+        let config = OffloadConfig(maxConcurrent: 1, timeoutMinutes: 15, yarvisTier: "max", harness: "qwen")
+        #expect(try await c.saveOffloadConfig(config) == config)
+        #expect(try sent(id).body == .object(["maxConcurrent": .number(1), "timeoutMinutes": .number(15), "yarvisTier": .string("max"), "harness": .string("qwen")]))
+    }
+
+    @Test func readsTheOffloadHarnesses() async throws {
+        let (c, id) = client(200, #"{"harnesses":[{"id":"claude","name":"Claude Code","kind":"claude-code"}]}"#)
+        #expect(try await c.offloadHarnesses() == [OffloadHarness(id: "claude", name: "Claude Code", kind: "claude-code")])
+        #expect(try sent(id).path == "/api/sidecar/api/offload/harnesses")
+    }
+
     @Test func clearingAComplexityTierSendsNull() async throws {
         let (c, id) = client(200, #"{"low":null}"#)
         let saved = try await c.saveComplexityModel(tier: "low", nil)
@@ -125,6 +157,23 @@ private let specialistJSON = #"{"name":"pm","description":"d","kind":"task","pro
         #expect(cleared.maxBudgetUsd == 3 && cleared.harness == nil)
         #expect(cleared.harnessModels == ["oc": ["opus": "a/b"]])
         #expect(VerificationRunConfigPatch().applied(to: config) == config)
+    }
+
+    @Test func theSecondOpinionSavesOnlyTheFieldChanged() async throws {
+        let saved = #"{"maxBudgetUsd":2,"harnesses":[],"secondOpinion":{"enabled":true,"harness":"oc"},"secondOpinionSameModel":["risk","malice"]}"#
+        let (c, id) = client(200, saved)
+        let config = try await c.saveVerificationRunConfig(VerificationRunConfigPatch(secondOpinionEnabled: true))
+        #expect(try sent(id).body == .object(["secondOpinion": .object(["enabled": .bool(true)])]))
+        #expect(config.secondOpinion == SecondOpinionConfig(enabled: true, harness: "oc"))
+        #expect(secondOpinionSameModelText(config.secondOpinionSameModel ?? [])
+            == "Same model as Risk, Malicious intent, so it may share their blind spots.")
+        #expect(secondOpinionSameModelText([]) == nil)
+
+        let (c2, id2) = client(200, saved)
+        let back = VerificationRunConfigPatch(secondOpinionHarness: .some(nil))
+        _ = try await c2.saveVerificationRunConfig(back)
+        #expect(try sent(id2).body == .object(["secondOpinion": .object(["harness": .null])]))
+        #expect(back.applied(to: config).secondOpinion == SecondOpinionConfig(enabled: true, harness: nil))
     }
 }
 

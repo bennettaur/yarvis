@@ -124,7 +124,8 @@ Native:
   tab, Cmd-W closes one, Ctrl-Tab / Ctrl-Shift-Tab switch, and Cmd-L focuses
   the composer. Tabs drag to reorder and have Close and Close Others in
   their menu. The Chats sidebar collapses, resizes, searches titles, and has
-  Open, Close Tab and Copy Title in each row's menu. A thread shows a
+  Open, Close Tab, Copy Title and Delete in each row's menu. Chats idle for
+  two weeks sit in a closed Older section. A thread shows a
   loading state while it opens and the web's hint when it's empty.
   Return sends and Shift-Return adds a line; a message sent during a reply
   is queued, and the queue waits after a turn fails or is stopped. Stop
@@ -215,16 +216,22 @@ Native:
   to comment on a range; a markdown file has Diff and Preview) or in an
   editor (Cmd-S saves) that won't overwrite
   a change made since it loaded. New workspaces are created with repos and
-  branches. Lists are polled only while the page is on screen. A linked
+  branches. Dragging a tab (Terminals, a file, a diff, a setup log or a run)
+  onto a half of the content shows two at once, side by side or, with Option
+  held, top and bottom; Side by side (Cmd-\) does it from the keyboard. The
+  split lasts for the visit, as the open files do, where the web remembers
+  it. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
-  week. Open tasks show under Overdue, Today, Upcoming or This week
-  with a date chip. The circle completes a task. Hovering a task, or
+  week. Mine, Yarvis and All choose whose tasks show. Your open tasks
+  show under Overdue, Today, Upcoming, This week or From coding agents
+  with a date chip, and Done lists the recent ones, where the check
+  reopens one. The circle completes a task. Hovering a task, or
   tabbing to its actions, shows Create workspace and Start work, which
   open the New workspace form for it (Start work also starts the agent
-  on the task once the workspace is ready), and Delete, which deletes
-  at once with no confirmation. Right-click a task for the same
-  actions. "Today" is the UTC day, as on the web.
+  on the task once the workspace is ready), and Delete, which asks
+  first for one of Yarvis's tasks and deletes yours at once. Right-click a
+  task for the same actions. "Today" is the UTC day, as on the web.
 - **PRs.** My PRs, Needs review, Reviewing (GitHub only) and saved
   Filters for GitHub or Azure DevOps, with a toggle when both are set up
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
@@ -272,7 +279,9 @@ Native:
     with the agent's re-review summary, Guided review with its flow
     graph, Story, Verification with the decision panel and Copy as
     Markdown, Flow diagram, Mutation testing, Ask Claude (one read-only
-    session per workspace), and per-file diffs, files and commits.
+    session per workspace), the connected workspace's own agent session
+    (Workspace session in the PR bar), and per-file diffs, files and
+    commits.
   - Diffs and files are native views, split or unified, with syntax
     highlighting. Lines wrap at the window's width, and unchanged
     stretches fold (Show 20 more, Show all, or Whole file). Hover a line
@@ -313,15 +322,14 @@ Native:
   remembers the last repos per project on this Mac. Not here: the
   Omni chat context the web page reports, and opening an issue from
   the attention bar's In progress list.
-- **Memory.** The web's five tabs. Memories has the Today and This week
+- **Memory.** The web's four tabs. Memories has the Today and This week
   recaps (summarized with the chat's last model pick), quick notes,
   ingesting a URL or pasted text, and the list with a kind filter,
   search, paging and delete (which asks first). Activity pages through the event log with
-  a domain filter and search, and marks events not yet summarized.
-  Agent todos can be marked done or deleted (with a confirm), Artifacts
-  can be read, deleted one at a time or several at once (each with a
-  confirm), and opened
-  beside the chat, and Projects shows each project's tickets and open
+  a domain filter, search and a From and To date range (with Today,
+  Yesterday and Last 7 days), and marks events not yet summarized.
+  Artifacts can be read, deleted one at a time or several at once (each
+  with a confirm), and opened beside the chat, and Projects shows each project's tickets and open
   tasks, with its status and Done on a ticket. An event's payload line
   lists its keys in sorted order, not the server's.
 - **Calendar.** Agenda, week, month and day views of the connected
@@ -373,12 +381,15 @@ Native:
   run on. Needs you lists the pass's
   questions (answer from the options or in your own words) and approvals
   (approve, deny, or always allow an MCP tool in heads-down mode), above
-  four tabs, as on the web:
+  five tabs, as on the web:
   - Overview: what was approved on its own, the work streams (pause,
-    done, drop), the live pass and the latest three passes (Show N
+    done, drop, comment on one), the live pass and the latest three passes (Show N
     earlier passes opens History), messages to the agent, and the review
     stream: the PRs review prep holds a slot for, with their state and
     risk, and the backlog behind them.
+  - Conversation: what you and Yarvis said across the run's passes, its
+    questions and your answers, tool calls folded to a count, and a box
+    to reply.
   - Routines: what the next pass runs and why the rest wait, each
     routine's cadence, status, tools, settings and instructions, Turn
     on / Turn off, Add routine, Delete file for your own, and Reload
@@ -395,8 +406,9 @@ Native:
   sheets ignore clicks and Escape for a moment, and Return answers
   neither.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
-  port, Use for voice, the models with Download, and the server output,
-  read again every 2 seconds while it starts or a model downloads. When
+  port, Start automatically with its notice, Use for voice, the models with Download, and the server output,
+    read again every 2 seconds while it starts, a model downloads, or it
+  runs with automatic start on. When
   a status check fails, the server's state shows as Unknown with the
   error, not the last state read. The voices and studio show a spinner
   while the voice settings load, and the error with Retry if they
@@ -419,7 +431,13 @@ Native:
   traffic, A shows the intensity slider, 1 to 8 fire test events, H hides
   the HUD and F makes the window full screen. Leaving the page stops the
   field and the music. macOS's Reduce motion drops the flashes, glitches
-  and inverted frames.
+  and inverted frames. Questions, permission prompts, heads-down questions
+  and approvals, and tool calls waiting in the Chat page's tabs show as
+  prompts over the field, as on the web, instead of as pop-ups in
+  the window; macOS notifications still appear. Tab
+  reaches a prompt's buttons only with Keyboard navigation on in System
+  Settings; otherwise it reaches its text fields. A tool call waiting in the
+  Omni Chat panel isn't shown there.
 - **Dashboard.** The server's health, whether the database is reachable,
   and which provider keys are set, read every 5 seconds while it shows,
   with a spinner until the first read answers.
@@ -433,7 +451,8 @@ Native:
   - LLM Providers: the model catalogue (capability tags, the per-model
     summarize threshold, reset to the built-in list) and custom
     providers with their API key and header values.
-  - Tools & MCP: the decision model, its features and playground; MCP
+  - Tools & MCP: the decision model, its features, what it decided beside what
+    happened, and its playground; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
@@ -444,8 +463,9 @@ Native:
   - PR review: the "Needs review" search and its presets, the
     "Reviewing" lookback, the review models (guided review, line
     questions, the verification report's budget, harness, per-tier
-    OpenCode or Pi models and per-check model and effort, and the
-    "What's changed" summary), and mutation testing.
+    OpenCode or Pi models and per-check model and effort, the second
+    opinion, and the "What's changed" summary), how many PRs review prep
+    keeps ready, and mutation testing.
   - Voice: the microphone, kept on this Mac, with Test microphone; the
     speech-to-text and text-to-speech backends, models,
     language and voice, the reference clip, extra request fields, the
@@ -490,7 +510,7 @@ Native:
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
   workspace or terminal pane it names, a PR, an issue, or the web UI. New
   items and approvals post a macOS notification from the wrapped app, one
-  thread per workspace. Clicking one opens its item, waiting for the list
+  thread per workspace, except items the decision model kept quiet. Clicking one opens its item, waiting for the list
   when the click launched the app; an approval's has Approve (which needs
   the Mac unlocked) and Deny, which answer only while it's still pending.
   While the bar is collapsed, a new item or approval also shows
@@ -499,7 +519,7 @@ Native:
   approval's opens the bar to answer it.
   Sign-out takes them all back; a notification is taken back once its item is answered
   anywhere, and a reconnect doesn't repeat one. Telegram unlocks, failed
-  codes and lockouts post one too, as on the web.
+  codes, lockouts and `/tailscale` requests post one too, as on the web.
 - **Answer sheet.** As on the web, it scrolls when a question is long, walks
   a session's waiting question sets one at a time ("N waiting"), enables
   Send answers only once every question is answered, warns against typing

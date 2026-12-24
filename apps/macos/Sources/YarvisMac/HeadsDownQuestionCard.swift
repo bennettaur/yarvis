@@ -8,6 +8,8 @@ import YarvisClient
 struct HeadsDownQuestionCard: View {
     let model: HeadsDownModel
     let question: HeadsDownQuestion
+    /// Called as an answer is sent, before it is known to have arrived.
+    var onSending: () -> Void = {}
     let onAnswered: () -> Void
     @State private var answerText = ""
     @State private var directions = ""
@@ -106,6 +108,7 @@ struct HeadsDownQuestionCard: View {
     private func run(_ action: @escaping @Sendable (YarvisClient) async throws -> Void) {
         busy = true
         error = nil
+        onSending()
         let client = model.client
         Task {
             defer { busy = false }

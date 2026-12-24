@@ -115,6 +115,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/factory/containers", Methods::Writes, Scope::Admin),
     // Spends the user's GitHub token on a lookup only the line editor needs.
     ("/api/factory/github-user-id", Methods::All, Scope::Admin),
+    ("/api/offload/config", Methods::Writes, Scope::Admin),
     ("/api/voice/config", Methods::Writes, Scope::Admin),
     ("/api/voice/server", Methods::Writes, Scope::Admin),
     ("/api/jobs/config", Methods::Writes, Scope::Admin),
@@ -125,6 +126,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
         Scope::Admin,
     ),
     ("/api/heads-down/config", Methods::Writes, Scope::Admin),
+    ("/api/review-prep/config", Methods::Writes, Scope::Admin),
     (
         "/api/heads-down/allowed-tools",
         Methods::Writes,
@@ -135,6 +137,12 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/specialists", Methods::Writes, Scope::Admin),
     // Repo playbooks reach unattended factory builders unfenced, so writes stay admin.
     ("/api/repos", Methods::Writes, Scope::Admin),
+    // Accepting a plan registers repos with their playbooks and approves criteria.
+    (
+        "/api/factory/shaping/*/accept",
+        Methods::Writes,
+        Scope::Admin,
+    ),
     // Deletes build folders. Only caches of finished workspaces, but still
     // the one route that removes files in bulk.
     ("/api/workspaces/disk", Methods::Writes, Scope::Admin),
@@ -420,12 +428,14 @@ mod tests {
             (Method::POST, "/api/github-auth/device"),
             (Method::PUT, "/api/github/config"),
             (Method::POST, "/api/repos"),
+            (Method::POST, "/api/factory/shaping/abc/accept"),
             (Method::POST, "/api/jobs/agent-jobs"),
             (Method::PUT, "/api/heads-down/allowed-tools/x"),
             (Method::POST, "/api/voice/server/start"),
             (Method::GET, "/api/mcp-endpoint/connection"),
             (Method::GET, "/api/calendar/auth-url"),
             (Method::PUT, "/api/revert-investigations/settings"),
+            (Method::PATCH, "/api/review-prep/config"),
             (Method::PUT, "/api/factory/config"),
         ] {
             assert_eq!(
@@ -507,6 +517,7 @@ mod tests {
             (Method::POST, "/api/pr/resolve-conflicts"),
             (Method::POST, "/api/issues/github/start-work"),
             (Method::POST, "/api/heads-down/messages"),
+            (Method::DELETE, "/api/heads-down/messages/m1"),
         ] {
             assert_eq!(required_scope(&method, path), Scope::Chat, "{path}");
         }

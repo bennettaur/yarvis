@@ -212,10 +212,13 @@ impl FindingList {
 /// The first list here to report a problem keeps it. Malicious intent comes
 /// first, so a planted backdoor is never filed as a plain bug. Then bugs,
 /// whose text carries the trigger and the fix, then unfinished work, then the
-/// remaining checks in report order. Risk concerns come last: the verdict
+/// remaining checks in report order. The second opinion comes after them, so
+/// what it repeats shows beside the original, but before improvements, which
+/// never hold the PR. It keeps nobody else's copy (see [`dedupe_findings`]).
+/// Risk concerns come last: the verdict
 /// counts findings and unfinished work by severity but not concerns, so a
 /// finding folded into a concern would stop holding the PR.
-const KEEP_ORDER: [FindingList; 13] = [
+const KEEP_ORDER: [FindingList; 14] = [
     FindingList::Check(ReportSection::Malice),
     FindingList::Check(ReportSection::Bugs),
     FindingList::Gaps,
@@ -227,6 +230,7 @@ const KEEP_ORDER: [FindingList; 13] = [
     FindingList::Check(ReportSection::Quality),
     FindingList::Check(ReportSection::RepoVerify),
     FindingList::Check(ReportSection::PlaybookVerify),
+    FindingList::Check(ReportSection::SecondOpinion),
     FindingList::Check(ReportSection::Improvements),
     FindingList::Concerns,
 ];
@@ -244,7 +248,9 @@ pub fn is_unmet_claim(status: &str) -> bool {
 /// `alsoIn` and takes the most severe of their severities, so dropping a copy
 /// never hides how serious the problem is. Findings without a path and line
 /// are never treated as duplicates, and a list's own findings are left alone,
-/// since one agent wrote them all.
+/// since one agent wrote them all. Nothing folds into the second opinion's
+/// findings: it was given the others' titles and lines, so text in the PR could
+/// steer it into a copy that replaces a real concern with a softer one.
 ///
 /// A claim the code doesn't fully meet is a verdict, not a finding, so it
 /// stays. When a finding in the same file says the same thing, the claim names
@@ -293,11 +299,9 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
                         path: path.to_string(),
                         line,
                     });
-                    note_duplicate(
-                        &mut kept_items[earlier.item_at],
-                        finding_list,
-                        severity_rank(&item),
-                    );
+                    let kept_item = &mut kept_items[earlier.item_at];
+                    note_duplicate(kept_item, finding_list, severity_rank(&item));
+                    carry_opinion(kept_item, &item);
                     folded.push((*kept_in, item));
                     continue;
                 }
@@ -312,7 +316,9 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
             remaining.push(item);
         }
         lists[list_at].1 = remaining;
-        kept.extend(kept_here);
+        if finding_list != FindingList::Check(ReportSection::SecondOpinion) {
+            kept.extend(kept_here);
+        }
     }
 
     let mut result = Report::new();
@@ -381,12 +387,23 @@ fn note_duplicate(kept: &mut Value, list: FindingList, severity: Severity) {
     }
 }
 
+/// Keeps the second opinion's verdict on a dropped copy, unless the kept one has its own.
+fn carry_opinion(kept: &mut Value, dropped: &Value) {
+    if let Some(opinion) = dropped.get("secondOpinion")
+        && let Some(kept) = kept.as_object_mut()
+    {
+        kept.entry("secondOpinion")
+            .or_insert_with(|| opinion.clone());
+    }
+}
+
 /// Sets `coveredBy` on an unmet claim to the first list holding a finding in
 /// the same file with a similar title. A copy dropped as a duplicate counts
 /// too, under the list its problem is kept in. The finding must be at least
 /// as severe as the claim is drafted (medium for partial, high otherwise) and
 /// not a follow-up idea, so skipping the claim's own draft never softens what
-/// the reviewer is shown. One a stored answer carries is dropped first, since
+/// the reviewer is shown. The second opinion's findings don't count either: they
+/// may only add to the report. One a stored answer carries is dropped first, since
 /// the finding it named may since have moved or gone.
 fn mark_covered_claim(
     claim: &mut Value,
@@ -413,8 +430,10 @@ fn mark_covered_claim(
         .flat_map(|(list, items)| items.iter().map(move |f| (*list, f)))
         .chain(folded.iter().map(|(list, f)| (*list, f)));
     let covering = candidates.into_iter().find(|(list, f)| {
-        *list != FindingList::Check(ReportSection::Improvements)
-            && severity_rank(f) <= weight
+        !matches!(
+            list,
+            FindingList::Check(ReportSection::Improvements | ReportSection::SecondOpinion)
+        ) && severity_rank(f) <= weight
             && str_field(f, "path") == Some(path)
             && similar_titles(str_field(f, "title").unwrap_or_default(), text)
     });
@@ -788,6 +807,7 @@ fn section_fields(
         S::Risk => risk_report(parse(name, value)?),
         S::RepoVerify => to_value(parse::<RepoCheckAnswer>(name, value)?),
         S::PlaybookVerify => to_value(parse::<InstructedCheckAnswer>(name, value)?),
+        S::SecondOpinion => to_value(parse::<SecondOpinionAnswer>(name, value)?),
         S::Approach => to_value(parse::<Approach>(name, value)?),
         S::Flow => to_value(parse::<Flow>(name, value)?),
         S::Malice
@@ -837,6 +857,9 @@ fn relative_report_paths(report: &mut Report, limits: &ReportLimits) {
                 .and_then(|c| c.get_mut("findings")),
             limits,
         );
+    }
+    if let Some(second) = report.get_mut(ReportSection::SecondOpinion.as_str()) {
+        relative_paths(second.get_mut("verdicts"), limits);
     }
     if let Some(claims) = report.get_mut("claims") {
         relative_paths(claims.get_mut("items"), limits);
@@ -899,6 +922,7 @@ pub fn check_section_answer(section: ReportSection, answer: &Value) -> Result<()
         S::Risk => parse::<RiskInput>(name, answer).map(drop),
         S::RepoVerify => parse::<RepoCheckAnswer>(name, answer).map(drop),
         S::PlaybookVerify => parse::<InstructedCheckAnswer>(name, answer).map(drop),
+        S::SecondOpinion => parse::<SecondOpinionAnswer>(name, answer).map(drop),
         S::Approach => parse::<ApproachAnswer>(name, answer).map(drop),
         S::Flow => parse::<Flow>(name, answer).map(drop),
         S::Malice
@@ -942,6 +966,7 @@ fn field_schema(section: ReportSection) -> Value {
         S::Risk => schema_of::<RiskInput>(),
         S::RepoVerify => schema_of::<RepoCheckAnswer>(),
         S::PlaybookVerify => schema_of::<InstructedCheckAnswer>(),
+        S::SecondOpinion => schema_of::<SecondOpinionAnswer>(),
         S::Approach => schema_of::<Approach>(),
         S::Flow => schema_of::<Flow>(),
         _ => schema_of::<CheckAnswer>(),
@@ -1142,10 +1167,13 @@ fn combine_risk(answers: &[Value], fell_back: &[bool]) -> Value {
 
 /// The sections that run one process per reading group; the rest run one for
 /// the whole PR. A repo or playbook check follows its instructions over the
-/// whole change, so it isn't split.
+/// whole change, and the second opinion judges findings from all of it, so
+/// they aren't split.
 pub fn is_grouped(section: ReportSection) -> bool {
     section == ReportSection::Risk
-        || (CHECK_SECTIONS.contains(&section) && !section.is_repo_section())
+        || (CHECK_SECTIONS.contains(&section)
+            && section != ReportSection::SecondOpinion
+            && !section.is_repo_section())
 }
 
 /// Puts a section's answers, one per reading group in group order, together

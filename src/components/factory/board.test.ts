@@ -3,10 +3,18 @@ import type {
   FactoryRequest,
   FactoryRequestPurpose,
   FactoryRun,
+  FactoryTicket,
   PrReview,
 } from "../../lib/factory";
 import type { FactoryLine } from "../../lib/settings";
-import { type BoardColumn, boardLanes, columnOf, statusLabel, waitingOn } from "./board";
+import {
+  type BoardColumn,
+  boardLanes,
+  columnOf,
+  statusLabel,
+  ticketLabel,
+  waitingOn,
+} from "./board";
 
 function run(over: Partial<FactoryRun>): FactoryRun {
   return {
@@ -16,6 +24,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     status: "building",
     stage: null,
     prReviews: [],
+    tickets: [],
     shipStage: null,
     pausedAt: null,
     ...over,
@@ -65,13 +74,8 @@ describe("columnOf and waitingOn", () => {
     ["handed off", { status: "handed_off" }, "finished", "Handed to you"],
     ["failed", { status: "failed" }, "finished", "Failed"],
     ["cancelled", { status: "cancelled" }, "finished", "Cancelled"],
-    // pausedAt outlives a run that went on to ship or end.
-    [
-      "shipping with a stale pause",
-      { status: "pr_open", pausedAt: PAUSED_AT },
-      "shipping",
-      "Shipping",
-    ],
+    // A pause holds the PRs that ship too, until the user resumes the run.
+    ["paused while shipping", { status: "pr_open", pausedAt: PAUSED_AT }, "shipping", "Run paused"],
     ["merged with a stale pause", { status: "merged", pausedAt: PAUSED_AT }, "finished", "Merged"],
   ];
   for (const [name, over, column, waiting] of cases) {
@@ -80,6 +84,30 @@ describe("columnOf and waitingOn", () => {
       expect(waitingOn(run(over), [])).toBe(waiting);
     });
   }
+});
+
+describe("ticketLabel", () => {
+  const app = (over: Partial<FactoryTicket>) =>
+    ({ status: "pr_open", githubIdentity: "app", replaced: false, ...over }) as FactoryTicket;
+
+  it("says what the bot's PR waits on", () => {
+    expect(ticketLabel(app({ approved: false, markedReady: false }))).toBe(
+      "Waiting for your approval",
+    );
+    expect(ticketLabel(app({ approved: true, markedReady: false }))).toBe(
+      "Approved, marking ready",
+    );
+    const merging = app({ approved: true, markedReady: true });
+    expect(ticketLabel(merging)).toBe("Approved, merging once CI passes");
+    expect(ticketLabel(merging, [{ purpose: "app_checks_failed" } as FactoryRequest])).toBe(
+      "CI failed",
+    );
+  });
+
+  it("says a replaced ticket was replaced, whatever became of its replacement", () => {
+    expect(ticketLabel(app({ status: "failed", replaced: true }))).toBe("Failed, replaced");
+    expect(ticketLabel(app({ status: "closed", replaced: true }))).toBe("PR closed, replaced");
+  });
 });
 
 describe("waitingOn", () => {

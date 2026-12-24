@@ -52,6 +52,7 @@ describe("createAgentField", () => {
       manual: div(),
       slider: host.appendChild(document.createElement("input")),
       startOverlay: div(),
+      prompts: div(),
     };
     els.manual.hidden = true;
     field = createAgentField(els);
@@ -106,7 +107,7 @@ describe("createAgentField", () => {
     expect(els.hud.hidden).toBe(true);
   });
 
-  it("ignores keys with a modifier, repeats, Escape, and typing", () => {
+  it("ignores keys with a modifier, repeats, Escape, Tab and typing", () => {
     const els = mount();
     const input = document.body.appendChild(document.createElement("input"));
     press(input, "h");
@@ -114,6 +115,7 @@ describe("createAgentField", () => {
     press(document.body, "1", { metaKey: true });
     press(document.body, "x", { repeat: true });
     press(document.body, "Escape");
+    press(document.body, "Tab");
     expect(els.startOverlay.hidden).toBe(false);
   });
 
@@ -123,6 +125,16 @@ describe("createAgentField", () => {
     press(overlay, "x");
     overlay.remove();
     expect(els.startOverlay.hidden).toBe(false);
+  });
+
+  it("ignores keys pressed in a prompt", () => {
+    const els = mount();
+    const answer = els.prompts.appendChild(document.createElement("button"));
+    press(answer, "x");
+    expect(els.startOverlay.hidden).toBe(false);
+    field?.start();
+    press(answer, "h");
+    expect(els.hud.hidden).toBe(false);
   });
 
   it("stops listening for keys once destroyed", () => {

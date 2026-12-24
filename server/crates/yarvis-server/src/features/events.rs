@@ -137,6 +137,9 @@ const DEFAULT_LIMIT: i64 = 100;
 /// paste, not a query.
 const MAX_SEARCH_CHARS: usize = 200;
 
+/// Worded as the web and Mac filters word it.
+const RANGE_REVERSED: &str = "The end of the range is before its start.";
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct EventRow {
@@ -231,6 +234,9 @@ pub struct ListEvents {
     pub types: Vec<EventType>,
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
+    /// Like `until`, but leaves out the bound itself. A client asking for
+    /// whole minutes passes the minute after the last one it wants.
+    pub before: Option<Timestamp>,
     /// Substring match against the type, source and serialized payload.
     pub search: Option<String>,
     /// Only events not yet folded into memory.
@@ -257,6 +263,9 @@ fn push_where_clause(query: &mut QueryBuilder<Postgres>, options: &ListEvents) {
     }
     if let Some(until) = options.until {
         query.push(" AND occurred_at <= ").push_bind(until);
+    }
+    if let Some(before) = options.before {
+        query.push(" AND occurred_at < ").push_bind(before);
     }
     if options.unprocessed_only {
         query.push(" AND processed_at IS NULL");
@@ -437,8 +446,9 @@ struct ListResponse {
     offset: i64,
 }
 
-/// `?type=` (repeatable), `?since=`/`?until=` (ISO), `?q=`, `?unprocessed=true`,
-/// `?limit=` (clamped) and `?offset=`. Answers with the page and the total.
+/// `?type=` (repeatable), `?since=`/`?until=` (ISO, inclusive) or `?before=`
+/// (ISO, exclusive), `?q=`, `?unprocessed=true`, `?limit=` (clamped) and
+/// `?offset=`. Answers with the page and the total.
 async fn list_route(
     State(state): State<AppState>,
     query: QueryPairs,
@@ -456,10 +466,22 @@ async fn list_route(
         _ => 0,
     };
     let timestamp_param = |key| query.get(key).and_then(Timestamp::parse);
+    let (since, until, before) = (
+        timestamp_param("since"),
+        timestamp_param("until"),
+        timestamp_param("before"),
+    );
+    // An empty answer would read as "nothing happened".
+    if since.is_some_and(|since| {
+        until.is_some_and(|until| until < since) || before.is_some_and(|before| before <= since)
+    }) {
+        return Err(ApiError::bad_request(RANGE_REVERSED));
+    }
     let options = ListEvents {
         types,
-        since: timestamp_param("since"),
-        until: timestamp_param("until"),
+        since,
+        until,
+        before,
         search: query
             .get("q")
             .map(|q| q.chars().take(MAX_SEARCH_CHARS).collect()),

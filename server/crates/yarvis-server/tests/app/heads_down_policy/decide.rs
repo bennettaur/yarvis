@@ -776,11 +776,16 @@ mod factory_prs {
     /// A factory run that opened PR 12 on the billing repo.
     async fn factory_run(db: &PgPool, repo: Uuid, status: &str, node_id: Option<&str>) {
         sqlx::query(
-            "INSERT INTO factory_runs
-                (repo_id, source_kind, source_number, source_title, source_body, source_url,
-                 position, status, pr_number, pr_url, pr_node_id)
-             VALUES ($1, 'github_issue', 7, 'Ticket', 'Do it.',
-                 'https://github.com/acme/billing/issues/7', 1, $2, 12, $3, $4)",
+            "WITH run AS (
+                INSERT INTO factory_runs
+                    (repo_id, source_kind, source_number, source_title, source_body, source_url,
+                     position, status)
+                VALUES ($1, 'github_issue', 7, 'Ticket', 'Do it.',
+                    'https://github.com/acme/billing/issues/7', 1, $2)
+                RETURNING id, repo_id)
+             INSERT INTO factory_tickets (run_id, repo_id, status, pr_number, pr_url, pr_node_id)
+             SELECT id, repo_id, CASE $2 WHEN 'building' THEN 'build' ELSE $2 END, 12, $3, $4
+             FROM run",
         )
         .bind(repo)
         .bind(status)

@@ -20,6 +20,16 @@ fun waitingLabel(runningTool: String?, hasText: Boolean, seconds: Long): String 
 fun isNearBottom(itemCount: Int, lastVisibleIndex: Int, lastItemEnd: Int, viewportEnd: Int, slack: Int): Boolean =
     itemCount == 0 || (lastVisibleIndex >= itemCount - 1 && lastItemEnd - viewportEnd <= slack)
 
+/**
+ * Whether a chat has had no activity for two weeks, which the list folds under "Older".
+ * A time that can't be read counts as recent.
+ */
+fun isOlderChat(updatedAt: String, now: Instant): Boolean = try {
+    Duration.between(Instant.parse(updatedAt), now) >= Duration.ofDays(14)
+} catch (_: DateTimeParseException) {
+    false
+}
+
 private val dateFormat = DateTimeFormatter.ofPattern("d MMM")
 
 /** A chat's last activity as the list shows it: "just now", "5 min ago", "3 h ago", "yesterday", then a date. */

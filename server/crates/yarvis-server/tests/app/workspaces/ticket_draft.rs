@@ -783,6 +783,54 @@ async fn a_draft_in_a_workspace_with_several_repos_is_given_only_the_chosen_repo
 }
 
 #[tokio::test]
+async fn a_one_repo_build_of_a_plan_for_several_is_given_only_its_branch() {
+    let mut env = env().await;
+    env.api.state.workspaces = env
+        .api
+        .state
+        .workspaces
+        .clone()
+        .with_git(Arc::new(BranchGit));
+    let (ws, repos) = env.workspace(&[WIDGET]).await;
+    let (other, _) = env.workspace(&[GADGET]).await;
+    env.write_brief(ws, "Written in the brief.").await;
+    env.write_session(ws, "Typed in the session.").await;
+    assert_eq!(env.targets(ws).await[0]["branchOnly"], false);
+    sqlx::query(
+        "WITH run AS (
+             INSERT INTO factory_runs
+                 (repo_id, source_kind, source_number, source_title, source_body, source_url, position)
+             SELECT repo_id, 'github_issue', 1, 'Plan', 'Both repos.', 'u', 1
+             FROM workspace_repos WHERE workspace_id = $1
+             RETURNING id)
+         INSERT INTO factory_tickets (run_id, repo_id, workspace_id, position)
+         SELECT run.id, wr.repo_id, wr.workspace_id, CASE WHEN wr.workspace_id = $1 THEN 0 ELSE 1 END
+         FROM run, workspace_repos wr WHERE wr.workspace_id IN ($1, $2)",
+    )
+    .bind(ws)
+    .bind(other)
+    .execute(env.api.db())
+    .await
+    .unwrap();
+    assert_eq!(env.targets(ws).await[0]["branchOnly"], true);
+
+    let bodies = env.model("Fix it").await;
+    let (status, body) = env.draft(ws, repos[0]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sent = bodies.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "the session is not even recapped");
+    let draft = sent[0].to_string();
+    assert!(draft.contains("Fix the widget timeout"), "{draft}");
+    for left_out in [
+        "Written in the brief.",
+        "Typed in the session.",
+        "Login work",
+    ] {
+        assert!(!draft.contains(left_out), "{left_out}: {draft}");
+    }
+}
+
+#[tokio::test]
 async fn a_brief_alone_is_nothing_to_draft_from_with_several_repos() {
     let env = env().await;
     let bodies = env.model("Made up").await;

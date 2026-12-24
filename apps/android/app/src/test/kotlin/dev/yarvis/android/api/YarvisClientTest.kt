@@ -208,6 +208,25 @@ class YarvisClientTest {
     }
 
     @Test
+    fun `deletes a chat, and takes one already deleted as done`() = runTest {
+        for (response in listOf(json(204, ""), json(404, """{"error":"This chat was already deleted."}"""))) {
+            server.enqueue(response)
+            client.deleteSession("s1")
+            val request = server.next()
+            assertEquals("DELETE", request.method)
+            assertEquals("/api/sidecar/api/chat/sessions/s1", request.url.encodedPath)
+        }
+        server.enqueue(json(409, """{"error":"A reply is still running in this chat."}"""))
+        try {
+            client.deleteSession("s1")
+            fail("a refused delete should throw")
+        } catch (e: ApiException) {
+            assertEquals(409, e.status)
+            assertEquals("A reply is still running in this chat.", e.message)
+        }
+    }
+
+    @Test
     fun `a permission the terminal already settled reports not delivered`() = runTest {
         server.enqueue(json(410, """{"error":"no longer waiting"}"""))
         assertFalse(client.decidePermission("r1", PermissionDecision.Allow))

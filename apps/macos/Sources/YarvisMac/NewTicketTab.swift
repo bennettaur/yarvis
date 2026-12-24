@@ -90,7 +90,7 @@ struct NewTicketTab: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
-                    Text(TicketTarget.draftNote(repos: form.targets?.count ?? 1))
+                    Text(target.draftNote)
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()

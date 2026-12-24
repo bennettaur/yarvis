@@ -29,6 +29,7 @@ use crate::features::attention::service::{
     NewAttention, clear_attention_scope, create_attention,
 };
 use crate::features::events::{EventType, NewEvent, emit_event};
+use crate::features::factory::shaping;
 use crate::features::issues::service::{
     IssueLink, IssueLocalStatus, mark_links_done, sanitize_issue_text,
 };
@@ -406,6 +407,39 @@ fn track_archive(
     handle
 }
 
+/// Starts a workspace's teardown, or joins the one running. Returns the
+/// workspace as it was before only when this call started it.
+///
+/// One that already saved why it was refused is waited out first, so a retry
+/// made on seeing that error starts instead of joining the refused attempt.
+async fn start_or_join_archive(
+    state: &AppState,
+    id: Uuid,
+    input: ArchiveWorkspaceInput,
+) -> WorkspaceResult<(ArchiveHandle, Option<WorkspaceDetail>)> {
+    let db = state.db.pool()?;
+    let _starting = state
+        .workspaces
+        .archive_starts()
+        .lock(&id.to_string())
+        .await;
+    let running = state.workspaces.archivals().get(&id).cloned();
+    if let Some(running) = running {
+        let refused: Option<bool> =
+            sqlx::query_scalar("SELECT error IS NOT NULL FROM workspaces WHERE id = $1")
+                .bind(id)
+                .fetch_optional(db)
+                .await?;
+        if refused != Some(true) {
+            return Ok((running, None));
+        }
+        let _ = running.await;
+    }
+    let detail = begin_archive(db, id, &input).await?;
+    let handle = track_archive(state, detail.clone(), input);
+    Ok((handle, Some(detail)))
+}
+
 /// Tears down a workspace's worktrees, its landed branches and its folder, and
 /// marks it archived. Idempotent and safe to retry after a partial failure: a
 /// repo whose worktree won't remove (uncommitted changes without `force`)
@@ -415,14 +449,7 @@ pub async fn archive_workspace(
     id: Uuid,
     input: ArchiveWorkspaceInput,
 ) -> WorkspaceResult<ArchiveResult> {
-    let in_flight = state.workspaces.archivals().get(&id).cloned();
-    let handle = match in_flight {
-        Some(handle) => handle,
-        None => {
-            let detail = begin_archive(state.db.pool()?, id, &input).await?;
-            track_archive(state, detail, input)
-        }
-    };
+    let (handle, _) = start_or_join_archive(state, id, input).await?;
     handle.await.map_err(WorkspaceError::Invalid)
 }
 
@@ -434,10 +461,7 @@ pub async fn start_archive_workspace(
     id: Uuid,
     input: ArchiveWorkspaceInput,
 ) -> WorkspaceResult<ArchiveResult> {
-    let running = state.workspaces.archivals().contains_key(&id);
-    if !running {
-        let detail = begin_archive(state.db.pool()?, id, &input).await?;
-        let handle = track_archive(state, detail.clone(), input);
+    if let (handle, Some(detail)) = start_or_join_archive(state, id, input).await? {
         let state = state.clone();
         tokio::spawn(async move {
             if let Err(message) = handle.await {
@@ -689,6 +713,13 @@ async fn remove_worktrees_and_finish(
     end_workspace_agent_sessions(db, id, ARCHIVED_END_REASON, None).await?;
     // So the agent isn't holding the worktree while it is removed.
     stop_claude_session(state, id).await;
+    let tasks_stopped = crate::features::offload::harness::stop_workspace_tasks(state, id)
+        .await
+        .map_err(|e| format!("couldn't stop its offloaded tasks, so its worktrees stay: {e}"));
+
+    shaping::keep_doc(db, detail)
+        .await
+        .map_err(WorkspaceError::Invalid)?;
 
     // While the worktrees still exist: removing them clears what was planted
     // in them, but not what was planted in the shared clone. A container
@@ -703,6 +734,8 @@ async fn remove_worktrees_and_finish(
         // container, so there is nothing to tear down but the row.
         let torn_down = if detail.code_in_container {
             Ok(())
+        } else if let Err(e) = &tasks_stopped {
+            Err(e.clone())
         } else {
             tear_down_repo(state, detail, wr, input.force).await
         };
@@ -747,6 +780,9 @@ async fn remove_worktrees_and_finish(
     }
 
     let fully_removed = errors.is_empty();
+    if fully_removed {
+        shaping::end_run(db, detail).await?;
+    }
     let status = if fully_removed {
         WorkspaceStatus::Archived
     } else {
@@ -782,7 +818,8 @@ async fn remove_worktrees_and_finish(
     // partial archive stays reopenable.
     let completed_tasks = if fully_removed {
         sqlx::query(
-            "UPDATE tasks SET status = 'done', completed_at = now()
+            "UPDATE tasks
+             SET status = 'done', stage = NULL, completed_at = now(), updated_at = now()
              WHERE workspace_id = $1 AND status = 'open'",
         )
         .bind(id)

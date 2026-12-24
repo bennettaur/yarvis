@@ -17,13 +17,13 @@ use super::metrics::get_run_metrics;
 use super::notes::{NoteError, NoteOutcome, add_note, unread_note_ids};
 use super::queue::{
     QueueDescription, QueueError, QueueTicket, abandon_run, pause_refusal, pause_run,
-    queue_description, queue_ticket,
+    queue_description, queue_ticket, retry_ticket,
 };
 use super::requests::{
     Answer, AnswerError, AnswerVia, PAUSED_REFUSAL, answer_request, choose_one_of_text,
     open_requests, run_requests,
 };
-use super::store::{Direction, get_run_detail, list_events, list_runs, move_run};
+use super::store::{Direction, get_run_detail, get_ticket_run, list_events, list_runs, move_run};
 use crate::AppState;
 use crate::auth::DeviceContext;
 use crate::error::{ApiError, ApiResult};
@@ -41,6 +41,10 @@ pub fn router() -> Router<AppState> {
         .route("/runs/{id}", get(detail_route))
         .route("/runs/{id}/cancel", post(cancel_route))
         .route("/runs/{id}/move", post(move_route))
+        .route(
+            "/runs/{id}/tickets/{ticket}/retry",
+            post(retry_ticket_route),
+        )
         .route("/runs/{id}/pause", post(pause_route))
         .route("/runs/{id}/resume", post(resume_route))
         .route("/runs/{id}/notes", post(note_route))
@@ -104,6 +108,8 @@ async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<
                     title,
                     body: &input.description,
                     source_key: None,
+                    shaping_run_id: None,
+                    accepted: None,
                     priority: input.priority,
                 },
             )
@@ -115,12 +121,16 @@ async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<
             ));
         }
     };
-    let run = queued.map_err(|e| match e {
+    let run = queued.map_err(queue_error)?;
+    Ok(Json(json!({ "run": run })).into_response())
+}
+
+fn queue_error(e: QueueError) -> ApiError {
+    match e {
         QueueError::Refused(why) => ApiError::bad_request(why),
         QueueError::AlreadyQueued(why) => ApiError::conflict(why),
         QueueError::Internal(why) => ApiError::internal(why),
-    })?;
-    Ok(Json(json!({ "run": run })).into_response())
+    }
 }
 
 /// One run for its page: the run with its steps and reviews, its events,
@@ -157,6 +167,22 @@ async fn cancel_route(
         return Err(ApiError::conflict("not found, or already finished"));
     }
     Ok(Json(json!({ "ok": true })).into_response())
+}
+
+/// Builds a failed or closed ticket of a run with several repos again.
+async fn retry_ticket_route(
+    State(state): State<AppState>,
+    Path((id, ticket)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let (id, ticket) = (run_id(&id)?, run_id(&ticket)?);
+    let of_run = get_ticket_run(state.db.pool()?, ticket)
+        .await?
+        .is_some_and(|run| run.id == id);
+    if !of_run {
+        return Err(ApiError::not_found());
+    }
+    let new = retry_ticket(&state, ticket).await.map_err(queue_error)?;
+    Ok(Json(json!({ "ticketId": new })).into_response())
 }
 
 #[derive(Deserialize)]

@@ -55,7 +55,7 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
 
 /// Loopback names, the bind address itself, and the hosts of
 /// `auth.origins` are allowed.
-fn host_allowed(state: &AppState, host: &str) -> bool {
+pub fn host_allowed(state: &AppState, host: &str) -> bool {
     let name = strip_port(host);
     if matches!(name, "localhost" | "127.0.0.1" | "[::1]") {
         return true;

@@ -23,24 +23,25 @@ use super::criteria_review::cancel_checker;
 use super::engine::{Started, tick_soon};
 use super::notes::{brief_with_notes, notes_started, send_step_message};
 use super::protocol::{
-    NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP, NEXT_AFTER_VAGUE, NO_LONGER_LIVE,
-    OPEN_QUESTION_BLOCKS_DONE, PLANNER_PREAMBLE, planner_steps, refine_again_message,
-    send_back_message, ticket_heading,
+    ACCEPTED_IS_NEVER_VAGUE, NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP, NEXT_AFTER_VAGUE,
+    NO_LONGER_LIVE, ONE_REPO_REPORT, OPEN_QUESTION_BLOCKS_DONE, PLANNER_PREAMBLE,
+    SEVERAL_REPOS_REPORT, accepted_criteria_steps, plan_heading, planner_steps,
+    refine_again_message, send_back_message, several_repos_section,
 };
-use super::report::{ReportError, lock_live, ticket};
+use super::report::{ReportError, lock_live};
 use super::requests::{
     APPROVE_OPTION, AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
     FactoryRequest, NewRunRequest, REFINE_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose,
-    SEND_BACK_OPTION, answer_pool, choose_one_of, insert_run_request, open_request_for_step,
-    record_answer, ring_for,
+    SEND_BACK_OPTION, answer_pool, choose_one_of, fail_for_request, insert_run_request,
+    lock_run_of, open_request_for_step, record_answer, ring_for, stop_after_failing,
 };
 use super::steps::{
-    BoundStep, RefineData, RefineVerdict, Report, StepKind, record_report, start_step,
+    BoundStep, RefineData, RefineVerdict, RepoCriteria, Report, StepKind, record_report, start_step,
 };
 use super::store::{
-    FactoryRun, GateAPassedBy, RefineResult, Stage, clear_request_bells, fail_run_in,
-    lock_and_get_run, pass_gate_a, record_event, record_refine_result, set_planning_workspace,
-    set_stage,
+    FactoryRun, GateAPassedBy, RefineResult, Stage, TicketCriteria, clear_request_bells,
+    fail_run_in, lock_and_get_run, pass_gate_a, record_event, record_refine_result,
+    set_planning_workspace, set_stage,
 };
 use crate::AppState;
 use crate::factory_lines::{
@@ -85,7 +86,12 @@ impl RefineSettings {
     pub(super) fn of(run: &FactoryRun) -> Self {
         match run.line() {
             Some(line) => Self {
-                max_question_rounds: line.max_question_rounds,
+                // The user settled the plan before accepting it.
+                max_question_rounds: if run.criteria_accepted {
+                    0
+                } else {
+                    line.max_question_rounds
+                },
                 on_vague: line.on_vague,
                 gate_a: line.gate_a,
                 criteria_review: line.criteria_review,
@@ -138,7 +144,7 @@ pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<S
         state,
         CreateWorkspaceInput {
             name: format!("Plan: {}", run.source_title),
-            repo_ids: vec![run.repo_id],
+            repo_ids: run.current_tickets().map(|t| t.repo_id).collect(),
             brief: Some(brief),
             harness: run.line().map(|line| line.harness),
             denied_tools: PLANNER_DENIED_TOOLS.map(String::from).into(),
@@ -190,12 +196,72 @@ Title: {title}
 {body}
 
 {steps}",
-        heading = ticket_heading(run),
+        heading = plan_heading(run),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),
-        steps = planner_steps(question_rounds),
+        steps = {
+            let several = run.has_many_tickets();
+            let steps = if run.criteria_accepted {
+                let criteria = numbered_by_repo(&run.plan_criteria());
+                accepted_criteria_steps(&fence.fence_text(&criteria), several)
+            } else {
+                planner_steps(question_rounds)
+            };
+            if several {
+                let repos: Vec<String> = run.current_tickets().map(|t| t.repo()).collect();
+                format!("{}{steps}", several_repos_section(&repos))
+            } else {
+                steps
+            }
+        },
     )
+}
+
+/// The criteria a refine report gives each of the run's tickets. An error is
+/// worded for the planner.
+fn reported_criteria(
+    run: &FactoryRun,
+    refined: &RefineData,
+) -> Result<Vec<TicketCriteria>, String> {
+    let mut plan = run.plan_criteria();
+    // The planner can't change what the user accepted.
+    if run.criteria_accepted {
+        return Ok(plan);
+    }
+    if let [only] = plan.as_mut_slice() {
+        if !refined.repos.is_empty() {
+            return Err(ONE_REPO_REPORT.into());
+        }
+        only.criteria = refined.criteria.clone();
+        return Ok(plan);
+    }
+    if !refined.criteria.is_empty() {
+        return Err(SEVERAL_REPOS_REPORT.into());
+    }
+    let mut parts: Vec<&RepoCriteria> = refined.repos.iter().collect();
+    for ticket in &mut plan {
+        let part = parts
+            .iter()
+            .position(|p| p.repo.trim().eq_ignore_ascii_case(&ticket.repo));
+        ticket.criteria = match part {
+            Some(at) => parts.remove(at).criteria.clone(),
+            None if refined.verdict == RefineVerdict::Vague => Vec::new(),
+            None => {
+                return Err(format!(
+                    "{SEVERAL_REPOS_REPORT} {} is missing.",
+                    ticket.repo
+                ));
+            }
+        };
+    }
+    match parts.first() {
+        Some(extra) => Err(format!(
+            "{SEVERAL_REPOS_REPORT} {} is there twice or isn't one of them.",
+            extra.repo
+        )),
+        None => Ok(plan),
+    }
 }
 
 /// A refine step reported done. Its criteria go on the run, then what the
@@ -220,13 +286,17 @@ pub(super) async fn report_refine_done(
     {
         return Err(ReportError::Caller(OPEN_QUESTION_BLOCKS_DONE.into()));
     }
+    if run.criteria_accepted && refined.verdict == RefineVerdict::Vague {
+        return Err(ReportError::Caller(ACCEPTED_IS_NEVER_VAGUE.into()));
+    }
+    let criteria = reported_criteria(run, refined).map_err(ReportError::Caller)?;
     if !record_report(&mut tx, report).await? {
         return Err(ReportError::Caller(NO_LONGER_LIVE.into()));
     }
     let result = RefineResult {
         verdict: refined.verdict,
-        criteria: &refined.criteria,
-        notes: refined.notes.as_deref(),
+        criteria,
+        notes: refined.notes.clone(),
     };
     record_refine_result(&mut tx, run.id, &result).await?;
     record_event(&mut *tx, run.id, "refined", Some(refined.verdict.as_str())).await?;
@@ -244,11 +314,12 @@ pub(super) async fn report_refine_done(
                 Ok(json!({ "status": "done", "next": NEXT_AFTER_TOO_VAGUE_STOP }))
             }
             OnVague::Ask => {
-                let title = format!("Factory ticket too vague: {}", ticket(run));
+                let title = format!("Factory ticket too vague: {}", run.plan_label());
                 let request = insert_run_request(
                     &mut tx,
                     &NewRunRequest {
                         run_id: run.id,
+                        ticket_id: None,
                         step_id: Some(step.id),
                         kind: RequestKind::Escalation,
                         title: &title,
@@ -275,7 +346,7 @@ pub(super) async fn report_refine_done(
         if !set_stage(&mut tx, run.id, Stage::Refine, Stage::CriteriaReview).await? {
             return Err(ReportError::Caller(NO_LONGER_LIVE.into()));
         }
-        start_step(&mut tx, run.id, StepKind::CriteriaReview, planning).await?;
+        start_step(&mut tx, run.id, None, StepKind::CriteriaReview, planning).await?;
         tx.commit().await?;
         // The tick starts the checker, on the instance that runs the factory.
         tick_soon(state);
@@ -356,13 +427,16 @@ pub(super) async fn gate_or_build(
     conn: &mut sqlx::PgConnection,
     run: &FactoryRun,
     from: Stage,
-    refined: &RefineResult<'_>,
+    refined: &RefineResult,
     reason: &GateReason,
     step_id: Option<Uuid>,
 ) -> sqlx::Result<Option<Next>> {
-    let ask = reason.forces_gate() || RefineSettings::of(run).gate_a == GateMode::Ask;
+    // Accepting the plan was gate A for its criteria.
+    let ask = reason.forces_gate()
+        || (!run.criteria_accepted && RefineSettings::of(run).gate_a == GateMode::Ask);
     if !ask {
         let by = match reason {
+            _ if run.criteria_accepted => GateAPassedBy::User,
             GateReason::Line => GateAPassedBy::Auto,
             _ => GateAPassedBy::AutoAfterChecker,
         };
@@ -375,15 +449,15 @@ pub(super) async fn gate_or_build(
     }
     let title = match reason {
         GateReason::Line | GateReason::CheckerPassed { .. } => {
-            format!("Factory criteria to approve: {}", ticket(run))
+            format!("Factory criteria to approve: {}", run.plan_label())
         }
         GateReason::CheckerUnsatisfied { .. } => format!(
             "Factory criteria to approve, the checker still has concerns: {}",
-            ticket(run)
+            run.plan_label()
         ),
         GateReason::NeedsHuman { .. } => format!(
             "Factory criteria to approve, the checker wants a person to look: {}",
-            ticket(run)
+            run.plan_label()
         ),
     };
     let body = gate_body(refined);
@@ -391,6 +465,7 @@ pub(super) async fn gate_or_build(
         conn,
         &NewRunRequest {
             run_id: run.id,
+            ticket_id: None,
             step_id,
             kind: RequestKind::Gate,
             title: &title,
@@ -441,17 +516,39 @@ fn vague_options() -> Vec<RequestOption> {
     ]
 }
 
+/// Criteria as a numbered list, one per line, with a list under each repo's
+/// name for several. The numbers run straight through every repo's, so
+/// "criterion 3" names one criterion of the run.
+pub(super) fn numbered_by_repo(plan: &[TicketCriteria]) -> String {
+    let mut n = 0;
+    let mut numbered = |criteria: &[String]| -> String {
+        criteria
+            .iter()
+            .map(|criterion| {
+                n += 1;
+                format!("{n}. {criterion}\n")
+            })
+            .collect()
+    };
+    if let [only] = plan {
+        return numbered(&only.criteria);
+    }
+    let parts: Vec<String> = plan
+        .iter()
+        .map(|t| format!("{}:\n{}", t.repo, numbered(&t.criteria)))
+        .collect();
+    parts.join("\n")
+}
+
 /// The gate's body: the planner's verdict, criteria and notes. Shown labelled
 /// as the planner's words.
-fn gate_body(refined: &RefineResult<'_>) -> String {
+fn gate_body(refined: &RefineResult) -> String {
     let mut body = format!(
         "Verdict: {}\n\nAcceptance criteria:\n",
         refined.verdict.as_str()
     );
-    for (i, criterion) in refined.criteria.iter().enumerate() {
-        body.push_str(&format!("{}. {criterion}\n", i + 1));
-    }
-    if let Some(notes) = refined.notes {
+    body.push_str(&numbered_by_repo(&refined.criteria));
+    if let Some(notes) = &refined.notes {
         body.push_str(&format!("\nNotes: {notes}\n"));
     }
     body.trim_end().to_string()
@@ -561,7 +658,12 @@ async fn refine_again(
     if !in_refine {
         return Err(AnswerError::Closed);
     }
-    start_step(&mut tx, run.id, StepKind::Refine, planning).await?;
+    // The user asked for different criteria, so the planner may write them.
+    sqlx::query("UPDATE factory_runs SET criteria_accepted = false WHERE id = $1")
+        .bind(run.id)
+        .execute(&mut *tx)
+        .await?;
+    start_step(&mut tx, run.id, None, StepKind::Refine, planning).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     let message = if send_back {
@@ -586,7 +688,8 @@ async fn refine_again(
     Ok(Answered::Resumed { delivered })
 }
 
-/// "Fail the run" on a request held between steps.
+/// "Fail the run" on a request held between steps. One about a ticket fails
+/// only that ticket.
 pub(super) async fn fail_from_request(
     state: &AppState,
     request: &FactoryRequest,
@@ -596,19 +699,17 @@ pub(super) async fn fail_from_request(
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = lock_and_get_run(&mut tx, request.run_id)
-        .await?
-        .ok_or(AnswerError::NotFound)?;
+    let run = lock_run_of(&mut tx, request).await?;
     if !record_answer(&mut tx, request.id, text, Some(FAIL_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
-    let failed = fail_run_in(&mut tx, run.id, error).await?;
+    let failed = fail_for_request(&mut tx, request, error).await?;
     let ended_here = failed.is_some();
     let mut bells = failed.unwrap_or_default();
     tx.commit().await?;
     bells.push(request.id);
     clear_request_bells(db, &bells).await;
-    stop_run_sessions(state, run.id, [run.workspace_id, run.planning_workspace_id]).await;
+    stop_after_failing(state, request).await?;
     // An app-identity run may already have the bot's PR open: it goes too.
     if ended_here {
         super::app_identity::approve::retire_bot_pr(
@@ -622,16 +723,32 @@ pub(super) async fn fail_from_request(
     Ok(Answered::Failed)
 }
 
-/// Stops every agent session a run started, so nothing carries on for a run
-/// the user ended: the two reviewers, then the sessions in `workspaces` (its build
-/// and planning workspaces). The workspaces stay.
-pub async fn stop_run_sessions(state: &AppState, run_id: Uuid, workspaces: [Option<Uuid>; 2]) {
-    cancel_checker(state, run_id).await;
-    super::pr_review::cancel_reviewer(state, run_id).await;
-    for workspace_id in workspaces.into_iter().flatten() {
-        if let Err(e) = stop_claude_session(state, workspace_id).await {
-            tracing::warn!("[factory] couldn't stop the session in workspace {workspace_id}: {e}");
-        }
+/// Stops the agent sessions of a ticket the user ended, so nothing carries on
+/// for it: its PR reviewer and builder, and the criteria checker and planner,
+/// which no other ticket needs once one is built. The workspaces stay.
+pub async fn stop_sessions_of(state: &AppState, run: &FactoryRun) {
+    stop_planning_sessions(state, run).await;
+    stop_ticket_sessions(state, run).await;
+}
+
+/// Stops the PR reviewer and builder of the ticket `run` was read for.
+pub async fn stop_ticket_sessions(state: &AppState, run: &FactoryRun) {
+    super::pr_review::cancel_reviewer(state, run).await;
+    stop_session_in(state, run.ticket.workspace_id).await;
+}
+
+/// Stops a run's criteria checker and planner.
+pub async fn stop_planning_sessions(state: &AppState, run: &FactoryRun) {
+    cancel_checker(state, run).await;
+    stop_session_in(state, run.planning_workspace_id).await;
+}
+
+async fn stop_session_in(state: &AppState, workspace_id: Option<Uuid>) {
+    let Some(workspace_id) = workspace_id else {
+        return;
+    };
+    if let Err(e) = stop_claude_session(state, workspace_id).await {
+        tracing::warn!("[factory] couldn't stop the session in workspace {workspace_id}: {e}");
     }
 }
 
@@ -682,12 +799,28 @@ mod tests {
     fn the_gate_body_numbers_the_criteria_and_keeps_the_notes() {
         let body = gate_body(&RefineResult {
             verdict: RefineVerdict::Gaps,
-            criteria: &["One".into(), "Two".into()],
-            notes: Some("Asked about the colour."),
+            criteria: vec![part("o/a", &["One", "Two"])],
+            notes: Some("Asked about the colour.".into()),
         });
         assert_eq!(
             body,
             "Verdict: gaps\n\nAcceptance criteria:\n1. One\n2. Two\n\nNotes: Asked about the colour."
+        );
+    }
+
+    fn part(repo: &str, criteria: &[&str]) -> TicketCriteria {
+        TicketCriteria {
+            ticket_id: Uuid::nil(),
+            repo: repo.into(),
+            criteria: criteria.iter().map(|c| (*c).into()).collect(),
+        }
+    }
+
+    #[test]
+    fn several_repos_criteria_are_listed_under_each_repo() {
+        assert_eq!(
+            numbered_by_repo(&[part("o/a", &["One", "Two"]), part("o/b", &["Three"])]),
+            "o/a:\n1. One\n2. Two\n\no/b:\n3. Three\n"
         );
     }
 

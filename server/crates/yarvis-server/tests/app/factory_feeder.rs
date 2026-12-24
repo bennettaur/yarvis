@@ -197,6 +197,9 @@ async fn queue(api: &Api, line_id: &str, repo_id: Uuid, number: i32) -> FactoryR
             line: &line,
             repo_private: None,
             fed: None,
+            shaping_run_id: None,
+            accepted: None,
+            more_tickets: &[],
         },
     )
     .await
