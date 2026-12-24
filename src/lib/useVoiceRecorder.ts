@@ -135,7 +135,13 @@ export function useVoiceRecorder({
 
   const endRecording = useCallback((reason: EndReason) => {
     const recorder = recorderRef.current;
-    if (!recorder || recorder.state === "inactive") return;
+    if (!recorder) return;
+    // Already ending: `onstop` runs a moment after `stop`, so its audio can
+    // still be discarded.
+    if (recorder.state === "inactive") {
+      if (reason === "discard") endReasonRef.current = reason;
+      return;
+    }
     endReasonRef.current = reason;
     // `onstop` delivers the blob; teardown runs from there so the last data
     // event is not cut off.
@@ -188,64 +194,70 @@ export function useVoiceRecorder({
     cancelStartRef.current = null;
     streamRef.current = stream;
 
-    const mimeType = pickMimeType();
-    const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-    recorderRef.current = recorder;
-    endReasonRef.current = "user";
+    try {
+      const mimeType = pickMimeType();
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      recorderRef.current = recorder;
+      endReasonRef.current = "user";
 
-    // Declared before the handlers that read them, since `onstop` consults
-    // `heardSpeech` to decide whether the recording is worth sending.
-    let heardSpeech = false;
-    let elapsedMs = 0;
+      // Declared before the handlers that read them, since `onstop` consults
+      // `heardSpeech` to decide whether the recording is worth sending.
+      let heardSpeech = false;
+      let elapsedMs = 0;
 
-    const parts: Blob[] = [];
-    recorder.ondataavailable = (event) => {
-      if (event.data.size > 0) parts.push(event.data);
-    };
-    recorder.onstop = () => {
-      const blob = new Blob(parts, { type: recorder.mimeType || mimeType || "audio/webm" });
-      const reason = endReasonRef.current;
-      const heard = heardSpeech;
+      const parts: Blob[] = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) parts.push(event.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(parts, { type: recorder.mimeType || mimeType || "audio/webm" });
+        const reason = endReasonRef.current;
+        const heard = heardSpeech;
+        teardown();
+        // The cap can fire on a mic left open where nobody was talking to the
+        // assistant. Sending that is a minute of ambient audio uploaded to a third
+        // party for nothing, so an utterance with no speech in it is only
+        // delivered when the user themselves ended it.
+        if (reason === "cap" && !heard) setError(NO_SPEECH_MESSAGE);
+        else if (reason !== "discard" && blob.size > 0) onUtteranceRef.current(blob);
+        onEndRef.current?.();
+      };
+      recorder.onerror = () => {
+        setError("recording failed");
+        teardown();
+        onEndRef.current?.();
+      };
+
+      const audioContext = new AudioContext();
+      audioContextRef.current = audioContext;
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 1024;
+      audioContext.createMediaStreamSource(stream).connect(analyser);
+      const samples = new Uint8Array(analyser.fftSize);
+
+      timerRef.current = setInterval(() => {
+        analyser.getByteTimeDomainData(samples);
+        let sumSquares = 0;
+        for (const sample of samples) {
+          const centered = (sample - 128) / 128;
+          sumSquares += centered * centered;
+        }
+        const rms = Math.sqrt(sumSquares / samples.length);
+        setLevel(rms);
+
+        if (rms >= SPEECH_LEVEL) heardSpeech = true;
+
+        elapsedMs += LEVEL_INTERVAL_MS;
+        if (elapsedMs >= maxUtteranceMsRef.current) endRecording("cap");
+      }, LEVEL_INTERVAL_MS);
+
+      recorder.start(LEVEL_INTERVAL_MS);
+      setMicrophone(stream.getTracks()[0]?.label || null);
+    } catch (e) {
       teardown();
-      // The cap can fire on a mic left open where nobody was talking to the
-      // assistant. Sending that is a minute of ambient audio uploaded to a third
-      // party for nothing, so an utterance with no speech in it is only
-      // delivered when the user themselves ended it.
-      if (reason === "cap" && !heard) setError(NO_SPEECH_MESSAGE);
-      else if (reason !== "discard" && blob.size > 0) onUtteranceRef.current(blob);
-      onEndRef.current?.();
-    };
-    recorder.onerror = () => {
-      setError("recording failed");
-      teardown();
-      onEndRef.current?.();
-    };
-
-    const audioContext = new AudioContext();
-    audioContextRef.current = audioContext;
-    const analyser = audioContext.createAnalyser();
-    analyser.fftSize = 1024;
-    audioContext.createMediaStreamSource(stream).connect(analyser);
-    const samples = new Uint8Array(analyser.fftSize);
-
-    timerRef.current = setInterval(() => {
-      analyser.getByteTimeDomainData(samples);
-      let sumSquares = 0;
-      for (const sample of samples) {
-        const centered = (sample - 128) / 128;
-        sumSquares += centered * centered;
-      }
-      const rms = Math.sqrt(sumSquares / samples.length);
-      setLevel(rms);
-
-      if (rms >= SPEECH_LEVEL) heardSpeech = true;
-
-      elapsedMs += LEVEL_INTERVAL_MS;
-      if (elapsedMs >= maxUtteranceMsRef.current) endRecording("cap");
-    }, LEVEL_INTERVAL_MS);
-
-    recorder.start(LEVEL_INTERVAL_MS);
-    setMicrophone(stream.getTracks()[0]?.label || null);
+      setError(`could not start audio capture: ${e instanceof Error ? e.message : e}`);
+      return false;
+    }
     setStarting(false);
     setRecording(true);
     return true;

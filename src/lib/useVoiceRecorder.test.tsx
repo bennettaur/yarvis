@@ -344,6 +344,47 @@ describe("useVoiceRecorder", () => {
     expect(active.recorder.error).toMatch(/microphone unavailable/);
   });
 
+  for (const broken of ["MediaRecorder", "AudioContext"] as const) {
+    it(`releases the microphone and says why when ${broken} can't start`, async () => {
+      active = await mountRecorder();
+      const g = globalThis as Record<string, unknown>;
+      const working = g[broken];
+      g[broken] = class {
+        static isTypeSupported = () => true;
+        constructor() {
+          throw new Error("not supported here");
+        }
+      };
+
+      expect(await active.recorder.start()).toBe(false);
+      await settle();
+      expect(openStreams).toBe(0);
+      expect(active.recorder.starting).toBe(false);
+      expect(active.recorder.error).toBe("could not start audio capture: not supported here");
+
+      g[broken] = working;
+      expect(await active.recorder.start()).toBe(true);
+    });
+  }
+
+  it("drops a recording discarded before the browser finished ending it", async () => {
+    active = await mountRecorder();
+    await active.recorder.start();
+    await settle();
+    const recorder = currentRecorder as FakeMediaRecorder;
+    // A real recorder reports its end a moment after `stop`.
+    recorder.stop = () => {
+      recorder.state = "inactive";
+    };
+    active.recorder.stop();
+    active.recorder.stop({ discard: true });
+    recorder.onstop?.();
+    await settle();
+
+    expect(active.utterances).toHaveLength(0);
+    expect(openStreams).toBe(0);
+  });
+
   it("stops the microphone when unmounted mid-recording", async () => {
     active = await mountRecorder();
     await active.recorder.start();
