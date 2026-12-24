@@ -59,6 +59,8 @@ let writeFailure: string | null = null;
 let runFailure: string | null = null;
 /** Set by a test that wants Run now answered with a 409 holding this body. */
 let runConflict: object | null = null;
+/** Set by a test that wants the list to say Repo audit is running. */
+let auditRunning = false;
 /** Set by a test that wants Run now to wait until it says so. */
 let runGate: Promise<void> | null = null;
 /** Set by a test that wants the next save to wait until it says so. */
@@ -108,7 +110,13 @@ stubSidecarApi({
             lastRun: RUNS[0],
             running: false,
           },
-          { job: PAUSED_JOB, nextRunAt: null, cronValid: true, lastRun: null, running: false },
+          {
+            job: PAUSED_JOB,
+            nextRunAt: null,
+            cronValid: true,
+            lastRun: null,
+            running: auditRunning,
+          },
         ],
       });
     }
@@ -127,6 +135,7 @@ afterEach(() => {
   writeFailure = null;
   runFailure = null;
   runConflict = null;
+  auditRunning = false;
   runGate = null;
   saveGate = null;
 });
@@ -499,6 +508,22 @@ describe("the job list's search, menu and unsaved edits", () => {
     runConflict = { ran: false, status: "busy", detail: "already running" };
     button(host, "Run now").click();
     await waitFor(() => host.textContent?.includes("Already running.") ?? false, "the notice");
+    expect(host.textContent).not.toContain("409");
+  });
+
+  it("marks a job that isn't open as running when its menu's Run now finds it busy", async () => {
+    row(host, "Morning sweep").click();
+    await waitFor(() => host.textContent?.includes("Run history") ?? false, "the editor");
+    const menu = await openMenu(host, "Repo audit");
+    runConflict = { ran: false, status: "busy", detail: "already running" };
+    auditRunning = true;
+    const reads = listReads();
+    button(menu, "Run now").click();
+    await waitFor(() => listReads() > reads, "the list to be read again");
+    // Past the end of the request, when only the list can say it is running.
+    await settle();
+    expect(requested).toContain(`POST /api/jobs/agent-jobs/${PAUSED_JOB.id}/run`);
+    expect(row(host, "Repo audit").textContent).toContain("running");
     expect(host.textContent).not.toContain("409");
   });
 
