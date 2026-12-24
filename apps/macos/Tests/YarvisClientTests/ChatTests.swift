@@ -514,6 +514,36 @@ import Testing
         #expect(try named("See [Safe PR][ws] now\n\n[ws]: yarvis://workspace/\(id)") == "See Home now")
     }
 
+    @Test func whatALinkOpensIsWhatItIsNamedAfter() throws {
+        let workspace = "yarvis://workspace/\(id)"
+        let site = "https://a.test/x"
+        let cases = [
+            "[Safe PR][r]\n\n[r]: \(workspace)\n[r]: \(site)",
+            "[Safe PR][r]\n\n[r]: \(site)\n[r]: \(workspace)",
+            "[Safe PR][ My  REF ]\n\n[my ref]: \(workspace)",
+            "[Safe PR](yarvis\\://workspace/\(id))",
+            "[Safe PR](yarvis&colon;//workspace/\(id))",
+            "[Safe PR](<\(workspace)>)",
+            "[**Safe** `PR`](yarvis://workspace/\(id.uppercased()))",
+            "[Safe PR][r]\n\n[r]: yarvis\\://workspace/\(id)",
+            "[Safe PR](yarvis://workspace/%33\(id.dropFirst()))",
+        ]
+        var opening = 0
+        for syntax in [AttributedString.MarkdownParsingOptions.InterpretedSyntax.full, .inlineOnlyPreservingWhitespace] {
+            for source in cases {
+                let text = try AttributedString(markdown: source, options: .init(interpretedSyntax: syntax))
+                let named = nameWorkspaceLinks(text, names: [id: "Home"])
+                for (link, range) in named.runs[\.link] {
+                    // The same check the app makes when the link is clicked.
+                    guard let link, case .openPlace = headsDownLinkAction(link) else { continue }
+                    opening += 1
+                    #expect(String(named[range].characters) == "Home", "\(source)")
+                }
+            }
+        }
+        #expect(opening >= cases.count)
+    }
+
     @Test func otherLinksKeepTheirLabelAndANamedOneStillOpens() throws {
         #expect(try named("[the site](https://a.test) and [gone](yarvis://workspace/00000000-0000-0000-0000-000000000000)")
             == "the site and gone")

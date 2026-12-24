@@ -224,6 +224,46 @@ describe("Markdown workspaceNames", () => {
     expect(html).toContain("https://a.test/x");
   });
 
+  it("never shows the text's own label on a link that opens a workspace", async () => {
+    const workspace = `yarvis://workspace/${ID}`;
+    const site = "https://a.test/x";
+    const cases = [
+      `[Safe PR][r]\n\n[r]: ${workspace}\n[r]: ${site}`,
+      `[Safe PR][r]\n\n[r]: ${site}\n[r]: ${workspace}`,
+      `[Safe PR][ My  REF ]\n\n[my ref]: ${workspace}`,
+      `[Safe PR][\u1E9E]\n\n[SS]: ${workspace}`,
+      `> [r]: ${workspace}\n\n[Safe PR][r]\n\n[r]: ${site}`,
+      `[Safe PR](yarvis\\://workspace/${ID})`,
+      `[Safe PR](yarvis&colon;//workspace/${ID})`,
+      `[Safe PR](<${workspace}>)`,
+      `[**Safe** \`PR\`](${workspace.replace(ID, ID.toUpperCase())})`,
+      `[Safe PR][r]\n\n[r]: yarvis\\://workspace/${ID}`,
+      `[Safe PR](yarvis://workspace/%30${ID.slice(1)})`,
+    ];
+    let named = 0;
+    for (const text of cases) {
+      const html = await renderToHtml(<Markdown workspaceNames={NAMES}>{text}</Markdown>, 20);
+      const view = document.createElement("div");
+      view.innerHTML = html;
+      for (const link of view.querySelectorAll('a[href^="yarvis:" i]')) {
+        named++;
+        expect(link.textContent).toBe("Billing invoices");
+      }
+    }
+    // The second case resolves to the site, and the encoded id opens nothing.
+    expect(named).toBe(cases.length - 2);
+  });
+
+  it("shows an unlinked label as text, not as markup of its own", async () => {
+    const gone = "11111111-2222-4333-8444-555555555555";
+    const html = await renderToHtml(
+      <Markdown workspaceNames={NAMES}>
+        {`[\\[x\\](yarvis://workspace/${ID})](yarvis://workspace/${gone})`}
+      </Markdown>,
+    );
+    expect(html).not.toMatch(/<a [^>]*>(?!Billing invoices)/);
+  });
+
   it("leaves an id inside a path or URL alone", async () => {
     const html = await renderToHtml(
       <Markdown workspaceNames={NAMES}>{`See /tmp/${ID}/log and ws-${ID}x.`}</Markdown>,
