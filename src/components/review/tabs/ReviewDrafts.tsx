@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invalidate, prDetailKey } from "../../../lib/pr/cache";
 import { primeCache } from "../../../lib/resourceCache";
 import {
@@ -236,6 +236,15 @@ export function DraftLine({
   actions: DraftActions;
 }) {
   const [open, setOpen] = useState(false);
+  const edits = useDraftEdits();
+  const editing = drafts
+    .filter((d) => edits.has(d.id))
+    .map((d) => d.id)
+    .join(",");
+  // A draft that changes line moves to another row, which would hide its editor.
+  useEffect(() => {
+    if (editing) setOpen(true);
+  }, [editing]);
   const accepted = drafts.filter((d) => d.status === "accepted").length;
   const labels = [...new Set(drafts.map((d) => d.label))].join(", ");
 

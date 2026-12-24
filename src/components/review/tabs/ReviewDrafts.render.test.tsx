@@ -329,11 +329,18 @@ describe("review drafts", () => {
   });
 });
 
+/** One row per line, keyed by it as the diff's zones are. */
 function LineHarness() {
   const drafts = useReviewDrafts(ctx.workspaceId, ctx.pr.id, KEY);
   const actions = useDraftActions(ctx, KEY, drafts.refresh);
   const list = drafts.data?.drafts ?? [];
-  return list.length > 0 ? createElement(DraftLine, { drafts: list, actions }) : null;
+  return createElement(
+    "div",
+    null,
+    ...draftsByLine(list).map(([line, drafts]) =>
+      createElement(DraftLine, { key: line, drafts, actions }),
+    ),
+  );
 }
 
 describe("a line's drafts", () => {
@@ -358,6 +365,29 @@ describe("a line's drafts", () => {
     await waitFor(() => row.getAttribute("aria-expanded") === "true", "the open row");
     const accepts = [...host.querySelectorAll("button")].filter((b) => b.textContent === "Accept");
     expect(accepts).toHaveLength(2);
+  });
+
+  it.each([
+    ["a line of its own", []],
+    ["a line with a closed row", [draft({ id: "other", line: 40, title: "Other" })]],
+  ])("keep an edit in view when its draft moves to %s", async (_, others) => {
+    stored = [draft({}), ...others];
+    const mounted = await mountForInteraction(createElement(LineHarness));
+    unmount = mounted.unmount;
+    const host = mounted.host;
+    await waitFor(() => host.querySelector("button[aria-expanded]") !== null, "the row");
+    (host.querySelector("button[aria-expanded]") as HTMLButtonElement).click();
+    await waitFor(() => button(host, "Edit") !== undefined, "the open row");
+    button(host, "Edit")?.click();
+    await waitFor(() => host.querySelector("textarea") !== null, "the editor");
+    typeInto(host.querySelector("textarea") as HTMLTextAreaElement, "My own words");
+
+    stored = [draft({ line: 40 }), ...others];
+    refuse = "This draft changed since it was shown, so it wasn't accepted. Read it again.";
+    button(host, "Save and accept")?.click();
+    await waitFor(() => button(host, "Keep my edit")?.disabled === false, "the moved editor");
+    expect(host.querySelector("textarea")?.value).toBe("My own words");
+    expect(host.textContent).toContain("It is now on src/a.ts:40");
   });
 });
 
