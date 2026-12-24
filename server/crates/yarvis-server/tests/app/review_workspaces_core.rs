@@ -2479,22 +2479,22 @@ async fn refuses_an_accept_or_a_post_of_a_draft_that_changed_since_it_was_shown(
     let post = format!("/{ws}/prs/{pr}/drafts/post");
 
     sync("second").await.unwrap();
-    let accept_first = json!({ "action": "accept", "shown": shown(&first) });
-    let (status, body) = env.call("PATCH", &path, Some(accept_first)).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(
-        body["error"],
-        "This draft changed since it was shown, so it wasn't accepted. Read it again."
-    );
+    for accept_first in [
+        json!({ "action": "accept", "shown": shown(&first) }),
+        json!({ "action": "accept", "body": "mine", "shown": shown(&first) }),
+    ] {
+        let (status, body) = env.call("PATCH", &path, Some(accept_first)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body["error"],
+            "This draft changed since it was shown, so it wasn't accepted. Read it again."
+        );
+    }
     let second = by_key(&drafts(&env, &ws, &pr).await, "x").clone();
-    assert_eq!(second["status"], "open");
-
-    // The reviewer's own words post instead of the draft's, so only a move refuses them.
-    let mut elsewhere = shown(&second);
-    elsewhere["line"] = json!(4);
-    let own_words = json!({ "action": "accept", "body": "mine", "shown": elsewhere });
-    let (status, _) = env.call("PATCH", &path, Some(own_words)).await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        (&second["status"], &second["editedBody"]),
+        (&json!("open"), &Value::Null)
+    );
 
     let accept_second = json!({ "action": "accept", "shown": shown(&second) });
     let (status, _) = env.call("PATCH", &path, Some(accept_second)).await;

@@ -475,17 +475,6 @@ impl ShownDraft {
             text: row.edited_body.clone().unwrap_or_else(|| row.body.clone()),
         }
     }
-
-    fn same_place(&self, row: &ReviewDraft) -> bool {
-        self.id == row.id
-            && self.path == row.path
-            && self.line == row.line
-            && self.head_sha == row.head_sha
-    }
-
-    fn same_text(&self, row: &ReviewDraft) -> bool {
-        self.text == Self::of(row).text
-    }
 }
 
 /// Whether the drafts about to post are the ones shown, in any order.
@@ -539,18 +528,15 @@ pub async fn answer_review_draft(
     }
     let (status, outcome, edited_body) = match answer {
         DraftAction::Accept { body, shown } => {
-            let own_text = body.filter(|b| !b.trim().is_empty());
-            // The reviewer's own text replaces the draft's, so then only its
-            // place has to match.
-            let as_shown = shown.is_none_or(|shown| {
-                shown.same_place(&row) && (own_text.is_some() || shown.same_text(&row))
-            });
-            if !as_shown {
+            // Even with the reviewer's own text: a rewording they haven't seen may
+            // change what they want to say.
+            if shown.is_some_and(|shown| shown != ShownDraft::of(&row)) {
                 return Err(ReviewWorkspaceError::conflict(
                     "This draft changed since it was shown, so it wasn't accepted. Read it again.",
                 ));
             }
-            let text = own_text
+            let text = body
+                .filter(|b| !b.trim().is_empty())
                 .or_else(|| row.edited_body.clone())
                 .unwrap_or_else(|| row.body.clone());
             let edited = text.trim() != row.body.trim();
