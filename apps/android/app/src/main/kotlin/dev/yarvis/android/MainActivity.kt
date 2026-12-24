@@ -182,9 +182,15 @@ internal sealed interface Route {
     @Serializable
     data class Workspace(val id: String, val name: String, val harness: String? = null) : Route
 
-    /** The New workspace form, filled in when it opens from a task. */
+    /** The New workspace form, filled in when it opens from a task. [formId] tells apart two
+     * forms for the same task, so the second doesn't open with the first one's edits. */
     @Serializable
-    data class NewWorkspace(val name: String = "", val task: WorkspaceTask? = null, val startWork: Boolean = false) : Route
+    data class NewWorkspace(
+        val name: String = "",
+        val task: WorkspaceTask? = null,
+        val startWork: Boolean = false,
+        val formId: String = "",
+    ) : Route
 
     @Serializable
     data object More : Route
@@ -248,11 +254,10 @@ internal data class NavState(
     }
 
     /** Opens the New workspace form over the workspace list, with the task's name and link filled in. */
-    fun openNewWorkspace(task: UserTask, startWork: Boolean): NavState =
-        show(
-            Tab.Workspaces,
-            listOf(Route.WorkspaceList, Route.NewWorkspace(workspaceNameFor(task), WorkspaceTask(task.id, task.title), startWork)),
-        )
+    fun openNewWorkspace(task: UserTask, startWork: Boolean, formId: String = UUID.randomUUID().toString()): NavState {
+        val form = Route.NewWorkspace(workspaceNameFor(task), WorkspaceTask(task.id, task.title), startWork, formId)
+        return show(Tab.Workspaces, listOf(Route.WorkspaceList, form))
+    }
 
     private fun show(tab: Tab, stack: List<Route>) = copy(tab = tab, stacks = stacks + (tab to stack))
 
