@@ -16,12 +16,14 @@ struct SessionsView: View {
             .labelsHidden()
             .fixedSize()
             switch model.view {
-            case .sessions: sessions
-            case .plans: plans
+            case .sessions:
+                sessions
+                errorText(model.projectsError)
+                errorText(model.sessionsError)
+            case .plans:
+                plans
+                errorText(model.plansError)
             }
-            errorText(model.projectsError)
-            errorText(model.sessionsError)
-            errorText(model.plansError)
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

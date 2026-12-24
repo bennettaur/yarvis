@@ -127,7 +127,8 @@ describe("SessionsPanel", () => {
     const { host, unmount } = await mountForInteraction(createElement(SessionsPanel));
     try {
       const says = (text: string) => host.textContent?.includes(text) ?? false;
-      await waitFor(() => says("sessions unreadable") && says("plans unreadable"), "the errors");
+      await waitFor(() => says("sessions unreadable"), "the error");
+      expect(says("plans unreadable")).toBe(false);
       expect(says("No sessions in this project.")).toBe(false);
 
       const picker = host.querySelector("select") as HTMLSelectElement;
@@ -140,6 +141,23 @@ describe("SessionsPanel", () => {
       await waitFor(() => !says("No sessions in this project."), "the plans tab");
       expect(says("plans unreadable")).toBe(true);
       expect(says("No saved plans.")).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("shows each tab only its own errors", async () => {
+    failure = "projects unreadable";
+    plansFailure = "plans unreadable";
+    const { host, unmount } = await mountForInteraction(createElement(SessionsPanel));
+    try {
+      const says = (text: string) => host.textContent?.includes(text) ?? false;
+      await waitFor(() => says("projects unreadable"), "the projects error");
+      expect(says("plans unreadable")).toBe(false);
+
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Plans")?.click();
+      await waitFor(() => says("plans unreadable"), "the plans error");
+      expect(says("projects unreadable")).toBe(false);
     } finally {
       unmount();
     }

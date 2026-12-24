@@ -170,12 +170,13 @@ Native:
   when the run ends, so its request waits up to 16 minutes, and the 409
   the server sends for a job already running is read as the `busy`
   outcome and shown as "Already running.", as on the web. The specialist
-  picker reads `/api/specialists` and offers only enabled task specialists. Run now is off while the job's status says
-  it is running or a Run now from this app is still waiting
-  (`canRunJobNow`), and switching away from an edited draft asks first
-  (`jobDraftIsDirty`, against what the editor opened with). Edits typed
-  while a save runs stay as unsaved edits (`jobDraftAfterSave`). The list's
-  search (`filterJobs`) is client-side.
+  picker reads `/api/specialists` and offers only enabled task
+  specialists. Run now is off while the job's status says it is running
+  or a Run now from this app is still waiting (`canRunJobNow`), and
+  switching away from an edited draft asks first (`jobDraftIsDirty`,
+  against what the editor opened with). Edits typed while a save runs
+  stay as unsaved edits (`jobDraftAfterSave`). The list's search
+  (`filterJobs`) is client-side.
 - Sessions: the read-only `/api/cc` routes, projects and their sessions,
   a session's transcript, and the plans. Rows are keyed by session id
   (`ccSessionRows`, which also does the client-side search), so a reload
