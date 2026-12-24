@@ -1,0 +1,718 @@
+package dev.yarvis.android.ui.voice
+
+import dev.yarvis.android.api.TurnDetectorStatus
+import dev.yarvis.android.api.VoiceConfig
+import dev.yarvis.android.api.VoiceConfigPatch
+import dev.yarvis.android.data.ChatTurns
+import dev.yarvis.android.ui.chat.ThreadState
+import java.io.IOException
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.testTimeSource
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private const val GREEN = "The build is green and the deploy finished a couple of minutes ago."
+private const val NEXT = "Done, the logs from the failed run are attached to the incident ticket."
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class VoiceSessionTest {
+    private val api = FakeVoiceApi()
+    private val microphone = FakeMicrophone()
+    private val speaker = FakeSpeaker()
+    private val focus = FakeFocus()
+    private var granted = true
+
+    private val thread = MutableStateFlow(ThreadState())
+    private val sent = mutableListOf<String>()
+
+    /** Whether the thread takes a message. An accepted one starts a turn, as the real thread's does. */
+    private var accepts = true
+    private var nextTurn = 1L
+
+    private val scope = CoroutineScope(SupervisorJob())
+
+    @After
+    fun stop() = scope.cancel()
+
+    private fun TestScope.voice(config: VoiceConfig = CONFIGURED, visible: Boolean = true): VoiceSession {
+        api.stored = config
+        val session = VoiceSession(
+            api,
+            VoiceDevices({ granted }, microphone, speaker, focus),
+            thread,
+            CoroutineScope(scope.coroutineContext + UnconfinedTestDispatcher(testScheduler)),
+            testTimeSource,
+        ) { text ->
+            sent += text
+            if (accepts) startTurn()
+            accepts
+        }
+        if (visible) session.setVisible(true)
+        return session
+    }
+
+    /** A session in continuous mode with its microphone open. */
+    private fun TestScope.listening(): VoiceSession = voice(CONFIGURED.copy(continuous = true)).also {
+        it.startListening()
+        assertTrue(it.state.value.recording)
+    }
+
+    private val detector get() = api.sockets.last()
+
+    private fun startTurn(reply: String = "") {
+        val turn = ChatTurns.Turn(nextTurn++, setOf("s1"), "s1", "hi", source = null, started = TimeSource.Monotonic.markNow(), reply = reply)
+        thread.value = ThreadState(turn = turn)
+    }
+
+    private fun reply(text: String) {
+        thread.value = ThreadState(turn = thread.value.turn!!.copy(reply = text))
+    }
+
+    private fun endTurn() {
+        thread.value = ThreadState()
+    }
+
+    private fun VoiceSession.say(chunk: ShortArray = sound()) {
+        startListening()
+        microphone.hear(chunk)
+        stopListening()
+    }
+
+    // ---- settings ----
+
+    @Test
+    fun `it waits for the settings, and says which halves are set up`() = runTest {
+        val gate = CompletableDeferred<VoiceConfig>()
+        api.configGate = gate
+        val voice = voice()
+        assertFalse(voice.state.value.loaded)
+
+        gate.complete(VoiceConfig(sttProvider = "gemini", sttModel = "stt"))
+        assertTrue(voice.state.value.loaded)
+        assertTrue(voice.state.value.micEnabled)
+        assertFalse(voice.state.value.config.canSpeak)
+
+        assertFalse(voice(VoiceConfig()).state.value.configured)
+    }
+
+    @Test
+    fun `a failed load is kept apart from other errors, and clears once one works`() = runTest {
+        api.configError = IOException("offline")
+        val voice = voice()
+        assertEquals("Couldn't load the voice settings: offline", voice.state.value.loadError)
+        assertNull(voice.state.value.error)
+
+        api.configError = null
+        voice.loadConfig()
+        assertNull(voice.state.value.loadError)
+        assertTrue(voice.state.value.loaded)
+    }
+
+    @Test
+    fun `a voice activated elsewhere is picked up when the next turn starts`() = runTest {
+        val voice = voice()
+        api.stored = CONFIGURED.copy(activeVoiceId = "saved")
+        startTurn()
+        assertEquals("saved", voice.state.value.config.activeVoiceId)
+    }
+
+    @Test
+    fun `a toggle applies at once, is saved, and a slower load can't undo it`() = runTest {
+        val voice = voice()
+        val gate = CompletableDeferred<VoiceConfig>()
+        api.configGate = gate
+        voice.loadConfig()
+
+        voice.setSpeakReplies(false)
+        assertFalse(voice.state.value.config.speakReplies)
+        gate.complete(CONFIGURED)
+
+        assertFalse(voice.state.value.config.speakReplies)
+        assertEquals(listOf(VoiceConfigPatch(speakReplies = false)), api.patches)
+    }
+
+    @Test
+    fun `a toggle that can't be saved says so`() = runTest {
+        val voice = voice()
+        api.saveError = IOException("offline")
+        voice.setContinuous(true)
+        assertEquals("Couldn't save the voice settings: offline", voice.state.value.error)
+        assertNull(voice.state.value.loadError)
+    }
+
+    // ---- push to talk ----
+
+    @Test
+    fun `a recording is transcribed and sent once the user stops it`() = runTest {
+        val voice = voice()
+        voice.startListening()
+        assertEquals("Listening…", voice.state.value.status)
+        assertTrue(focus.held)
+        microphone.hear()
+        assertTrue(voice.level.value > 0.2f)
+
+        voice.stopListening()
+
+        assertEquals(listOf("turn the build green"), sent)
+        assertEquals("RIFF", String(api.transcribed.single().copyOf(4)))
+        assertEquals(0, microphone.open)
+        assertFalse(focus.held)
+        assertEquals(0f, voice.level.value)
+        assertNull(voice.state.value.status)
+    }
+
+    @Test
+    fun `a silent recording is dropped, and trying again clears the message`() = runTest {
+        val voice = voice()
+        voice.say(sound(amplitude = 0f))
+        assertEquals(NO_SPEECH, voice.state.value.error)
+        assertTrue(api.transcribed.isEmpty())
+
+        voice.startListening()
+        assertNull(voice.state.value.error)
+    }
+
+    @Test
+    fun `the length cap sends a recording with speech in it and drops one without`() = runTest {
+        val voice = voice()
+        voice.startListening()
+        microphone.hear(sound(samples = MAX_UTTERANCE_SECONDS * SPEECH_SAMPLE_RATE))
+        assertFalse(voice.state.value.recording)
+        assertEquals(1, sent.size)
+        endTurn()
+
+        voice.startListening()
+        // Loud enough not to be silence, too quiet to be speech.
+        microphone.hear(sound(amplitude = 0.01f, samples = MAX_UTTERANCE_SECONDS * SPEECH_SAMPLE_RATE))
+        assertEquals(NO_SPEECH, voice.state.value.error)
+        assertEquals(1, sent.size)
+        assertEquals(0, microphone.open)
+    }
+
+    @Test
+    fun `a second tap opens no second microphone`() = runTest {
+        val voice = voice()
+        voice.startListening()
+        voice.startListening()
+        assertEquals(1, microphone.opens)
+    }
+
+    @Test
+    fun `the mic waits for a transcription, and cancel drops it`() = runTest {
+        val voice = voice()
+        val gate = CompletableDeferred<String>()
+        api.transcribeGates += gate
+        voice.say()
+        assertEquals("Transcribing…", voice.state.value.status)
+        voice.startListening()
+        assertEquals(1, microphone.opens)
+
+        voice.cancel()
+        gate.complete("delete the branch")
+
+        assertTrue(sent.isEmpty())
+        assertNull(voice.state.value.status)
+        assertTrue(voice.state.value.micEnabled)
+    }
+
+    @Test
+    fun `cancel drops the recording`() = runTest {
+        val voice = voice()
+        voice.startListening()
+        microphone.hear()
+        voice.cancel()
+        assertEquals(0, microphone.open)
+        assertTrue(api.transcribed.isEmpty())
+        assertNull(voice.state.value.error)
+    }
+
+    @Test
+    fun `an empty transcript isn't sent, and a failed one says why`() = runTest {
+        val voice = voice()
+        api.transcript = "   "
+        voice.say()
+        assertNull(voice.state.value.error)
+
+        api.transcribeError = IOException("speech provider unavailable")
+        voice.say()
+        assertEquals("speech provider unavailable", voice.state.value.error)
+        assertTrue(sent.isEmpty())
+        assertTrue(voice.state.value.micEnabled)
+    }
+
+    @Test
+    fun `a recording the thread refuses is reported rather than lost quietly`() = runTest {
+        val voice = voice()
+        accepts = false
+        voice.say()
+        assertEquals(NOT_SENT, voice.state.value.error)
+    }
+
+    @Test
+    fun `tapping the mic stops the reply, so it isn't recorded`() = runTest {
+        val voice = voice()
+        startTurn("$GREEN ")
+        assertEquals(GREEN, speaker.playing)
+
+        voice.startListening()
+        assertNull(speaker.playing)
+        reply("$GREEN $NEXT ")
+        assertEquals(listOf(GREEN), api.spoken)
+        assertTrue(voice.state.value.recording)
+        assertTrue(focus.held)
+    }
+
+    @Test
+    fun `a microphone that can't open or stops by itself says so`() = runTest {
+        val voice = voice()
+        microphone.openError = IOException("it couldn't be opened")
+        voice.startListening()
+        assertEquals("microphone unavailable: it couldn't be opened", voice.state.value.error)
+        assertFalse(focus.held)
+
+        microphone.openError = null
+        voice.startListening()
+        microphone.hear()
+        microphone.fail()
+        assertEquals(MIC_STOPPED, voice.state.value.error)
+        assertFalse(voice.state.value.recording)
+        assertTrue(api.transcribed.isEmpty())
+    }
+
+    // ---- permission ----
+
+    @Test
+    fun `the first tap asks for the microphone, and a yes starts recording`() = runTest {
+        granted = false
+        val voice = voice()
+        assertEquals(PermissionStep.None, voice.state.value.permission)
+        voice.startListening()
+        assertEquals(PermissionStep.Wanted, voice.state.value.permission)
+        assertEquals(0, microphone.opens)
+        voice.permissionAsked()
+        voice.startListening()
+        assertEquals(PermissionStep.Asking, voice.state.value.permission)
+
+        voice.permissionAnswered(granted = true, canAskAgain = false)
+        assertTrue(voice.state.value.recording)
+    }
+
+    @Test
+    fun `a refusal says so, and offers the phone's settings once Android stops asking`() = runTest {
+        granted = false
+        val voice = voice()
+        voice.startListening()
+        voice.permissionAsked()
+        voice.permissionAnswered(granted = false, canAskAgain = true)
+        assertEquals(PERMISSION_DENIED, voice.state.value.error)
+        assertFalse(voice.state.value.permissionBlocked)
+
+        voice.startListening()
+        assertNull(voice.state.value.error)
+        voice.permissionAsked()
+        voice.permissionAnswered(granted = false, canAskAgain = false)
+        assertTrue(voice.state.value.permissionBlocked)
+        assertEquals(0, microphone.opens)
+    }
+
+    @Test
+    fun `leaving the chat while the prompt is up takes back the tap`() = runTest {
+        granted = false
+        val voice = voice()
+        voice.startListening()
+        voice.permissionAsked()
+        voice.setVisible(false)
+        voice.setVisible(true)
+        voice.permissionAnswered(granted = true, canAskAgain = false)
+        assertEquals(0, microphone.opens)
+    }
+
+    // ---- leaving, calls and headsets ----
+
+    @Test
+    fun `the microphone never opens off screen, and leaving the chat stops everything`() = runTest {
+        val voice = voice(visible = false)
+        voice.startListening()
+        assertEquals(0, microphone.opens)
+
+        voice.setVisible(true)
+        startTurn("$GREEN ")
+        voice.setContinuous(true)
+        voice.startListening()
+        detector.turn()
+        assertEquals(1, voice.state.value.queued)
+
+        voice.setVisible(false)
+        assertEquals(0, microphone.open)
+        assertTrue(detector.closed)
+        assertNull(speaker.playing)
+        assertFalse(focus.held)
+        assertEquals(0, voice.state.value.queued)
+
+        // Back on screen, the rest of that reply stays unspoken and nothing held goes out.
+        voice.setVisible(true)
+        reply("$GREEN $NEXT ")
+        endTurn()
+        assertEquals(listOf(GREEN), api.spoken)
+        assertTrue(sent.isEmpty())
+        assertEquals(1, microphone.opens)
+    }
+
+    @Test
+    fun `a call that takes the sound closes the mic and says so`() = runTest {
+        val voice = voice()
+        voice.startListening()
+        microphone.hear()
+        focus.lose()
+        assertEquals(0, microphone.open)
+        assertEquals(MIC_STOPPED, voice.state.value.error)
+        assertTrue(api.transcribed.isEmpty())
+        assertFalse(focus.held)
+    }
+
+    @Test
+    fun `during a call the mic doesn't open and a reply stays silent`() = runTest {
+        focus.available = false
+        val voice = voice()
+        voice.startListening()
+        assertEquals(0, microphone.opens)
+        assertTrue(voice.state.value.error!!.startsWith("microphone unavailable"))
+
+        startTurn("$GREEN ")
+        reply("$GREEN $NEXT ")
+        assertTrue(api.spoken.isEmpty())
+        assertFalse(voice.state.value.speaking)
+    }
+
+    @Test
+    fun `unplugging a headset silences the reply but keeps listening`() = runTest {
+        val voice = listening()
+        startTurn("$GREEN ")
+        focus.unplug()
+        assertNull(speaker.playing)
+        assertTrue(voice.state.value.recording)
+        reply("$GREEN $NEXT ")
+        assertEquals(listOf(GREEN), api.spoken)
+    }
+
+    // ---- spoken replies ----
+
+    @Test
+    fun `a reply is spoken a sentence at a time, then its last partial sentence`() = runTest {
+        val voice = voice()
+        startTurn()
+        reply("$GREEN ")
+        assertEquals(listOf(GREEN), api.spoken)
+        assertEquals("Speaking…", voice.state.value.status)
+        reply("$GREEN $NEXT And")
+        assertEquals(listOf(GREEN, NEXT), api.spoken)
+        endTurn()
+        assertEquals(listOf(GREEN, NEXT, "And"), api.spoken)
+
+        repeat(3) { speaker.finish() }
+        assertEquals(api.spoken, speaker.started)
+        assertFalse(voice.state.value.speaking)
+        assertFalse(focus.held)
+    }
+
+    @Test
+    fun `it stays silent with Speak replies off or no text-to-speech`() = runTest {
+        voice(CONFIGURED.copy(speakReplies = false))
+        voice(CONFIGURED.copy(ttsProvider = ""))
+        startTurn("$GREEN ")
+        endTurn()
+        assertTrue(api.spoken.isEmpty())
+    }
+
+    @Test
+    fun `a reply already running when the chat opens isn't read from its start`() = runTest {
+        startTurn("$GREEN ")
+        voice()
+        reply("$GREEN $NEXT ")
+        endTurn()
+        assertTrue(api.spoken.isEmpty())
+
+        startTurn("$NEXT ")
+        assertEquals(listOf(NEXT), api.spoken)
+    }
+
+    @Test
+    fun `a reply that started while the chat was off screen stays silent on return`() = runTest {
+        val voice = voice()
+        voice.setVisible(false)
+        startTurn("$GREEN ")
+        voice.setVisible(true)
+        reply("$GREEN $NEXT ")
+        assertTrue(api.spoken.isEmpty())
+    }
+
+    @Test
+    fun `stopping speech keeps the rest of that reply silent, and the next one is spoken`() = runTest {
+        val voice = voice()
+        startTurn("$GREEN ")
+        voice.cancel()
+        reply("$GREEN $NEXT ")
+        endTurn()
+        assertEquals(listOf(GREEN), api.spoken)
+
+        startTurn("$NEXT ")
+        assertEquals(listOf(GREEN, NEXT), api.spoken)
+    }
+
+    @Test
+    fun `the next reply replaces the last one's unfinished speech`() = runTest {
+        voice()
+        startTurn("$GREEN ")
+        endTurn()
+        assertEquals(GREEN, speaker.playing)
+        startTurn("$NEXT ")
+        assertEquals(NEXT, speaker.playing)
+    }
+
+    // ---- continuous mode ----
+
+    @Test
+    fun `continuous mode streams to the detector and sends each finished turn`() = runTest {
+        val voice = listening()
+        val chunk = sound()
+        microphone.hear(chunk)
+        assertTrue(detector.sent.last().contentEquals(chunk))
+
+        detector.speechStart()
+        assertEquals("Hearing you…", voice.state.value.status)
+        detector.turn()
+        assertEquals(listOf("turn the build green"), sent)
+        assertEquals("Listening…", voice.state.value.status)
+
+        voice.stopListening()
+        assertTrue(detector.closed)
+        assertEquals(0, microphone.open)
+    }
+
+    @Test
+    fun `turns finished mid-reply are held and sent together when it ends`() = runTest {
+        val voice = listening()
+        startTurn()
+        api.transcript = "and add a step"
+        detector.turn()
+        api.transcript = "for two factor auth"
+        detector.turn()
+        assertEquals(2, voice.state.value.queued)
+        assertTrue(sent.isEmpty())
+
+        // Closing the mic keeps what was already said.
+        voice.stopListening()
+        endTurn()
+        assertEquals(listOf("and add a step for two factor auth"), sent)
+        assertEquals(0, voice.state.value.queued)
+    }
+
+    @Test
+    fun `turns are sent in the order spoken, even when the first transcribes slower`() = runTest {
+        val voice = listening()
+        val first = CompletableDeferred<String>()
+        api.transcribeGates += first
+        detector.turn()
+        api.transcript = "second"
+        detector.turn()
+        assertEquals(1, api.transcribed.size)
+
+        first.complete("first")
+        assertEquals(listOf("first"), sent)
+        assertEquals(1, voice.state.value.queued)
+        endTurn()
+        assertEquals(listOf("first", "second"), sent)
+    }
+
+    @Test
+    fun `a refused turn is retried once, then said to be dropped`() = runTest {
+        val voice = listening()
+        accepts = false
+        detector.turn()
+        assertEquals(2, sent.size)
+        assertEquals(NOT_SENT, voice.state.value.error)
+        assertEquals(0, voice.state.value.queued)
+    }
+
+    @Test
+    fun `starting to talk stops the spoken reply and keeps it stopped`() = runTest {
+        listening()
+        startTurn("$GREEN ")
+        detector.speechStart()
+        assertNull(speaker.playing)
+        reply("$GREEN $NEXT ")
+        endTurn()
+        assertEquals(listOf(GREEN), api.spoken)
+
+        startTurn("$NEXT ")
+        assertEquals(listOf(GREEN, NEXT), api.spoken)
+    }
+
+    @Test
+    fun `a reply the user talked over before it began isn't spoken`() = runTest {
+        listening()
+        startTurn()
+        detector.speechStart()
+        reply("$GREEN ")
+        assertTrue(api.spoken.isEmpty())
+        endTurn()
+        startTurn("$NEXT ")
+        assertEquals(listOf(NEXT), api.spoken)
+    }
+
+    @Test
+    fun `a turn that only repeats the reply it was heard over is dropped`() = runTest {
+        val voice = listening()
+        startTurn("$GREEN ")
+        detector.speechStart()
+        api.transcript = "the deploy finished a couple of minutes ago"
+        detector.turn()
+        assertEquals(0, voice.state.value.queued)
+
+        // Nothing is playing now, so the reply's own words are the user's.
+        detector.speechStart()
+        detector.turn()
+        assertEquals(1, voice.state.value.queued)
+    }
+
+    @Test
+    fun `just after the reply only a longer repeat counts as echo`() = runTest {
+        listening()
+        startTurn("$GREEN ")
+        endTurn()
+        speaker.finish()
+
+        detector.speechStart()
+        api.transcript = "the deploy finished a couple of minutes ago"
+        detector.turn()
+        assertTrue(sent.isEmpty())
+
+        detector.speechStart()
+        api.transcript = "deploy — finished"
+        detector.turn()
+        assertEquals(listOf("deploy — finished"), sent)
+        endTurn()
+
+        advanceTimeBy(5_000)
+        detector.speechStart()
+        api.transcript = "the deploy finished a couple of minutes ago"
+        detector.turn()
+        assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun `it waits for a detector that is still starting, showing its latest output`() = runTest {
+        api.detector = TurnDetectorStatus("starting", listOf("Resolved 30 packages", "Downloading onnxruntime"))
+        val voice = voice(CONFIGURED.copy(continuous = true))
+        voice.startListening()
+        voice.startListening()
+        assertEquals("Starting turn detection…", voice.state.value.status)
+        assertTrue(voice.state.value.canStop)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals("Downloading onnxruntime", voice.state.value.startingDetail)
+        assertEquals(0, microphone.opens)
+        assertFalse(focus.held)
+
+        api.detector = TurnDetectorStatus("running")
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertTrue(voice.state.value.recording)
+        assertNull(voice.state.value.startingDetail)
+        assertEquals(1, microphone.opens)
+    }
+
+    @Test
+    fun `a stop while the detector starts or connects never opens the mic`() = runTest {
+        api.detector = TurnDetectorStatus("starting")
+        val voice = voice(CONFIGURED.copy(continuous = true))
+        voice.startListening()
+        voice.cancel()
+        api.detector = TurnDetectorStatus("running")
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(0, microphone.opens)
+
+        val gate = CompletableDeferred<Unit>()
+        api.openGate = gate
+        voice.startListening()
+        voice.cancel()
+        gate.complete(Unit)
+        assertEquals(0, microphone.opens)
+        assertNull(voice.state.value.status)
+        assertNull(voice.state.value.error)
+    }
+
+    @Test
+    fun `a detector that can't start or be reached says why, and the next tap tries again`() = runTest {
+        api.detector = TurnDetectorStatus("failed", error = "uv is not installed")
+        val voice = voice(CONFIGURED.copy(continuous = true))
+        voice.startListening()
+        assertEquals("turn detector didn't start: uv is not installed", voice.state.value.error)
+        assertFalse(voice.state.value.starting)
+
+        api.detector = TurnDetectorStatus("running")
+        api.openError = IOException("could not reach the turn detector")
+        voice.startListening()
+        assertEquals("could not reach the turn detector", voice.state.value.error)
+
+        api.openError = null
+        voice.startListening()
+        assertTrue(voice.state.value.recording)
+        assertNull(voice.state.value.error)
+    }
+
+    @Test
+    fun `a dropped socket closes the mic, keeps held turns, and the next tap reconnects`() = runTest {
+        val voice = listening()
+        startTurn()
+        detector.turn()
+        detector.drop()
+        assertEquals(DETECTOR_LOST, voice.state.value.error)
+        assertFalse(voice.state.value.recording)
+        assertEquals(0, microphone.open)
+        assertTrue(detector.closed)
+        endTurn()
+        assertEquals(1, sent.size)
+
+        voice.startListening()
+        assertTrue(voice.state.value.recording)
+        assertEquals(2, api.sockets.size)
+    }
+
+    @Test
+    fun `turning Continuous off closes the mic`() = runTest {
+        val voice = listening()
+        voice.setContinuous(false)
+        assertEquals(0, microphone.open)
+        assertTrue(detector.closed)
+    }
+
+    @Test
+    fun `a failed transcription keeps listening`() = runTest {
+        val voice = listening()
+        api.transcribeError = IOException("speech provider unavailable")
+        detector.turn()
+        assertEquals("speech provider unavailable", voice.state.value.error)
+        assertTrue(voice.state.value.recording)
+
+        api.transcribeError = null
+        detector.turn()
+        assertEquals(1, sent.size)
+    }
+}

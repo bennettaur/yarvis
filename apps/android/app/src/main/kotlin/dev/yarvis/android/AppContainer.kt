@@ -22,6 +22,7 @@ import dev.yarvis.android.lock.DeviceAuth
 import dev.yarvis.android.lock.LockPrefs
 import dev.yarvis.android.notify.AttentionNotifier
 import dev.yarvis.android.ui.signin.SignInGateway
+import dev.yarvis.android.ui.voice.phoneVoiceDevices
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -73,6 +75,16 @@ class AppContainer(private val context: Context) {
         // Notices a dead events socket; the server answers pings without app code.
         .pingInterval(30, TimeUnit.SECONDS)
         .build()
+
+    // Longer than the server's own limit on a transcription, which can take a minute. Its own
+    // dispatcher, since a long reply queues many calls and a host gets only a few at once.
+    private val voiceHttp: OkHttpClient = http.newBuilder()
+        .callTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .dispatcher(Dispatcher())
+        .build()
+
+    val voiceDevices = phoneVoiceDevices(context)
 
     /** Kept across sign-outs, since it guards the device rather than one account. */
     val appLock = AppLock(
@@ -150,6 +162,7 @@ class AppContainer(private val context: Context) {
             token,
             http.newBuilder().addInterceptor(signOutOn401).build(),
             streamHttp = streamHttp.newBuilder().addInterceptor(signOutOn401).build(),
+            voiceHttp = voiceHttp.newBuilder().addInterceptor(signOutOn401).build(),
             codePrompt = codePrompt,
         )
         val events = ServerEventsSocket(server, token, streamHttp)
