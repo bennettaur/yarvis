@@ -176,7 +176,8 @@ private struct ReviewChangedFileDiff: View {
                 symbols: reviewCodeSymbols(context, path: path),
                 find: find.codeFind,
                 onFindCount: { find.count = $0 },
-                active: context.isActive)
+                active: context.isActive,
+                composing: annotations.store.composers[path])
         } else if let loadError {
             ReviewCodeNote(text: loadError, error: true) { attempt += 1 }
         } else {
@@ -296,7 +297,8 @@ struct ReviewFileTab: View {
                     symbols: reviewCodeSymbols(context, path: path),
                     find: find.codeFind,
                     onFindCount: { find.count = $0 },
-                    active: context.isActive)
+                    active: context.isActive,
+                    composing: annotations.store.composers[path])
             } else if let loadError {
                 ReviewCodeNote(text: loadError, error: true) { attempt += 1 }
             } else {

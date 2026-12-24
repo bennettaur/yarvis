@@ -70,6 +70,8 @@ struct ReviewCodeView: NSViewRepresentable {
     /// A click on a line number comments there (shift-click stretches the
     /// open comment) instead of selecting the line.
     var commentsOnNumberClick = false
+    /// The lines the open comment composer covers, to shade them.
+    var composing: CommentTarget?
     /// For a code view stacked in a page that scrolls: it doesn't scroll
     /// itself, and tells `onContentHeight` how tall to make it.
     var fitsContent = false
@@ -153,13 +155,6 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         case annotation(CodeAnnotationSlot)
     }
 
-    struct Selection: Equatable {
-        var side: DiffSide
-        var anchor: Int
-        var head: Int
-        var range: ClosedRange<Int> { min(anchor, head)...max(anchor, head) }
-    }
-
     private(set) weak var table: CodeTableView?
     private weak var scroll: NSScrollView?
     private var frameObserver: NSObjectProtocol?
@@ -200,7 +195,11 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     private var currentMatch: Int?
     private var matchesByLine: [String: [(match: LineMatch, current: Bool)]] = [:]
 
-    var selection: Selection? { didSet { if selection != oldValue { redrawCode() } } }
+    var selection: CodeLineRange? { didSet { if selection != oldValue { redrawCode() } } }
+    /// The range being dragged from a line's "+" (or its number, where that
+    /// comments). The composer opens when the button comes up: opened during
+    /// the drag, it would sit in the pointer's path.
+    var commentDrag: CodeLineRange? { didSet { if commentDrag != oldValue { redrawCode() } } }
     var hover: (row: Int, side: DiffSide)?
     /// Where the last plain click landed, for F12 and the context menu.
     var caret: (side: DiffSide, line: Int, offset: Int)?
@@ -234,6 +233,7 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
             reveals = [:]
             pageReveal = nil
             selection = nil
+            commentDrag = nil
             caret = nil
             texts = [:]
             oldSpans = nil
@@ -264,7 +264,7 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         } else {
             refreshAnnotations()
         }
-        if previous?.marks != next.marks || findMoved { redrawCode() }
+        if previous?.marks != next.marks || previous?.composing != next.composing || findMoved { redrawCode() }
         if findMoved, let pair = currentMatchPair { scrollTo(pair: pair) }
         applyPendingReveal()
     }
@@ -648,7 +648,7 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     /// Which sides take gutter actions on this row: the side each line shown
     /// is from, so a removed line comments on the old file.
     func actionSides(row: Int) -> [DiffSide] {
-        guard let doc = document, row < rows.count, case .pair(let i) = rows[row] else { return [] }
+        guard let doc = document, row >= 0, row < rows.count, case .pair(let i) = rows[row] else { return [] }
         let pair = doc.pairs[i]
         switch doc.mode {
         case .file: return pair.new != nil ? [.right] : []
@@ -658,13 +658,28 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     }
 
     func lineAction(_ kind: CodeLineAction.Kind, side: DiffSide, line: Int, extend: Bool) {
+        lineAction(kind, on: CodeLineRange(side: side, line: line), extend: extend)
+    }
+
+    private func lineAction(_ kind: CodeLineAction.Kind, on range: CodeLineRange, extend: Bool) {
         guard let handler = view?.onLineAction else { return }
-        var start = line, end = line
-        if let selection, selection.side == side, selection.range.contains(line) {
-            start = selection.range.lowerBound
-            end = selection.range.upperBound
-        }
-        handler(CodeLineAction(kind: kind, side: side, startLine: start, endLine: end, extend: extend))
+        let lines = range.acting(in: selection).lines
+        handler(CodeLineAction(kind: kind, side: range.side, startLine: lines.lowerBound, endLine: lines.upperBound,
+                               extend: extend))
+    }
+
+    func finishCommentDrag() {
+        guard let drag = commentDrag else { return }
+        commentDrag = nil
+        lineAction(.comment, on: drag, extend: false)
+    }
+
+    /// Whether a line is shaded: in the range being dragged for a comment,
+    /// or else selected or covered by the open composer.
+    func shades(side: DiffSide, line: Int) -> Bool {
+        if let commentDrag { return commentDrag.acting(in: selection).contains(side: side, line: line) }
+        return selection?.contains(side: side, line: line) == true
+            || view?.composing?.contains(side: side, line: line) == true
     }
 
     /// The side a lane shows on a row: a unified lane shows a removed line from the old file.
@@ -700,7 +715,7 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         guard let doc = document else { return nil }
         let source = { (side: DiffSide) in side == .left ? doc.old : doc.new }
         if let selection {
-            return selection.range.compactMap { source(selection.side)?.line($0) }.joined(separator: "\n")
+            return selection.lines.compactMap { source(selection.side)?.line($0) }.joined(separator: "\n")
         }
         if let caret { return source(caret.side)?.line(caret.line) }
         return nil
@@ -781,7 +796,7 @@ final class CodeScrollView: NSScrollView {
 final class CodeTableView: NSTableView {
     weak var coordinator: CodeViewCoordinator?
     private var tracking: NSTrackingArea?
-    private var dragging: DiffSide?
+    private var selecting = false
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -874,20 +889,28 @@ final class CodeTableView: NSTableView {
             guard at.spot == .comment || coordinator.canAsk(on: at.side),
                   coordinator.actionSides(row: at.row).contains(at.side),
                   let line = coordinator.line(row: at.row, side: at.side) else { return }
-            coordinator.lineAction(at.spot == .comment ? .comment : .ask, side: at.side, line: line, extend: shift)
+            if at.spot == .comment, !shift {
+                startCommentDrag(side: at.side, line: line)
+            } else {
+                coordinator.lineAction(at.spot == .comment ? .comment : .ask, side: at.side, line: line, extend: shift)
+            }
         case .number:
             guard coordinator.actionSides(row: at.row).contains(at.side),
                   let line = coordinator.line(row: at.row, side: at.side) else { return }
             if coordinator.view?.commentsOnNumberClick == true {
-                coordinator.lineAction(.comment, side: at.side, line: line, extend: shift)
+                if shift {
+                    coordinator.lineAction(.comment, side: at.side, line: line, extend: true)
+                } else {
+                    startCommentDrag(side: at.side, line: line)
+                }
                 return
             }
             if shift, let current = coordinator.selection, current.side == at.side {
                 coordinator.selection = .init(side: at.side, anchor: current.anchor, head: line)
             } else {
-                coordinator.selection = .init(side: at.side, anchor: line, head: line)
+                coordinator.selection = .init(side: at.side, line: line)
             }
-            dragging = at.side
+            selecting = true
         case .text:
             guard let line = coordinator.line(row: at.row, side: at.side),
                   let offset = textOffset(point, row: at.row, side: at.side, line: line) else {
@@ -905,19 +928,28 @@ final class CodeTableView: NSTableView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let coordinator, let side = dragging, var selection = coordinator.selection else { return }
-        autoscroll(with: event)
+        guard let coordinator,
+              var range = coordinator.commentDrag ?? (selecting ? coordinator.selection : nil) else { return }
+        // A view that fits its content never scrolls itself; the page around it does.
+        let scrolled = coordinator.view?.fitsContent == true ? enclosingScrollView?.superview : self
+        scrolled?.autoscroll(with: event)
         let point = convert(event.locationInWindow, from: nil)
         let row = row(at: point)
         // Only rows showing the drag's side: in a unified diff a context row shows the new side.
-        guard coordinator.actionSides(row: row).contains(side),
-              let line = coordinator.line(row: row, side: side) else { return }
-        selection.head = line
-        coordinator.selection = selection
+        guard coordinator.actionSides(row: row).contains(range.side),
+              let line = coordinator.line(row: row, side: range.side) else { return }
+        range.head = line
+        if coordinator.commentDrag != nil { coordinator.commentDrag = range } else { coordinator.selection = range }
+    }
+
+    private func startCommentDrag(side: DiffSide, line: Int) {
+        guard let coordinator, coordinator.canAct else { return }
+        coordinator.commentDrag = CodeLineRange(side: side, line: line)
     }
 
     override func mouseUp(with event: NSEvent) {
-        dragging = nil
+        selecting = false
+        coordinator?.finishCommentDrag()
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -939,7 +971,7 @@ final class CodeTableView: NSTableView {
             menu.addItem(.separator())
         }
         if coordinator.canAct, coordinator.actionSides(row: at.row).contains(at.side) {
-            let inSelection = coordinator.selection.map { $0.side == at.side && $0.range.contains(line) } ?? false
+            let inSelection = coordinator.selection?.contains(side: at.side, line: line) ?? false
             let lines = inSelection ? "Lines" : "Line"
             let comment = item("Comment on \(lines)…", #selector(commentFromMenu(_:)))
             comment.representedObject = [at.side.rawValue, line] as [Any]
@@ -1059,7 +1091,6 @@ final class CodeRowView: NSView {
         guard let coordinator, let doc = coordinator.document, let i = pairIndex, i < doc.pairs.count else { return }
         let pair = doc.pairs[i]
         let lanes = coordinator.lanes
-        let selection = coordinator.selection
         let mark = coordinator.mark(newLine: pair.new)
         for lane in lanes {
             let line: Int?
@@ -1092,7 +1123,7 @@ final class CodeRowView: NSView {
                 NSColor.systemRed.withAlphaComponent(0.13).setFill()
                 laneRect.fill()
             }
-            if let selection, let line, selection.side == side, selection.range.contains(line) {
+            if let line, coordinator.shades(side: side, line: line) {
                 NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
                 laneRect.fill()
             }

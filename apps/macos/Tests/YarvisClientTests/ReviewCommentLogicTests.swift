@@ -35,6 +35,39 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
         #expect(extendTarget(range, to: 12) == CommentTarget(side: .right, line: 12, startLine: 5))
     }
 
+    @Test func aDragCoversItsLinesEitherWay() {
+        #expect(CodeLineRange(side: .right, anchor: 4, head: 9).lines == 4...9)
+        let up = CodeLineRange(side: .left, anchor: 9, head: 4)
+        #expect(up.lines == 4...9)
+        #expect(up.contains(side: .left, line: 4))
+        #expect(!up.contains(side: .right, line: 4))
+        #expect(!up.contains(side: .left, line: 10))
+    }
+
+    @Test func aPressInsideTheSelectionActsOnAllOfIt() {
+        let selection = CodeLineRange(side: .right, anchor: 8, head: 3)
+        #expect(CodeLineRange(side: .right, line: 5).acting(in: selection) == selection)
+        let outside = CodeLineRange(side: .right, line: 9)
+        #expect(outside.acting(in: selection) == outside)
+        let otherSide = CodeLineRange(side: .left, line: 5)
+        #expect(otherSide.acting(in: selection) == otherSide)
+        // Dragging picks new lines, even from inside the selection.
+        let drag = CodeLineRange(side: .right, anchor: 5, head: 6)
+        #expect(drag.acting(in: selection) == drag)
+        #expect(drag.acting(in: nil) == drag)
+    }
+
+    @Test func aComposerContainsTheLinesItCovers() {
+        let range = CommentTarget(side: .right, line: 9, startLine: 5)
+        #expect(range.contains(side: .right, line: 5))
+        #expect(range.contains(side: .right, line: 9))
+        #expect(!range.contains(side: .right, line: 4))
+        #expect(!range.contains(side: .left, line: 7))
+        let single = CommentTarget(side: .left, line: 3)
+        #expect(single.contains(side: .left, line: 3))
+        #expect(!single.contains(side: .left, line: 2))
+    }
+
     @Test func suggestsTheNewFileLinesOnGitHubOnly() {
         let github = PrRef.github(owner: "o", repo: "r", number: 1)
         let azure = PrRef.azure(org: "o", project: "p", repo: "r", prId: 1)

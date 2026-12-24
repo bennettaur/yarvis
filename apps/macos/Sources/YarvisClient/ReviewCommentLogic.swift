@@ -28,6 +28,41 @@ public struct CommentTarget: Hashable, Sendable {
     }
 
     public var anchor: ZoneAnchor { ZoneAnchor(side: side, line: line) }
+
+    public func contains(side: DiffSide, line: Int) -> Bool {
+        side == self.side && line >= (startLine ?? self.line) && line <= self.line
+    }
+}
+
+/// Lines picked on one side by pressing at `anchor` and dragging, or
+/// shift-clicking, to `head`, which can be above it.
+public struct CodeLineRange: Hashable, Sendable {
+    public var side: DiffSide
+    public var anchor: Int
+    public var head: Int
+
+    public init(side: DiffSide, anchor: Int, head: Int) {
+        self.side = side
+        self.anchor = anchor
+        self.head = head
+    }
+
+    public init(side: DiffSide, line: Int) {
+        self.init(side: side, anchor: line, head: line)
+    }
+
+    public var lines: ClosedRange<Int> { min(anchor, head)...max(anchor, head) }
+
+    public func contains(side: DiffSide, line: Int) -> Bool {
+        side == self.side && lines.contains(line)
+    }
+
+    /// What a gutter action started on `anchor` covers: the lines dragged
+    /// over, or for a press that stayed on its line, the selection it is in.
+    public func acting(in selection: CodeLineRange?) -> CodeLineRange {
+        guard anchor == head, let selection, selection.contains(side: side, line: anchor) else { return self }
+        return selection
+    }
 }
 
 /// The composer's range after a shift-click on `line`.

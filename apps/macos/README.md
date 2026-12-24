@@ -211,8 +211,8 @@ Native:
   stack up to the current layer). A ready repo with a run script has a
   Run button that opens its run terminal as a tab; files open as a diff in
   the review's code view (syntax colours, wrapping, folding with Whole file,
-  a Split layout and Cmd-F find; click a line's +, then shift-click another,
-  to comment on a range; a markdown file has Diff and Preview) or in an
+  a Split layout and Cmd-F find; press a line's + and drag, or
+  shift-click another line's, to comment on a range; a markdown file has Diff and Preview) or in an
   editor (Cmd-S saves) that won't overwrite
   a change made since it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked
@@ -245,7 +245,7 @@ Native:
   Unified or Split (kept across launches), syntax colours, wrapped
   lines, unchanged code folded behind Show 20 more or Show all, and
   Whole file per file. A click on a line number, or the + beside it,
-  comments there (shift-click for a range); Cmd-F or a file's
+  comments there (drag or shift-click for a range, which is shaded); Cmd-F or a file's
   magnifying glass finds in that file. A markdown file has Diff and
   Preview, which renders it at the PR's head. A file with no text diff links
   to the provider. Keys: J and K for the next or previous file, N for
@@ -281,7 +281,7 @@ Native:
     highlighting. Lines wrap at the window's width, and unchanged
     stretches fold (Show 20 more, Show all, or Whole file). Hover a line
     number for + (comment) or ? (ask about the lines); drag or
-    shift-click line numbers to cover a range. Cmd-F finds in the file.
+    shift-click line numbers, or drag from the +, to cover a range. Cmd-F finds in the file.
     Copying is by whole line. A markdown file's diff has Diff and Preview,
     which renders the head version.
   - Cmd-click or F12 goes to a definition and Shift-F12 finds

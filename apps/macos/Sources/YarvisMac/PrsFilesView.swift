@@ -390,6 +390,7 @@ private struct PrsFileCode: View {
                     find: finding ? detail.find.codeFind : nil,
                     onFindCount: { count in if detail.findPath == path { detail.find.count = count } },
                     commentsOnNumberClick: true,
+                    composing: store.composers[path],
                     fitsContent: true,
                     onContentHeight: { height = $0 })
                     .frame(height: height ?? estimatedHeight(document))
