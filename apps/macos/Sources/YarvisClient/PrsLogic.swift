@@ -310,36 +310,31 @@ public let tooManyFilesToMerge = "GitHub lists only the first 3,000 changed file
     + "here. Merge it on GitHub."
 
 /// The commit a merge from the PRs page is pinned to: the diff's, and only
-/// when the diff holds every file. Otherwise why there is none.
-public func prsMergePin(_ files: PrFileSet?) -> (head: String?, refusal: String?) {
+/// when the diff holds every file. Otherwise why there is none. Azure has
+/// none, since merging there isn't supported.
+public func prsMergePin(_ files: PrFileSet?, provider: PrProvider) -> (head: String?, refusal: String?) {
+    guard provider == .github else { return (nil, nil) }
     if files?.incomplete == true { return (nil, tooManyFilesToMerge) }
     return (files?.headSha, nil)
 }
 
 /// The commit the PRs page's diff was read at, which a review, comment or
-/// merge acts on. A push never moves it: only `loaded` does, when the user
-/// asks for the new commits.
+/// merge acts on. A push never moves it: only loading the files again does,
+/// when the user asks for the new commits.
 public struct PrDiffCommit: Sendable, Equatable {
+    /// Nil until a diff is in, or when its list came without a commit.
     public private(set) var head: String?
+    private var hasDiff = false
     /// A newer head a poll saw, whose detail was kept off the screen.
     private var pushed: String?
 
     public init() {}
 
-    /// Takes the commit of the first file list to land. Azure's list doesn't
-    /// name one, so there the detail's head stands for it once that is in.
-    public mutating func start(_ files: PrFileSet?, detailHead: String?) {
-        if head == nil, let files { head = Self.commit(files, detailHead) }
-    }
-
-    /// The user asked for the PR's latest commits, and both reads are in.
-    public mutating func loaded(_ files: PrFileSet, detailHead: String?) {
-        head = Self.commit(files, detailHead)
+    /// The files on screen are now `files`.
+    public mutating func loaded(_ files: PrFileSet?) {
+        head = files?.headSha
+        hasDiff = files != nil
         pushed = nil
-    }
-
-    private static func commit(_ files: PrFileSet, _ detailHead: String?) -> String? {
-        files.headSha ?? detailHead.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// Whether a polled detail may replace the one on screen, whose head is
@@ -361,11 +356,27 @@ public struct PrDiffCommit: Sendable, Equatable {
         return shown != head
     }
 
-    /// The line that says the PR was pushed to, or nil when the diff is current.
-    public func newCommitsText(shown: String?) -> String? {
-        guard let head, differs(from: shown) || (pushed != nil && pushed != head) else { return nil }
-        let text = "New commits were pushed. The diff, and anything you approve or merge, stays at "
-            + "\(head.prefix(7)) until you load them."
+    /// Why a review or comment can't be sent: there is no commit to put it on.
+    public var reviewRefusal: String? {
+        head != nil ? nil : "The commit of the diff on this page isn't known, so there's nothing to review yet. "
+            + "Wait for the diff, or reload it, then try again."
+    }
+
+    /// The line that says the PR was pushed to, or that the diff's commit
+    /// isn't known. Nil when the diff is current.
+    public func newCommitsText(shown: String?, provider: PrProvider) -> String? {
+        guard let head else {
+            return hasDiff ? "The diff's commit isn't known, most likely because of a push while it was loading. "
+                + "Reload it to approve or comment." : nil
+        }
+        guard differs(from: shown) || (pushed != nil && pushed != head) else { return nil }
+        let sha = head.prefix(7)
+        // An Azure vote names no commit.
+        let text = provider == .azure
+            ? "New commits were pushed. The diff stays at \(sha) until you load them, but your vote covers the "
+                + "whole PR, new commits included."
+            : "New commits were pushed. The diff, and anything you approve or merge, stays at \(sha) until you "
+                + "load them."
         return differs(from: shown)
             ? text + " The status, checks and reviews shown are for the new commits." : text
     }

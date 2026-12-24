@@ -119,6 +119,10 @@ final class ReviewPrBarModel {
 
     func submitPrompt() {
         guard let prompt else { return }
+        if prompt != .close, let refusal = source?.reviewRefusal {
+            actionError = refusal
+            return
+        }
         let body = promptBody.trimmingCharacters(in: .whitespacesAndNewlines)
         switch prompt {
         case .approve:

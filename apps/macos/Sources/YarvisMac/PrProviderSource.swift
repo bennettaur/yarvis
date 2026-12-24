@@ -14,12 +14,22 @@ protocol PrProviderSource: AnyObject {
     /// The commit a merge is pinned to, so a push since can't merge unseen,
     /// or why there is none to pin to.
     var mergePin: (head: String?, refusal: String?) { get }
+    /// Why a review or comment can't be sent now, or nil.
+    var reviewRefusal: String? { get }
     func loadDetail(force: Bool)
     func loadStack(force: Bool)
     /// A review or comment moved the last-review mark.
     func invalidateLastReview()
     /// The "↻" button: everything read from the provider again.
     func refreshProvider()
+}
+
+extension PrProviderSource {
+    var reviewRefusal: String? { nil }
+}
+
+struct ReviewRefused: LocalizedError {
+    let errorDescription: String?
 }
 
 extension ReviewPrModel: PrProviderSource {

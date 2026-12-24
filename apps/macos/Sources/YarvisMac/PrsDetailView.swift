@@ -174,7 +174,7 @@ private struct PrNewCommitsNote: View {
             HStack(spacing: 8) {
                 if let text = detail.newCommitsText {
                     Text(text)
-                    Button(detail.loadingLatest ? "Loading…" : "Load new commits") { detail.loadLatest() }
+                    Button(detail.loadingLatest ? "Loading…" : detail.loadLatestLabel) { detail.loadLatest() }
                         .disabled(detail.loadingLatest)
                 }
                 if let error = detail.loadLatestError {
@@ -295,7 +295,7 @@ private struct PrsDetailBody: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 ReviewSectionTitle("Comments")
-                let general = value.reviewThreads.filter { $0.path == nil || $0.line == nil }
+                let general = value.reviewThreads.filter { $0.path == nil || $0.line == nil || $0.isOutdated }
                 if general.isEmpty {
                     Text("No general comments.").foregroundStyle(.secondary)
                 }

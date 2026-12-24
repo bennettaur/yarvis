@@ -24,7 +24,7 @@ struct PrThreadView: View {
     }
 
     private var store: ReviewAnnotationStore { ReviewAnnotationStore.of(pr) }
-    private var replying: Bool { store.openReplies.contains(thread.id) }
+    private var replying: Bool { store.replyDrafts[thread.id] != nil }
 
     var body: some View {
         let (shown, pending) = store.shown(thread)
@@ -47,16 +47,20 @@ struct PrThreadView: View {
                 Text(toggleError).font(.caption).foregroundStyle(.red)
             }
             if replying {
-                ReviewCommentComposer(placeholder: "Reply…", submitLabel: "Reply") { body in
+                ReviewCommentComposer(placeholder: "Reply…", submitLabel: "Reply", draft: Binding(
+                    get: { store.replyDrafts[thread.id] ?? "" },
+                    // The box can write once more as it closes, which mustn't open it again.
+                    set: { if replying { store.replyDrafts[thread.id] = $0 } }
+                )) { body in
                     try await store.reply(pr, to: thread, body: body)
-                    store.setReplying(thread, false)
+                    store.replyDrafts[thread.id] = nil
                 } cancel: {
-                    store.setReplying(thread, false)
+                    store.replyDrafts[thread.id] = nil
                 }
             } else if shown.canReply || mayToggle {
                 HStack(spacing: 8) {
                     if shown.canReply {
-                        Button("Reply") { store.setReplying(thread, true) }
+                        Button("Reply") { store.replyDrafts[thread.id] = "" }
                     }
                     if mayToggle {
                         Button(shown.isResolved ? "Unresolve" : "Resolve") { toggle(to: !shown.isResolved) }
@@ -121,13 +125,20 @@ struct ReviewCommentComposer: View {
     /// The commented lines' current text. When set, Suggest change adds it as
     /// a `suggestion` block for the reviewer to edit, which GitHub can apply.
     var suggestion: String?
+    /// Where the text is kept, for a host that must not lose it with the view.
+    var draft: Binding<String>?
     let submit: (String) async throws -> Void
     let cancel: () -> Void
 
-    @State private var text = ""
+    @State private var ownText = ""
     @State private var busy = false
     @State private var error: String?
     @FocusState private var focused: Bool
+
+    private var text: String {
+        get { draft?.wrappedValue ?? ownText }
+        nonmutating set { if let draft { draft.wrappedValue = newValue } else { ownText = newValue } }
+    }
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -136,7 +147,7 @@ struct ReviewCommentComposer: View {
             if let label {
                 Text(label).font(.caption).foregroundStyle(.secondary)
             }
-            TextEditor(text: $text)
+            TextEditor(text: draft ?? $ownText)
                 .font(.callout)
                 .frame(height: 80)
                 .focused($focused)
@@ -172,7 +183,8 @@ struct ReviewCommentComposer: View {
         }
         .padding(8)
         .background(Color.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-        .onAppear { focused = true }
+        // Text brought back with the view shouldn't pull the page to it.
+        .onAppear { if text.isEmpty { focused = true } }
     }
 
     private func run() {

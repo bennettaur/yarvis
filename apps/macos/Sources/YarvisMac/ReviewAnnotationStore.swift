@@ -50,16 +50,13 @@ final class ReviewAnnotationStore {
         return (out, replies.filter { $0.threadId == thread.id && replyIsPending($0, threads: byId) })
     }
 
-    /// Threads whose reply box is open.
-    private(set) var openReplies: Set<String> = []
-
-    func setReplying(_ thread: PrThread, _ open: Bool) {
-        if open { openReplies.insert(thread.id) } else { openReplies.remove(thread.id) }
-    }
+    /// The text of each open reply box, by thread. Kept here because a thread
+    /// that turns outdated moves to another part of the page.
+    var replyDrafts: [String: String] = [:]
 
     /// Whether a comment or reply box is open in the diff of `path`, or anywhere when it is nil.
     func isWriting(in path: String? = nil, threads: [PrThread]) -> Bool {
-        hasOpenCommentBox(in: path, composing: Set(composers.keys), replying: openReplies, threads: threads)
+        hasOpenCommentBox(in: path, composing: Set(composers.keys), replying: Set(replyDrafts.keys), threads: threads)
     }
 
     /// Forgets writes the server now agrees with, so a later change made
@@ -122,6 +119,7 @@ final class ReviewAnnotationStore {
     }
 
     func submitComment(_ pr: any PrProviderSource, path: String, target: CommentTarget, body: String) async throws {
+        if let refusal = pr.reviewRefusal { throw ReviewRefused(errorDescription: refusal) }
         let comment = NewPrComment(path: path, line: target.line, body: body, side: target.side,
                                    startLine: target.startLine)
         let result = try await pr.client.postPrComment(pr.ref, comment, seen: pr.seen)

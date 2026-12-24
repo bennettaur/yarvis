@@ -123,7 +123,7 @@ public struct PrFile: Codable, Sendable, Equatable, Hashable {
 }
 
 /// A PR's changed files and the commit they were read at. `headSha` is nil
-/// when the provider doesn't say (Azure) or a push landed mid-read;
+/// when a push landed mid-read, or the provider didn't name one;
 /// `incomplete` when GitHub stopped listing before the last file.
 public struct PrFileSet: Codable, Sendable, Equatable {
     public var headSha: String?

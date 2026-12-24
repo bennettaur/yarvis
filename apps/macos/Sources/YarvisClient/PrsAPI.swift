@@ -215,16 +215,29 @@ extension YarvisClient {
         case .github:
             return try await get(PrFileSet.self, Self.prPath(ref, "/files"))
         case .azure:
-            let files = try await get([PrFile].self, Self.prPath(ref, "/files"))
-            return PrFileSet(headSha: nil, files: files, incomplete: false)
+            return try await get(AzureFiles.self, Self.prPath(ref, "/files?withHead=true")).set
         }
     }
 
-    /// One file with its patch. GitHub's list already carries patches, so
-    /// only Azure asks.
-    public func prFileDiff(_ ref: PrRef, file: PrFile) async throws -> PrFile {
+    /// A server older than `withHead` answers with the bare list, which names no commit.
+    private struct AzureFiles: Decodable {
+        let set: PrFileSet
+
+        init(from decoder: Decoder) throws {
+            if let files = try? [PrFile](from: decoder) {
+                set = PrFileSet(headSha: nil, files: files, incomplete: false)
+            } else {
+                set = try PrFileSet(from: decoder)
+            }
+        }
+    }
+
+    /// One file with its patch, at `sha`, the commit of the list it came
+    /// from. GitHub's list already carries patches, so only Azure asks.
+    public func prFileDiff(_ ref: PrRef, file: PrFile, sha: String?) async throws -> PrFile {
         guard case .azure = ref else { return file }
-        return try await get(PrFile.self, Self.prPath(ref, "/file" + Self.prsQuery([("path", file.filename)])))
+        let items = [("path", file.filename)] + (sha.map { [("ref", $0)] } ?? [])
+        return try await get(PrFile.self, Self.prPath(ref, "/file" + Self.prsQuery(items)))
     }
 
     /// A file's whole text at a commit, to show the unchanged code a patch leaves out.

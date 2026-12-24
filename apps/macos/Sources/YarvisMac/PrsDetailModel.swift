@@ -16,7 +16,6 @@ final class PrsDetailModel: PrProviderSource {
         didSet {
             guard detail.value != oldValue.value else { return }
             bar.detailChanged()
-            diffCommit.start(files.value, detailHead: detail.value?.headSha)
             if detail.value?.headSha != oldValue.value?.headSha { loadReviewMark() }
         }
     }
@@ -24,7 +23,7 @@ final class PrsDetailModel: PrProviderSource {
     private(set) var files = Loaded<PrFileSet>() {
         didSet {
             guard files.value != oldValue.value else { return }
-            diffCommit.start(files.value, detailHead: detail.value?.headSha)
+            diffCommit.loaded(files.value)
             let list = files.value?.files ?? []
             fileTree = buildFileTree(list.map(\.filename))
             fileOrder = prFileOrder(list)
@@ -103,16 +102,19 @@ final class PrsDetailModel: PrProviderSource {
 
     // MARK: PrProviderSource
 
-    /// The diff's commit, or the detail's until a diff is in.
-    var seen: SeenCommits { SeenCommits(headSha: diffCommit.head ?? detail.value?.headSha) }
+    var seen: SeenCommits { SeenCommits(headSha: diffCommit.head) }
+    var reviewRefusal: String? { diffCommit.reviewRefusal }
 
     /// Says the PR was pushed to since the diff was read, or nil.
-    var newCommitsText: String? { diffCommit.newCommitsText(shown: detail.value?.headSha) }
+    var newCommitsText: String? {
+        diffCommit.newCommitsText(shown: detail.value?.headSha, provider: ref.prProvider)
+    }
+    var loadLatestLabel: String { diffCommit.head == nil ? "Reload the diff" : "Load new commits" }
     /// Whether the checks and reviews on screen are for newer commits than the diff.
     var detailIsNewer: Bool { diffCommit.differs(from: detail.value?.headSha) }
 
     /// Merge takes only the diff's commit, and only when the diff holds every file.
-    var mergePin: (head: String?, refusal: String?) { prsMergePin(files.value) }
+    var mergePin: (head: String?, refusal: String?) { prsMergePin(files.value, provider: ref.prProvider) }
 
     func loadDetail(force: Bool = false) {
         let ref = ref
@@ -152,15 +154,14 @@ final class PrsDetailModel: PrProviderSource {
     /// What to show for a polled detail. `reading` is the diff's commit when
     /// the poll began; if the diff moved on since, the answer is dropped anyway.
     private func admitPolled(_ polled: PrDetail, reading: String?) -> PrDetail {
-        guard diffCommit.head == reading, let shown = detail.value else { return polled }
-        guard diffCommit.admits(polled: polled.headSha, shown: shown.headSha) else { return shown }
+        guard diffCommit.head == reading else { return polled }
+        if let shown = detail.value, !diffCommit.admits(polled: polled.headSha, shown: shown.headSha) { return shown }
         loadStack(force: true)
         return polled
     }
 
     func refreshProvider() {
-        guard detail.value != nil, files.value != nil else {
-            // Something never loaded, so there is no diff to keep in step.
+        guard files.value != nil else {
             loadDetail(force: true)
             loadStack(force: true)
             loadFiles(force: true)
@@ -180,7 +181,7 @@ final class PrsDetailModel: PrProviderSource {
     /// Reads the detail and the files together, so the checks, the diff and
     /// the commit a merge is pinned to move as one.
     func loadLatest() {
-        let writing = "Post or cancel the comment you're writing first. Loading the new commits could lose it."
+        let writing = "Post or cancel the comment you're writing first. Loading the diff again could lose it."
         guard !isWritingComment else {
             loadLatestError = writing
             return
@@ -204,17 +205,11 @@ final class PrsDetailModel: PrProviderSource {
     }
 
     private func show(_ nextDetail: PrDetail, _ nextFiles: PrFileSet) {
-        let before = diffCommit.head
-        diffCommit.loaded(nextFiles, detailHead: nextDetail.headSha)
+        // The same files land without a change to notice.
+        if nextFiles == files.value { diffCommit.loaded(nextFiles) }
         // Through `loadInto`, so a read still running can't land over these.
         loadInto(self, \.detail, force: true, client: client) { _ in nextDetail }
         loadInto(self, \.files, force: true, client: client) { _ in nextFiles }
-        if diffCommit.head != before, nextFiles == files.value {
-            // Azure's list can be the same for a new commit while its patches differ.
-            fileDiffs = [:]
-            diffGeneration += 1
-            for path in openFiles ?? [] { loadDiff(path) }
-        }
         loadStack(force: true)
         loadViewed()
     }
@@ -334,11 +329,12 @@ final class PrsDetailModel: PrProviderSource {
         fileDiffs[path] = pending
         let ref = ref
         let generation = diffGeneration
+        let sha = diffCommit.head
         let client = client
         startRead("diff:\(path)") { [self] in
             var next = Loaded<PrFile>()
             do {
-                next.value = try await client.prFileDiff(ref, file: file)
+                next.value = try await client.prFileDiff(ref, file: file, sha: sha)
             } catch {
                 if Task.isCancelled { return }
                 next.error = error.localizedDescription
