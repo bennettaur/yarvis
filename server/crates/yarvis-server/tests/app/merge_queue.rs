@@ -355,19 +355,25 @@ async fn rejects_a_pr_named_twice_with_400() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-/// A factory run whose ticket opened `o/r#number` and ships it at `shipped`.
-async fn add_factory_pr(api: &Api, number: i32, status: &str, shipped: &str) {
+/// A factory run whose ticket opened `owner/repo#number` and ships it at
+/// `shipped`.
+pub(crate) async fn add_factory_pr(
+    api: &Api,
+    (owner, repo, number): (&str, &str, i32),
+    status: &str,
+    shipped: &str,
+) {
     sqlx::query(
         "WITH repo AS (
             INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
-            VALUES ('r', 'o', 'r', 'git@github.com:o/r.git', $4)
+            VALUES ($6, $5, $6, 'git@github.com:' || $5 || '/' || $6 || '.git', $4)
             RETURNING id),
          run AS (
             INSERT INTO factory_runs
                 (repo_id, source_kind, source_number, source_title, source_body,
                  source_url, status, position)
             SELECT id, 'github_issue', 9, 'Ticket', 'Do it.',
-                'https://github.com/o/r/issues/9',
+                'https://github.com/' || $5 || '/' || $6 || '/issues/9',
                 CASE WHEN $2 = 'pr_open' THEN 'pr_open' ELSE 'building' END, 1
             FROM repo
             RETURNING id, repo_id)
@@ -377,7 +383,9 @@ async fn add_factory_pr(api: &Api, number: i32, status: &str, shipped: &str) {
     .bind(number)
     .bind(status)
     .bind(shipped)
-    .bind(clone_path(api.db(), "r"))
+    .bind(clone_path(api.db(), repo))
+    .bind(owner)
+    .bind(repo)
     .execute(api.db())
     .await
     .unwrap();
@@ -400,7 +408,7 @@ async fn stops_at_a_factory_pr_still_in_the_works_or_changed_after_its_review() 
     ] {
         let (api, fake) = setup(Some("ghp_test")).await;
         queue_github_with(&fake, "CLEAN", "CLEAN", false);
-        add_factory_pr(&api, 1, status, shipped).await;
+        add_factory_pr(&api, ("o", "r", 1), status, shipped).await;
         let body = merge_all(&api, both_prs()).await;
         assert_eq!(body["merged"], json!([]), "{status}");
         assert_eq!(body["stopped"]["number"], json!(1), "{status}");
@@ -414,7 +422,7 @@ async fn stops_at_a_factory_pr_still_in_the_works_or_changed_after_its_review() 
 async fn says_what_merged_before_a_refused_factory_pr() {
     let (api, fake) = setup(Some("ghp_test")).await;
     queue_github_with(&fake, "CLEAN", "CLEAN", false);
-    add_factory_pr(&api, 4, "pr_review", HEAD_4).await;
+    add_factory_pr(&api, ("o", "r", 4), "pr_review", HEAD_4).await;
     let body = merge_all(&api, both_prs()).await;
     assert_eq!(
         body["merged"],
@@ -428,7 +436,7 @@ async fn says_what_merged_before_a_refused_factory_pr() {
 async fn merges_a_factory_pr_at_the_commit_its_review_read() {
     let (api, fake) = setup(Some("ghp_test")).await;
     queue_github_with(&fake, "CLEAN", "CLEAN", false);
-    add_factory_pr(&api, 1, "pr_open", HEAD_1).await;
+    add_factory_pr(&api, ("o", "r", 1), "pr_open", HEAD_1).await;
     let body = merge_all(&api, both_prs()).await;
     assert_eq!(body["stopped"], Value::Null);
     assert_eq!(merges(&fake).len(), 2);
@@ -438,7 +446,7 @@ async fn merges_a_factory_pr_at_the_commit_its_review_read() {
 async fn merging_a_queued_factory_pr_needs_the_approve_scope() {
     let (api, fake) = setup(Some("ghp_test")).await;
     queue_github_with(&fake, "CLEAN", "CLEAN", false);
-    add_factory_pr(&api, 4, "pr_open", HEAD_4).await;
+    add_factory_pr(&api, ("o", "r", 4), "pr_open", HEAD_4).await;
     let chat = api.token_with(&[Scope::Read, Scope::Chat]).await;
     let (status, body) = api
         .call_as(

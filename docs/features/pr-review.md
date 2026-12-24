@@ -134,8 +134,9 @@ added on and on a device with the `admin` scope.
 - Auto-merge stays off unless a ruleset on the base branch requires a review
   and dismisses it on a new push. Without one, a later push could merge on
   your signature.
-- A PR the factory opened is approved from its request on the Factory page
-  instead.
+- A PR the factory's app opened is approved from its request on the Factory
+  page instead. One the factory opened as you can't be approved while its run
+  is still building or in review, or once it changed after its review.
 
 ### Read a diff
 

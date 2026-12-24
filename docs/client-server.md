@@ -611,6 +611,8 @@ Devices and the account (token needed):
     base branch requires a review and dismisses stale ones (or requires
     approval of the last push), since GitHub would otherwise merge a later
     push on this approval. A PR the bot opened is a `400`.
+    Both steps answer `409` for a factory PR opened as the user while its run
+    is building or in review, or once it changed after its review.
   - A PR the factory opened is approved by its request instead: send the same
     three fields as `signature` in the factory request's answer.
   - `PUT /api/sidecar/api/repos/{id}/signed-approval` `{ required }` (admin,
