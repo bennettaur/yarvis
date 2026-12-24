@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.artifacts
 
+import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +38,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLocaleList
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.createFontFamilyResolver
+import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -64,12 +67,12 @@ import kotlinx.coroutines.withContext
 @Composable
 fun DiagramView(content: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
+    val locales = LocalLocaleList.current
+    val measuring = remember(context, locales) { Measuring(context, locales) }
     // Off the main thread, since a big diagram is slow to measure. The last drawing stays up until the next is ready.
     val read by produceState<ReadDiagram?>(null, content) {
-        value = withContext(Dispatchers.Default) {
-            // Its own, since the composition's isn't safe to use from another thread.
-            val measurer = TextMeasurer(createFontFamilyResolver(context), CanvasDensity, LayoutDirection.Ltr, cacheSize = 0)
-            ReadDiagram(parseDiagram(content)?.let { drawingOf(it, measurer, checkActive = { ensureActive() }) })
+        value = withContext(measuring.dispatcher) {
+            ReadDiagram(parseDiagram(content)?.let { drawingOf(it, measuring.measurer, checkActive = { ensureActive() }) })
         }
     }
     val drawing = when (val current = read) {
@@ -115,6 +118,29 @@ fun DiagramView(content: String, modifier: Modifier = Modifier) {
                 Text("Scroll back to content")
             }
         }
+    }
+}
+
+/**
+ * Measures labels away from the composition, whose own measurer isn't safe to
+ * use from another thread. It's kept between edits, so only changed labels are
+ * measured again.
+ */
+private class Measuring(context: Context, locales: LocaleList) {
+    val measurer = TextMeasurer(
+        defaultFontFamilyResolver = createFontFamilyResolver(context),
+        defaultDensity = CanvasDensity,
+        defaultLayoutDirection = LayoutDirection.Ltr,
+        defaultLocaleList = locales,
+        cacheSize = MAX_LABELS,
+    )
+
+    // One job at a time: the cache isn't thread-safe, and a replaced job can still be running when the next starts.
+    val dispatcher = Dispatchers.Default.limitedParallelism(1)
+
+    private companion object {
+        /** The server's `MAX_DIAGRAM_ELEMENTS`. Each element has at most one label. */
+        const val MAX_LABELS = 600
     }
 }
 
