@@ -168,6 +168,15 @@ extension YarvisClient {
         try await send("PATCH", Self.sidecar("/api/work-streams/\(encodePathSegment(id))"), body: .object(body))
     }
 
+    /// Marks a ship stream's PR safe to ship at the head commit GitHub shows now.
+    public func markSafeToShip(id: String) async throws {
+        try await send("POST", Self.sidecar("/api/work-streams/\(encodePathSegment(id))/safe-to-ship"))
+    }
+
+    public func unmarkSafeToShip(id: String) async throws {
+        try await send("DELETE", Self.sidecar("/api/work-streams/\(encodePathSegment(id))/safe-to-ship"))
+    }
+
     /// Review prep's PRs, shown on the Overview.
     public func reviewStream() async throws -> ReviewStream {
         try await get(ReviewStream.self, Self.sidecar("/api/review-prep/stream"))
