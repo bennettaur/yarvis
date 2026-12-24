@@ -27,8 +27,9 @@ The repo pins the server's Python dependencies in `pyproject.toml` and
 ## The quick way: the Voice page
 
 Open the **Voice** tab, press **Start**, wait for **Running**, then press **Use
-for voice**. Yarvis runs the server with `uvx` from the same package versions
-this repo pins, adds it as a provider, and picks the starter models. Press
+for voice**. Yarvis runs the server with `uvx`, adds it as a provider, and picks
+the starter models. The main packages are the exact versions in `uv.lock`; `uvx`
+picks the versions of the packages those need. Press
 **Test voice** under **Settings → Voice** to check it. To have the server
 start with Yarvis, see
 [Starting it automatically](features/voice.md#starting-it-automatically).

@@ -195,7 +195,7 @@ async fn a_new_schema_gets_the_baseline_and_migrating_again_is_a_no_op() {
     .await
     .unwrap();
     // The baseline's table count. Update it when a migration adds a table.
-    assert_eq!(tables, 81);
+    assert_eq!(tables, 83);
     let triggers: Vec<String> = sqlx::query_scalar(
         "SELECT t.tgname::text FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -487,4 +487,32 @@ async fn the_assistants_todos_become_tasks_yarvis_owns_with_nothing_lost() {
         .await,
         ["from chat done yarvis f", "typed open user n t"]
     );
+}
+
+#[tokio::test]
+async fn earlier_passes_count_as_shown_a_comment_only_when_one_was_read() {
+    for (stream, seen, marked) in [
+        ("'00000000-0000-4000-8000-000000000001'", "now()", 1),
+        ("'00000000-0000-4000-8000-000000000001'", "NULL", 0),
+        ("NULL", "now()", 0),
+    ] {
+        let db = testing::db_migrated_through(168).await;
+        let pool = db.pool().unwrap().clone();
+        let seed = format!(
+            "INSERT INTO work_streams (id, title) VALUES ('00000000-0000-4000-8000-000000000001', 'a');
+             INSERT INTO heads_down_messages (body, stream_id, seen_at) VALUES ('b', {stream}, {seen});
+             WITH run AS (INSERT INTO heads_down_runs DEFAULT VALUES RETURNING id)
+             INSERT INTO heads_down_passes (run_id) SELECT id FROM run;"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(seed))
+            .execute(&pool)
+            .await
+            .unwrap();
+        db.migrate().await.unwrap();
+        let count = count(
+            &pool,
+            "SELECT count(*) FROM heads_down_passes WHERE had_comments",
+        );
+        assert_eq!(count.await, marked, "{stream} {seen}");
+    }
 }

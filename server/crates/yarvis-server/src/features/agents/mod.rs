@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod decide;
+pub mod decision_records;
 pub mod frontmatter;
 mod playground;
 pub mod research;
@@ -33,6 +34,11 @@ pub fn router() -> Router<AppState> {
 /// `/api/sidecar/api/decision-playground`.
 pub fn decision_playground_router() -> Router<AppState> {
     playground::router()
+}
+
+/// `/api/sidecar/api/decision-records`.
+pub fn decision_records_router() -> Router<AppState> {
+    decision_records::router()
 }
 
 /// Every built-in tool name, which a definition's `tools:` is checked against.

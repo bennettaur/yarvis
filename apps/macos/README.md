@@ -198,7 +198,8 @@ Native:
   Archive (there is no unarchive, as on the web). A workspace's page has
   rename, repos, linked PRs (link, unlink, detect, with their review state),
   Start session with a harness picker, Link work… (an open task, a GitHub
-  issue from a repo with issues on, or a JIRA key or URL), and Archive. The
+  issue from a repo with issues on, a JIRA key or URL, or a new ticket drafted
+  from the workspace), and Archive. The
   header wraps in a narrow window, and its chevron folds away the repos, PRs
   and linked work. A page, Changes or All files list that fails to load has
   Retry. Its
@@ -215,7 +216,11 @@ Native:
   to comment on a range; a markdown file has Diff and Preview) or in an
   editor (Cmd-S saves) that won't overwrite
   a change made since it loaded. New workspaces are created with repos and
-  branches. Lists are polled only while the page is on screen. A linked
+  branches. Dragging a tab (Terminals, a file, a diff, a setup log or a run)
+  onto a half of the content shows two at once, side by side or, with Option
+  held, top and bottom; Side by side (Cmd-\) does it from the keyboard. The
+  split lasts for the visit, as the open files do, where the web remembers
+  it. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
   week. Mine, Yarvis and All choose whose tasks show. Your open tasks
@@ -446,7 +451,8 @@ Native:
   - LLM Providers: the model catalogue (capability tags, the per-model
     summarize threshold, reset to the built-in list) and custom
     providers with their API key and header values.
-  - Tools & MCP: the decision model, its features and playground; MCP
+  - Tools & MCP: the decision model, its features, what it decided beside what
+    happened, and its playground; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
@@ -506,7 +512,7 @@ Native:
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
   workspace or terminal pane it names, a PR, an issue, or the web UI. New
   items and approvals post a macOS notification from the wrapped app, one
-  thread per workspace. Clicking one opens its item, waiting for the list
+  thread per workspace, except items the decision model kept quiet. Clicking one opens its item, waiting for the list
   when the click launched the app; an approval's has Approve (which needs
   the Mac unlocked) and Deny, which answer only while it's still pending.
   While the bar is collapsed, a new item or approval also shows

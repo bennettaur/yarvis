@@ -23,7 +23,9 @@
     "autoApproveTools": false,
     "autoApproveHeadsDown": false,
     "routeComplexity": false,
-    "pickSpecialists": false
+    "pickSpecialists": false,
+    "triageAttention": "off",
+    "decideMemory": "off"
   },
   "githubPrConfig": {
     "reviewQuery": "is:open is:pr review-requested:@me",

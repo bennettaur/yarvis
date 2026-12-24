@@ -2,8 +2,8 @@ import SwiftUI
 import YarvisClient
 
 /// Settings → Assistant: the turn budget, the complexity tiers, offloaded
-/// tasks, the delegation specialists, the background jobs and keeping the Mac
-/// awake.
+/// tasks, the delegation specialists, the background jobs, keeping the Mac
+/// awake and the recorded browsing history.
 struct SettingsAssistantTab: View {
     let client: YarvisClient
 
@@ -20,6 +20,8 @@ struct SettingsAssistantTab: View {
             JobsSection(client: client)
             Divider()
             KeepAwakeSection(client: client)
+            Divider()
+            BrowserHistorySection(client: client)
         }
     }
 }

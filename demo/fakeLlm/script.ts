@@ -109,7 +109,13 @@ export const REPLIES: Reply[] = [
     when: /rollout plan|remind me|add a task/i,
     toolCall: {
       name: "create_task",
-      args: { title: "Send the rollout plan to Priya", scope: "weekly", targetDate: nextFriday() },
+      args: {
+        title: "Send the rollout plan to Priya",
+        scope: "weekly",
+        targetDate: nextFriday(),
+        // The server refuses the call without it.
+        callReason: "You asked me to add it.",
+      },
     },
     after:
       "Added **Send the rollout plan to Priya** to this week, due Friday. It's on your Tasks list now, next to the checkout flag work.",

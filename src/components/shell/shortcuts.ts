@@ -71,6 +71,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ["App", "W"], description: "Close the terminal tab" },
       { keys: ["App", "D"], description: "Split the pane to the right" },
       { keys: ["App", "Shift", "D"], description: "Split the pane below" },
+      { keys: ["Mod", "\\"], description: "Show the tab beside the others, or on the other side" },
       { keys: ["App", "="], description: "Larger terminal text" },
       { keys: ["App", "-"], description: "Smaller terminal text" },
       { keys: ["App", "0"], description: "Reset terminal text size" },

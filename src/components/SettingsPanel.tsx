@@ -4,6 +4,7 @@ import AccountSection from "./AccountSection";
 import AgentSection from "./AgentSection";
 import AppearanceSection from "./AppearanceSection";
 import ApprovalsList from "./ApprovalsList";
+import BrowserHistorySection from "./BrowserHistorySection";
 import ChatBudgetSection from "./ChatBudgetSection";
 import ComplexityModelSection from "./ComplexityModelSection";
 import CustomProviderSection from "./CustomProviderSection";
@@ -111,6 +112,7 @@ export default function SettingsPanel({
           <SpecialistSection />
           <JobsSection />
           <KeepAwakeSettings />
+          <BrowserHistorySection />
         </div>
       )}
       {active === "prs" && (

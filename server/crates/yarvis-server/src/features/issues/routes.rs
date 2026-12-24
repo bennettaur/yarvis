@@ -23,6 +23,7 @@ use super::service::{
     merge_repo_issues, remove_star, upsert_link,
 };
 use super::tools::YARVIS_REPO;
+use super::types::IssueSummary;
 use super::validation::{is_owner_name, is_repo_name, parse_issue_number};
 use crate::AppState;
 use crate::features::events::{EventType, NewEvent, emit_event};
@@ -326,23 +327,39 @@ async fn create_route(
             "repo {owner}/{repo} is not set to pull issues"
         )));
     }
-    let created_issue = github_client(&creds, &state)?
-        .create_issue(&owner, &repo, &title, Some(&input.body))
+    let gh = github_client(&creds, &state)?;
+    open_issue(&db, &gh, &owner, &repo, &title, &input.body)
+        .await
+        .map(created)
+}
+
+/// Opens an issue and records that it was. The caller has already checked
+/// that the user's tickets may go to this repo.
+pub(crate) async fn open_issue(
+    db: &PgPool,
+    gh: &GithubClient,
+    owner: &str,
+    repo: &str,
+    title: &str,
+    body: &str,
+) -> Result<IssueSummary, Failure> {
+    let issue = gh
+        .create_issue(owner, repo, title, Some(body))
         .await
         .map_err(|e| Failure::github("create", e))?;
     emit_event(
-        &db,
+        db,
         NewEvent {
             source: Some("github"),
             payload: Some(json!({
-                "key": format!("{owner}/{repo}#{}", created_issue.external_id),
-                "title": created_issue.title,
+                "key": format!("{owner}/{repo}#{}", issue.external_id),
+                "title": issue.title,
             })),
             ..NewEvent::new(EventType::IssueCreated)
         },
     )
     .await;
-    Ok(created(created_issue))
+    Ok(issue)
 }
 
 #[derive(Deserialize)]

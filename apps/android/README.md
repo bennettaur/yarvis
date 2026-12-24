@@ -21,7 +21,7 @@ A small native client for a Yarvis server. It does four things:
   thread. Targets only the web opens, such as a PR or an issue, open in a
   sheet. You can approve or deny, answer a question (choices, several choices,
   or free text), or dismiss an item. New items raise a local notification,
-  except while the Attention tab is on screen, and the list scrolls to one
+  except ones the decision model kept quiet or while the Attention tab is on screen, and the list scrolls to one
   that arrives above what's on screen. A git signature can also be approved for 1, 4 or
   8 hours, or a custom number of minutes, as on the web. On every other tab,
   the oldest waiting server approval shows in a banner above the page, with
@@ -141,7 +141,7 @@ devices list, so you can revoke it there.
 ## Notifications and background delivery
 
 The app keeps its streams open while it's on screen and for 10 minutes after
-you leave it. In that window, a new item posts a local notification. After
+you leave it. In that window, a new item posts a local notification, unless the decision model kept it quiet. After
 that, the streams close, and Android may freeze the app anyway.
 
 Real background delivery needs push. That would take:
