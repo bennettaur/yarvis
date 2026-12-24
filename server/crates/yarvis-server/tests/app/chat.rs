@@ -33,6 +33,7 @@ mod destructive_tools {
             "factory_tell_run",
             "factory_pause_run",
             "web_search",
+            "create_specialist",
         ];
 
         pub const DESTRUCTIVE: &[&str] = &[
@@ -94,6 +95,7 @@ mod destructive_tools {
             "create_task",
             "update_task",
             "raise_attention",
+            "suggest_improvement",
         ];
 
         pub const SCHEDULED_TASK: &[&str] = &[

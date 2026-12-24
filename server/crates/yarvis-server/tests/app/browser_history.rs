@@ -452,11 +452,18 @@ mod the_chat_tool {
             yarvis_server::features::memory::tools::tools(&deps),
             yarvis_server::features::tasks::tools::tools(&deps),
             yarvis_server::features::attention::tools::tools(&deps),
+            yarvis_server::features::improvements::tools::tools(&deps),
         ];
         let read = UntrustedReads::default();
         read.has_read_browsing_history
             .store(true, Ordering::Relaxed);
-        for name in ["remember", "create_task", "update_task", "raise_attention"] {
+        for name in [
+            "remember",
+            "create_task",
+            "update_task",
+            "raise_attention",
+            "suggest_improvement",
+        ] {
             let tool = families
                 .iter()
                 .flat_map(|f| &f.tools)

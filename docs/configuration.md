@@ -603,6 +603,7 @@ The tabs in **Settings**, in order:
    attention bar: your open PRs, starred PRs, guided reviews you haven't
    finished, issues, today's tasks and active workspaces.
 10. **Assistant.** Turn budget, complexity tiers, offloaded tasks,
+    [suggestions from Yarvis](features/assistant.md#suggestions-from-yarvis),
     specialists, background jobs, and how
     [Keep awake](features/heads-down.md#keep-the-mac-awake) holds the Mac up.
 11. **Devices.** The devices signed in to the server, revoking one, creating a

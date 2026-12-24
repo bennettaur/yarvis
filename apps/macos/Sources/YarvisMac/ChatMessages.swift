@@ -269,6 +269,7 @@ struct ToolApprovalBar: View {
                 }
             }
             .armedAfterAppearing(id: request.id, delay: shortcuts ? approvalArmingDelay : popupArmingDelay)
+            if request.toolId == "create_specialist" { specialistPreview }
             // A URL is shown in full, since where a call goes is what matters most.
             if let url = request.args?["url"]?.stringValue {
                 Text(url).font(.caption.monospaced()).textSelection(.enabled)
@@ -302,6 +303,27 @@ struct ToolApprovalBar: View {
             try? await Task.sleep(for: approvalArmingDelay)
             keys.armed = !Task.isCancelled
         }
+    }
+
+    /// Everything a new specialist's file would hold, laid out to be read before approving.
+    @ViewBuilder private var specialistPreview: some View {
+        if request.args?["fromOutsideContent"] == .bool(true) {
+            Text("This chat has read text other people wrote. Check that this is something you want.")
+                .font(.caption).foregroundStyle(.orange)
+        }
+        Text("\(request.args?["name"]?.stringValue ?? "") · new specialist").font(.caption.monospaced())
+        Text(request.args?["description"]?.stringValue ?? "").font(.caption).foregroundStyle(.secondary)
+        Text("Tools: \(specialistTools.isEmpty ? "none" : specialistTools.joined(separator: ", "))").font(.caption)
+        ScrollView {
+            Text(request.args?["prompt"]?.stringValue ?? "").font(.caption).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 240)
+    }
+
+    private var specialistTools: [String] {
+        guard case .array(let tools)? = request.args?["tools"] else { return [] }
+        return tools.compactMap(\.stringValue)
     }
 }
 

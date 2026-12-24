@@ -141,6 +141,8 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/keep-awake/config", Methods::Writes, Scope::Admin),
     ("/api/browser-history", Methods::Writes, Scope::Admin),
     ("/api/specialists", Methods::Writes, Scope::Admin),
+    // Accepting a suggested specialist writes its file.
+    ("/api/improvements", Methods::Writes, Scope::Admin),
     // Repo playbooks reach unattended factory builders unfenced, so writes stay admin.
     ("/api/repos", Methods::Writes, Scope::Admin),
     // Accepting a plan registers repos with their playbooks and approves criteria.
