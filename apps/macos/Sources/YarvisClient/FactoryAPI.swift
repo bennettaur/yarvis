@@ -1,0 +1,99 @@
+import Foundation
+
+/// What to queue: an open GitHub issue by number, or a description of work
+/// with no issue.
+public enum FactorySource: Sendable, Equatable {
+    case issue(Int)
+    case description(title: String, text: String)
+}
+
+extension YarvisClient {
+    private static func factoryPath(_ rest: String) -> String { sidecar("/api/factory\(rest)") }
+    private static func factoryRunPath(_ id: String, _ rest: String = "") -> String {
+        factoryPath("/runs/\(encodePathSegment(id))\(rest)")
+    }
+
+    // MARK: Runs
+
+    public func factoryRuns() async throws -> [FactoryRun] {
+        struct List: Decodable { var runs: [FactoryRun] }
+        return try await get(List.self, Self.factoryPath("/runs")).runs
+    }
+
+    public func factoryRunDetail(id: String) async throws -> FactoryRunDetail {
+        try await get(FactoryRunDetail.self, Self.factoryRunPath(id))
+    }
+
+    public func enqueueFactoryRun(lineId: String, repoId: String, _ source: FactorySource) async throws {
+        var body: [String: JSONValue] = ["lineId": .string(lineId), "repoId": .string(repoId)]
+        switch source {
+        case .issue(let number):
+            body["number"] = .number(Double(number))
+        case .description(let title, let text):
+            body["title"] = .string(title)
+            body["description"] = .string(text)
+        }
+        try await send("POST", Self.factoryPath("/runs"), body: .object(body))
+    }
+
+    public func cancelFactoryRun(id: String) async throws {
+        try await send("POST", Self.factoryRunPath(id, "/cancel"), body: .object([:]))
+    }
+
+    /// Builds a failed or closed ticket of a run with several repos again.
+    public func retryFactoryTicket(runId: String, ticketId: String) async throws {
+        try await send("POST", Self.factoryRunPath(runId, "/tickets/\(encodePathSegment(ticketId))/retry"),
+                       body: .object([:]))
+    }
+
+    /// Moves a queued run one place among runs of the same priority.
+    public func moveFactoryRun(id: String, up: Bool) async throws {
+        try await send("POST", Self.factoryRunPath(id, "/move"),
+                       body: .object(["direction": .string(up ? "up" : "down")]))
+    }
+
+    public func setFactoryRunPaused(id: String, _ paused: Bool) async throws {
+        try await send("POST", Self.factoryRunPath(id, paused ? "/pause" : "/resume"), body: .object([:]))
+    }
+
+    /// Leaves the user's note for a run. True when a running step's session
+    /// got it now; otherwise the next step reads it.
+    public func tellFactoryRun(id: String, text: String) async throws -> Bool {
+        struct Told: Decodable { var delivered: Bool }
+        return try await post(Told.self, Self.factoryRunPath(id, "/notes"),
+                              body: .object(["text": .string(text)])).delivered
+    }
+
+    // MARK: Requests
+
+    /// The open requests, from every run.
+    public func factoryRequests() async throws -> [FactoryRequest] {
+        struct List: Decodable { var requests: [FactoryRequest] }
+        return try await get(List.self, Self.factoryPath("/requests")).requests
+    }
+
+    /// Answers a request with one of its options, the user's own words, or both.
+    public func answerFactoryRequest(id: String, choice: String?, answer: String?) async throws {
+        var body: [String: JSONValue] = [:]
+        if let choice { body["choice"] = .string(choice) }
+        if let answer { body["answer"] = .string(answer) }
+        try await send("POST", Self.factoryPath("/requests/\(encodePathSegment(id))/answer"), body: .object(body))
+    }
+
+    // MARK: The factory
+
+    public func factoryConfig() async throws -> FactoryConfig {
+        try await get(FactoryConfig.self, Self.factoryPath("/config"))
+    }
+
+    public func saveFactoryConfig(_ config: FactoryConfig) async throws -> FactoryConfig {
+        try Self.decode(FactoryConfig.self, await send("PUT", Self.factoryPath("/config"), body: .object([
+            "paused": .bool(config.paused), "buildTimeoutMinutes": .number(Double(config.buildTimeoutMinutes)),
+        ])))
+    }
+
+    public func factoryFeedSkips() async throws -> [FactoryFeedSkip] {
+        struct List: Decodable { var skips: [FactoryFeedSkip] }
+        return try await get(List.self, Self.factoryPath("/feed-skips")).skips
+    }
+}

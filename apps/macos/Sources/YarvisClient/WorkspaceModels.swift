@@ -21,6 +21,8 @@ public struct Repo: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var playbooks: [String: String]?
     /// The verification sections its PRs run when none are picked; nil for Yarvis's defaults.
     public var verificationChecks: [String]?
+    /// Factory PRs are approved only with a security key's signature.
+    public var requireSignedApproval: Bool?
 
     /// `owner/repo`, as the repo checklist shows it.
     public var fullName: String { "\(owner)/\(repo)" }

@@ -1,0 +1,460 @@
+import Foundation
+import Testing
+@testable import YarvisClient
+
+private let pausedAt = "2026-12-13T10:00:00Z"
+
+private func run(_ status: FactoryRunStatus = .building, _ stage: FactoryStage? = nil,
+                 change: (inout FactoryRun) -> Void = { _ in }) -> FactoryRun {
+    var r = FactoryRun(id: "1a2b3c4d-5e6f", repoOwner: "acme", repoName: "widget", sourceKind: "github_issue",
+                       sourceNumber: 7, sourceTitle: "Fix it", lineId: "main", lineName: "Main", status: status, stage: stage)
+    change(&r)
+    return r
+}
+
+private func ticket(_ id: String = "t1", repo: String = "widget", _ status: FactoryTicketStatus = .prOpen,
+                    change: (inout FactoryTicket) -> Void = { _ in }) -> FactoryTicket {
+    var t = FactoryTicket(id: id, repoId: "repo-\(repo)", repoOwner: "acme", repoName: repo, status: status)
+    change(&t)
+    return t
+}
+
+private func request(_ purpose: FactoryRequestPurpose, id: String = "q1",
+                     change: (inout FactoryRequest) -> Void = { _ in }) -> FactoryRequest {
+    var r = FactoryRequest(id: id, runId: "f1", kind: "escalation", status: "open", title: "Title", bodySource: "app",
+                           purpose: purpose, createdAt: pausedAt, repoOwner: "acme", repoName: "widget", sourceTitle: "Fix it")
+    change(&r)
+    return r
+}
+
+private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
+    FactoryPrReview(id: "r\(round)", ticketId: ticketId, round: round, prNumber: 9, verdict: "fix")
+}
+
+@Suite struct FactoryBoardTests {
+    @Test(arguments: [
+        (run(.queued), FactoryColumn.queued, "Waiting for a slot"),
+        (run(.queued) { $0.awaitingConfirm = true }, .queued, "Waiting for you to start"),
+        (run(.building, .refine), .refine, "Planner writing criteria"),
+        (run(.building, .criteriaReview), .criteriaReview, "Checker reviewing criteria"),
+        (run(.building, .gateA), .gateA, "Gate A"),
+        (run(.building, .buildQueued), .building, "Starting the build"),
+        (run(.building, .build), .building, "Builder working"),
+        (run(.building), .building, "Builder working"),
+        (run(.building, .build) { $0.prReviews = [review(round: 1), review(round: 2)] }, .fixing, "Builder fixing, round 2"),
+        (run(.building, .prReview), .prReview, "Reviewer reading the PR"),
+        (run(.building, .prReview) { $0.prReviews = [review(round: 1)] }, .prReview, "Reviewer reading the PR"),
+        (run(.prOpen), .shipping, "Shipping"),
+        (run(.prOpen) { $0.shipStage = "ci" }, .shipping, "Ship stream: CI"),
+        (run(.merged), .finished, "Merged"),
+        (run(.closed), .finished, "PR closed"),
+        (run(.handedOff), .finished, "Handed to you"),
+        (run(.failed), .finished, "Failed"),
+        (run(.cancelled), .finished, "Cancelled"),
+        (run(.prOpen) { $0.pausedAt = pausedAt }, .shipping, "Run paused"),
+        (run(.merged) { $0.pausedAt = pausedAt }, .finished, "Merged"),
+    ])
+    func placesARunAndSaysWhatItWaitsOn(run: FactoryRun, column: FactoryColumn, waiting: String) {
+        #expect(run.column == column)
+        #expect(run.waitingOn([]) == waiting)
+    }
+
+    @Test func anOpenRequestNamesTheUserFirst() {
+        let expected: [(FactoryRequestPurpose, String)] = [
+            (.question, "Question"), (.blocked, "Blocked"), (.unreported, "No report"), (.gate, "Gate A"),
+            (.vagueRefine, "Vague ticket"), (.reviewFailed, "Criteria check failed"),
+            (.prReviewUnresolved, "PR review"), (.prReviewFailed, "PR review failed"),
+            (.shipStalled, "Ship stream stalled"), (.prClosed, "PR closed"), (.streamDropped, "Ship stream gone"),
+            (.prHeadChanged, "PR changed"), (.fedConfirm, "Start fed ticket"), (.approvePr, "Approve the PR"),
+            (.appPrUnpublished, "PR has commits the factory didn't publish"), (.appChecksFailed, "CI failed"),
+            (.appHeadMoved, "PR moved after your approval"), (.appMergeRefused, "GitHub refused the merge"),
+            (.appMergeBlocked, "Merge stuck"),
+        ]
+        #expect(expected.count == FactoryRequestPurpose.allCases.count - 1)
+        for (purpose, label) in expected {
+            #expect(run(.building, .build).waitingOn([request(purpose)]) == "\(label): you")
+        }
+        #expect(run(.building, .build).waitingOn([request(.question), request(.gate)]) == "Question: you (+1 more)")
+        let paused = run(.building, .gateA) { $0.pausedAt = pausedAt }
+        #expect(paused.waitingOn([request(.gate)]) == "Run paused · Gate A: you")
+    }
+
+    @Test(arguments: [
+        (false, false, nil, "Waiting for your approval"),
+        (false, false, .approvePr, "Waiting for your approval"),
+        (true, false, nil, "Approved, marking ready"),
+        (true, true, nil, "Approved, merging once CI passes"),
+        (false, false, .prClosed, "PR closed on GitHub"),
+        (false, false, .prHeadChanged, "PR changed after review"),
+        (false, false, .appPrUnpublished, "PR has commits the factory didn't publish"),
+        (true, false, .appChecksFailed, "CI failed"),
+        (true, false, .appHeadMoved, "PR moved after your approval"),
+        (true, false, .appMergeRefused, "GitHub refused the merge"),
+        (true, false, .appMergeBlocked, "Merge stuck"),
+    ] as [(Bool, Bool, FactoryRequestPurpose?, String)])
+    func anAppPrSaysWhatItWaitsOnRatherThanShipping(approved: Bool, ready: Bool, open: FactoryRequestPurpose?, label: String) {
+        let r = run(.prOpen) {
+            $0.githubIdentity = "app"
+            $0.approvalReviewId = approved ? 9 : nil
+            $0.prReadyAt = ready ? pausedAt : nil
+            $0.openRequestPurpose = open
+        }
+        #expect(r.statusLabel == label && r.waitingOn([]) == label && r.column == .shipping)
+        let t = ticket { $0.githubIdentity = "app"; $0.approved = approved; $0.markedReady = ready }
+        #expect(t.label(open: open.map { [request($0)] } ?? []) == label)
+    }
+
+    @Test func aReplacedTicketSaysSo() {
+        #expect(ticket("t1", .failed) { $0.replaced = true }.label() == "Failed, replaced")
+        #expect(ticket("t1", .closed) { $0.replaced = true }.label() == "PR closed, replaced")
+        #expect(ticket("t1", .prOpen) { $0.shipStage = "merge" }.label() == "Shipping (Merge)")
+    }
+
+    @Test func severalReposAreFixingOnlyWhenEveryBuildIs() {
+        var r = run(.building, .build) {
+            $0.tickets = [ticket("a", repo: "api", .build), ticket("b", repo: "web", .build)]
+            $0.prReviews = [review(round: 1, ticketId: "a")]
+        }
+        #expect(r.column == .building)
+        r.prReviews.append(review(round: 2, ticketId: "b"))
+        #expect(r.column == .fixing && r.waitingOn([]) == "Builder fixing, round 2")
+    }
+
+    @Test func lanesFollowTheLinesAndKeepADeletedLinesRuns() {
+        let lines = [FactoryLine(id: "a", name: "A"), FactoryLine(id: "b", name: "B"), FactoryLine(id: "main", name: "Main")]
+        let lanes = factoryLanes([
+            run { $0.id = "1" },
+            run { $0.id = "2"; $0.lineId = "gone"; $0.lineName = "Old line" },
+            run { $0.id = "3"; $0.lineId = "a" },
+            run { $0.id = "4"; $0.lineId = nil; $0.lineName = nil },
+        ], lines: lines)
+        #expect(lanes.map(\.name) == ["A", "Main", "Old line", "No line"])
+        #expect(lanes.map { $0.runs.map(\.id) } == [["3"], ["1"], ["2"], ["4"]])
+    }
+
+    @Test func aQueuedRunMovesOnlyAmongItsPriority() throws {
+        let runs = [run(.queued) { $0.id = "1" }, run(.queued) { $0.id = "2"; $0.priority = 1 },
+                    run(.queued) { $0.id = "3" }, run(.building) { $0.id = "4" }]
+        #expect(try #require(factoryMoves(runs[0], in: runs)) == (false, true))
+        #expect(try #require(factoryMoves(runs[1], in: runs)) == (false, false))
+        #expect(try #require(factoryMoves(runs[2], in: runs)) == (true, false))
+        #expect(factoryMoves(runs[3], in: runs) == nil)
+    }
+
+    @Test func countsWarnPastTheirLimits() {
+        var warn = FactoryLine(id: "main", name: "Main")
+        warn.inFlight = FactoryInFlight(limit: 1, mode: "warn")
+        let lines = [warn, FactoryLine(id: "b", name: "B")]
+        let summary = FactoryInFlightSummary(runs: [run(), run(), run(.queued)], lines: lines, warningAt: 1)
+        #expect(summary.text == "2 building (warning past 1)" && summary.isOver)
+        #expect(summary.lines.map(\.text) == ["Main: 2/1 (warn)", "B: 0/1"])
+        #expect(summary.lines.map(\.isOver) == [true, false])
+        let calm = FactoryInFlightSummary(runs: [run()], lines: [], warningAt: nil)
+        #expect(calm.text == "1 building" && !calm.isOver)
+    }
+
+    @Test func aRunIsNamedByItsIssueOrDescription() {
+        #expect(run().fullTicketRef == "acme/widget#7")
+        #expect(run { $0.sourceKind = "description" }.ticketRef == "widget description 1a2b3c4d")
+        let many = run { $0.tickets = [ticket("a", repo: "api"), ticket("b", repo: "web"),
+                                       ticket("c", repo: "web") { $0.replaced = true }] }
+        #expect(many.ticketRef == "api + web description 1a2b3c4d")
+        #expect(many.fullTicketRef == "acme/api + acme/web description 1a2b3c4d")
+    }
+}
+
+@Suite struct FactoryQueueFormTests {
+    private let repos = ["r1", "r2", "r3"].map { id in
+        try! JSONDecoder().decode(Repo.self, from: json(#"{"id":"\#(id)","name":"\#(id)","owner":"acme","repo":"\#(id)","cloneUrl":"x","defaultBranch":"main","provider":"github","createdAt":"","updatedAt":""}"#))
+    }
+
+    @Test func theRepoListFollowsTheLine() {
+        let lines = [FactoryLine(id: "a", name: "A", repos: ["r2", "r3"]), FactoryLine(id: "b", name: "B", repos: ["r1"])]
+        var form = FactoryQueueForm()
+        #expect(form.line(lines)?.id == "a" && form.repo(lines, repos)?.id == "r2")
+        form.repoId = "r3"
+        #expect(form.repo(lines, repos)?.id == "r3")
+        form.lineId = "b"
+        #expect(form.repo(lines, repos)?.id == "r1")
+        #expect(form.repo([], repos) == nil)
+    }
+
+    @Test func queuesOnlyWithSomethingToSend() {
+        var form = FactoryQueueForm()
+        #expect(form.source == nil)
+        form.number = "#12a"
+        #expect(form.source == .issue(12))
+        form.kind = .description
+        #expect(form.source == nil)
+        form.title = String(repeating: "x", count: 300)
+        form.description = "why"
+        #expect(form.source == .description(title: String(repeating: "x", count: 256), text: "why"))
+        form.clear()
+        #expect(form.source == nil && form.kind == .description)
+    }
+
+    @Test func theTimeLimitSavesOnlyAChangeInRange() {
+        #expect(factoryTimeLimit(" 90 ", saved: 60) == 90)
+        for text in ["60", "4", "1441", "", "x"] { #expect(factoryTimeLimit(text, saved: 60) == nil) }
+    }
+}
+
+@Suite struct FactoryRequestTests {
+    @Test func someOptionsNeedTheUsersWords() {
+        #expect(request(.gate).needsText("Send back"))
+        #expect(!request(.gate).needsText("Approve"))
+        #expect(request(.vagueRefine).needsText("Answer and refine again"))
+        #expect(request(.prReviewUnresolved).needsText("Fix again"))
+        // A session can name its own buttons, so the label alone means nothing.
+        #expect(!request(.question).needsText("Send back"))
+    }
+
+    @Test func labelsWhoseWordsTheBodyIs() {
+        #expect(request(.question) { $0.kind = "question"; $0.bodySource = "builder" }.bodyLabel == "The builder asks:")
+        #expect(request(.gate) { $0.bodySource = "planner" }.bodyLabel == "The planner wrote:")
+        #expect(request(.blocked) { $0.bodySource = "builder" }.bodyLabel == "The builder says:")
+        #expect(request(.blocked).bodyLabel == nil)
+        #expect(request(.gate).notesSpeaker == "The criteria checker says:")
+        #expect(request(.prReviewFailed).notesSpeaker == "The PR reviewer says:")
+        #expect(request(.question).notesSpeaker == nil)
+    }
+
+    @Test func endingSaysWhatItLeavesAlone() {
+        let stop = [FactoryRequestOption(label: "Stop the run", recommended: false)]
+        var r = request(.blocked) { $0.ticketId = "t1"; $0.runTickets = 2; $0.options = stop }
+        #expect(r.endsOneRepo)
+        r.runTickets = 1
+        #expect(!r.endsOneRepo)
+        r.runTickets = 2
+        r.ticketId = nil
+        #expect(!r.endsOneRepo)
+    }
+
+    @Test func onlyApprovingABotsPrNeedsASignature() throws {
+        let signed = try JSONDecoder().decode(Repo.self, from: json(#"{"id":"r","name":"w","owner":"Acme","repo":"Widget","cloneUrl":"x","defaultBranch":"main","provider":"github","createdAt":"","updatedAt":"","requireSignedApproval":true}"#))
+        #expect(request(.approvePr).approvesPr("Approve") && !request(.approvePr).approvesPr("Close it"))
+        #expect(!request(.gate).approvesPr("Approve"))
+        #expect(request(.approvePr).needsSignature([signed]))
+        #expect(!request(.approvePr) { $0.repoName = "other" }.needsSignature([signed]))
+    }
+}
+
+@Suite struct FactoryRunPageTests {
+    private var several: FactoryRun {
+        run { r in
+            r.gateAPassedBy = "user"
+            r.tickets = [
+                ticket("a0", repo: "api", .failed) { $0.replaced = true; $0.criteria = ["old"] },
+                ticket("a", repo: "api", .closed) { $0.criteria = ["one", "two"] },
+                ticket("b", repo: "web", .build) { $0.criteria = ["three"] },
+            ]
+        }
+    }
+
+    @Test func criteriaNumberThroughEveryRepo() {
+        #expect(several.criteriaGroups.map(\.start) == [1, 3])
+        #expect(several.criteriaGroups.map(\.repo) == ["acme/api", "acme/web"])
+        #expect(several.criteriaBefore(several.tickets[2]) == 2)
+        #expect(PrFinding(kind: "unmet", criterion: 1, location: "a.swift:3", detail: "").lead(offset: 2)
+            == "The reviewer says (criterion not met, criterion 3, a.swift:3):")
+        #expect(CriteriaProblem(kind: "beyond_ticket", detail: "").lead == "The checker says (beyond the ticket):")
+        #expect(!run().hasCriteriaToShow)
+    }
+
+    @Test func theCriteriaHeadingSaysWhoseTheyAre() {
+        #expect(run { $0.refineVerdict = "too_big" }.criteriaHeading
+            == "Acceptance criteria, as the planner wrote them (it judged the ticket too big for one PR):")
+        #expect(run { $0.criteriaAccepted = true }.criteriaHeading == "Acceptance criteria, as you accepted them with the plan:")
+    }
+
+    @Test func onlyAnEndedCurrentTicketBuildsAgain() {
+        #expect(several.tickets.map(several.canRetry) == [false, true, false])
+        var r = several
+        r.status = .cancelled
+        #expect(!r.canRetry(r.tickets[1]))
+        r = several
+        r.gateAPassedBy = nil
+        #expect(!r.canRetry(r.tickets[1]))
+    }
+
+    @Test func aShippingRunPausesOnlyIfItAlreadyWas() {
+        #expect(run(.queued).canPauseOrResume && run().canPauseOrResume && !run(.prOpen).canPauseOrResume)
+        #expect(run(.prOpen) { $0.pausedAt = pausedAt }.canPauseOrResume)
+        #expect(!run(.merged) { $0.pausedAt = pausedAt }.canPauseOrResume)
+    }
+
+    @Test func aStepLabelsASessionsWordsOnly() {
+        let build = FactoryStep(id: "s", kind: .build, status: "waiting", outcome: "waiting_for_human", summary: "stuck")
+        #expect(build.statusLabel == "waiting on you" && build.reported == "reported waiting for human")
+        #expect(build.summaryLine == "the builder says stuck")
+        let checked = FactoryStep(id: "s", kind: .prReview, status: "done", outcome: "done", summary: "Passed")
+        #expect(checked.reported == nil && checked.summaryLine == "Passed")
+    }
+
+    @Test func theTimelineMergesEventsAndAnswersInOrder() {
+        let detail = FactoryRunDetail(
+            run: several,
+            events: [
+                FactoryEvent(id: "2", ticketId: "b", kind: "building", createdAt: "2026-12-13T10:02:00.5Z"),
+                FactoryEvent(id: "1", kind: "user_note", detail: "hi", createdAt: "2026-12-13T10:00:00Z"),
+                FactoryEvent(id: "3", kind: "some_new_kind", createdAt: "2026-12-13T10:05:00Z"),
+            ],
+            requests: [request(.gate) {
+                $0.status = "answered"; $0.choice = "Send back"; $0.answer = "More"; $0.answeredVia = "chat"
+                $0.createdAt = "2026-12-13T10:01:00Z"; $0.answeredAt = "2026-12-13T10:03:00Z"
+            }],
+            unreadNoteIds: ["1"])
+        #expect(detail.timeline.map(\.text) == [
+            "You left a note", "Asked you: Title", "web: Build started",
+            "You answered (through the assistant): Title", "some new kind",
+        ])
+        #expect(detail.timeline.map(\.undelivered) == [true, false, false, false, false])
+        #expect(detail.timeline[3].detail == "Send back — More")
+        #expect(detail.openRequests.isEmpty)
+    }
+
+    @Test func metricsSayWhatWasNotRecorded() {
+        #expect([42, 420, 7500].map(factoryDuration) == ["42s", "7m", "2h 5m"])
+        let m = FactoryRunMetrics(reviewerFixRounds: 1, buildSeconds: 420, inputTokens: 1200, transcripts: 1, bellItems: 0)
+        let rows = Dictionary(uniqueKeysWithValues: m.rows(locale: Locale(identifier: "en_US")).map { ($0.label, $0.value) })
+        #expect(rows["Isolation"] == "not recorded" && rows["Build time"] == "7m")
+        #expect(rows["Tokens (in / out / cache read / cache write)"] == "1,200 / 0 / 0 / 0")
+        #expect(m.footnote.hasPrefix("Read from 1 Claude Code transcript. "))
+    }
+}
+
+@Suite struct FactoryRequestAPITests {
+    private func client(_ body: String) -> (YarvisClient, String) {
+        let (session, id) = StubProtocol.session { _, _ in (200, json(body)) }
+        return (YarvisClient(baseURL: base, token: "t", session: session), id)
+    }
+
+    private func sent(_ id: String) throws -> (String, JSONValue?) {
+        let (r, body) = try #require(StubProtocol.recorded(id).last)
+        return ("\(r.httpMethod ?? "") \(r.url?.path ?? "")", bodyJSON(body))
+    }
+
+    /// A run as the server sends it, with a stage this app doesn't know.
+    @Test func decodesTheBoard() async throws {
+        let (c, id) = client(#"""
+        {"runs":[{"id":"f1","repoId":"r","repoOwner":"acme","repoName":"widget","sourceKind":"description",
+        "sourceNumber":null,"sourceTitle":"T","sourceUrl":null,"sourceKey":null,"lineId":"main","lineName":"Main",
+        "status":"building","stage":"a_new_stage","planningWorkspaceId":null,"criteria":["c"],"refineVerdict":"gaps",
+        "refineNotes":null,"gateAPassedBy":null,"criteriaAccepted":false,"tooBig":false,"priority":2,"position":1,
+        "workspaceId":null,"prNumber":null,"prUrl":null,"workStreamId":null,"shipStage":null,"shippedHeadSha":null,
+        "githubIdentity":"user","approvalReviewId":null,"prReadyAt":null,"builderIsolation":"host",
+        "openRequestPurpose":"question","pausedAt":null,"queuedBy":"user","awaitingConfirm":false,"error":null,
+        "createdAt":"","startedAt":null,"finishedAt":null,"updatedAt":"",
+        "steps":[{"id":"s","runId":"f1","ticketId":null,"kind":"refine","status":"running","outcome":null,"summary":null,
+        "data":null,"workspaceId":"w","createdAt":"","finishedAt":null,"updatedAt":""}],
+        "criteriaReviews":[],"prReviews":[],
+        "tickets":[{"id":"t","repoId":"r","repoOwner":"acme","repoName":"widget","status":"waiting","criteria":[],
+        "workspaceId":null,"prNumber":null,"prUrl":null,"shipStage":null,"builderIsolation":null,"githubIdentity":null,
+        "shippedHeadSha":null,"approved":false,"markedReady":false,"error":null,"replaced":false}]}]}
+        """#)
+        let run = try #require(try await c.factoryRuns().first)
+        #expect(run.stage == .unknown && run.statusLabel == "Building" && run.column == .building)
+        #expect(run.openRequestPurpose == .question && run.steps.first?.kind == .refine)
+        #expect(try sent(id).0 == "GET /api/sidecar/api/factory/runs")
+    }
+
+    /// The requests list as the server sends it, with a purpose this app doesn't know.
+    @Test func decodesTheOpenRequests() async throws {
+        let (c, id) = client(#"""
+        {"requests":[
+        {"id":"q1","runId":"f1","ticketId":null,"stepId":null,"kind":"gate","status":"open","title":"Approve?",
+        "body":"1. Works","bodySource":"planner","purpose":"gate","checkerNotes":"Vague",
+        "options":[{"label":"Approve","recommended":true},{"label":"Send back","recommended":false}],
+        "answer":null,"choice":null,"answeredBy":null,"answeredVia":null,"createdAt":"2026-12-13T10:00:00Z",
+        "answeredAt":null,"repoOwner":"acme","repoName":"widget","sourceNumber":7,"sourceTitle":"Fix it","runTickets":2},
+        {"id":"q2","runId":"f2","ticketId":"t2","stepId":"s2","kind":"escalation","status":"open","title":"New",
+        "body":null,"bodySource":"app","purpose":"a_new_purpose","checkerNotes":null,"options":[],
+        "answer":null,"choice":null,"answeredBy":null,"answeredVia":null,"createdAt":"2026-12-13T10:00:00Z",
+        "answeredAt":null,"repoOwner":"acme","repoName":"widget","sourceNumber":null,"sourceTitle":"T","runTickets":1}]}
+        """#)
+        let requests = try await c.factoryRequests()
+        #expect(requests.map(\.purpose) == [.gate, .unknown])
+        #expect(requests[0].options == [FactoryRequestOption(label: "Approve", recommended: true),
+                                        FactoryRequestOption(label: "Send back", recommended: false)])
+        #expect(requests[0].checkerNotes == "Vague" && requests[0].runTickets == 2)
+        #expect(requests[1].ticketId == "t2" && requests[1].body == nil && requests[1].options.isEmpty)
+        #expect(try sent(id).0 == "GET /api/sidecar/api/factory/requests")
+    }
+
+    @Test func decodesARunsPage() async throws {
+        let (c, id) = client(#"""
+        {"run":{"id":"f1","repoOwner":"acme","repoName":"widget","sourceKind":"github_issue","sourceNumber":7,
+        "sourceTitle":"T","sourceUrl":"https://github.com/acme/widget/issues/7","lineId":null,"lineName":null,
+        "status":"merged","stage":null,"criteria":null,"refineVerdict":null,"refineNotes":null,"gateAPassedBy":"auto",
+        "criteriaAccepted":false,"tooBig":false,"priority":0,"prNumber":9,"prUrl":"https://github.com/acme/widget/pull/9",
+        "workStreamId":null,"shipStage":null,"shippedHeadSha":"abc","githubIdentity":"app","approvalReviewId":5,
+        "prReadyAt":null,"builderIsolation":"locked","openRequestPurpose":null,"pausedAt":null,"awaitingConfirm":false,
+        "error":null,"steps":[],"tickets":[],
+        "criteriaReviews":[{"id":"c1","round":1,"verdict":"revise","needsHuman":false,"needsHumanReason":null,
+        "problems":[{"kind":"vague","criterion":null,"detail":"Too loose"}],
+        "evidence":[{"n":1,"ok":true,"evidence":"a.swift"}],"checkoutDirty":null,"error":null}],
+        "prReviews":[{"id":"p1","ticketId":"t1","round":1,"prNumber":9,"headSha":"abc","verdict":"fix",
+        "findings":[{"kind":"bug","criterion":1,"location":null,"detail":"Off by one"}],
+        "criteriaResults":[{"n":1,"met":false,"evidence":"none"}],"needsHuman":null,"needsHumanReason":null,
+        "diffTruncated":false,"appFlag":null,"error":null}]},
+        "events":[{"id":"e1","runId":"f1","ticketId":null,"kind":"user_note","detail":"hi","createdAt":"2026-12-13T10:00:00Z"},
+        {"id":"e2","runId":"f1","ticketId":"t1","kind":"build_started","detail":null,"createdAt":"2026-12-13T10:01:00Z"}],
+        "requests":[],"unreadNoteIds":["e1"],
+        "metrics":{"builderIsolation":"locked","outcome":"merged","outcomeReason":null,"reviewerFixRounds":1,
+        "ciFixRounds":null,"buildSeconds":420,"firstCommitSeconds":null,"mergeSeconds":null,"inputTokens":1200,
+        "outputTokens":null,"cacheReadTokens":null,"cacheWriteTokens":null,"transcripts":0,"sandboxDenials":null,
+        "missingToolCommands":2,"bellItems":3}}
+        """#)
+        let detail = try await c.factoryRunDetail(id: "f1")
+        #expect(detail.run.status == .merged && detail.run.approvalReviewId == 5)
+        #expect(detail.run.criteriaReviews.first?.problems?.first?.detail == "Too loose")
+        #expect(detail.run.prReviews.first?.findings?.first?.location == nil)
+        #expect(detail.unreadNoteIds == ["e1"] && detail.timeline.map(\.undelivered) == [true, false])
+        #expect(detail.metrics == FactoryRunMetrics(builderIsolation: "locked", reviewerFixRounds: 1, buildSeconds: 420,
+                                                    inputTokens: 1200, transcripts: 0, missingToolCommands: 2, bellItems: 3))
+        #expect(try sent(id).0 == "GET /api/sidecar/api/factory/runs/f1")
+    }
+
+    @Test func queuesAnIssueOrADescription() async throws {
+        let (c, id) = client("{}")
+        try await c.enqueueFactoryRun(lineId: "main", repoId: "r", .issue(12))
+        #expect(try sent(id) == ("POST /api/sidecar/api/factory/runs",
+                                 .object(["lineId": .string("main"), "repoId": .string("r"), "number": .number(12)])))
+        try await c.enqueueFactoryRun(lineId: "main", repoId: "r", .description(title: "T", text: "D"))
+        #expect(try sent(id).1 == .object(["lineId": .string("main"), "repoId": .string("r"),
+                                           "title": .string("T"), "description": .string("D")]))
+    }
+
+    @Test func actsOnARun() async throws {
+        let (c, id) = client(#"{"delivered":true}"#)
+        let runs = "POST /api/sidecar/api/factory/runs/f1"
+        try await c.moveFactoryRun(id: "f1", up: true)
+        #expect(try sent(id) == ("\(runs)/move", .object(["direction": .string("up")])))
+        try await c.setFactoryRunPaused(id: "f1", true)
+        #expect(try sent(id).0 == "\(runs)/pause")
+        try await c.setFactoryRunPaused(id: "f1", false)
+        #expect(try sent(id).0 == "\(runs)/resume")
+        try await c.cancelFactoryRun(id: "f1")
+        #expect(try sent(id).0 == "\(runs)/cancel")
+        try await c.retryFactoryTicket(runId: "f1", ticketId: "t1")
+        #expect(try sent(id).0 == "\(runs)/tickets/t1/retry")
+        #expect(try await c.tellFactoryRun(id: "f1", text: "hi"))
+        #expect(try sent(id) == ("\(runs)/notes", .object(["text": .string("hi")])))
+    }
+
+    @Test func answersWithOnlyWhatTheUserGave() async throws {
+        let (c, id) = client("{}")
+        try await c.answerFactoryRequest(id: "q1", choice: "Approve", answer: nil)
+        #expect(try sent(id) == ("POST /api/sidecar/api/factory/requests/q1/answer", .object(["choice": .string("Approve")])))
+        try await c.answerFactoryRequest(id: "q1", choice: nil, answer: "blue")
+        #expect(try sent(id).1 == .object(["answer": .string("blue")]))
+    }
+
+    @Test func savesTheConfigWhole() async throws {
+        let (c, id) = client(#"{"paused":true,"buildTimeoutMinutes":90}"#)
+        let saved = try await c.saveFactoryConfig(FactoryConfig(paused: true, buildTimeoutMinutes: 90))
+        #expect(saved.paused && saved.buildTimeoutMinutes == 90)
+        #expect(try sent(id) == ("PUT /api/sidecar/api/factory/config",
+                                 .object(["paused": .bool(true), "buildTimeoutMinutes": .number(90)])))
+    }
+}
