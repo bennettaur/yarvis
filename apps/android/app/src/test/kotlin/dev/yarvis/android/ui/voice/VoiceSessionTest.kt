@@ -155,6 +155,21 @@ class VoiceSessionTest {
         assertNull(voice.state.value.loadError)
     }
 
+    @Test
+    fun `losing speech-to-text closes the mic in either mode`() = runTest {
+        for (continuous in listOf(false, true)) {
+            val voice = voice(CONFIGURED.copy(continuous = continuous))
+            voice.startListening()
+            assertEquals(1, microphone.open)
+            api.stored = api.stored.copy(sttProvider = "", ttsProvider = "")
+            voice.loadConfig()
+            assertEquals(0, microphone.open)
+            assertFalse(voice.state.value.recording)
+            assertFalse(focus.held)
+            assertEquals(NO_SPEECH_TO_TEXT, voice.state.value.error)
+        }
+    }
+
     // ---- push to talk ----
 
     @Test
@@ -261,6 +276,38 @@ class VoiceSessionTest {
         accepts = false
         voice.say()
         assertEquals(NOT_SENT, voice.state.value.error)
+    }
+
+    @Test
+    fun `a recording finished during a reply is held and sent when it ends`() = runTest {
+        val voice = voice()
+        startTurn()
+        voice.say()
+        assertEquals(1, voice.state.value.queued)
+        assertTrue(sent.isEmpty())
+        assertNull(voice.state.value.error)
+
+        endTurn()
+        assertEquals(listOf("turn the build green"), sent)
+        assertEquals(0, voice.state.value.queued)
+    }
+
+    @Test
+    fun `a reply that starts during a recording stays silent to its end`() = runTest {
+        val voice = voice()
+        voice.startListening()
+        microphone.hear()
+        // A typed message or a Retry, sent while recording.
+        startTurn("$GREEN ")
+        assertTrue(api.spoken.isEmpty())
+        voice.stopListening()
+        reply("$GREEN $NEXT ")
+        endTurn()
+        assertTrue(api.spoken.isEmpty())
+
+        // The recording's own reply is spoken.
+        reply("$NEXT ")
+        assertEquals(listOf(NEXT), api.spoken)
     }
 
     @Test
@@ -556,6 +603,9 @@ class VoiceSessionTest {
         detector.speechStart()
         assertNull(speaker.playing)
         reply("$GREEN $NEXT ")
+        // The user stops talking, with nothing worth sending.
+        api.transcript = ""
+        detector.turn()
         endTurn()
         assertEquals(listOf(GREEN), api.spoken)
 
@@ -570,9 +620,42 @@ class VoiceSessionTest {
         detector.speechStart()
         reply("$GREEN ")
         assertTrue(api.spoken.isEmpty())
+        // The user stops talking, with nothing worth sending.
+        api.transcript = ""
+        detector.turn()
         endTurn()
         startTurn("$NEXT ")
         assertEquals(listOf(NEXT), api.spoken)
+    }
+
+    @Test
+    fun `the reply to one turn stays silent when it lands during the next`() = runTest {
+        listening()
+        val first = CompletableDeferred<String>()
+        api.transcribeGates += first
+        detector.speechStart()
+        detector.turn()
+        detector.speechStart()
+        first.complete("first")
+        assertEquals(listOf("first"), sent)
+        reply("$GREEN ")
+        detector.turn()
+        reply("$GREEN $NEXT ")
+        assertTrue(api.spoken.isEmpty())
+    }
+
+    @Test
+    fun `the reply to a held turn sent while the user talks stays silent`() = runTest {
+        listening()
+        startTurn()
+        detector.turn()
+        detector.speechStart()
+        endTurn()
+        assertEquals(1, sent.size)
+        reply("$GREEN ")
+        detector.turn()
+        reply("$GREEN $NEXT ")
+        assertTrue(api.spoken.isEmpty())
     }
 
     @Test

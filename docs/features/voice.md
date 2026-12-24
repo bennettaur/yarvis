@@ -140,6 +140,10 @@ A few things differ from the web:
   drops the recording and any queued turns. So does a call, or another app
   taking over the sound.
 - Pressing the microphone to record a message stops the spoken reply first.
+- A message you record while the assistant is replying, or waiting for an
+  approval, shows as **queued** and is sent when the reply ends. On the web it
+  is dropped.
+- A reply that starts while you're talking isn't spoken. The text still arrives.
 - Stopping the reply with the message box's own **Stop** silences it too.
 - Unplugging or disconnecting headphones stops the spoken reply, so it doesn't
   carry on from the phone's speaker.

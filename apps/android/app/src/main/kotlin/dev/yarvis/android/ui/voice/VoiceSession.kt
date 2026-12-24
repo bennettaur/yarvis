@@ -93,6 +93,7 @@ private const val LEVEL_WINDOW = SPEECH_SAMPLE_RATE / 10
 
 internal const val NO_SPEECH = "Didn't hear anything, so the recording was dropped. Check your microphone."
 internal const val NOT_SENT = "couldn't send what you said; it's been dropped"
+internal const val NO_SPEECH_TO_TEXT = "choose a speech-to-text provider and model in Settings → Voice in the web UI"
 internal const val MIC_STOPPED = "the microphone stopped"
 internal const val DETECTOR_LOST = "lost the connection to the turn detector"
 internal const val PERMISSION_DENIED = "microphone unavailable: Permission denied"
@@ -106,10 +107,13 @@ internal const val PERMISSION_DENIED = "microphone unavailable: Permission denie
  * watches the reply the thread is already gathering. It never answers an
  * approval: whatever is said while one waits is held as the next message.
  *
+ * What the user finishes saying during a reply is held and sent once the reply
+ * ends. Starting to talk stops the spoken reply, and a reply that starts while
+ * they talk isn't spoken at all.
+ *
  * In continuous mode the server's turn detector decides when each turn ends. A
- * turn that finishes during a reply is held and sent once the reply ends.
- * Starting to talk stops the spoken reply. A turn that starts over the reply and
- * only repeats its words is the reply leaking into the microphone, and is dropped.
+ * turn that starts over the reply and only repeats its words is the reply
+ * leaking into the microphone, and is dropped.
  *
  * Everything here runs on [scope]'s one thread.
  */
@@ -139,6 +143,9 @@ class VoiceSession(
     private var capturing = false
     private var continuousMic = false
     private var utterance: Recording? = null
+
+    /** A push-to-talk recording is open, or continuous mode hears the user mid-turn. */
+    private val userTalking get() = _state.value.hearing || (mic?.isActive == true && !continuousMic)
 
     // Finished turns: transcribed one at a time, so a quick second turn can't be sent ahead of the first.
     private val turns = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
@@ -221,7 +228,13 @@ class VoiceSession(
 
     private fun applyConfig(config: VoiceConfig) {
         _state.update { it.copy(config = config) }
-        if (continuousMic && !config.continuous) closeMic()
+        if (mic?.isActive != true) return
+        if (!config.canTranscribe) {
+            closeMic()
+            fail(NO_SPEECH_TO_TEXT)
+        } else if (continuousMic && !config.continuous) {
+            closeMic()
+        }
     }
 
     // ---- what the user does ----
@@ -231,6 +244,15 @@ class VoiceSession(
         if (visible && !this.visible && busy) silenced = true
         this.visible = visible
         if (!visible) cancel()
+    }
+
+    /**
+     * The chat's screen stopped. A rotation rebuilds it without leaving the chat,
+     * so voice carries on. If the app goes to the background before the new screen
+     * appears, [ChatVoiceViewModel] ends voice instead.
+     */
+    fun screenStopped(rotating: Boolean) {
+        if (!rotating) setVisible(false)
     }
 
     /** Opens the microphone, asking for permission first when the app doesn't have it. A second tap changes nothing. */
@@ -251,7 +273,7 @@ class VoiceSession(
         _state.update { it.copy(permission = PermissionStep.None) }
         when {
             !granted -> _state.update { it.copy(error = PERMISSION_DENIED, permissionBlocked = !canAskAgain) }
-            visible -> openMic()
+            visible && _state.value.micEnabled -> openMic()
         }
     }
 
@@ -389,7 +411,7 @@ class VoiceSession(
             if (opened) fail(NO_SPEECH)
             return
         }
-        transcribeTurn(wav) { text -> if (!send(text)) fail(NOT_SENT) }
+        transcribeTurn(wav, ::sendOrHold)
     }
 
     private fun onDetector(message: DetectorMessage) = when (message) {
@@ -436,7 +458,7 @@ class VoiceSession(
 
     private suspend fun transcribe(wav: ByteArray): String? {
         if (!config.canTranscribe) {
-            fail("choose a speech-to-text provider and model in Settings → Voice in the web UI")
+            fail(NO_SPEECH_TO_TEXT)
             return null
         }
         _state.update { it.copy(transcribing = true, error = null) }
@@ -480,18 +502,14 @@ class VoiceSession(
     private fun onThread(thread: ThreadState) {
         val now = thread.runningId
         if (now != turnId) {
-            if (turnId != null) {
-                finishReply()
-                silenced = false
-            }
+            if (turnId != null) finishReply()
             turnId = now
+            // Silent to its end, or it would start from the top once the user stops talking.
+            silenced = now != null && userTalking
             if (now != null) loadConfig()
         }
         thread.streaming?.let(::speakNew)
-        if (now == null) {
-            silenced = false
-            sendHeld()
-        }
+        if (now == null) sendHeld()
     }
 
     private fun speakNew(reply: String) {

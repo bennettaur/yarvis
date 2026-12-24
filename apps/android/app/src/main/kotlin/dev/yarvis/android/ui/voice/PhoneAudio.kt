@@ -49,8 +49,9 @@ private const val FRAME_SAMPLES = 512
 private object PhoneMicrophone : Microphone {
     override fun record(): Flow<ShortArray> = flow {
         val record = open()
-        val effects = echoControls(record.audioSessionId)
+        var effects = emptyList<AudioEffect>()
         try {
+            effects = echoControls(record.audioSessionId)
             record.startRecording()
             if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IOException("another app is using it")
             val frame = ShortArray(FRAME_SAMPLES)

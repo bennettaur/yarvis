@@ -101,12 +101,12 @@ fun VoiceControls(voice: VoiceSession, modifier: Modifier = Modifier) {
     }
 }
 
-/** Voice runs only while the chat is on screen. A rotation rebuilds the screen without leaving the chat. */
+/** Voice runs only while the chat is on screen. */
 @Composable
 private fun FollowScreen(voice: VoiceSession, activity: Activity?) {
     LifecycleStartEffect(voice) {
         voice.setVisible(true)
-        onStopOrDispose { if (activity?.isChangingConfigurations != true) voice.setVisible(false) }
+        onStopOrDispose { voice.screenStopped(rotating = activity?.isChangingConfigurations == true) }
     }
 }
 

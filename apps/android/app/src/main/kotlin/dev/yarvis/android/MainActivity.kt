@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -452,7 +453,7 @@ private fun RouteContent(
                 )
             }
             val voice = viewModel(key = "voice:${session.id}:${top.key}") {
-                ChatVoiceViewModel(session.client, container.voiceDevices, vm)
+                ChatVoiceViewModel(session.client, container.voiceDevices, vm, ProcessLifecycleOwner.get().lifecycle)
             }
             ChatThreadScreen(vm, voice.session, session.client)
         }

@@ -7,6 +7,9 @@ import dev.yarvis.android.api.ChatEvent
 import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -31,11 +34,16 @@ class ChatVoiceViewModelTest {
     private val speaker = FakeSpeaker()
     private val scope = CoroutineScope(SupervisorJob() + main.dispatcher)
 
+    /** The app as a whole, which stays started through a rotation. */
+    private val app: LifecycleRegistry = LifecycleRegistry.createUnsafe(object : LifecycleOwner {
+        override val lifecycle: Lifecycle get() = app
+    }).also { it.currentState = Lifecycle.State.RESUMED }
+
     // Lazy, since a view model needs the rule's main dispatcher.
     private val thread by lazy { ChatThreadViewModel(chat, FakePrefs(), ChatTurns(chat, scope), "s1") }
     private val voice by lazy {
         val devices = VoiceDevices({ true }, microphone, speaker, FakeFocus())
-        ChatVoiceViewModel(api, devices, thread).session.also { it.setVisible(true) }
+        ChatVoiceViewModel(api, devices, thread, app).session.also { it.setVisible(true) }
     }
 
     @After
@@ -96,6 +104,49 @@ class ChatVoiceViewModelTest {
         thread.answerApproval(thread.state.value.approvals.single(), approved = false)
         advanceUntilIdle()
         assertEquals(listOf("c1" to false), chat.approvalAnswers)
+    }
+
+    @Test
+    fun `a rotation keeps recording, and a real stop closes the mic`() = runTest {
+        voice.startListening()
+        voice.screenStopped(rotating = true)
+        voice.setVisible(true)
+        assertEquals(1, microphone.open)
+
+        voice.screenStopped(rotating = false)
+        assertEquals(0, microphone.open)
+    }
+
+    @Test
+    fun `the mic closes if the app goes to the background before a rotation finishes`() = runTest {
+        voice.startListening()
+        voice.screenStopped(rotating = true)
+        app.currentState = Lifecycle.State.CREATED
+        assertEquals(0, microphone.open)
+        voice.startListening()
+        assertEquals(0, microphone.open)
+
+        app.currentState = Lifecycle.State.RESUMED
+        voice.setVisible(true)
+        voice.startListening()
+        assertEquals(1, microphone.open)
+    }
+
+    @Test
+    fun `a recording finished while an approval waits is sent after it, and answers nothing`() = runTest {
+        thread.send("delete the task")
+        chat.turnEvents.send(ChatEvent(type = "tool_approval_request", id = "c1", name = "delete_task", server = ""))
+        advanceUntilIdle()
+
+        say("yes, approve it")
+        advanceUntilIdle()
+        assertTrue(chat.approvalAnswers.isEmpty())
+        assertEquals(1, voice.state.value.queued)
+
+        chat.turnEvents.close()
+        advanceUntilIdle()
+        assertEquals(listOf("delete the task", "yes, approve it"), chat.requests.map { it.message })
+        assertEquals(TurnSource.Voice, chat.requests.last().source)
     }
 
     @Test
