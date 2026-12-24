@@ -43,6 +43,7 @@ pub enum ReportSection {
     Claims,
     Risk,
     Malice,
+    Security,
     Bugs,
     Tests,
     Performance,
@@ -59,8 +60,9 @@ pub enum ReportSection {
 }
 
 /// The checks, in the order the report runs them.
-pub const CHECK_SECTIONS: [ReportSection; 12] = [
+pub const CHECK_SECTIONS: [ReportSection; 13] = [
     ReportSection::Malice,
+    ReportSection::Security,
     ReportSection::Bugs,
     ReportSection::Tests,
     ReportSection::Performance,
@@ -76,12 +78,13 @@ pub const CHECK_SECTIONS: [ReportSection; 12] = [
 
 /// The sections a reviewer can pick. `summary` writes the summary and the
 /// must-read files.
-pub const REPORT_SECTIONS: [ReportSection; 18] = [
+pub const REPORT_SECTIONS: [ReportSection; 19] = [
     ReportSection::Summary,
     ReportSection::ChangeMap,
     ReportSection::Claims,
     ReportSection::Risk,
     ReportSection::Malice,
+    ReportSection::Security,
     ReportSection::Bugs,
     ReportSection::Tests,
     ReportSection::Performance,
@@ -105,6 +108,7 @@ impl ReportSection {
             Self::Claims => "claims",
             Self::Risk => "risk",
             Self::Malice => "malice",
+            Self::Security => "security",
             Self::Bugs => "bugs",
             Self::Tests => "tests",
             Self::Performance => "performance",
@@ -150,7 +154,7 @@ pub fn section_run_default(section: ReportSection) -> SectionRun {
         S::Risk | S::Malice | S::SecondOpinion => (Opus, High),
         S::Comments | S::Observability => (Haiku, Low),
         // Tracing values through callers takes more reasoning than the other checks' medium.
-        S::Bugs => (Sonnet, High),
+        S::Security | S::Bugs => (Sonnet, High),
         S::Summary
         | S::ChangeMap
         | S::Claims
@@ -189,6 +193,7 @@ impl ReportSection {
             Self::Claims => "yarvis-review:claims-verifier",
             Self::Risk => "yarvis-review:risk-reviewer",
             Self::Malice => "yarvis-review:intent-reviewer",
+            Self::Security => "yarvis-review:security-reviewer",
             Self::Tests => "yarvis-review:test-reviewer",
             Self::Complexity => "yarvis-review:complexity-reviewer",
             Self::Performance => "yarvis-review:performance-reviewer",
@@ -790,10 +795,15 @@ mod tests {
                 effort: ClaudeEffort::Low,
             }
         );
-        assert_eq!(
-            section_run_default(ReportSection::Bugs).effort,
-            ClaudeEffort::High
-        );
+        for section in [ReportSection::Bugs, ReportSection::Security] {
+            assert_eq!(
+                section_run_default(section),
+                SectionRun {
+                    model: VerificationModel::Sonnet,
+                    effort: ClaudeEffort::High,
+                }
+            );
+        }
     }
 
     use ReportSection as S;

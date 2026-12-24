@@ -136,6 +136,7 @@ const ENTRY: Record<ReportSection, { theme: ChecklistThemeId; label: string }> =
   observability: { theme: "correctness", label: "Observability" },
   risk: { theme: "risk", label: "Risk" },
   malice: { theme: "risk", label: "Malicious intent" },
+  security: { theme: "risk", label: "Security" },
   complexity: { theme: "maintainability", label: "Complexity" },
   quality: { theme: "maintainability", label: "Code quality" },
   comments: { theme: "maintainability", label: "Comment quality" },

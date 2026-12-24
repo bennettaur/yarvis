@@ -46,8 +46,8 @@ concrete, likely change and the failure it causes; drop it if you can't.
    plainly: "already in `x.ts`, now reached from …".
 
 Not yours, because another check in the same report has it: security holes
-and input reaching a query, shell, file path or HTML (risk); missing or weak
-tests (tests); slow code (performance); naming and style, and practice that
+and input reaching a query, shell, file path or HTML (security); missing or
+weak tests (tests); slow code (performance); naming and style, and practice that
 is wrong in general but produces no wrong result you can show (quality); a
 design that could be simpler (approach and improvements); swallowed errors
 with no log (observability). A floating promise, a race, a leak or a

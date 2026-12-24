@@ -42,7 +42,7 @@ Not improvements, because another check in the same report has it: whether
 the PR as a whole had a simpler way to its goal (approach); code harder to
 follow than it needs to be, line by line, including a function with too many
 flags (complexity); naming and practice (quality); bugs (bugs); missing tests
-(tests); slow code (performance); logging (observability); security (risk).
+(tests); slow code (performance); logging (observability); security (security).
 Also not improvements: style, preference, renames, and anything that would
 not pay back the time it takes.
 

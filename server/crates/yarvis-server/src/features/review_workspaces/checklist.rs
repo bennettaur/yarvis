@@ -110,6 +110,11 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
             "Malicious intent",
             "Backdoors, data sent somewhere new, hidden text, tampered tests, and changes to CI, build or install scripts, judged without the PR's description.",
         ),
+        S::Security => (
+            T::Risk,
+            "Security",
+            "Holes the change opens without meaning to: missing access checks, injection, untrusted text reaching a model, and sensitive data in logs or traces.",
+        ),
         S::Complexity => (
             T::Maintainability,
             "Complexity",

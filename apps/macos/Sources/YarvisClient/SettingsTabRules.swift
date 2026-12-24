@@ -428,6 +428,7 @@ public enum ReposRules {
         ("claims", "Claims"),
         ("risk", "Risk"),
         ("malice", "Malicious intent"),
+        ("security", "Security"),
         ("bugs", "Bugs"),
         ("tests", "Test quality"),
         ("complexity", "Complexity"),

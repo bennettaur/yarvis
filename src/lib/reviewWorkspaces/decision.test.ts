@@ -171,6 +171,21 @@ describe("the suggested decision", () => {
     expect(whereToLook(withIdeas).map((p) => p.path)).not.toContain("src/screen.ts");
   });
 
+  it("holds the PR on a security finding", () => {
+    const withHole = (severity: "high" | "medium"): VerificationReport => ({
+      ...clean,
+      security: {
+        status: "issues",
+        findings: [{ title: "Email text reaches the prompt unfenced", detail: "d", severity }],
+      },
+    });
+    expect(assessReview(withHole("high"), green, items())).toMatchObject({
+      suggestion: "request_changes",
+      blockers: ["1 high finding"],
+    });
+    expect(assessReview(withHole("medium"), green, items()).suggestion).toBe("review_deeper");
+  });
+
   it("won't suggest approving on a check that covered only part of the change", () => {
     const partial = items().map((i) =>
       i.section === "bugs" || i.section === "improvements"
