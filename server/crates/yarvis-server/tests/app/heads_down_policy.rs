@@ -49,7 +49,7 @@ async fn run(db: &PgPool, focus: Option<&str>) -> HeadsDownRun {
 }
 
 /// The user answering an approval for `tool` with `args` on the page.
-async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
+pub async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
     let question = ask_question(
         db,
         &QuestionInput {
@@ -129,35 +129,35 @@ async fn stream_linking(db: &PgPool, link: WorkStreamLinkRef, by: WorkStreamLink
     stream.id
 }
 
-const PROMPT_WITHOUT_COMMENTS: &str = "It is outside the user's working hours.";
-
 /// Decision model calls that never touch a network; `approves` is its verdict.
 #[derive(Clone)]
-struct FakeDeps {
-    approves: bool,
-    enabled: bool,
-    usable: bool,
-    /// The verdict on a call shown without the comments.
-    approves_without_comments: bool,
+pub struct FakeDeps {
+    pub approves: bool,
+    pub enabled: bool,
+    pub usable: bool,
+    /// The verdict on a call shown without the conversation.
+    pub approves_request_alone: bool,
     /// The comment check's answer.
-    comments_object: bool,
-    calls: Arc<Mutex<Vec<String>>>,
+    pub comments_object: bool,
+    pub calls: Arc<Mutex<Vec<String>>>,
     /// The messages each review was shown.
-    messages: Arc<Mutex<Vec<Vec<Message>>>>,
+    pub messages: Arc<Mutex<Vec<Vec<Message>>>>,
+    pub user_requests: Arc<Mutex<Vec<String>>>,
     /// The comments each comment check was given.
-    comments: Arc<Mutex<Vec<Vec<String>>>>,
+    pub comments: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl FakeDeps {
-    fn new(approves: bool) -> Self {
+    pub fn new(approves: bool) -> Self {
         Self {
             approves,
             enabled: true,
             usable: true,
-            approves_without_comments: approves,
+            approves_request_alone: approves,
             comments_object: false,
             calls: Arc::default(),
             messages: Arc::default(),
+            user_requests: Arc::default(),
             comments: Arc::default(),
         }
     }
@@ -166,7 +166,7 @@ impl FakeDeps {
         self.comments.lock().unwrap().clone()
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -192,17 +192,14 @@ impl ReviewDeps for FakeDeps {
         &self,
         _selection: &ModelSelection,
         call: &ReviewCall,
-        _user_request: &str,
+        user_request: &str,
         _cancel: CancellationToken,
     ) -> ToolReviewOutcome {
         self.calls.lock().unwrap().push(call.id.clone());
         self.messages.lock().unwrap().push(call.messages.to_vec());
-        let comment_free = matches!(
-            call.messages.first(),
-            Some(Message::User { content }) if content == PROMPT_WITHOUT_COMMENTS
-        );
-        let approved = if comment_free {
-            self.approves_without_comments
+        self.user_requests.lock().unwrap().push(user_request.into());
+        let approved = if call.messages.is_empty() {
+            self.approves_request_alone
         } else {
             self.approves
         };
@@ -232,7 +229,7 @@ fn review_context(db: &PgPool, deps: FakeDeps) -> PassReviewContext {
     PassReviewContext {
         db: db.clone(),
         user_request: "Ship the billing PR".into(),
-        prompt_without_comments: None,
+        any_pass_had_comments: false,
         cancel: CancellationToken::new(),
         deps: Arc::new(deps),
     }

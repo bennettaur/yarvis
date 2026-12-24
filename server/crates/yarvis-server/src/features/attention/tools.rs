@@ -20,7 +20,7 @@ use super::raise::{RaisableKind, RaiseAttention, raise_attention};
 use super::service::{AttentionCategory, AttentionSource};
 use crate::AppState;
 use crate::features::chat::tool_family::{
-    AttentionState, FamilyTool, ToolDeps, ToolFamily, ToolPolicy,
+    AttentionState, Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy,
 };
 
 /// Each new item notifies the user, so a turn that read text telling it to
@@ -45,7 +45,11 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
                 scheduled_task_ok: true,
                 ..FamilyTool::plain(request_attention(deps.attention.clone()))
             },
-            FamilyTool::plain(raise(deps.state.clone(), deps.attention.clone())),
+            // The decision model may be shown what the item says.
+            FamilyTool {
+                confirm: Confirm::after_browsing_history(deps),
+                ..FamilyTool::plain(raise(deps.state.clone(), deps.attention.clone()))
+            },
         ],
         ..ToolFamily::empty("attention", ToolPolicy::Always)
     }

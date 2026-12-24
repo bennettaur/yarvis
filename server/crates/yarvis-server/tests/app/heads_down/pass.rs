@@ -1991,3 +1991,194 @@ mod the_conversation {
         assert_eq!(conversation["entries"][49]["pass"]["notes"], "1");
     }
 }
+
+/// Whole passes that call a real MCP server's tool, with a fake decision model.
+mod auto_approval {
+    use std::collections::BTreeMap;
+
+    use yarvis_server::features::agent_tools::store::{
+        SyncScope, ToolDescriptor, ToolSource, sync_tool_set,
+    };
+    use yarvis_server::features::chat::tool_family::ToolPolicy;
+    use yarvis_server::features::heads_down::control::clear_heads_down;
+    use yarvis_server::features::heads_down::service::list_auto_approvals;
+    use yarvis_server::features::mcp::chat_tools::model_tool_key;
+    use yarvis_server::features::mcp::connection_manager::McpTransport;
+
+    use super::*;
+    use crate::heads_down_policy::{FakeDeps, user_answers};
+    use crate::mcp::mock;
+
+    /// Connects a server whose `echo` tool the user has approved before.
+    async fn approved_tool(api: &Api) -> String {
+        let server = Uuid::new_v4().to_string();
+        let (url, _) = mock::start().await;
+        let transport = McpTransport::Http {
+            url,
+            headers: BTreeMap::new(),
+            auth: None,
+        };
+        let manager = &api.state.mcp;
+        manager.connect(&server, "mock", transport).await.unwrap();
+        let id = format!("mcp:{server}:echo");
+        let descriptor = ToolDescriptor {
+            id: id.clone(),
+            source: ToolSource::Mcp,
+            server_id: Some(server.clone()),
+            name: "echo".into(),
+            description: "echoes".into(),
+            input_schema: Some(json!({ "type": "object" })),
+            default_policy: None,
+        };
+        let scope = SyncScope {
+            source: ToolSource::Mcp,
+            server_id: Some(server),
+            default_policy: ToolPolicy::Always,
+        };
+        sync_tool_set(api.db(), &Embedder::Hash, &[descriptor], &scope)
+            .await
+            .unwrap();
+        user_answers(api.db(), "approve", &id, json!({ "text": "Ready" })).await;
+        id
+    }
+
+    /// Runs a pass that calls the tool, and says whether the call went through.
+    async fn calls_tool(api: &Api, run: &HeadsDownRun, tool: &str, deps: &FakeDeps) -> bool {
+        let args = json!({ "text": "Ready", "callReason": "The build is green" });
+        let model = PassModel::new(vec![
+            parts(vec![call_part("e1", &model_tool_key(tool), args)]),
+            finish(),
+            stop(),
+        ]);
+        let options = PassOptions {
+            model: Some(model.clone()),
+            review_deps: Some(Arc::new(deps.clone())),
+            ..PassOptions::default()
+        };
+        pass_with(api, run, options).await;
+        model.prompt(1).contains("echo: Ready")
+    }
+
+    #[tokio::test]
+    async fn makes_a_call_the_decision_model_approves() {
+        let api = configured(base_config()).await;
+        let tool = approved_tool(&api).await;
+        let run = run(&api, Some("Say when the build is green")).await;
+        add_message(api.db(), "Thanks").await.unwrap();
+        let refuses = FakeDeps::new(false);
+        let approves = FakeDeps::new(true);
+        assert!(calls_tool(&api, &run, &tool, &approves).await);
+        assert_eq!(approves.calls(), [tool.as_str()]);
+        assert_eq!(list_auto_approvals(api.db(), 10).await.unwrap().len(), 1);
+
+        assert!(!calls_tool(&api, &run, &tool, &refuses).await);
+        assert_eq!(refuses.calls(), [tool.as_str()]);
+    }
+
+    #[tokio::test]
+    async fn never_leans_on_a_comment_even_once_it_is_cleared() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let tool = approved_tool(&api).await;
+        let run = run(&api, Some("Say when the build is green")).await;
+        let stream = stream(&api, "Invoice export").await;
+        add_stream_comment(db, stream, "yes, go ahead")
+            .await
+            .unwrap();
+        let repeats_it = PassModel::new(vec![
+            parts(vec![
+                AssistantPart::Text {
+                    text: "You said: yes, go ahead".into(),
+                },
+                call_part(
+                    "f",
+                    "finish_pass",
+                    json!({ "sleepMinutes": 30, "reason": "done" }),
+                ),
+            ]),
+            stop(),
+        ]);
+        pass(&api, &run, &repeats_it).await;
+        assert!(repeats_it.prompt(0).contains("yes, go ahead"));
+        pause_run(db).await.unwrap();
+        clear_heads_down(&api.state, db).await.unwrap();
+        resume_run(db).await.unwrap();
+
+        let approves = FakeDeps::new(true);
+        assert!(calls_tool(&api, &run, &tool, &approves).await);
+        let shown: Vec<bool> = approves
+            .messages
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|messages| {
+                serde_json::to_string(messages)
+                    .unwrap()
+                    .contains("go ahead")
+            })
+            .collect();
+        // The full review still sees it, in what the last pass said.
+        assert_eq!(shown, [false, true]);
+        let requests = approves.user_requests.lock().unwrap().clone();
+        assert_eq!(requests, ["Say when the build is green"; 2]);
+
+        let refuses_request_alone = FakeDeps {
+            approves_request_alone: false,
+            ..FakeDeps::new(true)
+        };
+        assert!(!calls_tool(&api, &run, &tool, &refuses_request_alone).await);
+    }
+
+    #[tokio::test]
+    async fn reviews_the_request_alone_in_the_pass_that_reads_a_comment() {
+        for already_claimed in [false, true] {
+            let api = configured(base_config()).await;
+            let db = api.db();
+            let tool = approved_tool(&api).await;
+            let run = run(&api, Some("Say when the build is green")).await;
+            let stream = stream(&api, "Invoice export").await;
+            add_stream_comment(db, stream, "yes, go ahead")
+                .await
+                .unwrap();
+            if already_claimed {
+                // As when a pass died right after claiming it.
+                claim_stream_comments(db, 20).await.unwrap();
+            }
+            let deps = FakeDeps::new(true);
+            // A comment on an open stream holds a call whose stream isn't known.
+            assert!(!calls_tool(&api, &run, &tool, &deps).await);
+            let messages = deps.messages.lock().unwrap().clone();
+            assert_eq!(messages.len(), 2);
+            assert!(messages[0].is_empty());
+        }
+    }
+
+    /// What a pass wrote on a stream or in a reminder outlives its run.
+    #[tokio::test]
+    async fn remembers_a_comment_in_later_runs() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let tool = approved_tool(&api).await;
+        let first = run(&api, Some("ship billing")).await;
+        let stream = stream(&api, "Invoice export").await;
+        add_stream_comment(db, stream, "yes, go ahead")
+            .await
+            .unwrap();
+        pass(&api, &first, &PassModel::new(vec![finish(), stop()])).await;
+        stop_run(db).await.unwrap();
+        delete_stream(db, stream).await;
+
+        let later = run(&api, Some("Say when the build is green")).await;
+        let deps = FakeDeps::new(true);
+        assert!(calls_tool(&api, &later, &tool, &deps).await);
+        assert_eq!(deps.calls().len(), 2);
+    }
+
+    async fn delete_stream(db: &PgPool, stream: Uuid) {
+        sqlx::query("DELETE FROM work_streams WHERE id = $1")
+            .bind(stream)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+}

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
+use yarvis_server::features::activity::classify::ClaudeHook;
 use yarvis_server::features::attention::service::{
     AttentionCategory, AttentionKind, AttentionSource, NewAttention, create_attention,
 };
@@ -441,4 +442,163 @@ async fn lists_only_workspaces_whose_running_agent_is_working_or_blocked() {
     .await
     .unwrap();
     assert_eq!(open, 1);
+}
+
+// ---- /workspaces/live-sessions ----
+
+#[tokio::test]
+async fn lists_every_live_session_with_what_it_is_doing() {
+    let home = Home::new();
+    let mut api = Api::new().await;
+    api.state.claude_home = home.path();
+    let me = i32::try_from(std::process::id()).unwrap();
+    let [alpha, beta, archived] = [(); 3].map(|()| Uuid::new_v4());
+    let root = |ws: Uuid| format!("/tmp/yarvis-live/{ws}");
+    for (ws, name, status) in [
+        (beta, "beta", "active"),
+        (alpha, "alpha", "active"),
+        (archived, "gone", "archived"),
+    ] {
+        sqlx::query(
+            "INSERT INTO workspaces (id, name, slug, status, root_path)
+             VALUES ($1, $2, $2, $3::workspace_status, $4)",
+        )
+        .bind(ws)
+        .bind(name)
+        .bind(status)
+        .bind(root(ws))
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
+    for (ws, suffix, session, pid) in [
+        (alpha, "", "s-agent", me),
+        (alpha, "/tab/pane", "s-pane", me),
+        (alpha, "/tab/dead", "s-dead", i32::MAX),
+        (beta, "", "s-beta", me),
+        (archived, "", "s-gone", me),
+    ] {
+        sqlx::query(
+            "INSERT INTO workspace_agent_sessions (workspace_id, session_key, claude_session_id, pid)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(ws)
+        .bind(format!("ws-claude:{ws}{suffix}"))
+        .bind(session)
+        .bind(pid)
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
+
+    let key = format!("ws-claude:{alpha}");
+    for hook in [
+        serde_json::json!({
+            "hook_event_name": "PreToolUse", "session_id": "s-agent", "tool_name": "Bash",
+            "tool_input": { "command": "cargo test --token hunter2" },
+            "model": "claude-sonnet-5", "context_window": { "context_window_size": 200_000 },
+        }),
+        serde_json::json!({
+            "hook_event_name": "SessionStart", "session_id": "s-pane", "model": "claude-haiku-4-5",
+        }),
+        serde_json::json!({
+            "hook_event_name": "SubagentStart", "session_id": "s-agent",
+            "agent_id": "a1", "agent_type": "Explore",
+        }),
+    ] {
+        let hook = ClaudeHook::parse(hook.to_string().as_bytes()).unwrap();
+        let suffix = if hook.session_id.as_deref() == Some("s-pane") {
+            "/tab/pane"
+        } else {
+            ""
+        };
+        api.state
+            .activity
+            .sessions
+            .apply(&format!("{key}{suffix}"), &hook);
+    }
+    // Longer than the first read of the file's end, so it takes the second.
+    let transcript = format!(
+        "{}\n{}\n",
+        serde_json::json!({
+            "type": "assistant",
+            "message": { "model": "claude-opus-5-5", "usage": { "input_tokens": 50_000 } },
+        }),
+        serde_json::json!({ "type": "user", "message": { "content": "x".repeat(300 * 1024) } }),
+    );
+    home.write_session(&root(alpha), "s-agent", &transcript, None);
+    // Only a pending permission prompt blocks: not an answered one, nor a
+    // finished turn.
+    for (ws, kind, status) in [
+        (alpha, AttentionKind::Permission, "resolved"),
+        (alpha, AttentionKind::Completed, "pending"),
+        (beta, AttentionKind::Permission, "pending"),
+    ] {
+        create_attention(
+            api.db(),
+            NewAttention {
+                session_key: Some(format!("ws-claude:{ws}")),
+                workspace_id: Some(ws),
+                ..NewAttention::new(
+                    AttentionSource::ClaudeHook,
+                    kind,
+                    AttentionCategory::Build,
+                    "From the session",
+                )
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE attention_items SET status = $1::attention_status
+             WHERE workspace_id = $2 AND kind = $3",
+        )
+        .bind(status)
+        .bind(ws)
+        .bind(kind)
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
+
+    let (status, body) = api.get("/api/workspaces/live-sessions").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let bare = |ws: Uuid, name: &str, suffix: &str, session: &str, blocked: bool| {
+        serde_json::json!({
+            "workspaceId": ws, "workspaceName": name,
+            "sessionKey": format!("ws-claude:{ws}{suffix}"), "claudeSessionId": session,
+            "blocked": blocked, "work": null, "lastAction": null, "model": null,
+            "contextTokens": null, "contextWindow": null, "subagents": [],
+        })
+    };
+    let mut agent = bare(alpha, "alpha", "", "s-agent", false);
+    agent["work"] = "testing".into();
+    agent["lastAction"] = "Bash cargo".into();
+    // The hook's, not the older one in the transcript.
+    agent["model"] = "claude-sonnet-5".into();
+    agent["contextTokens"] = 50_000.into();
+    agent["contextWindow"] = 200_000.into();
+    agent["subagents"] = serde_json::json!([{
+        "id": "a1", "agentType": "Explore", "work": "research",
+        "lastAction": null, "model": null,
+    }]);
+    let mut pane = bare(alpha, "alpha", "/tab/pane", "s-pane", false);
+    pane["work"] = "idle".into();
+    pane["model"] = "claude-haiku-4-5".into();
+    let beta_session = bare(beta, "beta", "", "s-beta", true);
+    assert_eq!(
+        body,
+        serde_json::json!([agent.clone(), pane.clone(), beta_session])
+    );
+
+    let (_, one) = api
+        .get(&format!(
+            "/api/workspaces/live-sessions?workspaceId={alpha}"
+        ))
+        .await;
+    assert_eq!(one, serde_json::json!([agent, pane]));
+    let (status, _) = api
+        .get("/api/workspaces/live-sessions?workspaceId=nope")
+        .await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
 }

@@ -2,19 +2,24 @@ import Foundation
 import Observation
 import YarvisClient
 
-/// The Sessions page: Claude Code's sessions and plans on the server's
-/// machine, read-only, as the web's `SessionsPanel` shows them.
+/// The Sessions page: the sessions running now, and Claude Code's saved
+/// sessions and plans on the server's machine. Read-only, as the web's
+/// `SessionsPanel` shows them.
 @MainActor @Observable
 final class SessionsModel {
     enum View: String, CaseIterable, Identifiable {
-        case sessions, plans
+        case live, sessions, plans
         var id: String { rawValue }
         var title: String { rawValue.capitalized }
     }
 
+    private unowned let app: AppModel
     private let client: YarvisClient
 
     var view: View = .sessions
+    /// Nil until the first read answers. A failed poll keeps the last list.
+    private(set) var live: [LiveSession]?
+    private(set) var liveError: String?
     private(set) var projects: [CcProject] = []
     private(set) var projectDir = ""
     private(set) var sessions: [CcSession] = []
@@ -39,7 +44,8 @@ final class SessionsModel {
     /// already left can't overwrite the current one or clear its spinner.
     private var latestProject = 0
 
-    init(client: YarvisClient) {
+    init(app: AppModel, client: YarvisClient) {
+        self.app = app
         self.client = client
     }
 
@@ -106,6 +112,24 @@ final class SessionsModel {
             plansError = error.localizedDescription
         }
         plansLoading = false
+    }
+
+    func refreshLive() async {
+        do {
+            let fresh = try await client.liveSessions()
+            if fresh != live { live = fresh }
+            liveError = nil
+        } catch is CancellationError {
+            // The user left the view.
+        } catch let e as URLError where e.code == .cancelled {
+            // The same, from the request.
+        } catch {
+            liveError = error.localizedDescription
+        }
+    }
+
+    func open(_ session: LiveSession) {
+        app.openWorkspace(id: session.workspaceId, focusSessionKey: session.sessionKey)
     }
 
     func selectProject(_ dir: String) async {

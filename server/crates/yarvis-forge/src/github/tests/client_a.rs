@@ -820,3 +820,296 @@ async fn enables_auto_merge_pinned_to_the_reviewed_head() {
         json!({ "id": "PR_node2", "method": "MERGE", "head": head })
     );
 }
+
+fn blocked_pr(extra: Value) -> Value {
+    let mut pr = json!({
+        "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE",
+        "mergeStateStatus": "BLOCKED", "isMergeQueueEnabled": false,
+        "viewerCanMergeAsAdmin": true, "headRefOid": "a".repeat(40), "baseRefName": "main",
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        pr[key] = value.clone();
+    }
+    pr
+}
+
+#[test]
+fn offers_a_bypass_only_when_rules_block_the_pr_and_github_says_the_viewer_may_skip_them() {
+    let repo = json!({ "squashMergeAllowed": true });
+    let offered =
+        |extra: Value| to_pr_detail(&blocked_pr(extra), Some(&repo), None).can_bypass_rules;
+    assert!(offered(json!({})));
+    assert!(offered(json!({ "mergeStateStatus": "BEHIND" })));
+    for (why, extra) in [
+        (
+            "the viewer may not",
+            json!({ "viewerCanMergeAsAdmin": false }),
+        ),
+        (
+            "GitHub didn't say",
+            json!({ "viewerCanMergeAsAdmin": null }),
+        ),
+        ("nothing blocks it", json!({ "mergeStateStatus": "CLEAN" })),
+        (
+            "only an optional check fails",
+            json!({ "mergeStateStatus": "UNSTABLE" }),
+        ),
+        (
+            "the state is unknown",
+            json!({ "mergeStateStatus": "UNKNOWN" }),
+        ),
+        ("it conflicts", json!({ "mergeable": "CONFLICTING" })),
+        ("it conflicts", json!({ "mergeStateStatus": "DIRTY" })),
+        (
+            "conflicts are still being checked",
+            json!({ "mergeable": "UNKNOWN" }),
+        ),
+        ("it is a draft", json!({ "isDraft": true })),
+        ("it is merged", json!({ "state": "MERGED" })),
+        (
+            "the base has a merge queue",
+            json!({ "isMergeQueueEnabled": true }),
+        ),
+    ] {
+        assert!(!offered(extra), "{why}");
+    }
+    assert!(!to_pr_detail(&blocked_pr(json!({})), None, None).can_bypass_rules);
+}
+
+async fn read_bypass(reply: Value) -> crate::github::MergeBypass {
+    client(move |_| ok_json(&reply))
+        .merge_bypass("o", "r", 7)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn reads_the_rules_a_bypass_would_skip_from_rulesets_and_branch_protection() {
+    use crate::github::{RequiredCheck, RequiredCheckState::*};
+    let run = |name: &str, status: &str, conclusion: Value, required: bool| {
+        json!({ "__typename": "CheckRun", "name": name, "status": status,
+                "conclusion": conclusion, "isRequired": required })
+    };
+    let pr = blocked_pr(json!({
+        "reviewDecision": "REVIEW_REQUIRED",
+        "reviewThreads": { "totalCount": 2, "nodes": [{ "isResolved": true }, { "isResolved": false }] },
+        "signatures": { "nodes": [{ "commit": { "signature": null } }] },
+        "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
+            "pageInfo": { "hasNextPage": false },
+            "nodes": [
+                run("test", "COMPLETED", json!("SUCCESS"), true),
+                run("test", "COMPLETED", json!("FAILURE"), true),
+                run("lint", "IN_PROGRESS", Value::Null, true),
+                run("optional", "COMPLETED", json!("FAILURE"), false),
+                { "__typename": "StatusContext", "context": "deploy", "state": "SUCCESS", "isRequired": true },
+            ]
+        }}}}]},
+        "baseRef": {
+            "branchProtectionRule": {
+                "requiresStatusChecks": true, "requiredStatusCheckContexts": ["legacy"],
+                "requiresCommitSignatures": true
+            },
+            "rules": { "pageInfo": { "hasNextPage": false }, "nodes": [
+                { "type": "PULL_REQUEST", "parameters": {
+                    "requireCodeOwnerReview": true, "requiredReviewThreadResolution": true } },
+                { "type": "REQUIRED_STATUS_CHECKS", "parameters": {
+                    "strictRequiredStatusChecksPolicy": true,
+                    "requiredStatusChecks": [{ "context": "test" }, { "context": "audit" }] } },
+                { "type": "CODE_SCANNING", "parameters": {} },
+                { "type": "DELETION", "parameters": null },
+            ]}
+        },
+    }));
+    let bypass = read_bypass(json!({ "data": { "repository": {
+        "squashMergeAllowed": true, "pullRequest": pr
+    }}}))
+    .await;
+    assert!(bypass.allowed);
+    assert_eq!(bypass.head_sha, "a".repeat(40));
+    assert_eq!(bypass.merge_methods, [MergeMethod::Squash]);
+    let check = |name: &str, state| RequiredCheck {
+        name: name.into(),
+        state,
+    };
+    assert_eq!(
+        bypass.required_checks,
+        [
+            check("audit", Missing),
+            check("deploy", Passing),
+            check("legacy", Missing),
+            check("lint", Pending),
+            check("test", Failing),
+        ]
+    );
+    assert!(bypass.requires_code_owner_review && bypass.requires_resolved_threads);
+    assert_eq!(bypass.unresolved_threads, 1);
+    assert!(bypass.requires_signatures);
+    assert_eq!(bypass.unsigned_commits, 1);
+    assert_eq!(
+        bypass.unjudged_rules,
+        ["UP_TO_DATE_BRANCH", "CODE_SCANNING"]
+    );
+    assert!(!bypass.checks_incomplete && !bypass.rules_incomplete);
+}
+
+/// A bypass read with a readable, empty set of checks and rules, `extra`
+/// replacing parts of the PR.
+async fn read_bypass_with(extra: Value, errors: Value) -> crate::github::MergeBypass {
+    let mut pr = blocked_pr(json!({
+        "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [] } } } }] },
+        "baseRef": { "branchProtectionRule": null, "rules": { "nodes": [] } },
+    }));
+    for (key, value) in extra.as_object().unwrap() {
+        pr[key] = value.clone();
+    }
+    let repo = json!({ "mergeCommitAllowed": true, "squashMergeAllowed": true, "pullRequest": pr });
+    read_bypass(json!({ "data": { "repository": repo }, "errors": errors })).await
+}
+
+#[tokio::test]
+async fn marks_checks_and_rules_it_couldnt_read_in_full_as_incomplete() {
+    let checks = |contexts: Value| {
+        json!({ "commits": { "nodes": [
+            { "commit": { "statusCheckRollup": { "contexts": contexts } } }
+        ] } })
+    };
+    let rules = |rules: Value| json!({ "baseRef": { "rules": rules } });
+    let refused = |path: Value| json!([{ "type": "FORBIDDEN", "path": path, "message": "no" }]);
+    let rollup = [
+        "repository",
+        "pullRequest",
+        "commits",
+        "nodes",
+        "0",
+        "commit",
+        "statusCheckRollup",
+    ];
+    let protection = [
+        "repository",
+        "pullRequest",
+        "baseRef",
+        "branchProtectionRule",
+    ];
+    let more = json!({ "pageInfo": { "hasNextPage": true }, "nodes": [] });
+    for (why, extra, errors, expected) in [
+        ("all of it read", json!({}), json!([]), (false, false)),
+        (
+            "checks refused",
+            json!({}),
+            refused(json!(rollup)),
+            (true, false),
+        ),
+        (
+            "a check left out",
+            checks(json!({ "nodes": [null] })),
+            json!([]),
+            (true, false),
+        ),
+        (
+            "more checks",
+            checks(more.clone()),
+            json!([]),
+            (true, false),
+        ),
+        (
+            "protection refused",
+            json!({}),
+            refused(json!(protection)),
+            (false, true),
+        ),
+        ("no rules", rules(Value::Null), json!([]), (false, true)),
+        (
+            "a rule left out",
+            rules(json!({ "nodes": [null] })),
+            json!([]),
+            (false, true),
+        ),
+        ("more rules", rules(more), json!([]), (false, true)),
+    ] {
+        let bypass = read_bypass_with(extra, errors).await;
+        assert!(bypass.allowed, "{why}");
+        assert_eq!(
+            (bypass.checks_incomplete, bypass.rules_incomplete),
+            expected,
+            "{why}"
+        );
+    }
+
+    let bypass = read_bypass_with(
+        json!({
+            "reviewThreads": { "totalCount": 101, "nodes": [] },
+            "signatures": { "totalCount": 101, "nodes": [] },
+        }),
+        json!([]),
+    )
+    .await;
+    assert!(bypass.threads_truncated && bypass.commits_truncated);
+}
+
+#[tokio::test]
+async fn reads_every_classic_branch_protection_setting() {
+    let bypass = read_bypass_with(
+        json!({ "baseRef": { "rules": { "nodes": [] }, "branchProtectionRule": {
+            "requiresCodeOwnerReviews": true, "requiresConversationResolution": true,
+            "requiresStatusChecks": true, "requiresStrictStatusChecks": true,
+            "requireLastPushApproval": true, "requiresLinearHistory": true,
+            "requiresDeployments": true, "lockBranch": true, "restrictsPushes": true,
+        } } }),
+        json!([]),
+    )
+    .await;
+    assert!(bypass.requires_code_owner_review && bypass.requires_resolved_threads);
+    assert_eq!(
+        bypass.unjudged_rules,
+        [
+            "UP_TO_DATE_BRANCH",
+            "LAST_PUSH_APPROVAL",
+            "REQUIRED_LINEAR_HISTORY",
+            "REQUIRED_DEPLOYMENTS",
+            "LOCK_BRANCH",
+            "UPDATE",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn takes_merge_methods_and_named_reviewers_from_a_ruleset() {
+    let with = |parameters: Value| {
+        read_bypass_with(
+            json!({ "baseRef": { "rules": { "nodes": [
+                { "type": "PULL_REQUEST", "parameters": parameters }
+            ] } } }),
+            json!([]),
+        )
+    };
+    let bypass = with(json!({
+        "allowedMergeMethods": ["SQUASH", "REBASE"], "requireLastPushApproval": true,
+        "requiredReviewers": [{ "__typename": "RequiredReviewerConfiguration" }],
+    }))
+    .await;
+    assert_eq!(bypass.merge_methods, [MergeMethod::Squash]);
+    assert_eq!(
+        bypass.unjudged_rules,
+        ["LAST_PUSH_APPROVAL", "REQUIRED_REVIEWERS"]
+    );
+    // The rules and the repo leave no way to merge, so there is nothing to offer.
+    assert!(
+        !with(json!({ "allowedMergeMethods": ["REBASE"] }))
+            .await
+            .allowed
+    );
+}
+
+#[tokio::test]
+async fn a_branch_known_to_be_behind_isnt_also_listed_as_maybe_behind() {
+    let bypass = read_bypass_with(
+        json!({ "mergeStateStatus": "BEHIND", "baseRef": { "rules": { "nodes": [
+            { "type": "REQUIRED_STATUS_CHECKS",
+              "parameters": { "strictRequiredStatusChecksPolicy": true } }
+        ] } } }),
+        json!([]),
+    )
+    .await;
+    assert!(bypass.behind);
+    assert!(bypass.unjudged_rules.is_empty());
+}

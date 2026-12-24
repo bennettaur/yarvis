@@ -564,7 +564,7 @@ async fn lists_no_links_for_a_provider_with_none() {
 
 /// A GitHub on a loopback port. GraphQL always answers 502, so every read
 /// falls back to REST and `answer` alone decides what GitHub says.
-mod fake_github {
+pub mod fake_github {
     use std::sync::{Arc, Mutex};
 
     use axum::body::Bytes;

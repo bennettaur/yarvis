@@ -15,6 +15,9 @@ pub struct Instance {
     pub background_workers: bool,
 }
 
+/// The name of the primary instance, the one with no `YARVIS_INSTANCE`.
+pub const PRIMARY: &str = "main";
+
 impl Instance {
     pub fn from_env() -> Self {
         let name = env_value("YARVIS_INSTANCE");
@@ -23,7 +26,7 @@ impl Instance {
             env_value("YARVIS_BACKGROUND_WORKERS").as_deref(),
         );
         Self {
-            name: name.unwrap_or_else(|| "main".to_string()),
+            name: name.unwrap_or_else(|| PRIMARY.to_string()),
             background_workers,
         }
     }

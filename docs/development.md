@@ -62,6 +62,25 @@ cargo test --manifest-path src-tauri/Cargo.toml --all-targets
 (cd src-tauri && cargo audit)     # run from src-tauri/ so its accepted-advisory list applies
 ```
 
+### Debug info
+
+Dev and test builds of `server/` and `src-tauri/` keep only file and line debug
+info (`debug = "line-tables-only"` in each `Cargo.toml`), which makes them
+faster to build and smaller: about half the size for the server. Panics and
+backtraces still show file and line, but a debugger can't show variables. To use
+a debugger, build with full debug info:
+
+```bash
+CARGO_PROFILE_DEV_DEBUG=full cargo test --manifest-path server/Cargo.toml -p yarvis-git
+CARGO_PROFILE_DEV_DEBUG=full bun run tauri dev      # the app and its server
+```
+
+Cargo keeps both kinds of build in `target`. To get the space back, run
+`cargo clean --manifest-path server/Cargo.toml`, and the same for
+`src-tauri/Cargo.toml` if you built the app. That removes the normal build too,
+so the next one starts from scratch. Release builds have no debug info either
+way.
+
 ### Changing the schema
 
 yarvis-server owns the `public` schema. It migrates it with sqlx
@@ -215,11 +234,6 @@ The server's checks are split over several jobs:
 
 The archive is kept for three days. After that, re-run every job rather than
 only the failed ones.
-
-The test build sets `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, which makes it
-faster and about half the size. Panics and backtraces still show file and line.
-Only what a debugger needs to show variables is left out. Local builds and
-releases don't use it.
 
 On a pull request, the frontend and server jobs run only the tests the change
 can reach, picked as in [Running tests](#running-tests). A push to main does
@@ -702,7 +716,10 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       work_streams/  threads of work heads-down mode pushes forward, their links, and watches
       heads_down/    the heads-down loop: passes, its tool policy, questions, messages and routines
       agents/        specialists and bounded delegated runs; decision
-                     specialists (decide.rs) and their playground route
+                     specialists (decide.rs), their playground route and
+                     the record of what they decided
+      improvements/  what Yarvis suggests would help it, and the tool that
+                     creates a specialist
       agent_runs/    headless Claude Code, OpenCode and Pi runs streamed to the
                      UI, and the models.dev catalog OpenCode runs read
       claude_tasks/  tasks the assistant hands to a headless Claude Code run in
@@ -743,12 +760,13 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       attention/     attention stream: hook ingest, SSE, clearing, held
                      permission prompts
       questions/     questions agents ask over MCP, and their answers
-      activity/      live agent activity for the Agent Field page: the hub, the
-                     Claude Code hook ingest and the SSE stream
+      activity/      live agent activity: the Claude Code hook ingest, the
+                     Agent Field page's hub and SSE stream, and what each
+                     session is doing
       channel/       the channel to a workspace's agent session, and its relay
                      (`yarvis-server channel-relay`)
       browser/       the browser tools, the side panel's chat and tab
-                     listening, and the native-messaging host (`yarvis-server browser-host`)
+                     listening, the browsing history, and the native-messaging host (`yarvis-server browser-host`)
       logs/          the redacted in-memory log tail Settings → Diagnostics reads
     assets/voice/  the turn detector's Python script, embedded in the binary
   crates/yarvis-db/

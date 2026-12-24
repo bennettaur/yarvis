@@ -198,9 +198,11 @@ Native:
   Archive (there is no unarchive, as on the web). A workspace's page has
   rename, repos, linked PRs (link, unlink, detect, with their review state),
   Start session with a harness picker, Link work… (an open task, a GitHub
-  issue from a repo with issues on, or a JIRA key or URL), and Archive. The
-  header wraps in a narrow window, and its chevron folds away the repos, PRs
-  and linked work. A page, Changes or All files list that fails to load has
+  issue from a repo with issues on, a JIRA key or URL, or a new ticket drafted
+  from the workspace), and Archive. The header sums up each running session in
+  a line that opens into its work, model, context use and subagents. The header
+  wraps in a narrow window, and the chevron beside the name folds away the
+  repos, PRs and linked work. A page, Changes or All files list that fails to load has
   Retry. Its
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.
@@ -215,7 +217,11 @@ Native:
   to comment on a range; a markdown file has Diff and Preview) or in an
   editor (Cmd-S saves) that won't overwrite
   a change made since it loaded. New workspaces are created with repos and
-  branches. Lists are polled only while the page is on screen. A linked
+  branches. Dragging a tab (Terminals, a file, a diff, a setup log or a run)
+  onto a half of the content shows two at once, side by side or, with Option
+  held, top and bottom; Side by side (Cmd-\) does it from the keyboard. The
+  split lasts for the visit, as the open files do, where the web remembers
+  it. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
   week. Mine, Yarvis and All choose whose tasks show. Your open tasks
@@ -265,7 +271,7 @@ Native:
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all
   files, commits, stack layers to add), a PR bar (approve, request
-  changes, merge and auto-merge, close with an optional comment, start or open the PR's workspace,
+  changes, merge, merge past branch rules and auto-merge, close with an optional comment, start or open the PR's workspace,
   update the checkout, remove a PR, conflict and new-commits banners)
   and one or two tab groups you can drag tabs between. A changed file's
   context menu has Copy path, Mark viewed and Open on GitHub (or Azure
@@ -299,7 +305,8 @@ Native:
   - Not as on the web: images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph has
     no image export. Merge and Enable auto-merge ask first, naming the
-    commit they're pinned to, and while the provider is still working
+    commit they're pinned to (merging past branch rules also names each
+    rule, as on the web), and while the provider is still working
     out mergeability the PR is read again for a few minutes, less often
     each time, rather than once.
 - **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,
@@ -364,8 +371,9 @@ Native:
   description, and right-clicking a job offers Run now, Edit and Delete
   (with a confirm). Opening another job or New job with unsaved edits
   asks before dropping them.
-- **Sessions.** Claude Code's sessions on the server's machine, by
-  project, with each one's transcript, and its saved plans. Read-only.
+- **Sessions.** Live lists the sessions running in the workspaces and what
+  each is doing; clicking one opens its terminal. The rest is Claude
+  Code's sessions on the server's machine, by project, with each one's transcript, and its saved plans. Read-only.
   A search box filters a project's sessions by title, prompt, branch or
   directory.
 - **Heads down.** Start a run with a focus and an optional stop time,
@@ -445,7 +453,8 @@ Native:
   - LLM Providers: the model catalogue (capability tags, the per-model
     summarize threshold, reset to the built-in list) and custom
     providers with their API key and header values.
-  - Tools & MCP: the decision model, its features and playground; MCP
+  - Tools & MCP: the decision model, its features, what it decided beside what
+    happened, and its playground; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
@@ -467,8 +476,9 @@ Native:
     API key and header values, Disable, and Re-embed all.
   - Telegram: the bot token, the chat-id allowlist and OTP enrollment.
   - Work in progress: the sources and the GitHub issue labels.
-  - Assistant: the turn budget, complexity tiers, delegation
-    specialists and background jobs (with the session digest's consent).
+  - Assistant: the turn budget, complexity tiers, Yarvis's suggestions
+    (accept or dismiss), delegation specialists and background jobs (with
+    the session digest's consent).
   - Approvals, Account (passphrase, a new authenticator, backup codes,
     sign out other devices) and Devices (revoke, pair a device with a
     token).
@@ -503,7 +513,7 @@ Native:
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
   workspace or terminal pane it names, a PR, an issue, or the web UI. New
   items and approvals post a macOS notification from the wrapped app, one
-  thread per workspace. Clicking one opens its item, waiting for the list
+  thread per workspace, except items the decision model kept quiet. Clicking one opens its item, waiting for the list
   when the click launched the app; an approval's has Approve (which needs
   the Mac unlocked) and Deny, which answer only while it's still pending.
   While the bar is collapsed, a new item or approval also shows

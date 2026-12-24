@@ -322,6 +322,9 @@ public struct PrDetail: Codable, Sendable, Equatable {
     public var autoMergeEnabled: Bool
     public var canEnableAutoMerge: Bool
     public var canDisableAutoMerge: Bool
+    /// Branch rules block the merge and GitHub says the viewer may merge past
+    /// them. Absent from an older server, which offers no such merge.
+    public var canBypassRules: Bool?
     public var checks: [PrCheck]
     public var checksUnavailable: Bool?
     public var reviewThreads: [PrThread]
@@ -332,6 +335,15 @@ public struct PrDetail: Codable, Sendable, Equatable {
     public var reviewers: [PrReviewer]
     /// Absent when the provider couldn't say who the viewer is.
     public var viewerReview: ReviewerState?
+}
+
+/// What merging a PR past its branch rules would skip, as the server judged
+/// it at `headSha`. `rules` has one line per rule and is never empty.
+public struct MergeBypassOffer: Codable, Sendable, Equatable {
+    public var headSha: String
+    public var baseRef: String
+    public var mergeMethods: [MergeMethod]
+    public var rules: [String]
 }
 
 /// Where a posted comment landed: on its lines, or on the whole file when

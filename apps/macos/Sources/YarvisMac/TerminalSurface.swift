@@ -425,6 +425,7 @@ final class TerminalSurfaceModel {
 
 struct TerminalSurfaceView: View {
     @Bindable var model: TerminalSurfaceModel
+    @Environment(\.sideInUse) private var sideInUse
 
     var body: some View {
         VStack(spacing: 0) {
@@ -442,7 +443,7 @@ struct TerminalSurfaceView: View {
             }
             content
         }
-        .focusedSceneValue(\.terminalSurface, model)
+        .focusedSceneValue(\.terminalSurface, sideInUse ? model : nil)
     }
 
     @ViewBuilder private var content: some View {
