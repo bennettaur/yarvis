@@ -575,19 +575,29 @@ export default function FactoryLinesSection() {
       .catch((e) => setError(errorText(e)));
   }, []);
 
-  /** `adopt` takes on only what was saved, so unsaved edits to the rest stay. */
+  const latest = useRef({ draft, warningDraft });
+  latest.current = { draft, warningDraft };
+
+  /**
+   * `adopt` takes on only what was saved, so unsaved edits to the rest stay.
+   * It answers false when what was saved has been edited since.
+   */
   const save = useCallback(
-    async (action: () => Promise<Settings>, adopt: (next: Settings) => void, message: string) => {
+    async (
+      action: () => Promise<Settings>,
+      adopt: (next: Settings) => boolean,
+      message: string,
+    ) => {
       setError(null);
       setNotice(null);
       setBusy(true);
       try {
         const next = await action();
         setSettings(next);
-        adopt(next);
+        const adopted = adopt(next);
         // The Factory page shows the lines and the threshold from its cache.
         invalidate(FACTORY_CACHE_KEYS.settings);
-        setNotice(message);
+        setNotice(adopted ? message : `${message} Your later edits aren't saved yet.`);
       } catch (e) {
         setError(errorText(e));
       } finally {
@@ -601,7 +611,11 @@ export default function FactoryLinesSection() {
     save(
       () => setFactoryLines(draft),
       // Lines edited while the save ran stay as edited.
-      (next) => setDraft((now) => (now === draft ? (next.factoryLines ?? []) : now)),
+      (next) => {
+        if (latest.current.draft !== draft) return false;
+        setDraft(next.factoryLines ?? []);
+        return true;
+      },
       "Lines saved.",
     );
 
@@ -609,10 +623,11 @@ export default function FactoryLinesSection() {
     const typed = warningDraft.trim();
     return save(
       () => setFactoryInFlightWarning(typed ? Number(typed) : null),
-      (next) =>
-        setWarningDraft((now) =>
-          now === warningDraft ? (next.factoryInFlightWarning?.toString() ?? "") : now,
-        ),
+      (next) => {
+        if (latest.current.warningDraft !== warningDraft) return false;
+        setWarningDraft(next.factoryInFlightWarning?.toString() ?? "");
+        return true;
+      },
       "Warning saved.",
     );
   };

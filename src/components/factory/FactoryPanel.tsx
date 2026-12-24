@@ -61,7 +61,7 @@ function ConfigNumber({
   const commit = () => {
     const next = Number(draft);
     if (Number.isInteger(next) && next >= min && next <= max && next !== value) {
-      // Otherwise a typed "07" stays on screen after 7 saves.
+      // Show the number as it is saved, so a typed "090" becomes "90".
       setDraft(String(next));
       void onSave(next);
     } else {

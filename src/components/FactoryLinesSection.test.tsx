@@ -211,7 +211,10 @@ describe("FactoryLinesSection", () => {
     button(host, "Save lines").click();
     // Typed in the same tick as the click, so before the save can answer.
     type(field(host, "Line name"), "Second");
-    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    await waitFor(
+      () => host.textContent?.includes("Lines saved. Your later edits aren't saved yet.") ?? false,
+      "the save",
+    );
     expect(stored.factoryLines?.[0]?.name).toBe("First");
     expect(field(host, "Line name").value).toBe("Second");
     unmount();
