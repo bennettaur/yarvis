@@ -20,6 +20,7 @@ const PAUSED_JOB = {
   ...JOB,
   id: "22222222-2222-2222-2222-222222222222",
   name: "Repo audit",
+  description: "Checks the release notes",
   enabled: false,
   target: { kind: "claude-code", cwd: "/Users/me/dev/app", model: null, permissionMode: "plan" },
 };
@@ -56,6 +57,8 @@ const sent: unknown[] = [];
 let writeFailure: string | null = null;
 /** Set by a test that wants Run now to fail. */
 let runFailure: string | null = null;
+/** Set by a test that wants Run now answered with a 409 holding this body. */
+let runConflict: object | null = null;
 /** Set by a test that wants Run now to wait until it says so. */
 let runGate: Promise<void> | null = null;
 /** Set by a test that wants the next save to wait until it says so. */
@@ -81,6 +84,7 @@ stubSidecarApi({
     if (path.endsWith("/runs")) return json({ runs: RUNS });
     if (path.endsWith("/run")) {
       if (runGate) await runGate;
+      if (runConflict) return json(runConflict, 409);
       if (runFailure) return json({ error: runFailure }, 500);
       return json({ ran: true, status: "ok", detail: "done" });
     }
@@ -122,6 +126,7 @@ afterEach(() => {
   sent.length = 0;
   writeFailure = null;
   runFailure = null;
+  runConflict = null;
   runGate = null;
   saveGate = null;
 });
@@ -381,10 +386,23 @@ describe("the job list's search, menu and unsaved edits", () => {
     await waitFor(() => field(host, "What this job is for")?.value === "edited", "the edit");
   }
 
+  /** Waits for a save to end: the list read again, and "Saving…" gone. */
+  const saveDone = (reads: number) =>
+    waitFor(
+      () =>
+        listReads() > reads &&
+        [...host.querySelectorAll("button")].some((b) => b.textContent === "Save changes"),
+      "the save",
+    );
+
   it("filters the list by name or description", async () => {
     type(host, "Search jobs", "audit");
     await waitFor(() => !host.textContent?.includes("Morning sweep"), "the filter");
     expect(host.textContent).toContain("Repo audit");
+
+    type(host, "Search jobs", "waiting");
+    await waitFor(() => host.textContent?.includes("Morning sweep") ?? false, "the description");
+    expect(host.textContent).not.toContain("Repo audit");
 
     type(host, "Search jobs", "nothing like it");
     await waitFor(
@@ -425,7 +443,7 @@ describe("the job list's search, menu and unsaved edits", () => {
     await editMorningSweep();
     const reads = listReads();
     button(host, "Save changes").click();
-    await waitFor(() => listReads() > reads && !button(host, "Save changes").disabled, "the save");
+    await saveDone(reads);
     row(host, "Repo audit").click();
     await waitFor(() => field(host, "Morning sweep")?.value === "Repo audit", "the other job");
   });
@@ -442,7 +460,7 @@ describe("the job list's search, menu and unsaved edits", () => {
     type(host, "What this job is for", "edited again");
     await waitFor(() => field(host, "What this job is for")?.value === "edited again", "the edit");
     release();
-    await waitFor(() => listReads() > reads && !button(host, "Save changes").disabled, "the save");
+    await saveDone(reads);
     expect(sent[0]).toMatchObject({ description: "edited" });
     expect(field(host, "What this job is for")?.value).toBe("edited again");
 
@@ -463,8 +481,34 @@ describe("the job list's search, menu and unsaved edits", () => {
     button(host, "Discard changes").click();
     await waitFor(() => field(host, "Morning sweep")?.value === "Repo audit", "the other job");
     release();
-    await waitFor(() => listReads() > reads && !button(host, "Save changes").disabled, "the save");
+    await saveDone(reads);
     expect(field(host, "Morning sweep")?.value).toBe("Repo audit");
+
+    // The fields alone don't show which job the next save would write to.
+    button(host, "Save changes").click();
+    await waitFor(() => sent.length > 1, "the second save");
+    expect(requested.filter((r) => r.startsWith("PUT"))).toEqual([
+      `PUT /api/jobs/agent-jobs/${JOB.id}`,
+      `PUT /api/jobs/agent-jobs/${PAUSED_JOB.id}`,
+    ]);
+  });
+
+  it("says a job is already running when a run it didn't know of is going", async () => {
+    row(host, "Morning sweep").click();
+    await waitFor(() => host.textContent?.includes("Run history") ?? false, "the editor");
+    runConflict = { ran: false, status: "busy", detail: "already running" };
+    button(host, "Run now").click();
+    await waitFor(() => host.textContent?.includes("Already running.") ?? false, "the notice");
+    expect(host.textContent).not.toContain("409");
+  });
+
+  it("shows a 409 that isn't a busy run as a failure", async () => {
+    row(host, "Morning sweep").click();
+    await waitFor(() => host.textContent?.includes("Run history") ?? false, "the editor");
+    runConflict = { error: "job is disabled" };
+    button(host, "Run now").click();
+    await waitFor(() => host.textContent?.includes("job is disabled") ?? false, "the error");
+    expect(host.textContent).not.toContain("Already running.");
   });
 
   it("runs a job from its menu and turns Run now off until it ends", async () => {
@@ -516,9 +560,14 @@ describe("the job list's search, menu and unsaved edits", () => {
     writeFailure = null;
     const reads = listReads();
     button(host, "Delete").click();
-    await waitFor(() => listReads() > reads, "the list to be read again");
-    expect(requested).toContain(`DELETE /api/jobs/agent-jobs/${PAUSED_JOB.id}`);
-    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+    await waitFor(
+      () => listReads() > reads && host.querySelector('[role="alertdialog"]') === null,
+      "the delete",
+    );
+    expect(requested.filter((r) => r.startsWith("DELETE"))).toEqual([
+      `DELETE /api/jobs/agent-jobs/${PAUSED_JOB.id}`,
+      `DELETE /api/jobs/agent-jobs/${PAUSED_JOB.id}`,
+    ]);
   });
 
   /** Deletes a job from its row's menu, through the confirm. */
@@ -575,6 +624,8 @@ describe("the job list's search, menu and unsaved edits", () => {
     press("ArrowUp");
     press("ArrowUp");
     expect(document.activeElement?.textContent).toBe("Delete…");
+    press("ArrowDown");
+    expect(document.activeElement?.textContent).toBe("Run now");
   });
 
   it("closes the menu on a press outside it", async () => {
