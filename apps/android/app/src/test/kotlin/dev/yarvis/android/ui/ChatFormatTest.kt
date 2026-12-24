@@ -1,6 +1,7 @@
 package dev.yarvis.android.ui
 
 import dev.yarvis.android.ui.chat.isNearBottom
+import dev.yarvis.android.ui.chat.isOlderChat
 import dev.yarvis.android.ui.chat.relativeTime
 import dev.yarvis.android.ui.chat.waitingLabel
 import org.junit.Assert.assertEquals
@@ -26,6 +27,14 @@ class ChatFormatTest {
         assertFalse(isNearBottom(itemCount = 5, lastVisibleIndex = 2, lastItemEnd = 790, viewportEnd = 800, slack = 48))
         // The last reply is long and only its top shows.
         assertFalse(isNearBottom(itemCount = 5, lastVisibleIndex = 4, lastItemEnd = 3000, viewportEnd = 800, slack = 48))
+    }
+
+    @Test
+    fun `a chat is older after two weeks with no activity`() {
+        val now = Instant.parse("2026-06-15T12:00:00Z")
+        assertFalse(isOlderChat("2026-06-01T12:00:01Z", now))
+        assertTrue(isOlderChat("2026-06-01T12:00:00Z", now))
+        assertFalse(isOlderChat("not a time", now))
     }
 
     @Test

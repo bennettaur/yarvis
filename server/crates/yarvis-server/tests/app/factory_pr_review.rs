@@ -70,7 +70,7 @@ fn answer(verdict: &str, findings: Value, needs_human: bool) -> Value {
 }
 
 /// The PR's head commit as the fake GitHub first reports it.
-const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+pub(crate) const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 const NEW_HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
 /// The PR's base commit as GitHub reports it.
 const BASE: &str = "fedcba9876543210fedcba9876543210fedcba98";
@@ -102,7 +102,7 @@ type GitCall = (Vec<String>, Option<PathBuf>);
 
 /// What the fake git and GitHub answer, which a test can change.
 #[derive(Clone)]
-struct Forge {
+pub(crate) struct Forge {
     /// The PR head GitHub reports, which the fetch then has.
     head: Arc<Mutex<String>>,
     /// `git diff --name-status`'s answer.
@@ -126,7 +126,7 @@ struct Forge {
 }
 
 impl Forge {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             head: Arc::new(Mutex::new(HEAD.into())),
             names: Arc::new(Mutex::new("M\tsrc/a.rs\n".into())),
@@ -169,7 +169,7 @@ impl Forge {
 
     /// A git that answers the reviewer's fetch, diff and export. `archive`
     /// writes a real tar of one file, so the export unpacks.
-    fn git(&self) -> FakeGitRunner {
+    pub(crate) fn git(&self) -> FakeGitRunner {
         let forge = self.clone();
         FakeGitRunner::with_options(move |args, opts| {
             let mut rest = args;
@@ -231,28 +231,31 @@ impl Forge {
         })
     }
 
+    /// GitHub's answer about the PR.
+    pub(crate) fn pr_reply(&self, number: i32) -> axum::response::Response {
+        if *self.down.lock().unwrap() {
+            return json_reply(502, &json!({ "message": "GitHub is down" }));
+        }
+        let merged = *self.merged.lock().unwrap();
+        json_reply(
+            200,
+            &json!({
+                "number": number,
+                "state": if merged || *self.closed.lock().unwrap() { "closed" } else { "open" },
+                "merged": merged,
+                "head": { "sha": self.head(), "ref": "factory/7" },
+                "base": { "ref": *self.base_ref.lock().unwrap(), "sha": BASE },
+                "node_id": format!("PR_kwDOfactory{number}"),
+                "body": *self.body.lock().unwrap(),
+            }),
+        )
+    }
+
     /// GitHub: the PR's head and base, and the issue for a queue.
     fn answer_github(&self, github: &Fake) {
         let forge = self.clone();
         github.answer(move |seen| match seen.path.as_str() {
-            "/repos/acme/widget/pulls/41" if *forge.down.lock().unwrap() => {
-                json_reply(502, &json!({ "message": "GitHub is down" }))
-            }
-            "/repos/acme/widget/pulls/41" => {
-                let merged = *forge.merged.lock().unwrap();
-                json_reply(
-                    200,
-                    &json!({
-                        "number": 41,
-                        "state": if merged || *forge.closed.lock().unwrap() { "closed" } else { "open" },
-                        "merged": merged,
-                        "head": { "sha": forge.head(), "ref": "factory/7" },
-                        "base": { "ref": *forge.base_ref.lock().unwrap(), "sha": BASE },
-                        "node_id": "PR_kwDOfactory41",
-                        "body": *forge.body.lock().unwrap(),
-                    }),
-                )
-            }
+            "/repos/acme/widget/pulls/41" => forge.pr_reply(41),
             "/repos/acme/widget" => json_reply(200, &json!({ "private": true })),
             "/repos/acme/widget/issues/7" => json_reply(200, &issue_json(7, "open")),
             "/repos/acme/widget/issues/7/comments" => json_reply(200, &json!([])),
@@ -508,7 +511,7 @@ cat "{dd}/answer-$n.jsonl""#
 
     async fn review_until_shipping(&self) {
         self.tick_until("the run to ship", |r| {
-            r.status == "pr_open" && r.work_stream_id.is_some()
+            r.status == "pr_open" && r.ticket.work_stream_id.is_some()
         })
         .await;
     }
@@ -571,7 +574,12 @@ cat "{dd}/answer-$n.jsonl""#
     }
 
     async fn stream_status(&self) -> String {
-        let stream = self.run().await.work_stream_id.expect("a ship stream");
+        let stream = self
+            .run()
+            .await
+            .ticket
+            .work_stream_id
+            .expect("a ship stream");
         sqlx::query_scalar("SELECT status::text FROM work_streams WHERE id = $1")
             .bind(stream)
             .fetch_one(self.db())
@@ -690,8 +698,9 @@ cat "{dd}/answer-$n.jsonl""#
     async fn insert_attempt(&self, agent_run: Option<Uuid>, age_minutes: i32, error: Option<&str>) {
         sqlx::query(
             "INSERT INTO factory_pr_reviews
-                (run_id, step_id, round, pr_number, criteria, agent_run_id, error, created_at)
-             VALUES ($1, $2, 1, 41, '[\"It works\"]', $3, $4,
+                (run_id, ticket_id, step_id, round, pr_number, criteria, agent_run_id, error,
+                 created_at)
+             VALUES ($1, (SELECT id FROM factory_tickets WHERE run_id = $1), $2, 1, 41, '[\"It works\"]', $3, $4,
                      now() - make_interval(mins => $5))",
         )
         .bind(self.run_id)
@@ -717,7 +726,7 @@ cat "{dd}/answer-$n.jsonl""#
     }
 
     async fn forget_workspace(&self) {
-        sqlx::query("UPDATE factory_runs SET workspace_id = NULL WHERE id = $1")
+        sqlx::query("UPDATE factory_tickets SET workspace_id = NULL WHERE run_id = $1")
             .bind(self.run_id)
             .execute(self.db())
             .await
@@ -758,7 +767,7 @@ cat "{dd}/answer-$n.jsonl""#
     }
 
     async fn stream_owned(&self) -> bool {
-        sqlx::query_scalar("SELECT work_stream_owned FROM factory_runs WHERE id = $1")
+        sqlx::query_scalar("SELECT work_stream_owned FROM factory_tickets WHERE run_id = $1")
             .bind(self.run_id)
             .fetch_one(self.db())
             .await
@@ -768,8 +777,8 @@ cat "{dd}/answer-$n.jsonl""#
     /// Makes the shipping run's stream look unmoved past the stall limit.
     async fn stall(&self) {
         sqlx::query(
-            "UPDATE factory_runs SET ship_stage_changed_at = now() - interval '49 hours'
-             WHERE id = $1",
+            "UPDATE factory_tickets SET ship_stage_changed_at = now() - interval '49 hours'
+             WHERE run_id = $1",
         )
         .bind(self.run_id)
         .execute(self.db())
@@ -837,8 +846,8 @@ async fn a_pass_hands_the_pr_to_a_ship_stream_and_rings() {
 
     let shipped = review.run().await;
     assert_eq!(shipped.stage, None);
-    assert_eq!(shipped.ship_stage.as_deref(), Some("ci"));
-    let stream = shipped.work_stream_id.expect("a ship stream");
+    assert_eq!(shipped.ticket.ship_stage.as_deref(), Some("ci"));
+    let stream = shipped.ticket.work_stream_id.expect("a ship stream");
     let (title, ship_pr): (String, i64) =
         sqlx::query_as("SELECT title, (ship->>'number')::bigint FROM work_streams WHERE id = $1")
             .bind(stream)
@@ -866,7 +875,7 @@ async fn a_pass_hands_the_pr_to_a_ship_stream_and_rings() {
 
     // A second tick doesn't open another stream.
     review.tick().await;
-    assert_eq!(review.run().await.work_stream_id, Some(stream));
+    assert_eq!(review.run().await.ticket.work_stream_id, Some(stream));
 }
 
 #[tokio::test]
@@ -888,7 +897,7 @@ async fn a_fix_goes_back_to_the_builder_then_its_next_report_is_reviewed() {
         "{refused:?}"
     );
     review.report_done(None).await.unwrap();
-    assert_eq!(review.run().await.pr_number, Some(41));
+    assert_eq!(review.run().await.ticket.pr_number, Some(41));
     review.review_until_shipping().await;
     let reviews = review.run_json().await["prReviews"].clone();
     assert_eq!(reviews.as_array().unwrap().len(), 2);
@@ -922,7 +931,7 @@ async fn a_fix_past_the_lines_rounds_asks_the_user_who_can_ship_it() {
     assert_eq!(reply["shipped"], true);
     let shipped = review.run().await;
     assert_eq!(shipped.status, "pr_open");
-    assert!(shipped.work_stream_id.is_some());
+    assert!(shipped.ticket.work_stream_id.is_some());
 }
 
 #[tokio::test]
@@ -1001,7 +1010,7 @@ async fn a_merged_pr_ends_the_run() {
 async fn the_run_follows_the_streams_stage() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
-    let stream = review.run().await.work_stream_id.unwrap();
+    let stream = review.run().await.ticket.work_stream_id.unwrap();
     sqlx::query(
         "UPDATE work_streams SET ship = jsonb_set(ship, '{stage}', '\"reviewer\"') WHERE id = $1",
     )
@@ -1010,7 +1019,10 @@ async fn the_run_follows_the_streams_stage() {
     .await
     .unwrap();
     review.tick().await;
-    assert_eq!(review.run().await.ship_stage.as_deref(), Some("reviewer"));
+    assert_eq!(
+        review.run().await.ticket.ship_stage.as_deref(),
+        Some("reviewer")
+    );
 
     // A stream marked done with the PR open didn't ship it.
     sqlx::query("UPDATE work_streams SET status = 'done' WHERE id = $1")
@@ -1103,10 +1115,11 @@ async fn plan_queued_again(accepted: bool) -> (Uuid, FactoryRun) {
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE factory_runs SET source_kind = 'description', source_number = NULL,
+        "WITH ticket AS (UPDATE factory_tickets SET criteria = $2 WHERE run_id = $1)
+         UPDATE factory_runs SET source_kind = 'description', source_number = NULL,
                 source_url = NULL, source_key = 'slack:C1/1.2',
                 source_title = 'Add a dark theme', source_body = 'People read at night.',
-                criteria = $2, criteria_accepted = $4, shaping_run_id = $3
+                criteria_accepted = $4, shaping_run_id = $3
          WHERE id = $1",
     )
     .bind(review.run_id)
@@ -1160,7 +1173,7 @@ async fn a_stalled_stream_asks_and_keep_waiting_restarts_the_clock() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
     sqlx::query(
-        "UPDATE factory_runs SET ship_stage_changed_at = now() - interval '49 hours' WHERE id = $1",
+        "UPDATE factory_tickets SET ship_stage_changed_at = now() - interval '49 hours' WHERE run_id = $1",
     )
     .bind(review.run_id)
     .execute(review.db())
@@ -1181,7 +1194,7 @@ async fn a_stalled_stream_asks_and_keep_waiting_restarts_the_clock() {
 async fn a_dropped_stream_asks_and_the_user_can_take_the_pr() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
-    let stream = review.run().await.work_stream_id.unwrap();
+    let stream = review.run().await.ticket.work_stream_id.unwrap();
     sqlx::query("UPDATE work_streams SET status = 'dropped' WHERE id = $1")
         .bind(stream)
         .execute(review.db())
@@ -1199,14 +1212,14 @@ async fn a_dropped_stream_asks_and_the_user_can_take_the_pr() {
 async fn a_deleted_stream_counts_as_dropped() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
-    let stream = review.run().await.work_stream_id.unwrap();
+    let stream = review.run().await.ticket.work_stream_id.unwrap();
     sqlx::query("DELETE FROM work_streams WHERE id = $1")
         .bind(stream)
         .execute(review.db())
         .await
         .unwrap();
     review.request_until("stream_dropped").await;
-    assert_eq!(review.run().await.work_stream_id, None);
+    assert_eq!(review.run().await.ticket.work_stream_id, None);
 }
 
 #[tokio::test]
@@ -1277,7 +1290,7 @@ async fn a_pass_that_arrived_while_paused_doesnt_open_the_pr_until_resumed() {
     review.finish_a_review_while_paused().await;
     let run = review.run().await;
     assert_eq!(run.stage.as_deref(), Some("pr_review"));
-    assert_eq!(run.work_stream_id, None);
+    assert_eq!(run.ticket.work_stream_id, None);
     assert_eq!(review.reviews().await[0]["verdict"], Value::Null);
 
     review.set_paused(false).await;
@@ -1476,7 +1489,7 @@ async fn a_pass_carrying_a_blocking_finding_is_a_bad_answer() {
             "{reviews:?}"
         );
     }
-    assert_eq!(review.run().await.work_stream_id, None);
+    assert_eq!(review.run().await.ticket.work_stream_id, None);
 }
 
 #[tokio::test]
@@ -1574,7 +1587,7 @@ async fn cancelling_a_run_in_pr_review_stops_its_reviewer_and_a_late_answer_move
     review.tick().await;
     let run = review.run().await;
     assert_eq!(run.status, "cancelled");
-    assert_eq!(run.work_stream_id, None);
+    assert_eq!(run.ticket.work_stream_id, None);
     let reviews = review.reviews().await;
     assert_eq!(reviews.len(), 1, "{reviews:?}");
     assert_eq!(reviews[0]["verdict"], Value::Null);
@@ -1667,8 +1680,8 @@ async fn an_open_ship_stream_for_the_pr_is_taken_over_and_left_on_cancel() {
     .unwrap();
     review.review_until_shipping().await;
     let shipped = review.run().await;
-    assert_eq!(shipped.work_stream_id, Some(theirs));
-    assert_eq!(shipped.ship_stage.as_deref(), Some("reviewer"));
+    assert_eq!(shipped.ticket.work_stream_id, Some(theirs));
+    assert_eq!(shipped.ticket.ship_stage.as_deref(), Some("reviewer"));
     assert!(!review.stream_owned().await);
 
     review.cancel().await;
@@ -1682,7 +1695,7 @@ async fn a_dropped_or_done_ship_stream_isnt_taken_over() {
     let dropped = review.user_ship_stream(WorkStreamStatus::Dropped).await;
     let done = review.user_ship_stream(WorkStreamStatus::Done).await;
     review.review_until_shipping().await;
-    let stream = review.run().await.work_stream_id.unwrap();
+    let stream = review.run().await.ticket.work_stream_id.unwrap();
     assert_ne!(stream, dropped);
     assert_ne!(stream, done);
     assert!(review.stream_owned().await);
@@ -1716,7 +1729,7 @@ async fn stopping_a_stalled_run_hands_it_off_and_drops_its_stream() {
 async fn failing_the_run_when_its_stream_ended_fails_it() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
-    let stream = review.run().await.work_stream_id.unwrap();
+    let stream = review.run().await.ticket.work_stream_id.unwrap();
     sqlx::query("UPDATE work_streams SET status = 'dropped' WHERE id = $1")
         .bind(stream)
         .execute(review.db())
@@ -1801,7 +1814,7 @@ async fn a_merge_while_a_ship_request_is_open_closes_it_and_its_bell() {
 #[tokio::test]
 async fn a_public_repos_builder_cant_recall_while_its_pr_ships() {
     let review = Review::start(2, vec![pass()]).await;
-    sqlx::query("UPDATE factory_runs SET repo_private = false WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET repo_private = false WHERE run_id = $1")
         .bind(review.run_id)
         .execute(review.db())
         .await
@@ -1870,7 +1883,7 @@ async fn a_pass_waits_while_github_cant_confirm_the_head() {
 async fn a_merge_github_reports_ends_the_run_when_the_poller_missed_it() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
-    let stream = review.run().await.work_stream_id.unwrap();
+    let stream = review.run().await.ticket.work_stream_id.unwrap();
     // The workspace was archived, so its PR row still says open.
     review.forge.set_merged();
     sqlx::query("UPDATE work_streams SET status = 'done' WHERE id = $1")
@@ -1888,12 +1901,12 @@ async fn a_merge_github_reports_ends_the_run_when_the_poller_missed_it() {
 async fn a_stream_the_factory_left_from_a_failed_hand_off_is_taken_over_as_its_own() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
-    let stream = review.run().await.work_stream_id.unwrap();
+    let stream = review.run().await.ticket.work_stream_id.unwrap();
     // As if the hand-off's commit had failed after the stream was made.
     sqlx::query(
-        "UPDATE factory_runs SET work_stream_id = NULL, work_stream_owned = false,
+        "UPDATE factory_tickets SET work_stream_id = NULL, work_stream_owned = false,
                 ship_stage = NULL, ship_stage_changed_at = NULL
-         WHERE id = $1",
+         WHERE run_id = $1",
     )
     .bind(review.run_id)
     .execute(review.db())
@@ -1901,10 +1914,10 @@ async fn a_stream_the_factory_left_from_a_failed_hand_off_is_taken_over_as_its_o
     .unwrap();
     review
         .tick_until("the stream to be taken over", |run| {
-            run.work_stream_id.is_some()
+            run.ticket.work_stream_id.is_some()
         })
         .await;
-    assert_eq!(review.run().await.work_stream_id, Some(stream));
+    assert_eq!(review.run().await.ticket.work_stream_id, Some(stream));
     assert!(review.stream_owned().await);
 }
 
@@ -1913,7 +1926,7 @@ impl Review {
     async fn repo(&self) -> (Uuid, PathBuf) {
         let (id, path): (Uuid, String) = sqlx::query_as(
             "SELECT r.id, r.primary_clone_path FROM repos r
-             JOIN factory_runs f ON f.repo_id = r.id WHERE f.id = $1",
+             JOIN factory_tickets t ON t.repo_id = r.id WHERE t.run_id = $1",
         )
         .bind(self.run_id)
         .fetch_one(self.db())
@@ -1976,7 +1989,7 @@ async fn the_reviewers_git_reads_a_server_owned_repo_never_the_clone() {
         .unwrap();
     assert!(merge_base.0.iter().any(|a| a == BASE), "{merge_base:?}");
     let node_id: Option<String> =
-        sqlx::query_scalar("SELECT pr_node_id FROM factory_runs WHERE id = $1")
+        sqlx::query_scalar("SELECT pr_node_id FROM factory_tickets WHERE run_id = $1")
             .bind(review.run_id)
             .fetch_one(review.db())
             .await
@@ -2065,7 +2078,7 @@ async fn a_pr_retargeted_while_it_ships_asks_without_the_poller() {
     review.tick().await;
     assert!(review.open_request().await.is_none());
     *review.forge.base_ref.lock().unwrap() = "release".into();
-    sqlx::query("UPDATE factory_runs SET pr_checked_at = NULL WHERE id = $1")
+    sqlx::query("UPDATE factory_tickets SET pr_checked_at = NULL WHERE run_id = $1")
         .bind(review.run_id)
         .execute(review.db())
         .await
@@ -2100,7 +2113,7 @@ async fn a_tampered_clone_stops_the_review_before_any_fetch() {
     let clone = tempfile::tempdir().unwrap();
     sqlx::query(
         "UPDATE repos SET primary_clone_path = $2
-         WHERE id = (SELECT repo_id FROM factory_runs WHERE id = $1)",
+         WHERE id = (SELECT repo_id FROM factory_tickets WHERE run_id = $1)",
     )
     .bind(review.run_id)
     .bind(clone.path().to_string_lossy().as_ref())
@@ -2183,7 +2196,7 @@ async fn a_pr_that_changes_after_review_asks_and_ships_only_the_head_shown() {
     assert_eq!(body["shipped"], true);
     let run = review.run().await;
     assert_eq!(run.status, "pr_open");
-    assert_eq!(run.shipped_head_sha.as_deref(), Some(NEW_HEAD));
+    assert_eq!(run.ticket.shipped_head_sha.as_deref(), Some(NEW_HEAD));
     let again = review.request_until("pr_head_changed").await;
     assert_ne!(again["id"], request["id"]);
     assert!(
@@ -2196,7 +2209,7 @@ async fn a_pr_that_changes_after_review_asks_and_ships_only_the_head_shown() {
 async fn a_pr_that_changes_after_review_can_go_back_to_the_reviewer() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
-    let stream = review.run().await.work_stream_id;
+    let stream = review.run().await.ticket.work_stream_id;
     review.forge.set_head(NEW_HEAD);
     review.set_polled_head(NEW_HEAD).await;
     let request = review.request_until("pr_head_changed").await;
@@ -2208,8 +2221,8 @@ async fn a_pr_that_changes_after_review_can_go_back_to_the_reviewer() {
     assert_eq!(body["reviewingAgain"], true);
     review.review_until_shipping().await;
     let run = review.run().await;
-    assert_eq!(run.shipped_head_sha.as_deref(), Some(NEW_HEAD));
-    assert_eq!(run.work_stream_id, stream, "the ship stream stays");
+    assert_eq!(run.ticket.shipped_head_sha.as_deref(), Some(NEW_HEAD));
+    assert_eq!(run.ticket.work_stream_id, stream, "the ship stream stays");
     let reviews = review.reviews().await;
     assert_eq!(reviews.len(), 2, "{reviews:?}");
     assert_eq!(reviews[1]["headSha"], NEW_HEAD);
@@ -2224,7 +2237,7 @@ async fn a_poller_behind_the_reviewed_head_doesnt_ask() {
     review.release(1);
     review.review_until_shipping().await;
     assert_eq!(
-        review.run().await.shipped_head_sha.as_deref(),
+        review.run().await.ticket.shipped_head_sha.as_deref(),
         Some(NEW_HEAD)
     );
     // The poller still has the old head; GitHub has the reviewed one.
@@ -2278,7 +2291,7 @@ async fn a_pass_waiting_an_hour_on_github_rings_once_and_clears_when_it_settles(
 async fn a_dropped_stream_request_ends_the_run_when_github_reports_a_merge() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
-    let stream = review.run().await.work_stream_id.unwrap();
+    let stream = review.run().await.ticket.work_stream_id.unwrap();
     sqlx::query("UPDATE work_streams SET status = 'dropped' WHERE id = $1")
         .bind(stream)
         .execute(review.db())
@@ -2301,7 +2314,7 @@ async fn a_dropped_stream_request_ends_the_run_when_github_reports_a_merge() {
 async fn a_dropped_stream_request_becomes_a_closed_pr_request_when_github_reports_a_close() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
-    let stream = review.run().await.work_stream_id.unwrap();
+    let stream = review.run().await.ticket.work_stream_id.unwrap();
     sqlx::query("UPDATE work_streams SET status = 'dropped' WHERE id = $1")
         .bind(stream)
         .execute(review.db())
@@ -2318,12 +2331,13 @@ async fn a_dropped_stream_request_becomes_a_closed_pr_request_when_github_report
             .await
     );
     // Read at most every few minutes.
-    let checked: bool =
-        sqlx::query_scalar("SELECT pr_checked_at IS NOT NULL FROM factory_runs WHERE id = $1")
-            .bind(review.run_id)
-            .fetch_one(review.db())
-            .await
-            .unwrap();
+    let checked: bool = sqlx::query_scalar(
+        "SELECT pr_checked_at IS NOT NULL FROM factory_tickets WHERE run_id = $1",
+    )
+    .bind(review.run_id)
+    .fetch_one(review.db())
+    .await
+    .unwrap();
     assert!(checked);
 }
 
@@ -2378,11 +2392,14 @@ async fn yarvis_wont_merge_a_factory_pr_that_changed_after_review() {
 async fn yarvis_wont_merge_a_factory_pr_mid_build_or_mid_review() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
-    sqlx::query("UPDATE factory_runs SET status = 'building', stage = 'pr_review' WHERE id = $1")
-        .bind(review.run_id)
-        .execute(review.db())
-        .await
-        .unwrap();
+    sqlx::query(
+        "WITH run AS (UPDATE factory_runs SET status = 'building' WHERE id = $1)
+         UPDATE factory_tickets SET status = 'pr_review' WHERE run_id = $1",
+    )
+    .bind(review.run_id)
+    .execute(review.db())
+    .await
+    .unwrap();
     for route in ["merge", "auto-merge", "merge-bypass"] {
         let path = format!("/api/github/pr/acme/widget/41/{route}");
         let (status, body) = review

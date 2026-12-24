@@ -271,13 +271,14 @@ pub async fn cancel_pending_wakes(db: &PgPool) -> sqlx::Result<()> {
     Ok(())
 }
 
-pub async fn record_scheduled_task_error(db: &PgPool, id: Uuid, error: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE chat_scheduled_tasks SET error = $2 WHERE id = $1")
+/// Returns false when the task is gone, deleted along with its chat.
+pub async fn record_scheduled_task_error(db: &PgPool, id: Uuid, error: &str) -> sqlx::Result<bool> {
+    let updated = sqlx::query("UPDATE chat_scheduled_tasks SET error = $2 WHERE id = $1")
         .bind(id)
         .bind(error)
         .execute(db)
         .await?;
-    Ok(())
+    Ok(updated.rows_affected() > 0)
 }
 
 /// Whether the task's own turn scheduled the next run of its chain.

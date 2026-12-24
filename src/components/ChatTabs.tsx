@@ -1,6 +1,13 @@
-import { PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, XIcon } from "lucide-react";
+import {
+  ChevronRightIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
+  PlusIcon,
+  Trash2Icon,
+  XIcon,
+} from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { type ChatSession, listSessions } from "../lib/chat";
+import { type ChatSession, deleteSession, listSessions } from "../lib/chat";
 import {
   addTab,
   type ChatTab,
@@ -13,13 +20,16 @@ import {
   saveChatTabs,
   saveHistoryOpen,
   setTabSession,
+  splitByAge,
 } from "../lib/chatTabs";
 import { formatError } from "../lib/errors";
-import { SIDECAR_FRESHNESS, useCachedResource } from "../lib/resourceCache";
+import { primeCache, SIDECAR_FRESHNESS, useCachedResource } from "../lib/resourceCache";
 import ChatPanel, { type ChatPanelStatus } from "./ChatPanel";
 import ErrorNotice from "./ErrorNotice";
+import ConfirmDialog from "./review/ConfirmDialog";
 
 const UNTITLED = "Untitled chat";
+const SESSIONS_KEY = "chat:sessions";
 const NO_SESSIONS: ChatSession[] = [];
 
 function tabLabel(tab: ChatTab, sessions: ChatSession[]): string {
@@ -65,11 +75,13 @@ export default function ChatTabs({
     data: listedSessions,
     error: sessionsError,
     refresh: refreshSessions,
-  } = useCachedResource("chat:sessions", listSessions, SIDECAR_FRESHNESS);
+  } = useCachedResource(SESSIONS_KEY, listSessions, SIDECAR_FRESHNESS);
   const sessions = listedSessions ?? NO_SESSIONS;
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const [historyOpen, setHistoryOpen] = useState(loadHistoryOpen);
+  const [olderOpen, setOlderOpen] = useState(false);
+  const [deleting, setDeleting] = useState<ChatSession | null>(null);
 
   useEffect(() => saveChatTabs(state), [state]);
   useEffect(() => saveHistoryOpen(historyOpen), [historyOpen]);
@@ -143,6 +155,17 @@ export default function ChatTabs({
     setStatuses(({ [tab.id]: _, ...rest }) => rest);
   };
 
+  const deleteChat = async (sessionId: string) => {
+    await deleteSession(sessionId);
+    primeCache<ChatSession[]>(SESSIONS_KEY, (listed) =>
+      (listed ?? sessionsRef.current).filter((s) => s.id !== sessionId),
+    );
+    for (const tab of tabsRef.current) if (tab.sessionId === sessionId) closeChatTab(tab);
+    setDeleting(null);
+    // Priming drops a load already running, which may have been fetching a title.
+    void refreshSessions();
+  };
+
   const newTab = () => {
     const newTabId = createTabId();
     setState((prev) => addTab(prev, newTabId));
@@ -150,6 +173,40 @@ export default function ChatTabs({
 
   const openTabSessions = new Set(state.tabs.map((t) => t.sessionId));
   const activeSessionId = state.tabs.find((t) => t.id === state.activeId)?.sessionId ?? null;
+  const { recent, older } = splitByAge(sessions);
+
+  const historyRow = (s: ChatSession) => {
+    const title = s.title ?? UNTITLED;
+    const current = s.id === activeSessionId;
+    return (
+      <li key={s.id} className="group relative">
+        <button
+          type="button"
+          onClick={() => openSession(s.id, { reload: false })}
+          title={title}
+          aria-current={current ? "true" : undefined}
+          className={`block w-full truncate rounded py-1.5 pr-7 pl-2 text-left text-sm ${
+            current
+              ? "bg-zinc-800 text-zinc-100"
+              : openTabSessions.has(s.id)
+                ? "text-zinc-200 hover:bg-zinc-900"
+                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+          }`}
+        >
+          {title}
+        </button>
+        <button
+          type="button"
+          onClick={() => setDeleting(s)}
+          aria-label={`Delete ${title}`}
+          title="Delete chat"
+          className="absolute top-1/2 right-1 -translate-y-1/2 rounded p-1 text-zinc-500 opacity-0 hover:bg-zinc-700 hover:text-zinc-100 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+        >
+          <Trash2Icon className="size-3.5" />
+        </button>
+      </li>
+    );
+  };
 
   return (
     <div className="flex h-full min-h-0">
@@ -176,29 +233,24 @@ export default function ChatTabs({
             </div>
           )}
           <ul className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
-            {sessions.map((s) => {
-              const title = s.title ?? UNTITLED;
-              const current = s.id === activeSessionId;
-              return (
-                <li key={s.id}>
-                  <button
-                    type="button"
-                    onClick={() => openSession(s.id, { reload: false })}
-                    title={title}
-                    aria-current={current ? "true" : undefined}
-                    className={`block w-full truncate rounded px-2 py-1.5 text-left text-sm ${
-                      current
-                        ? "bg-zinc-800 text-zinc-100"
-                        : openTabSessions.has(s.id)
-                          ? "text-zinc-200 hover:bg-zinc-900"
-                          : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-                    }`}
-                  >
-                    {title}
-                  </button>
-                </li>
-              );
-            })}
+            {recent.map(historyRow)}
+            {older.length > 0 && (
+              <li>
+                <button
+                  type="button"
+                  aria-expanded={olderOpen}
+                  onClick={() => setOlderOpen((open) => !open)}
+                  title="Chats with no activity for two weeks"
+                  className="mt-1 flex w-full items-center gap-1 rounded px-2 py-1.5 text-left text-xs font-medium text-zinc-500 hover:bg-zinc-900 hover:text-zinc-300"
+                >
+                  <ChevronRightIcon
+                    className={`size-3 transition-transform ${olderOpen ? "rotate-90" : ""}`}
+                  />
+                  Older ({older.length})
+                </button>
+              </li>
+            )}
+            {olderOpen && older.map(historyRow)}
           </ul>
         </aside>
       )}
@@ -295,6 +347,7 @@ export default function ChatTabs({
                   tabId={t.id}
                   title={tabLabel(t, sessions)}
                   onScreen={active && isActiveTab}
+                  covered={deleting !== null}
                   pendingSessionId={
                     t.sessionId && pendingLoads.has(t.sessionId) ? t.sessionId : null
                   }
@@ -309,6 +362,19 @@ export default function ChatTabs({
           })}
         </div>
       </div>
+
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete “${deleting.title ?? UNTITLED}”?`}
+          confirmLabel="Delete"
+          busyLabel="Deleting…"
+          onConfirm={() => deleteChat(deleting.id)}
+          onClose={() => setDeleting(null)}
+        >
+          Deletes the chat and its messages for good. Anything Yarvis scheduled to do in this chat
+          is cancelled. Tasks, artifacts and memories made in it are kept.
+        </ConfirmDialog>
+      )}
     </div>
   );
 }
@@ -322,6 +388,7 @@ const ChatTabPanel = memo(function ChatTabPanel({
   tabId,
   title,
   onScreen,
+  covered,
   pendingSessionId,
   onLoadConsumed,
   requestedArtifactId,
@@ -332,6 +399,7 @@ const ChatTabPanel = memo(function ChatTabPanel({
   tabId: string;
   title: string;
   onScreen: boolean;
+  covered: boolean;
   pendingSessionId: string | null;
   onLoadConsumed: (sessionId: string) => void;
   requestedArtifactId: string | null;
@@ -354,6 +422,7 @@ const ChatTabPanel = memo(function ChatTabPanel({
     <ChatPanel
       title={title}
       active={onScreen}
+      covered={covered}
       focusOnShow
       showSessionControls={false}
       requestedSessionId={pendingSessionId}

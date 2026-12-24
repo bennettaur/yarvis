@@ -208,6 +208,11 @@ public struct ToolApprovalRequest: Codable, Sendable, Identifiable, Equatable {
     public var args: JSONValue?
     /// The assistant's own stated reason for the call. Its claim, not the user's.
     public var reason: String?
+
+    /// A delegated run that asks to read the user's signed-in browser.
+    public var readsBrowser: Bool {
+        toolId == "delegate" && args?["browser"] == .bool(true)
+    }
 }
 
 /// One message on a chat turn's SSE stream.

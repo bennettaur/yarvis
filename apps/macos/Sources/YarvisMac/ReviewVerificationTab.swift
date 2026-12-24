@@ -374,14 +374,14 @@ struct ReviewVerificationTab: View {
             }
             .labelsHidden()
             .fixedSize()
-            .help("Run the checks you start on one model instead of each check's own, set in Settings")
+            .help("Run the checks you start on one model instead of each check's own, set in Settings. The second opinion keeps its own.")
             Picker("Effort", selection: Bindable(model).effort) {
                 Text("Each check's effort").tag("")
                 ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text("\($0) effort").tag($0) }
             }
             .labelsHidden()
             .fixedSize()
-            .help("Run the checks you start at one effort instead of each check's own, set in Settings")
+            .help("Run the checks you start at one effort instead of each check's own, set in Settings. The second opinion keeps its own.")
             Button(model.starting ? "Starting…" : "Run picked (\(picked.count))") {
                 model.start(picked, checklist: checklist, pr: pr)
             }
