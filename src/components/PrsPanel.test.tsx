@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { act } from "react";
 import { flushSync } from "react-dom";
 import type { PrsPlace } from "../lib/pr/panelState";
 import { clearResourceCache } from "../lib/resourceCache";
@@ -731,6 +732,39 @@ describe("PrsPanel keyboard, filter and row menu", () => {
     await waitFor(() => text().includes(LIST_NAV), "the list");
 
     expect(pickedRow()?.textContent).toContain(OTHER.title);
+  });
+
+  it("picks the PR a restored page had open, so Esc lands on it", async () => {
+    mounted?.unmount();
+    storePlace({ provider: "github", tab: "mine", selected: summaryOf(OTHER) });
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+    expect(text()).not.toContain(LIST_NAV);
+
+    press("Escape");
+    await waitFor(() => pickedRow()?.textContent?.includes(OTHER.title) === true, "the pick");
+  });
+
+  it("walks past the Reviewing tab's folded half", async () => {
+    mounted?.unmount();
+    storePlace({ provider: "github", tab: "reviewing", selected: null });
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+    const pickIs = (title: string) => () => pickedRow()?.textContent?.includes(title) === true;
+    await waitFor(() => rows().length === 2, "both halves");
+
+    press("ArrowDown");
+    await waitFor(pickIs(REVIEWING_PR.title), "the first pick");
+    // `act` waits for the render, so a pick that did move would show.
+    await act(async () => press("ArrowDown"));
+    expect(pickIs(REVIEWING_PR.title)()).toBe(true);
+
+    const complete = [...(mounted?.host.querySelectorAll("details") ?? [])].find((d) =>
+      d.querySelector("summary")?.textContent?.includes("Complete"),
+    );
+    if (!complete) throw new Error("no Complete half");
+    complete.open = true;
+    complete.dispatchEvent(new Event("toggle"));
+    press("ArrowDown");
+    await waitFor(pickIs(REVIEWED_PR.title), "the pick in the opened half");
   });
 
   it("leaves the arrows alone in a field or with a modifier held", async () => {

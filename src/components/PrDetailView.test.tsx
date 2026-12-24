@@ -34,6 +34,8 @@ let viewedWrites: { path: string; viewed: boolean }[] = [];
 let sent: { action: string; headSha?: string }[] = [];
 /** When set, the detail read waits on it. */
 let holdDetail: Promise<void> | null = null;
+/** When set, the files read waits on it. */
+let holdFiles: Promise<void> | null = null;
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -79,6 +81,7 @@ stubSidecarApi({
     }
     if (path === `${BASE}/files` || path === `${AZURE_BASE}/files`) {
       filesReads++;
+      if (holdFiles) await holdFiles;
       if (filesFail) return json({ error: "files refused" }, 502);
       const files = ["a.ts", "b.ts", "c.ts"].map((filename) => ({
         filename,
@@ -120,6 +123,7 @@ beforeEach(() => {
   filesReads = 0;
   viewedWrites = [];
   holdDetail = null;
+  holdFiles = null;
 });
 afterEach(() => {
   mounted?.unmount();
@@ -438,5 +442,24 @@ describe("useLivePr", () => {
 
     expect(mounted.host.querySelector("textarea")?.value).toBe("half a thought");
     expect(text()).toContain("by octo");
+  });
+
+  it("drops new commits that land after a comment was started", async () => {
+    mounted = await mountForInteraction(<Live />);
+    head = NEW;
+    patch = "@@ -5 +5 @@\n-old\n+second";
+    let release = () => {};
+    holdFiles = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await clickButton("Load new commits");
+    await waitFor(() => filesReads === 2, "the files read");
+    const box = await openComposer();
+    typeInto(box, "half a thought");
+    release();
+    await waitFor(() => text().includes("Post or clear the comment"), "the reason");
+
+    expect(mounted.host.querySelector("textarea")?.value).toBe("half a thought");
+    expect(text()).toContain("first");
   });
 });

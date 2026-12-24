@@ -222,7 +222,9 @@ export default function PrsPanel({
   const [listFilter, setListFilter] = useState("");
   // The row the arrow keys move and Enter opens, by `refKey`. Set to the PR
   // last opened, so Back lands on it.
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(
+    restoredPlace.selected && refKey(restoredPlace.selected.ref),
+  );
   const [reviewingOpen, setReviewingOpen] = useState<ReviewingOpen>({
     inProgress: true,
     complete: false,
