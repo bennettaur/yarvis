@@ -92,7 +92,10 @@ export default function VoiceControls({
       </label>
 
       {voice.queued > 0 && (
-        <span className="text-xs text-zinc-400" title="Sent when the current reply finishes.">
+        <span
+          className="text-xs text-zinc-400"
+          title="Sent after the current reply and any typed messages."
+        >
           {voice.queued} queued
         </span>
       )}

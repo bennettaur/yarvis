@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, it, mock } from "bun:test";
 import { createElement, useEffect, useState } from "react";
 import type { HealthResponse } from "../lib/api";
+import { deleteSession } from "../lib/chat";
 import { MODEL_HINT, PROVIDER_HINT, SESSION_HINT } from "../lib/chatControlHints";
 import { EFFORT_HINT } from "../lib/effort";
 import { OmniChatOverlayProvider } from "../lib/omniChatOverlay";
@@ -60,6 +61,10 @@ let voiceConfig: VoiceConfig | null = null;
 
 /** While set, creating a chat and reading one's messages wait for it. */
 let sessionGate: Promise<void> | null = null;
+/** How many of those requests have been made. */
+let sessionRequests = 0;
+/** What each chat's messages read answers; a chat not named here is empty. */
+let storedMessages: Record<string, { id: string; role: string; content: string }[]> = {};
 
 const ARTIFACT_ID = "6f1c2b3a-4d5e-4f60-8a9b-0c1d2e3f4a5b";
 const artifact = {
@@ -88,6 +93,7 @@ stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
     if (path.startsWith("/api/chat/providers")) return json(providers);
     if (path === "/api/chat/sessions" && init?.method === "POST") {
+      sessionRequests++;
       await sessionGate;
       created += 1;
       const session = {
@@ -100,9 +106,11 @@ stubSidecarApi({
       return json(session);
     }
     if (path === "/api/chat/sessions") return json(sessions);
+    if (init?.method === "DELETE") return new Response(null, { status: 204 });
     if (path.endsWith("/messages")) {
+      sessionRequests++;
       await sessionGate;
-      return json([]);
+      return json(storedMessages[path.split("/").slice(-2)[0] ?? ""] ?? []);
     }
     if (path === "/api/voice/config" && voiceConfig) return json(voiceConfig);
     // A detector that never finishes starting, so the mic stays at "Starting".
@@ -201,12 +209,16 @@ const spokenIO = {
   },
 } as unknown as VoiceIO;
 
+/** The chats `useChatThread` told its host it created. */
+let announced: string[] = [];
+const announce = (session: { id: string }) => void announced.push(session.id);
+
 /** What `useVoice` last acted on. */
 let spokenThread: { sessionId: string | null; holding: boolean } | null = null;
 
 /** A thread with voice around it, as the chat surfaces have. */
 function SpokenThreadHarness() {
-  const chat = useChatThread({});
+  const chat = useChatThread({ onSessionCreated: announce });
   thread = chat;
   voice = useVoice({ ...chat, visible: true, io: spokenIO });
   // Declared after `useVoice`, so its effects have seen the same render.
@@ -272,7 +284,10 @@ afterEach(() => {
   healthDelayMs = 0;
   voiceConfig = null;
   sessionGate = null;
+  sessionRequests = 0;
+  storedMessages = {};
   spokenThread = null;
+  announced = [];
   transcripts = [];
   transcribing = 0;
   localStorage.clear();
@@ -1029,6 +1044,96 @@ describe("useChatThread", () => {
     await settle();
     expect(sent).toEqual([]);
     expect(thread?.sessionId).toBe("chat-b");
+    // It exists, so the picker still has to list it.
+    expect(announced).toEqual(["new-session-1"]);
+  });
+
+  /** Starts a new chat whose creation the test ends, and waits for voice to follow. */
+  async function startNewChat() {
+    let create: () => void = () => {};
+    let refuse: () => void = () => {};
+    sessionGate = new Promise((resolve, reject) => {
+      create = resolve;
+      refuse = () => reject(new Error("server unreachable"));
+    });
+    const before = sessionRequests;
+    const opened = thread?.newChat().then(
+      () => "opened",
+      () => "failed",
+    );
+    await waitFor(
+      () => sessionRequests > before && spokenThread?.holding === true,
+      "the new chat to be asked for",
+    );
+    sessionGate = null;
+    return { opened, create, refuse };
+  }
+
+  it("stays in a chat picked while a new one was being created, and speaks to it", async () => {
+    await listen();
+    await openChat("chat-a");
+    const { opened, create } = await startNewChat();
+    await openChat("chat-b");
+    create();
+    expect(await opened).toBe("opened");
+
+    finishSpokenTurn();
+    await waitFor(() => sent.length === 1, "the message to be sent");
+    expect(requests()).toEqual([["chat-b", "spoken follow-up"]]);
+    expect(thread?.sessionId).toBe("chat-b");
+    expect(announced).toEqual(["new-session-1"]);
+  });
+
+  it("drops speech for a new chat when the user goes back to the old one instead", async () => {
+    await listen();
+    await openChat("chat-a");
+    const { opened, create } = await startNewChat();
+    finishSpokenTurn();
+    await waitFor(() => voice?.queued === 1, "the new chat's message to be held");
+
+    await openChat("chat-a");
+    create();
+    await opened;
+    await waitFor(() => voice?.queued === 0, "the message to be dropped");
+    await settle();
+    expect(sent).toEqual([]);
+  });
+
+  it("loads the chat being opened after all when a new one couldn't be created", async () => {
+    storedMessages = {
+      "chat-a": [{ id: "a1", role: "user", content: "in chat a" }],
+      "chat-b": [{ id: "b1", role: "user", content: "in chat b" }],
+    };
+    await listen();
+    await openChat("chat-a");
+    const loading = deferred<void>();
+    sessionGate = loading.promise;
+    void thread?.loadSession("chat-b");
+    await waitFor(() => spokenThread?.sessionId === "chat-b", "chat b to start loading");
+
+    const { opened, refuse } = await startNewChat();
+    loading.resolve();
+    refuse();
+    expect(await opened).toBe("failed");
+    await waitFor(() => spokenThread?.holding === false, "chat b to open");
+    expect(thread?.sessionId).toBe("chat-b");
+    expect(thread?.messages.map((m) => m.content)).toEqual(["in chat b"]);
+  });
+
+  it("drops speech still being transcribed when the open chat is deleted", async () => {
+    await listen();
+    await openChat("chat-a");
+    const late = deferred<string>();
+    transcripts = [late.promise];
+    finishSpokenTurn();
+    await waitFor(() => transcribing === 1, "transcription to start");
+
+    await deleteSession("chat-a");
+    await waitFor(() => spokenThread?.sessionId === null, "the chat to be left");
+    late.resolve("for chat a");
+    await settle();
+    expect(sent).toEqual([]);
+    expect(created).toBe(0);
   });
 
   it("keeps speech for the new chat until it exists, and drops the old chat's", async () => {

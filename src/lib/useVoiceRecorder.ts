@@ -123,7 +123,7 @@ export function useVoiceRecorder({
       recorderRef.current.onstop = null;
       recorderRef.current.onerror = null;
     }
-    for (const track of streamRef.current?.getTracks() ?? []) track.stop();
+    if (streamRef.current) releaseStream(streamRef.current);
     streamRef.current = null;
     recorderRef.current = null;
     startingRef.current = false;
@@ -150,7 +150,7 @@ export function useVoiceRecorder({
 
   const stop = useCallback(
     (options: { discard?: boolean } = {}) => {
-      if (startingRef.current && !recorderRef.current) teardown();
+      if (cancelStartRef.current) teardown();
       else endRecording(options.discard ? "discard" : "user");
     },
     [endRecording, teardown],

@@ -144,10 +144,10 @@ export interface UseVoiceResult {
   /** Push-to-talk: ends the recording and sends it. Continuous: closes the mic. */
   stopListening: () => void;
   /**
-   * Abandons everything in progress: drops the recording, or stops one from
-   * starting while the browser asks for the microphone, drops any transcription
-   * still running, and held turns, silences queued speech, and closes
-   * continuous mode's microphone.
+   * Abandons everything in progress. Drops the recording, any transcription
+   * still running and held turns, silences queued speech, and closes continuous
+   * mode's microphone. A recording still waiting for the browser's permission
+   * prompt never starts.
    */
   cancel: () => void;
 }

@@ -114,8 +114,9 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     latestConversation.current++;
     setConversation(latestConversation.current);
   }, []);
-  // The thread the user moved to is still being created or read. Until it is,
-  // a message would go to the old one, or be wiped when the new one's arrive.
+  // The thread the user moved to is still being created or read. Until then, a
+  // message would go to the old thread, or be wiped when the new thread's
+  // messages load.
   const [switching, setSwitching] = useState(false);
 
   // Lets the surface end a turn early. Aborting the fetch disconnects the SSE
@@ -188,14 +189,20 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   // Bumped on each load and each new chat, so a slow answer for a thread the
   // user has already left can't replace the one they are now in.
   const loadSeq = useRef(0);
+  /** The thread whose messages haven't loaded yet, kept while a new chat interrupts that. */
+  const loadingId = useRef<string | null>(null);
+  const creatingChat = useRef(false);
 
   const loadSession = useCallback(
     async (id: string) => {
       // A turn started in another thread would otherwise keep streaming and
       // append its reply here, into a conversation it was never part of.
       abandonTurn();
-      // Reading the open chat again isn't leaving it.
-      if (id !== currentSession.current) leaveConversation();
+      // Reading the open chat again isn't leaving it, but giving up on a new
+      // chat to go back to it is.
+      if (id !== currentSession.current || creatingChat.current) leaveConversation();
+      creatingChat.current = false;
+      loadingId.current = id;
       setSwitching(true);
       setSessionId(id);
       const seq = ++loadSeq.current;
@@ -205,7 +212,10 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
       } catch (e) {
         if (seq === loadSeq.current) setError(formatError(e));
       } finally {
-        if (seq === loadSeq.current) setSwitching(false);
+        if (seq === loadSeq.current) {
+          loadingId.current = null;
+          setSwitching(false);
+        }
       }
     },
     [abandonTurn, leaveConversation],
@@ -224,6 +234,8 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
         leaveConversation();
         // Drops a load of its messages still on the way.
         loadSeq.current++;
+        loadingId.current = null;
+        creatingChat.current = false;
         setSwitching(false);
         setSessionId(null);
         setMessages([]);
@@ -301,21 +313,27 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     abandonTurn();
     leaveConversation();
     setSwitching(true);
+    creatingChat.current = true;
     const seq = ++loadSeq.current;
     let session: ChatSession;
     try {
       session = await createSession();
     } catch (e) {
       if (seq === loadSeq.current) {
+        creatingChat.current = false;
         setSwitching(false);
         // Still in the old chat, so what was meant for the new one is dropped.
         leaveConversation();
+        // That chat was still loading, so the screen shows the one before it.
+        if (loadingId.current) void loadSession(loadingId.current);
       }
       throw e;
     }
     onSessionCreated?.(session);
     // The user picked another chat meanwhile.
     if (seq !== loadSeq.current) return session;
+    creatingChat.current = false;
+    loadingId.current = null;
     setSwitching(false);
     setSessionId(session.id);
     setMessages([]);
@@ -323,7 +341,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     // chat being left; sent now, it would go there.
     setQueued([]);
     return session;
-  }, [onSessionCreated, abandonTurn, leaveConversation]);
+  }, [onSessionCreated, abandonTurn, leaveConversation, loadSession]);
 
   /**
    * Messages added during a turn are shown before the server has told us their
@@ -381,10 +399,10 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
       let activeId = sessionId;
       if (!activeId) {
         const session = await createSession();
+        onSessionCreated?.(session);
         if (meantForOldThread()) return false;
         activeId = session.id;
         setSessionId(activeId);
-        onSessionCreated?.(session);
       }
 
       // A retry re-sends a message the thread is already showing; the server
