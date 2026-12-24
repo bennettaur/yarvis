@@ -30,6 +30,14 @@ describe("redactSecrets", () => {
       "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
       "MIIEpAIBAAKCAQEA",
     ],
+    ["a password in a URL with a long scheme", `${"a".repeat(500)}://me:s3cretpw@host`, "s3cretpw"],
+    ["a URL password after another URL's", "a://b:c@d://me:s3cretpw@host", "s3cretpw"],
+    ["a dashed secret name", "x-amz-api-key: abc123def456", "abc123def456"],
+    ["a secret name mixing dashes and underscores", "my-app_token=abc123def456", "abc123def456"],
+    ["an email address after punctuation", "...-someone@example.com", "someone@example.com"],
+    ["a dotted email address", "first.last+tag@mail.example.com", "first.last"],
+    ["an email address joined to another", "a@b.com-someone@example.org", "someone@example.org"],
+    ["an email address after an @", "x@someone@example.com", "someone@example.com"],
   ])("removes %s", (_, input, secret) => {
     expect(redactSecrets(input)).not.toContain(secret);
   });
@@ -48,6 +56,30 @@ describe("redactSecrets", () => {
     expect(redactSecrets("git@github.com:bennettaur/yarvis.git")).toBe(
       "git@github.com:bennettaur/yarvis.git",
     );
+  });
+});
+
+describe("redactSecrets on a huge text with no spaces", () => {
+  const secrets = `${githubToken} https://me:s3cretpw@example.com x-api_key=abc123def456 someone@example.com`;
+  it.each(["d", "a-", "a_", "a.", "a+", "a@", "Ab9_-"])(
+    "removes secrets after a run of %s",
+    (part) => {
+      const run = part.repeat(Math.floor(100_000 / part.length));
+      const started = performance.now();
+      const out = redactSecrets(`${run} ${secrets}`);
+      expect(performance.now() - started).toBeLessThan(1_000);
+      for (const secret of [githubToken, "s3cretpw", "abc123def456", "someone@"]) {
+        expect(out).not.toContain(secret);
+      }
+    },
+  );
+
+  it.each([
+    ["a URL password", "://me:s3cretpw@host", "s3cretpw"],
+    ["a named secret", "-api_key=abc123def456", "abc123def456"],
+    ["an email address", ".someone@example.com", "someone@"],
+  ])("removes %s joined to the end of the run", (_, tail, secret) => {
+    expect(redactSecrets("a-b.".repeat(25_000) + tail)).not.toContain(secret);
   });
 });
 

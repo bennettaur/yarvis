@@ -27,14 +27,18 @@ const REDACTED = "[redacted]";
 /**
  * Each pattern and what replaces it, applied in order. Private keys and URL
  * passwords go first, so the generic `key=value` rule can't half-match them.
+ *
+ * A pattern that can start at every character of a long run, then scan the
+ * rest of it, takes minutes on a 100,000-character error with no spaces.
  */
 const REDACTIONS: [RegExp, string][] = [
   [
     /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
     "[redacted private key]",
   ],
-  // A password in a URL: scheme://user:password@host
-  [/([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, `$1${REDACTED}@`],
+  // A password in a URL: scheme://user:password@host. It matches from the `://`,
+  // since a scheme could start at any letter.
+  [/(:\/\/)[^\s/:@]+:[^\s/@]+@/g, `$1${REDACTED}@`],
   [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
   // Tokens recognizable by their prefix: GitHub, OpenAI/Anthropic-style keys,
   // Slack, AWS access key ids, Google API keys, GitLab.
@@ -52,12 +56,19 @@ const REDACTIONS: [RegExp, string][] = [
     `$1${REDACTED}`,
   ],
   // A value named like a secret, as `name=value`, `name: value` or JSON.
-  // Prefixed names (`OPENAI_API_KEY`, `GITHUB_TOKEN`) count too.
+  // Prefixed names (`OPENAI_API_KEY`, `GITHUB_TOKEN`) count too. A `-` needs no
+  // place in the prefix, since a name can start right after one.
   [
-    /\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi,
+    /\b((?:[A-Za-z0-9]+_)*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi,
     `$1${REDACTED}`,
   ],
-  [/\b(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[email]"],
+  // An email address, but not a git remote's `git@host`. It starts only at the
+  // front of a run of address characters, and repeats because an address can
+  // follow another in the same run.
+  [
+    /(?<![A-Za-z0-9._%+-])(?!(?<!\w)[.%+-]*git@)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)+/g,
+    "[email]",
+  ],
   // The user's name in a home directory path.
   [/(\/Users\/|\/home\/|[A-Z]:\\Users\\)[^/\\\s]+/g, "$1[user]"],
 ];

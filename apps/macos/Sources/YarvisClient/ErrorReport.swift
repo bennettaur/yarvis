@@ -32,17 +32,18 @@ public enum ErrorReport {
 
     /// Applied in order; the same list as the web's `REDACTIONS`. Private keys
     /// and URL passwords go first, so the generic `name=value` rule can't
-    /// half-match them.
+    /// half-match them. `REDACTIONS` says why each pattern starts where it does:
+    /// one that can start anywhere in a long run takes minutes on a huge error.
     private static let rules: [Rule] = [
         Rule(#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#, "[redacted private key]"),
-        Rule(#"([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@"#, "$1[redacted]@", ignoringCase: true),
+        Rule(#"(://)[^\s/:@]+:[^\s/@]+@"#, "$1[redacted]@"),
         Rule(#"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"#, "$1 [redacted]", ignoringCase: true),
         Rule(#"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})"#, "[redacted]"),
         Rule(#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#, "[redacted]"),
         Rule(#"\b((?:set-)?cookie\s*:\s*)[^\n]+"#, "$1[redacted]", ignoringCase: true),
         Rule(#"([?&](?:sig|signature|key|api[_-]?key|access[_-]?token|token|code|session|auth)=)[^&\s#"']+"#, "$1[redacted]", ignoringCase: true),
-        Rule(#"\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+"#, "$1[redacted]", ignoringCase: true),
-        Rule(#"\b(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"#, "[email]"),
+        Rule(#"\b((?:[A-Za-z0-9]+_)*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+"#, "$1[redacted]", ignoringCase: true),
+        Rule(#"(?<![A-Za-z0-9._%+-])(?!(?<!\w)[.%+-]*git@)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)+"#, "[email]"),
         Rule(#"(/Users/|/home/|[A-Z]:\\Users\\)[^/\\\s]+"#, "$1[user]"),
     ]
 

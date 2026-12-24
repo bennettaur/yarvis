@@ -23,9 +23,40 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         ("https://x.blob.core.windows.net/c?sv=1&sig=abcDEF123%2B", "abcDEF123"),
         ("Cookie: session=abc123def456", "abc123def456"),
         ("-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----", "MIIEpAIBAAKCAQEA"),
+        (String(repeating: "a", count: 500) + "://me:s3cretpw@host", "s3cretpw"),
+        ("a://b:c@d://me:s3cretpw@host", "s3cretpw"),
+        ("x-amz-api-key: abc123def456", "abc123def456"),
+        ("my-app_token=abc123def456", "abc123def456"),
+        ("...-someone@example.com", "someone@example.com"),
+        ("first.last+tag@mail.example.com", "first.last"),
+        ("a@b.com-someone@example.org", "someone@example.org"),
+        ("x@someone@example.com", "someone@example.com"),
+        ("andré.git@example.com", "example.com"),
     ])
     func removesSecrets(input: String, secret: String) {
         #expect(!ErrorReport.redactSecrets(input).contains(secret))
+    }
+
+    @Test(arguments: ["d", "a-", "a_", "a.", "a+", "a@", "Ab9_-"])
+    func removesSecretsAfterAHugeRunWithNoSpaces(part: String) {
+        let run = String(repeating: part, count: 100_000 / part.count)
+        let secrets = "\(githubToken) https://me:s3cretpw@example.com x-api_key=abc123def456 someone@example.com"
+        var out = ""
+        let took = ContinuousClock().measure { out = ErrorReport.redactSecrets("\(run) \(secrets)") }
+        #expect(took < .seconds(5))
+        for secret in [githubToken, "s3cretpw", "abc123def456", "someone@"] {
+            #expect(!out.contains(secret))
+        }
+    }
+
+    @Test(arguments: [
+        ("://me:s3cretpw@host", "s3cretpw"),
+        ("-api_key=abc123def456", "abc123def456"),
+        (".someone@example.com", "someone@"),
+    ])
+    func removesASecretJoinedToTheEndOfAHugeRun(tail: String, secret: String) {
+        let text = String(repeating: "a-b.", count: 25_000) + tail
+        #expect(!ErrorReport.redactSecrets(text).contains(secret))
     }
 
     @Test func keepsTheTextAroundWhatItRemoves() {
