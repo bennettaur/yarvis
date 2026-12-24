@@ -10,8 +10,7 @@ use yarvis_server::features::heads_down::service::{
     StopAtChange, add_message, add_stream_comment, answer_question, answered_since, ask_question,
     claim_stream_comments, comments_by_stream, earlier_messages, earlier_stream_comments,
     get_active_run, last_user_activity_at, mark_messages_seen, may_run_passes, pause_run,
-    read_a_comment_since, resume_run, set_stop_at, spend_approval, start_run, stop_run,
-    unseen_messages,
+    resume_run, set_stop_at, spend_approval, start_run, stop_run, unseen_messages,
 };
 use yarvis_server::features::memory::MemoryKind;
 use yarvis_server::features::memory::decisions::read_decision;
@@ -1246,25 +1245,6 @@ mod routes {
         assert!(unseen_messages(db, 20).await.unwrap().is_empty());
         let since = Utc::now() - Duration::days(1);
         assert!(earlier_messages(db, since, 20).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn knows_whether_a_pass_read_a_comment_since_a_time() {
-        let api = Api::new().await;
-        let db = api.db();
-        let start = yarvis_db::Timestamp(Utc::now() - Duration::minutes(1));
-        let stream = seed_stream(&api, false).await;
-        add_message(db, "to the run").await.unwrap();
-        sqlx::query("UPDATE heads_down_messages SET seen_at = now()")
-            .execute(db)
-            .await
-            .unwrap();
-        add_stream_comment(db, stream, "unread").await.unwrap();
-        assert!(!read_a_comment_since(db, start).await.unwrap());
-        claim_stream_comments(db, 20).await.unwrap();
-        assert!(read_a_comment_since(db, start).await.unwrap());
-        let later = yarvis_db::Timestamp(Utc::now() + Duration::minutes(1));
-        assert!(!read_a_comment_since(db, later).await.unwrap());
     }
 
     #[tokio::test]
