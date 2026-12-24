@@ -827,6 +827,27 @@ class VoiceSessionTest {
     }
 
     @Test
+    fun `turning Continuous off clears the idle notice`() = runTest {
+        val voice = listening()
+        assertClosesAfterLimit(voice)
+        voice.setContinuous(false)
+        assertNull(voice.state.value.notice)
+    }
+
+    @Test
+    fun `leaving the chat clears the idle notice, and a rotation keeps it`() = runTest {
+        val voice = listening()
+        assertClosesAfterLimit(voice)
+        voice.screenStopped(rotating = true)
+        voice.setVisible(true)
+        assertEquals(IDLE_NOTICE, voice.state.value.notice)
+
+        voice.screenStopped(rotating = false)
+        voice.setVisible(true)
+        assertNull(voice.state.value.notice)
+    }
+
+    @Test
     fun `speech restarts the idle clock, even when nothing is sent`() = runTest {
         val voice = listening()
         advanceTimeBy(4.minutes)

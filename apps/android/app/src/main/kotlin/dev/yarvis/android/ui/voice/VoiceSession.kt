@@ -54,7 +54,7 @@ data class VoiceState(
     /** A reply is being read aloud. */
     val speaking: Boolean = false,
     val error: String? = null,
-    /** Why continuous mode closed the microphone by itself, until the next tap on it. */
+    /** Why continuous mode closed the microphone by itself, until the next tap on it, Continuous goes off or the user leaves the chat. */
     val notice: String? = null,
     val permission: PermissionStep = PermissionStep.None,
     /** Android won't ask for the microphone again, so only its settings can allow it. */
@@ -242,7 +242,7 @@ class VoiceSession(
     }
 
     private fun applyConfig(config: VoiceConfig) {
-        _state.update { it.copy(config = config) }
+        _state.update { it.copy(config = config, notice = it.notice.takeIf { config.continuous }) }
         if (mic?.isActive != true) return
         if (!config.canTranscribe) {
             closeMic()
@@ -258,7 +258,10 @@ class VoiceSession(
         // A reply that started while the chat was off screen isn't read from its start.
         if (visible && !this.visible && busy) silenced = true
         this.visible = visible
-        if (!visible) cancel()
+        if (!visible) {
+            cancel()
+            _state.update { it.copy(notice = null) }
+        }
     }
 
     /**
