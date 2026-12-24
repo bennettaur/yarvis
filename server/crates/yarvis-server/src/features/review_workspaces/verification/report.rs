@@ -1008,6 +1008,10 @@ pub fn report_schema(limits: &ReportLimits) -> Value {
 // A section's parts put together
 // ---------------------------------------------------------------------------
 
+/// Where a check's stored answer lists the changed files it was given and
+/// never finished reading. The server's own count, beside `coverage`.
+pub const UNREAD_KEY: &str = "unread";
+
 pub const CHECK_FAILED_TITLE: &str = "Check did not complete";
 pub const CHECK_FAILED_DETAIL: &str =
     "This check failed to produce an answer; review this area by hand.";

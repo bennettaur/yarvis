@@ -17,7 +17,9 @@ use super::service::{
     PR_READY, ReviewDeps, ReviewResult, ReviewWorkspacePr, get_review_pr, review_diff_facts,
     safe_message,
 };
-use super::verification::report::{Report, ReportAudit, cross_check};
+use super::verification::report::{
+    CHECK_FAILED_TITLE, Report, ReportAudit, UNREAD_KEY, cross_check,
+};
 use super::verification::run::VerificationDeps;
 use super::verification::second_opinion::{
     FirstPass, JudgedRun, RanOn, attach_opinions, is_judged,
@@ -172,6 +174,11 @@ pub struct ChecklistRun {
     pub cost_usd: Option<f64>,
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
+    /// Why its answer covers only part of the change, when it does. Absent on
+    /// a run from before a check's own unread files were counted, unless a
+    /// reading group failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -324,6 +331,7 @@ pub async fn verification_checklist(
             cost_usd: row.cost_usd,
             started_at: row.started_at,
             finished_at: row.finished_at,
+            incomplete: None,
         }
     };
 
@@ -344,7 +352,10 @@ pub async fn verification_checklist(
         }
         let result = results.get(&section).map(|(row, report)| {
             answers.push(SectionAnswer::of(section, row, report));
-            to_run(row)
+            ChecklistRun {
+                incomplete: incomplete(report, section),
+                ..to_run(row)
+            }
         });
         items.push(ChecklistItem {
             section,
@@ -557,6 +568,24 @@ async fn newest_answers<'a>(
             };
             loaded.insert(id, report);
         }
+    }
+}
+
+/// What a check's stored answer leaves out: files it was given and didn't
+/// read, or a reading group whose process failed.
+fn incomplete(report: &Report, section: ReportSection) -> Option<String> {
+    let list = |value: Option<&Value>| value.and_then(Value::as_array).cloned().unwrap_or_default();
+    let unread = list(report.get(UNREAD_KEY)).len();
+    let answer = report.get(section.as_str());
+    let failed = ["findings", "concerns"]
+        .iter()
+        .flat_map(|key| list(answer.and_then(|a| a.get(key))))
+        .any(|f| f.get("title").and_then(Value::as_str) == Some(CHECK_FAILED_TITLE));
+    match (unread, failed) {
+        (0, false) => None,
+        (0, true) => Some("part of it failed".into()),
+        (1, _) => Some("1 changed file not read".into()),
+        (n, _) => Some(format!("{n} changed files not read")),
     }
 }
 

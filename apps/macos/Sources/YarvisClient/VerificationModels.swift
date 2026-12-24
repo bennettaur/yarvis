@@ -331,6 +331,8 @@ public struct ChecklistRun: Codable, Sendable, Equatable {
     public var costUsd: Double?
     public var startedAt: String
     public var finishedAt: String?
+    /// Why its answer covers only part of the change, on a result where it does.
+    public var incomplete: String?
 }
 
 public struct ChecklistItem: Codable, Sendable, Equatable {

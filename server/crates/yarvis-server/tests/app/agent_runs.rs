@@ -676,6 +676,7 @@ fn fan_out_options(cwd: &Path, parts: Vec<RunPart>) -> FanOutRunOptions {
         },
         parts,
         part_schema: OutputSpec::of::<Count>(),
+        follow_up: None,
         combine: counts_combine(),
         output: OutputSpec::of::<Counts>(),
         finish_output: None,
@@ -889,6 +890,97 @@ mod a_fan_out_run {
             processes(api.db(), id).await.is_empty()
         })
         .await;
+    }
+
+    /// A part that answers 1, and passes named "again" that run `again`.
+    async fn followed_up(again: String, timeout: Duration) -> (Value, Vec<Vec<String>>, Vec<bool>) {
+        let api = Api::new().await;
+        let (_d, dir) = temp_dir("yarvis-agent-runs-");
+        let first = dir.join("fan-first.jsonl");
+        std::fs::write(
+            &first,
+            lines(&[
+                read_line("toolu_one", "/work/one.txt"),
+                result_line(json!({ "structured_output": { "count": 1 } })),
+            ]),
+        )
+        .unwrap();
+        let program = parts_fake(
+            &dir,
+            "fan-follow",
+            &[
+                ("again", again),
+                ("first", format!("cat \"{}\"", first.display())),
+            ],
+        );
+        let asked: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+        let fell_back: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let (seen, flags) = (asked.clone(), fell_back.clone());
+        let mut options = fan_out_options(&dir, vec![part("first")]);
+        options.timeout = timeout;
+        options.follow_up = Some(Arc::new(move |index, pass, reads| {
+            assert_eq!((index, pass), (0, seen.lock().unwrap().len()));
+            seen.lock()
+                .unwrap()
+                .push(reads.iter().map(|r| r.path.clone()).collect());
+            Some(part("again"))
+        }));
+        options.combine = Box::new(move |answers, fell_back| {
+            *flags.lock().unwrap() = fell_back;
+            counts_combine()(answers, vec![])
+        });
+        let handle = start_claude_fan_out_run(&api.state, options, deps(&program))
+            .await
+            .unwrap();
+        let outcome = handle.done.await.unwrap();
+        assert_eq!(
+            outcome.status,
+            AgentRunFinalStatus::Succeeded,
+            "{outcome:?}"
+        );
+        let asked = asked.lock().unwrap().clone();
+        let fell_back = fell_back.lock().unwrap().clone();
+        (outcome.output.unwrap(), asked, fell_back)
+    }
+
+    #[tokio::test]
+    async fn runs_the_passes_a_follow_up_asks_for_twice_at_most_and_combines_their_answers() {
+        let (_d, dir) = temp_dir("yarvis-agent-runs-");
+        let again = dir.join("fan-again.jsonl");
+        std::fs::write(
+            &again,
+            lines(&[
+                read_line("toolu_two", "/work/two.txt"),
+                result_line(json!({ "structured_output": { "count": 2 } })),
+            ]),
+        )
+        .unwrap();
+        let run = format!("cat \"{}\"", again.display());
+        let (output, asked, fell_back) = followed_up(run, Duration::from_secs(10)).await;
+        assert_eq!(output, json!({ "counts": [1, 2, 2] }));
+        // Each pass is asked about with every read so far.
+        assert_eq!(
+            asked,
+            [
+                vec!["/work/one.txt"],
+                vec!["/work/one.txt", "/work/two.txt"]
+            ]
+        );
+        assert_eq!(fell_back, [false, false, false]);
+    }
+
+    #[tokio::test]
+    async fn keeps_a_parts_answer_when_its_follow_up_fails() {
+        let (output, asked, _) =
+            followed_up("echo broken >&2; exit 1".into(), Duration::from_secs(10)).await;
+        assert_eq!(output, json!({ "counts": [1] }));
+        assert_eq!(asked.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stops_a_slow_follow_up_in_time_to_keep_the_parts_answer() {
+        let (output, _, _) = followed_up("sleep 30".into(), Duration::from_secs(4)).await;
+        assert_eq!(output, json!({ "counts": [1] }));
     }
 
     #[tokio::test]

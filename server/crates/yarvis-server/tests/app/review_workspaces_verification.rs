@@ -1393,6 +1393,42 @@ async fn starts_one_run_per_section_for_concurrent_requests_and_serves_it_agains
     v.finish().await;
 }
 
+#[tokio::test]
+async fn asks_a_check_again_for_the_patches_it_skipped_and_says_when_some_stay_unread() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.release();
+    // The fake only ever opens a.ts's patch, however often it is asked.
+    v.verify_sections(&ws, &pr, &["tests", "summary"]).await;
+    v.wait_for_result(&ws, &pr, "tests").await;
+    v.wait_for_result(&ws, &pr, "summary").await;
+
+    let list = v.checklist(&ws, &pr).await;
+    // Not the binary, which has no patch, nor the rename, which has nothing to read.
+    assert_eq!(
+        item(&list, "tests")["result"]["incomplete"],
+        "4 changed files not read"
+    );
+    // The summary isn't given every patch, so it owes none.
+    assert_eq!(item(&list, "summary")["result"].get("incomplete"), None);
+
+    let run_id = item(&list, "tests")["result"]["id"].as_str().unwrap();
+    let events: Value = sqlx::query_scalar("SELECT events FROM agent_runs WHERE id = $1::uuid")
+        .bind(run_id)
+        .fetch_one(v.env.api.db())
+        .await
+        .unwrap();
+    let asked = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["message"].as_str())
+        .filter(|m| m.starts_with("Following up: group 1, "))
+        .count();
+    assert_eq!(asked, 2);
+    v.finish().await;
+}
+
 // Tickets
 
 #[tokio::test]

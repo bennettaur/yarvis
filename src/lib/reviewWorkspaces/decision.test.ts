@@ -171,6 +171,21 @@ describe("the suggested decision", () => {
     expect(whereToLook(withIdeas).map((p) => p.path)).not.toContain("src/screen.ts");
   });
 
+  it("won't suggest approving on a check that covered only part of the change", () => {
+    const partial = items().map((i) =>
+      i.section === "bugs" || i.section === "improvements"
+        ? { ...i, result: { ...run(true), incomplete: "3 changed files not read" } }
+        : i,
+    );
+    expect(assessReview(clean, green, partial)).toEqual({
+      suggestion: "review_deeper",
+      blockers: [],
+      // Improvements are follow-ups, so a partial one isn't waited on.
+      concerns: ["bugs is incomplete: 3 changed files not read"],
+      notRun: [],
+    });
+  });
+
   it("puts a finding on a file the PR doesn't change into the summary, not on a line", () => {
     const report: VerificationReport = {
       ...clean,

@@ -33,7 +33,7 @@ use yarvis_agent_cli::stream_json::FileRead;
 
 use crate::features::agent_runs::service::RunActivity;
 use crate::features::review_workspaces::patch_files::{
-    PATCH_LIMITS, PatchIndexEntry, SKIM_LINES, size_text,
+    GroupItem, PATCH_LIMITS, PatchIndexEntry, SKIM_LINES, size_text,
 };
 
 /// Lines a Read returns when it gives no `limit`: Claude Code's default.
@@ -226,6 +226,48 @@ fn keys_of(entry: &PatchIndexEntry, at: Where<'_>) -> Keys {
     }
 }
 
+/// Whether the head file, as read, shows everything the change did: only when
+/// it removes nothing and every head line of its hunks was read.
+fn head_shows_change(entry: &PatchIndexEntry, head_reads: Option<&Vec<Range>>) -> bool {
+    let mut hunks = entry.hunks.iter().filter(|h| h.count > 0).peekable();
+    entry.deletions == 0
+        && hunks.peek().is_some()
+        && hunks.all(|h| {
+            let start = h.start as i64;
+            let end = start + h.count as i64 - 1;
+            covers(head_reads, Range { start, end })
+        })
+}
+
+/// The patches, or line ranges, of a reading group that `reads` left unread
+/// though a Read can show them: what is worth asking an agent for again. A
+/// line too long to show whole counts as read once its page was.
+pub fn unread_items(
+    items: &[GroupItem],
+    entries: &[PatchIndexEntry],
+    reads: &[FileRead],
+    at: Where<'_>,
+) -> Vec<GroupItem> {
+    let reads = read_map(reads, at.cwd);
+    let ranges = |key: &Option<String>| key.as_ref().and_then(|k| reads.ranges.get(k));
+    let unread = |item: &&GroupItem| {
+        let Some(entry) = entries.iter().find(|e| e.path == item.path) else {
+            return false;
+        };
+        // A rename or mode change: the index says all of it.
+        if entry.hunks.is_empty() && !entry.truncated {
+            return false;
+        }
+        let keys = keys_of(entry, at);
+        let asked = Range {
+            start: item.from as i64,
+            end: item.to as i64,
+        };
+        !covers(ranges(&keys.patch), asked) && !head_shows_change(entry, ranges(&keys.head))
+    };
+    items.iter().filter(unread).cloned().collect()
+}
+
 /// Whether `reads` examined `entry`, by the rules in the module comment.
 fn judge(entry: &PatchIndexEntry, reads: &ReadMap, at: Where<'_>) -> Verdict {
     let keys = keys_of(entry, at);
@@ -268,19 +310,7 @@ fn judge(entry: &PatchIndexEntry, reads: &ReadMap, at: Where<'_>) -> Verdict {
         };
     }
     // The head file shows everything a change that removes nothing did.
-    let head_ranges: Vec<Range> = entry
-        .hunks
-        .iter()
-        .filter(|h| h.count > 0)
-        .map(|h| Range {
-            start: h.start as i64,
-            end: (h.start + h.count) as i64 - 1,
-        })
-        .collect();
-    let head_covered = entry.deletions == 0
-        && !head_ranges.is_empty()
-        && head_ranges.iter().all(|r| covers(head_reads, *r));
-    if head_covered && entry.long_lines == 0 {
+    if head_shows_change(entry, head_reads) && entry.long_lines == 0 {
         return Verdict::Examined;
     }
     if entry.truncated {
@@ -703,6 +733,46 @@ mod tests {
         assert_eq!(
             result.touched.into_iter().collect::<Vec<_>>(),
             ["src/a.ts", "src/c.ts", "src/new.ts"]
+        );
+    }
+
+    #[test]
+    fn asks_again_only_for_the_given_ranges_a_read_could_show_and_didnt() {
+        let fx = Fixture::new();
+        let ctx = fx.ctx();
+        let index = [
+            fx.entry("src/read.ts", |_| {}),
+            fx.entry("src/skipped.ts", |_| {}),
+            fx.entry("src/renamed.ts", |e| e.hunks = vec![]),
+            fx.entry("src/long.ts", |e| e.long_lines = 1),
+            fx.entry("src/huge.ts", |_| {}),
+        ];
+        let item = |path: &str, from: usize, to: usize| GroupItem {
+            path: path.into(),
+            patch_file: format!("patches/{path}.diff"),
+            from,
+            to,
+            whole: to == 1200,
+        };
+        let group = [
+            item("src/read.ts", 1, 1200),
+            item("src/skipped.ts", 1, 1200),
+            item("src/renamed.ts", 1, 1200),
+            item("src/long.ts", 1, 1200),
+            // Another agent has the rest of it.
+            item("src/huge.ts", 1, 600),
+        ];
+        let patch = |path: &str| format!("{ctx}/patches/{path}.diff");
+        let reads = [
+            fx.read(json!({ "file_path": patch("src/read.ts") })).1,
+            fx.read(json!({ "file_path": patch("src/long.ts") })).1,
+            fx.read(json!({ "file_path": patch("src/huge.ts"), "limit": 600 }))
+                .1,
+        ];
+        let activity = fx.activity(&reads);
+        assert_eq!(
+            unread_items(&group, &index, &activity.reads, fx.at()),
+            [item("src/skipped.ts", 1, 1200)]
         );
     }
 
