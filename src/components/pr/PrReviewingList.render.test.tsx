@@ -43,17 +43,27 @@ const listProps = {
   isStarred: () => false,
   onToggleStar: () => {},
   onReview: () => {},
+  onMenu: () => {},
+  selectedKey: null,
+  collapsedRepos: { collapsed: new Set<string>(), toggle: () => {} },
+};
+
+const hostProps = {
+  filter: "",
+  open: { inProgress: true, complete: false },
+  onOpenChange: () => {},
+  listProps,
 };
 
 describe("PrReviewingList", () => {
-  it("shows both halves with their counts, and starts Complete collapsed", async () => {
+  it("shows both halves with their counts, and folds the one the host has folded", async () => {
     const html = await renderToHtml(
       createElement(PrReviewingList, {
         list: {
           inProgress: [involvement(1)],
           complete: [involvement(2, { merged: true }), involvement(3, { state: "closed" })],
         },
-        listProps,
+        ...hostProps,
       }),
     );
     expect(html).toContain("In progress");
@@ -77,12 +87,25 @@ describe("PrReviewingList", () => {
             involvement(4, { myReviewStates: ["approved"] }),
           ],
         },
-        listProps,
+        ...hostProps,
       }),
     );
     expect(html).toContain("you commented");
     expect(html).toContain("you requested changes");
     expect(html).toContain("merged");
     expect(html).toContain("you approved");
+  });
+
+  it("narrows both halves to the page's filter", async () => {
+    const html = await renderToHtml(
+      createElement(PrReviewingList, {
+        list: { inProgress: [involvement(1), involvement(2)], complete: [involvement(3)] },
+        ...hostProps,
+        filter: "#2",
+      }),
+    );
+    expect(html).toContain("PR 2");
+    expect(html).not.toContain("PR 1");
+    expect(html).not.toContain("PR 3");
   });
 });

@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { filterPrs } from "../../lib/pr/pageNav";
 import type { PrInvolvement, PrSummary, ReviewingList } from "../../lib/pr/types";
 import PrGroupedList, { type PrListProps, type PrRowNote } from "./PrGroupedList";
 
@@ -25,21 +26,38 @@ function noteLookup(items: PrInvolvement[]): PrRowNote {
   return (pr: PrSummary) => byUrl.get(pr.url) ?? null;
 }
 
+/** Which halves are unfolded. Held by the host, whose arrow keys skip a folded one. */
+export interface ReviewingOpen {
+  inProgress: boolean;
+  complete: boolean;
+}
+
 function Half({
   title,
   items,
-  defaultOpen,
+  filter,
+  open,
+  onOpenChange,
   listProps,
 }: {
   title: string;
   items: PrInvolvement[];
-  defaultOpen: boolean;
+  filter: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   listProps: PrListProps;
 }) {
-  const summaries = useMemo(() => items.map((item) => item.summary), [items]);
+  const summaries = useMemo(
+    () =>
+      filterPrs(
+        items.map((item) => item.summary),
+        filter,
+      ),
+    [items, filter],
+  );
   const note = useMemo(() => noteLookup(items), [items]);
   return (
-    <details open={defaultOpen} className="group">
+    <details open={open} onToggle={(e) => onOpenChange(e.currentTarget.open)} className="group">
       <summary className="mb-3 flex cursor-pointer items-center gap-2 text-sm font-medium uppercase tracking-wide text-zinc-500">
         <span className="text-zinc-600 transition-transform group-open:rotate-90">▶</span>
         {title}
@@ -52,15 +70,36 @@ function Half({
 
 export default function PrReviewingList({
   list,
+  filter,
+  open,
+  onOpenChange,
   listProps,
 }: {
   list: ReviewingList;
+  /** The page's filter box; see `filterPrs`. */
+  filter: string;
+  open: ReviewingOpen;
+  onOpenChange: (change: Partial<ReviewingOpen>) => void;
   listProps: PrListProps;
 }) {
   return (
     <div className="space-y-5">
-      <Half title="In progress" items={list.inProgress} defaultOpen={true} listProps={listProps} />
-      <Half title="Complete" items={list.complete} defaultOpen={false} listProps={listProps} />
+      <Half
+        title="In progress"
+        items={list.inProgress}
+        filter={filter}
+        open={open.inProgress}
+        onOpenChange={(inProgress) => onOpenChange({ inProgress })}
+        listProps={listProps}
+      />
+      <Half
+        title="Complete"
+        items={list.complete}
+        filter={filter}
+        open={open.complete}
+        onOpenChange={(complete) => onOpenChange({ complete })}
+        listProps={listProps}
+      />
     </div>
   );
 }

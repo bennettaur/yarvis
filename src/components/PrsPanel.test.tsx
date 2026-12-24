@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { flushSync } from "react-dom";
 import type { PrsPlace } from "../lib/pr/panelState";
 import { clearResourceCache } from "../lib/resourceCache";
 import { firstPaintOf, mountForInteraction, renderToHtml, typeInto, waitFor } from "../test/render";
@@ -19,6 +20,9 @@ const MY_PR = {
   createdAt: "2026-06-01T09:00:00.000Z",
   updatedAt: "2026-06-01T09:00:00.000Z",
 };
+
+/** What GitHub's searches answer with, saved filters aside. */
+let myPrs = [MY_PR];
 
 const REVIEWING_PR = { ...MY_PR, number: 9, title: "Drop the legacy shim" };
 const REVIEWED_PR = { ...MY_PR, number: 11, title: "Retire the old parser" };
@@ -134,7 +138,7 @@ stubSidecarApi({
         const reply = await (q === FILTER_QUERY ? filterSearchReply : otherSearchReply)();
         return reply instanceof Response ? reply : json(reply);
       }
-      return json([MY_PR]);
+      return json(myPrs);
     }
     if (path === "/api/github/config")
       return json({ reviewQuery: "is:open", reviewingLookbackDays: 7 });
@@ -668,6 +672,128 @@ describe("PrsPanel saved filters", () => {
     chip("Add")?.click();
 
     await waitFor(() => text().includes("name already taken"), "the failure");
+  });
+});
+
+describe("PrsPanel keyboard, filter and row menu", () => {
+  let mounted: { host: HTMLElement; unmount: () => void } | null = null;
+  const OTHER = {
+    ...MY_PR,
+    number: 8,
+    title: "Older one",
+    url: "https://github.com/octo/repo/pull/8",
+    createdAt: "2026-05-01T09:00:00.000Z",
+  };
+
+  beforeEach(async () => {
+    localStorage.clear();
+    holdResponses = null;
+    githubViewerReply = null;
+    failing = null;
+    clearResourceCache();
+    myPrs = [MY_PR, OTHER];
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+  });
+  afterEach(() => {
+    mounted?.unmount();
+    myPrs = [MY_PR];
+  });
+
+  const text = () => mounted?.host.textContent ?? "";
+  const rows = () => [...(mounted?.host.querySelectorAll<HTMLElement>("[data-pr-key]") ?? [])];
+  const pickedRow = () => rows().find((r) => r.getAttribute("aria-current") === "true");
+  const press = (
+    key: string,
+    target: EventTarget = document.body,
+    init: KeyboardEventInit = {},
+  ) => {
+    // Runs the effects of what was just rendered, which attach the listeners.
+    flushSync(() => {});
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
+    );
+  };
+  const filterBox = () => {
+    const box = mounted?.host.querySelector<HTMLInputElement>('input[placeholder^="Filter by"]');
+    if (!box) throw new Error("filter box missing");
+    return box;
+  };
+
+  it("moves the pick with the arrows, opens it with Enter, and comes back to it with Esc", async () => {
+    press("ArrowDown");
+    await waitFor(() => pickedRow()?.textContent?.includes(MY_PR.title) === true, "first row");
+    press("ArrowDown");
+    await waitFor(() => pickedRow()?.textContent?.includes(OTHER.title) === true, "second row");
+
+    press("Enter");
+    await waitFor(() => !text().includes(LIST_NAV), "the detail");
+    press("Escape");
+    await waitFor(() => text().includes(LIST_NAV), "the list");
+
+    expect(pickedRow()?.textContent).toContain(OTHER.title);
+  });
+
+  it("leaves the arrows alone in a field or with a modifier held", async () => {
+    press("ArrowDown", filterBox());
+    press("ArrowDown", document.body, { metaKey: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(pickedRow()).toBeUndefined();
+  });
+
+  it("narrows the list, and Enter in the box picks the first match", async () => {
+    typeInto(filterBox(), "#8");
+    await waitFor(() => rows().length === 1, "one row");
+    expect(rows()[0]?.textContent).toContain(OTHER.title);
+
+    press("Enter", filterBox());
+    await waitFor(() => pickedRow() !== undefined, "the pick");
+    press("Enter", document.activeElement ?? document.body);
+    await waitFor(() => !text().includes(LIST_NAV), "the detail");
+  });
+
+  it("opens a row's menu on a right click, and Esc closes only the menu", async () => {
+    rows()[0]?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    const items = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((i) => i.textContent);
+    await waitFor(() => items().length > 0, "the menu");
+    expect(items()).toEqual([
+      "Open",
+      "Open externally",
+      "Copy link",
+      "Unstar",
+      "Open in review workspace",
+    ]);
+
+    press("ArrowDown", document.activeElement ?? document.body);
+    expect(document.activeElement?.textContent).toBe("Open externally");
+    expect(pickedRow()).toBeUndefined();
+
+    press("Escape", document.activeElement ?? document.body);
+    await waitFor(() => items().length === 0, "the menu to close");
+    expect(text()).toContain(LIST_NAV);
+  });
+
+  it("says why a row's action failed", async () => {
+    failing = /review-workspaces/;
+    rows()[0]?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    const item = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (i) => i.textContent === "Open in review workspace",
+      );
+    await waitFor(() => item() !== undefined, "the menu");
+    item()?.click();
+    await waitFor(() => text().includes("boom"), "the failure");
+  });
+
+  it("ignores the keys as a widget until focus is inside it", async () => {
+    mounted?.unmount();
+    mounted = await mountForInteraction(<PrsPanel />);
+    press("ArrowDown");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(pickedRow()).toBeUndefined();
+
+    press("ArrowDown", rows()[0]);
+    await waitFor(() => pickedRow() !== undefined, "the pick");
   });
 });
 

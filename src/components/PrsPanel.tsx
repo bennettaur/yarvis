@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SidecarError } from "../lib/api";
+import { clipboardSafeUrl, writeClipboard } from "../lib/clipboard";
 import { useOmniChatContext } from "../lib/omniChatContext";
 import { addStar, removeStar } from "../lib/pr/api";
 import {
@@ -23,6 +24,7 @@ import {
   ghStars,
   ghViewer,
 } from "../lib/pr/github";
+import { filterPrs, stepSelection } from "../lib/pr/pageNav";
 import { defaultPrsPlace, type PrsTabKey, readPrsPlace, writePrsPlace } from "../lib/pr/panelState";
 import { refDisplayRepo, refKey, refNumber } from "../lib/pr/ref";
 import type { AzFilter, GhFilter, Provider, PrSummary, ReviewingList } from "../lib/pr/types";
@@ -32,13 +34,17 @@ import {
   PROVIDER_FRESHNESS,
   useCachedResource,
 } from "../lib/resourceCache";
+import { openInReviewWorkspace } from "../lib/reviewWorkspaces/open";
+import { openExternal } from "../lib/url";
 import DeleteFilterButton from "./DeleteFilterButton";
 import PrDetailView from "./PrDetailView";
 import MergeQueueSection from "./pr/MergeQueueSection";
-import PrGroupedList from "./pr/PrGroupedList";
+import PrGroupedList, { useCollapsedRepos, visiblePrOrder } from "./pr/PrGroupedList";
 import PrLocator from "./pr/PrLocator";
 import PrRecentlyViewed from "./pr/PrRecentlyViewed";
-import PrReviewingList from "./pr/PrReviewingList";
+import PrReviewingList, { type ReviewingOpen } from "./pr/PrReviewingList";
+import PrRowMenu from "./pr/PrRowMenu";
+import { usePageKeys } from "./pr/usePageKeys";
 import RefreshingIndicator from "./RefreshingIndicator";
 
 const GH_MY = "is:open is:pr author:@me";
@@ -151,6 +157,9 @@ async function loadProviderLists(provider: Provider): Promise<ProviderLists> {
   };
 }
 
+/** What Enter already does something on, so it isn't taken to open the picked row. */
+const PRESSABLE = "a, button, summary, input";
+
 const filterChipClass = (active: boolean) =>
   active ? "font-medium text-sky-400" : "hover:text-zinc-100";
 
@@ -210,6 +219,26 @@ export default function PrsPanel({
     project: string;
   }>({ name: "", scope: "mine", project: "" });
   const [selected, setSelected] = useState<PrSummary | null>(restoredPlace.selected);
+  const [listFilter, setListFilter] = useState("");
+  // The row the arrow keys move and Enter opens, by `refKey`. Set to the PR
+  // last opened, so Back lands on it.
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [reviewingOpen, setReviewingOpen] = useState<ReviewingOpen>({
+    inProgress: true,
+    complete: false,
+  });
+  const collapsedRepos = useCollapsedRepos();
+  const [rowMenu, setRowMenu] = useState<{ pr: PrSummary; x: number; y: number } | null>(null);
+  // A row's star, copy or review workspace action that failed.
+  const [actionError, setActionError] = useState<string | null>(null);
+  const listRoot = useRef<HTMLDivElement>(null);
+
+  const closeRowMenu = useCallback(() => setRowMenu(null), []);
+
+  const openPr = useCallback((pr: PrSummary) => {
+    setSelectedKey(refKey(pr.ref));
+    setSelected(pr);
+  }, []);
 
   /**
    * Which providers have working credentials. Each probe is its own resource, so
@@ -311,9 +340,9 @@ export default function PrsPanel({
   useEffect(() => {
     if (!requestedPr) return;
     setProvider(requestedPr.ref.provider);
-    setSelected(requestedPr);
+    openPr(requestedPr);
     onRequestConsumed?.();
-  }, [requestedPr, onRequestConsumed]);
+  }, [requestedPr, onRequestConsumed, openPr]);
 
   const clearFilter = useCallback(() => {
     filterRun.current++;
@@ -350,9 +379,9 @@ export default function PrsPanel({
         setProvider(pr.ref.provider);
         setFilterResults(null);
       }
-      setSelected(pr);
+      openPr(pr);
     },
-    [availableProviders, provider],
+    [availableProviders, provider, openPr],
   );
 
   // Once probing is done, if the user is sitting on a provider that turned out
@@ -396,6 +425,20 @@ export default function PrsPanel({
       await starsRes.refresh();
     },
     [starsRes.refresh],
+  );
+
+  const runRowAction = useCallback(async (action: () => Promise<void>) => {
+    try {
+      await action();
+      setActionError(null);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  const toggleStarFromList = useCallback(
+    (pr: PrSummary, starred: boolean) => void runRowAction(() => onToggleStar(pr, starred)),
+    [runRowAction, onToggleStar],
   );
 
   const isStarred = useCallback((pr: PrSummary) => starredKeys.has(refKey(pr.ref)), [starredKeys]);
@@ -460,6 +503,81 @@ export default function PrsPanel({
     }
   }, [newAzFilter, listsRes.refresh, runAzFilter]);
 
+  const shownMine = useMemo(() => filterPrs(mine, listFilter), [mine, listFilter]);
+  const shownReview = useMemo(() => filterPrs(review, listFilter), [review, listFilter]);
+  const shownResults = useMemo(
+    () => filterResults && filterPrs(filterResults, listFilter),
+    [filterResults, listFilter],
+  );
+  const { collapsed } = collapsedRepos;
+
+  /** The rows on the showing tab, top to bottom, as the arrow keys walk them. */
+  const visibleRows = useMemo(() => {
+    const lists: PrSummary[][] = [];
+    if (activeTab === "mine") lists.push(shownMine);
+    else if (activeTab === "review") lists.push(shownReview);
+    else if (activeTab === "filters") {
+      if (shownResults && !filterLoading && !filterError) lists.push(shownResults);
+    } else if (reviewing) {
+      const half = (items: ReviewingList["complete"]) =>
+        filterPrs(
+          items.map((item) => item.summary),
+          listFilter,
+        );
+      if (reviewingOpen.inProgress) lists.push(half(reviewing.inProgress));
+      if (reviewingOpen.complete) lists.push(half(reviewing.complete));
+    }
+    return lists.flatMap((prs) => visiblePrOrder(prs, collapsed));
+  }, [
+    activeTab,
+    shownMine,
+    shownReview,
+    shownResults,
+    filterLoading,
+    filterError,
+    reviewing,
+    reviewingOpen,
+    listFilter,
+    collapsed,
+  ]);
+
+  const moveSelection = (delta: number) =>
+    setSelectedKey(
+      stepSelection(
+        visibleRows.map((pr) => refKey(pr.ref)),
+        selectedKey,
+        delta,
+      ),
+    );
+
+  usePageKeys(listRoot, persistPlace, (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (visibleRows.length === 0) return false;
+      moveSelection(e.key === "ArrowDown" ? 1 : -1);
+      // Takes focus off a button, which would keep Enter for itself.
+      listRoot.current?.focus({ preventScroll: true });
+      return true;
+    }
+    if (e.key !== "Enter" || (e.target as Element | null)?.closest?.(PRESSABLE)) return false;
+    const pr = visibleRows.find((row) => refKey(row.ref) === selectedKey);
+    if (!pr) return false;
+    openPr(pr);
+    return true;
+  });
+
+  const listShowing = selected === null;
+  const listWasShowing = useRef(listShowing);
+  useEffect(() => {
+    const cameBack = listShowing && !listWasShowing.current;
+    listWasShowing.current = listShowing;
+    const list = listRoot.current;
+    if (!listShowing || !list) return;
+    if (cameBack && document.activeElement === document.body) list.focus({ preventScroll: true });
+    [...list.querySelectorAll("[data-pr-key]")]
+      .find((row) => row.getAttribute("data-pr-key") === selectedKey)
+      ?.scrollIntoView({ block: cameBack ? "center" : "nearest" });
+  }, [listShowing, selectedKey]);
+
   const visibleProviders = useMemo(
     () => PROVIDERS.filter((p) => availableProviders.has(p.key)),
     [availableProviders],
@@ -509,28 +627,53 @@ export default function PrsPanel({
         pr={selected}
         onBack={() => setSelected(null)}
         recordView={selected !== restoredPlace.selected}
+        wholePage={persistPlace}
         starred={isStarred(selected)}
         onToggleStar={onToggleStar}
       />
     );
   }
 
-  const listProps = { isStarred, onToggleStar, onReview: setSelected };
+  const listProps = {
+    isStarred,
+    onToggleStar: toggleStarFromList,
+    onReview: openPr,
+    onMenu: (pr: PrSummary, x: number, y: number) => setRowMenu({ pr, x, y }),
+    selectedKey,
+    collapsedRepos,
+  };
+
+  const rowMenuItems = (pr: PrSummary) => {
+    const link = clipboardSafeUrl(pr.url);
+    const starred = isStarred(pr);
+    return [
+      { label: "Open", onSelect: () => openPr(pr) },
+      { label: "Open externally", onSelect: () => void openExternal(pr.url) },
+      ...(link
+        ? [{ label: "Copy link", onSelect: () => void runRowAction(() => writeClipboard(link)) }]
+        : []),
+      { label: starred ? "Unstar" : "Star", onSelect: () => toggleStarFromList(pr, starred) },
+      {
+        label: "Open in review workspace",
+        onSelect: () => void runRowAction(() => openInReviewWorkspace(pr.ref, pr.title)),
+      },
+    ];
+  };
 
   const filterPanel = filterError ? (
     <p className="text-sm text-red-400">{filterError}</p>
   ) : filterLoading ? (
     <p className="text-sm text-zinc-600">Searching…</p>
-  ) : filterResults === null ? (
+  ) : filterResults === null || shownResults === null ? (
     <p className="text-sm text-zinc-600">Pick a filter to list its PRs.</p>
   ) : filterResults.length === 0 ? (
     <p className="text-sm text-zinc-600">No PRs match this filter.</p>
   ) : (
-    <PrGroupedList prs={filterResults} {...listProps} />
+    <PrGroupedList prs={shownResults} {...listProps} />
   );
 
   return (
-    <div className="h-full overflow-y-auto p-6">
+    <div ref={listRoot} tabIndex={-1} className="h-full overflow-y-auto p-6 outline-none">
       <div className="space-y-5">
         <div className="flex items-center justify-between gap-3">
           {providerToggle}
@@ -565,15 +708,39 @@ export default function PrsPanel({
           })}
         </nav>
 
-        {activeTab === "mine" && provider === "github" && listsReady && (
-          <MergeQueueSection onReview={setSelected} onMerged={() => void listsRes.refresh()} />
+        {(activeTab !== "filters" || filterResults !== null) && (
+          <input
+            value={listFilter}
+            placeholder="Filter by title, repo, author or #number"
+            aria-label="Filter by title, repo, author or #number"
+            title="Narrow the list. ↑ and ↓ pick a PR, Enter opens it."
+            onChange={(e) => setListFilter(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              // Hands the keys to the list, on the first match when none is picked.
+              e.preventDefault();
+              if (!visibleRows.some((pr) => refKey(pr.ref) === selectedKey)) moveSelection(1);
+              listRoot.current?.focus({ preventScroll: true });
+            }}
+            className="w-full max-w-sm rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm"
+          />
         )}
-        {activeTab === "mine" && <PrGroupedList prs={mine} {...listProps} />}
-        {activeTab === "review" && <PrGroupedList prs={review} {...listProps} />}
+
+        {activeTab === "mine" && provider === "github" && listsReady && (
+          <MergeQueueSection onReview={openPr} onMerged={() => void listsRes.refresh()} />
+        )}
+        {activeTab === "mine" && <PrGroupedList prs={shownMine} {...listProps} />}
+        {activeTab === "review" && <PrGroupedList prs={shownReview} {...listProps} />}
 
         {activeTab === "reviewing" &&
           (reviewing ? (
-            <PrReviewingList list={reviewing} listProps={listProps} />
+            <PrReviewingList
+              list={reviewing}
+              filter={listFilter}
+              open={reviewingOpen}
+              onOpenChange={(change) => setReviewingOpen((open) => ({ ...open, ...change }))}
+              listProps={listProps}
+            />
           ) : (
             <p className="text-sm text-zinc-600">
               {reviewingRes.loading ? "Loading…" : "Nothing to show."}
@@ -698,7 +865,16 @@ export default function PrsPanel({
         )}
 
         {error && <p className="text-sm text-red-400">{error}</p>}
+        {actionError && <p className="text-sm text-red-400">{actionError}</p>}
       </div>
+      {rowMenu && (
+        <PrRowMenu
+          x={rowMenu.x}
+          y={rowMenu.y}
+          items={rowMenuItems(rowMenu.pr)}
+          onClose={closeRowMenu}
+        />
+      )}
     </div>
   );
 }
