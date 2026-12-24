@@ -109,7 +109,7 @@ final class PrsDetailModel: PrProviderSource {
     var newCommitsText: String? {
         diffCommit.newCommitsText(shown: detail.value?.headSha, provider: ref.prProvider)
     }
-    var loadLatestLabel: String { diffCommit.head == nil ? "Reload the diff" : "Load new commits" }
+    var loadLatestLabel: String? { diffCommit.loadLabel }
     /// Whether the checks and reviews on screen are for newer commits than the diff.
     var detailIsNewer: Bool { diffCommit.differs(from: detail.value?.headSha) }
 

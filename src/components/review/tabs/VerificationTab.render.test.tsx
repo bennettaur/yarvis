@@ -734,6 +734,19 @@ describe("findingPoster", () => {
     expect(posted).toEqual([{ comment: { path: "src/cache.ts", line: 12, body: quoted }, seen }]);
   });
 
+  it("refuses while the PR is still being cloned", async () => {
+    let posts = 0;
+    stubPrApi({
+      postPrComment: async () => {
+        posts++;
+        return { ok: true };
+      },
+    });
+    const poster = findingPoster(pr.ref, { headSha: null }, null);
+    await expect(poster.toPr(finding, "Tests")).rejects.toThrow("still being fetched");
+    expect(posts).toBe(0);
+  });
+
   it("passes on where GitHub put the comment", async () => {
     stubPrApi({ postPrComment: async () => ({ ok: true, placement: "file" }) });
     expect(await findingPoster(pr.ref, seen, null).toPr(finding, "Tests")).toBe("file");

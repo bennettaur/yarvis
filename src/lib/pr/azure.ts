@@ -115,10 +115,15 @@ export async function azPrSummary(ref: PrRef): Promise<PrSummary> {
 
 export const azPrStatus = (ref: PrRef) => get<PrStatus>(refApiPath(ref));
 export const azPrDetail = (ref: PrRef) => get<PrDetail>(`${refApiPath(ref)}/detail`);
+export const OUTDATED_SERVER =
+  "This Yarvis server is too old to say which commit an Azure DevOps diff is of. Update the server to approve or comment.";
+
 /** A server older than `withHead` answers with the bare list, which names no commit. */
 export const azPrFiles = async (ref: PrRef): Promise<PrFileSet> => {
   const answer = await get<PrFileSet | PrFile[]>(`${refApiPath(ref)}/files?withHead=true`);
-  return Array.isArray(answer) ? { headSha: null, files: answer, incomplete: false } : answer;
+  return Array.isArray(answer)
+    ? { headSha: null, files: answer, incomplete: false, outdatedServer: true }
+    : answer;
 };
 export const azPrFileDiff = (ref: PrRef, path: string, sha: string | null) =>
   get<PrFile>(

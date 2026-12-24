@@ -174,8 +174,10 @@ private struct PrNewCommitsNote: View {
             HStack(spacing: 8) {
                 if let text = detail.newCommitsText {
                     Text(text)
-                    Button(detail.loadingLatest ? "Loading…" : detail.loadLatestLabel) { detail.loadLatest() }
-                        .disabled(detail.loadingLatest)
+                    if let label = detail.loadLatestLabel {
+                        Button(detail.loadingLatest ? "Loading…" : label) { detail.loadLatest() }
+                            .disabled(detail.loadingLatest)
+                    }
                 }
                 if let error = detail.loadLatestError {
                     Text(error).foregroundStyle(.red).textSelection(.enabled)

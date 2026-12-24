@@ -70,6 +70,10 @@ const detail = () => ({
   reviewers: [],
 });
 
+/** Answers Azure's file list as a server without `withHead` does. */
+let oldServer = false;
+let filesCutShort = false;
+
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
     const action = path.match(/\/(merge|reviews|vote)$/)?.[1];
@@ -103,7 +107,8 @@ stubSidecarApi({
         deletions: 1,
         patch,
       }));
-      return json({ headSha, files, incomplete: false });
+      if (oldServer) return json(files);
+      return json({ headSha, files, incomplete: filesCutShort });
     }
     if (path === `${BASE}/viewed`) {
       if (init?.method !== "POST") return json(viewed);
@@ -121,6 +126,8 @@ afterAll(resetSidecarApi);
 let mounted: Awaited<ReturnType<typeof mountForInteraction>> | null = null;
 
 beforeEach(() => {
+  oldServer = false;
+  filesCutShort = false;
   localStorage.clear();
   clearResourceCache();
   head = OLD;
@@ -364,6 +371,37 @@ describe("PrDetailView with a diff whose commit isn't known", () => {
       await waitFor(() => !text().includes("commit isn't known, most"), "the notice to go");
       await approve();
       expect(sent.map((s) => s.headSha)).toEqual([OLD]);
+    });
+  }
+
+  it("says to update a server that can't name the commit, and offers no reload", async () => {
+    oldServer = true;
+    mounted = await mountView(azureRef);
+    await waitFor(() => text().includes("first"), "the diff");
+    const times = () => text().split("Update the server").length - 1;
+    expect(times()).toBe(1);
+    expect(text()).not.toContain("Reload");
+
+    await openApprove();
+    await waitFor(() => times() === 2, "the refused approval");
+    await clickButton("Cancel");
+    typeInto(await openComposer(), "half a thought");
+    await clickButton("Comment");
+    await waitFor(() => times() === 3, "the refused comment");
+    expect(text()).not.toContain("eload");
+    expect(sent).toEqual([]);
+    expect(comments).toBe(0);
+  });
+
+  for (const [prRef, limit] of [
+    [ref, "GitHub lists at most 3,000 files"],
+    [azureRef, "the list from Azure DevOps was too long"],
+  ] as const) {
+    it(`says why a ${prRef.provider} file list is cut short`, async () => {
+      filesCutShort = true;
+      mounted = await mountView(prRef);
+      await waitFor(() => text().includes("the rest aren't shown"), "the note");
+      expect(text()).toContain(limit);
     });
   }
 

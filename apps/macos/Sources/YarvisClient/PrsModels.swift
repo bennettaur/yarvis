@@ -129,6 +129,9 @@ public struct PrFileSet: Codable, Sendable, Equatable {
     public var headSha: String?
     public var files: [PrFile]
     public var incomplete: Bool
+    /// True when `headSha` is nil because the server is too old to send it,
+    /// which no reload helps.
+    public var outdatedServer: Bool?
 }
 
 /// `GET /api/pr/review-mark`: the last review wherever it was made, and how

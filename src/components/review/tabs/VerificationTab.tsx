@@ -18,7 +18,7 @@ import { assessReview } from "../../../lib/reviewWorkspaces/decision";
 import { verificationReportMarkdown } from "../../../lib/reviewWorkspaces/exportReport";
 import type { MutationRun, MutationTestingState } from "../../../lib/reviewWorkspaces/mutation";
 import { prWebUrl } from "../../../lib/reviewWorkspaces/open";
-import { invalidateLastReview } from "../../../lib/reviewWorkspaces/sinceReview";
+import { invalidateLastReview, requireCommit } from "../../../lib/reviewWorkspaces/sinceReview";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
@@ -69,6 +69,7 @@ export function findingPoster(
 ): FindingPoster {
   return {
     toPr: async (f, section) => {
+      requireCommit(seen);
       const { placement } = await postPrComment(
         prRef,
         { path: f.path, line: f.line, body: findingCommentBody(f, section) },

@@ -245,6 +245,16 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         #expect(PrDiffCommit().newCommitsText(shown: "new", provider: .github) == nil)
     }
 
+    @Test func aServerThatCantNameTheCommitIsToBeUpdatedNotReloaded() {
+        var old = PrDiffCommit()
+        old.loaded(PrFileSet(headSha: nil, files: [], incomplete: false, outdatedServer: true))
+        #expect(old.reviewRefusal == outdatedServerRefusal)
+        #expect(old.newCommitsText(shown: "new", provider: .azure) == outdatedServerRefusal)
+        #expect(old.loadLabel == nil)
+        #expect(diff(at: nil).loadLabel == "Reload the diff")
+        #expect(diff(at: "old").loadLabel == "Load new commits")
+    }
+
     @Test func aPushUndoneByAForcePushClearsTheLine() {
         var diff = diff(at: "old")
         let pushed = diff.admits(polled: "new", shown: "old")

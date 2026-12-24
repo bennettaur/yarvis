@@ -229,6 +229,19 @@ export function seenAt(
   return { headSha: pr.headSha, baseSha: pr.baseSha, mergeBaseSha: pr.mergeBaseSha };
 }
 
+/** Why the review can't be sent: a PR still being cloned has no commit to put it on. */
+export function reviewRefusal(seen: SeenCommits): string | undefined {
+  return seen.headSha
+    ? undefined
+    : "This pull request is still being fetched, so there's no commit to review yet. Try again once it's here.";
+}
+
+/** Throws `reviewRefusal`, for the writes that report a failure by throwing. */
+export function requireCommit(seen: SeenCommits): void {
+  const refusal = reviewRefusal(seen);
+  if (refusal) throw new Error(refusal);
+}
+
 // --- Cached hooks --------------------------------------------------------------
 
 type PrShas = Pick<ReviewWorkspacePr, "id" | "headSha" | "mergeBaseSha">;

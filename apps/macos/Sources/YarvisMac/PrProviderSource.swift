@@ -34,5 +34,6 @@ struct ReviewRefused: LocalizedError {
 
 extension ReviewPrModel: PrProviderSource {
     var seen: SeenCommits { pr.seen }
+    var reviewRefusal: String? { pr.reviewRefusal }
     var mergePin: (head: String?, refusal: String?) { (pr.seen.headSha, nil) }
 }

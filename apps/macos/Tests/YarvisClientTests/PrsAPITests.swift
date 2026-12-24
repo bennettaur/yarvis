@@ -167,6 +167,8 @@ private let ghSummaryJSON = #"""
         let (older, _) = client(200, "[\(file)]")
         let bare = try await older.prFiles(az)
         #expect(bare.headSha == nil)
+        #expect(bare.outdatedServer == true)
+        #expect(set.outdatedServer == nil)
         #expect(bare.files == set.files)
     }
 

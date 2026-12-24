@@ -159,7 +159,8 @@ included, and the line says that instead.
 
 If a push lands while the diff itself is loading, Yarvis can't tell which commit
 it shows. Approving, requesting changes and commenting are refused until you
-press **Reload the diff**.
+press **Reload the diff**. On Azure DevOps they are also refused when Yarvis
+connects to a server too old to name the commit; update the server then.
 
 ### Read a diff
 
@@ -241,6 +242,10 @@ used, your text is kept, and nothing changes. A control is hidden when GitHub sa
 
 Some differences between the providers:
 
+- **Azure DevOps**: a comment is tied to the push you were reading, and Azure
+  follows its line through later ones. If Azure has no push at that commit, or
+  doesn't list the file as changed there, the comment isn't posted and Yarvis
+  asks you to reload.
 - **Azure DevOps**: resolving sets the thread to *Fixed*, and unresolving sets
   it back to *Active*. A thread marked *Won't fix*, *By design* or *Closed*
   counts as resolved too.

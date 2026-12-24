@@ -204,6 +204,13 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
         #expect(auto.message.contains("0123456"))
     }
 
+    @Test func aPrStillBeingClonedCantBeReviewed() {
+        var pr = ReviewWorkspacePr(id: "p", workspaceId: "w", ref: gh("o", "r", 1), title: "t", status: "cloning")
+        #expect(pr.reviewRefusal?.contains("still being fetched") == true)
+        pr.headSha = "aaa"
+        #expect(pr.reviewRefusal == nil)
+    }
+
     @Test func newCommitsOnlyOnceTheCheckoutIsReadyAndBehind() {
         let pr = ReviewWorkspacePr(id: "p", workspaceId: "w", ref: gh("o", "r", 1), title: "t", headSha: "aaa")
         #expect(hasNewCommits(pr, providerHead: "bbb"))

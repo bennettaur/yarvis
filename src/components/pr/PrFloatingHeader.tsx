@@ -7,6 +7,7 @@ import {
   mergePr,
   type ReviewAction,
 } from "../../lib/pr/api";
+import { OUTDATED_SERVER } from "../../lib/pr/azure";
 import { invalidate, invalidatePrReview, prDetailKey, prStackKey } from "../../lib/pr/cache";
 import { refDisplayRepo, refKey, refNumber, refProviderName } from "../../lib/pr/ref";
 import type {
@@ -727,6 +728,7 @@ export default function PrFloatingHeader({
   detail,
   diffHeadSha = null,
   diffIncomplete = false,
+  outdatedServer = false,
   loading = false,
   refreshing = false,
   onRefresh,
@@ -744,6 +746,8 @@ export default function PrFloatingHeader({
   diffHeadSha?: string | null;
   /** Whether the diff on screen stops short of the PR's last file. Merge is refused then. */
   diffIncomplete?: boolean;
+  /** Whether the diff's commit is unknown because the server is too old to send it. */
+  outdatedServer?: boolean;
   /**
    * Whether the detail behind this header is still on its way. Clicking a layer
    * of a stack swaps the pull request instantly and then waits on a provider
@@ -765,7 +769,7 @@ export default function PrFloatingHeader({
     prRef,
     { headSha: diffHeadSha },
     {
-      reviewRefusal: diffHeadSha ? undefined : NO_DIFF_COMMIT,
+      reviewRefusal: diffHeadSha ? undefined : outdatedServer ? OUTDATED_SERVER : NO_DIFF_COMMIT,
       ...(prRef.provider !== "github"
         ? { mergeHeadSha: null }
         : diffIncomplete

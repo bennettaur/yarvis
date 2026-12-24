@@ -225,7 +225,7 @@ extension YarvisClient {
 
         init(from decoder: Decoder) throws {
             if let files = try? [PrFile](from: decoder) {
-                set = PrFileSet(headSha: nil, files: files, incomplete: false)
+                set = PrFileSet(headSha: nil, files: files, incomplete: false, outdatedServer: true)
             } else {
                 set = try PrFileSet(from: decoder)
             }

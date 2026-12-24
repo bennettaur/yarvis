@@ -318,6 +318,10 @@ public func prsMergePin(_ files: PrFileSet?, provider: PrProvider) -> (head: Str
     return (files?.headSha, nil)
 }
 
+/// Why Azure reviews are refused on a server that can't name the diff's commit.
+public let outdatedServerRefusal = "This Yarvis server is too old to say which commit an Azure DevOps diff is of. "
+    + "Update the server to approve or comment."
+
 /// The commit the PRs page's diff was read at, which a review, comment or
 /// merge acts on. A push never moves it: only loading the files again does,
 /// when the user asks for the new commits.
@@ -325,6 +329,7 @@ public struct PrDiffCommit: Sendable, Equatable {
     /// Nil until a diff is in, or when its list came without a commit.
     public private(set) var head: String?
     private var hasDiff = false
+    private var outdatedServer = false
     /// A newer head a poll saw, whose detail was kept off the screen.
     private var pushed: String?
 
@@ -334,6 +339,7 @@ public struct PrDiffCommit: Sendable, Equatable {
     public mutating func loaded(_ files: PrFileSet?) {
         head = files?.headSha
         hasDiff = files != nil
+        outdatedServer = files?.outdatedServer == true
         pushed = nil
     }
 
@@ -358,14 +364,23 @@ public struct PrDiffCommit: Sendable, Equatable {
 
     /// Why a review or comment can't be sent: there is no commit to put it on.
     public var reviewRefusal: String? {
-        head != nil ? nil : "The commit of the diff on this page isn't known, so there's nothing to review yet. "
+        if head != nil { return nil }
+        if outdatedServer { return outdatedServerRefusal }
+        return "The commit of the diff on this page isn't known, so there's nothing to review yet. "
             + "Wait for the diff, or reload it, then try again."
+    }
+
+    /// The button beside `newCommitsText`. Nil when loading the diff again can't help.
+    public var loadLabel: String? {
+        if head != nil { return "Load new commits" }
+        return outdatedServer ? nil : "Reload the diff"
     }
 
     /// The line that says the PR was pushed to, or that the diff's commit
     /// isn't known. Nil when the diff is current.
     public func newCommitsText(shown: String?, provider: PrProvider) -> String? {
         guard let head else {
+            if outdatedServer { return outdatedServerRefusal }
             return hasDiff ? "The diff's commit isn't known, most likely because of a push while it was loading. "
                 + "Reload it to approve or comment." : nil
         }

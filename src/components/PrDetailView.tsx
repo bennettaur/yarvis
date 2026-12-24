@@ -298,6 +298,7 @@ export default function PrDetailView({
         detail={detail}
         diffHeadSha={fileSet?.headSha ?? null}
         diffIncomplete={fileSet?.incomplete ?? false}
+        outdatedServer={fileSet?.outdatedServer}
         loading={loading}
         refreshing={refreshing || live.refreshing}
         onRefresh={live.refresh}
@@ -311,6 +312,7 @@ export default function PrDetailView({
           newCommits={live.newCommits}
           diffHead={fileSet?.headSha ?? null}
           provider={prRef.provider}
+          outdatedServer={fileSet?.outdatedServer}
         />
       )}
 
