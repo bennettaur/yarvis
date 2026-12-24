@@ -36,8 +36,17 @@ The controls beside the microphone:
   finish talking, so you don't press anything between turns. See
   [Continuous mode](#continuous-mode). It is **off by default** on purpose:
   with it on, anything said in the room can become a message.
-- **Stop** ends the turn: it silences speech, drops the recording, and cancels
-  the reply.
+- **Stop** closes the microphone, silences speech, and drops the recording and
+  any queued message. The reply itself carries on as text. To cancel it, press
+  the **Stop** in the message box.
+
+You can record a message while the assistant is replying or waiting for an
+approval. It shows as **queued** and is sent when the reply ends. It never
+answers the approval. Press the **Stop** beside the microphone to take it back
+before then. Switching to another chat or tab drops it.
+
+Recording stops the spoken reply, and a reply that starts while you're talking
+isn't spoken. The text still arrives.
 
 A push-to-talk recording is capped at 60 seconds. When the cap ends a
 recording and no speech was heard, it is thrown away rather than sent. A
@@ -70,7 +79,8 @@ While the assistant is replying:
   message.
 - Starting to talk stops the spoken reply, and the rest of that reply isn't
   spoken. The text still arrives. That's true even before the reply starts
-  speaking, while the assistant is still thinking.
+  speaking, while the assistant is still thinking. A reply that starts while
+  you're already talking isn't spoken either.
 - A turn that starts over the spoken reply, or within a second and a half of
   it ending, and mostly repeats its words is dropped: it's the reply leaking
   back into the microphone, not you. Over the reply, a one-word turn that is
@@ -79,6 +89,7 @@ While the assistant is replying:
   closing question goes through. This is a check on the transcript, so a badly
   misheard echo can still get through as a turn.
 
+Switching to another chat drops queued turns, and the microphone stays open.
 Switching to another tab, closing Omni Chat, or opening Omni Chat over the Chat
 tab closes the microphone, and drops queued turns. Minimising Yarvis closes
 the microphone too, though turns already queued are still sent.
