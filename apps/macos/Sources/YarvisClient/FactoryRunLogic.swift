@@ -19,6 +19,14 @@ extension FactoryRequest {
     public static let needsSignatureText =
         "This repo's factory PRs are approved with a security key. Security keys work in a browser, not in this app. Open Yarvis in your browser to approve it."
 
+    /// Changes whenever the cards for `requests` may have moved or say
+    /// something else. The server can add to an open request's body.
+    public static func armingKey(_ requests: [FactoryRequest]) -> String {
+        requests.map { r in
+            [r.id, r.title, r.sourceTitle, r.body ?? "", r.checkerNotes ?? ""] + r.options.map(\.label)
+        }.description
+    }
+
     public var isQuestion: Bool { kind == "question" }
 
     /// Whether the server refuses this option without the user's own words.

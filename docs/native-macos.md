@@ -16,8 +16,8 @@ natively, and lists what in the API gets in its way.
 
 The app is laid out like the web UI: a sidebar with every page in the
 web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
-Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Voice and
-Agent Field), Dashboard and Settings at the bottom, and the attention
+Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Factory,
+Voice and Agent Field), Dashboard and Settings at the bottom, and the attention
 bar on the right, opened from the toolbar bell.
 `AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
 returns nothing while a client exists, and `connect` stops the old
@@ -204,6 +204,12 @@ Native:
   web's `HeadsDownSettings.tsx`). The header's `passesToday` and
   `maxPassesPerDay` come from the state. The Overview's review stream
   reads `/api/review-prep/stream` with the lists.
+- Factory: the web's Factory page over `/api/factory`. What a run waits
+  on, its column and its timeline are worked out in `FactoryBoard.swift` and
+  `FactoryRunLogic.swift`, ported from the web's `factory/board.ts` and
+  `FactoryRunPage.tsx`, and a stage or request purpose this build doesn't
+  know still decodes. Approving a PR on a repo with `requireSignedApproval`
+  isn't sent from here, since only the web UI can sign it.
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and

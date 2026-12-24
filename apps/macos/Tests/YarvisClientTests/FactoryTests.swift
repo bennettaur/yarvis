@@ -323,6 +323,24 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
     }
 }
 
+@Suite struct FactoryRequestArmingTests {
+    @Test func reArmsWhenACardChangesInPlace() {
+        let open = request(.approvePr) { $0.body = "Approve abc1234?" }
+        let key = FactoryRequest.armingKey([open])
+        #expect(FactoryRequest.armingKey([open]) == key)
+        #expect(FactoryRequest.armingKey([request(.approvePr) { $0.body = "Approved on GitHub.\n\nApprove abc1234?" }]) != key)
+        #expect(FactoryRequest.armingKey([request(.approvePr) { $0.body = "Approve def5678?" }]) != key)
+        #expect(FactoryRequest.armingKey([open, request(.gate, id: "q2")]) != key)
+        #expect(FactoryRequest.armingKey([]) != key)
+    }
+
+    @Test func textMovingBetweenFieldsReArms() {
+        let inBody = request(.gate) { $0.body = "a\", \"b"; $0.checkerNotes = "" }
+        let split = request(.gate) { $0.body = "a"; $0.checkerNotes = "b" }
+        #expect(FactoryRequest.armingKey([inBody]) != FactoryRequest.armingKey([split]))
+    }
+}
+
 @Suite struct FactoryRequestAPITests {
     private func client(_ body: String) -> (YarvisClient, String) {
         let (session, id) = StubProtocol.session { _, _ in (200, json(body)) }
