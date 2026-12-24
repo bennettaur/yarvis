@@ -81,12 +81,12 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         ..FamilyTool::plain(tool)
     };
     // Anyone in a meeting can ask for something to be remembered, and later
-    // chats read a memory back as the user's.
+    // chats read a memory back as the user's. MCP clients can read it too.
     let saves = |tool| FamilyTool {
         confirm: if deps.untrusted_reads.message_is_meeting {
             Confirm::Always
         } else {
-            Confirm::Never
+            Confirm::after_browsing_history(deps)
         },
         ..FamilyTool::plain(tool)
     };

@@ -280,7 +280,7 @@ you can still have any artifact rewritten or deleted from a chat.
 
 Those runs may be working from a ticket or message someone else wrote, so their
 artifacts are marked untrusted. So is anything written in a chat turn after it
-read a web page or an untrusted artifact, and anything written from the Chrome
+read a web page, your browsing history or an untrusted artifact, and anything written from the Chrome
 side panel, whose messages carry the open tab's text. Once a chat turn reads an
 untrusted artifact, actions that can't be undone, rewriting a document among
 them, ask for your approval for the rest of that turn, as they do after reading
@@ -290,15 +290,15 @@ artifacts will ask. Spoken turns always ask before rewriting a document. Like pa
 text, what an artifact says isn't replayed into later turns, and an untrusted
 artifact's title stays out of the activity log.
 
-An artifact written after your signed-in browser was read, in a chat or a
-[research run](#deep-research), is remembered as such. Reading it turns
-[web search](#searching-the-web) off for that chat, so nothing it quotes can
-end up in a query. Its title is left out of the list the assistant sees until
-it opens the artifact.
+An artifact written after your signed-in browser or your browsing history was
+read, in a chat or a [research run](#deep-research), is remembered as such.
+Reading it turns [web search](#searching-the-web) off for that chat, so nothing
+it quotes can end up in a query. Its title is left out of the list the assistant
+sees until it opens the artifact.
 
-Only reading the web (a page, search results or a research report), an
-untrusted artifact or a workspace session's reply, or writing from the side
-panel, marks a chat turn's artifacts untrusted. Text a typed chat turn reads
+Only reading the web (a page, search results or a research report), your
+browsing history, an untrusted artifact or a workspace session's reply, or
+writing from the side panel, marks a chat turn's artifacts untrusted. Text a typed chat turn reads
 from your browser tabs, a ticket, a pull request or an MCP tool doesn't, so an
 artifact written from it is shown as trusted. The same limit already applies to
 the approvals within that turn.
@@ -557,6 +557,12 @@ your keys there are meant for the page you're on. On the Agent Field page it's
 - **After it reads the web** (a page, search results or a research report), the rest of that turn asks before anything
   irreversible, the same list as spoken turns below, and auto-approved MCP
   tools ask again too. The page may have been written to steer it.
+- **Reading your browsing history** asks in the side panel, in a chat that has
+  heard a meeting, and once the turn has read a tab, a web page or other text
+  someone else wrote. After it, the rest of that turn asks as it does after a web
+  page, and before saving or correcting a memory, taking a note, creating or
+  changing a task, or putting something in the bell. See
+  [Browsing history](browser.md#browsing-history).
 - **Spoken turns** ask before anything irreversible: deleting a task, archiving
   a workspace, starting work, adding a repo to a workspace, filing, editing,
   moving, assigning or commenting on a ticket in GitHub, JIRA or Azure Boards,
@@ -646,6 +652,8 @@ Loaded on demand:
   and cancel one. In heads-down mode it can only set meeting alarms, and can't
   cancel any.
 - **Web.** Read a public web page you link to, and search the web.
+- **Browsing history.** Look up the pages you viewed in Chrome, once you turn
+  [recording](browser.md#browsing-history) on. Only in the app and the side panel.
 - **Claude Code tasks.** Hand a self-contained task to Claude Code without
   starting a workspace, and check on it. See
   [Handing a task to Claude Code](#handing-a-task-to-claude-code).
@@ -707,7 +715,8 @@ Telegram can't show the approval, so searching there works only through
 
 Search and deep research are off for the rest of a chat once it has seen your
 signed-in Chrome, since what it read could end up in a query. That covers
-reading a tab with the [browser](browser.md) tools, using the chat from the
+reading a tab with the [browser](browser.md) tools, looking up your
+[browsing history](browser.md#browsing-history), using the chat from the
 side panel, and opening a report or artifact that may quote your browser. Start
 a new chat to search. Memories and tasks aren't tracked this way: something
 saved to one from a signed-in page can still turn up in a later chat's search.
@@ -990,8 +999,8 @@ decision model is asked and its answer is recorded, but nothing else changes.
     corrected as usual: it stays for the record and drops out of search.
   - A new memory never replaces another when it starts later or runs out, is over
     900 characters, was heard in a meeting, was saved by a specialist or over
-    MCP, or was saved after the assistant read the web, your browser, an
-    untrusted artifact or a workspace session's reply on that turn. Your [saved answers](#decisions-it-learns-from-you) are never
+    MCP, or was saved after the assistant read the web, your browser, your
+    browsing history, an untrusted artifact or a workspace session's reply on that turn. Your [saved answers](#decisions-it-learns-from-you) are never
     replaced this way.
   - Your messages and the memories compared are sent to the decision model.
 

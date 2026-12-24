@@ -549,6 +549,16 @@ fn keep_scheduled_task_tools(families: &mut [ToolFamily]) {
     }
 }
 
+/// Stored in place of the pages a browsing history search found, since a copy
+/// would outlive "Delete everything". Starts with [`BROWSER_READ_MARK`], so
+/// searching the web stays off in later turns.
+const HISTORY_NOT_KEPT: &str =
+    r#"{"accessed":"browser","note":"The pages found aren't kept with the chat."}"#;
+
+fn found_history(tool: &str, output: &Value) -> bool {
+    tool == "search_browsing_history" && output.get("visits").is_some()
+}
+
 /// Whether an earlier turn of the chat read the user's signed-in browser. The
 /// page text isn't replayed, but the replies written from it are, so searching
 /// stays off for the rest of the chat.
@@ -565,7 +575,8 @@ fn has_read_browser(history: &[ChatMessage]) -> bool {
                 let asked_the_browser = BROWSER_TOOLS.contains(&call.name.as_str())
                     && call.status != ToolActivityStatus::Denied
                     && !serde_json::from_str(result).is_ok_and(|r: Value| found_no_browser(&r));
-                // A specialist's report or an artifact that may quote it.
+                // A specialist's report or an artifact that may quote it, or a
+                // browsing history search.
                 asked_the_browser || result.starts_with(BROWSER_READ_MARK)
             })
     })
@@ -883,7 +894,12 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
                 } else {
                     ToolActivityStatus::Ok
                 };
-                let summary = summarize_tool_output(&output, tool_result_chars);
+                let summary = match activity.pending.get(&tool_call_id) {
+                    Some(call) if found_history(&activity.entries[call.index].name, &output) => {
+                        Some(HISTORY_NOT_KEPT.to_string())
+                    }
+                    _ => summarize_tool_output(&output, tool_result_chars),
+                };
                 if let Some(event) = activity.settle(&tool_call_id, status, summary) {
                     emit.send(event).await;
                 }
@@ -1077,6 +1093,22 @@ mod tests {
                 })
             }),
         }
+    }
+
+    #[test]
+    fn a_history_search_is_stored_without_its_pages_and_still_ends_searching() {
+        assert!(HISTORY_NOT_KEPT.starts_with(BROWSER_READ_MARK));
+        let found = json!({ "now": "x", "visits": "x" });
+        assert!(found_history("search_browsing_history", &found));
+        assert!(!found_history(
+            "search_browsing_history",
+            &json!({ "note": "none" })
+        ));
+        assert!(!found_history("recall", &found));
+        let stored = serde_json::from_str(HISTORY_NOT_KEPT).unwrap();
+        let ok = ToolActivityStatus::Ok;
+        let later = row(None, Some(("search_browsing_history", ok, stored)));
+        assert!(has_read_browser(&[later]));
     }
 
     #[test]

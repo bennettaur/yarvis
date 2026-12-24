@@ -1514,11 +1514,14 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   connect *out*, so the direction is reversed: a native-messaging host
   (`yarvis-server browser-host`, `features/browser/host/`) long-polls the
   server's `/browser/next` on the session listener and posts
-  answers to `/browser/result`, behind a scoped token like attention-ingest and
+  answers to `/browser/result` and viewed pages to `/browser/history`, behind a scoped token like attention-ingest and
   `/mcp`. The token and the (per-launch) port reach the host through one file per
   instance in `~/.yarvis/browser/instances/`, and the host polls every live
-  instance — nothing about the browser is singular to the machine, so this is
-  deliberately not behind `instance.rs`. Each Chrome profile polls under an id
+  instance — driving the browser isn't singular to the machine, so this is
+  deliberately not behind `instance.rs`. Viewed pages are the exception: they go
+  only to the instance named `main`. Only `search_browsing_history` may read them
+  (`browser/history.rs`); keep them out of `events`, the MCP endpoint, model calls
+  in jobs, and logs. Each Chrome profile polls under an id
   and a name the user sets in the extension's popup, and every tool takes that
   name as `profile`. Everything a page says is third-party text — a Slack DM is prime
   injection material — so `browser/tools.rs` fences it with a per-request nonce.
@@ -1564,7 +1567,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   URL a way out, so two approvals hang off it, both decided at call time by
   the tool's `Confirm::When` condition (`chat/tool_family.rs`): a URL the user didn't
   type in the conversation (`web/provenance.rs`) asks before it is fetched, and
-  once a turn has read a page the destructive set and auto-approved MCP tools ask
+  once a turn has read a page (or the browsing history) the destructive set and auto-approved MCP tools ask
   for the rest of it, as on a spoken turn. A surface with no approval channel
   gets those calls refused (`wrap_tool_with_conditional_approval`), and an unattended
   run needs an explicit grant in `agents/run.rs` to have the tool at all.

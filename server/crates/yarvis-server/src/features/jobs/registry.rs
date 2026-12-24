@@ -21,6 +21,7 @@ pub fn all_jobs() -> Vec<JobDefinition> {
         review_prep::jobs(),
         digest::jobs(),
         workspaces::disk::jobs(),
+        browser::history::jobs(),
     ]
     .concat()
 }

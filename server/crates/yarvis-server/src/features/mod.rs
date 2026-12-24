@@ -86,6 +86,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .nest("/alarms", alarms::router())
         .nest("/attention", attention::router())
+        .nest("/browser-history", browser::history::settings_router())
         .nest("/calendar", google::router())
         .nest("/cc", cc::router())
         .nest("/clipboard", clipboard::router())

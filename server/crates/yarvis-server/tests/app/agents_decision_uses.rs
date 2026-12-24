@@ -594,7 +594,11 @@ mod memory {
             seed_remember(&app).await;
             answer(&app, "save");
             let model = ScriptedModel::new(vec![
-                Step::Reply(vec![call_part("c1", "remember", json!({ "content": NEW }))]),
+                Step::Reply(vec![call_part(
+                    "c1",
+                    "remember",
+                    json!({ "content": NEW, "callReason": "To keep it." }),
+                )]),
                 Step::text("Noted."),
                 Step::text("fact: Another fact"),
             ]);
@@ -612,7 +616,11 @@ mod memory {
             seed_remember(&app).await;
             answer(&app, "save");
             let model = ScriptedModel::new(vec![
-                Step::Reply(vec![call_part("c1", "remember", json!({}))]),
+                Step::Reply(vec![call_part(
+                    "c1",
+                    "remember",
+                    json!({ "callReason": "To keep it." }),
+                )]),
                 Step::text("That didn't work."),
                 Step::text(&format!("fact: {NEW}")),
             ]);
