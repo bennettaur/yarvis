@@ -38,6 +38,17 @@ describe("redactSecrets", () => {
     ["a dotted email address", "first.last+tag@mail.example.com", "first.last"],
     ["an email address joined to another", "a@b.com-someone@example.org", "someone@example.org"],
     ["an email address after an @", "x@someone@example.com", "someone@example.com"],
+    [
+      "a private key cut off before its end",
+      "-----BEGIN PRIVATE KEY-----\nMIIEpA\nIBAAKC",
+      "IBAAKC",
+    ],
+    [
+      "a cut off private key given as a value",
+      "password=-----BEGIN RSA PRIVATE KEY-----\nMIIEpA",
+      "MIIEpA",
+    ],
+    ["an email address ending in git", "foo.git@example.com", "foo.git@"],
   ])("removes %s", (_, input, secret) => {
     expect(redactSecrets(input)).not.toContain(secret);
   });
@@ -52,7 +63,26 @@ describe("redactSecrets", () => {
     expect(redactSecrets(line)).toBe(line);
   });
 
+  it("keeps the text after a private key that ends", () => {
+    const key = "-----BEGIN PRIVATE KEY-----\nMIIEpA\n-----END PRIVATE KEY-----";
+    expect(redactSecrets(`a ${key} b ${key} c`)).toBe(
+      "a [redacted private key] b [redacted private key] c",
+    );
+  });
+
+  it("removes a huge private key with no end, and many starts", () => {
+    const started = performance.now();
+    expect(redactSecrets(`a -----BEGIN PRIVATE KEY-----${"MIIE\n".repeat(200_000)}`)).toBe(
+      "a [redacted private key]",
+    );
+    expect(redactSecrets("-----BEGIN PRIVATE KEY-----".repeat(4_000))).toBe(
+      "[redacted private key]",
+    );
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it("leaves git remotes alone", () => {
+    expect(redactSecrets("-git@github.com:me/x")).toBe("-git@github.com:me/x");
     expect(redactSecrets("git@github.com:bennettaur/yarvis.git")).toBe(
       "git@github.com:bennettaur/yarvis.git",
     );
@@ -117,6 +147,34 @@ describe("buildErrorReport", () => {
       expect(title).not.toContain(secret);
       expect(body).not.toContain(secret);
     }
+  });
+
+  it("removes a private key split over log lines, and keeps the lines after it", () => {
+    const { body } = buildErrorReport({
+      ...base,
+      logLines: [
+        "before -----BEGIN RSA PRIVATE KEY-----",
+        "MIIEpA",
+        "IBAAKC",
+        "-----END RSA PRIVATE KEY----- after",
+        "next line",
+      ],
+    });
+    expect(body).not.toContain("MIIEpA");
+    expect(body).not.toContain("IBAAKC");
+    expect(body).toContain("before [redacted private key]");
+    expect(body).toContain("[redacted private key] after\nnext line");
+  });
+
+  it("removes a private key cut off in the message or running into the log", () => {
+    const { title, body } = buildErrorReport({
+      ...base,
+      error: { message: "bad key -----BEGIN PRIVATE KEY-----MIIEpA", detail: "IBAAKC" },
+      logLines: ["AQEAxy"],
+    });
+    expect(title).toBe("Error report: bad key [redacted private key]");
+    for (const part of ["MIIEpA", "IBAAKC", "AQEAxy"]) expect(body).not.toContain(part);
+    expect(body).toContain("Filed from Yarvis's Report this error.");
   });
 
   it("fences text holding backticks so it can't close its block early", () => {

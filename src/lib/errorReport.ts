@@ -32,8 +32,9 @@ const REDACTED = "[redacted]";
  * rest of it, takes minutes on a 100,000-character error with no spaces.
  */
 const REDACTIONS: [RegExp, string][] = [
+  // With no END line, everything after BEGIN may be the key.
   [
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
     "[redacted private key]",
   ],
   // A password in a URL: scheme://user:password@host. It matches from the `://`,
@@ -115,10 +116,38 @@ function fenced(text: string): string {
  */
 const safe = (text: string, max: number) => clip(redactSecrets(text), max);
 
+const KEY_START = "-----BEGIN PRIVATE KEY-----";
+
+/** Whether a private key starts in `text` and hasn't ended by the end of it. */
+function endsInsideKey(text: string): boolean {
+  const markers = text.match(/-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/g) ?? [];
+  return markers[markers.length - 1]?.startsWith("-----BEGIN") ?? false;
+}
+
+/**
+ * Consecutive pieces of the report, each redacted and clipped to its own cap. A
+ * private key can run over several log lines, and only the first says BEGIN, so
+ * a piece that starts inside a key is redacted as if it said so too.
+ */
+function safeParts(parts: { text: string; max: number }[]): string[] {
+  let insideKey = false;
+  return parts.map(({ text, max }) => {
+    const whole = insideKey ? KEY_START + text : text;
+    insideKey = endsInsideKey(whole);
+    return safe(whole, max);
+  });
+}
+
 /** The issue's title and Markdown body, redacted. */
 export function buildErrorReport(input: ErrorReportInput): { title: string; body: string } {
   const firstLine = input.error.message.split("\n")[0].trim() || "Unknown error";
   const title = safe(`Error report: ${firstLine}`, TITLE_CHARS);
+
+  const [message, detail, ...log] = safeParts([
+    { text: input.error.message, max: MESSAGE_CHARS },
+    { text: input.error.detail ?? "", max: DETAIL_CHARS },
+    ...input.logLines.map((text) => ({ text, max: LOG_LINE_CHARS })),
+  ]);
 
   const sections = [
     "## What happened",
@@ -133,10 +162,10 @@ export function buildErrorReport(input: ErrorReportInput): { title: string; body
     "",
     "### Message",
     "",
-    fenced(safe(input.error.message, MESSAGE_CHARS)),
+    fenced(message),
   ];
   if (input.error.detail) {
-    sections.push("", "### Details", "", fenced(safe(input.error.detail, DETAIL_CHARS)));
+    sections.push("", "### Details", "", fenced(detail));
   }
   sections.push("", "### Recent server log", "");
   if (input.logError) {
@@ -144,7 +173,7 @@ export function buildErrorReport(input: ErrorReportInput): { title: string; body
   } else if (input.logLines.length === 0) {
     sections.push("_The server logged nothing at info level or above._");
   } else {
-    sections.push(fenced(input.logLines.map((line) => safe(line, LOG_LINE_CHARS)).join("\n")));
+    sections.push(fenced(log.join("\n")));
   }
   sections.push("", "_Filed from Yarvis's Report this error._");
 

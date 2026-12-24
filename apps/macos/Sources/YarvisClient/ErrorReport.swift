@@ -35,7 +35,8 @@ public enum ErrorReport {
     /// half-match them. `REDACTIONS` says why each pattern starts where it does:
     /// one that can start anywhere in a long run takes minutes on a huge error.
     private static let rules: [Rule] = [
-        Rule(#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#, "[redacted private key]"),
+        // With no END line, everything after BEGIN may be the key.
+        Rule(#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)"#, "[redacted private key]"),
         Rule(#"(://)[^\s/:@]+:[^\s/@]+@"#, "$1[redacted]@"),
         Rule(#"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"#, "$1 [redacted]", ignoringCase: true),
         Rule(#"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})"#, "[redacted]"),
@@ -43,6 +44,8 @@ public enum ErrorReport {
         Rule(#"\b((?:set-)?cookie\s*:\s*)[^\n]+"#, "$1[redacted]", ignoringCase: true),
         Rule(#"([?&](?:sig|signature|key|api[_-]?key|access[_-]?token|token|code|session|auth)=)[^&\s#"']+"#, "$1[redacted]", ignoringCase: true),
         Rule(#"\b((?:[A-Za-z0-9]+_)*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+"#, "$1[redacted]", ignoringCase: true),
+        // `(?<!\w)` keeps the git remote exception off an address like `andré.git@host`,
+        // whose run of address characters starts after the `é`.
         Rule(#"(?<![A-Za-z0-9._%+-])(?!(?<!\w)[.%+-]*git@)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)+"#, "[email]"),
         Rule(#"(/Users/|/home/|[A-Z]:\\Users\\)[^/\\\s]+"#, "$1[user]"),
     ]
@@ -66,6 +69,9 @@ public enum ErrorReport {
             .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         let title = safe("Error report: \(firstLine.isEmpty ? "Unknown error" : firstLine)", titleChars)
 
+        let parts = safeParts([(message, messageChars), (detail ?? "", detailChars)]
+            + logLines.map { ($0, logLineChars) })
+
         var lines = [
             "## What happened", "",
             "_Describe what you were doing when the error appeared._", "",
@@ -74,10 +80,10 @@ public enum ErrorReport {
             "- **App version:** \(appVersion)",
             "- **OS:** \(os)", "",
             "### Message", "",
-            fenced(safe(message, messageChars)),
+            fenced(parts[0]),
         ]
         if let detail, !detail.isEmpty {
-            lines += ["", "### Details", "", fenced(safe(detail, detailChars))]
+            lines += ["", "### Details", "", fenced(parts[1])]
         }
         lines += ["", "### Recent server log", ""]
         if let logError {
@@ -85,7 +91,7 @@ public enum ErrorReport {
         } else if logLines.isEmpty {
             lines.append("_The server logged nothing at info level or above._")
         } else {
-            lines.append(fenced(logLines.map { safe($0, logLineChars) }.joined(separator: "\n")))
+            lines.append(fenced(parts.dropFirst(2).joined(separator: "\n")))
         }
         lines += ["", "_Filed from Yarvis's Report this error._"]
         return (title, redactSecrets(lines.joined(separator: "\n")))
@@ -95,6 +101,23 @@ public enum ErrorReport {
     /// length its pattern needs and leave its start in a public issue.
     private static func safe(_ text: String, _ max: Int) -> String {
         clip(redactSecrets(text), max)
+    }
+
+    /// Consecutive pieces of the report, each redacted and clipped to its own
+    /// cap. A private key can run over several log lines, and only the first says
+    /// BEGIN, so a piece that starts inside a key is redacted as if it said so too.
+    private static func safeParts(_ parts: [(text: String, max: Int)]) -> [String] {
+        var insideKey = false
+        return parts.map { text, max in
+            let whole = insideKey ? "-----BEGIN PRIVATE KEY-----" + text : text
+            insideKey = endsInsideKey(whole)
+            return safe(whole, max)
+        }
+    }
+
+    /// Whether a private key starts in `text` and hasn't ended by the end of it.
+    private static func endsInsideKey(_ text: String) -> Bool {
+        text.matches(of: /-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/).last?.output.hasPrefix("-----BEGIN") ?? false
     }
 
     private static func clip(_ text: String, _ max: Int) -> String {
