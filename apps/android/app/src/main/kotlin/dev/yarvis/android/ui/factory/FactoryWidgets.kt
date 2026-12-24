@@ -155,7 +155,8 @@ private fun RequestCard(
     Card(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(request.title, style = MaterialTheme.typography.titleSmall)
-            Muted(request.sourceTitle)
+            Muted(remember(request.sourceTitle) { showInvisible(request.sourceTitle) })
+            HiddenWarning(request.sourceTitle)
             shown.commit?.let { Muted(reviewedAt(it)) }
             request.body?.takeIf { it.isNotEmpty() }?.let { CheckedText(bodyLabel(request), it) }
             request.checkerNotes?.takeIf { it.isNotEmpty() }?.let { CheckedText(notesSpeaker(request), it) }
