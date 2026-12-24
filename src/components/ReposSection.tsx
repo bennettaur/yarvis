@@ -241,8 +241,8 @@ export default function ReposSection() {
       setEditingId(null);
       setDraft(blankDraft());
     } catch (e) {
-      // Part of the save may have gone through, and the next one compares
-      // against this list.
+      // Part of the save may have gone through, and the next one compares its
+      // clone URL against this list.
       await refresh();
       setError(e instanceof Error ? e.message : String(e));
     }
