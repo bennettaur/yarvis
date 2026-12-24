@@ -68,6 +68,7 @@ function voiceAt(frame: number): UseVoiceResult {
     ready: { stt: true, tts: true },
     recording: listening,
     starting: false,
+    startingDetail: null,
     hearing: listening,
     queued: 0,
     level: createLevelMeter(level),
