@@ -180,7 +180,12 @@ struct ReviewConfirmSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.headline)
-            Text(message).fixedSize(horizontal: false, vertical: true)
+            // Scrolls once it is too tall, so a long list can't push the buttons off screen.
+            ViewThatFits(in: .vertical) {
+                Text(message).fixedSize(horizontal: false, vertical: true)
+                ScrollView { Text(message).frame(maxWidth: .infinity, alignment: .leading) }
+            }
+            .frame(maxHeight: 360)
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             HStack {
                 Spacer()

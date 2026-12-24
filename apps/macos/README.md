@@ -270,7 +270,7 @@ Native:
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all
   files, commits, stack layers to add), a PR bar (approve, request
-  changes, merge and auto-merge, close with an optional comment, start or open the PR's workspace,
+  changes, merge, merge past branch rules and auto-merge, close with an optional comment, start or open the PR's workspace,
   update the checkout, remove a PR, conflict and new-commits banners)
   and one or two tab groups you can drag tabs between. A changed file's
   context menu has Copy path, Mark viewed and Open on GitHub (or Azure
@@ -304,7 +304,8 @@ Native:
   - Not as on the web: images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph has
     no image export. Merge and Enable auto-merge ask first, naming the
-    commit they're pinned to, and while the provider is still working
+    commit they're pinned to (merging past branch rules also names each
+    rule, as on the web), and while the provider is still working
     out mergeability the PR is read again for a few minutes, less often
     each time, rather than once.
 - **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,
