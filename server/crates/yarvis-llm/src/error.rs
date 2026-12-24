@@ -259,9 +259,10 @@ static REDACT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
         ),
         // A key cut off before its END line: only what follows and looks like
         // key text goes, since a message can name a BEGIN line and carry on.
-        // Line breaks may be escaped, as in JSON.
+        // Line breaks may be escaped, as in JSON. A full line of key text goes
+        // even after a prefix, since build tools add one to each line.
         (
-            r"(?m)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?:\s|\\+[nrt])*(?:(?:Proc-Type|DEK-Info):[^\n\\]*|[A-Za-z0-9+/=]{16,}))+(?:(?:\s|\\+[nrt])+[A-Za-z0-9+/=]{1,15}\r?$)?)?",
+            r"(?m)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?:\s|\\+[nrt])*(?:(?:Proc-Type|DEK-Info):[^\n\\]*|[A-Za-z0-9+/=]{16,}|[^\n\\]{0,40}?[A-Za-z0-9+/=]{40,}))+(?:(?:\s|\\+[nrt])+[A-Za-z0-9+/=]{1,15}\r?$)?)?",
             "[redacted-token]",
         ),
         (
@@ -636,6 +637,7 @@ mod tests {
             (format!("{KEY_LINE}\n{KEY_LINE}\nAb=="), "\nnext line"),
             (format!("{KEY_LINE}\\n{KEY_LINE}"), "\" is not valid"),
             (format!("DEK-Info: AES-128-CBC,00\n\n{KEY_LINE}"), ""),
+            (format!("  | {KEY_LINE}\n  | {KEY_LINE}"), "\n  | done"),
         ] {
             assert_eq!(
                 redact_secrets(&format!("-----BEGIN PRIVATE KEY-----\n{key}{rest}")),
