@@ -1227,13 +1227,16 @@ Clicking a workspace's name there opens that session's terminal.
 
 A detail Claude Code hasn't reported is left out rather than guessed. The
 window's size and each subagent's model need Claude Code 2.1.345 or later, and
-without the size only the token count shows. After a compaction the
-context use is blank until the next reply. If you press Esc while Claude is
-writing, the session can look busy for about a minute more. A container
-build's session may not be listed, and shows no context use, since its process
-and transcript are inside the container. In a
-workspace set up by an older Yarvis, a subagent shows from its first tool call
-rather than from its start.
+without the size only the token count shows. After a compaction the context use
+is blank until the next reply.
+
+If you interrupt a turn with Esc, the session looks busy until Claude Code says
+it is waiting for you, which takes about a minute. It can take longer while a
+background subagent is still running. A container build's session may not be
+listed, and shows no context use, since its process and transcript are inside
+the container. In a workspace set up by an older Yarvis, a subagent shows from
+its first tool call rather than from its start, and a turn that ends on an API
+error looks busy in the same way.
 
 Yarvis keeps only these details, in memory, until the session ends. They are gone when it
 restarts and come back with the session's next action.

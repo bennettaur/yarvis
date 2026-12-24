@@ -280,8 +280,6 @@ impl Session {
                 }
             }
             "SubagentStop" => self.finish_subagent(id),
-            // An interrupted subagent may never report a stop.
-            "PostToolUseFailure" if hook.interrupted() => self.finish_subagent(id),
             _ => {}
         }
     }
@@ -315,10 +313,7 @@ impl Session {
             }
             // `StopFailure` is a turn that an API error ended.
             "Stop" | "StopFailure" => self.working = Some(false),
-            // An interrupted turn fires no Stop.
-            "PostToolUseFailure" if hook.interrupted() => {
-                self.working = Some(false);
-            }
+            // An interrupted turn fires no Stop, so this is what ends it here.
             "Notification" if hook.notification_type.as_deref() == Some("idle_prompt") => {
                 self.working = Some(false);
             }
@@ -594,10 +589,9 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_failed_or_waiting_session_is_idle() {
+    fn a_failed_or_waiting_session_is_idle() {
         for end in [
             json!({ "hook_event_name": "StopFailure" }),
-            json!({ "hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "is_interrupt": true }),
             json!({ "hook_event_name": "Notification", "notification_type": "idle_prompt" }),
         ] {
             let board = SessionBoard::default();
@@ -673,7 +667,7 @@ mod tests {
             &board,
             json!({ "hook_event_name": "PostToolUseFailure", "agent_id": "a1", "is_interrupt": true }),
         );
-        assert!(now(&board).subagents.is_empty());
+        assert_eq!(now(&board).subagents.len(), 1, "one call failing ended it");
     }
 
     #[test]

@@ -93,8 +93,6 @@ pub struct ClaudeHook {
     model: Value,
     #[serde(default)]
     context_window: Value,
-    #[serde(default)]
-    is_interrupt: Value,
 }
 
 impl ClaudeHook {
@@ -131,11 +129,6 @@ impl ClaudeHook {
     /// Compaction also reports a SessionStart, in the middle of a turn.
     pub fn is_compaction_start(&self) -> bool {
         self.source.as_deref() == Some("compact")
-    }
-
-    /// Whether a failed tool call failed because the user interrupted it.
-    pub fn interrupted(&self) -> bool {
-        self.is_interrupt == Value::Bool(true)
     }
 }
 
