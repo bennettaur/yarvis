@@ -171,9 +171,10 @@ final class PrsDetailModel: PrProviderSource {
         if isWritingComment { refreshLive() } else { loadLatest() }
     }
 
-    private var isWritingComment: Bool {
-        ReviewAnnotationStore.of(self).isWriting(threads: detail.value?.reviewThreads ?? [],
-                                                 paths: Set(filesByPath.keys))
+    private var isWritingComment: Bool { isWritingComment(in: nil) }
+
+    private func isWritingComment(in path: String?) -> Bool {
+        ReviewAnnotationStore.of(self).isWriting(in: path, threads: detail.value?.reviewThreads ?? [])
     }
 
     /// Reads the detail and the files together, so the checks, the diff and
@@ -304,9 +305,10 @@ final class PrsDetailModel: PrProviderSource {
         if let path = nextUnviewedFile(fileOrder, viewed: viewed, after: selectedFile) { jump(to: path) }
     }
 
-    /// V: marks the file last picked viewed, or unviewed.
+    /// V: marks the file last picked viewed, or unviewed. Not while a comment
+    /// is being written in it, since that folds the file and loses the text.
     func toggleSelectedViewed() {
-        guard let path = selectedFile, filesByPath[path] != nil else { return }
+        guard let path = selectedFile, filesByPath[path] != nil, !isWritingComment(in: path) else { return }
         toggleViewed(path)
     }
 

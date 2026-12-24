@@ -315,6 +315,38 @@ describe("PrDetailView after a push", () => {
   });
 });
 
+describe("PrDetailView refresh button", () => {
+  const refresh = () =>
+    mounted?.host
+      .querySelector<HTMLElement>('button[aria-label="Refresh this pull request"]')
+      ?.click();
+
+  it("keeps the diff under a comment being written, and still reads the rest", async () => {
+    mounted = await mountView(ref);
+    await waitFor(() => text().includes("first"), "the diff");
+    const box = await openComposer();
+    typeInto(box, "half a thought");
+    box.blur();
+
+    author = "dana";
+    patch = "@@ -5 +5 @@\n-old\n+second";
+    refresh();
+    await waitFor(() => text().includes("dana"), "the new detail");
+    expect(filesReads).toBe(1);
+
+    head = NEW;
+    refresh();
+    await waitFor(() => text().includes("New commits were pushed"), "the notice");
+    expect(filesReads).toBe(1);
+    expect(mounted.host.querySelector("textarea")?.value).toBe("half a thought");
+    expect(text()).toContain("first");
+
+    typeInto(box, "");
+    refresh();
+    await waitFor(() => text().includes("second"), "the new diff");
+  });
+});
+
 describe("useLivePr", () => {
   const POLL_MS = 15;
 

@@ -2,6 +2,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import { fetchPrDetail, fetchPrFiles } from "../../lib/pr/api";
 import {
+  invalidatePrReview,
   prDetailKey,
   prFileDiffPrefix,
   prFilesKey,
@@ -45,6 +46,10 @@ export interface LivePr {
   /** The commit the diff on screen was read at, or null while it isn't known. */
   diffHead: string | null;
   newCommits: NewCommits | null;
+  /** The header's refresh button. Leaves the diff alone while a comment is being written. */
+  refresh: () => void;
+  /** Whether that button's read is running beside a comment being written. */
+  refreshing: boolean;
 }
 
 /**
@@ -54,8 +59,8 @@ export interface LivePr {
  * A review or merge acts on the commit the user read, so a push never changes
  * the diff on its own. The new commits are reported, and load when asked for.
  *
- * New rows can unmount a comment box along with the text in it. So each read
- * lands only if the user isn't writing under `root`, both when it starts and
+ * New rows can unmount a comment box along with the text in it. So each polled
+ * read lands only if the user isn't writing under `root`, both when it starts and
  * when it answers; otherwise it waits for the next minute. That is also why
  * this fetches and primes the cache rather than invalidating it.
  */
@@ -79,6 +84,7 @@ export function useLivePr(
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   /** A newer head the poll saw, whose detail was kept off the screen. */
   const [pushedHead, setPushedHead] = useState<string | null>(null);
 
@@ -99,9 +105,11 @@ export function useLivePr(
   const latest = useRef({ key, detail, diffHead });
   latest.current = { key, detail, diffHead };
 
-  const refresh = async () => {
+  /** With `asked`, the user wants it now, comment or not: only a new diff would lose the text. */
+  const readDetail = async (asked = false) => {
     const before = latest.current.detail;
-    if (isWriting(root.current) || isBusy(before)) return;
+    const mustWait = () => !asked && isWriting(root.current);
+    if (mustWait() || isBusy(before)) return;
     const [detailRead, stackRead] = await Promise.allSettled([
       fetchPrDetail(prRef),
       fetchPrStack(prRef),
@@ -121,23 +129,35 @@ export function useLivePr(
     }
     setPushedHead(null);
     // A review or merge made meanwhile already asked for a newer answer than this one.
-    if (now.data !== before.data || isBusy(now) || isWriting(root.current)) return;
+    if (now.data !== before.data || isBusy(now) || mustWait()) return;
     primeCache<PrDetail>(prDetailKey(prRef), (current) => retain(current ?? undefined, next));
     if (stackRead.status === "fulfilled" && stackRead.value) {
       const stack = stackRead.value;
       primeCache<PrStack>(prStackKey(prRef), (current) => retain(current ?? undefined, stack));
     }
   };
-  const refreshRef = useRef(refresh);
-  refreshRef.current = refresh;
+  const readDetailRef = useRef(readDetail);
+  readDetailRef.current = readDetail;
+
+  const refresh = () => {
+    if (!isWriting(root.current)) {
+      invalidatePrReview(prRef);
+      return;
+    }
+    setRefreshing(true);
+    void readDetail(true).finally(() => {
+      if (latest.current.key === key) setRefreshing(false);
+    });
+  };
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: starts over for each PR
   useEffect(() => {
     setError(null);
     setLoadError(null);
     setLoading(false);
+    setRefreshing(false);
     setPushedHead(null);
-    return pollWhileVisible(() => refreshRef.current(), intervalMs, { immediate: false });
+    return pollWhileVisible(() => readDetailRef.current(), intervalMs, { immediate: false });
   }, [key, intervalMs]);
 
   const load = async () => {
@@ -193,5 +213,7 @@ export function useLivePr(
       (detailIsNewer || pushed) && !isBusy(files)
         ? { detailIsNewer, loading, error: loadError, load }
         : null,
+    refresh,
+    refreshing,
   };
 }

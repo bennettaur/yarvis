@@ -57,9 +57,9 @@ final class ReviewAnnotationStore {
         if open { openReplies.insert(thread.id) } else { openReplies.remove(thread.id) }
     }
 
-    /// Whether a comment or reply box is open on one of `threads` or files.
-    func isWriting(threads: [PrThread], paths: Set<String>) -> Bool {
-        composers.keys.contains(where: paths.contains) || threads.contains { openReplies.contains($0.id) }
+    /// Whether a comment or reply box is open in the diff of `path`, or anywhere when it is nil.
+    func isWriting(in path: String? = nil, threads: [PrThread]) -> Bool {
+        hasOpenCommentBox(in: path, composing: Set(composers.keys), replying: openReplies, threads: threads)
     }
 
     /// Forgets writes the server now agrees with, so a later change made

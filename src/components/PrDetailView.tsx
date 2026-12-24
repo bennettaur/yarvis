@@ -300,7 +300,8 @@ export default function PrDetailView({
         reviewHeadSha={fileSet ? live.diffHead : detail?.headSha}
         diffIncomplete={fileSet?.incomplete ?? false}
         loading={loading}
-        refreshing={refreshing}
+        refreshing={refreshing || live.refreshing}
+        onRefresh={live.refresh}
         onBack={onBack}
         starred={starred}
         onToggleStar={onToggleStar}

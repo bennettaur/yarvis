@@ -146,7 +146,8 @@ added on and on a device with the `admin` scope.
 
 An open PR is read again every minute while the page is visible, so its checks,
 reviews and stack stay up to date. While you are writing a comment this waits,
-so the text isn't lost; it catches up within a minute of you finishing.
+so the text isn't lost; it catches up within a minute of you finishing. The
+header's refresh button works then too, but leaves the diff as it is.
 
 When someone pushes, the diff stays on the commit you are reading, and so does
 anything you approve or merge. A line under the header says new commits were

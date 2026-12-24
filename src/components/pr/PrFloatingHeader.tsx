@@ -495,6 +495,7 @@ export function PrActionButtons({
   detail,
   actions: state,
   reloading,
+  onRefresh = () => invalidatePrReview(pr.ref),
   leading,
 }: {
   pr: PrSummary;
@@ -502,6 +503,8 @@ export function PrActionButtons({
   actions: PrActionsState;
   /** Whether the detail is loading or reloading, which spins the refresh button. */
   reloading: boolean;
+  /** Replaces the refresh button's full reload, for a host that has a comment to protect. */
+  onRefresh?: () => void;
   leading?: ReactNode;
 }) {
   const prRef = pr.ref;
@@ -667,7 +670,7 @@ export function PrActionButtons({
       )}
       <button
         type="button"
-        onClick={() => invalidatePrReview(prRef)}
+        onClick={onRefresh}
         disabled={reloading}
         className="rounded-md border border-zinc-700 px-2 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
         title="Refresh this pull request"
@@ -717,6 +720,7 @@ export default function PrFloatingHeader({
   diffIncomplete = false,
   loading = false,
   refreshing = false,
+  onRefresh,
   onBack,
   starred,
   onToggleStar,
@@ -741,6 +745,8 @@ export default function PrFloatingHeader({
   loading?: boolean;
   /** Whether a reload is running behind a detail already on screen. */
   refreshing?: boolean;
+  /** See `PrActionButtons`. */
+  onRefresh?: () => void;
   onBack: () => void;
   starred: boolean;
   onToggleStar: (pr: PrSummary, starred: boolean) => Promise<void>;
@@ -816,6 +822,7 @@ export default function PrFloatingHeader({
           detail={detail}
           actions={actions}
           reloading={loading || refreshing}
+          onRefresh={onRefresh}
           leading={<OpenInReviewWorkspace pr={{ ...pr, title }} />}
         />
       </div>
