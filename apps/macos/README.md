@@ -232,7 +232,9 @@ Native:
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
   folded repo stays folded), nest stacked PRs under their bottom PR, and
   show stars and, on GitHub, a CI badge ("CI unknown" when it couldn't
-  be read, asked again on the next reload). A filter box narrows every
+  be read, asked again on the next reload). The saved filter whose PRs
+  are listed is highlighted, and a new one runs as soon as you add it.
+  A filter box narrows every
   list by title, repo, author or number; ↑ and ↓ pick a row and Return
   opens it, and a row's context menu opens it, opens it externally,
   copies its link, stars it or opens it in a review workspace. A list

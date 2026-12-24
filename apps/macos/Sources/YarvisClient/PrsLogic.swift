@@ -178,6 +178,74 @@ public func involvementNotes(_ items: [PrInvolvement]) -> [String: String] {
     return out
 }
 
+// MARK: Saved filters
+
+/// The Filters tab's search: which saved filter it is for and what it found.
+/// Each start and clear begins a new run, and an answer for an older run is
+/// dropped, so a slow search can't land under a filter the user has moved off.
+public struct PrFilterSearch: Sendable, Equatable {
+    public private(set) var run = 0
+    /// The saved filter whose PRs are on show, or being searched for.
+    public private(set) var activeId: String?
+    public private(set) var isSearching = false
+    public private(set) var error: String?
+    private var found: [PrSummary]?
+
+    public init() {}
+
+    /// The PRs to list; nil while `message` or `error` shows instead.
+    public var results: [PrSummary]? {
+        guard !isSearching, error == nil, let found, !found.isEmpty else { return nil }
+        return found
+    }
+
+    /// What to say when there is no list and no error.
+    public var message: String? {
+        if error != nil { return nil }
+        if isSearching { return "Searching…" }
+        guard let found else { return "Pick a filter to list its PRs." }
+        return found.isEmpty ? "No PRs match this filter." : nil
+    }
+
+    /// Returns the run to finish or fail with.
+    public mutating func start(_ id: String) -> Int {
+        run += 1
+        activeId = id
+        isSearching = true
+        error = nil
+        return run
+    }
+
+    public mutating func finish(_ run: Int, _ prs: [PrSummary]) {
+        guard run == self.run else { return }
+        found = prs
+        isSearching = false
+    }
+
+    public mutating func fail(_ run: Int, _ message: String) {
+        guard run == self.run else { return }
+        found = nil
+        isSearching = false
+        error = message
+    }
+
+    /// Adding a filter failed. A search in flight carries on.
+    public mutating func failToAdd(_ message: String) { error = message }
+
+    public mutating func clear() {
+        run += 1
+        activeId = nil
+        found = nil
+        isSearching = false
+        error = nil
+    }
+
+    /// A deleted filter takes its results with it.
+    public mutating func deleted(_ id: String) {
+        if activeId == id { clear() }
+    }
+}
+
 // MARK: The detail's section summaries
 
 /// "2 passing · 1 failing", for the folded Checks header.

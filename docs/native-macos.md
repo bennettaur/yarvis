@@ -119,7 +119,9 @@ Native:
   reviews), and `{PR}/files` plus the viewed set when the head moves.
   The list filter, row order for the arrow keys (`filterPrs`,
   `visiblePrOrder`, `stepSelection`) and N's next unviewed file
-  (`nextUnviewedFile`) are in `PrsLogic.swift`.
+  (`nextUnviewedFile`) are in `PrsLogic.swift`, as is the saved filters'
+  search state (`PrFilterSearch`), which drops an answer for a filter the
+  user has moved off.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the server's

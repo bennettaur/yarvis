@@ -317,3 +317,82 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         #expect(prs.first?.title == "PR 1")
     }
 }
+
+@Suite struct PrFilterSearchTests {
+    @Test func eachStateSaysWhatIsShowing() {
+        var search = PrFilterSearch()
+        #expect(search.message == "Pick a filter to list its PRs.")
+        let run = search.start("a")
+        #expect(search.activeId == "a")
+        #expect(search.message == "Searching…")
+        search.finish(run, [])
+        #expect(search.message == "No PRs match this filter.")
+        #expect(search.results == nil)
+        search.finish(search.start("a"), [pr(1)])
+        #expect(search.message == nil)
+        #expect(search.results == [pr(1)])
+    }
+
+    @Test func anotherFiltersResultsAreHiddenWhileSearching() {
+        var search = PrFilterSearch()
+        search.finish(search.start("a"), [pr(1)])
+        _ = search.start("b")
+        #expect(search.results == nil)
+        #expect(search.message == "Searching…")
+    }
+
+    @Test func aSlowEarlierSearchCannotReplaceANewerOne() {
+        var search = PrFilterSearch()
+        let slow = search.start("a")
+        let quick = search.start("b")
+        search.finish(slow, [pr(1)])
+        #expect(search.isSearching)
+        search.finish(quick, [pr(2)])
+        search.finish(slow, [pr(1)])
+        search.fail(slow, "late")
+        #expect(search.activeId == "b")
+        #expect(search.results == [pr(2)])
+        #expect(search.error == nil)
+    }
+
+    @Test func clearingDropsTheSearchInFlight() {
+        var search = PrFilterSearch()
+        let run = search.start("a")
+        search.clear()
+        search.finish(run, [pr(1)])
+        #expect(search.activeId == nil)
+        #expect(search.message == "Pick a filter to list its PRs.")
+    }
+
+    @Test func onlyDeletingTheShownFilterClearsIt() {
+        var search = PrFilterSearch()
+        let run = search.start("a")
+        search.deleted("b")
+        #expect(search.activeId == "a")
+        search.deleted("a")
+        search.finish(run, [pr(1)])
+        #expect(search.activeId == nil)
+        #expect(search.results == nil)
+    }
+
+    @Test func aFailureShowsInPlaceOfResultsUntilTheNextSearch() {
+        var search = PrFilterSearch()
+        search.finish(search.start("a"), [pr(1)])
+        search.fail(search.start("b"), "Bad query")
+        #expect(search.error == "Bad query")
+        #expect(search.message == nil)
+        #expect(search.results == nil)
+        search.finish(search.start("a"), [pr(1)])
+        #expect(search.error == nil)
+        #expect(search.results == [pr(1)])
+    }
+
+    @Test func aFailedAddLeavesTheSearchInFlightRunning() {
+        var search = PrFilterSearch()
+        let run = search.start("a")
+        search.failToAdd("Name taken")
+        #expect(search.error == "Name taken")
+        #expect(search.run == run)
+        #expect(search.activeId == "a")
+    }
+}
