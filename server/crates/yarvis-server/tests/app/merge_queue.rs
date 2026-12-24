@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use yarvis_server::auth::Scope;
 
+use crate::common::features::{Api, clone_path};
 use crate::github::{Fake, Seen, json_reply, setup};
 
 const HEAD_1: &str = "1111111111111111111111111111111111111111";
@@ -267,7 +269,7 @@ async fn rejects_an_empty_merge_list_and_a_short_sha_with_400() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-async fn merge_all(api: &crate::common::features::Api, prs: Value) -> Value {
+async fn merge_all(api: &Api, prs: Value) -> Value {
     let (status, body) = api
         .call(
             "POST",
@@ -351,4 +353,110 @@ async fn rejects_a_pr_named_twice_with_400() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A factory run whose ticket opened `o/r#number` and ships it at `shipped`.
+async fn add_factory_pr(api: &Api, number: i32, status: &str, shipped: &str) {
+    sqlx::query(
+        "WITH repo AS (
+            INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+            VALUES ('r', 'o', 'r', 'git@github.com:o/r.git', $4)
+            RETURNING id),
+         run AS (
+            INSERT INTO factory_runs
+                (repo_id, source_kind, source_number, source_title, source_body,
+                 source_url, status, position)
+            SELECT id, 'github_issue', 9, 'Ticket', 'Do it.',
+                'https://github.com/o/r/issues/9',
+                CASE WHEN $2 = 'pr_open' THEN 'pr_open' ELSE 'building' END, 1
+            FROM repo
+            RETURNING id, repo_id)
+         INSERT INTO factory_tickets (run_id, repo_id, pr_number, status, shipped_head_sha)
+         SELECT id, repo_id, $1, $2, $3 FROM run",
+    )
+    .bind(number)
+    .bind(status)
+    .bind(shipped)
+    .bind(clone_path(api.db(), "r"))
+    .execute(api.db())
+    .await
+    .unwrap();
+}
+
+fn both_prs() -> Value {
+    json!([
+        { "owner": "o", "repo": "r", "number": 1, "headSha": HEAD_1 },
+        { "owner": "o", "repo": "r", "number": 4, "headSha": HEAD_4 },
+    ])
+}
+
+#[tokio::test]
+async fn stops_at_a_factory_pr_still_in_the_works_or_changed_after_its_review() {
+    let other = "f".repeat(40);
+    for (status, shipped, why) in [
+        ("build", HEAD_1, "still building or reviewing"),
+        ("pr_review", HEAD_1, "still building or reviewing"),
+        ("pr_open", other.as_str(), "changed after its review"),
+    ] {
+        let (api, fake) = setup(Some("ghp_test")).await;
+        queue_github_with(&fake, "CLEAN", "CLEAN", false);
+        add_factory_pr(&api, 1, status, shipped).await;
+        let body = merge_all(&api, both_prs()).await;
+        assert_eq!(body["merged"], json!([]), "{status}");
+        assert_eq!(body["stopped"]["number"], json!(1), "{status}");
+        let reason = body["stopped"]["reason"].as_str().unwrap();
+        assert!(reason.contains(why), "{status}: {reason}");
+        assert!(merges(&fake).is_empty(), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn says_what_merged_before_a_refused_factory_pr() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "CLEAN", false);
+    add_factory_pr(&api, 4, "pr_review", HEAD_4).await;
+    let body = merge_all(&api, both_prs()).await;
+    assert_eq!(
+        body["merged"],
+        json!([{ "owner": "o", "repo": "r", "number": 1 }])
+    );
+    assert_eq!(body["stopped"]["number"], json!(4));
+    assert_eq!(merges(&fake).len(), 1);
+}
+
+#[tokio::test]
+async fn merges_a_factory_pr_at_the_commit_its_review_read() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "CLEAN", false);
+    add_factory_pr(&api, 1, "pr_open", HEAD_1).await;
+    let body = merge_all(&api, both_prs()).await;
+    assert_eq!(body["stopped"], Value::Null);
+    assert_eq!(merges(&fake).len(), 2);
+}
+
+#[tokio::test]
+async fn merging_a_queued_factory_pr_needs_the_approve_scope() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "CLEAN", false);
+    add_factory_pr(&api, 4, "pr_open", HEAD_4).await;
+    let chat = api.token_with(&[Scope::Read, Scope::Chat]).await;
+    let (status, body) = api
+        .call_as(
+            Some(&chat),
+            "POST",
+            "/api/github/merge-queue/merge",
+            Some(json!({ "prs": both_prs() })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // A PR no factory run opened is the chat device's to merge.
+    assert_eq!(
+        body["merged"],
+        json!([{ "owner": "o", "repo": "r", "number": 1 }])
+    );
+    assert_eq!(
+        body["stopped"]["reason"],
+        json!("merging a factory PR needs a device with the approve scope")
+    );
+    assert_eq!(merges(&fake).len(), 1);
 }

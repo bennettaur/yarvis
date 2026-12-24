@@ -579,17 +579,18 @@ async fn refuse_factory_merge(
     device: Option<&DeviceContext>,
     pr: &Pr,
     head_sha: &str,
-) -> Result<(), Failure> {
-    let check = factory_merge(&db(state)?, &pr.owner, &pr.repo, pr.number, head_sha)
+) -> Result<(), ApiError> {
+    let db = state.db.pool()?;
+    let check = factory_merge(db, &pr.owner, &pr.repo, pr.number, head_sha)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
     if check.belongs && !device.is_some_and(|d| d.has(Scope::Approve)) {
-        return Err(Failure::Api(ApiError::forbidden(
+        return Err(ApiError::forbidden(
             "merging a factory PR needs a device with the approve scope",
-        )));
+        ));
     }
     if let Some(why) = check.refusal {
-        return Err(Failure::Api(ApiError::conflict(why)));
+        return Err(ApiError::conflict(why));
     }
     Ok(())
 }
@@ -840,11 +841,13 @@ fn queued_merge_method(entry: Option<&QueueEntry>, head_sha: &str) -> Result<Mer
 /// strength of what the page showed: GitHub lets an admin merge past its rules,
 /// so its refusal alone isn't enough. After the first merge, GitHub is asked
 /// again about each next PR, since landing one can leave the next behind its
-/// base. Answers what merged and where it stopped.
+/// base. A factory PR is held to the same rules as in [`merge`]. Answers what
+/// merged and where it stopped.
 async fn merge_queue_merge(
     State(state): State<AppState>,
     method: Method,
     uri: Uri,
+    device: Option<Extension<DeviceContext>>,
     body: Bytes,
 ) -> Response {
     let result = async {
@@ -867,6 +870,15 @@ async fn merge_queue_merge(
                 && let Some(blocker) = super::merge_queue::recheck(&gh, entry).await
             {
                 outcome = Err(blocker.label);
+            }
+            // A failed check stops the run like a refusal, so the answer still
+            // says what merged before it.
+            if outcome.is_ok()
+                && let Err(e) =
+                    refuse_factory_merge(&state, device.as_ref().map(|d| &d.0), &pr, &head_sha)
+                        .await
+            {
+                outcome = Err(e.error);
             }
             let outcome = match outcome {
                 Ok(strategy) => merge_and_record(&gh, &db, &pr, strategy, &head_sha, false)
