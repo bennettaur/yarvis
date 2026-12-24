@@ -28,7 +28,8 @@ use super::policy::{
 };
 use super::prompt::{
     ALWAYS_ON_INSTRUCTIONS, LastFailure, PASS_INSTRUCTIONS, PassContext, PromptRoutine,
-    PromptRoutineTool, PromptWatch, build_pass_prompt, build_retry_prompt,
+    PromptRoutineTool, PromptWatch, build_pass_prompt, build_prompt_without_comments,
+    build_retry_prompt,
 };
 use super::routines::{
     DueInput, SLACK_WATCHER, ToolRow, due_routines, remove_finished_once_routines,
@@ -36,9 +37,10 @@ use super::routines::{
 };
 use super::service::{
     FinishPassInput, HeadsDownMessage, HeadsDownRun, ListQuestionsOptions, QuestionStatus,
-    answered_since, earlier_messages, finish_pass, get_active_run, last_finished_pass,
-    last_user_activity_at, list_questions, mark_messages_seen, may_run_passes, ms_until_stop,
-    pass_tool_calls, routine_history, start_pass, unseen_messages, unspent_approvals,
+    answered_since, claim_stream_comments, earlier_messages, earlier_stream_comments, finish_pass,
+    get_active_run, last_finished_pass, last_user_activity_at, list_questions, mark_messages_seen,
+    may_run_passes, ms_until_stop, pass_tool_calls, read_a_comment_since, routine_history,
+    start_pass, unseen_messages, unspent_approvals,
 };
 use crate::AppState;
 use crate::features::agent_tools::store::list_registry_tools_in;
@@ -108,6 +110,8 @@ const OPEN_QUESTIONS_SHOWN: i64 = 20;
 /// How many of Yarvis's own earlier messages a pass is shown.
 const LAST_SAID_SHOWN: i64 = 5;
 const MESSAGES_SHOWN: i64 = 20;
+/// Already read comments shown for each stream.
+const EARLIER_COMMENTS_PER_STREAM: i64 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PassResult {
@@ -552,6 +556,26 @@ pub async fn run_pass(
         mounted.extend(routine_tools.ids.iter().cloned());
         state.mounted_tools.mount(&session_key, &mounted);
 
+        // Before the claim, so a new comment isn't listed as an earlier one too.
+        let earlier_comments = earlier_stream_comments(db, EARLIER_COMMENTS_PER_STREAM)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Marked read as the prompt is built, not after the pass: once a pass
+        // has a comment, deleting it wouldn't take it back.
+        let comments = claim_stream_comments(db, MESSAGES_SHOWN)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !comments.is_empty() {
+            changed();
+        }
+        // One read earlier in the run counts even once its stream has closed,
+        // since what Yarvis said then can repeat it.
+        let has_comments = !comments.is_empty()
+            || !earlier_comments.is_empty()
+            || read_a_comment_since(db, run.started_at)
+                .await
+                .map_err(|e| e.to_string())?;
+
         let tool_deps = PassToolDeps {
             state: state.clone(),
             db: db.clone(),
@@ -579,45 +603,7 @@ pub async fn run_pass(
             .any(|r| r.name == REVIEW_PREP_ROUTINE)
             .then_some(pass_started_at);
 
-        let turn_params = |message: String| {
-            let mut params =
-                AgentTurnParams::new(state.clone(), model.clone(), session.id, message);
-            params.model_ref = model_ref.clone();
-            params.budget = budget;
-            params.user_metadata = Some(ChatMessageMetadata {
-                source: Some(MessageSource::HeadsDown),
-                ..ChatMessageMetadata::default()
-            });
-            params.cancel = stop.cancel.clone();
-            params.approval = Some(pass_approval_hooks(
-                state,
-                db.clone(),
-                run.clone(),
-                changed.clone(),
-                PassHookOptions {
-                    // With nothing the user said this run, no call can be shown to fit it.
-                    review: user_said_something.then(|| PassReviewContext {
-                        db: db.clone(),
-                        user_request: user_request.clone(),
-                        cancel: stop.cancel.clone(),
-                        deps: review_deps.clone(),
-                    }),
-                    announced_merges: announced_merges.clone(),
-                    within_working_hours,
-                    merge_feedback: Some(merge_feedback.clone()),
-                    send_instruction: None,
-                    review_prep_since,
-                    check_pr: Some(github_pr_state_check(state.clone())),
-                },
-            ));
-            params.confirm_builtins = Some(confirm_builtins.clone());
-            params.instructions = Some(instructions.clone());
-            params.extra_tools = build_pass_tools(&tool_deps);
-            params.max_retries = Some(PASS_MODEL_RETRIES);
-            params
-        };
-
-        let mut message = build_pass_prompt(&PassContext {
+        let prompt_context = PassContext {
             now: local_now.fixed_offset(),
             run: run.clone(),
             guidance: config.guidance.clone(),
@@ -627,6 +613,8 @@ pub async fn run_pass(
             minutes_since_user_replied,
             messages: messages.clone(),
             earlier_messages: earlier.clone(),
+            comments,
+            earlier_comments,
             answers,
             approved_calls,
             open_questions,
@@ -677,7 +665,49 @@ pub async fn run_pass(
             slack_watcher_on,
             wakes,
             pending_wakes,
-        });
+        };
+        let mut message = build_pass_prompt(&prompt_context);
+        let prompt_without_comments =
+            has_comments.then(|| build_prompt_without_comments(prompt_context));
+
+        let turn_params = |message: String| {
+            let mut params =
+                AgentTurnParams::new(state.clone(), model.clone(), session.id, message);
+            params.model_ref = model_ref.clone();
+            params.budget = budget;
+            params.user_metadata = Some(ChatMessageMetadata {
+                source: Some(MessageSource::HeadsDown),
+                ..ChatMessageMetadata::default()
+            });
+            params.cancel = stop.cancel.clone();
+            params.approval = Some(pass_approval_hooks(
+                state,
+                db.clone(),
+                run.clone(),
+                changed.clone(),
+                PassHookOptions {
+                    // With nothing the user said this run, no call can be shown to fit it.
+                    review: user_said_something.then(|| PassReviewContext {
+                        db: db.clone(),
+                        user_request: user_request.clone(),
+                        prompt_without_comments: prompt_without_comments.clone(),
+                        cancel: stop.cancel.clone(),
+                        deps: review_deps.clone(),
+                    }),
+                    announced_merges: announced_merges.clone(),
+                    within_working_hours,
+                    merge_feedback: Some(merge_feedback.clone()),
+                    send_instruction: None,
+                    review_prep_since,
+                    check_pr: Some(github_pr_state_check(state.clone())),
+                },
+            ));
+            params.confirm_builtins = Some(confirm_builtins.clone());
+            params.instructions = Some(instructions.clone());
+            params.extra_tools = build_pass_tools(&tool_deps);
+            params.max_retries = Some(PASS_MODEL_RETRIES);
+            params
+        };
         // Every call made this pass, across retries, for the retry prompt.
         let mut calls_this_pass: Vec<ToolActivity> = Vec::new();
         let retry_delays = options
@@ -1017,6 +1047,7 @@ mod tests {
             body: body.into(),
             created_at: Timestamp(DateTime::<Utc>::UNIX_EPOCH + chrono::Duration::minutes(minute)),
             seen_at: None,
+            stream_id: None,
         }
     }
 

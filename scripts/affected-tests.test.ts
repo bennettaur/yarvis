@@ -1,7 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fullRunTrigger, parseArgs, parseNameStatus, SUITES } from "./affected-tests.ts";
+import { join, resolve } from "node:path";
+import {
+  fullRunTrigger,
+  nextestCommand,
+  parseArgs,
+  parseNameStatus,
+  SUITES,
+} from "./affected-tests.ts";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -93,8 +99,29 @@ describe("parseArgs", () => {
     expect(parseArgs([]).base).toBeUndefined();
   });
 
+  it("takes an archive, made absolute since nextest runs in server/, and a part of it", () => {
+    const options = parseArgs(["server", "--archive", "t.tar.zst", "--partition", "slice:1/3"]);
+    expect(options.archive).toBe(resolve("t.tar.zst"));
+    expect(options.partition).toBe("slice:1/3");
+    expect(() => parseArgs(["--archive"])).toThrow("--archive needs a value");
+    // An empty value would run every test in every job.
+    expect(() => parseArgs(["--partition", ""])).toThrow("--partition needs a value");
+  });
+
   it("rejects an unknown suite and a missing base", () => {
     expect(() => parseArgs(["sever"])).toThrow("usage");
     expect(() => parseArgs(["--base"])).toThrow("--base needs a git ref");
+  });
+});
+
+describe("nextestCommand", () => {
+  it("builds the whole workspace without an archive", () => {
+    expect(nextestCommand({}).join(" ")).toBe("cargo nextest run --workspace --all-targets");
+  });
+
+  it("runs one part of an archive, unpacked over server/target", () => {
+    expect(nextestCommand({ archive: "/a.tar.zst", partition: "slice:2/3" }).join(" ")).toBe(
+      "cargo nextest run --archive-file /a.tar.zst --extract-to . --partition slice:2/3",
+    );
   });
 });

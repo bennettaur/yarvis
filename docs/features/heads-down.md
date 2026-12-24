@@ -85,9 +85,9 @@ both keep it running.
 
 Work streams carry over from one run to the next, so over days the page can
 fill up with work you no longer care about. **Clear old work** drops every open
-work stream except [watches](#watches), deletes the messages you left it, and dismisses its open
-questions, so the next pass starts with nothing. Streams you paused yourself
-are dropped too. It asks you to confirm first. Dropped streams leave the page,
+work stream except [watches](#watches), deletes the messages you left it and
+the comments on the dropped streams, and dismisses its open questions, so the next pass starts with
+nothing. Streams you paused yourself are dropped too. It asks you to confirm first. Dropped streams leave the page,
 and the messages are gone for good.
 
 The button shows only while heads-down mode is off or paused, since a pass
@@ -893,6 +893,9 @@ tool you haven't allowed, it goes ahead without asking if both of these hold:
 - The decision model, judging the call against your focus and messages for
   this run, says it fits and isn't risky or destructive.
 
+A [comment on a work stream](#tell-it-something) can still hold such a call
+for you.
+
 While a call to that tool is already waiting for you, every other call to it
 waits too, so a message saying "yes" can't stand in for your answer.
 
@@ -914,6 +917,30 @@ keep it in mind for the rest of this run.
 A message is direction, not approval. Writing "yes, go ahead" here doesn't
 let a call through that is waiting for you. Answer that under **Needs you**.
 
+To say something about one work stream only, use **Add a comment** on that
+stream. The next pass sees it together with the stream. Later passes, in later
+runs too, keep seeing the latest five on each open stream. Each comment says
+whether a pass has read it. You can delete one until then; after that it stays,
+since a pass already has it. Marking a stream **Done** or dropping it deletes
+the comments no pass has read. A comment on a [watch](#watches) only guides
+what its checks look for. A comment on a paused
+stream waits, and the first pass after you resume the stream reads it.
+
+A comment is direction, not an approval. A merge or any other call that needs
+your approval still asks you under **Needs you**, and a comment doesn't
+mark a PR safe to ship. A comment can stop a call Yarvis would otherwise
+[approve on its own](#when-it-needs-you), never allow one. Once the decision
+model has approved a call, a separate check reads the comments on the call's
+stream. If one objects, as in "don't post about this", or they are too long
+or can't be checked, the call waits for you.
+
+Yarvis knows a call's stream only when a GitHub tool's call names one PR, and
+that PR is on just one stream, linked there by you in chat. For any other
+call, such as a Slack post, it doesn't guess. The call waits for you while
+there is a comment, read or not, on any stream that is open, closed in the
+last day, or linked to that PR. Calls you allowed unattended aren't checked
+against comments.
+
 You can also add a work stream from anywhere with one line. In Omni Chat,
 switch to **Send to heads down**, type something like "get this PR merged",
 and check the stream it proposes before saving. See
@@ -924,7 +951,8 @@ and check the stream it proposes before saving. See
 The **Conversation** tab shows what you and Yarvis said to each other across
 the passes of the current run, or of the last one when heads-down mode is off:
 
-- your messages, and whether a pass has read each one,
+- your messages and work stream comments, and whether a pass has read each
+  one. A comment names its stream,
 - what Yarvis wrote in each pass, with its tool calls folded to a count. Open
   the count to see each call and what came back,
 - its questions and approvals, with what you answered. They are only shown
@@ -943,7 +971,8 @@ reply to them; for anything older, name the PR or ticket you mean. With heads-do
 your message waits for the next run.
 
 A long run shows its latest 50 passes. **Clear old work** deletes your
-messages, so they leave the conversation too. What Yarvis wrote stays until
+messages, and the comments on the streams it drops, so they leave the
+conversation too. What Yarvis wrote stays until
 the next run starts.
 
 ## What it has been doing

@@ -5,6 +5,8 @@ import { TURN_DETECTOR_SOCKET, type TurnDetectorStatus } from "./voice";
 /** How often to ask whether a starting detector is ready yet. */
 const POLL_MS = 1000;
 
+const latestLine = (status: TurnDetectorStatus) => status.log[status.log.length - 1];
+
 export interface ContinuousIO {
   startDetector: () => Promise<TurnDetectorStatus>;
   detectorStatus: () => Promise<TurnDetectorStatus>;
@@ -32,6 +34,8 @@ export interface ContinuousListeningOptions {
 export interface ContinuousListening {
   /** Waiting for the detector or the microphone. */
   starting: boolean;
+  /** The detector's latest output line while it starts, such as uv's install progress. */
+  startingDetail: string | null;
   /** The microphone is open and streaming. */
   listening: boolean;
   /** The user is mid-turn, as the detector hears it. */
@@ -55,6 +59,7 @@ export function useContinuousListening({
   io,
 }: ContinuousListeningOptions): ContinuousListening {
   const [starting, setStarting] = useState(false);
+  const [startingDetail, setStartingDetail] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const [hearing, setHearing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +89,7 @@ export function useContinuousListening({
       if (cancelled) return;
       setError(message);
       setStarting(false);
+      setStartingDetail(null);
       setListening(false);
       setHearing(false);
       onLevelRef.current(0);
@@ -98,11 +104,12 @@ export function useContinuousListening({
           );
           if (cancelled) return;
           status = await ioRef.current.detectorStatus();
+          if (cancelled) return;
+          setStartingDetail(latestLine(status) ?? null);
         }
         if (cancelled) return;
         if (status.state !== "running") {
-          const detail =
-            status.error ?? status.log[status.log.length - 1] ?? `detector is ${status.state}`;
+          const detail = status.error ?? latestLine(status) ?? `detector is ${status.state}`;
           fail(`turn detector didn't start: ${detail}`);
           return;
         }
@@ -128,6 +135,7 @@ export function useContinuousListening({
         }
         stream = opened;
         setStarting(false);
+        setStartingDetail(null);
         setListening(true);
       } catch (e) {
         fail(e instanceof Error ? e.message : String(e));
@@ -139,11 +147,12 @@ export function useContinuousListening({
       abort.abort();
       stream?.close();
       setStarting(false);
+      setStartingDetail(null);
       setListening(false);
       setHearing(false);
       onLevelRef.current(0);
     };
   }, [active]);
 
-  return { starting, listening, hearing, error };
+  return { starting, startingDetail, listening, hearing, error };
 }

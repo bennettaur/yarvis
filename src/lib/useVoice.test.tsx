@@ -1019,6 +1019,38 @@ describe("useVoice in continuous mode", () => {
     expect(openedUrl).toBe(TURN_DETECTOR_SOCKET);
   });
 
+  it("shows the detector's latest output while it starts, and clears it once ready", async () => {
+    detectorStatus = { ...STARTING, log: ["Resolved 30 packages", "Downloading onnxruntime"] };
+    active = await listening(() => statusPolls > 0, "the detector to be polled");
+    await waitFor(
+      () => active?.voice.startingDetail === "Downloading onnxruntime",
+      "the latest log line",
+    );
+
+    detectorStatus = RUNNING;
+    await waitFor(() => active?.voice.starting === false, "the detector to be ready");
+    expect(active.voice.startingDetail).toBeNull();
+  });
+
+  it("doesn't show the last attempt's output when started again", async () => {
+    detectorStatus = { ...STARTING, log: ["Downloading onnxruntime"] };
+    active = await listening(() => statusPolls > 0, "the detector to be polled");
+    await waitFor(
+      () => active?.voice.startingDetail === "Downloading onnxruntime",
+      "the latest log line",
+    );
+
+    active.voice.cancel();
+    await waitFor(() => active?.voice.starting === false, "the cancel to tear down");
+    expect(active.voice.startingDetail).toBeNull();
+
+    detectorStatus = STARTING;
+    const polled = statusPolls;
+    active.voice.startListening();
+    await waitFor(() => statusPolls > polled, "the restarted detector to be polled");
+    expect(active.voice.startingDetail).toBeNull();
+  });
+
   it("sends turns in the order spoken, even when the first transcribes slower", async () => {
     active = await listening();
     const first = deferred<string>();

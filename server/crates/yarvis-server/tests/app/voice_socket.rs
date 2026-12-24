@@ -93,6 +93,7 @@ pub fn install_detector(api: &Api, listening_on: Option<u16>) {
             kill: Arc::new(|_| {}),
             instance: "main".into(),
             record_file: record_file(&settings),
+            timing: Default::default(),
         },
     );
     install(

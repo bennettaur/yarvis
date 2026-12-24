@@ -601,6 +601,27 @@ final class NeverEndingSSE: URLProtocol, @unchecked Sendable {
         #expect(inbox.items.map(\.id) == ["b"])
     }
 
+    @Test func anItemBeingDecidedIsNewsOnlyOnceSettledAndNotQuiet() {
+        var inbox = AttentionInbox()
+        _ = inbox.loadItems([])
+        for id in ["ring", "hush"] {
+            var deciding = item(id, seq: 1)
+            deciding.deciding = true
+            #expect(inbox.apply(deciding) == nil)
+            #expect(inbox.loadItems([deciding]).isEmpty)
+            #expect(inbox.items.map(\.id) == [id])
+        }
+        var hush = item("hush", seq: 1)
+        hush.quiet = true
+        #expect(inbox.apply(hush) == nil)
+        #expect(inbox.apply(hush) == nil)
+        #expect(inbox.loadItems([hush, item("ring", seq: 1)]).map(\.id) == ["ring"])
+        #expect(inbox.items.count == 2)
+        // Raised again with new text, it is no longer quiet.
+        #expect(inbox.apply(item("hush", seq: 1))?.id == "hush")
+        #expect(inbox.apply(item("hush", seq: 1)) == nil)
+    }
+
     @Test func newestFirst() {
         var inbox = AttentionInbox()
         _ = inbox.loadItems([item("a", seq: 1), item("c", seq: 5)])

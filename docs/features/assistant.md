@@ -366,6 +366,7 @@ they can be matched exactly.
 
 When a fact changes, the assistant corrects the memory instead of storing a
 contradiction. The old version stays for the record but drops out of search.
+The [decision model](#uses-you-can-try-first) can help it notice.
 
 ### Decisions it learns from you
 
@@ -799,7 +800,11 @@ The shipped specialists:
 | `workspace-recap` | Says in a few sentences what a workspace's agent session is working on and where it got to. Has no tools, on purpose. | The assistant, when you ask about workspace activity |
 | `yarvis-guide` | Answers "where is X?" and "how do I set up Y?" about Yarvis itself, from these docs. Replies with steps and links that open the right page or Settings tab. | You, via chat or **Help → Ask Yarvis** |
 | `complexity-router` | A decision specialist. Picks the low, medium or max tier for a specialist that names no model of its own. | Delegated runs and scheduled jobs, when **Pick a model tier for specialists** is on |
+| `offload-agent` | Does a task a Claude Code session [offloaded](mcp.md#offloading-tasks) to Yarvis: looks up PR, CI, workspace, ticket, memory and activity state and answers briefly. Reads only. | Claude Code sessions, through the MCP endpoint |
 | `specialist-picker` | A decision specialist. Picks the specialist for a delegation that doesn't name one. | The assistant, when **Pick specialists for delegated work** is on |
+| `attention-triage` | A decision specialist. Says whether a new item in the attention bar is worth a notification. | The attention bar, when **Keep unimportant notifications quiet** is on or on trial |
+| `memory-save` | A decision specialist. Says whether a message you typed holds a fact worth saving. | Chat, when **Save facts and replace outdated memories** is on or on trial |
+| `memory-replace` | A decision specialist. Says which stored memory a new one makes out of date, if any. | The assistant's `remember` tool and facts saved from your messages, under the same setting |
 
 A delegated run has limits:
 
@@ -927,8 +932,8 @@ A decision specialist can't set `tools`, `unattended`, `model`, `complexity` or
 digits, `_`, `.` or `-`. When the decision model fails, times out, or isn't
 sure, the feature that asked does what it would have done without it.
 
-The app uses two of them, each behind its own switch under **Settings → Tools &
-MCP → Decision model**, both off by default:
+The app uses five of them, under **Settings → Tools & MCP → Decision model**.
+Every use is off by default. Two have an on/off switch:
 
 - **Pick a model tier for specialists.** A specialist that names no `model`
   or `complexity` gets a tier from `complexity-router`, based on the task it
@@ -941,15 +946,62 @@ MCP → Decision model**, both off by default:
   the prompt shows which specialist will run. If none clearly fits, the
   assistant is asked to name one.
 
-A specialist that acts unattended (Settings marks it) is left out of both. It
+A specialist that acts unattended (Settings marks it) is left out of both of these. It
 is never picked, so it runs only when the assistant names it, and never
 routed, so it keeps the default chat model. It reads text other people wrote
 while holding tools nobody approves per call, so that text must not be able
 to choose it or move it onto a smaller model.
 
-Both send the task text, or the job's prompt, to the decision model's provider. You can override
-either one with a file of the same name, or turn one off with
-`enabled: false`. **Try a decision** under the decision model setting asks
+Both send the task text, or the job's prompt, to the decision model's provider.
+
+#### Uses you can try first
+
+Two more uses have three settings: **Off**, **Trial** and **On**. On trial, the
+decision model is asked and its answer is recorded, but nothing else changes.
+
+- **Keep unimportant notifications quiet.** `attention-triage` judges a new item
+  in the [attention bar](workspaces.md#the-attention-bell). One that can wait
+  comes in without a notification or pop-up, and stays in the bar like any other.
+  - It judges what the assistant reports back (a scheduled task's result, a
+    Claude Code task that ended, a note it left you) and work the app finished
+    for you, such as a verification report that is ready.
+  - Everything else always notifies: questions, approvals, things flagged for you
+    to do, warnings, and anything from a Claude Code session or heads-down mode.
+  - The item shows in the bar at once, and its notification waits for the answer,
+    up to 8 seconds. If a quiet item is raised again with new text, it notifies.
+  - The item's title and text are sent to the decision model.
+- **Save facts and replace outdated memories.**
+  - After each message you type in chat or in Telegram, `memory-save` says
+    whether it holds a fact worth keeping. If it does, and the assistant didn't
+    try to save, change or forget a memory on that turn, your chat model writes
+    the fact down in one sentence and it is saved. The chat doesn't mention it;
+    **Show past decisions** lists it as acted on, and you can delete it under
+    Memory → Memories.
+  - Spoken messages, the Chrome side panel, meetings, scheduled tasks and
+    heads-down runs are never judged. Nor are messages over 2,000 characters or
+    ones that hold what looks like a key or token.
+  - When a fact is saved that way, or the assistant saves one with its
+    `remember` tool, `memory-replace` is shown up to five stored memories of the
+    same kind that read like it, and may pick one it replaces. That one is
+    corrected as usual: it stays for the record and drops out of search.
+  - A new memory never replaces another when it starts later or runs out, is over
+    900 characters, was heard in a meeting, was saved by a specialist or over
+    MCP, or was saved after the assistant read the web, your browser, an
+    untrusted artifact or a workspace session's reply on that turn. Your [saved answers](#decisions-it-learns-from-you) are never
+    replaced this way.
+  - Your messages and the memories compared are sent to the decision model.
+
+Without a clear answer within 8 seconds, the item notifies, nothing is saved from
+your message, and a new memory is saved beside the others.
+
+**Show past decisions**, under these settings, lists the latest 50 answers beside
+what really happened: whether you read the item within 5 minutes, whether the
+assistant saved a memory on that turn itself, or whether the older memory was
+replaced later. The counts at the top cover the last 30 days. A record goes when
+the item, message or memory it is about is deleted.
+
+You can override any of the five with a file of the same name, or turn one off
+with `enabled: false`. **Try a decision** under the decision model setting asks
 the saved model once, so you can check how it answers first. It can run a
 decision specialist or instructions you type there.
 

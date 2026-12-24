@@ -62,6 +62,25 @@ cargo test --manifest-path src-tauri/Cargo.toml --all-targets
 (cd src-tauri && cargo audit)     # run from src-tauri/ so its accepted-advisory list applies
 ```
 
+### Debug info
+
+Dev and test builds of `server/` and `src-tauri/` keep only file and line debug
+info (`debug = "line-tables-only"` in each `Cargo.toml`), which makes them
+faster to build and smaller: about half the size for the server. Panics and
+backtraces still show file and line, but a debugger can't show variables. To use
+a debugger, build with full debug info:
+
+```bash
+CARGO_PROFILE_DEV_DEBUG=full cargo test --manifest-path server/Cargo.toml -p yarvis-git
+CARGO_PROFILE_DEV_DEBUG=full bun run tauri dev      # the app and its server
+```
+
+Cargo keeps both kinds of build in `target`. To get the space back, run
+`cargo clean --manifest-path server/Cargo.toml`, and the same for
+`src-tauri/Cargo.toml` if you built the app. That removes the normal build too,
+so the next one starts from scratch. Release builds have no debug info either
+way.
+
 ### Changing the schema
 
 yarvis-server owns the `public` schema. It migrates it with sqlx
@@ -201,13 +220,28 @@ CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
 databases), the frontend and `video/` typechecks, Biome, `bun audit --prod`,
 `cargo fmt --check`, `cargo clippy`, `cargo test` and `cargo audit`.
 
+The server's checks are split over several jobs:
+
+- **Server lint** runs `cargo fmt --check` and `cargo clippy`.
+- **Server test build** builds the tests once, saves them as a
+  [nextest archive](https://nexte.st/docs/ci-features/archiving/), and runs the
+  doctests.
+- **Server tests** is three jobs that each run a third of the selected tests
+  from that archive, on a Postgres of their own. To change how many there are,
+  edit the `shard` list in `ci.yml`.
+- **Server (fmt, clippy, test)** passes only when all of those did. Use this
+  one as the required check.
+
+The archive is kept for three days. After that, re-run every job rather than
+only the failed ones.
+
 On a pull request, the frontend and server jobs run only the tests the change
 can reach, picked as in [Running tests](#running-tests). A push to main does
 the same for what it changed since the commit main was at before. If that
 commit can't be fetched, everything runs.
 
 Whole jobs are gated by folder too: the `src-tauri` jobs (fmt, clippy, tests)
-run only when `src-tauri/` changed, the server job only when `server/` or the
+run only when `src-tauri/` changed, the server jobs only when `server/` or the
 scripts that pick its tests did, and
 the native macOS and Android app jobs work the same way for `apps/macos/` and
 `apps/android/`. `cargo audit` always runs, since a new advisory doesn't need a
@@ -540,6 +574,7 @@ main one:
 | Stale PR-guide sweep | Deletes rows on a schedule | `YARVIS_BACKGROUND_WORKERS=1` |
 | Alarm scheduler | Two processes would race to ring each alarm | `YARVIS_BACKGROUND_WORKERS=1` |
 | Background jobs | Write memories and the activity log, calling an LLM or GitHub on a schedule. This includes scheduled tasks, so a second instance never runs the ones scheduled in its chats | `YARVIS_BACKGROUND_WORKERS=1` |
+| Starting the speech server automatically | Two instances would race for its port | `YARVIS_BACKGROUND_WORKERS=1` |
 | Global hotkeys (`Control+Shift+Space`, `Control+Shift+V`) | Only one process can hold a hotkey | `YARVIS_GLOBAL_SHORTCUTS=1` |
 
 Set an override to `1` on the instance that should do the work, or `0` on the
@@ -681,7 +716,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       work_streams/  threads of work heads-down mode pushes forward, their links, and watches
       heads_down/    the heads-down loop: passes, its tool policy, questions, messages and routines
       agents/        specialists and bounded delegated runs; decision
-                     specialists (decide.rs) and their playground route
+                     specialists (decide.rs), their playground route and
+                     the record of what they decided
       agent_runs/    headless Claude Code, OpenCode and Pi runs streamed to the
                      UI, and the models.dev catalog OpenCode runs read
       claude_tasks/  tasks the assistant hands to a headless Claude Code run in

@@ -71,6 +71,24 @@ impl VoiceConfig {
         }
         self
     }
+
+    /// Whether this config turns on speech that `before` didn't use: spoken
+    /// replies, continuous mode, or a different backend. The settings page
+    /// saves a provider before its model, so a backend counts once it has both.
+    pub fn turns_voice_on(&self, before: &Self) -> bool {
+        let picked = |now: [&str; 2], then: [&str; 2]| now != then && !now.contains(&"");
+        (self.speak_replies && !before.speak_replies)
+            || (self.continuous && !before.continuous)
+            || picked(
+                [&self.stt_provider, &self.stt_model],
+                [&before.stt_provider, &before.stt_model],
+            )
+            || picked(
+                [&self.tts_provider, &self.tts_model],
+                [&before.tts_provider, &before.tts_model],
+            )
+            || (!self.active_voice_id.is_empty() && self.active_voice_id != before.active_voice_id)
+    }
 }
 
 /// A partial update: each field the request sent. Blank is meaningful (it
@@ -139,4 +157,46 @@ pub async fn save_voice_config(
             (SectionUpdate::Save(next.clone()), next)
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn voice(change: impl FnOnce(&mut VoiceConfig)) -> VoiceConfig {
+        let mut config = VoiceConfig {
+            speak_replies: false,
+            stt_provider: "custom:a".into(),
+            stt_model: "listen".into(),
+            ..Default::default()
+        };
+        change(&mut config);
+        config
+    }
+
+    #[test]
+    fn turning_speech_on_or_picking_a_backend_turns_voice_on() {
+        let before = voice(|_| {});
+        assert!(voice(|c| c.speak_replies = true).turns_voice_on(&before));
+        assert!(voice(|c| c.continuous = true).turns_voice_on(&before));
+        assert!(voice(|c| c.stt_provider = "custom:b".into()).turns_voice_on(&before));
+        assert!(voice(|c| c.stt_model = "other".into()).turns_voice_on(&before));
+        assert!(voice(|c| c.active_voice_id = "v".into()).turns_voice_on(&before));
+        let speaks = voice(|c| {
+            c.tts_provider = "custom:a".into();
+            c.tts_model = "speak".into();
+        });
+        assert!(speaks.turns_voice_on(&before));
+    }
+
+    #[test]
+    fn other_saves_dont_turn_voice_on() {
+        let before = voice(|c| c.active_voice_id = "v".into());
+        assert!(!before.turns_voice_on(&before));
+        assert!(!voice(|_| {}).turns_voice_on(&before));
+        assert!(!voice(|c| c.stt_provider.clear()).turns_voice_on(&before));
+        assert!(!voice(|c| c.stt_language = "en".into()).turns_voice_on(&before));
+        let no_model_yet = voice(|c| c.tts_provider = "custom:a".into());
+        assert!(!no_model_yet.turns_voice_on(&before));
+    }
 }

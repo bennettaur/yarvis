@@ -12,6 +12,9 @@
 //! - The decision model: judged against the user's own words for this run,
 //!   the call fits and is neither risky nor destructive.
 //!
+//! The user's comments on work streams count towards neither. They can only
+//! take an approval back (`comment_veto`).
+//!
 //! A tool with a call already waiting for the user is left to them.
 //!
 //! Only MCP tools, as with chat auto mode: a built-in that asks is one whose
@@ -28,6 +31,7 @@ use yarvis_llm::complexity::ModelSelection;
 use yarvis_llm::decision::{DecisionModelConfig, resolve_decision_model};
 use yarvis_llm::types::Message;
 
+use super::comment_veto::{CommentsForCall, comments_for_call, comments_object};
 use super::service::hash_args;
 use crate::AppState;
 use crate::features::chat::tool_review::{ToolReviewOutcome, review_tool_call};
@@ -125,6 +129,15 @@ pub trait ReviewDeps: Send + Sync {
         user_request: &str,
         cancel: CancellationToken,
     ) -> ToolReviewOutcome;
+    /// Whether the user's comments object to a call the review approved. True
+    /// as well when that can't be checked.
+    async fn comments_object(
+        &self,
+        selection: &ModelSelection,
+        call: &ReviewCall,
+        comments: &[String],
+        cancel: CancellationToken,
+    ) -> bool;
 }
 
 /// The real decision model, through the user's settings and providers.
@@ -161,6 +174,19 @@ impl ReviewDeps for LlmReviewDeps {
             },
         }
     }
+
+    async fn comments_object(
+        &self,
+        selection: &ModelSelection,
+        call: &ReviewCall,
+        comments: &[String],
+        cancel: CancellationToken,
+    ) -> bool {
+        match provider_context(&self.0.secrets, &self.0.settings).await {
+            Ok(ctx) => comments_object(&ctx, selection, call, comments, cancel).await,
+            Err(_) => true,
+        }
+    }
 }
 
 /// What a pass gives the reviewer: the user's own words for this run.
@@ -169,6 +195,10 @@ pub struct PassReviewContext {
     pub db: PgPool,
     /// The run's focus and the user's messages, which is what the user asked for.
     pub user_request: String,
+    /// Set when the pass's prompt can quote stream comments, which mustn't
+    /// help approve a call: the same prompt without them, or what earlier
+    /// passes wrote.
+    pub prompt_without_comments: Option<String>,
     pub cancel: CancellationToken,
     pub deps: Arc<dyn ReviewDeps>,
 }
@@ -194,8 +224,8 @@ impl AutoApproveCall {
 
 /// The decision model's reason when it may approve this call, or `None` when
 /// the user must be asked: auto approval off, no usable decision model, no
-/// precedent, a call to the same tool already waiting for the user, or
-/// anything short of a clear yes.
+/// precedent, a call to the same tool already waiting for the user, anything
+/// short of a clear yes, or a comment that may object.
 pub async fn auto_approve_reason(
     ctx: &PassReviewContext,
     call: &AutoApproveCall,
@@ -226,9 +256,67 @@ pub async fn auto_approve_reason(
         reason: None,
         messages: call.messages.clone(),
     };
+    if let Some(prompt) = &ctx.prompt_without_comments {
+        // The full conversation has the comments, and the pass may repeat
+        // them, so the call must also be approved without either.
+        let without_comments = ReviewCall {
+            messages: prompt_and_tool_results(prompt, &call.messages),
+            ..review.clone()
+        };
+        let outcome = ctx
+            .deps
+            .review(
+                &selection,
+                &without_comments,
+                &ctx.user_request,
+                ctx.cancel.clone(),
+            )
+            .await;
+        if !outcome.approved {
+            return Ok(None);
+        }
+    }
     let outcome = ctx
         .deps
         .review(&selection, &review, &ctx.user_request, ctx.cancel.clone())
         .await;
-    Ok(outcome.approved.then_some(outcome.reason))
+    if !outcome.approved {
+        return Ok(None);
+    }
+    let found = comments_for_call(&ctx.db, &call.tool, &call.args).await?;
+    let allowed = match &found {
+        CommentsForCall::None => true,
+        CommentsForCall::UnknownStream => false,
+        CommentsForCall::OnItsStream(comments) => {
+            !ctx.deps
+                .comments_object(&selection, &review, comments, ctx.cancel.clone())
+                .await
+                // One left while the check ran hasn't been checked.
+                && comments_for_call(&ctx.db, &call.tool, &call.args).await? == found
+        }
+    };
+    Ok(allowed.then_some(outcome.reason))
+}
+
+/// Whether a tool returns work streams, whose notes a pass writes and can
+/// repeat a comment in.
+fn shows_stream_notes(tool: &str) -> bool {
+    tool.contains("work_stream") || tool == "update_ship_stage"
+}
+
+fn prompt_and_tool_results(prompt: &str, messages: &[Message]) -> Arc<Vec<Message>> {
+    let results = messages.iter().filter_map(|message| match message {
+        Message::Tool { content } => Some(Message::Tool {
+            content: content
+                .iter()
+                .filter(|part| !shows_stream_notes(&part.tool_name))
+                .cloned()
+                .collect(),
+        }),
+        _ => None,
+    });
+    let prompt = Message::User {
+        content: prompt.into(),
+    };
+    Arc::new(std::iter::once(prompt).chain(results).collect())
 }

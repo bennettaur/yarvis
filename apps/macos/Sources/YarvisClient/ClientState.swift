@@ -144,7 +144,7 @@ public struct AttentionInbox: Equatable, Sendable {
     /// none on the first load, since what was waiting at launch isn't news.
     public mutating func loadItems(_ pending: [AttentionItem]) -> [AttentionItem] {
         items = pending.sorted { $0.seq > $1.seq }
-        let fresh = pending.filter { seen.insert($0.id).inserted }
+        let fresh = pending.filter { takeNews($0) }
         defer { itemsLoaded = true }
         return itemsLoaded ? fresh : []
     }
@@ -155,7 +155,15 @@ public struct AttentionInbox: Equatable, Sendable {
         guard item.status == "pending" else { return nil }
         items.append(item)
         items.sort { $0.seq > $1.seq }
-        return seen.insert(item.id).inserted ? item : nil
+        return takeNews(item) ? item : nil
+    }
+
+    /// Whether to announce the item, marking it seen if so. One still being
+    /// decided or kept quiet isn't marked, so the copy that settles it, or
+    /// raises it again with new text, is the news.
+    private mutating func takeNews(_ item: AttentionItem) -> Bool {
+        if item.deciding == true || item.quiet == true { return false }
+        return seen.insert(item.id).inserted
     }
 
     public mutating func remove(itemId: String) {

@@ -217,7 +217,9 @@ Native:
   so they're tested without a microphone. A failed status read keeps
   the last status for the port but labels it Unknown and holds back Use
   for voice (`SpeechServerCheck`), so a server that died doesn't stay
-  Running. The web page keeps showing the last status.
+  Running. The web page keeps showing the last status. The status's
+  `autoStart` and `notice` are optional: a server without the setting
+  sends neither, and the checkbox is disabled.
   The microphone picked in Settings → Voice is kept in `UserDefaults`
   (`Microphones.swift`), not on the server.
   Voice in chat (the mic, Speak replies, Continuous and the turn detector
@@ -241,7 +243,7 @@ Native:
   are typed in `CoreSettingsAPI.swift`, and the feature routes the
   Credentials, LLM Providers, Tools & MCP and
   Repositories tabs read (model catalogue, custom providers, decision
-  model, GitHub device flow, MCP servers and tools, repos) in
+  model and its records, GitHub device flow, MCP servers and tools, repos) in
   `SettingsSidecarAPI.swift`, with the web's wording and form checks in
   `SettingsTabRules.swift`. The PR review, Voice, Embeddings, Telegram,
   Work in progress, Assistant, Appearance and Diagnostics tabs read and
@@ -271,7 +273,8 @@ Native:
   `AttentionInbox.rowCount`. The In progress list is `GET /api/wip`
   (`WipAPI.swift`); its PR and issue rows open natively through
   `prRef(navTarget:)` and `issueSeed(navTarget:title:)`. New attention items
-  and approvals post a macOS notification when the app runs as `Yarvis.app`,
+  and approvals post a macOS notification when the app runs as `Yarvis.app`
+  (items the decision model kept quiet don't),
   threaded by `attentionNotificationThread`, and show in the window while the
   attention bar is collapsed (`AttentionToasts`, `wantsAttentionToast`); `NotificationClicks` (a
   `UNUserNotificationCenterDelegate`) hands a click to

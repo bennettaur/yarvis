@@ -119,6 +119,17 @@ extension YarvisClient {
         try await send("POST", Self.headsDownPath("/messages"), body: .object(["body": .string(body)]))
     }
 
+    /// Tells heads-down mode something about one work stream only.
+    public func addWorkStreamComment(streamId: String, _ body: String) async throws {
+        try await send("POST", Self.headsDownPath("/messages"),
+                       body: .object(["body": .string(body), "streamId": .string(streamId)]))
+    }
+
+    /// The server refuses it once a pass has read the comment.
+    public func deleteWorkStreamComment(id: String) async throws {
+        try await send("DELETE", Self.headsDownPath("/messages/\(encodePathSegment(id))"))
+    }
+
     // MARK: Questions
 
     public func headsDownQuestions() async throws -> [HeadsDownQuestion] {

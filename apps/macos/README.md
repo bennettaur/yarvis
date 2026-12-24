@@ -215,7 +215,11 @@ Native:
   to comment on a range; a markdown file has Diff and Preview) or in an
   editor (Cmd-S saves) that won't overwrite
   a change made since it loaded. New workspaces are created with repos and
-  branches. Lists are polled only while the page is on screen. A linked
+  branches. Dragging a tab (Terminals, a file, a diff, a setup log or a run)
+  onto a half of the content shows two at once, side by side or, with Option
+  held, top and bottom; Side by side (Cmd-\) does it from the keyboard. The
+  split lasts for the visit, as the open files do, where the web remembers
+  it. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
   week. Mine, Yarvis and All choose whose tasks show. Your open tasks
@@ -379,7 +383,7 @@ Native:
   (approve, deny, or always allow an MCP tool in heads-down mode), above
   five tabs, as on the web:
   - Overview: what was approved on its own, the work streams (pause,
-    done, drop), the live pass and the latest three passes (Show N
+    done, drop, comment on one), the live pass and the latest three passes (Show N
     earlier passes opens History), messages to the agent, and the review
     stream: the PRs review prep holds a slot for, with their state and
     risk, and the backlog behind them.
@@ -402,8 +406,9 @@ Native:
   sheets ignore clicks and Escape for a moment, and Return answers
   neither.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
-  port, Use for voice, the models with Download, and the server output,
-  read again every 2 seconds while it starts or a model downloads. When
+  port, Start automatically with its notice, Use for voice, the models with Download, and the server output,
+    read again every 2 seconds while it starts, a model downloads, or it
+  runs with automatic start on. When
   a status check fails, the server's state shows as Unknown with the
   error, not the last state read. The voices and studio show a spinner
   while the voice settings load, and the error with Retry if they
@@ -446,7 +451,8 @@ Native:
   - LLM Providers: the model catalogue (capability tags, the per-model
     summarize threshold, reset to the built-in list) and custom
     providers with their API key and header values.
-  - Tools & MCP: the decision model, its features and playground; MCP
+  - Tools & MCP: the decision model, its features, what it decided beside what
+    happened, and its playground; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
@@ -504,7 +510,7 @@ Native:
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
   workspace or terminal pane it names, a PR, an issue, or the web UI. New
   items and approvals post a macOS notification from the wrapped app, one
-  thread per workspace. Clicking one opens its item, waiting for the list
+  thread per workspace, except items the decision model kept quiet. Clicking one opens its item, waiting for the list
   when the click launched the app; an approval's has Approve (which needs
   the Mac unlocked) and Deny, which answer only while it's still pending.
   While the bar is collapsed, a new item or approval also shows
