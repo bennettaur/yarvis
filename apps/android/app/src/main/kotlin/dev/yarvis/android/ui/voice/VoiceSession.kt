@@ -7,6 +7,7 @@ import dev.yarvis.android.api.VoiceConfigPatch
 import dev.yarvis.android.ui.chat.ThreadState
 import java.io.IOException
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
@@ -22,6 +23,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -50,6 +54,8 @@ data class VoiceState(
     /** A reply is being read aloud. */
     val speaking: Boolean = false,
     val error: String? = null,
+    /** Why continuous mode closed the microphone by itself, until the next tap on it. */
+    val notice: String? = null,
     val permission: PermissionStep = PermissionStep.None,
     /** Android won't ask for the microphone again, so only its settings can allow it. */
     val permissionBlocked: Boolean = false,
@@ -61,6 +67,9 @@ data class VoiceState(
 
     /** Queued turns count, so the user can take one back before it is sent. */
     val canStop: Boolean get() = recording || starting || transcribing || speaking || queued > 0
+
+    /** The microphone is open and nothing the user said is being heard, transcribed, held or answered aloud. */
+    val quiet: Boolean get() = recording && !hearing && !transcribing && !speaking && queued == 0
 
     /** What voice is doing, or null when it is idle. */
     val status: String?
@@ -75,6 +84,9 @@ data class VoiceState(
 }
 
 private const val DETECTOR_POLL_MS = 1_000L
+
+/** A phone left listening drains its battery, since the open microphone also keeps the screen on. */
+internal val IDLE_LIMIT = 5.minutes
 
 /**
  * How long after a reply stops playing a new turn is still checked as its echo.
@@ -97,6 +109,7 @@ internal const val NOT_SENT = "couldn't send what you said; it's been dropped"
 internal const val NO_SPEECH_TO_TEXT = "choose a speech-to-text provider and model in Settings → Voice in the web UI"
 internal const val MIC_STOPPED = "the microphone stopped"
 internal const val DETECTOR_LOST = "lost the connection to the turn detector"
+internal val IDLE_NOTICE = "The microphone turned off after ${IDLE_LIMIT.inWholeMinutes} minutes with no speech. Tap it to talk again."
 internal const val PERMISSION_DENIED = "microphone unavailable: Permission denied"
 
 /**
@@ -114,7 +127,8 @@ internal const val PERMISSION_DENIED = "microphone unavailable: Permission denie
  *
  * In continuous mode the server's turn detector decides when each turn ends. A
  * turn that starts over the reply and only repeats its words is the reply
- * leaking into the microphone, and is dropped.
+ * leaking into the microphone, and is dropped. The microphone closes by itself
+ * after [IDLE_LIMIT] with no speech and no reply.
  *
  * Everything here runs on [scope]'s one thread.
  */
@@ -260,7 +274,7 @@ class VoiceSession(
     fun startListening() {
         val s = _state.value
         if (!visible || !s.micEnabled || mic?.isActive == true || s.permission != PermissionStep.None) return
-        _state.update { it.copy(error = null, permissionBlocked = false) }
+        _state.update { it.copy(error = null, notice = null, permissionBlocked = false) }
         if (devices.permission.granted()) openMic() else _state.update { it.copy(permission = PermissionStep.Wanted) }
     }
 
@@ -354,11 +368,23 @@ class VoiceSession(
                     socket.messages.collect(::onDetector)
                     throw IOException(DETECTOR_LOST)
                 }
+                launch { closeWhenIdle() }
                 capture(socket::send)
             }
         } finally {
             socket.close()
         }
+    }
+
+    private suspend fun closeWhenIdle() {
+        combine(_state, thread) { voice, thread -> voice.quiet && thread.runningId == null }
+            .distinctUntilChanged()
+            .collectLatest { idle ->
+                if (!idle) return@collectLatest
+                delay(IDLE_LIMIT)
+                closeMic()
+                _state.update { it.copy(notice = IDLE_NOTICE) }
+            }
     }
 
     /** Records until cancelled. Always throws, since a microphone that ends by itself is a failure. */

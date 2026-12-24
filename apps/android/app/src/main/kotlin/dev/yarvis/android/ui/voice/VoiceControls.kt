@@ -94,6 +94,7 @@ fun VoiceControls(voice: VoiceSession, modifier: Modifier = Modifier) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        state.notice?.let { Note(it) }
         state.error?.let { error ->
             val openSettings = activity?.takeIf { state.permissionBlocked }?.let { { it.openAppSettings() } }
             ErrorLine(error, action = "Open settings", onAction = openSettings)

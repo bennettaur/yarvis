@@ -6,6 +6,8 @@ import dev.yarvis.android.api.VoiceConfigPatch
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.ui.chat.ThreadState
 import java.io.IOException
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -792,6 +794,91 @@ class VoiceSessionTest {
         voice.startListening()
         assertTrue(voice.state.value.recording)
         assertEquals(2, api.sockets.size)
+    }
+
+    /** Checks the mic is open until [IDLE_LIMIT] from now, then closed. */
+    private fun TestScope.assertClosesAfterLimit(voice: VoiceSession) {
+        advanceTimeBy(IDLE_LIMIT - 1.milliseconds)
+        runCurrent()
+        assertTrue(voice.state.value.recording)
+        assertNull(voice.state.value.notice)
+        advanceTimeBy(1.milliseconds)
+        runCurrent()
+        assertFalse(voice.state.value.recording)
+        assertEquals(IDLE_NOTICE, voice.state.value.notice)
+    }
+
+    @Test
+    fun `an idle mic closes with a notice, leaves Continuous on, and the next tap reopens it`() = runTest {
+        val voice = listening()
+        microphone.hear()
+        assertClosesAfterLimit(voice)
+        assertEquals(0, microphone.open)
+        assertTrue(detector.closed)
+        assertFalse(focus.held)
+        assertNull(voice.state.value.error)
+        assertNull(voice.state.value.status)
+        assertTrue(voice.state.value.config.continuous)
+        assertTrue(api.patches.isEmpty())
+
+        voice.startListening()
+        assertNull(voice.state.value.notice)
+        assertClosesAfterLimit(voice)
+    }
+
+    @Test
+    fun `speech restarts the idle clock, even when nothing is sent`() = runTest {
+        val voice = listening()
+        advanceTimeBy(4.minutes)
+        detector.speechStart()
+        advanceTimeBy(IDLE_LIMIT * 2)
+        assertTrue(voice.state.value.recording)
+
+        api.transcript = ""
+        detector.turn()
+        assertTrue(sent.isEmpty())
+        assertClosesAfterLimit(voice)
+    }
+
+    @Test
+    fun `the idle clock waits for a reply to end and finish being spoken`() = runTest {
+        val voice = listening()
+        advanceTimeBy(4.minutes)
+        startTurn("$GREEN ")
+        advanceTimeBy(IDLE_LIMIT * 2)
+        endTurn()
+        advanceTimeBy(IDLE_LIMIT * 2)
+        assertEquals(GREEN, speaker.playing)
+        assertTrue(voice.state.value.recording)
+
+        speaker.finish()
+        assertClosesAfterLimit(voice)
+    }
+
+    @Test
+    fun `a queued message and the reply to it restart the idle clock`() = runTest {
+        val voice = listening()
+        startTurn()
+        detector.speechStart()
+        detector.turn()
+        assertEquals(1, voice.state.value.queued)
+        advanceTimeBy(IDLE_LIMIT * 2)
+        endTurn()
+        assertEquals(1, sent.size)
+        advanceTimeBy(IDLE_LIMIT * 2)
+        assertTrue(voice.state.value.recording)
+
+        endTurn()
+        assertClosesAfterLimit(voice)
+    }
+
+    @Test
+    fun `push to talk has no idle clock`() = runTest {
+        val voice = voice()
+        voice.startListening()
+        advanceTimeBy(IDLE_LIMIT * 2)
+        runCurrent()
+        assertTrue(voice.state.value.recording)
     }
 
     @Test

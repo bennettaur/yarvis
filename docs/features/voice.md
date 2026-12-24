@@ -149,6 +149,9 @@ A few things differ from the web:
   carry on from the phone's speaker.
 - With Bluetooth headphones, replies play in the headphones and the phone's own
   microphone listens.
+- In continuous mode the microphone turns off after 5 minutes with no speech and
+  no reply running or being spoken. A line below the controls says so.
+  **Continuous** stays on, so tap the microphone to carry on.
 - The screen stays on while the microphone is open or a reply is being spoken.
 
 ## The Voice page
