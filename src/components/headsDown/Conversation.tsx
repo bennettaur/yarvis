@@ -3,9 +3,9 @@ import { memo, useState } from "react";
 import type { ToolActivity } from "../../lib/chat";
 import {
   type ConversationEntry,
+  type ConversationUserMessage,
   getPass,
   type HeadsDownConversation,
-  type HeadsDownMessage,
   type HeadsDownPass,
   type HeadsDownQuestion,
   type YarvisMessage,
@@ -24,11 +24,12 @@ import type { LivePass } from "./useLivePass";
 
 const time = (iso: string) => new Date(iso).toLocaleString();
 
-function UserMessage({ message }: { message: HeadsDownMessage }) {
+function UserMessage({ message }: { message: ConversationUserMessage }) {
   return (
     <div className="ml-auto max-w-[80%] rounded-lg bg-indigo-600/20 px-3 py-2">
       <p className="text-xs text-zinc-500">
-        You · {time(message.createdAt)} · {message.seenAt ? "read" : "not read yet"}
+        You{message.streamTitle && ` on ${message.streamTitle}`} · {time(message.createdAt)} ·{" "}
+        {message.seenAt ? "read" : "not read yet"}
       </p>
       <p className="whitespace-pre-wrap break-words text-sm text-zinc-100">{message.body}</p>
     </div>

@@ -800,6 +800,7 @@ The shipped specialists:
 | `workspace-recap` | Says in a few sentences what a workspace's agent session is working on and where it got to. Has no tools, on purpose. | The assistant, when you ask about workspace activity |
 | `yarvis-guide` | Answers "where is X?" and "how do I set up Y?" about Yarvis itself, from these docs. Replies with steps and links that open the right page or Settings tab. | You, via chat or **Help → Ask Yarvis** |
 | `complexity-router` | A decision specialist. Picks the low, medium or max tier for a specialist that names no model of its own. | Delegated runs and scheduled jobs, when **Pick a model tier for specialists** is on |
+| `offload-agent` | Does a task a Claude Code session [offloaded](mcp.md#offloading-tasks) to Yarvis: looks up PR, CI, workspace, ticket, memory and activity state and answers briefly. Reads only. | Claude Code sessions, through the MCP endpoint |
 | `specialist-picker` | A decision specialist. Picks the specialist for a delegation that doesn't name one. | The assistant, when **Pick specialists for delegated work** is on |
 | `attention-triage` | A decision specialist. Says whether a new item in the attention bar is worth a notification. | The attention bar, when **Keep unimportant notifications quiet** is on or on trial |
 | `memory-save` | A decision specialist. Says whether a message you typed holds a fact worth saving. | Chat, when **Save facts and replace outdated memories** is on or on trial |

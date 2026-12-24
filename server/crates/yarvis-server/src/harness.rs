@@ -281,7 +281,7 @@ pub fn headless_run_env(
         .find(|key| refused_in_headless_run(harness.kind, key))
     {
         return Err(format!(
-            "\"{}\" sets {key}, which a verification run can't take: it could move what the run may read or change how the CLI runs",
+            "\"{}\" sets {key}, which a headless run can't take: it could move what the run may read or change how the CLI runs",
             harness.name
         ));
     }

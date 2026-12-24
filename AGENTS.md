@@ -45,9 +45,9 @@ the design):
   belong there, as another narrow method — not as a route that writes to
   a PTY. `harness_run_env` is the one method that hands a secret back to the
   feature code: one Claude Code, OpenCode or Pi harness's kind, program and
-  environment, its secret variables included, for a verification run. The
-  harness is the one the user set in Settings or picked for a run on the
-  Verification tab; the assistant's tools take none, though the runs it
+  environment, its secret variables included, for a verification run or an
+  offloaded coding task. The harness is the one the user set in Settings or
+  picked for a run on the Verification tab; the assistant's tools take none, though the runs it
   starts use the Settings one. The values go only into the run's
   environment, never a log or a row, and a harness setting a variable that
   would move what the run may not read (`HOME`, `CLAUDE_CONFIG_DIR`, the
@@ -511,12 +511,31 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   because the user wrote them. Any other source (a verification finding the
   user chose to add) is fenced there and kept out of the event log; a new
   writer gets a source of its own rather than `user`.
+  Any caller also gets the `offload_*` tools (`features/offload/`), which
+  queue a task for the `offload-agent` specialist, a read-only delegated run,
+  and hand its answer back fenced. A task is scoped to the workspace the
+  header names, which is convenience, not a boundary: the agent reads every
+  workspace and memory, so the bare MCP token now reaches those reads too.
+  Since the token's holder writes the task, a run refuses an `offload-agent`
+  file with an `unattended` grant. A `harness` task instead runs the
+  Settings harness headless (`offload/harness.rs`), with the user's own
+  config and every tool allowed, like the session that sent it. That is
+  deliberate: what keeps it from the session's work is the worktree, added
+  through `add_extra_worktree` (so only a proven terminal can queue one, and
+  never an app or locked builder's) on a branch no other live task holds. The
+  harness's process is recorded on the task's row, and a later task on the
+  branch, an archive and the sweep after a crash all see it ended before they
+  touch the worktree. The queue is one table for the whole
+  database, claimed under an advisory lock so instances share
+  `offload.maxConcurrent`, and a heartbeat both keeps a claim alive and
+  carries a cancel sent through another instance.
   The agent terminal of a live factory step (`features/factory/`) also gets
   the `factory_*` tools; its step comes from the session token, never the
   model. While its run is in flight, step or no step,
-  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory and task writes and the
-  blocking asks from the terminals of the run's workspaces, and on a repo not
-  known to be private `recall`, `list_memories` and `list_tasks` go too, since a ticket can be
+  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory and task writes, the
+  blocking asks and the offload tools from the terminals of the run's
+  workspaces, and on a repo not known to be private `recall`,
+  `list_memories` and `list_tasks` go too, since a ticket can be
   written by anyone. The text those tools show the agent lives in
   `factory/protocol.rs`. Answers to a factory request are routed on the
   purpose the app filed it with, never on an option's label, and a session
@@ -917,7 +936,12 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   consent from its own answers. The precedent is read from the approval rows
   the page writes, not from decision memory: a chat turn and a pass's own
   `ask_user` question can both add decision memories, and neither is the user
-  approving a tool.
+  approving a tool. The user's work stream comments can only take such an
+  approval back (`heads_down/comment_veto.rs`): they are checked only
+  after the review approved. When a pass in the run has read a comment, the
+  review must also approve without the comments and what passes wrote, such as
+  notes and messages. When the call's stream can't be told, any comment on a
+  live stream leaves the call to the user.
 - A pop-up that opens on its own ignores clicks and Escape until armed, and
   focuses the dialog, never a button (`src/lib/useArmed.ts`), so input already
   on its way can't answer it.

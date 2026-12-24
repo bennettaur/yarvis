@@ -115,6 +115,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/factory/containers", Methods::Writes, Scope::Admin),
     // Spends the user's GitHub token on a lookup only the line editor needs.
     ("/api/factory/github-user-id", Methods::All, Scope::Admin),
+    ("/api/offload/config", Methods::Writes, Scope::Admin),
     ("/api/voice/config", Methods::Writes, Scope::Admin),
     ("/api/voice/server", Methods::Writes, Scope::Admin),
     ("/api/jobs/config", Methods::Writes, Scope::Admin),
@@ -516,6 +517,7 @@ mod tests {
             (Method::POST, "/api/pr/resolve-conflicts"),
             (Method::POST, "/api/issues/github/start-work"),
             (Method::POST, "/api/heads-down/messages"),
+            (Method::DELETE, "/api/heads-down/messages/m1"),
         ] {
             assert_eq!(required_scope(&method, path), Scope::Chat, "{path}");
         }

@@ -201,13 +201,33 @@ CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
 databases), the frontend and `video/` typechecks, Biome, `bun audit --prod`,
 `cargo fmt --check`, `cargo clippy`, `cargo test` and `cargo audit`.
 
+The server's checks are split over several jobs:
+
+- **Server lint** runs `cargo fmt --check` and `cargo clippy`.
+- **Server test build** builds the tests once, saves them as a
+  [nextest archive](https://nexte.st/docs/ci-features/archiving/), and runs the
+  doctests.
+- **Server tests** is three jobs that each run a third of the selected tests
+  from that archive, on a Postgres of their own. To change how many there are,
+  edit the `shard` list in `ci.yml`.
+- **Server (fmt, clippy, test)** passes only when all of those did. Use this
+  one as the required check.
+
+The archive is kept for three days. After that, re-run every job rather than
+only the failed ones.
+
+The test build sets `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, which makes it
+faster and about half the size. Panics and backtraces still show file and line.
+Only what a debugger needs to show variables is left out. Local builds and
+releases don't use it.
+
 On a pull request, the frontend and server jobs run only the tests the change
 can reach, picked as in [Running tests](#running-tests). A push to main does
 the same for what it changed since the commit main was at before. If that
 commit can't be fetched, everything runs.
 
 Whole jobs are gated by folder too: the `src-tauri` jobs (fmt, clippy, tests)
-run only when `src-tauri/` changed, the server job only when `server/` or the
+run only when `src-tauri/` changed, the server jobs only when `server/` or the
 scripts that pick its tests did, and
 the native macOS and Android app jobs work the same way for `apps/macos/` and
 `apps/android/`. `cargo audit` always runs, since a new advisory doesn't need a

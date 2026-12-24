@@ -315,6 +315,17 @@ public func workStreamStatusLabel(_ status: String) -> String {
     }
 }
 
+/// Who a message in the conversation is from, naming the stream a comment was left on.
+public func messageAuthor(_ message: HeadsDownMessage) -> String {
+    message.streamTitle.map { "You on \($0)" } ?? "You"
+}
+
+/// Where a comment stands: read by a pass, or what it is still waiting for.
+public func commentReadState(_ comment: HeadsDownMessage, streamPaused: Bool) -> String {
+    if comment.seenAt != nil { return "read" }
+    return streamPaused ? "waits until you resume this" : "not read yet"
+}
+
 /// A link's one-line label: what it is and what was last seen of it. A
 /// workspace with no title of its own goes by its current name.
 public func workStreamLinkLabel(_ link: WorkStreamLink, workspaceNames: [String: String],
