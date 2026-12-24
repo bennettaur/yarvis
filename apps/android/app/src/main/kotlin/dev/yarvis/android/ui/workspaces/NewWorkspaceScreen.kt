@@ -42,8 +42,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,8 +96,8 @@ fun NewWorkspaceScreen(
                 if (ticked) {
                     BranchChoice(
                         branches = state.branches[repo.id],
-                        typed = state.chosenBranch[repo.id].orEmpty(),
-                        onChoose = { viewModel.chooseBranch(repo.id, it) },
+                        branch = state.chosenBranch[repo.id].orEmpty(),
+                        onBranchChange = { viewModel.chooseBranch(repo.id, it) },
                         onRetry = { viewModel.loadBranches(repo.id) },
                     )
                 }
@@ -172,15 +170,16 @@ private fun AgentChoice(state: NewWorkspaceState, onChoose: (String) -> Unit) {
 
 /**
  * A repo's branch field. It takes any name, even while the suggestions load or
- * after they fail. Empty is a new branch.
+ * after they fail. Blank is a new branch.
  */
 @Composable
-private fun BranchChoice(branches: Branches?, typed: String, onChoose: (String) -> Unit, onRetry: () -> Unit) {
+private fun BranchChoice(branches: Branches?, branch: String, onBranchChange: (String) -> Unit, onRetry: () -> Unit) {
     var picking by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.padding(start = 40.dp)) {
+        Text("Branch", style = MaterialTheme.typography.labelMedium)
         OutlinedTextField(
-            value = typed,
-            onValueChange = onChoose,
+            value = branch,
+            onValueChange = onBranchChange,
             placeholder = { Text("New branch") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
@@ -193,7 +192,7 @@ private fun BranchChoice(branches: Branches?, typed: String, onChoose: (String) 
             } else {
                 null
             },
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Branch to start the new worktree from" },
+            modifier = Modifier.fillMaxWidth(),
         )
         when (branches) {
             is Branches.Loaded -> Unit
@@ -207,9 +206,10 @@ private fun BranchChoice(branches: Branches?, typed: String, onChoose: (String) 
     if (picking && branches is Branches.Loaded) {
         BranchPickerDialog(
             branches.names,
+            typed = branch,
             onChoose = {
                 picking = false
-                onChoose(it)
+                onBranchChange(it)
             },
             onDismiss = { picking = false },
         )
@@ -217,9 +217,9 @@ private fun BranchChoice(branches: Branches?, typed: String, onChoose: (String) 
 }
 
 @Composable
-private fun BranchPickerDialog(branches: List<String>, onChoose: (String) -> Unit, onDismiss: () -> Unit) {
-    var filter by rememberSaveable { mutableStateOf("") }
-    val shown = if (filter.isBlank()) branches else branches.filter { it.contains(filter.trim(), ignoreCase = true) }
+private fun BranchPickerDialog(branches: List<String>, typed: String, onChoose: (String) -> Unit, onDismiss: () -> Unit) {
+    var filter by rememberSaveable { mutableStateOf(typed) }
+    val shown = branchSuggestions(branches, filter)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Branch") },

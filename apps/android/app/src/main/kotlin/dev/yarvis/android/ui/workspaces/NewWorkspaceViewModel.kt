@@ -122,7 +122,7 @@ class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
         }
     }
 
-    /** An empty [branch] goes back to a new branch. */
+    /** A blank [branch] asks for a new branch. */
     fun chooseBranch(repoId: String, branch: String) {
         _state.update { it.copy(chosenBranch = it.chosenBranch + (repoId to branch)) }
     }

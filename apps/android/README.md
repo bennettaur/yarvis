@@ -27,10 +27,10 @@ A small native client for a Yarvis server. It does four things:
   the oldest waiting server approval shows in a banner above the page, with
   the same answers.
 - **Workspaces**: the list with each PR's state and checks, a workspace's
-  repos, branches, PRs, tasks and issues, creating one (repos, an existing
-  branch per repo, picked or typed, a linked task) with its provisioning log streamed in, and
-  archiving. From a workspace you start, open or stop its agent session and
-  open its shells.
+  repos, branches, PRs, tasks and issues, creating one (repos, a
+  picked or typed existing branch per repo, a linked task) with its
+  provisioning log streamed in, and archiving. From a workspace you start,
+  open or stop its agent session and open its shells.
 - **Terminals**: every PTY session on the server, the agent sessions and
   shells, opened full screen. New shells open on the Terminal page's surface
   or the workspace's, with ids in the web's shape, so the other clients see
