@@ -1,7 +1,7 @@
 # Voice
 
 Talk to the assistant and hear it answer. The microphone is on the Chat tab and
-in Omni Chat. A spoken message goes to whatever model that chat is set to, in
+in Omni Chat, and in the [Android app's](#on-android) chats. A spoken message goes to whatever model that chat is set to, in
 the same conversation, and shows up in the transcript labeled `spoken`.
 
 ## Set up
@@ -123,6 +123,29 @@ detector and the local speech server inherit them.
 
 If a spoken reply keeps cutting itself off, the microphone is hearing the
 speakers. Use headphones.
+
+## On Android
+
+The Android app has the same microphone, **Speak replies** and **Continuous**
+below the message box, and uses the same settings. Set voice up in the web UI
+first. Turning either switch on or off changes it for every client.
+
+The first tap on the microphone asks for permission. If you refused and Android
+no longer asks, **Open settings** goes to the app's permissions.
+
+A few things differ from the web:
+
+- Voice runs only while the chat is on screen. Leaving the chat, switching to
+  another app or locking the phone closes the microphone, stops speech, and
+  drops the recording and any queued turns. So does a call, or another app
+  taking over the sound.
+- Pressing the microphone to record a message stops the spoken reply first.
+- Stopping the reply with the message box's own **Stop** silences it too.
+- Unplugging or disconnecting headphones stops the spoken reply, so it doesn't
+  carry on from the phone's speaker.
+- With Bluetooth headphones, replies play in the headphones and the phone's own
+  microphone listens.
+- The screen stays on while the microphone is open or a reply is being spoken.
 
 ## The Voice page
 
