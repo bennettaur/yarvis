@@ -592,6 +592,33 @@ async fn lists_changed_files_without_patches() {
     );
 }
 
+#[tokio::test]
+async fn names_the_commit_of_the_push_it_listed_the_files_of() {
+    let fake = routes(vec![
+        containing("/iterations/3/changes", changes_page("/a.ts", 0)),
+        containing(
+            "/iterations",
+            json!({ "value": [
+                { "id": 1, "sourceRefCommit": { "commitId": "first" } },
+                { "id": 3, "sourceRefCommit": { "commitId": "third" } },
+            ] }),
+        ),
+    ]);
+    let listed = client(fake).pr_files_at_head(&pr_ref(7)).await.unwrap();
+    assert_eq!(listed.head_sha.as_deref(), Some("third"));
+    assert_eq!(listed.files.len(), 1);
+}
+
+#[tokio::test]
+async fn names_no_commit_when_azure_leaves_it_out() {
+    let fake = routes(vec![
+        containing("/changes", changes_page("/a.ts", 0)),
+        containing("/iterations", json!({ "value": [{ "id": 1 }] })),
+    ]);
+    let listed = client(fake).pr_files_at_head(&pr_ref(7)).await.unwrap();
+    assert_eq!(listed.head_sha, None);
+}
+
 fn changes_page(path: &str, next_skip: u64) -> Value {
     json!({
         "changeEntries": [{ "item": { "path": path }, "changeType": "edit" }],
@@ -667,13 +694,35 @@ async fn builds_a_single_files_diff_from_base_and_head_content() {
         ),
     ]);
     let file = client(fake)
-        .pr_file_diff(&pr_ref(7), "/src/app.ts")
+        .pr_file_diff(&pr_ref(7), "/src/app.ts", None)
         .await
         .unwrap();
     assert_eq!(file.filename, "src/app.ts");
     assert_eq!(file.status, "modified");
     assert_eq!((file.additions, file.deletions), (1, 1));
     assert!(file.patch.unwrap().starts_with("@@"));
+}
+
+#[tokio::test]
+async fn builds_a_diff_at_the_commit_the_caller_is_reading() {
+    let fake = routes(vec![
+        ending(
+            "/pullRequests/9",
+            json!({ "pullRequestId": 9, "lastMergeSourceCommit": { "commitId": "newest" },
+                "lastMergeTargetCommit": { "commitId": "base" } }),
+        ),
+        on(|u| u.contains("version=base"), json!({ "content": "a\n" })),
+        on(|u| u.contains("version=read"), json!({ "content": "b\n" })),
+        on(
+            |u| u.contains("version=newest"),
+            json!({ "content": "c\n" }),
+        ),
+    ]);
+    let file = client(fake)
+        .pr_file_diff(&pr_ref(9), "a.ts", Some("read"))
+        .await
+        .unwrap();
+    assert!(file.patch.unwrap().contains("+b"));
 }
 
 #[tokio::test]

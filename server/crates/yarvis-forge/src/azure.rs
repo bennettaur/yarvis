@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use self::api_types::*;
 use self::diff::build_patch;
+use crate::github::PrFilesAtHead;
 pub use crate::rest::{ClientError, Request, Response, Transport};
 use crate::rest::{default_transport, encode_component, is_allowed_base_url, json_bytes, request};
 use crate::types::pr::{
@@ -995,10 +996,21 @@ impl AzureDevOpsClient {
 
     /// The changed files, without patches: those load one file at a time.
     pub async fn pr_files(&self, r: &AzureRef) -> Result<AllPrFiles, ClientError> {
+        let listed = self.pr_files_at_head(r).await?;
+        Ok(AllPrFiles {
+            files: listed.files,
+            incomplete: listed.incomplete,
+        })
+    }
+
+    /// The changed files and the commit they belong to. An iteration is one
+    /// push, and names both, so a push landing mid-read can't mix them up.
+    pub async fn pr_files_at_head(&self, r: &AzureRef) -> Result<PrFilesAtHead, ClientError> {
         let iterations: AzureList<AzureIteration> =
             self.get(&format!("{}/iterations", self.pr_base(r))).await?;
         let Some(last) = iterations.into_vec().pop() else {
-            return Ok(AllPrFiles {
+            return Ok(PrFilesAtHead {
+                head_sha: None,
                 files: Vec::new(),
                 incomplete: false,
             });
@@ -1037,7 +1049,11 @@ impl AzureDevOpsClient {
                 })
             })
             .collect();
-        Ok(AllPrFiles { files, incomplete })
+        Ok(PrFilesAtHead {
+            head_sha: commit_id(&last.source_ref_commit),
+            files,
+            incomplete,
+        })
     }
 
     /// A file's full text at a commit; a missing path is empty.
@@ -1150,8 +1166,14 @@ impl AzureDevOpsClient {
     }
 
     /// One file's unified diff between the PR's base and head commits.
-    pub async fn pr_file_diff(&self, r: &AzureRef, path: &str) -> Result<PrFile, ClientError> {
-        let (base, head) = self.commit_pair(r).await?;
+    pub async fn pr_file_diff(
+        &self,
+        r: &AzureRef,
+        path: &str,
+        head: Option<&str>,
+    ) -> Result<PrFile, ClientError> {
+        let (base, newest) = self.commit_pair(r).await?;
+        let head = head.map(str::to_string).or(newest);
         let filename = without_leading_slash(path).to_string();
         let (Some(base), Some(head)) = (base, head) else {
             return Ok(PrFile {

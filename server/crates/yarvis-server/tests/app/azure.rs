@@ -216,6 +216,28 @@ async fn rejects_an_empty_reply_with_400() {
 }
 
 #[tokio::test]
+async fn lists_files_bare_unless_the_commit_is_asked_for() {
+    let (api, _, _dir) = configured().await;
+    let (status, body) = api.get(&format!("{PR}/files")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!([]));
+    let (status, body) = api.get(&format!("{PR}/files?withHead=true")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "headSha": null, "files": [], "incomplete": false })
+    );
+}
+
+#[tokio::test]
+async fn rejects_a_file_diff_at_something_that_isnt_a_commit_with_400() {
+    let (api, fake, _dir) = configured().await;
+    let (status, _) = api.get(&format!("{PR}/file?path=a.ts&ref=main")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(fake.calls().is_empty());
+}
+
+#[tokio::test]
 async fn rejects_a_vote_value_outside_the_allowed_enum_with_400() {
     let (api, _, _dir) = configured().await;
     let (status, _) = api
