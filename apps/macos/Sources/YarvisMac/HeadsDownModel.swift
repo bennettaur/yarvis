@@ -50,6 +50,10 @@ final class HeadsDownModel {
     /// Why the main lists last failed to load.
     private(set) var error: String?
     private(set) var settingsError: String?
+    /// Why a tool the user just allowed still asks. Its card is gone by then, so the page says it.
+    private(set) var allowError: String?
+    /// The errors shown in the header and on the cards, by what they are on. Showing one moves the cards below.
+    private(set) var cardErrors: [String: String] = [:]
     private(set) var refreshing = false
     /// A reload was asked for while one ran, so one more runs after it.
     @ObservationIgnored private var reloadAgain = false
@@ -96,6 +100,19 @@ final class HeadsDownModel {
     var workspaceNames: [String: String] {
         Dictionary((app.workspaces?.workspaces ?? []).map { ($0.id.lowercased(), $0.name) },
                    uniquingKeysWith: { a, _ in a })
+    }
+
+    var questionCardsShown: QuestionCardsShown {
+        QuestionCardsShown(questions: questions ?? [], state: state, loadError: error, allowError: allowError,
+                           cardErrors: cardErrors, workspaceNames: workspaceNames)
+    }
+
+    var streamCardsShown: StreamCardsShown {
+        StreamCardsShown(cards: questionCardsShown, approvals: autoApprovals ?? [], streams: streams ?? [])
+    }
+
+    func noteCardError(_ id: String, _ error: String?) {
+        if cardErrors[id] != error { cardErrors[id] = error }
     }
 
     // MARK: Loading
@@ -247,7 +264,8 @@ final class HeadsDownModel {
 
     /// A question on the page was answered. Its card may have allowed a tool,
     /// so the Settings tab, when showing, reads its list again too.
-    func questionAnswered() {
+    func questionAnswered(allowError: String?) {
+        self.allowError = allowError
         reload()
         if tab == .settings { Task { await loadSettings() } }
     }
@@ -323,8 +341,8 @@ final class HeadsDownModel {
     }
 
     /// The front question was answered or dismissed: show the next, or close.
-    func dialogAnswered() {
-        questionFlow?.answered()
+    func dialogAnswered(allowError: String?) {
+        questionFlow?.answered(allowError: allowError)
         if following { reload() }
         loadDialog()
     }

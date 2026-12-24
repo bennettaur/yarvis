@@ -9,7 +9,11 @@ struct HeadsDownStreamList: View {
 
     var body: some View {
         if let streams = model.streams, !streams.isEmpty {
-            ForEach(streams) { HeadsDownStreamCard(model: model, stream: $0) }
+            ArmedWhileUnchanged(shown: model.streamCardsShown) { armed in
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(streams) { HeadsDownStreamCard(model: model, stream: $0, armed: armed) }
+                }
+            }
         } else if model.streams == nil {
             Text("Loading…").foregroundStyle(.secondary)
         } else {
@@ -22,6 +26,8 @@ struct HeadsDownStreamList: View {
 private struct HeadsDownStreamCard: View {
     let model: HeadsDownModel
     let stream: WorkStream
+    /// False while a click may have been aimed at something else; the buttons wait for it.
+    let armed: Bool
     @Environment(\.workspaceNames) private var names
     @State private var busy = false
     @State private var error: String?
@@ -35,6 +41,7 @@ private struct HeadsDownStreamCard: View {
                     HStack(spacing: 6) {
                         badge(workStreamStatusLabel(stream.status), statusColor)
                         if paused { badge("Paused", .blue) }
+                        if isWatch(stream) { badge("Watch", .purple) }
                         Text(stream.priority.uppercased()).font(.caption2).foregroundStyle(.secondary)
                     }
                     Text(stream.title).font(.callout.weight(.medium))
@@ -50,7 +57,7 @@ private struct HeadsDownStreamCard: View {
                 }
                 .buttonStyle(.link)
                 .font(.caption)
-                .disabled(busy)
+                .disabled(busy || !armed)
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             if let ship = stream.ship { HeadsDownShipStages(ship: ship).padding(.top, 4) }
@@ -71,10 +78,11 @@ private struct HeadsDownStreamCard: View {
                 .padding(.top, 4)
             }
             if let comments = stream.comments {
-                HeadsDownStreamComments(model: model, stream: stream, comments: comments).padding(.top, 4)
+                HeadsDownStreamComments(model: model, stream: stream, comments: comments, armed: armed).padding(.top, 4)
             }
         }
         .headsDownCard()
+        .onChange(of: error) { _, error in model.noteCardError(stream.id, error) }
     }
 
     private func safeToShip(_ control: SafeToShipControl, _ ship: WorkStreamShip) -> some View {
@@ -94,7 +102,7 @@ private struct HeadsDownStreamCard: View {
         }
         .buttonStyle(.link)
         .font(.caption)
-        .disabled(busy)
+        .disabled(busy || !armed)
     }
 
     @ViewBuilder private func link(_ link: WorkStreamLink) -> some View {
@@ -202,6 +210,7 @@ private struct HeadsDownStreamComments: View {
     let model: HeadsDownModel
     let stream: WorkStream
     let comments: [HeadsDownMessage]
+    let armed: Bool
     @State private var writing = false
     @State private var draft = ""
     @State private var busy = false
@@ -217,7 +226,7 @@ private struct HeadsDownStreamComments: View {
                         if comment.seenAt == nil {
                             Button("Delete") { run { try await $0.deleteWorkStreamComment(id: comment.id) } }
                                 .buttonStyle(.link)
-                                .disabled(busy)
+                                .disabled(busy || !armed)
                                 .accessibilityLabel("Delete comment: \(comment.body)")
                         }
                     }
@@ -230,7 +239,7 @@ private struct HeadsDownStreamComments: View {
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("Comment on \(stream.title)")
                 HStack {
-                    Button("Send comment", action: send).disabled(busy || trimmed.isEmpty)
+                    Button("Send comment", action: send).disabled(busy || !armed || trimmed.isEmpty)
                     Button("Cancel", action: close).buttonStyle(.link).disabled(busy)
                 }
             } else {
@@ -241,6 +250,7 @@ private struct HeadsDownStreamComments: View {
             if let error { Text(error).foregroundStyle(.red) }
         }
         .font(.caption)
+        .onChange(of: error) { _, error in model.noteCardError("comment:\(stream.id)", error) }
     }
 
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }

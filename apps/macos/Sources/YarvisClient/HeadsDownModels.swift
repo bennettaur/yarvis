@@ -588,6 +588,9 @@ public struct WorkStreamShip: Decodable, Sendable, Equatable {
 
 public struct WorkStream: Decodable, Sendable, Identifiable, Equatable {
     public var id: String
+    /// `work`, or `watch` for a condition the user asked to hear about. Nil from
+    /// a server from before watches.
+    public var kind: String?
     public var title: String
     public var summary: String?
     /// `active`, `waiting-on-user`, `waiting-on-others`, `done` or `dropped`.

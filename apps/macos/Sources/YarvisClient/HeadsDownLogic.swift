@@ -315,6 +315,9 @@ public func workStreamStatusLabel(_ status: String) -> String {
     }
 }
 
+/// A watch waits for a condition the user asked to hear about, rather than work to push.
+public func isWatch(_ stream: WorkStream) -> Bool { stream.kind == "watch" }
+
 /// The stages a ship stream goes through, in order. Mirrors the server's `ShipStage`.
 public let shipStages = ["ci", "reviewer", "feedback", "staging_test", "merge", "deploy", "monitor_deploy",
                          "monitor_production", "test_production", "done"]
@@ -578,6 +581,54 @@ public func orderQuestions(_ open: [HeadsDownQuestion], first: String?) -> [Head
     return oldestFirst.filter { $0.id == first } + oldestFirst.filter { $0.id != first }
 }
 
+// MARK: - What the cards show
+
+/// Everything that decides what the question cards say and where they sit. A
+/// click counts only once this has stayed the same for a moment. Text the user
+/// is typing is left out, since that moves nothing under the pointer.
+public struct QuestionCardsShown: Equatable, Sendable {
+    var questions: [HeadsDownQuestion]
+    /// The header above the cards; its focus, pause and stop time set its height.
+    var stateLoaded: Bool
+    var run: HeadsDownRun?
+    var model: HeadsDownPassModel?
+    var loadError: String?
+    var allowError: String?
+    /// The errors shown in the header and on the cards, by what they are on.
+    var cardErrors: [String: String]
+    var workspaceNames: [String: String]
+
+    public init(questions: [HeadsDownQuestion], state: HeadsDownState?, loadError: String?, allowError: String?,
+                cardErrors: [String: String], workspaceNames: [String: String]) {
+        self.questions = questions
+        stateLoaded = state != nil
+        run = state?.run
+        model = state?.model
+        self.loadError = loadError
+        self.allowError = allowError
+        self.cardErrors = cardErrors
+        self.workspaceNames = workspaceNames
+    }
+}
+
+/// The same for the work streams, which sit under the question cards and the auto-approvals.
+public struct StreamCardsShown: Equatable, Sendable {
+    var cards: QuestionCardsShown
+    var approvals: [HeadsDownQuestion]
+    var streams: [WorkStream]
+
+    public init(cards: QuestionCardsShown, approvals: [HeadsDownQuestion], streams: [WorkStream]) {
+        self.cards = cards
+        self.approvals = approvals
+        // It isn't on the card, and a pass moves it without changing what the card says.
+        self.streams = streams.map { stream in
+            var shown = stream
+            shown.updatedAt = ""
+            return shown
+        }
+    }
+}
+
 // MARK: - Merges
 
 /// The merge an attention item announces, if it is a heads-down merge alert.
@@ -784,6 +835,8 @@ public struct HeadsDownQuestionFlow: Equatable, Sendable {
     /// The front question was answered and the list is being read again; its
     /// card stays on screen, inert, until then.
     public private(set) var reloading = false
+    /// Why a tool the user just allowed still asks. Its question is gone by then, so the dialog says it.
+    public private(set) var allowError: String?
 
     public enum Load: Equatable, Sendable {
         case loaded([HeadsDownQuestion])
@@ -796,11 +849,12 @@ public struct HeadsDownQuestionFlow: Equatable, Sendable {
 
     public var current: HeadsDownQuestion? { questions?.first }
 
-    public mutating func answered() {
+    public mutating func answered(allowError: String? = nil) {
         reloading = true
+        self.allowError = allowError
     }
 
-    /// Applies a load. True when an answer left nothing open, so the dialog closes.
+    /// Applies a load. True when an answer left nothing open or to say, so the dialog closes.
     public mutating func apply(_ load: Load) -> Bool {
         let afterAnswer = reloading
         reloading = false
@@ -808,7 +862,7 @@ public struct HeadsDownQuestionFlow: Equatable, Sendable {
         case .loaded(let open):
             questions = orderQuestions(open, first: firstId)
             error = nil
-            return afterAnswer && open.isEmpty
+            return afterAnswer && open.isEmpty && allowError == nil
         case .failed(let message):
             error = message
             // At least stop offering the question just answered.

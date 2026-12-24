@@ -610,6 +610,32 @@ private var utc: Calendar {
         #expect(toolPath.hasSuffix("/heads-down/allowed-tools/mcp:gh:merge"))
     }
 
+    private func answering(_ statuses: [String: Int]) -> (YarvisClient, String) {
+        let (session, id) = StubProtocol.session { request, _ in
+            let status = statuses.first { request.url?.path.contains($0.key) == true }?.value ?? 200
+            return (status, json(status == 200 ? "{}" : #"{"error":"nope"}"#))
+        }
+        return (YarvisClient(baseURL: base, token: "tok", session: session), id)
+    }
+
+    @Test func alwaysAllowApprovesTheCallFirst() async throws {
+        let (c, id) = answering([:])
+        #expect(try await c.approveAndAlwaysAllow("mcp:gh:merge", questionId: "q") == nil)
+        #expect(recorded(id).map(\.method) == ["POST", "PUT"])
+    }
+
+    @Test func aRefusedApprovalAllowsNothing() async throws {
+        let (c, id) = answering(["/answer": 409])
+        await #expect(throws: YarvisError.self) { try await c.approveAndAlwaysAllow("mcp:gh:merge", questionId: "q") }
+        #expect(recorded(id).map(\.method) == ["POST"])
+    }
+
+    @Test func aToolThatCouldntBeAllowedSaysItStillAsks() async throws {
+        let (c, _) = answering(["/allowed-tools": 500])
+        #expect(try await c.approveAndAlwaysAllow("mcp:gh:merge", questionId: "q")
+            == "The call was approved, but mcp:gh:merge still asks each time: nope")
+    }
+
     @Test func theSafeToShipMarkIsSetAndTakenBack() async throws {
         let (session, id) = StubProtocol.session { req, _ in
             let mark = req.httpMethod == "POST" ? #","safeToShip":{"headSha":"abc1234def","at":"x"}"# : ""
@@ -781,6 +807,16 @@ private var utc: Calendar {
         #expect(closes3)
     }
 
+    @Test func aToolThatStillAsksKeepsTheDialogOpenUntilTheNextAnswer() {
+        var flow = HeadsDownQuestionFlow(firstId: nil)
+        _ = flow.apply(.loaded([q("a", "1")]))
+        flow.answered(allowError: "still asks")
+        let closes = flow.apply(.loaded([]))
+        #expect(!closes && flow.allowError == "still asks")
+        flow.answered()
+        #expect(flow.allowError == nil)
+    }
+
     @Test func aFailedReloadDropsTheAnsweredQuestionAndClearsReloading() {
         var flow = HeadsDownQuestionFlow(firstId: nil)
         _ = flow.apply(.loaded([q("a", "1"), q("b", "2")]))
@@ -800,6 +836,53 @@ private var utc: Calendar {
         let closes6 = empty.apply(.failed("x"))
         #expect(!closes6)
         #expect(empty.questions == nil)
+    }
+}
+
+@Suite struct HeadsDownCardsShownTests {
+    private let question = HeadsDownQuestion(id: "q", question: "Merge it?", createdAt: "1")
+    private let run = HeadsDownRun(id: "r", focus: "Ship billing", startedAt: "1")
+
+    private func shown(_ question: HeadsDownQuestion? = nil, run: HeadsDownRun? = nil, passesToday: Int = 0,
+                       loadError: String? = nil, allowError: String? = nil, cardErrors: [String: String] = [:],
+                       names: [String: String] = [:]) -> QuestionCardsShown {
+        QuestionCardsShown(questions: [question ?? self.question],
+                           state: HeadsDownState(run: run ?? self.run, passesToday: passesToday),
+                           loadError: loadError, allowError: allowError, cardErrors: cardErrors, workspaceNames: names)
+    }
+
+    @Test func anythingACardSaysOrSitsUnderCounts() {
+        var reworded = question
+        reworded.question = "Merge the other?"
+        var paused = run
+        paused.pausedAt = "2"
+        let changes = [shown(reworded), shown(run: paused), shown(loadError: "offline"), shown(allowError: "still asks"),
+                       shown(cardErrors: ["q": "refused"]), shown(names: ["w": "Home"])]
+        #expect(changes.allSatisfy { $0 != shown() })
+        #expect(shown(passesToday: 3) == shown())
+    }
+
+    @Test func theStreamsCountTooButNotWhenTheyWereLastTouched() throws {
+        func stream(_ title: String, updatedAt: String) throws -> WorkStream {
+            try JSONDecoder().decode(WorkStream.self, from: json("""
+            {"id":"s","title":"\(title)","status":"active","priority":"high","updatedAt":"\(updatedAt)","links":[]}
+            """))
+        }
+        func streams(_ stream: WorkStream, cards: QuestionCardsShown? = nil) -> StreamCardsShown {
+            StreamCardsShown(cards: cards ?? shown(), approvals: [], streams: [stream])
+        }
+        let before = streams(try stream("Ship billing", updatedAt: "1"))
+        #expect(streams(try stream("Ship billing", updatedAt: "2")) == before)
+        #expect(streams(try stream("Ship search", updatedAt: "1")) != before)
+        #expect(streams(try stream("Ship billing", updatedAt: "1"), cards: shown(loadError: "offline")) != before)
+    }
+
+    @Test func onlyAWatchIsMarkedAsOne() throws {
+        for (kind, expected) in [(#""kind":"watch","#, true), (#""kind":"work","#, false), ("", false)] {
+            let stream = try JSONDecoder().decode(WorkStream.self, from: json(
+                "{\(kind)\"id\":\"s\",\"title\":\"t\",\"status\":\"active\",\"priority\":\"high\",\"updatedAt\":\"x\",\"links\":[]}"))
+            #expect(isWatch(stream) == expected)
+        }
     }
 }
 

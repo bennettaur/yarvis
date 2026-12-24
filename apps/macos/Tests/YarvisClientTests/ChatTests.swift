@@ -501,6 +501,27 @@ import Testing
     }
 }
 
+@Suite struct NameWorkspaceLinksTests {
+    let id = "3f2a8c1e-0b7d-4e5f-9a6b-1c2d3e4f5a6b"
+
+    private func named(_ markdown: String) throws -> String {
+        let text = try AttributedString(markdown: markdown)
+        return String(nameWorkspaceLinks(text, names: [id.uppercased(): "Home"]).characters)
+    }
+
+    @Test func aWorkspaceLinkShowsTheWorkspacesNameWhateverItsLabel() throws {
+        #expect(try named("See [Safe PR](yarvis://workspace/\(id)) now") == "See Home now")
+        #expect(try named("See [Safe PR][ws] now\n\n[ws]: yarvis://workspace/\(id)") == "See Home now")
+    }
+
+    @Test func otherLinksKeepTheirLabelAndANamedOneStillOpens() throws {
+        #expect(try named("[the site](https://a.test) and [gone](yarvis://workspace/00000000-0000-0000-0000-000000000000)")
+            == "the site and gone")
+        let link = try AttributedString(markdown: "[x](yarvis://workspace/\(id))")
+        #expect(nameWorkspaceLinks(link, names: [id: "Home"]).runs.first?.link?.absoluteString == "yarvis://workspace/\(id)")
+    }
+}
+
 @Suite struct ChatLinkActionTests {
     let artifactId = "3f2a8c1e-0b7d-4e5f-9a6b-1c2d3e4f5a6b"
 

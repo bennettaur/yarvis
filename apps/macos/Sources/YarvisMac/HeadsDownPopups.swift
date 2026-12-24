@@ -42,6 +42,14 @@ private struct HeadsDownPopups: ViewModifier {
 
 // MARK: - The question dialog
 
+/// What the dialog's card says and where it sits.
+private struct DialogCardShown: Equatable {
+    var question: HeadsDownQuestion
+    var error: String?
+    var allowError: String?
+    var workspaceNames: [String: String]
+}
+
 /// Answers heads-down mode's questions and approvals without leaving the
 /// current page.
 private struct HeadsDownQuestionDialog: View {
@@ -63,6 +71,7 @@ private struct HeadsDownQuestionDialog: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let error = dialog?.error { Text(error).font(.caption).foregroundStyle(.red) }
+                    if let error = dialog?.allowError { Text(error).font(.caption).foregroundStyle(.red) }
                     if dialog?.questions == nil, dialog?.error == nil {
                         ProgressView().controlSize(.small)
                     } else if dialog?.questions != nil, current == nil {
@@ -71,10 +80,16 @@ private struct HeadsDownQuestionDialog: View {
                     if let current {
                         // A fresh card per question, so a typed answer never carries over; inert
                         // for a moment, so a click aimed at the last prompt can't answer this one.
-                        HeadsDownQuestionCard(model: model, question: current) { model.dialogAnswered() }
-                            .id(current.id)
-                            .armedAfterAppearing(id: current.id)
-                            .disabled(dialog?.reloading == true)
+                        ArmedWhileUnchanged(shown: DialogCardShown(
+                            question: current, error: dialog?.error, allowError: dialog?.allowError,
+                            workspaceNames: model.workspaceNames)) { armed in
+                            HeadsDownQuestionCard(model: model, question: current, armed: armed) {
+                                model.dialogAnswered(allowError: $0)
+                            }
+                        }
+                        .id(current.id)
+                        .armedAfterAppearing(id: current.id)
+                        .disabled(dialog?.reloading == true)
                     }
                 }
                 .padding()
@@ -112,9 +127,19 @@ private struct HeadsDownMergeAlertSheet: View {
     let item: AttentionItem
     let merge: MergeAnnouncement
     let remaining: Int
-    @State private var armed = false
+
+    private struct Shown: Equatable {
+        var target: JSONValue?
+        var merge: MergeAnnouncement
+        var remaining: Int
+    }
 
     var body: some View {
+        ArmedWhileUnchanged(shown: Shown(target: item.navTarget, merge: merge, remaining: remaining),
+                            delay: mergePopupArmingDelay, content: sheet)
+    }
+
+    private func sheet(armed: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             FittedScrollView(maxHeight: sheetBodyMaxHeight()) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -154,10 +179,6 @@ private struct HeadsDownMergeAlertSheet: View {
         }
         // Escape waits too, or a stray one would dismiss a merge never seen.
         .onExitCommand { if armed { model.dismissMerge(item) } }
-        .task {
-            try? await Task.sleep(for: mergePopupArmingDelay)
-            armed = true
-        }
         .frame(width: 520)
         .accessibilityLabel("Heads down is merging \(merge.label)")
     }
@@ -195,23 +216,49 @@ private struct HeadsDownRiskBadge: View {
 /// Asks the user about a merge heads-down mode held back because the PR has
 /// open review feedback. Approve lets the merge run on the next pass. Review
 /// denies it, passing on any directions the user typed, and opens the PR. A
-/// held instruction to a workspace's session is shown with its text. Escape
-/// puts it away for now; it still waits under Needs you.
+/// held instruction to a workspace's session is shown with its text. When the
+/// feedback couldn't be checked there is no PR to name, so it shows the question
+/// and the call's arguments, and Approve waits for them. Escape puts it away for
+/// now; it still waits under Needs you.
 private struct HeadsDownMergeReviewSheet: View {
     let model: HeadsDownModel
     let item: AttentionItem
     let review: MergeReview
     let remaining: Int
-    @State private var armed = false
+    /// Set once and kept: typing under way as the sheet opens mustn't land in the
+    /// directions, but directions being typed later mustn't lose the focus.
+    @State private var acceptsTyping = false
     @State private var busy = false
     @State private var error: String?
     @State private var directions = ""
+    /// The exact call an approval would let run, read from the open question,
+    /// since the attention item doesn't carry it.
+    @State private var heldCall: JSONValue?
+    @State private var heldCallError: String?
+
+    private struct Shown: Equatable {
+        var question: String?
+        var review: MergeReview
+        var remaining: Int
+        var heldCall: JSONValue?
+        var heldCallError: String?
+        var error: String?
+    }
 
     var body: some View {
+        ArmedWhileUnchanged(
+            shown: Shown(question: item.body, review: review, remaining: remaining, heldCall: heldCall,
+                         heldCallError: heldCallError, error: error),
+            delay: mergePopupArmingDelay, content: sheet)
+            .task { if review.unchecked != nil { await loadHeldCall() } }
+    }
+
+    private func sheet(armed: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(review.heading.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    if review.unchecked != nil, let question = item.body { Text(question).textSelection(.enabled) }
                     if let instruction = review.instruction {
                         Text("It would send this to the workspace's session:").font(.caption).foregroundStyle(.secondary)
                         Text(instruction).font(.callout.monospaced()).textSelection(.enabled)
@@ -222,12 +269,19 @@ private struct HeadsDownMergeReviewSheet: View {
                     if let unchecked = review.unchecked {
                         Text("It couldn't check the PR for open review feedback: \(unchecked)")
                     }
+                    if let heldCall {
+                        Text(heldCall.prettyPrinted).font(.caption.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    if let heldCallError { Text(heldCallError).foregroundStyle(.red) }
                     ForEach(review.prs, id: \.number) { HeadsDownPrFeedbackView(pr: $0) }
                     TextField("If you don't approve, what should heads down do instead? (optional)",
                               text: $directions, axis: .vertical)
                         .lineLimit(2...4)
                         .textFieldStyle(.roundedBorder)
-                        .disabled(busy || !armed)
+                        .disabled(busy || !acceptsTyping)
                         .accessibilityLabel("Directions with a denial")
                     if let error { Text(error).foregroundStyle(.red) }
                     if remaining > 0 {
@@ -251,6 +305,7 @@ private struct HeadsDownMergeReviewSheet: View {
                     Button(review.approveLabel) { answer(approve: true) }
                         .buttonStyle(.borderedProminent)
                         .tint(.orange)
+                        .disabled(review.unchecked != nil && heldCall == nil)
                 }
                 .disabled(busy || !armed)
             }
@@ -259,9 +314,20 @@ private struct HeadsDownMergeReviewSheet: View {
         .frame(width: 600)
         .frame(minHeight: 260, maxHeight: 700)
         .accessibilityLabel(review.accessibilityLabel)
-        .task {
-            try? await Task.sleep(for: mergePopupArmingDelay)
-            armed = true
+        .onChange(of: armed) { _, armed in if armed { acceptsTyping = true } }
+    }
+
+    private func loadHeldCall() async {
+        while heldCall == nil, !Task.isCancelled {
+            do {
+                let question = try await model.client.headsDownQuestions().first { $0.id == review.questionId }
+                heldCall = question?.toolArgs
+                heldCallError = question == nil ? "Heads-down mode isn't waiting on you any more." : nil
+                return
+            } catch {
+                heldCallError = "Couldn't load the call it would make: \(error.localizedDescription)"
+                try? await Task.sleep(for: .seconds(2))
+            }
         }
     }
 

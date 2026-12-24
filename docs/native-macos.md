@@ -232,7 +232,13 @@ Native:
   and review gate come from `ship` on its work stream. Mark safe to ship
   and Unmark are `POST` and `DELETE /api/work-streams/:id/safe-to-ship`.
   The app sends no commit: the server reads the PR's head from GitHub, and
-  the card shows the commit it saved.
+  the card shows the commit it saved. The question cards and work streams
+  disable their buttons for a moment when anything they show or sit under
+  changes (`QuestionCardsShown`, `StreamCardsShown`). A held merge whose
+  feedback couldn't be checked reads its arguments from
+  `/api/heads-down/questions`, since the attention item doesn't carry them.
+  Always allow answers the question first, then sends
+  `PUT /allowed-tools/:id` (`approveAndAlwaysAllow`).
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
