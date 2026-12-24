@@ -118,6 +118,7 @@ describe("waitingOn", () => {
     ["gate", "Gate A"],
     ["vague_refine", "Vague ticket"],
     ["review_failed", "Criteria check failed"],
+    ["publish_failed", "Publish failed"],
     ["pr_review_unresolved", "PR review"],
     ["pr_review_failed", "PR review failed"],
     ["ship_stalled", "Ship stream stalled"],

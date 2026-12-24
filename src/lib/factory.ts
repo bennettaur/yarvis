@@ -167,6 +167,7 @@ export type FactoryRequestPurpose =
   | "gate"
   | "vague_refine"
   | "review_failed"
+  | "publish_failed"
   | "pr_review_unresolved"
   | "pr_review_failed"
   | "ship_stalled"
