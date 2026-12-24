@@ -217,6 +217,12 @@ describe("FactoryLinesSection", () => {
     );
     expect(stored.factoryLines?.[0]?.name).toBe("First");
     expect(field(host, "Line name").value).toBe("Second");
+
+    button(host, "Add line").click();
+    await waitFor(
+      () => !(host.textContent?.includes("Lines saved.") ?? true),
+      "the notice to go, as the new line isn't saved",
+    );
     unmount();
   });
 

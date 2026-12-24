@@ -677,7 +677,10 @@ export default function FactoryLinesSection() {
       <div className="mt-3 flex gap-2">
         <button
           type="button"
-          onClick={() => setDraft((lines) => [...lines, newLine(lines)])}
+          onClick={() => {
+            setNotice(null);
+            setDraft((lines) => [...lines, newLine(lines)]);
+          }}
           className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
         >
           Add line
