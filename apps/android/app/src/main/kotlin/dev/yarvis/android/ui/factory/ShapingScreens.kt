@@ -259,6 +259,7 @@ internal fun PlanReviewScreen(viewModel: PlanReviewViewModel, onAccepted: () -> 
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(state.accepted) { if (state.accepted) onAccepted() }
     val draft = state.draft
+    val doc = remember(draft?.plan) { docChunks(showInvisible(draft?.plan?.doc.orEmpty())) }
     Column(modifier.fillMaxSize().imePadding()) {
         PageErrors(listOfNotNull(state.loadError), state.actionError, onDismiss = viewModel::dismissActionError)
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -274,7 +275,7 @@ internal fun PlanReviewScreen(viewModel: PlanReviewViewModel, onAccepted: () -> 
                     HiddenWarning(draft.plan.doc.orEmpty())
                 }
             }
-            itemsIndexed(docChunks(showInvisible(draft.plan.doc.orEmpty())), key = { i, _ -> "doc:$i" }) { _, chunk ->
+            itemsIndexed(doc, key = { i, _ -> "doc:$i" }) { _, chunk ->
                 Text(chunk, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
             }
             item(key = "accept") { AcceptButton(draft, state.busy, viewModel::accept) }

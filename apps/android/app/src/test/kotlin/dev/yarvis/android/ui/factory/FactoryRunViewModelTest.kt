@@ -112,6 +112,21 @@ class FactoryRunViewModelTest {
     }
 
     @Test
+    fun `text typed while a note is being sent stays`() = runTest {
+        val vm = loaded()
+        val gate = CompletableDeferred<Unit>()
+        api.gates["note"] = gate
+        vm.setNote("use v2")
+        vm.sendNote()
+        vm.setNote("use v2, and test it")
+        gate.complete(Unit)
+
+        assertEquals(listOf("note:f1/use v2"), api.writes)
+        assertEquals("use v2, and test it", vm.now.note)
+        assertEquals(noteOutcome(delivered = true), vm.now.noteResult)
+    }
+
+    @Test
     fun `a note that failed stays in the field`() = runTest {
         val vm = loaded()
         api.failures["note"] = IOException("the run ended")

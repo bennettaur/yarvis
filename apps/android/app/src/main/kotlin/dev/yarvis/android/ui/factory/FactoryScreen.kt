@@ -73,6 +73,7 @@ fun FactoryScreen(
             onOpenShaping(it)
         }
     }
+    val shown = state.requests.map { request -> shownRequest(request, state.runs?.find { it.id == request.runId }) }
     Column(modifier.fillMaxSize().imePadding()) {
         PageErrors(state.loadErrorLines, state.actionError, onDismiss = viewModel::dismissActionError)
         PullToRefreshBox(
@@ -81,7 +82,7 @@ fun FactoryScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                requests(state, inputs, viewModel.answerer, serverUrl)
+                requestCards("board", shown, onPage = shown, inputs, viewModel.answerer, serverUrl)
                 item(key = "header") { FactoryHeader(state, viewModel) }
                 item(key = "form") { QueueFormFields(state, viewModel) }
                 if (state.loading) {
@@ -192,28 +193,6 @@ private fun QueueFormFields(state: FactoryState, viewModel: FactoryViewModel) {
             }
         }
         Button(onClick = viewModel::queue, enabled = !state.busy && form.toSend(state.lines, state.repos) != null) { Text("Queue") }
-    }
-}
-
-private fun LazyListScope.requests(
-    state: FactoryState,
-    inputs: Map<String, RequestInput>,
-    answerer: RequestAnswerer,
-    serverUrl: String,
-) {
-    if (state.requests.isEmpty()) return
-    val armingKey = state.requests.joinToString(",") { it.id }
-    item(key = "requests") { Heading("Waiting on you (${state.requests.size})") }
-    items(state.requests, key = { "request:${it.id}" }) { request ->
-        val shown = ShownRequest(request, commitToApprove(request, state.runs?.find { it.id == request.runId }))
-        RequestCard(
-            shown = shown,
-            input = inputs[request.id] ?: RequestInput(),
-            armingKey = armingKey,
-            serverUrl = serverUrl,
-            onText = { answerer.setText(request.id, it) },
-            onAnswer = { answerer.answer(shown, it) },
-        )
     }
 }
 

@@ -2,6 +2,7 @@ package dev.yarvis.android.ui.factory
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -63,6 +64,22 @@ class RequestRulesTest {
         assertTrue(needsSignature(approve, listOf(repo("r0"), signed)))
         assertFalse(needsSignature(approve, listOf(signed.copy(requireSignedApproval = false))))
         assertFalse(needsSignature(approve, listOf(signed.copy(repo = "other"))))
+    }
+
+    @Test
+    fun `the buttons wait again when a request comes or goes, or its body or commit changes`() {
+        val approve = ShownRequest(request("a", purpose = "approve_pr").copy(body = "PR #4"), commit = "abc")
+        val gate = ShownRequest(request("g", purpose = "gate"))
+        val key = armingKey(listOf(approve, gate))
+
+        assertEquals(key, armingKey(listOf(approve.copy(), gate.copy())))
+        val changed = listOf(
+            listOf(approve),
+            listOf(gate, approve),
+            listOf(approve.copy(request = approve.request.copy(body = "Approved on GitHub\n\nPR #4")), gate),
+            listOf(approve.copy(commit = "def"), gate),
+        )
+        for (shown in changed) assertNotEquals(key, armingKey(shown))
     }
 
     @Test

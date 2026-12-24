@@ -5,6 +5,8 @@ import dev.yarvis.android.api.FactoryConfig
 import dev.yarvis.android.api.FactoryFeedSkip
 import dev.yarvis.android.api.FactoryFeeder
 import dev.yarvis.android.api.FactorySettings
+import dev.yarvis.android.api.NewFactoryRun
+import dev.yarvis.android.api.NewShapingRun
 import dev.yarvis.android.ui.workspaces.FakeWorkspacesApi
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
@@ -125,9 +127,31 @@ class FactoryViewModelTest {
         vm.editForm { it.withNumber("12") }
         vm.queue()
 
-        assertEquals(1, api.writes.size)
+        assertEquals(listOf("queue:${NewFactoryRun("main", "r1", number = 12)}"), api.writes)
         assertEquals("", vm.now.form.number)
         assertEquals(2, api.reads.count { it == "runs" })
+    }
+
+    @Test
+    fun `text typed while a ticket or a shaping run is being sent stays`() = runTest {
+        val vm = loaded()
+        val queueing = CompletableDeferred<Unit>()
+        api.gates["queue"] = queueing
+        vm.editForm { it.withNumber("12") }
+        vm.queue()
+        vm.editForm { it.withNumber("13") }
+        queueing.complete(Unit)
+        assertEquals(1, api.writes.size)
+        assertEquals("13", vm.now.form.number)
+
+        val starting = CompletableDeferred<Unit>()
+        shaping.gates["start"] = starting
+        vm.editShapingForm { it.copy(title = "Refunds", pitch = "Money back") }
+        vm.startShaping()
+        vm.editShapingForm { it.copy(pitch = "Money back, fast") }
+        starting.complete(Unit)
+        assertEquals(1, shaping.writes.size)
+        assertEquals("Money back, fast", vm.now.shapingForm.pitch)
     }
 
     @Test
@@ -217,7 +241,7 @@ class FactoryViewModelTest {
         vm.editShapingForm { it.copy(kind = ShapingKind.Feature, title = "Refunds", pitch = "Money back") }
         vm.startShaping()
 
-        assertEquals(1, shaping.writes.size)
+        assertEquals(listOf("start:${NewShapingRun("feature", "Refunds", "Money back")}"), shaping.writes)
         assertEquals("started", vm.startedShaping.value)
         assertEquals(ShapingForm(ShapingKind.Feature), vm.now.shapingForm)
         vm.shapingOpened()

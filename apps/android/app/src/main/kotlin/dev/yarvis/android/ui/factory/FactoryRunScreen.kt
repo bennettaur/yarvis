@@ -83,23 +83,10 @@ private fun LazyListScope.runPage(
     val run = detail.run
     val many = hasManyTickets(run)
     val open = openRequests(detail)
-    val armingKey = open.joinToString(",") { it.id }
+    val shown = open.map { shownRequest(it, run) }
 
-    fun requests(section: String, requests: List<FactoryRequest>) {
-        if (requests.isEmpty()) return
-        item(key = "requests:$section") { Heading("Waiting on you (${requests.size})") }
-        items(requests, key = { "request:${it.id}" }) { request ->
-            val shown = ShownRequest(request, commitToApprove(request, run))
-            RequestCard(
-                shown = shown,
-                input = inputs[request.id] ?: RequestInput(),
-                armingKey = armingKey,
-                serverUrl = serverUrl,
-                onText = { viewModel.answerer.setText(request.id, it) },
-                onAnswer = { viewModel.answerer.answer(shown, it) },
-            )
-        }
-    }
+    fun requests(section: String, belongs: (FactoryRequest) -> Boolean) =
+        requestCards(section, shown.filter { belongs(it.request) }, onPage = shown, inputs, viewModel.answerer, serverUrl)
 
     fun steps(section: String, steps: List<FactoryStep>) {
         if (steps.isEmpty()) return
@@ -108,14 +95,14 @@ private fun LazyListScope.runPage(
     }
 
     item(key = "header") { RunHeader(run, state.busy, viewModel) }
-    requests("run", open.filter { isForWholeRun(run, it.ticketId) })
+    requests("run") { isForWholeRun(run, it.ticketId) }
     if (many) {
         for (ticket in run.tickets) {
             val ticketRequests = open.filter { it.ticketId == ticket.id }
             item(key = "ticket:${ticket.id}") {
                 TicketHeader(ticket, ticketRequests, canRetry(run, ticket), state.busy, onRetry = { viewModel.retry(ticket) })
             }
-            requests(ticket.id, ticketRequests)
+            requests(ticket.id) { it.ticketId == ticket.id }
             steps(ticket.id, run.steps.filter { it.ticketId == ticket.id })
             items(run.prReviews.filter { it.ticketId == ticket.id }, key = { "pr-review:${it.id}" }) {
                 PrReviewRow(it, criteriaBefore(run, ticket))

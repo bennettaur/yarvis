@@ -24,6 +24,16 @@ const val REQUEST_CHANGED = "That request changed after it was shown here, so no
 /** A request as its card showed it when the user answered, with the PR commit the card named. */
 data class ShownRequest(val request: FactoryRequest, val commit: String? = null)
 
+/** [request] with the commit its card names, read from its [run] when that is loaded. */
+fun shownRequest(request: FactoryRequest, run: FactoryRun?) = ShownRequest(request, commitToApprove(request, run))
+
+/**
+ * Changes whenever anything a page's request cards show does. The server can
+ * add to an open request's body, which moves the buttons as much as a request
+ * coming or going.
+ */
+fun armingKey(shown: List<ShownRequest>): String = shown.joinToString("\n")
+
 fun isQuestion(request: FactoryRequest): Boolean = request.kind == "question"
 
 /**

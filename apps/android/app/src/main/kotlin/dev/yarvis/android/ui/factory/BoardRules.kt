@@ -8,6 +8,9 @@ import dev.yarvis.android.api.FactoryTicket
 // Where a run stands and what it waits on, as the web has it
 // (`src/components/factory/board.ts` and `src/lib/factory.ts`).
 
+/** A PR's link. The server can know a PR's address before its number. */
+fun prLabel(number: Int?): String = if (number == null) "PR" else "PR #$number"
+
 /** The board's columns, in the order a run moves through them. */
 enum class FactoryColumn(val label: String) {
     Queued("Queued"),

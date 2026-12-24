@@ -164,6 +164,12 @@ class BoardRulesTest {
     }
 
     @Test
+    fun `a PR whose number isn't known yet is just a PR`() {
+        assertEquals("PR #4", prLabel(4))
+        assertEquals("PR", prLabel(null))
+    }
+
+    @Test
     fun `the time limit is 5 minutes to a day`() {
         assertEquals(120, parseTimeLimit(" 120 "))
         assertEquals(1440, parseTimeLimit("1440"))

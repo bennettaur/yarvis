@@ -88,21 +88,21 @@ class FactoryRunViewModel(private val api: FactoryApi, workspaces: WorkspacesApi
     fun togglePaused() {
         val run = _state.value.detail?.run ?: return
         val paused = isPaused(run)
-        act(if (paused) "Couldn't resume the run" else "Couldn't pause the run") { api.setFactoryRunPaused(runId, !paused) }
+        actThenReload(if (paused) "Couldn't resume the run" else "Couldn't pause the run") { api.setFactoryRunPaused(runId, !paused) }
     }
 
-    fun cancel() = act("Couldn't cancel the run") { api.cancelFactoryRun(runId) }
+    fun cancel() = actThenReload("Couldn't cancel the run") { api.cancelFactoryRun(runId) }
 
-    fun move(up: Boolean) = act("Couldn't move the run") { api.moveFactoryRun(runId, up) }
+    fun move(up: Boolean) = actThenReload("Couldn't move the run") { api.moveFactoryRun(runId, up) }
 
-    fun retry(ticket: FactoryTicket) = act("Couldn't build it again") { api.retryFactoryTicket(runId, ticket.id) }
+    fun retry(ticket: FactoryTicket) = actThenReload("Couldn't build it again") { api.retryFactoryTicket(runId, ticket.id) }
 
     fun setNote(text: String) = _state.update { it.copy(note = text.take(MAX_NOTE_CHARS)) }
 
     fun sendNote() {
         val text = _state.value.note
         if (text.isBlank()) return
-        act("Couldn't send the note") {
+        actThenReload("Couldn't send the note") {
             _state.update { it.copy(noteResult = null) }
             val delivered = api.tellFactoryRun(runId, text)
             // Leaves anything typed while the request ran.
@@ -112,7 +112,7 @@ class FactoryRunViewModel(private val api: FactoryApi, workspaces: WorkspacesApi
 
     fun dismissActionError() = _state.update { it.copy(actionError = null) }
 
-    private fun act(failure: String, action: suspend () -> Unit) {
+    private fun actThenReload(failure: String, action: suspend () -> Unit) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, actionError = null) }
         viewModelScope.launch {

@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -38,13 +40,12 @@ import dev.yarvis.android.ui.workspaces.openUrl
 import kotlinx.coroutines.delay
 
 internal val Amber = Color(0xFFC08A00)
-private val Indigo = Color(0xFF6366F1)
 private val Emerald = Color(0xFF10B981)
 
 @Composable
 internal fun toneColor(tone: FactoryTone): Color = when (tone) {
     FactoryTone.Waiting -> MaterialTheme.colorScheme.onSurfaceVariant
-    FactoryTone.Working -> Indigo
+    FactoryTone.Working -> Amber
     FactoryTone.Good -> Emerald
     FactoryTone.Bad -> MaterialTheme.colorScheme.error
     FactoryTone.Over -> MaterialTheme.colorScheme.outline
@@ -77,7 +78,7 @@ internal fun Muted(text: String, modifier: Modifier = Modifier) {
 @Composable
 internal fun PrLink(number: Int?, url: String) {
     val context = LocalContext.current
-    TextButton(onClick = { openUrl(context, url) }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("PR #$number") }
+    TextButton(onClick = { openUrl(context, url) }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text(prLabel(number)) }
 }
 
 /** A labelled button that opens a list to pick from. */
@@ -105,14 +106,35 @@ internal fun <T> Choice(label: String, choices: List<T>, chosen: T?, name: (T) -
     }
 }
 
-/**
- * One request with its answers. [armingKey] names every request the page
- * shows: when one comes or goes the cards move, so the buttons wait again
- * before a tap can answer.
- */
+/** [requests] with their answers, under a heading. [onPage] is every request the page shows, in all its sections. */
+internal fun LazyListScope.requestCards(
+    section: String,
+    requests: List<ShownRequest>,
+    onPage: List<ShownRequest>,
+    inputs: Map<String, RequestInput>,
+    answerer: RequestAnswerer,
+    serverUrl: String,
+) {
+    if (requests.isEmpty()) return
+    val armingKey = armingKey(onPage)
+    item(key = "requests:$section") { Heading("Waiting on you (${requests.size})") }
+    items(requests, key = { "request:${it.request.id}" }) { shown ->
+        val id = shown.request.id
+        RequestCard(
+            shown = shown,
+            input = inputs[id] ?: RequestInput(),
+            armingKey = armingKey,
+            serverUrl = serverUrl,
+            onText = { answerer.setText(id, it) },
+            onAnswer = { answerer.answer(shown, it) },
+        )
+    }
+}
+
+/** One request with its answers. Its buttons wait again whenever [armingKey] changes, since the cards may have moved. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun RequestCard(
+private fun RequestCard(
     shown: ShownRequest,
     input: RequestInput,
     armingKey: String,
