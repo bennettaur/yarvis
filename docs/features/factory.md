@@ -1257,7 +1257,8 @@ or a ticket too vague to refine shows on the Factory page under **Waiting on
 you** and in the attention bell's Build group, opening the run's page. The
 title is always the app's. Text a session wrote, such as a question, the
 reason it gave for being blocked, or the planner's criteria, is labelled as
-the builder's or the planner's words.
+the builder's or the planner's words. The Android app also points out what a
+rendered page would hide in it, as the plan review does.
 
 - Answer a question by picking one of its options, writing your own answer, or
   both. The session gets it as its next instruction and carries on.

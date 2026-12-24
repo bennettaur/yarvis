@@ -362,11 +362,3 @@ private fun PlanField(label: String, value: String, onChange: (String) -> Unit, 
         HiddenWarning(value)
     }
 }
-
-/** Says what a rendered page would hide in [text]. */
-@Composable
-private fun HiddenWarning(text: String) {
-    val hidden = remember(text) { hiddenParts(text) }
-    if (hidden.isEmpty()) return
-    Text("This has ${hidden.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall, color = Amber)
-}

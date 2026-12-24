@@ -157,12 +157,13 @@ private fun RequestCard(
             Text(request.title, style = MaterialTheme.typography.titleSmall)
             Muted(request.sourceTitle)
             shown.commit?.let { Muted(reviewedAt(it)) }
-            request.body?.takeIf { it.isNotEmpty() }?.let { SpokenText(bodyLabel(request), it) }
-            request.checkerNotes?.takeIf { it.isNotEmpty() }?.let { SpokenText(notesSpeaker(request), it) }
+            request.body?.takeIf { it.isNotEmpty() }?.let { CheckedText(bodyLabel(request), it) }
+            request.checkerNotes?.takeIf { it.isNotEmpty() }?.let { CheckedText(notesSpeaker(request), it) }
             if (endsOneRepo(request)) Muted(ENDS_ONE_REPO)
+            HiddenWarning(request.options.joinToString("\n") { it.label })
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (option in request.options) {
-                    val label = option.label + if (option.recommended) " (recommended)" else ""
+                    val label = showInvisible(option.label) + if (option.recommended) " (recommended)" else ""
                     val enabled = ready && canSend(request, option.label, input.text)
                     if (option.recommended) {
                         Button(enabled = enabled, onClick = { onAnswer(option.label) }) { Text(label) }
@@ -189,6 +190,21 @@ private fun RequestCard(
             input.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         }
     }
+}
+
+/** [SpokenText] the user answers by, with anything hidden in it pointed out. */
+@Composable
+private fun CheckedText(speaker: String?, text: String) {
+    SpokenText(speaker, remember(text) { showInvisible(text) })
+    HiddenWarning(text)
+}
+
+/** Says what a rendered page would hide in [text]. */
+@Composable
+internal fun HiddenWarning(text: String) {
+    val hidden = remember(text) { hiddenParts(text) }
+    if (hidden.isEmpty()) return
+    Text("This has ${hidden.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall, color = Amber)
 }
 
 /** Text a session or a reviewer wrote, under a line saying who. */
