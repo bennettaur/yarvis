@@ -10,6 +10,7 @@ import {
   listProjects,
   listSessions,
 } from "../lib/cc";
+import { ccSessionRows, ccSessionTitle } from "../lib/ccSessions";
 import LoadingIndicator from "./LoadingIndicator";
 
 type View = "sessions" | "plans";
@@ -19,6 +20,7 @@ export default function SessionsPanel() {
   const [projects, setProjects] = useState<CcProject[]>([]);
   const [projectDir, setProjectDir] = useState<string>("");
   const [sessions, setSessions] = useState<CcSession[]>([]);
+  const [sessionQuery, setSessionQuery] = useState("");
   const [transcript, setTranscript] = useState<CcTranscriptEntry[] | null>(null);
   const [plans, setPlans] = useState<CcPlan[]>([]);
   const [planContent, setPlanContent] = useState<string | null>(null);
@@ -118,6 +120,9 @@ export default function SessionsPanel() {
     </button>
   );
 
+  const empty = (text: string) => <p className="text-sm text-zinc-500">{text}</p>;
+  const rows = ccSessionRows(sessions, sessionQuery);
+
   return (
     <div className="space-y-4">
       <div className="flex gap-1">
@@ -127,17 +132,19 @@ export default function SessionsPanel() {
 
       {view === "sessions" && (
         <div className="space-y-3">
-          <select
-            value={projectDir}
-            onChange={(e) => void selectProject(e.target.value)}
-            className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm"
-          >
-            {projects.map((p) => (
-              <option key={p.dir} value={p.dir}>
-                {p.path ?? p.dir} ({p.sessionCount})
-              </option>
-            ))}
-          </select>
+          {projects.length > 0 && (
+            <select
+              value={projectDir}
+              onChange={(e) => void selectProject(e.target.value)}
+              className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm"
+            >
+              {projects.map((p) => (
+                <option key={p.dir} value={p.dir}>
+                  {p.path ?? p.dir} ({p.sessionCount})
+                </option>
+              ))}
+            </select>
+          )}
 
           {initialLoading || sessionsLoading || transcriptLoading ? (
             <LoadingIndicator
@@ -162,26 +169,44 @@ export default function SessionsPanel() {
                 ))}
               </div>
             </div>
+          ) : projects.length === 0 ? (
+            // After a failed read the error shows instead, since there may be some.
+            !error && empty("No Claude Code projects found.")
           ) : (
-            <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
-              {sessions.map((s) => (
-                <li key={s.id ?? Math.random()}>
-                  <button
-                    onClick={() => s.id && void openTranscript(s.id)}
-                    className="w-full px-4 py-3 text-left hover:bg-zinc-800/50"
-                  >
-                    <div className="text-sm text-zinc-100">
-                      {s.title ?? s.firstPrompt?.slice(0, 70) ?? s.id}
-                    </div>
-                    <div className="mt-0.5 text-xs text-zinc-500">
-                      {s.gitBranch ? `${s.gitBranch} · ` : ""}
-                      {s.messageCount} msgs
-                      {s.updatedAt ? ` · ${s.updatedAt.slice(0, 10)}` : ""}
-                    </div>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <>
+              <input
+                type="search"
+                value={sessionQuery}
+                onChange={(e) => setSessionQuery(e.target.value)}
+                placeholder="Search sessions"
+                aria-label="Search sessions"
+                className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm"
+              />
+              {sessions.length === 0 ? (
+                !error && empty("No sessions in this project.")
+              ) : rows.length === 0 ? (
+                empty("No sessions match your search.")
+              ) : (
+                <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
+                  {rows.map(({ key, session: s }) => (
+                    <li key={key}>
+                      <button
+                        onClick={() => s.id && void openTranscript(s.id)}
+                        disabled={!s.id}
+                        className="w-full px-4 py-3 text-left enabled:hover:bg-zinc-800/50"
+                      >
+                        <div className="text-sm text-zinc-100">{ccSessionTitle(s)}</div>
+                        <div className="mt-0.5 text-xs text-zinc-500">
+                          {s.gitBranch ? `${s.gitBranch} · ` : ""}
+                          {s.messageCount} msgs
+                          {s.updatedAt ? ` · ${s.updatedAt.slice(0, 10)}` : ""}
+                        </div>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
         </div>
       )}
@@ -202,6 +227,8 @@ export default function SessionsPanel() {
                 {planContent}
               </pre>
             </div>
+          ) : plans.length === 0 ? (
+            !error && empty("No saved plans.")
           ) : (
             <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
               {plans.map((p) => (
