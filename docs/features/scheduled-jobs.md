@@ -29,7 +29,11 @@ Code installed.
 Other controls:
 
 - **Run now** runs a job off-schedule. Its output appears in the history a
-  moment later.
+  moment later. It is off while the job is already running.
+- The search box filters the list by name or description.
+- Right-click a job for **Run now**, **Edit** and **Delete**, which asks first.
+- Opening another job, or **New job**, with unsaved edits asks before dropping
+  them.
 - A job you switch off keeps its history and can still be run by hand.
 
 A new job does **not** run as soon as you save it. It waits for its next

@@ -1,4 +1,5 @@
 import { sidecarFetch } from "./api";
+import { searchMatches } from "./searchMatch";
 
 /**
  * Client for the user's scheduled agent jobs: a cron schedule, a prompt, and
@@ -159,6 +160,65 @@ export function jobInputFrom(job: ScheduledJob): ScheduledJobInput {
 export function runDurationMs(run: ScheduledJobRun): number | null {
   if (!run.finishedAt) return null;
   return new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime();
+}
+
+function sameTarget(a: AgentJobTarget, b: AgentJobTarget): boolean {
+  if (a.kind === "yarvis") return b.kind === "yarvis" && a.specialist === b.specialist;
+  return (
+    b.kind === "claude-code" &&
+    a.cwd === b.cwd &&
+    a.model === b.model &&
+    a.permissionMode === b.permissionMode
+  );
+}
+
+/**
+ * Whether the editor holds edits a switch to another job would lose: a draft
+ * that differs from what it opened with, the saved job or a blank one. A draft
+ * with no baseline counts as edited, so nothing unknown is dropped.
+ */
+export function jobDraftIsDirty(
+  draft: ScheduledJobInput | null,
+  baseline: ScheduledJobInput | null,
+): boolean {
+  if (!draft) return false;
+  if (!baseline) return true;
+  return !(
+    draft.name === baseline.name &&
+    draft.description === baseline.description &&
+    draft.cron === baseline.cron &&
+    draft.prompt === baseline.prompt &&
+    draft.enabled === baseline.enabled &&
+    sameTarget(draft.target, baseline.target)
+  );
+}
+
+/**
+ * Running on its schedule, or a Run now from this page still waiting. The
+ * list's `running` only changes when it is read again, after the run.
+ */
+export function jobIsRunning(
+  status: ScheduledJobStatus,
+  startedHere: ReadonlySet<string>,
+): boolean {
+  return status.running || startedHere.has(status.job.id);
+}
+
+/** Run now answers only when the run ends, so a job already running would only
+ *  answer that it is busy. */
+export function canRunJobNow(
+  status: ScheduledJobStatus | undefined,
+  startedHere: ReadonlySet<string>,
+): boolean {
+  return status !== undefined && !jobIsRunning(status, startedHere);
+}
+
+/** The jobs whose name or description holds every word of `query`. */
+export function filterJobs(
+  jobs: readonly ScheduledJobStatus[],
+  query: string,
+): ScheduledJobStatus[] {
+  return jobs.filter(({ job }) => searchMatches(query, [job.name, job.description]));
 }
 
 export const CRON_PRESETS: { label: string; cron: string }[] = [

@@ -1,11 +1,15 @@
-import { useCallback, useState } from "react";
+import { useRef, useState } from "react";
 import { listSpecialists, type Specialist } from "../lib/agents";
-import { useCachedResource } from "../lib/resourceCache";
+import { invalidate, useCachedResource } from "../lib/resourceCache";
 import {
+  canRunJobNow,
   createScheduledJob,
   deleteScheduledJob,
   emptyJobInput,
+  filterJobs,
+  jobDraftIsDirty,
   jobInputFrom,
+  jobIsRunning,
   listScheduledJobRuns,
   listScheduledJobs,
   runScheduledJob,
@@ -15,8 +19,10 @@ import {
   updateScheduledJob,
 } from "../lib/scheduledJobs";
 import JobEditor from "./jobs/JobEditor";
+import JobRowMenu from "./jobs/JobRowMenu";
 import JobRunList from "./jobs/JobRunList";
 import RefreshingIndicator from "./RefreshingIndicator";
+import ConfirmDialog from "./review/ConfirmDialog";
 
 /**
  * Scheduled agent jobs: the user's own prompts, on a cron schedule, run by
@@ -51,9 +57,32 @@ export default function ScheduledJobsPanel() {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ScheduledJobInput | null>(null);
+  // What the editor opened with, to tell whether the draft holds edits.
+  const [baseline, setBaseline] = useState<ScheduledJobInput | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runNotice, setRunNotice] = useState<string | null>(null);
+
+  const [listError, setListError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  // Jobs whose Run now is waiting on its run here.
+  const [startedHere, setStartedHere] = useState<ReadonlySet<string>>(new Set());
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  // A switch held while the user decides whether to drop their edits.
+  const [pendingSwitch, setPendingSwitch] = useState<{ to: string } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ScheduledJobStatus | null>(null);
+  // The job open now, for a run that answers after the user moved on.
+  const openId = useRef<string | null>(null);
+  // Counts editor openings and closings, so a save or delete that answers
+  // after the user moved on leaves the editor they moved to alone.
+  const editorGeneration = useRef(0);
+
+  const visibleJobs = filterJobs(jobs, query);
+  const canRunNow = (id: string) =>
+    canRunJobNow(
+      jobs.find((s) => s.job.id === id),
+      startedHere,
+    );
 
   const runsRes = useCachedResource<ScheduledJobRun[]>(
     selectedId ? runsKey(selectedId) : null,
@@ -63,35 +92,58 @@ export default function ScheduledJobsPanel() {
   );
 
   // `refresh` invalidates its own key first, so there is nothing to clear here.
-  const reloadJobs = useCallback(() => jobsRes.refresh(), [jobsRes]);
+  const reloadJobs = () => {
+    setListError(null);
+    return jobsRes.refresh();
+  };
 
-  const select = (status: ScheduledJobStatus) => {
-    setSelectedId(status.job.id);
-    setDraft(jobInputFrom(status.job));
+  const showSaved = (id: string | null, input: ScheduledJobInput | null) => {
+    openId.current = id;
+    setSelectedId(id);
+    setDraft(input);
+    setBaseline(input);
+  };
+
+  const openEditor = (id: string | null, input: ScheduledJobInput | null) => {
+    editorGeneration.current += 1;
+    showSaved(id, input);
     setError(null);
     setRunNotice(null);
   };
 
-  const startNew = () => {
-    setSelectedId(null);
-    setDraft(emptyJobInput());
-    setError(null);
-    setRunNotice(null);
+  const closeEditor = () => openEditor(null, null);
+
+  const switchTo = (to: string) => {
+    if (to === "new") {
+      openEditor(null, emptyJobInput());
+      return;
+    }
+    const status = jobs.find((s) => s.job.id === to);
+    if (status) openEditor(to, jobInputFrom(status.job));
+  };
+
+  /** Opens a job or a blank one, first asking whether to drop unsaved edits. */
+  const requestSwitch = (to: string) => {
+    if (to === selectedId) return;
+    if (jobDraftIsDirty(draft, baseline)) setPendingSwitch({ to });
+    else switchTo(to);
   };
 
   const save = async () => {
     if (!draft) return;
+    const generation = editorGeneration.current;
     setSaving(true);
     setError(null);
     try {
       const saved = selectedId
         ? await updateScheduledJob(selectedId, draft)
         : await createScheduledJob(draft);
-      setSelectedId(saved.id);
-      setDraft(jobInputFrom(saved));
+      if (generation === editorGeneration.current) showSaved(saved.id, jobInputFrom(saved));
       await reloadJobs();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (generation === editorGeneration.current) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setSaving(false);
     }
@@ -99,32 +151,51 @@ export default function ScheduledJobsPanel() {
 
   const remove = async () => {
     if (!selectedId) return;
+    const generation = editorGeneration.current;
     try {
       await deleteScheduledJob(selectedId);
-      setSelectedId(null);
-      setDraft(null);
+      if (generation === editorGeneration.current) closeEditor();
       await reloadJobs();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (generation === editorGeneration.current) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
     }
   };
 
-  // Runs to completion before answering, so the history below is already
-  // up to date when the notice appears.
+  /** Delete from the row's menu, once confirmed. It may not be the open job. */
+  const removeFromList = async (id: string) => {
+    await deleteScheduledJob(id);
+    if (id === openId.current) closeEditor();
+    setPendingDelete(null);
+    await reloadJobs();
+  };
+
+  // Answers only when the run ends. The notice is for the open job; a run
+  // started from another row's menu reports a failure with the list.
   const runNow = async (id: string) => {
-    setRunNotice("Running…");
+    if (!canRunNow(id)) return;
+    setStartedHere((ids) => new Set(ids).add(id));
+    if (id === openId.current) setRunNotice("Running…");
     try {
       const outcome = await runScheduledJob(id);
-      setRunNotice(
-        outcome.status === "busy"
-          ? "Already running."
-          : outcome.status === "error"
-            ? `Failed: ${outcome.detail ?? "no detail"}`
-            : "Finished.",
-      );
-      await Promise.all([runsRes.refresh(), reloadJobs()]);
+      if (id === openId.current) {
+        setRunNotice(
+          outcome.status === "busy"
+            ? "Already running."
+            : outcome.status === "error"
+              ? `Failed: ${outcome.detail ?? "no detail"}`
+              : "Finished.",
+        );
+      }
+      invalidate(runsKey(id));
+      await reloadJobs();
     } catch (e) {
-      setRunNotice(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      if (id === openId.current) setRunNotice(message);
+      else setListError(message);
+    } finally {
+      setStartedHere((ids) => new Set([...ids].filter((other) => other !== id)));
     }
   };
 
@@ -137,19 +208,31 @@ export default function ScheduledJobsPanel() {
           <button
             type="button"
             className="ml-auto rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600"
-            onClick={startNew}
+            onClick={() => requestSwitch("new")}
           >
             New job
           </button>
         </div>
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search jobs"
+          aria-label="Search jobs"
+          className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+        />
+        {listError ? <p className="text-sm text-red-400">{listError}</p> : null}
         {jobsRes.error ? <p className="text-sm text-red-400">{jobsRes.error}</p> : null}
         {jobs.length === 0 && !jobsRes.loading ? (
           <p className="text-sm text-zinc-500">
             No scheduled jobs yet. A job is a prompt, a schedule, and the agent that runs it.
           </p>
         ) : null}
+        {jobs.length > 0 && visibleJobs.length === 0 ? (
+          <p className="text-sm text-zinc-500">No jobs match your search.</p>
+        ) : null}
         <ul className="space-y-2">
-          {jobs.map((status) => (
+          {visibleJobs.map((status) => (
             <li key={status.job.id}>
               <button
                 type="button"
@@ -158,11 +241,15 @@ export default function ScheduledJobsPanel() {
                     ? "border-indigo-700 bg-indigo-950/30"
                     : "border-zinc-800 bg-zinc-900/50 hover:border-zinc-700"
                 }`}
-                onClick={() => select(status)}
+                onClick={() => requestSwitch(status.job.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenu({ id: status.job.id, x: e.clientX, y: e.clientY });
+                }}
               >
                 <div className="flex items-center gap-2">
                   <span className="truncate text-sm text-zinc-100">{status.job.name}</span>
-                  {status.running ? (
+                  {jobIsRunning(status, startedHere) ? (
                     <span className="text-xs text-amber-400">running</span>
                   ) : status.lastRun ? (
                     <span
@@ -198,10 +285,7 @@ export default function ScheduledJobsPanel() {
               error={error}
               onChange={setDraft}
               onSave={save}
-              onCancel={() => {
-                setDraft(null);
-                setSelectedId(null);
-              }}
+              onCancel={closeEditor}
               onDelete={remove}
             />
           </div>
@@ -218,7 +302,11 @@ export default function ScheduledJobsPanel() {
               <RefreshingIndicator active={runsRes.refreshing} />
               <button
                 type="button"
-                className="ml-auto rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-zinc-100 hover:bg-zinc-700"
+                className="ml-auto rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-zinc-100 enabled:hover:bg-zinc-700 disabled:opacity-50"
+                disabled={!canRunNow(selectedId)}
+                title={
+                  canRunNow(selectedId) ? "Run this job now, off its schedule" : "Already running."
+                }
                 onClick={() => runNow(selectedId)}
               >
                 Run now
@@ -230,6 +318,45 @@ export default function ScheduledJobsPanel() {
           </div>
         ) : null}
       </section>
+
+      {menu ? (
+        <JobRowMenu
+          key={`${menu.id}:${menu.x}:${menu.y}`}
+          x={menu.x}
+          y={menu.y}
+          canRun={canRunNow(menu.id)}
+          onRun={() => void runNow(menu.id)}
+          onEdit={() => requestSwitch(menu.id)}
+          onDelete={() => setPendingDelete(jobs.find((s) => s.job.id === menu.id) ?? null)}
+          onClose={() => setMenu(null)}
+        />
+      ) : null}
+      {pendingSwitch ? (
+        <ConfirmDialog
+          title="Discard unsaved changes?"
+          confirmLabel="Discard changes"
+          busyLabel="Discard changes"
+          cancelLabel="Keep editing"
+          onConfirm={async () => {
+            setPendingSwitch(null);
+            switchTo(pendingSwitch.to);
+          }}
+          onClose={() => setPendingSwitch(null)}
+        >
+          Your edits to this job haven't been saved.
+        </ConfirmDialog>
+      ) : null}
+      {pendingDelete ? (
+        <ConfirmDialog
+          title={`Delete “${pendingDelete.job.name}”?`}
+          confirmLabel="Delete"
+          busyLabel="Deleting…"
+          onConfirm={() => removeFromList(pendingDelete.job.id)}
+          onClose={() => setPendingDelete(null)}
+        >
+          This can't be undone.
+        </ConfirmDialog>
+      ) : null}
     </div>
   );
 }
