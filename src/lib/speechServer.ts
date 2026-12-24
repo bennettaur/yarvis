@@ -20,6 +20,10 @@ export interface SpeechServerStatus {
   baseUrl: string;
   log: string[];
   error: string | null;
+  /** Start with Yarvis and restart after a crash. */
+  autoStart: boolean;
+  /** Why a server set to start automatically isn't running. */
+  notice: string | null;
 }
 
 export interface LocalModelStatus {
@@ -44,6 +48,16 @@ export async function setSpeechServerPort(port: number): Promise<SpeechServerSta
     body: JSON.stringify({ port }),
   });
   await ensureOk(res, "speech server port");
+  return res.json();
+}
+
+export async function setSpeechServerAutoStart(autoStart: boolean): Promise<SpeechServerStatus> {
+  const res = await sidecarFetch("/api/voice/server", {
+    method: "PATCH",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ autoStart }),
+  });
+  await ensureOk(res, "speech server auto start");
   return res.json();
 }
 

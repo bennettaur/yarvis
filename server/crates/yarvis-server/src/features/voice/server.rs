@@ -15,6 +15,9 @@
 //! process's start time, so the next server process of the same instance
 //! adopts a server a crash left running instead of stranding it, and a reused
 //! pid is never adopted.
+//!
+//! `autostart.rs` starts it with Yarvis and restarts it after a crash, for a
+//! user who turned that on.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -27,13 +30,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::sync::Notify;
 use yarvis_llm::catalog::ProviderModelInput;
 use yarvis_llm::error::redact_secrets;
 use yarvis_llm::registry::{CUSTOM_PROVIDER_PREFIX, CustomProviderApiKind};
 
+use super::autostart::{AutoStart, Crash, Generation, RestartTiming};
 use super::processes::{
-    ChildEvent, ChildSink, SpawnFn, SpawnRequest, kill_group, spawn_child, spawn_error_message,
-    speech_child_env,
+    ChildEvent, ChildSink, ExitInfo, SpawnFn, SpawnRequest, kill_group, spawn_child,
+    spawn_error_message, speech_child_env,
 };
 use super::speech::assert_model_id;
 use super::turn_detector::settings_dir;
@@ -128,6 +133,8 @@ const SETTINGS_KEY: &str = "speechServer";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SpeechServerSettings {
     pub port: u16,
+    /// Start the server with Yarvis and restart it after a crash.
+    pub auto_start: bool,
 }
 
 fn settings_from(stored: &Map<String, Value>) -> SpeechServerSettings {
@@ -136,7 +143,11 @@ fn settings_from(stored: &Map<String, Value>) -> SpeechServerSettings {
         .and_then(Value::as_u64)
         .and_then(|p| u16::try_from(p).ok())
         .unwrap_or(DEFAULT_SPEECH_SERVER_PORT);
-    SpeechServerSettings { port }
+    let auto_start = stored
+        .get("autoStart")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    SpeechServerSettings { port, auto_start }
 }
 
 pub async fn get_speech_server_settings(
@@ -149,17 +160,24 @@ pub async fn get_speech_server_settings(
     Ok(settings_from(&stored))
 }
 
-/// Saves the port, keeping any other key a newer build stored beside it.
+/// Saves the given fields, keeping any other key a newer build stored beside
+/// them.
 pub async fn save_speech_server_settings(
     settings: &SettingsStore,
     port: Option<u16>,
+    auto_start: Option<bool>,
 ) -> Result<SpeechServerSettings, SectionError> {
     settings
         .with_section_async::<Map<String, Value>, _, _>(SETTINGS_KEY, move |current| {
             let mut next = current.unwrap_or_default();
-            let port = port.unwrap_or_else(|| settings_from(&next).port);
-            next.insert("port".into(), port.into());
-            (SectionUpdate::Save(next), SpeechServerSettings { port })
+            if let Some(port) = port {
+                next.insert("port".into(), port.into());
+            }
+            if let Some(auto_start) = auto_start {
+                next.insert("autoStart".into(), auto_start.into());
+            }
+            let saved = settings_from(&next);
+            (SectionUpdate::Save(next), saved)
         })
         .await
 }
@@ -189,6 +207,9 @@ pub struct SpeechServerStatus {
     /// Output from the server this instance started, newest last.
     pub log: Vec<String>,
     pub error: Option<String>,
+    pub auto_start: bool,
+    /// Why a server set to start automatically isn't running.
+    pub notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -237,6 +258,7 @@ pub struct SpeechServerDeps {
     pub instance: String,
     /// Where every instance records the server it started.
     pub record_file: PathBuf,
+    pub timing: RestartTiming,
 }
 
 pub fn record_file(settings: &SettingsStore) -> PathBuf {
@@ -292,6 +314,7 @@ pub fn default_deps(settings: &SettingsStore, instance: &str) -> SpeechServerDep
         kill: Arc::new(kill_group),
         instance: instance.to_string(),
         record_file: record_file(settings),
+        timing: RestartTiming::default(),
     }
 }
 
@@ -343,11 +366,11 @@ pub struct ServerRecord {
     pub started_at: Option<String>,
 }
 
-type ServerRecords = BTreeMap<String, ServerRecord>;
+pub(super) type ServerRecords = BTreeMap<String, ServerRecord>;
 
 /// Rows that don't have the record's shape are dropped, so one bad entry
 /// doesn't hide the rest.
-fn read_records(file: &Path) -> ServerRecords {
+pub(super) fn read_records(file: &Path) -> ServerRecords {
     let Ok(text) = std::fs::read_to_string(file) else {
         return ServerRecords::new();
     };
@@ -461,6 +484,13 @@ fn set_record(file: &Path, instance: &str, record: Option<ServerRecord>) {
     }
 }
 
+/// A clean exit, or SIGTERM. `uvx` reports the signal that ended the server
+/// it runs as exit code 128 plus the signal.
+fn ended_on_purpose(info: &ExitInfo) -> bool {
+    info.signal == Some(libc::SIGTERM)
+        || matches!(info.code, Some(code) if code == 0 || code == 128 + libc::SIGTERM)
+}
+
 /// A downloadable model is a plain Hub `namespace/name`: no Ollama tag,
 /// nothing else.
 pub fn assert_hub_model_id(model: &str) -> Result<&str, String> {
@@ -477,21 +507,26 @@ pub fn assert_hub_model_id(model: &str) -> Result<&str, String> {
     Ok(model)
 }
 
-struct OwnedChild {
+pub(super) struct OwnedChild {
     id: u64,
     pid: Option<u32>,
+    started: Instant,
 }
 
 #[derive(Default)]
-struct Inner {
-    child: Option<OwnedChild>,
-    next_id: u64,
+pub(super) struct Inner {
+    pub(super) child: Option<OwnedChild>,
+    pub(super) next_id: u64,
     log: Vec<String>,
-    error: Option<String>,
+    pub(super) error: Option<String>,
     port: u16,
+    pub(super) auto: AutoStart,
+    /// A child Stop dropped before the spawn answered with its pid, for the
+    /// launch to kill.
+    stopped_unspawned: Option<u64>,
     /// A server an earlier process of this instance started, once this one
     /// has adopted it.
-    adopted_pid: Option<u32>,
+    pub(super) adopted_pid: Option<u32>,
     listener_cache: Option<(u16, Option<String>, Instant)>,
     downloads: HashMap<String, ModelState>,
 }
@@ -503,9 +538,11 @@ impl Inner {
 }
 
 pub struct LocalSpeechServer {
-    settings: SettingsStore,
-    deps: Arc<SpeechServerDeps>,
+    pub(super) settings: SettingsStore,
+    pub(super) deps: Arc<SpeechServerDeps>,
     inner: Arc<Mutex<Inner>>,
+    /// Tells the supervisor in `autostart.rs` that `Inner::auto` changed.
+    pub(super) wake: Arc<Notify>,
     /// Held for the whole of a start, so two overlapping requests spawn one
     /// server.
     starting: tokio::sync::Mutex<()>,
@@ -524,11 +561,12 @@ impl LocalSpeechServer {
                 port: DEFAULT_SPEECH_SERVER_PORT,
                 ..Inner::default()
             })),
+            wake: Arc::new(Notify::new()),
             starting: tokio::sync::Mutex::new(()),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         lock(&self.inner)
     }
 
@@ -561,7 +599,7 @@ impl LocalSpeechServer {
 
     /// A server an earlier process of this instance started that is still
     /// running.
-    async fn adopted(&self) -> Option<ServerRecord> {
+    pub(super) async fn adopted(&self) -> Option<ServerRecord> {
         if self.lock().child.is_some() {
             return None;
         }
@@ -578,7 +616,7 @@ impl LocalSpeechServer {
 
     /// The other instance whose live server listens on the port, if there is
     /// one.
-    async fn owner_of(&self, port: u16) -> Option<String> {
+    pub(super) async fn owner_of(&self, port: u16) -> Option<String> {
         for (instance, record) in read_records(&self.deps.record_file) {
             if instance == self.deps.instance || record.port != port {
                 continue;
@@ -605,6 +643,7 @@ impl LocalSpeechServer {
     }
 
     pub async fn status(&self) -> Result<SpeechServerStatus, SectionError> {
+        let settings = get_speech_server_settings(&self.settings).await?;
         let adopted = self.adopted().await;
         let (owned, child_port) = {
             let inner = self.lock();
@@ -616,7 +655,7 @@ impl LocalSpeechServer {
         let port = match (child_port, &adopted) {
             (Some(port), _) => port,
             (None, Some(record)) => record.port,
-            (None, None) => get_speech_server_settings(&self.settings).await?.port,
+            (None, None) => settings.port,
         };
         let owned = owned || adopted.is_some();
         let answering = (self.deps.probe)(port).await;
@@ -636,12 +675,23 @@ impl LocalSpeechServer {
             } else {
                 SpeechServerState::Occupied
             }
+        } else if self.lock().auto.is_starting() {
+            SpeechServerState::Starting
         } else if self.lock().error.is_some() {
             SpeechServerState::Failed
         } else {
             SpeechServerState::Stopped
         };
         let inner = self.lock();
+        let not_running = matches!(
+            state,
+            SpeechServerState::Stopped | SpeechServerState::Failed
+        );
+        let notice = if settings.auto_start && not_running {
+            inner.auto.notice()
+        } else {
+            None
+        };
         Ok(SpeechServerStatus {
             state,
             owner,
@@ -649,20 +699,34 @@ impl LocalSpeechServer {
             base_url: format!("http://127.0.0.1:{port}/v1"),
             log: inner.log.clone(),
             error: inner.error.clone(),
+            auto_start: settings.auto_start,
+            notice,
         })
     }
 
+    /// Starts the server because the user asked, which also undoes a Stop.
     pub async fn start(&self) -> Result<SpeechServerStatus, SectionError> {
+        self.lock().auto.user_started();
+        self.wake.notify_one();
+        self.launch(None).await?;
+        self.status().await
+    }
+
+    /// Spawns the server unless this instance has one or something already
+    /// answers on the port. A Stop pressed meanwhile wins. `asked` is set for
+    /// a start the user didn't press, which is dropped when Start, Stop or
+    /// turning the setting off came after it.
+    pub(super) async fn launch(&self, asked: Option<Generation>) -> Result<(), SectionError> {
         let _starting = self.starting.lock().await;
         if self.lock().child.is_some() || self.adopted().await.is_some() {
-            return self.status().await;
+            return Ok(());
         }
         let port = get_speech_server_settings(&self.settings).await?.port;
         // Something already serves the port: another instance's server, or
         // one the user runs themselves. Starting a second would only fail to
         // bind.
         if (self.deps.probe)(port).await {
-            return self.status().await;
+            return Ok(());
         }
 
         let mut args = vec!["--python".to_string(), "3.12".into()];
@@ -688,12 +752,21 @@ impl LocalSpeechServer {
         // exit before its events are recognised.
         let id = {
             let mut inner = self.lock();
+            let outdated = asked.is_some_and(|asked| asked != inner.auto.generation());
+            if inner.auto.stopped_by_user || outdated {
+                return Ok(());
+            }
             inner.port = port;
             inner.log.clear();
             inner.error = None;
+            inner.auto.launched();
             inner.next_id += 1;
             let id = inner.next_id;
-            inner.child = Some(OwnedChild { id, pid: None });
+            inner.child = Some(OwnedChild {
+                id,
+                pid: None,
+                started: Instant::now(),
+            });
             id
         };
         let request = SpawnRequest {
@@ -705,8 +778,15 @@ impl LocalSpeechServer {
         };
         match (self.deps.spawn)(request, self.server_sink(id)) {
             Ok(Some(pid)) => {
-                if let Some(child) = self.lock().child.as_mut().filter(|c| c.id == id) {
-                    child.pid = Some(pid);
+                let stopped = {
+                    let mut inner = self.lock();
+                    if let Some(child) = inner.child.as_mut().filter(|c| c.id == id) {
+                        child.pid = Some(pid);
+                    }
+                    inner.stopped_unspawned.take_if(|c| *c == id).is_some()
+                };
+                if stopped {
+                    (self.deps.kill)(pid);
                 }
                 self.record(id, pid, port).await;
             }
@@ -722,7 +802,7 @@ impl LocalSpeechServer {
                 }
             }
         }
-        self.status().await
+        Ok(())
     }
 
     async fn record(&self, id: u64, pid: u32, port: u16) {
@@ -747,6 +827,7 @@ impl LocalSpeechServer {
     fn server_sink(&self, id: u64) -> ChildSink {
         let inner = Arc::downgrade(&self.inner);
         let deps = self.deps.clone();
+        let wake = self.wake.clone();
         Arc::new(move |event| {
             let Some(inner) = inner.upgrade() else { return };
             match event {
@@ -774,25 +855,35 @@ impl LocalSpeechServer {
                         if !inner.child_is(id) {
                             return;
                         }
-                        inner.child = None;
-                        if info.code != Some(0) && info.signal != Some(libc::SIGTERM) {
-                            inner.error = Some(format!(
+                        let uptime = inner.child.take().map(|c| c.started.elapsed());
+                        if !ended_on_purpose(&info) {
+                            let error = format!(
                                 "the speech server exited ({}); see its log",
                                 info.describe()
-                            ));
+                            );
+                            inner.error = Some(error.clone());
+                            inner.auto.crashed(Crash {
+                                id,
+                                error,
+                                uptime: uptime.unwrap_or_default(),
+                            });
                         }
                     }
                     // Synchronous, as the exit must clear the record before a
                     // new start can write one.
                     set_record(&deps.record_file, &deps.instance, None);
+                    wake.notify_one();
                 }
                 ChildEvent::Close(_) => {}
             }
         })
     }
 
-    /// Stops the server this instance started. Anyone else's is left running.
+    /// Stops the server this instance started, and keeps it stopped until the
+    /// user starts it or Yarvis restarts. Anyone else's is left running.
     pub async fn stop(&self) -> Result<SpeechServerStatus, SectionError> {
+        self.lock().auto.user_stopped();
+        self.wake.notify_one();
         let adopted = self.adopted().await;
         let (pid, port) = {
             let mut inner = self.lock();
@@ -802,7 +893,11 @@ impl LocalSpeechServer {
                 .and_then(|c| c.pid)
                 .or(adopted.as_ref().map(|r| r.pid));
             let port = adopted.as_ref().map_or(inner.port, |r| r.port);
-            inner.child = None;
+            if let Some(child) = inner.child.take()
+                && child.pid.is_none()
+            {
+                inner.stopped_unspawned = Some(child.id);
+            }
             inner.adopted_pid = None;
             inner.error = None;
             (pid, port)
@@ -837,15 +932,22 @@ impl LocalSpeechServer {
     }
 
     /// A snapshot, not just the model's folder: a cancelled download leaves
-    /// the folder behind.
+    /// the folder behind. One cut off partway has a snapshot already, but its
+    /// unfinished files are still named `.incomplete`.
     fn is_downloaded(&self, model: &str) -> bool {
-        let snapshots = (self.deps.hub_cache_dir)()
-            .join(format!("models--{}", model.replacen('/', "--", 1)))
-            .join("snapshots");
-        std::fs::read_dir(snapshots).is_ok_and(|mut entries| entries.next().is_some())
+        let folder =
+            (self.deps.hub_cache_dir)().join(format!("models--{}", model.replacen('/', "--", 1)));
+        let has_snapshot = std::fs::read_dir(folder.join("snapshots"))
+            .is_ok_and(|mut entries| entries.next().is_some());
+        let unfinished = std::fs::read_dir(folder.join("blobs")).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "incomplete"))
+        });
+        has_snapshot && !unfinished
     }
 
-    fn model_state(&self, model: &str) -> ModelState {
+    pub(super) fn model_state(&self, model: &str) -> ModelState {
         let tracked = self.lock().downloads.get(model).cloned();
         if let Some(tracked) = &tracked
             && tracked.state == DownloadState::Downloading
@@ -924,6 +1026,7 @@ impl LocalSpeechServer {
 
     fn download_sink(&self, model: String) -> ChildSink {
         let inner = Arc::downgrade(&self.inner);
+        let wake = self.wake.clone();
         let stderr = Mutex::new(String::new());
         Arc::new(move |event| {
             let Some(inner) = inner.upgrade() else { return };
@@ -961,7 +1064,12 @@ impl LocalSpeechServer {
                             last
                         })
                     };
-                    lock(&inner).downloads.insert(model.clone(), state);
+                    let mut inner = lock(&inner);
+                    let downloaded = state.state == DownloadState::Downloaded;
+                    inner.downloads.insert(model.clone(), state);
+                    if downloaded && inner.auto.model_downloaded() {
+                        wake.notify_one();
+                    }
                 }
                 ChildEvent::Stdout(_) | ChildEvent::Close(_) => {}
             }
@@ -1032,7 +1140,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::features::voice::processes::ExitInfo;
 
     #[derive(Clone)]
     struct Spawned {
@@ -1087,6 +1194,7 @@ mod tests {
                 kill: Arc::new(|_| {}),
                 instance: "main".into(),
                 record_file: record_file(&self.settings),
+                timing: RestartTiming::default(),
             };
             (deps, spawned)
         }

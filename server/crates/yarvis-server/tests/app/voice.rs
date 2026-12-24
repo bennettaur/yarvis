@@ -18,14 +18,17 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use yarvis_server::app;
 use yarvis_server::custom_providers::set_custom_provider_secret;
+use yarvis_server::features::voice::autostart::RestartTiming;
 use yarvis_server::features::voice::config::{
     VoiceConfigPatch, get_voice_config, save_voice_config,
 };
 use yarvis_server::features::voice::processes::{
-    ChildEvent, ChildSink, VoiceProcesses, install, turn_detector_upstream,
+    ChildEvent, ChildSink, ExitInfo, VoiceProcesses, install, turn_detector_upstream,
 };
 use yarvis_server::features::voice::profiles::{clip_path, wav_sample_rate};
-use yarvis_server::features::voice::server::{LocalSpeechServer, SpeechServerDeps, record_file};
+use yarvis_server::features::voice::server::{
+    LocalSpeechServer, SpeechServerDeps, record_file, save_speech_server_settings,
+};
 use yarvis_server::features::voice::speech::{
     AudioBody, GeminiSpeech, HuggingFaceSpeech, MAX_TRANSCRIPT_CHARS, OpenAiCompatibleSpeech,
     SpeechAudio, SpeechError, SpeechTimeouts, SynthesizeInput, TranscribeInput,
@@ -36,6 +39,7 @@ use yarvis_server::secret_store::memory::MemoryBackend;
 use yarvis_server::settings::{SectionUpdate, SettingsStore};
 
 use crate::common::features::Api;
+use crate::common::until;
 
 // --- Harness.
 
@@ -814,25 +818,36 @@ mod routes {
         fake_speech_server_with(env, answering, listener).0
     }
 
-    type Spawns = Arc<Mutex<usize>>;
+    /// Each spawned child's sink.
+    type Spawns = Arc<Mutex<Vec<ChildSink>>>;
 
     fn fake_speech_server_with(
         env: &Env,
         answering: bool,
         listener: Option<&'static str>,
     ) -> (LocalSpeechServer, Spawns) {
+        fake_speech_server_in(env, answering, listener, "/nonexistent-hub".into())
+    }
+
+    /// The same, with `hub` as the Hugging Face cache.
+    fn fake_speech_server_in(
+        env: &Env,
+        answering: bool,
+        listener: Option<&'static str>,
+        hub: std::path::PathBuf,
+    ) -> (LocalSpeechServer, Spawns) {
         let spawns: Spawns = Arc::default();
         let settings = env.settings().clone();
         let deps = SpeechServerDeps {
             spawn: {
                 let spawns = spawns.clone();
-                Arc::new(move |_, _| {
-                    *spawns.lock().unwrap() += 1;
+                Arc::new(move |_, sink| {
+                    spawns.lock().unwrap().push(sink);
                     Ok(None)
                 })
             },
             probe: Arc::new(move |_| Box::pin(async move { answering })),
-            hub_cache_dir: Arc::new(|| "/nonexistent-hub".into()),
+            hub_cache_dir: Arc::new(move || hub.clone()),
             process_start_time: Arc::new(|_| Box::pin(async { Ok(None) })),
             listener_command: Arc::new(move |_| {
                 Box::pin(async move { listener.map(String::from) })
@@ -840,6 +855,7 @@ mod routes {
             kill: Arc::new(|_| {}),
             instance: "main".into(),
             record_file: record_file(&settings),
+            timing: RestartTiming::default(),
         };
         (LocalSpeechServer::new(settings, deps), spawns)
     }
@@ -924,7 +940,7 @@ mod routes {
         let (status, body) = env.api.call("POST", "/api/voice/server/start", None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["state"], "starting");
-        assert_eq!(*spawns.lock().unwrap(), 1);
+        assert_eq!(spawns.lock().unwrap().len(), 1);
         let (status, _) = env
             .api
             .call("PATCH", "/api/voice/server", Some(json!({ "port": 9000 })))
@@ -950,6 +966,167 @@ mod routes {
                 .await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{port}");
         }
+    }
+
+    #[tokio::test]
+    async fn turns_auto_start_on_while_the_server_runs_and_keeps_the_port() {
+        let env = env().await;
+        install_speech_server(&env, fake_speech_server(&env, false, None));
+        let (_, body) = env.api.get("/api/voice/server").await;
+        assert_eq!(body["autoStart"], false);
+        env.api.call("POST", "/api/voice/server/start", None).await;
+        let (status, body) = env
+            .api
+            .call(
+                "PATCH",
+                "/api/voice/server",
+                Some(json!({ "autoStart": true })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["autoStart"], true);
+        assert_eq!(body["port"], 8000);
+        assert_eq!(body["state"], "starting");
+        for bad in [json!("yes"), Value::Null] {
+            let (status, _) = env
+                .api
+                .call(
+                    "PATCH",
+                    "/api/voice/server",
+                    Some(json!({ "autoStart": bad })),
+                )
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+    }
+
+    /// Installs a fake speech server with `hub` as its model cache and runs
+    /// its supervisor.
+    fn supervise_speech_server(
+        env: &Env,
+        hub: &std::path::Path,
+    ) -> (Spawns, tokio::task::JoinHandle<()>) {
+        let (server, spawns) = fake_speech_server_in(env, false, None, hub.to_path_buf());
+        let processes = install(
+            &env.api.state,
+            VoiceProcesses {
+                speech_server: server,
+                turn_detector: fake_turn_detector(),
+            },
+        );
+        let task = tokio::spawn(async move { processes.speech_server.supervise().await });
+        (spawns, task)
+    }
+
+    fn download_soprano(hub: &std::path::Path) {
+        let snapshot = "models--mlx-community--Soprano-1.1-80M-bf16/snapshots/abc";
+        std::fs::create_dir_all(hub.join(snapshot)).unwrap();
+    }
+
+    async fn wait_for_spawns(spawns: &Spawns, count: usize) {
+        until("the server to spawn", async || {
+            (spawns.lock().unwrap().len() == count).then_some(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_setting_starts_a_stopped_server_and_turning_it_off_cancels_a_restart() {
+        let env = env().await;
+        let hub = tempfile::tempdir().unwrap();
+        download_soprano(hub.path());
+        let (spawns, task) = supervise_speech_server(&env, hub.path());
+        let set = |on: bool| {
+            env.api.call(
+                "PATCH",
+                "/api/voice/server",
+                Some(json!({ "autoStart": on })),
+            )
+        };
+        until("the supervisor to settle", async || {
+            let (_, body) = env.api.get("/api/voice/server").await;
+            (body["state"] == "stopped").then_some(())
+        })
+        .await;
+        assert!(spawns.lock().unwrap().is_empty());
+
+        set(true).await;
+        wait_for_spawns(&spawns, 1).await;
+        let sink = spawns.lock().unwrap()[0].clone();
+        sink(ChildEvent::Exit(ExitInfo::code(1)));
+        until("the restart delay", async || {
+            let (_, body) = env.api.get("/api/voice/server").await;
+            let error = body["error"].as_str().unwrap_or_default();
+            error.contains("Restarting in").then_some(())
+        })
+        .await;
+
+        let (_, body) = set(false).await;
+        assert_eq!(body["state"], "failed");
+        assert_eq!(spawns.lock().unwrap().len(), 1);
+        task.abort();
+    }
+
+    /// Startup runs the supervisor on the instance with background workers and
+    /// on no other.
+    #[tokio::test]
+    async fn yarvis_starting_starts_the_server_on_the_main_instance_only() {
+        for (background_workers, spawned) in [(false, 0), (true, 1)] {
+            let env = Env {
+                api: Api::new().await,
+                dir: tempfile::tempdir().unwrap(),
+            };
+            let hub = tempfile::tempdir().unwrap();
+            download_soprano(hub.path());
+            let (server, spawns) =
+                fake_speech_server_in(&env, false, None, hub.path().to_path_buf());
+            install_speech_server(&env, server);
+            save_speech_server_settings(env.settings(), None, Some(true))
+                .await
+                .unwrap();
+            let mut state = env.api.state.clone();
+            state.instance = yarvis_server::instance::Instance {
+                name: "main".into(),
+                background_workers,
+            };
+
+            yarvis_server::features::startup::run(state, chrono::Utc::now()).await;
+
+            wait_for_spawns(&spawns, spawned).await;
+            let (_, body) = env.api.get("/api/voice/server").await;
+            assert_eq!(
+                body["notice"].is_null(),
+                background_workers,
+                "{}",
+                body["notice"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn turning_voice_on_starts_the_server_when_auto_start_is_on() {
+        let env = env().await;
+        let hub = tempfile::tempdir().unwrap();
+        save_speech_server_settings(env.settings(), None, Some(true))
+            .await
+            .unwrap();
+        let (spawns, task) = supervise_speech_server(&env, hub.path());
+        until("the start to be held back", async || {
+            let (_, body) = env.api.get("/api/voice/server").await;
+            let notice = body["notice"].as_str().unwrap_or_default();
+            notice.contains("no speech model").then_some(())
+        })
+        .await;
+        download_soprano(hub.path());
+        let save = |body: Value| env.api.call("PATCH", "/api/voice/config", Some(body));
+
+        save(json!({ "speakReplies": false })).await;
+        // A start that was asked for shows as starting.
+        let (_, body) = env.api.get("/api/voice/server").await;
+        assert_eq!(body["state"], "stopped");
+        save(json!({ "speakReplies": true })).await;
+        wait_for_spawns(&spawns, 1).await;
+        task.abort();
     }
 
     #[tokio::test]
