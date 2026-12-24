@@ -30,7 +30,7 @@ export default function JobRowMenu({
 
   useEffect(() => {
     const opener = document.activeElement;
-    menu.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus();
+    menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
 
     const onPointerDown = (e: Event) => {
       if (!menu.current?.contains(e.target as Node)) close.current();
@@ -58,7 +58,9 @@ export default function JobRowMenu({
     }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    const items = [...(menu.current?.querySelectorAll<HTMLButtonElement>("button:enabled") ?? [])];
+    const items = [
+      ...(menu.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []),
+    ];
     const at = items.indexOf(document.activeElement as HTMLButtonElement);
     const step = e.key === "ArrowDown" ? 1 : -1;
     items[(at + step + items.length) % items.length]?.focus();

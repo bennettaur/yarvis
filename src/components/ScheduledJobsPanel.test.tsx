@@ -54,6 +54,8 @@ const requested: string[] = [];
 const sent: unknown[] = [];
 /** Set by a test that wants the next write to fail. */
 let writeFailure: string | null = null;
+/** Set by a test that wants Run now to fail. */
+let runFailure: string | null = null;
 /** Set by a test that wants Run now to wait until it says so. */
 let runGate: Promise<void> | null = null;
 /** Set by a test that wants the next save to wait until it says so. */
@@ -79,6 +81,7 @@ stubSidecarApi({
     if (path.endsWith("/runs")) return json({ runs: RUNS });
     if (path.endsWith("/run")) {
       if (runGate) await runGate;
+      if (runFailure) return json({ error: runFailure }, 500);
       return json({ ran: true, status: "ok", detail: "done" });
     }
     if (path.startsWith("/api/specialists")) {
@@ -118,6 +121,7 @@ afterEach(() => {
   requested.length = 0;
   sent.length = 0;
   writeFailure = null;
+  runFailure = null;
   runGate = null;
   saveGate = null;
 });
@@ -515,6 +519,69 @@ describe("the job list's search, menu and unsaved edits", () => {
     await waitFor(() => listReads() > reads, "the list to be read again");
     expect(requested).toContain(`DELETE /api/jobs/agent-jobs/${PAUSED_JOB.id}`);
     expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  /** Deletes a job from its row's menu, through the confirm. */
+  async function deleteFromMenu(name: string) {
+    button(await openMenu(host, name), "Delete…").click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the confirm");
+    const reads = listReads();
+    // Looked up in the dialog, since an open editor has a Delete of its own.
+    button(host.querySelector('[role="alertdialog"]') as HTMLElement, "Delete").click();
+    await waitFor(
+      () => listReads() > reads && host.querySelector('[role="alertdialog"]') === null,
+      "the delete",
+    );
+  }
+
+  it("reports a failed run of a job that isn't open with the list", async () => {
+    row(host, "Morning sweep").click();
+    await waitFor(() => host.textContent?.includes("Run history") ?? false, "the editor");
+    runFailure = "server not ready";
+    button(await openMenu(host, "Repo audit"), "Run now").click();
+    await waitFor(() => host.textContent?.includes("server not ready") ?? false, "the error");
+
+    expect(requested).toContain(`POST /api/jobs/agent-jobs/${PAUSED_JOB.id}/run`);
+    const [list, editor] = host.querySelectorAll("section");
+    expect(list?.textContent).toContain("server not ready");
+    expect(editor?.textContent).toContain("Run history");
+    expect(editor?.textContent).not.toContain("server not ready");
+  });
+
+  it("closes the editor when the open job is deleted from its menu", async () => {
+    row(host, "Morning sweep").click();
+    await waitFor(() => host.textContent?.includes("Run history") ?? false, "the editor");
+    await deleteFromMenu("Morning sweep");
+    expect(requested).toContain(`DELETE /api/jobs/agent-jobs/${JOB.id}`);
+    expect(host.textContent).toContain("Pick a job to see its runs");
+    expect(host.textContent).not.toContain("Run history");
+  });
+
+  it("leaves the open draft alone when another job is deleted", async () => {
+    await editMorningSweep();
+    await deleteFromMenu("Repo audit");
+    expect(requested).toContain(`DELETE /api/jobs/agent-jobs/${PAUSED_JOB.id}`);
+    expect(field(host, "Morning sweep")?.value).toBe("Morning sweep");
+    expect(field(host, "What this job is for")?.value).toBe("edited");
+  });
+
+  it("moves through the menu with the arrow keys, wrapping at the ends", async () => {
+    const menu = await openMenu(host, "Repo audit");
+    const press = (key: string) =>
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    await waitFor(() => document.activeElement === button(menu, "Run now"), "the first item");
+    press("ArrowDown");
+    expect(document.activeElement?.textContent).toBe("Edit");
+    press("ArrowUp");
+    press("ArrowUp");
+    expect(document.activeElement?.textContent).toBe("Delete…");
+  });
+
+  it("closes the menu on a press outside it", async () => {
+    const menu = await openMenu(host, "Repo audit");
+    await waitFor(() => menu.contains(document.activeElement), "the menu to take focus");
+    row(host, "Morning sweep").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await waitFor(() => host.querySelector('[role="menu"]') === null, "the menu to close");
   });
 });
 
