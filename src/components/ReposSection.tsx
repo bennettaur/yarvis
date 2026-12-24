@@ -49,6 +49,9 @@ interface Draft {
   minBuilderIsolation: "" | BuilderIsolation;
   containerBuilds: boolean;
   requireSignedApproval: boolean;
+  /** The setting when this form opened, or as this form last saved it. A save
+   *  compares against it, so an old form can't undo a change made elsewhere. */
+  signedApprovalBefore: boolean;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -75,6 +78,7 @@ function blankDraft(): Draft {
     minBuilderIsolation: "",
     containerBuilds: false,
     requireSignedApproval: false,
+    signedApprovalBefore: false,
   };
 }
 
@@ -97,6 +101,7 @@ function draftFromRepo(r: Repo): Draft {
     minBuilderIsolation: r.minBuilderIsolation ?? "",
     containerBuilds: r.containerBuilds ?? false,
     requireSignedApproval: r.requireSignedApproval ?? false,
+    signedApprovalBefore: r.requireSignedApproval ?? false,
   };
 }
 
@@ -203,14 +208,17 @@ export default function ReposSection() {
         // Only a repo on the app identity can require signatures.
         const requireSignedApproval = draft.githubIdentity === "app" && draft.requireSignedApproval;
         const saved = repos.find((r) => r.id === id);
-        const signingChanged = (saved?.requireSignedApproval ?? false) !== requireSignedApproval;
+        const signingChanged = draft.signedApprovalBefore !== requireSignedApproval;
         // The server refuses these two changes while signatures are required.
         // Otherwise the requirement changes last, so a failed save keeps it.
         const offFirst =
           signingChanged &&
           !requireSignedApproval &&
           (draft.githubIdentity !== "app" || payload.cloneUrl !== saved?.cloneUrl);
-        if (offFirst) await setRequireSignedApproval(id, false);
+        if (offFirst) {
+          await setRequireSignedApproval(id, false);
+          setDraft((d) => (d.id === id ? { ...d, signedApprovalBefore: false } : d));
+        }
         await updateRepo(id, {
           ...payload,
           githubIdentity: draft.githubIdentity,
@@ -458,7 +466,7 @@ function DraftEditor({
             </select>
             <span className="mt-1 block normal-case tracking-normal text-zinc-500">
               A factory build on this repo never runs less isolated than this, whatever its line
-              says. Only the host builder exists so far.
+              says. Container builders can't be picked yet.
             </span>
           </Labeled>
         )}
