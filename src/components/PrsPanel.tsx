@@ -42,7 +42,7 @@ import MergeQueueSection from "./pr/MergeQueueSection";
 import PrGroupedList, { useCollapsedRepos, visiblePrOrder } from "./pr/PrGroupedList";
 import PrLocator from "./pr/PrLocator";
 import PrRecentlyViewed from "./pr/PrRecentlyViewed";
-import PrReviewingList, { type ReviewingOpen } from "./pr/PrReviewingList";
+import PrReviewingList, { filteredInvolvements, type ReviewingOpen } from "./pr/PrReviewingList";
 import PrRowMenu from "./pr/PrRowMenu";
 import { usePageKeys } from "./pr/usePageKeys";
 import RefreshingIndicator from "./RefreshingIndicator";
@@ -519,13 +519,9 @@ export default function PrsPanel({
     else if (activeTab === "filters") {
       if (shownResults && !filterLoading && !filterError) lists.push(shownResults);
     } else if (reviewing) {
-      const half = (items: ReviewingList["complete"]) =>
-        filterPrs(
-          items.map((item) => item.summary),
-          listFilter,
-        );
-      if (reviewingOpen.inProgress) lists.push(half(reviewing.inProgress));
-      if (reviewingOpen.complete) lists.push(half(reviewing.complete));
+      const { inProgress, complete } = reviewing;
+      if (reviewingOpen.inProgress) lists.push(filteredInvolvements(inProgress, listFilter));
+      if (reviewingOpen.complete) lists.push(filteredInvolvements(complete, listFilter));
     }
     return lists.flatMap((prs) => visiblePrOrder(prs, collapsed));
   }, [

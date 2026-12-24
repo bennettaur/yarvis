@@ -43,13 +43,14 @@ describe("isPageKey", () => {
     expect(pressOn('<div role="dialog"></div>')).toBe(false);
     expect(pressOn('<div role="alertdialog"></div>')).toBe(false);
     expect(pressOn('<div role="menu"></div>')).toBe(false);
+    expect(pressOn("<div data-page-keys-off></div>")).toBe(false);
   });
 
   it("works beside the attention bar's answer panel, but not inside it", () => {
-    expect(pressOn('<div role="dialog" data-embedded></div>')).toBe(true);
-    expect(pressOn('<div role="dialog" data-embedded><button data-target></button></div>')).toBe(
-      false,
-    );
+    expect(pressOn('<div role="dialog" data-page-keys-on></div>')).toBe(true);
+    expect(
+      pressOn('<div role="dialog" data-page-keys-on><button data-target></button></div>'),
+    ).toBe(false);
   });
 });
 

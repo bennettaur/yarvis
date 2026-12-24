@@ -554,6 +554,7 @@ export default function PrFileDiffs({
   prUrl = "",
   viewed,
   onToggleViewed,
+  diffHead,
   focus = null,
 }: {
   prRef: PrRef;
@@ -565,6 +566,8 @@ export default function PrFileDiffs({
   prUrl?: string;
   viewed: Set<string>;
   onToggleViewed: (path: string) => void;
+  /** The commit the diff was read at, from a host that tracks it. Azure's file list doesn't name one. */
+  diffHead?: string | null;
   /** Where a guided review wants the reader looking, if one is running. */
   focus?: DiffFocus | null;
 }) {
@@ -647,7 +650,7 @@ export default function PrFileDiffs({
           onToggleViewed={onToggleViewed}
           foldAll={foldAll}
           split={split}
-          headSha={fileSet.data?.headSha ?? detail.data?.headSha ?? ""}
+          headSha={diffHead ?? fileSet.data?.headSha ?? detail.data?.headSha ?? ""}
           focus={focus?.path === f.filename ? focus : null}
           insights={insights}
         />

@@ -117,7 +117,11 @@ function CommentPrompt({
   }, []);
   const disabled = pending || (required && !text.trim());
   return (
-    <div className="flex flex-col gap-2 rounded-md border border-zinc-700 bg-zinc-900 p-2 shadow-lg">
+    <div
+      role="dialog"
+      aria-label={label}
+      className="flex flex-col gap-2 rounded-md border border-zinc-700 bg-zinc-900 p-2 shadow-lg"
+    >
       <textarea
         ref={textareaRef}
         value={text}
@@ -282,6 +286,17 @@ function MergeMenu({
   onToggle: () => void;
   onPick: (method: MergeMethod) => void;
 }) {
+  const toggleRef = useRef(onToggle);
+  toggleRef.current = onToggle;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) toggleRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen]);
+
   return (
     <div className="relative">
       <button
@@ -294,7 +309,10 @@ function MergeMenu({
         {pending ? "…" : label}
       </button>
       {isOpen && (
-        <div className="absolute right-0 top-full z-20 mt-1 flex flex-col gap-1 rounded-md border border-zinc-700 bg-zinc-900 p-1 shadow-lg">
+        <div
+          data-page-keys-off
+          className="absolute right-0 top-full z-20 mt-1 flex flex-col gap-1 rounded-md border border-zinc-700 bg-zinc-900 p-1 shadow-lg"
+        >
           {methods.map((m) => (
             <button
               key={m}
@@ -695,6 +713,7 @@ export default function PrFloatingHeader({
   pr,
   detail,
   diffHeadSha = null,
+  reviewHeadSha = null,
   diffIncomplete = false,
   loading = false,
   refreshing = false,
@@ -709,6 +728,8 @@ export default function PrFloatingHeader({
    * refused while it's unknown (still loading, or a push landed mid-read).
    */
   diffHeadSha?: string | null;
+  /** The commit a review records where the diff doesn't name its own (Azure). */
+  reviewHeadSha?: string | null;
   /** Whether the diff on screen stops short of the PR's last file. Merge is refused then. */
   diffIncomplete?: boolean;
   /**
@@ -725,12 +746,11 @@ export default function PrFloatingHeader({
   onToggleStar: (pr: PrSummary, starred: boolean) => Promise<void>;
 }) {
   const prRef: PrRef = pr.ref;
-  // Reviews record the diff's commit, or the detail's where the provider
-  // doesn't name one (Azure). Merge takes only the diff's, and only when the
-  // diff holds every file.
+  // Merge takes only the commit the diff names, and only when the diff holds
+  // every file.
   const actions = usePrActions(
     prRef,
-    { headSha: diffHeadSha ?? detail?.headSha },
+    { headSha: diffHeadSha ?? reviewHeadSha },
     diffIncomplete
       ? { mergeHeadSha: null, mergeRefusal: TOO_MANY_FILES }
       : { mergeHeadSha: diffHeadSha },

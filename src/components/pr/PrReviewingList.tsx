@@ -26,6 +26,13 @@ function noteLookup(items: PrInvolvement[]): PrRowNote {
   return (pr: PrSummary) => byUrl.get(pr.url) ?? null;
 }
 
+/** The PRs one half lists once the page's filter is applied. */
+export const filteredInvolvements = (items: PrInvolvement[], filter: string): PrSummary[] =>
+  filterPrs(
+    items.map((item) => item.summary),
+    filter,
+  );
+
 /** Which halves are unfolded. Held by the host, whose arrow keys skip a folded one. */
 export interface ReviewingOpen {
   inProgress: boolean;
@@ -47,14 +54,7 @@ function Half({
   onOpenChange: (open: boolean) => void;
   listProps: PrListProps;
 }) {
-  const summaries = useMemo(
-    () =>
-      filterPrs(
-        items.map((item) => item.summary),
-        filter,
-      ),
-    [items, filter],
-  );
+  const summaries = useMemo(() => filteredInvolvements(items, filter), [items, filter]);
   const note = useMemo(() => noteLookup(items), [items]);
   return (
     <details open={open} onToggle={(e) => onOpenChange(e.currentTarget.open)} className="group">

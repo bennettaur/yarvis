@@ -145,9 +145,15 @@ added on and on a device with the `admin` scope.
 ### Keep an open PR current
 
 An open PR is read again every minute while the page is visible, so its checks,
-reviews and stack stay up to date. When someone pushes, the diff and your viewed
-files reload too. While you are writing a comment none of this happens, so
-the text isn't lost; it catches up within a minute of you finishing.
+reviews and stack stay up to date. While you are writing a comment this waits,
+so the text isn't lost; it catches up within a minute of you finishing.
+
+When someone pushes, the diff stays on the commit you are reading, and so does
+anything you approve or merge. A line under the header says new commits were
+pushed; **Load new commits** brings in the diff, checks and viewed files. If the
+checks on screen are already for the new commits, that line says so. On Azure
+DevOps, a file you first open after the push already shows its newest diff, but a
+review is still recorded at the commit you started on.
 
 ### Read a diff
 

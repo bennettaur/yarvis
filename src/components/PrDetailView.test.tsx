@@ -10,20 +10,28 @@ import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import PrDetailView from "./PrDetailView";
 import { FLASH_ATTR } from "./pr/flashFile";
 import PrFileDiffs from "./pr/PrFileDiffs";
+import PrNewCommits from "./pr/PrNewCommits";
 import { prFileAnchorId } from "./pr/shared";
 import { useLivePr } from "./pr/useLivePr";
 
 const ref: PrRef = { provider: "github", owner: "octo", repo: "repo", number: 7 };
 const BASE = "/api/github/pr/octo/repo/7";
+const azureRef: PrRef = { provider: "azure", org: "o", project: "p", repo: "r", prId: 7 };
+const AZURE_BASE = "/api/azure/pr/p/r/7";
+const OLD = "a".repeat(40);
+const NEW = "b".repeat(40);
 
-let head = "aaa";
+let head = OLD;
 let author = "octo";
 let patch = "@@ -1 +1 @@\n-old\n+first";
 let viewed: string[] = [];
 let detailFails = false;
+let filesFail = false;
 let detailReads = 0;
 let filesReads = 0;
 let viewedWrites: { path: string; viewed: boolean }[] = [];
+/** The commit each merge and review was sent with. */
+let sent: { action: string; headSha?: string }[] = [];
 /** When set, the detail read waits on it. */
 let holdDetail: Promise<void> | null = null;
 
@@ -44,7 +52,7 @@ const detail = () => ({
   additions: 0,
   deletions: 0,
   mergeable: "MERGEABLE",
-  mergeMethods: [],
+  mergeMethods: ["SQUASH"],
   autoMergeEnabled: false,
   canEnableAutoMerge: false,
   canDisableAutoMerge: false,
@@ -55,14 +63,23 @@ const detail = () => ({
 
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
-    if (path === `${BASE}/detail`) {
+    const action = path.match(/\/(merge|reviews|vote)$/)?.[1];
+    if (action) {
+      sent.push({ action, headSha: JSON.parse(String(init?.body)).headSha });
+      return json({ ok: true });
+    }
+    if (path === `${BASE}/detail` || path === `${AZURE_BASE}/detail`) {
       detailReads++;
       const answer = detail();
       if (holdDetail) await holdDetail;
       return detailFails ? json({ error: "rate limited" }, 502) : json(answer);
     }
-    if (path === `${BASE}/files`) {
+    if (path.startsWith(`${AZURE_BASE}/file?`)) {
+      return json({ filename: "a.ts", status: "modified", additions: 1, deletions: 1, patch });
+    }
+    if (path === `${BASE}/files` || path === `${AZURE_BASE}/files`) {
       filesReads++;
+      if (filesFail) return json({ error: "files refused" }, 502);
       const files = ["a.ts", "b.ts", "c.ts"].map((filename) => ({
         filename,
         status: "modified",
@@ -70,7 +87,9 @@ stubSidecarApi({
         deletions: 1,
         patch,
       }));
-      return json({ headSha: head, files, incomplete: false });
+      return json(
+        path.startsWith(AZURE_BASE) ? files : { headSha: head, files, incomplete: false },
+      );
     }
     if (path === `${BASE}/viewed`) {
       if (init?.method !== "POST") return json(viewed);
@@ -90,11 +109,13 @@ let mounted: Awaited<ReturnType<typeof mountForInteraction>> | null = null;
 beforeEach(() => {
   localStorage.clear();
   clearResourceCache();
-  head = "aaa";
+  head = OLD;
   author = "octo";
   patch = "@@ -1 +1 @@\n-old\n+first";
   viewed = [];
   detailFails = false;
+  filesFail = false;
+  sent = [];
   detailReads = 0;
   filesReads = 0;
   viewedWrites = [];
@@ -111,32 +132,53 @@ const press = (key: string, target: EventTarget = document.body) => {
   target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 };
 
+const mountView = (prRef: PrRef, onBack = () => {}) =>
+  mountForInteraction(
+    <PrDetailView
+      pr={{
+        ref: prRef,
+        title: "Teach the parser",
+        url: "https://github.com/octo/repo/pull/7",
+        author: "octo",
+        draft: false,
+        state: "open",
+        createdAt: "",
+        updatedAt: "",
+      }}
+      onBack={onBack}
+      wholePage
+      starred={false}
+      onToggleStar={async () => {}}
+    />,
+  );
+
+const text = () => mounted?.host.textContent ?? "";
+const clickButton = async (label: string) => {
+  // The last match, since a prompt's own button comes after the one that opened it.
+  const find = () =>
+    [...(mounted?.host.querySelectorAll("button") ?? [])]
+      .filter((b) => b.textContent === label && !b.disabled)
+      .pop();
+  await waitFor(() => find() !== undefined, `the ${label} button`);
+  find()?.click();
+};
+const openComposer = async () => {
+  mounted?.host.querySelector<HTMLElement>('button[aria-label^="Comment on this line"]')?.click();
+  await waitFor(() => !!mounted?.host.querySelector("textarea"), "the composer");
+  const box = mounted?.host.querySelector("textarea");
+  if (!box) throw new Error("no composer");
+  return box;
+};
+
 describe("PrDetailView keys", () => {
   let backs = 0;
 
   beforeEach(async () => {
     backs = 0;
     viewed = ["b.ts"];
-    mounted = await mountForInteraction(
-      <PrDetailView
-        pr={{
-          ref,
-          title: "Teach the parser",
-          url: "https://github.com/octo/repo/pull/7",
-          author: "octo",
-          draft: false,
-          state: "open",
-          createdAt: "",
-          updatedAt: "",
-        }}
-        onBack={() => {
-          backs++;
-        }}
-        wholePage
-        starred={false}
-        onToggleStar={async () => {}}
-      />,
-    );
+    mounted = await mountView(ref, () => {
+      backs++;
+    });
     await waitFor(() => fileEl("a.ts") !== null, "the diffs");
   });
 
@@ -172,10 +214,7 @@ describe("PrDetailView keys", () => {
   });
 
   it("goes back on Esc, but not from under a comment being written", async () => {
-    mounted?.host.querySelector<HTMLElement>('button[aria-label^="Comment on this line"]')?.click();
-    await waitFor(() => !!mounted?.host.querySelector("textarea"), "the composer");
-    const box = mounted?.host.querySelector("textarea");
-    if (!box) throw new Error("no composer");
+    const box = await openComposer();
     typeInto(box, "half a thought");
     box.blur();
     press("Escape");
@@ -184,6 +223,91 @@ describe("PrDetailView keys", () => {
     typeInto(box, "");
     press("Escape");
     expect(backs).toBe(1);
+  });
+
+  it("leaves a file open on V while a comment is being written in it", async () => {
+    press("j");
+    await landedOn("a.ts");
+    const box = await openComposer();
+    typeInto(box, "half a thought");
+    box.blur();
+    press("v");
+    expect(fileEl("a.ts")?.open).toBe(true);
+    expect(mounted?.host.querySelector("textarea")?.value).toBe("half a thought");
+
+    typeInto(box, "");
+    press("v");
+    await waitFor(() => viewedWrites.length === 1, "the write");
+    expect(viewedWrites).toEqual([{ path: "a.ts", viewed: true }]);
+  });
+
+  it("closes the merge menu on Esc before it goes back", async () => {
+    const menuOpen = () => text().includes("Squash and merge");
+    await clickButton("Merge");
+    await waitFor(menuOpen, "the menu");
+    press("j");
+    press("Escape");
+    await waitFor(() => !menuOpen(), "the menu to close");
+    expect(backs).toBe(0);
+    expect(fileEl("a.ts")?.querySelector("summary")?.hasAttribute(FLASH_ATTR)).toBe(false);
+
+    press("Escape");
+    expect(backs).toBe(1);
+  });
+});
+
+describe("PrDetailView after a push", () => {
+  const approve = async () => {
+    await clickButton("Approve");
+    const prompt = () => mounted?.host.querySelector('[role="dialog"]');
+    await waitFor(() => !!prompt(), "the prompt");
+    await clickButton("Approve");
+    await waitFor(() => !prompt(), "the prompt to close");
+  };
+
+  it("merges and approves the commit on screen until the new ones are loaded", async () => {
+    mounted = await mountView(ref);
+    await waitFor(() => text().includes("first"), "the diff");
+    head = NEW;
+    patch = "@@ -1 +1 @@\n-old\n+second";
+
+    await approve();
+    // Approving reads the detail again, which brings the new commit's checks.
+    await waitFor(() => text().includes("New commits were pushed"), "the notice");
+    expect(text()).toContain("first");
+    await waitFor(() => text().includes("for the new commits, not this diff"), "the label");
+    await clickButton("Merge");
+    await clickButton("Squash and merge");
+    await waitFor(() => sent.length === 2, "the merge");
+    expect(sent).toEqual([
+      { action: "reviews", headSha: OLD },
+      { action: "merge", headSha: OLD },
+    ]);
+
+    await clickButton("Load new commits");
+    await waitFor(() => text().includes("second"), "the new diff");
+    await waitFor(() => !text().includes("New commits were pushed"), "the notice to go");
+    await clickButton("Merge");
+    await clickButton("Squash and merge");
+    await waitFor(() => sent.length === 3, "the second merge");
+    expect(sent[2]).toEqual({ action: "merge", headSha: NEW });
+  });
+
+  it("keeps an Azure review on the diff's commit when a newer detail lands", async () => {
+    mounted = await mountView(azureRef);
+    await waitFor(() => text().includes("first"), "the diff");
+    head = NEW;
+    await approve();
+    await waitFor(() => text().includes("New commits were pushed"), "the notice");
+    await approve();
+    await waitFor(() => sent.length === 2, "both votes");
+    expect(sent.map((s) => s.headSha)).toEqual([OLD, OLD]);
+
+    await clickButton("Load new commits");
+    await waitFor(() => !text().includes("New commits were pushed"), "the notice to go");
+    await approve();
+    await waitFor(() => sent.length === 3, "the third vote");
+    expect(sent[2]?.headSha).toBe(NEW);
   });
 });
 
@@ -195,7 +319,7 @@ describe("useLivePr", () => {
     const detailRes = usePrDetail(ref);
     const files = usePrFiles(ref);
     const viewedFiles = usePrViewedFiles(ref);
-    const error = useLivePr(
+    const { error, diffHead, newCommits } = useLivePr(
       ref,
       root,
       { detail: detailRes, files, reloadViewed: viewedFiles.reload },
@@ -205,13 +329,13 @@ describe("useLivePr", () => {
       <div ref={root}>
         <p>by {detailRes.data?.author}</p>
         <p>{error}</p>
+        {newCommits && <PrNewCommits newCommits={newCommits} diffHead={diffHead} />}
         <p>{viewedFiles.viewed.size} viewed</p>
         <PrFileDiffs prRef={ref} viewed={viewedFiles.viewed} onToggleViewed={() => {}} />
       </div>
     );
   }
 
-  const text = () => mounted?.host.textContent ?? "";
   const morePolls = async (n = 3) => {
     const from = detailReads;
     await waitFor(() => detailReads >= from + n, "more polls");
@@ -224,18 +348,40 @@ describe("useLivePr", () => {
     expect(filesReads).toBe(1);
   });
 
-  it("reloads the diff and the viewed files once when the head moves", async () => {
+  it("reloads the diff and the viewed files when the new commits are asked for", async () => {
     viewed = ["a.ts"];
     mounted = await mountForInteraction(<Live />);
     await waitFor(() => text().includes("1 viewed"), "the viewed files");
 
     viewed = [];
     patch = "@@ -1 +1 @@\n-old\n+second";
-    head = "bbb";
+    head = NEW;
+    await waitFor(() => text().includes("New commits were pushed"), "the notice");
+    await morePolls();
+    expect(filesReads).toBe(1);
+    expect(text()).toContain(`stays at ${OLD.slice(0, 7)}`);
+    expect(text()).toContain("first");
+
+    await clickButton("Load new commits");
     await waitFor(() => text().includes("second"), "the new diff");
     await waitFor(() => text().includes("0 viewed"), "the viewed files to reload");
-    await morePolls();
     expect(filesReads).toBe(2);
+  });
+
+  it("keeps a failed load's reason on screen while later polls succeed", async () => {
+    mounted = await mountForInteraction(<Live />);
+    head = NEW;
+    filesFail = true;
+    await clickButton("Load new commits");
+    await waitFor(() => text().includes("files refused"), "the failure");
+    await morePolls();
+    expect(text()).toContain("files refused");
+    expect(text()).toContain("first");
+
+    filesFail = false;
+    await clickButton("Load new commits");
+    await waitFor(() => !text().includes("New commits were pushed"), "the notice to go");
+    expect(text()).not.toContain("files refused");
   });
 
   it("keeps what is on screen and says why when a read fails", async () => {
@@ -249,28 +395,32 @@ describe("useLivePr", () => {
     await waitFor(() => !text().includes("rate limited"), "the failure to clear");
   });
 
-  const openComposer = async () => {
-    mounted?.host.querySelector<HTMLElement>('button[aria-label^="Comment on this line"]')?.click();
-    await waitFor(() => !!mounted?.host.querySelector("textarea"), "the composer");
-    const box = mounted?.host.querySelector("textarea");
-    if (!box) throw new Error("no composer");
-    return box;
-  };
-
   it("holds everything while a comment is being written, then catches up", async () => {
     mounted = await mountForInteraction(<Live />);
     const box = await openComposer();
     typeInto(box, "half a thought");
     box.blur();
 
-    patch = "@@ -1 +1 @@\n-old\n+second";
-    head = "bbb";
+    author = "dana";
     await new Promise((resolve) => setTimeout(resolve, POLL_MS * 5));
     expect(mounted.host.querySelector("textarea")?.value).toBe("half a thought");
-    expect(text()).toContain("first");
+    expect(text()).toContain("by octo");
 
     typeInto(box, "");
-    await waitFor(() => text().includes("second"), "the new diff");
+    await waitFor(() => text().includes("by dana"), "the new detail");
+  });
+
+  it("won't load new commits over a comment being written", async () => {
+    mounted = await mountForInteraction(<Live />);
+    head = NEW;
+    await waitFor(() => text().includes("New commits were pushed"), "the notice");
+    const box = await openComposer();
+    typeInto(box, "half a thought");
+    box.blur();
+    await clickButton("Load new commits");
+    await waitFor(() => text().includes("Post or clear the comment"), "the reason");
+    expect(filesReads).toBe(1);
+    expect(mounted.host.querySelector("textarea")?.value).toBe("half a thought");
   });
 
   it("drops an answer that lands after a comment was started", async () => {
@@ -279,8 +429,7 @@ describe("useLivePr", () => {
     holdDetail = new Promise<void>((resolve) => {
       release = resolve;
     });
-    patch = "@@ -5 +5 @@\n-old\n+second";
-    head = "bbb";
+    author = "dana";
     await morePolls(1);
     const box = await openComposer();
     typeInto(box, "half a thought");
@@ -288,6 +437,6 @@ describe("useLivePr", () => {
     await new Promise((resolve) => setTimeout(resolve, POLL_MS * 5));
 
     expect(mounted.host.querySelector("textarea")?.value).toBe("half a thought");
-    expect(text()).toContain("first");
+    expect(text()).toContain("by octo");
   });
 });

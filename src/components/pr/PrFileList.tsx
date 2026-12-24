@@ -32,6 +32,7 @@ export default function PrFileList({
   onCollapse,
   viewed,
   onToggleViewed,
+  diffHead,
   selected: hostSelected,
   onSelect,
 }: {
@@ -43,6 +44,8 @@ export default function PrFileList({
   /** Paths the viewer has marked viewed. */
   viewed: Set<string>;
   onToggleViewed: (path: string) => void;
+  /** The commit the diff was read at, from a host that tracks it. Azure's file list doesn't name one. */
+  diffHead?: string | null;
   /** The picked file, for a host that also moves it from the keyboard. Kept here when left out. */
   selected?: string | null;
   onSelect?: (path: string) => void;
@@ -109,7 +112,7 @@ export default function PrFileList({
               onToggleViewed={onToggleViewed}
               prRef={prRef}
               prUrl={prUrl}
-              headSha={fileSet.data?.headSha ?? detail.data?.headSha ?? ""}
+              headSha={diffHead ?? fileSet.data?.headSha ?? detail.data?.headSha ?? ""}
               commentCount={commentCounts.get(node.file.filename) ?? 0}
             />
           )}

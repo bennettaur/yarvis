@@ -13,17 +13,24 @@ function isTyping(target: Element): boolean {
   );
 }
 
-const DIALOG = '[role="dialog"], [role="alertdialog"], [role="menu"]';
-/** The attention bar's answer panel stays up beside the page, so only keys inside it are its own. */
-const OPEN_OVERLAY = '[role="dialog"]:not([data-embedded]), [role="alertdialog"], [role="menu"]';
+/** `data-page-keys-off` marks an open panel that is neither a dialog nor an ARIA menu. */
+const OVERLAY = '[role="dialog"], [role="alertdialog"], [role="menu"], [data-page-keys-off]';
+/**
+ * `data-page-keys-on` marks a dialog that stays up beside the page, as the
+ * attention bar's answer panel does. Only keys pressed inside it are its own.
+ */
+const BLOCKING_OVERLAY = OVERLAY.replace(
+  '[role="dialog"]',
+  '[role="dialog"]:not([data-page-keys-on])',
+);
 
 /** Whether a key press belongs to the page rather than to a field, a dialog or a menu. */
 export function isPageKey(e: KeyboardEvent): boolean {
   if (e.defaultPrevented || e.isComposing) return false;
   if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
   const target = e.target instanceof Element ? e.target : null;
-  if (target && (isTyping(target) || target.closest(DIALOG))) return false;
-  return document.querySelector(OPEN_OVERLAY) === null;
+  if (target && (isTyping(target) || target.closest(OVERLAY))) return false;
+  return document.querySelector(BLOCKING_OVERLAY) === null;
 }
 
 /**

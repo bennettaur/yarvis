@@ -14,9 +14,15 @@ import PrFileList from "./pr/PrFileList";
 import PrFloatingHeader from "./pr/PrFloatingHeader";
 import PrFlowDiagramSection from "./pr/PrFlowDiagramSection";
 import PrGuidePanel, { PrGuideStart } from "./pr/PrGuidePanel";
+import PrNewCommits from "./pr/PrNewCommits";
 import PrReviewers from "./pr/PrReviewers";
 import PrStackList from "./pr/PrStackList";
-import { askFileDiff, JUMP_TO_FILE_EVENT, TOGGLE_FILE_VIEWED_EVENT } from "./pr/shared";
+import {
+  askFileDiff,
+  JUMP_TO_FILE_EVENT,
+  prFileAnchorId,
+  TOGGLE_FILE_VIEWED_EVENT,
+} from "./pr/shared";
 import { useLivePr } from "./pr/useLivePr";
 import { isWriting, usePageKeys } from "./pr/usePageKeys";
 import { usePrGuide } from "./pr/usePrGuide";
@@ -197,12 +203,12 @@ export default function PrDetailView({
   const guide = usePrGuide(prRef, pr.title, pr.url, viewedFiles.markAllViewed);
 
   const root = useRef<HTMLDivElement | null>(null);
-  const liveError = useLivePr(prRef, root, {
+  const live = useLivePr(prRef, root, {
     detail: detailRes,
     files: filesRes,
     reloadViewed: viewedFiles.reload,
   });
-  const error = detailRes.error ?? liveError;
+  const error = detailRes.error ?? live.error;
 
   // Kept with the PR it belongs to, since moving through a stack keeps this view mounted.
   const [picked, setPicked] = useState<{ pr: string; path: string } | null>(null);
@@ -220,6 +226,10 @@ export default function PrDetailView({
     pickFile(path);
     askFileDiff(prRef, path, JUMP_TO_FILE_EVENT);
   };
+
+  /** Whether folding a file's diff would throw away a comment being written in it. */
+  const hasDraft = (path: string) =>
+    isWriting(document.getElementById(prFileAnchorId(prRef, path)));
 
   usePageKeys(root, wholePage, (e) => {
     switch (e.key.toLowerCase()) {
@@ -240,7 +250,7 @@ export default function PrDetailView({
         }
         return true;
       case "v":
-        if (pickedFile && !viewedFiles.loading && !e.repeat) {
+        if (pickedFile && !viewedFiles.loading && !e.repeat && !hasDraft(pickedFile)) {
           askFileDiff(prRef, pickedFile, TOGGLE_FILE_VIEWED_EVENT);
         }
         return true;
@@ -287,6 +297,7 @@ export default function PrDetailView({
         pr={pr}
         detail={detail}
         diffHeadSha={fileSet?.headSha ?? null}
+        reviewHeadSha={fileSet ? live.diffHead : detail?.headSha}
         diffIncomplete={fileSet?.incomplete ?? false}
         loading={loading}
         refreshing={refreshing}
@@ -294,6 +305,8 @@ export default function PrDetailView({
         starred={starred}
         onToggleStar={onToggleStar}
       />
+
+      {live.newCommits && <PrNewCommits newCommits={live.newCommits} diffHead={live.diffHead} />}
 
       {/* The vertical padding lives on the inner wrapper, not this scroll
           container: a sticky file header uses `top-0` against this container, and
@@ -329,7 +342,16 @@ export default function PrDetailView({
 
           <CollapsibleSection
             title="Checks"
-            summary={detail ? checksSummary(detail.checks) : undefined}
+            summary={
+              detail
+                ? [
+                    checksSummary(detail.checks),
+                    live.newCommits?.detailIsNewer && "for the new commits, not this diff",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : undefined
+            }
             defaultOpen={false}
           >
             <PrChecks prRef={prRef} />
@@ -359,6 +381,7 @@ export default function PrDetailView({
                     prUrl={pr.url}
                     viewed={viewedFiles.viewed}
                     onToggleViewed={viewedFiles.toggle}
+                    diffHead={live.diffHead}
                     focus={guide.focus}
                   />
                 </div>
@@ -376,6 +399,7 @@ export default function PrDetailView({
                       prUrl={pr.url}
                       viewed={viewedFiles.viewed}
                       onToggleViewed={viewedFiles.toggle}
+                      diffHead={live.diffHead}
                       onCollapse={() => setFileListCollapsed(true)}
                       selected={pickedFile}
                       onSelect={pickFile}
@@ -389,6 +413,7 @@ export default function PrDetailView({
                       prUrl={pr.url}
                       viewed={viewedFiles.viewed}
                       onToggleViewed={viewedFiles.toggle}
+                      diffHead={live.diffHead}
                       focus={guide.focus}
                     />
                   </div>
