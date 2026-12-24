@@ -728,7 +728,9 @@ works differently:
 - Yarvis's own **Merge**, **Auto-merge** and **Merge past branch rules…**
   buttons refuse a factory PR
   while its run is building or in review, and refuse a PR the app opened
-  unless you approved its published commit in Yarvis. Merging any factory
+  unless you approved its published commit in Yarvis. **Merge all** stops at a
+  factory PR that is still building, in review, or changed after its review.
+  Merging any factory
   PR from Yarvis needs a device with the approve permission. A stack merge
   from a workspace's Stack tab holds every layer it would merge to the
   same rules.

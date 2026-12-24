@@ -613,8 +613,8 @@ Devices and the account (token needed):
     push on this approval. A PR the bot opened is a `400`.
     Both steps answer `409` for a factory PR opened as the user while its run
     is building or in review, or once it changed after its review.
-  - A PR the factory opened is approved by its request instead: send the same
-    three fields as `signature` in the factory request's answer.
+  - A PR the factory's app opened is approved by its request instead: send the
+    same three fields as `signature` in the factory request's answer.
   - `PUT /api/sidecar/api/repos/{id}/signed-approval` `{ required }` (admin,
     fresh) → the repo. While it is on, factory PRs on the repo are approved
     only with a signature, and the repo can't be deleted, pointed at another
