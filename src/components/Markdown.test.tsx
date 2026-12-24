@@ -254,6 +254,26 @@ describe("Markdown workspaceNames", () => {
     expect(named).toBe(cases.length - 2);
   });
 
+  it("never puts a workspace's real name on a link to somewhere else", async () => {
+    const evil = "https://evil.example";
+    const address = `yarvis://workspace/${ID}`;
+    const cases = [
+      `[${address}]: ${evil}\n\nSee [${address}] or ${address}`,
+      `[${ID}]: ${evil}\n\nSee [${ID}], [x][${ID}] or ${ID}`,
+      `[r]: ${evil}\n\nSee [${ID}][r] or [open ${ID} now][r]`,
+      `[Billing invoices]: ${evil}\n\nSee ${ID}`,
+    ];
+    for (const text of cases) {
+      const html = await renderToHtml(<Markdown workspaceNames={NAMES}>{text}</Markdown>, 20);
+      const view = document.createElement("div");
+      view.innerHTML = html;
+      for (const link of view.querySelectorAll("a")) {
+        if (!link.textContent?.includes("Billing invoices")) continue;
+        expect(link.getAttribute("href")).toBe(address);
+      }
+    }
+  });
+
   it("shows an unlinked label as text, not as markup of its own", async () => {
     const gone = "11111111-2222-4333-8444-555555555555";
     const html = await renderToHtml(

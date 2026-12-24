@@ -234,6 +234,7 @@ function StreamCard({
       {stream.ship && <ShipStages ship={stream.ship} />}
       {shipping && (
         <div className="mt-1 flex items-center gap-2 text-xs">
+          <span className="text-zinc-500">{prName}</span>
           {safeToShip ? (
             <>
               <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">

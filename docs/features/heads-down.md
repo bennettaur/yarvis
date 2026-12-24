@@ -849,18 +849,19 @@ buttons read **Approve sending it** and **Review, don't send**.
   for you. A modal pops up over whatever page you have open, with the PR and
   each open thread: who left it, where, and what it says. Its buttons wake up
   a moment after it appears, and Escape waits too, so a click or keypress
-  meant for the page underneath can't answer it. Press **Approve merge** to let a later pass merge it, or
+  meant for the page underneath can't answer it. They wait again whenever what
+  the modal shows changes. Press **Approve merge** to let a later pass merge it, or
   **Review, don't merge** to stop the merge and open the PR. Anything you
   type in the box first goes to the next pass as your directions, such as
   "ask the session to fix the null check, then try again". Escape puts the
   modal away for now; the approval still waits under **Needs you**.
 
 If it can't check the PR, the merge waits for you the same way, and the modal
-says why. With no feedback to name the PR by, it shows the approval's question
-and the exact arguments of the call, and **Approve merge** waits until those
-have loaded. That happens when no GitHub or Azure DevOps token is set, when the
+says why. That happens when no GitHub or Azure DevOps token is set, when the
 merge call doesn't name the PR's repo, or when no workspace has the PR and the
-merge tool isn't GitHub's.
+merge tool isn't GitHub's. With no feedback to name the PR by, the modal shows
+the approval's question, the tool it would call and the exact arguments, and
+**Approve merge** waits until those have loaded.
 
 ### Merge alerts
 
@@ -869,7 +870,8 @@ the PR's title, how risky heads-down mode judged it and why it is merging.
 The merge doesn't wait on the alert. Press **Got it** (or Escape) to put it
 away, or **Open PR** to look at the PR. Like a window that opens on its own,
 it ignores clicks and Escape for about a second, and no button has keyboard
-focus, so a click or keypress meant for the page under it can't answer it. The alert is also in the attention
+focus, so a click or keypress meant for the page under it can't answer it. It
+waits again whenever what it shows changes. The alert is also in the attention
 bell. If it merges through an MCP tool, or tells a workspace's session to
 merge, without announcing the merge first, you still get the alert, marked
 **Risk not assessed**.

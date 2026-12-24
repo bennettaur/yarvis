@@ -12,6 +12,14 @@ import { useWorkspaceNames } from "../../lib/workspaceMentions";
 import PromptToolTags from "../PromptToolTags";
 import WorkspaceMentionText from "../WorkspaceMentionText";
 
+/** An approved call whose tool couldn't be allowed for good. */
+export interface AllowError {
+  /** Registry id, `mcp:<server>:<tool>`. */
+  tool: string;
+  /** Says the tool still asks, and why. */
+  message: string;
+}
+
 /**
  * One thing heads-down mode is waiting on the user for. A question offers the
  * options the loop gave plus a free-text answer; an approval shows the exact
@@ -20,14 +28,14 @@ import WorkspaceMentionText from "../WorkspaceMentionText";
  */
 export default function QuestionCard({
   question,
-  armed = true,
+  armed,
   onSending,
   onAnswered,
   onError,
 }: {
   question: HeadsDownQuestion;
   /** False while a click may have been aimed at something else; the buttons wait for it. */
-  armed?: boolean;
+  armed: boolean;
   /** Called as an answer is sent, before it is known to have arrived. */
   onSending?: () => void;
   /**
@@ -35,7 +43,7 @@ export default function QuestionCard({
    * call was approved but allowing the tool failed. The card may be gone by
    * then, so the caller shows it.
    */
-  onAnswered: (allowError?: string) => void;
+  onAnswered: (allowError: AllowError | null) => void;
   /** Told the error the card shows, or null for none, since showing one moves the cards below. */
   onError?: (questionId: string, error: string | null) => void;
 }) {
@@ -54,7 +62,7 @@ export default function QuestionCard({
     onSending?.();
     try {
       await answerQuestion(question.id, input);
-      onAnswered();
+      onAnswered(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -68,7 +76,7 @@ export default function QuestionCard({
     onSending?.();
     try {
       await dismissQuestion(question.id);
-      onAnswered();
+      onAnswered(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -96,7 +104,7 @@ export default function QuestionCard({
     try {
       // Answered first, so a refused answer allows nothing.
       await answerQuestion(question.id, { choice: "approve" });
-      let allowError: string | undefined;
+      let allowError: AllowError | null = null;
       try {
         const tool = { id: mcpTool, contentHash: question.toolHash };
         const { updated } = await setToolsConsent([tool], {
@@ -108,7 +116,10 @@ export default function QuestionCard({
         }
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);
-        allowError = `The call was approved, but ${mcpTool} still asks each time: ${why}`;
+        allowError = {
+          tool: mcpTool,
+          message: `The call was approved, but ${mcpTool} still asks each time: ${why}`,
+        };
       }
       onAnswered(allowError);
     } catch (e) {

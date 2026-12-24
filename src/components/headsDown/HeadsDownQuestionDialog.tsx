@@ -11,7 +11,7 @@ import { useArmed } from "../../lib/useArmed";
 import { useWorkspaceNames } from "../../lib/workspaceMentions";
 import AnswerDialogFrame from "../attention/AnswerDialogFrame";
 import LoadingIndicator from "../LoadingIndicator";
-import QuestionCard from "./QuestionCard";
+import QuestionCard, { type AllowError } from "./QuestionCard";
 
 /** What a load came back with. `stale` means a newer load, or closing the dialog, replaced it. */
 type LoadResult = { ok: true; questions: HeadsDownQuestion[] } | { ok: false; stale: boolean };
@@ -55,7 +55,7 @@ export default function HeadsDownQuestionDialog({
   const [questions, setQuestions] = useState<HeadsDownQuestion[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Why an allowed tool still asks. Its question is gone by then, so the dialog says it.
-  const [allowError, setAllowError] = useState<string | null>(null);
+  const [allowError, setAllowError] = useState<AllowError | null>(null);
   // While the list reloads after an answer, the answered card is still on screen.
   const [reloading, setReloading] = useState(false);
   const firstId = item ? headsDownQuestionId(item) : null;
@@ -123,9 +123,9 @@ export default function HeadsDownQuestionDialog({
     onClose();
   };
 
-  const showNextQuestion = async (problem: string | null) => {
+  const showNextQuestion = async (allowError: AllowError | null) => {
     setReloading(true);
-    setAllowError(problem);
+    setAllowError(allowError);
     invalidatePrefix(HEADS_DOWN_CACHE_PREFIX);
     const result = await load();
     if (!result.ok && result.stale) return;
@@ -135,7 +135,7 @@ export default function HeadsDownQuestionDialog({
       setQuestions((prev) => prev?.slice(1) ?? null);
       return;
     }
-    if (result.questions.length === 0 && !problem) onClose();
+    if (result.questions.length === 0 && !allowError) onClose();
   };
 
   return (
@@ -174,7 +174,7 @@ export default function HeadsDownQuestionDialog({
         )}
         {allowError && (
           <p role="alert" className="mb-3 text-xs text-red-400">
-            {allowError}
+            {allowError.message}
           </p>
         )}
         {!questions && !error && <LoadingIndicator className="text-xs text-zinc-500" />}
@@ -190,9 +190,9 @@ export default function HeadsDownQuestionDialog({
               question={current}
               armed={contentArmed}
               onSending={() => onSending?.(true)}
-              onAnswered={(problem) => {
-                if (!problem) onSending?.(false);
-                void showNextQuestion(problem ?? null);
+              onAnswered={(allowError) => {
+                if (!allowError) onSending?.(false);
+                void showNextQuestion(allowError);
               }}
             />
           </div>

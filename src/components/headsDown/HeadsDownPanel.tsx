@@ -56,7 +56,7 @@ import Conversation from "./Conversation";
 import HeadsDownSettings from "./HeadsDownSettings";
 import MessageBox from "./MessageBox";
 import PassList from "./PassList";
-import QuestionCard from "./QuestionCard";
+import QuestionCard, { type AllowError } from "./QuestionCard";
 import ReviewStream from "./ReviewStream";
 import RoutineList from "./RoutineList";
 import StreamList from "./StreamList";
@@ -486,6 +486,7 @@ export default function HeadsDownPanel({
   const refreshRoutines = routines.refresh;
   const refreshConfig = config.refresh;
   const refreshReviewStream = reviewStream.refresh;
+  const refreshAllowedTools = allowedTools.refresh;
   const refreshAll = useCallback(() => {
     void refreshState();
     void refreshQuestions();
@@ -495,6 +496,7 @@ export default function HeadsDownPanel({
     void refreshAutoApprovals();
     void refreshRoutines();
     void refreshReviewStream();
+    void refreshAllowedTools();
     // Dropped rather than refreshed, so opening its tab later doesn't show an old copy.
     invalidate(HEADS_DOWN_CACHE_KEYS.conversation);
   }, [
@@ -506,13 +508,19 @@ export default function HeadsDownPanel({
     refreshAutoApprovals,
     refreshRoutines,
     refreshReviewStream,
+    refreshAllowedTools,
   ]);
   const live = useLivePass(refreshAll);
   const combined = combineResources([state, questions, streams, passes, messages]);
 
   const openQuestions = questions.data ?? NO_QUESTIONS;
 
-  const [allowError, setAllowError] = useState<string | null>(null);
+  const [allowError, setAllowError] = useState<AllowError | null>(null);
+  // Allowed since, from a later approval or another client, so it no longer asks.
+  const allowedSince = allowedTools.data?.some((tool) => tool.id === allowError?.tool) ?? false;
+  useEffect(() => {
+    if (allowedSince) setAllowError(null);
+  }, [allowedSince]);
   const [cardErrors, setCardErrors] = useState<Record<string, string | null>>({});
   const noteCardError = useCallback((id: string, error: string | null) => {
     setCardErrors((prev) => ((prev[id] ?? null) === error ? prev : { ...prev, [id]: error }));
@@ -521,7 +529,7 @@ export default function HeadsDownPanel({
     questions: openQuestions,
     state: state.data,
     loadError: combined.error,
-    allowError,
+    allowError: allowError?.message ?? null,
     cardErrors,
     workspaceNames: useWorkspaceNames(),
   });
@@ -553,7 +561,7 @@ export default function HeadsDownPanel({
       {combined.error && <p className="text-xs text-red-400">{combined.error}</p>}
       {allowError && (
         <p role="alert" className="text-xs text-red-400">
-          {allowError}
+          {allowError.message}
         </p>
       )}
 
@@ -564,8 +572,8 @@ export default function HeadsDownPanel({
               key={q.id}
               question={q}
               armed={armed}
-              onAnswered={(problem) => {
-                setAllowError(problem ?? null);
+              onAnswered={(allowError) => {
+                setAllowError(allowError);
                 refreshAll();
               }}
               onError={noteCardError}

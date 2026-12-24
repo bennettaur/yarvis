@@ -257,6 +257,23 @@ describe("MergeAlert", () => {
     expect(patches).toEqual([{ path: "/api/attention/a1", body: { status: "dismissed" } }]);
   });
 
+  it("waits again when what the alert says changes", async () => {
+    pending = [MERGE];
+    const host = await mount(200);
+    const gotIt = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Got it");
+    await waitFor(() => gotIt()?.disabled === false, "arming");
+
+    const { headsDownMerge } = MERGE.payload as { headsDownMerge: Record<string, unknown> };
+    pushItem({
+      ...MERGE,
+      payload: { headsDownMerge: { ...headsDownMerge, why: "It fixes the outage." } },
+    });
+    await waitFor(() => host.textContent?.includes("It fixes the outage.") ?? false, "the change");
+    expect(gotIt()?.disabled).toBe(true);
+    await waitFor(() => gotIt()?.disabled === false, "arming again");
+  });
+
   it("opens the PR the merge is for", async () => {
     pending = [MERGE];
     const host = await mount();
@@ -336,15 +353,41 @@ describe("MergeAlert with a merge held for review feedback", () => {
     payload: { headsDownMergeReview: { questionId: "q9", unchecked: "no token", prs: [] } },
   };
 
-  it("shows the question and the call's arguments when it couldn't check the PR", async () => {
+  it("shows the question, the tool and its arguments when it couldn't check the PR", async () => {
     pending = [UNCHECKED];
-    openQuestions = [{ id: "q9", toolArgs: { repo: "billing", pull_number: 12 } }];
+    openQuestions = [
+      {
+        id: "q9",
+        action: "mcp:github:merge_pull_request",
+        toolArgs: { repo: "billing", pull_number: 12 },
+      },
+    ];
     const host = await mount();
     await waitFor(() => dialogText(host).includes("pull_number"), "the arguments");
 
     expect(dialogText(host)).toContain("Merge this PR?");
+    expect(dialogText(host)).toContain("It would call mcp:github:merge_pull_request with:");
     expect(dialogText(host)).toContain('"pull_number": 12');
     expect(button(host, "Approve merge")?.disabled).toBe(false);
+  });
+
+  it("says so when the call has no arguments, and can still approve it", async () => {
+    pending = [UNCHECKED];
+    openQuestions = [{ id: "q9", action: "mcp:ci:merge", toolArgs: null }];
+    const host = await mount();
+    await waitFor(
+      () => dialogText(host).includes("It would call mcp:ci:merge with no arguments."),
+      "the call",
+    );
+    expect(button(host, "Approve merge")?.disabled).toBe(false);
+  });
+
+  it("can't approve a call that doesn't name its tool, and says why", async () => {
+    pending = [UNCHECKED];
+    openQuestions = [{ id: "q9", action: null, toolArgs: null }];
+    const host = await mount();
+    await waitFor(() => dialogText(host).includes("doesn't say which tool"), "the reason");
+    expect(button(host, "Approve merge")?.disabled).toBe(true);
   });
 
   it("can't approve a merge it couldn't name until the call has loaded", async () => {

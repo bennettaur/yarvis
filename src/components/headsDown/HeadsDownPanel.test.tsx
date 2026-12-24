@@ -314,6 +314,8 @@ let messageError: string | null = null;
 /** Why answering a question, or allowing a tool, fails; null lets it through. */
 let answerError: string | null = null;
 let allowError: string | null = null;
+let questionsAnswer: unknown[] = [QUESTION, APPROVAL];
+let allowedToolsAnswer: unknown[] = [{ id: "mcp:slack:read_channel", name: "read_channel" }];
 
 let conversationAnswer: unknown = CONVERSATION;
 /** Paths the page read, in order. */
@@ -386,7 +388,7 @@ stubSidecarApi({
         ...passCounts,
       });
     }
-    if (path === "/api/heads-down/questions") return json([QUESTION, APPROVAL]);
+    if (path === "/api/heads-down/questions") return json(questionsAnswer);
     if (path === "/api/work-streams") return json(streamsAnswer);
     if (path === "/api/workspaces") return json([{ id: WORKSPACE_ID, name: "Billing invoices" }]);
     if (path === "/api/heads-down/passes") return json(passesAnswer);
@@ -411,9 +413,7 @@ stubSidecarApi({
       return routinesAnswer ? json(routinesAnswer) : json({ error: "disk on fire" }, 500);
     }
     if (path === "/api/review-prep/stream") return json(reviewStream);
-    if (path === "/api/heads-down/allowed-tools") {
-      return json([{ id: "mcp:slack:read_channel", name: "read_channel" }]);
-    }
+    if (path === "/api/heads-down/allowed-tools") return json(allowedToolsAnswer);
     // The live stream, and anything else: fail rather than hand a caller the
     // wrong shape. The page reconnects later, which the test
     // ends before.
@@ -444,6 +444,8 @@ afterEach(() => {
   messageError = null;
   answerError = null;
   allowError = null;
+  questionsAnswer = [QUESTION, APPROVAL];
+  allowedToolsAnswer = [{ id: "mcp:slack:read_channel", name: "read_channel" }];
   reads.length = 0;
   conversationAnswer = CONVERSATION;
   streamsAnswer = [STREAM, WATCH];
@@ -1000,6 +1002,23 @@ describe("HeadsDownPanel", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain(
       "The call was approved, but mcp:slack:post_message still asks each time",
     );
+
+    // Allowed from somewhere else, so the warning is no longer true.
+    allowedToolsAnswer = [{ id: "mcp:slack:post_message", name: "post_message" }];
+    invalidate(HEADS_DOWN_CACHE_KEYS.allowedTools);
+    await waitFor(() => host.querySelector('[role="alert"]') === null, "the warning to go");
+  });
+
+  it("holds a question's buttons when its words change under the same id", async () => {
+    const host = await mount(300);
+    const option = () => buttonNamed(host, "#billing-reviews");
+    await waitFor(() => !option().disabled, "arming");
+
+    questionsAnswer = [{ ...QUESTION, question: "Where should I post the outage?" }, APPROVAL];
+    invalidate(HEADS_DOWN_CACHE_KEYS.questions);
+    await waitForText(host, "Where should I post the outage?");
+    expect(option().disabled).toBe(true);
+    await waitFor(() => !option().disabled, "the question to arm again");
   });
 
   it("holds the question and work stream buttons until the page has stayed the same", async () => {
@@ -1196,6 +1215,7 @@ describe("HeadsDownPanel pausing", () => {
     let host = await mount();
     await waitForText(host, "Mark safe to ship");
     const mark = buttonNamed(host, "Mark safe to ship");
+    expect(mark.parentElement?.textContent).toContain("acme/api#12");
     expect(mark.getAttribute("aria-label")).toBe(
       "Mark Ship the billing PR safe to ship, acme/api#12",
     );

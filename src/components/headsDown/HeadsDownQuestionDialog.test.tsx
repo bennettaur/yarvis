@@ -3,7 +3,8 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { AttentionItem } from "../../lib/attention";
 import { HEADS_DOWN_CACHE_KEYS, type HeadsDownQuestion } from "../../lib/headsDown";
-import { cachedFetch, primeCache } from "../../lib/resourceCache";
+import { cachedFetch, invalidate, primeCache } from "../../lib/resourceCache";
+import { WORKSPACES_KEY } from "../../lib/workspaces";
 import { PromptToolApi, promptTool } from "../../test/promptTool";
 import { mountForInteraction, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
@@ -67,6 +68,7 @@ let toolApi = new PromptToolApi(promptTool("mcp:slack:post_message"));
 let open: HeadsDownQuestion[] = [];
 let failList = false;
 let failAllow = false;
+let workspaces: { id: string; name: string }[] = [];
 // When set, the next list request waits for it before answering.
 let nextListGate: Promise<void> | null = null;
 let listsRequested = 0;
@@ -82,7 +84,7 @@ stubSidecarApi({
         headers: { "Content-Type": "application/json" },
       });
     // QuestionCard names workspaces mentioned in the text.
-    if (method === "GET" && path.startsWith("/api/workspaces")) return json([]);
+    if (method === "GET" && path.startsWith("/api/workspaces")) return json(workspaces);
     if (method === "GET" && path === "/api/heads-down/questions") {
       listsRequested++;
       const gate = nextListGate;
@@ -116,6 +118,8 @@ afterEach(() => {
   open = [];
   failList = false;
   failAllow = false;
+  workspaces = [];
+  invalidate(WORKSPACES_KEY);
   nextListGate = null;
   listsRequested = 0;
   listsAnswered = 0;
@@ -393,6 +397,23 @@ describe("HeadsDownQuestionDialog", () => {
     button(host, "Approve this call").click();
     await waitFor(() => host.textContent?.includes(OLDER.question) ?? false, "the next question");
     expect(card()?.hasAttribute("inert")).toBe(true);
+  });
+
+  it("holds the buttons again when the same question's words change", async () => {
+    const id = "0b8f3c1e-2d4a-4e6b-9c7d-1a2b3c4d5e6f";
+    open = [{ ...CLICKED, question: `Archive ${id}?` }];
+    const host = await mount(300);
+    const approve = () => button(host, "Approve this call");
+    const card = () => host.querySelector('[data-testid="heads-down-card"]');
+    await waitFor(() => !approve().disabled && !card()?.hasAttribute("inert"), "arming");
+
+    workspaces = [{ id, name: "Billing invoices" }];
+    invalidate(WORKSPACES_KEY);
+    await waitFor(() => host.textContent?.includes("Billing invoices") ?? false, "the name");
+    expect(approve().disabled).toBe(true);
+    // Not inert, which would drop the focus from an answer being typed.
+    expect(card()?.hasAttribute("inert")).toBe(false);
+    await waitFor(() => !approve().disabled, "arming again");
   });
 
   it("ignores Escape and close clicks until armed when it opened on its own", async () => {
