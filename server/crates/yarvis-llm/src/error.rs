@@ -332,24 +332,36 @@ pub fn redact_secrets(text: &str) -> String {
 static KEY_MARKER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----").expect("valid regex"));
 
-/// Key text on a line of its own, or a full line of it after a log prefix.
+/// Key text on a line of its own, or after a log prefix when it is a full line
+/// or ends in padding.
 static KEY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*[A-Za-z0-9+/=]+\s*$|[A-Za-z0-9+/=]{40,}").expect("valid regex")
+    Regex::new(r"^\s*[A-Za-z0-9+/=]+\s*$|[A-Za-z0-9+/=]{40,}|[A-Za-z0-9+/]+={1,2}\s*$")
+        .expect("valid regex")
 });
+
+/// Longer than any real key, an RSA 16384 one included. Past it, a BEGIN line
+/// with no END was only a mention of a key.
+const MAX_KEY_LINES: usize = 250;
 
 /// [`redact_secrets`] for output that arrives one line at a time. Only the
 /// first line of a private key says BEGIN, so this remembers that one is open.
 #[derive(Debug, Default)]
 pub struct LineRedactor {
-    inside_key: bool,
+    /// Zero when no key is open.
+    key_lines_left: usize,
 }
 
 impl LineRedactor {
     pub fn redact(&mut self, line: &str) -> String {
-        let was_inside = self.inside_key;
+        let was_inside = self.key_lines_left > 0;
+        self.key_lines_left = self.key_lines_left.saturating_sub(1);
         let first = KEY_MARKER.captures(line);
         if let Some(last) = KEY_MARKER.captures_iter(line).last() {
-            self.inside_key = &last[1] == "BEGIN";
+            self.key_lines_left = if &last[1] == "BEGIN" {
+                MAX_KEY_LINES
+            } else {
+                0
+            };
         }
         if !was_inside {
             return redact_secrets(line);
@@ -650,6 +662,7 @@ mod tests {
         assert_eq!(redact("still loading"), "still loading");
         assert_eq!(redact(&format!("err: {KEY_LINE}")), "err: [redacted-token]");
         assert_eq!(redact("Ab=="), "[redacted-token]");
+        assert_eq!(redact("err: Ab=="), "err: [redacted-token]");
         assert_eq!(
             redact("-----END PRIVATE KEY----- then -----BEGIN PRIVATE KEY-----"),
             "[redacted-token] then [redacted-token]"
@@ -657,6 +670,16 @@ mod tests {
         assert_eq!(redact(KEY_LINE), "[redacted-token]");
         assert_eq!(redact("-----END PRIVATE KEY-----"), "[redacted-token]");
         assert_eq!(redact("done"), "done");
+    }
+
+    #[test]
+    fn stops_looking_for_key_text_when_no_end_line_comes() {
+        let mut redactor = LineRedactor::default();
+        redactor.redact("expected -----BEGIN PRIVATE KEY-----");
+        for _ in 0..MAX_KEY_LINES {
+            assert_eq!(redactor.redact("ready"), "[redacted-token]");
+        }
+        assert_eq!(redactor.redact("ready"), "ready");
     }
 
     #[test]

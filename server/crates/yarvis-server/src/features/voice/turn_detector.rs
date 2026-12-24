@@ -400,17 +400,20 @@ fn report(inner: &mut Inner, deps: &TurnDetectorDeps, error: &str) {
     (deps.report)(error, &inner.log[start..]);
 }
 
+/// A progress bar ends its updates with \r and may not print a \n for minutes.
+const LINE_ENDS: [char; 2] = ['\n', '\r'];
+
 /// Splits a stream into lines, holding back a line that hasn't ended yet.
-fn split_lines(partial: &Mutex<String>, chunk: &[u8]) -> Vec<String> {
+pub(super) fn split_lines(partial: &Mutex<String>, chunk: &[u8]) -> Vec<String> {
     let mut partial = partial.lock().unwrap_or_else(|e| e.into_inner());
     partial.push_str(&String::from_utf8_lossy(chunk));
-    let Some(end) = partial.rfind('\n') else {
+    let Some(end) = partial.rfind(LINE_ENDS) else {
         return Vec::new();
     };
     let rest = partial.split_off(end + 1);
     let lines = partial
-        .trim_end_matches('\n')
-        .split('\n')
+        .trim_end_matches(LINE_ENDS)
+        .split(LINE_ENDS)
         .map(str::to_string)
         .collect();
     *partial = rest;

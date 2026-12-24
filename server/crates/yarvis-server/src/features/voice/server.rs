@@ -41,7 +41,7 @@ use super::processes::{
     spawn_error_message, speech_child_env,
 };
 use super::speech::assert_model_id;
-use super::turn_detector::settings_dir;
+use super::turn_detector::{settings_dir, split_lines};
 use crate::features::custom_providers::{
     CustomProviderInput, create_custom_provider, list_custom_providers,
 };
@@ -540,6 +540,13 @@ impl Inner {
     fn child_is(&self, id: u64) -> bool {
         self.child.as_ref().is_some_and(|c| c.id == id)
     }
+
+    fn append(&mut self, lines: Vec<String>) {
+        let shown = lines.iter().filter(|l| !l.is_empty());
+        self.log.extend(shown.map(|l| self.redactor.redact(l)));
+        let extra = self.log.len().saturating_sub(LOG_TAIL_LINES);
+        self.log.drain(..extra);
+    }
 }
 
 pub struct LocalSpeechServer {
@@ -834,20 +841,16 @@ impl LocalSpeechServer {
         let inner = Arc::downgrade(&self.inner);
         let deps = self.deps.clone();
         let wake = self.wake.clone();
+        let partial_out = Mutex::new(String::new());
+        let partial_err = Mutex::new(String::new());
         Arc::new(move |event| {
             let Some(inner) = inner.upgrade() else { return };
             match event {
-                ChildEvent::Stdout(chunk) | ChildEvent::Stderr(chunk) => {
-                    let mut inner = lock(&inner);
-                    let text = String::from_utf8_lossy(&chunk);
-                    let Inner { log, redactor, .. } = &mut *inner;
-                    log.extend(
-                        text.split('\n')
-                            .filter(|l| !l.is_empty())
-                            .map(|l| redactor.redact(l)),
-                    );
-                    let extra = inner.log.len().saturating_sub(LOG_TAIL_LINES);
-                    inner.log.drain(..extra);
+                ChildEvent::Stdout(chunk) => {
+                    lock(&inner).append(split_lines(&partial_out, &chunk));
+                }
+                ChildEvent::Stderr(chunk) => {
+                    lock(&inner).append(split_lines(&partial_err, &chunk));
                 }
                 ChildEvent::Error { not_found, message } => {
                     let mut inner = lock(&inner);
@@ -881,7 +884,11 @@ impl LocalSpeechServer {
                     set_record(&deps.record_file, &deps.instance, None);
                     wake.notify_one();
                 }
-                ChildEvent::Close(_) => {}
+                ChildEvent::Close(_) => {
+                    for partial in [&partial_out, &partial_err] {
+                        lock(&inner).append(split_lines(partial, b"\n"));
+                    }
+                }
             }
         })
     }
@@ -1532,12 +1539,15 @@ mod tests {
         let (server, spawned) = env.manager(|_| {});
         server.start().await.unwrap();
         let sink = spawned.lock().unwrap()[0].sink.clone();
+        // A chunk can end anywhere, the BEGIN line included.
+        sink(ChildEvent::Stderr(b"-----BEGIN PRI".to_vec()));
         sink(ChildEvent::Stderr(
-            b"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n".to_vec(),
+            b"VATE KEY-----\nMIIEvQIBADAN\n".to_vec(),
         ));
         sink(ChildEvent::Stderr(
-            b"Ab==\n-----END PRIVATE KEY-----\nready\n".to_vec(),
+            b"Ab==\n-----END PRIVATE KEY-----\nready".to_vec(),
         ));
+        sink(ChildEvent::Close(ExitInfo::code(0)));
         assert_eq!(
             server.status().await.unwrap().log,
             [
