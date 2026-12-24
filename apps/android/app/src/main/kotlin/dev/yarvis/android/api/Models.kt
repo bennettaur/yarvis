@@ -147,7 +147,10 @@ sealed interface AttentionNavTarget {
     /** A chat thread, or the assistant overlay when [sessionId] is null. */
     data class Chat(val sessionId: String?) : AttentionNavTarget
 
-    /** A PR, issue, task, heads-down, artifact or review target, which only the web opens. */
+    /** The Heads down page. */
+    data object HeadsDown : AttentionNavTarget
+
+    /** A PR, issue, task, artifact or review target, which only the web opens. */
     data class Other(val type: String?) : AttentionNavTarget
 
     companion object {
@@ -160,6 +163,7 @@ sealed interface AttentionNavTarget {
                 "workspace-claude" -> field("workspaceId")?.let(::WorkspaceAgent)
                 "terminal" -> field("sessionKey")?.let { Terminal(it, field("workspaceId")) }
                 "chat" -> Chat(field("sessionId"))
+                "heads-down" -> HeadsDown
                 else -> null
             } ?: Other(type)
         }
@@ -194,10 +198,9 @@ data class AttentionItem(
 
     /**
      * Answered in a sheet over the list rather than by going to it: a coding
-     * agent's question, a heads-down item, or a Claude Code permission prompt
-     * for a known session.
+     * agent's question, or a Claude Code permission prompt for a known session.
      */
-    val hasAnswerDialog: Boolean get() = kind == "question" || headsDownQuestionId != null || isClaudePermission
+    val hasAnswerDialog: Boolean get() = kind == "question" || isClaudePermission
 
     /**
      * The heads-down question this item stands for. A coding agent's `ask_user`
@@ -311,7 +314,10 @@ data class HeadsDownQuestion(
     val toolArgs: JsonElement? = null,
     /** "open", "answered" or "dismissed". */
     val status: String,
+    val choice: String? = null,
+    val answer: String? = null,
     val createdAt: String,
+    val answeredAt: String? = null,
 )
 
 @Serializable

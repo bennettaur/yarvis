@@ -1,0 +1,214 @@
+package dev.yarvis.android.ui.headsdown
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import dev.yarvis.android.api.AttentionItem
+import dev.yarvis.android.api.AttentionNavTarget
+import dev.yarvis.android.api.HeadsDownAnswer
+import dev.yarvis.android.api.HeadsDownQuestion
+import dev.yarvis.android.ui.tasks.Chip
+import dev.yarvis.android.ui.workspaces.openUrl
+import kotlinx.serialization.json.JsonNull
+
+/**
+ * One thing heads-down mode is waiting on the user for. An approval shows the
+ * exact call it would make, since approving lets that call, and only that one,
+ * run. A held merge shows the PR's open feedback instead.
+ */
+@Composable
+internal fun QuestionCard(
+    question: HeadsDownQuestion,
+    review: MergeReview?,
+    page: HeadsDownPage,
+    armed: Boolean,
+    links: WorkspaceLinks,
+    viewModel: HeadsDownViewModel,
+) {
+    val key = ActionKey.question(question.id)
+    val enabled = armed && key !in page.busy
+    val draft = page.drafts[key].orEmpty()
+    val onDraft = { text: String -> viewModel.setDraft(key, text.take(MAX_ANSWER_CHARS)) }
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                review != null -> MergeReviewBody(question, review, draft, onDraft, enabled, viewModel)
+                question.kind == "approval" -> ApprovalBody(question, draft, onDraft, enabled, links, viewModel)
+                else -> QuestionBody(question, draft, onDraft, enabled, links, viewModel)
+            }
+            ErrorText(page.actionErrors[key])
+            TextButton(enabled = enabled, onClick = { viewModel.dismiss(question) }) { Text("Dismiss") }
+        }
+    }
+}
+
+@Composable
+private fun CardLabel(text: String) = Text(text, style = MaterialTheme.typography.labelMedium, color = Amber)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuestionBody(
+    question: HeadsDownQuestion,
+    draft: String,
+    onDraft: (String) -> Unit,
+    enabled: Boolean,
+    links: WorkspaceLinks,
+    viewModel: HeadsDownViewModel,
+) {
+    CardLabel("Question")
+    Asked(question, links)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (option in question.options) {
+            OutlinedButton(enabled = enabled, onClick = { viewModel.answer(question, HeadsDownAnswer(choice = option)) }) { Text(option) }
+        }
+    }
+    OutlinedTextField(
+        value = draft,
+        onValueChange = onDraft,
+        placeholder = { Text("Or answer in your own words") },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Button(enabled = enabled && draft.isNotBlank(), onClick = { viewModel.answer(question, HeadsDownAnswer(answer = draft.trim())) }) {
+        Text("Answer")
+    }
+}
+
+@Composable
+private fun Asked(question: HeadsDownQuestion, links: WorkspaceLinks) {
+    MentionText(question.question, links, style = MaterialTheme.typography.bodyLarge)
+    question.situation?.takeIf { it.isNotEmpty() }?.let { MentionText(it, links, style = MaterialTheme.typography.bodySmall, color = muted) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ApprovalBody(
+    question: HeadsDownQuestion,
+    draft: String,
+    onDraft: (String) -> Unit,
+    enabled: Boolean,
+    links: WorkspaceLinks,
+    viewModel: HeadsDownViewModel,
+) {
+    CardLabel("Approval")
+    Asked(question, links)
+    question.toolArgs?.takeIf { it != JsonNull }?.let { ArgumentsBlock(it) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(enabled = enabled, onClick = { viewModel.answer(question, denial(draft)) }) {
+            Text(if (draft.isBlank()) "Deny" else "Deny with directions")
+        }
+        if (allowableTool(question) != null) {
+            OutlinedButton(enabled = enabled, onClick = { viewModel.allowTool(question) }) {
+                Text("Always allow this tool in heads-down mode")
+            }
+        }
+        Button(enabled = enabled, onClick = { viewModel.answer(question, HeadsDownAnswer(choice = "approve")) }) { Text("Approve this call") }
+    }
+    Directions("If you deny it, what should heads down do instead? (optional)", draft, onDraft)
+}
+
+@Composable
+private fun Directions(placeholder: String, draft: String, onDraft: (String) -> Unit) {
+    OutlinedTextField(value = draft, onValueChange = onDraft, placeholder = { Text(placeholder) }, modifier = Modifier.fillMaxWidth())
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MergeReviewBody(
+    question: HeadsDownQuestion,
+    review: MergeReview,
+    draft: String,
+    onDraft: (String) -> Unit,
+    enabled: Boolean,
+    viewModel: HeadsDownViewModel,
+) {
+    CardLabel(review.heading)
+    review.instruction?.let {
+        Note("It would send this to the workspace's session:")
+        CodeBlock(it)
+    }
+    review.unchecked?.let { Text("It couldn't check the PR for open review feedback: $it", style = MaterialTheme.typography.bodyMedium) }
+    review.prs.forEach { PrFeedbackView(it) }
+    Directions("If you don't approve, what should heads down do instead? (optional)", draft, onDraft)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(enabled = enabled, onClick = { viewModel.denyMerge(question, review, draft) }) { Text(review.denyLabel) }
+        Button(enabled = enabled, onClick = { viewModel.answer(question, HeadsDownAnswer(choice = "approve")) }) { Text(review.approveLabel) }
+    }
+}
+
+@Composable
+private fun PrFeedbackView(pr: PrFeedback) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("${pr.repo}#${pr.number}", style = MaterialTheme.typography.titleMedium)
+        pr.title?.takeIf { it.isNotEmpty() }?.let { Text("PR title: $it", style = MaterialTheme.typography.bodyMedium) }
+        Note(pr.handoffNote)
+        if (pr.changesRequestedBy.isNotEmpty()) {
+            Note("Changes requested by ${pr.changesRequestedBy.joinToString(", ")}", color = MaterialTheme.colorScheme.error)
+        }
+        for (thread in pr.threads) {
+            Column(Modifier.padding(start = 8.dp)) {
+                Note(thread.heading)
+                Text(thread.body, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        pr.moreThreadsNote?.let { Note(it) }
+    }
+}
+
+/** A merge a pass made. It doesn't wait on the user; this makes sure they notice it. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun MergeAlertCard(
+    item: AttentionItem,
+    merge: MergeAnnouncement,
+    page: HeadsDownPage,
+    armed: Boolean,
+    links: WorkspaceLinks,
+    viewModel: HeadsDownViewModel,
+) {
+    val key = ActionKey.merge(item.id)
+    val enabled = armed && key !in page.busy
+    val context = LocalContext.current
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CardLabel("Heads down is merging a PR")
+            Text(merge.label, style = MaterialTheme.typography.titleMedium)
+            merge.title?.takeIf { it.isNotEmpty() }?.let { Text("PR title: $it", style = MaterialTheme.typography.bodyMedium) }
+            Chip(
+                mergeRiskLabel(merge.risk),
+                when (merge.risk) {
+                    "high" -> MaterialTheme.colorScheme.error
+                    "medium" -> Amber
+                    "low" -> Emerald
+                    else -> muted
+                },
+            )
+            Text(merge.why, style = MaterialTheme.typography.bodyMedium)
+            ErrorText(page.actionErrors[key])
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val url = merge.url
+                val target = item.target
+                if (url != null) {
+                    OutlinedButton(enabled = enabled, onClick = { openUrl(context, url) }) { Text("Open PR") }
+                } else if (target is AttentionNavTarget.Workspace) {
+                    val name = links.names[target.workspaceId.lowercase()] ?: "Workspace"
+                    OutlinedButton(enabled = enabled, onClick = { links.open(target.workspaceId, name) }) { Text("Open workspace") }
+                }
+                Button(enabled = enabled, onClick = { viewModel.acknowledgeMerge(item) }) { Text("Got it") }
+            }
+        }
+    }
+}

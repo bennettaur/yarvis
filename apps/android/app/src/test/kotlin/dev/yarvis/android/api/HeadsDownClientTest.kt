@@ -1,0 +1,196 @@
+package dev.yarvis.android.api
+
+import dev.yarvis.android.ui.headsdown.config
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class HeadsDownClientTest {
+    private val server = MockWebServer()
+    private lateinit var client: YarvisClient
+
+    @Before
+    fun setUp() {
+        server.start()
+        client = YarvisClient(server.url("/"), "tok-123", testHttp) { null }
+    }
+
+    @After
+    fun tearDown() = server.close()
+
+    private val root = "/api/sidecar/api/heads-down"
+    private val RecordedRequest.line get() = "$method ${url.encodedPath}"
+    private val RecordedRequest.json: JsonObject get() = YarvisJson.parseToJsonElement(text).jsonObject
+
+    @Test
+    fun `status decodes with and without a run`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """{"run":{"id":"r1","focus":null,"status":"active","startedAt":"2026-12-20T10:00:00.000Z","stoppedAt":null,"pausedAt":null,"stopAt":null},
+                   "lastPass":{"id":"p1","startedAt":"","finishedAt":"","notes":"Did it","sleepMinutes":20,"sleepReason":null,"error":null},
+                   "nextPassAt":null,"passesToday":4,"maxPassesPerDay":100,"model":{"provider":"anthropic","model":"sonnet","source":"saved"}}""",
+            ),
+        )
+        server.enqueue(json(200, """{"run":null,"lastPass":null,"nextPassAt":null,"passesToday":0,"maxPassesPerDay":null,"model":null}"""))
+
+        val running = client.headsDownStatus()
+        assertEquals("r1", running.run!!.id)
+        assertEquals("Did it", running.lastPass!!.notes)
+        assertEquals("sonnet", running.model!!.model)
+        assertNull(client.headsDownStatus().run)
+        assertEquals("GET $root", server.next().line)
+    }
+
+    @Test
+    fun `the run's controls post to their routes`() = runTest {
+        repeat(8) { server.enqueue(json(200, "{}")) }
+
+        client.startHeadsDown("Ship it", null)
+        client.startHeadsDown("", "2026-12-20T22:00:00Z")
+        for (control in HeadsDownControl.entries) client.controlHeadsDown(control)
+        client.setHeadsDownStopAt(null)
+
+        val start = server.next()
+        assertEquals("POST $root/start", start.line)
+        assertEquals("""{"focus":"Ship it"}""", start.text)
+        assertEquals("""{"focus":"","stopAt":"2026-12-20T22:00:00Z"}""", server.next().text)
+        assertEquals(listOf("stop", "pause", "resume", "wake", "clear").map { "POST $root/$it" }, List(5) { server.next().line })
+        val clear = server.next()
+        assertEquals("PUT $root/stop-at", clear.line)
+        assertEquals("""{"stopAt":null}""", clear.text)
+    }
+
+    @Test
+    fun `questions are answered by id, dismissed, and their tool allowed`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """[{"id":"h1","kind":"approval","streamId":null,"question":"Merge #12?","situation":null,"options":["approve","deny"],
+                   "action":"merge","toolArgs":null,"status":"open","choice":null,"answer":null,"answeredBy":null,"argsHash":null,
+                   "usedAt":null,"createdAt":"2026-11-20T10:00:00.000Z","answeredAt":null}]""",
+            ),
+        )
+        repeat(3) { server.enqueue(json(200, "{}")) }
+
+        val question = client.headsDownQuestions().single()
+        client.answerHeadsDown(question.id, HeadsDownAnswer(choice = "approve"))
+        client.dismissHeadsDown("a/b")
+        client.setHeadsDownToolAllowed("mcp:slack:send", true)
+
+        assertEquals(listOf("approve", "deny"), question.options)
+        assertEquals("GET $root/questions", server.next().line)
+        val answer = server.next()
+        assertEquals("POST $root/questions/h1/answer", answer.line)
+        assertEquals("""{"choice":"approve"}""", answer.text)
+        assertEquals("POST $root/questions/a%2Fb/dismiss", server.next().line)
+        val allow = server.next()
+        assertTrue(allow.line, allow.line.startsWith("PUT $root/allowed-tools/mcp"))
+        assertEquals("""{"allowed":true}""", allow.text)
+    }
+
+    @Test
+    fun `work streams decode and change`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """[{"id":"s1","title":"Billing","status":"active","priority":"p1","kind":"work","nextAction":"Merge",
+                   "links":[{"id":"l1","ref":{"kind":"pr","url":"https://github.com/a/b/pull/1"},"title":null,"state":"open"}],
+                   "ship":{"stage":"ci","stages":{"ci":{"status":"done","note":"","at":""}},"monitorUntil":null,"log":[]},
+                   "comments":[{"id":"c1","body":"Hi","createdAt":"","seenAt":null}]}]""",
+            ),
+        )
+        repeat(6) { server.enqueue(json(200, "{}")) }
+
+        val stream = client.workStreams().single()
+        client.setWorkStreamPaused("s1", true)
+        client.setWorkStreamStatus("s1", "done")
+        client.setSafeToShip("s1", true)
+        client.setSafeToShip("s1", false)
+        client.sendHeadsDownMessage("Ask Sam", "s1")
+        client.deleteHeadsDownMessage("c1")
+
+        assertEquals("pr", stream.links.single().ref.kind)
+        assertEquals("ci", stream.ship!!.stage)
+        val base = "/api/sidecar/api/work-streams"
+        assertEquals("GET $base", server.next().line)
+        assertEquals("""{"paused":true}""", server.next().also { assertEquals("PATCH $base/s1", it.line) }.text)
+        assertEquals("""{"status":"done"}""", server.next().text)
+        assertEquals("POST $base/s1/safe-to-ship", server.next().line)
+        assertEquals("DELETE $base/s1/safe-to-ship", server.next().line)
+        assertEquals("""{"body":"Ask Sam","streamId":"s1"}""", server.next().text)
+        assertEquals("DELETE $root/messages/c1", server.next().line)
+    }
+
+    @Test
+    fun `routine changes answer with the new list`() = runTest {
+        val list = """{"routines":[{"name":"triage","description":"d","everyMinutes":60,"enabled":true,"source":"builtin","config":{"a":["b"]}}],
+            "problems":[{"path":"x.md","message":"bad"}],"userDir":"/r","maxRoutinesPerPass":2}"""
+        repeat(5) { server.enqueue(json(200, list)) }
+
+        assertEquals("triage", client.headsDownRoutines().routines.single().name)
+        assertEquals("bad", client.reloadHeadsDownRoutines().problems.single().message)
+        client.createHeadsDownRoutine(NewHeadsDownRoutine("check", "d", every = "1d", body = "Look"))
+        client.setHeadsDownRoutineEnabled("triage", false)
+        client.deleteHeadsDownRoutine("triage")
+
+        assertEquals("GET $root/routines", server.next().line)
+        assertEquals("POST $root/routines/reload", server.next().line)
+        assertEquals("""{"name":"check","description":"d","every":"1d","body":"Look"}""", server.next().text)
+        val toggle = server.next()
+        assertEquals("PUT $root/routines/triage/enabled", toggle.line)
+        assertEquals("""{"enabled":false}""", toggle.text)
+        assertEquals("DELETE $root/routines/triage", server.next().line)
+    }
+
+    @Test
+    fun `saving settings sends cleared fields as null, and always-on only when asked`() = runTest {
+        val stored = YarvisJson.encodeToString(HeadsDownConfig.serializer(), config())
+        repeat(2) { server.enqueue(json(200, stored)) }
+
+        client.saveHeadsDownConfig(config(), sendAlwaysOn = false)
+        client.saveHeadsDownConfig(config(alwaysOn = true), sendAlwaysOn = true)
+
+        val kept = server.next().json
+        assertEquals(JsonNull, kept["workingHours"])
+        assertEquals(JsonNull, kept["maxPassesPerDay"])
+        assertFalse("alwaysOn" in kept)
+        assertEquals("true", server.next().json["alwaysOn"].toString())
+    }
+
+    @Test
+    fun `the stream carries the pass's chat events and skips frames it can't read`() = runTest {
+        server.enqueue(
+            sse(
+                """{"type":"pass-started","passId":"p1"}""",
+                "not json",
+                """{"type":"pass-event","passId":"p1","event":{"type":"delta","text":"Hi"}}""",
+                """{"type":"changed"}""",
+            ),
+        )
+
+        val events = client.headsDownStream().toList()
+
+        assertEquals(listOf("pass-started", "pass-event", "changed"), events.map { it.type })
+        assertEquals("Hi", events[1].event!!.text)
+        assertEquals("GET $root/stream", server.next().line)
+    }
+
+    @Test
+    fun `a pass's messages come out of its detail`() = runTest {
+        server.enqueue(json(200, """{"pass":{"id":"p1"},"messages":[{"id":"m1","role":"assistant","content":"Done","toolCalls":null}]}"""))
+
+        assertEquals(listOf(PassMessage("m1", "assistant", "Done")), client.headsDownPassMessages("p1"))
+    }
+}

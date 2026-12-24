@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -374,7 +375,7 @@ private fun MessageBubble(role: String, content: String, toolCalls: List<ToolAct
 
 /** One compact line per tool call; tapping it shows the result. */
 @Composable
-private fun ToolActivityList(calls: List<ToolActivity>) {
+internal fun ToolActivityList(calls: List<ToolActivity>) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         for (call in calls) {
             var expanded by rememberSaveable(call.id) { mutableStateOf(false) }
@@ -430,14 +431,17 @@ private const val ARGS_PREVIEW_CHARS = 600
 
 /**
  * Replies are model-written, so their links may open only as web pages, never
- * as another app's deep link or an intent: URI.
+ * as another app's deep link or an intent: URI. [openInApp] may take a link
+ * first, returning true when it did.
  */
 @Composable
-private fun WebLinksOnly(content: @Composable () -> Unit) {
+internal fun WebLinksOnly(openInApp: (String) -> Boolean = { false }, content: @Composable () -> Unit) {
     val system = LocalUriHandler.current
+    val takeLink by rememberUpdatedState(openInApp)
     val handler = remember(system) {
         object : UriHandler {
             override fun openUri(uri: String) {
+                if (takeLink(uri)) return
                 val scheme = uri.substringBefore(':', "").lowercase()
                 if (scheme == "https" || scheme == "http") system.openUri(uri)
             }

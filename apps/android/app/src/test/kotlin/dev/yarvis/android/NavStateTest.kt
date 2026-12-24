@@ -49,6 +49,14 @@ class NavStateTest {
     }
 
     @Test
+    fun `heads-down mode opens on its own tab`() {
+        val nav = NavState().select(Tab.Attention).open(AttentionDestination.HeadsDown)
+
+        assertEquals(Tab.HeadsDown, nav.tab)
+        assertEquals(listOf(Route.HeadsDown), nav.stack)
+    }
+
+    @Test
     fun `opening leaves the other tabs' stacks alone`() {
         val start = NavState().select(Tab.Chat).push(Route.ChatThread("c9"))
 
@@ -60,7 +68,7 @@ class NavStateTest {
 
     @Test
     fun `the tabs start on their first screens`() {
-        assertEquals(listOf(Tab.Chat, Tab.Workspaces, Tab.Attention, Tab.More), Tab.entries)
+        assertEquals(listOf(Tab.Chat, Tab.Workspaces, Tab.HeadsDown, Tab.Attention, Tab.More), Tab.entries)
         assertEquals(Tab.Chat, NavState().tab)
         assertEquals(listOf(Route.More), NavState().select(Tab.More).stack)
     }

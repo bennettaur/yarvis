@@ -157,9 +157,9 @@ class AttentionGroupsTest {
     }
 
     @Test
-    fun `answer dialogs are questions, heads-down items and hook permissions with a session`() {
+    fun `answer dialogs are questions and hook permissions with a session`() {
         assertTrue(item("q", 1, kind = "question").hasAnswerDialog)
-        assertTrue(item("h", 1, kind = "info", source = "system", sessionKey = "heads-down:q1").hasAnswerDialog)
+        assertFalse(item("h", 1, kind = "info", source = "system", sessionKey = "heads-down:q1").hasAnswerDialog)
         assertTrue(item("p", 1, kind = "permission", sessionKey = "ws-claude:w1").hasAnswerDialog)
         assertFalse(item("p", 1, kind = "permission").hasAnswerDialog)
         assertFalse(item("p", 1, kind = "permission", source = "system", sessionKey = "ws-claude:w1").hasAnswerDialog)
@@ -189,10 +189,25 @@ class AttentionGroupsTest {
         assertNull(dest("sessionKey" to "review-claude:r1", type = "terminal"))
         assertEquals(AttentionDestination.ChatThread("c1"), dest("sessionId" to "c1", type = "chat"))
         assertNull(dest(type = "chat"))
-        for (other in listOf("pr", "azure-pr", "issue", "task", "heads-down", "artifact", "review-workspace")) {
+        for (other in listOf("pr", "azure-pr", "issue", "task", "artifact", "review-workspace")) {
             assertNull(other, dest(type = other))
         }
         assertNull(attentionDestination(item("none", 1)))
+    }
+
+    @Test
+    fun `heads-down items open the Heads down tab`() {
+        val question = item("q", 1, kind = "permission", source = "system", sessionKey = "heads-down:q1")
+        val merge = item("m", 1, source = "system", sessionKey = "heads-down-merge:1", navTarget = target("workspace", "workspaceId" to "w1"))
+            .copy(payload = YarvisJson.parseToJsonElement("""{"headsDownMerge":{"repo":"acme/api","number":7,"risk":"low","why":"Docs only"}}"""))
+        val note = item("n", 1, source = "system", navTarget = target("heads-down"))
+
+        for (headsDown in listOf(question, merge, note)) {
+            assertEquals(headsDown.id, AttentionDestination.HeadsDown, attentionDestination(headsDown))
+        }
+        assertTrue(staysUntilAnswered(question))
+        assertTrue(staysUntilAnswered(merge))
+        assertFalse(staysUntilAnswered(note))
     }
 
     @Test

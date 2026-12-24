@@ -1,0 +1,194 @@
+package dev.yarvis.android.ui.headsdown
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.dp
+import com.mikepenz.markdown.m3.Markdown
+import dev.yarvis.android.ui.chat.WebLinksOnly
+import java.time.LocalTime
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+
+internal val Amber = Color(0xFFC08A00)
+internal val Emerald = Color(0xFF10B981)
+internal val Sky = Color(0xFF0EA5E9)
+internal val Violet = Color(0xFF8B5CF6)
+
+internal val muted: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+
+/** The workspaces text on the page may name by id, and what opening one does. */
+internal class WorkspaceLinks(val names: Map<String, String>, val open: (id: String, name: String) -> Unit)
+
+/** Text with the ids of known workspaces shown as links named after them. */
+@Composable
+internal fun MentionText(
+    text: String,
+    links: WorkspaceLinks,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.bodyMedium,
+    color: Color = Color.Unspecified,
+) {
+    val linkStyle = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary))
+    val shown = remember(text, links, linkStyle) {
+        buildAnnotatedString {
+            for (segment in splitWorkspaceMentions(text, links.names)) {
+                val id = segment.workspaceId
+                if (id == null) {
+                    append(segment.text)
+                } else {
+                    withLink(LinkAnnotation.Clickable(id, linkStyle) { links.open(id, segment.text) }) { append(segment.text) }
+                }
+            }
+        }
+    }
+    Text(shown, modifier = modifier, style = style, color = color)
+}
+
+/**
+ * What a pass wrote. It can quote things a pass read, so its links open only a
+ * workspace the user has, or a web page in the browser.
+ */
+@Composable
+internal fun PassMarkdown(content: String, links: WorkspaceLinks) {
+    val linked = remember(content, links) { linkWorkspaceMentions(content, links.names) }
+    WebLinksOnly(
+        openInApp = { url ->
+            val id = linkedWorkspace(url, links.names)
+            if (id != null) links.open(id, links.names.getValue(id))
+            id != null
+        },
+    ) { Markdown(content = linked) }
+}
+
+private val PrettyJson = Json { prettyPrint = true }
+
+/** A tool call's arguments, as indented JSON in a box that scrolls when they are long. */
+@Composable
+internal fun ArgumentsBlock(args: JsonElement) = CodeBlock(remember(args) { PrettyJson.encodeToString(JsonElement.serializer(), args) })
+
+@Composable
+internal fun CodeBlock(text: String) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier
+                .heightIn(max = 200.dp)
+                .verticalScroll(rememberScrollState())
+                .horizontalScroll(rememberScrollState())
+                .padding(8.dp),
+        )
+    }
+}
+
+@Composable
+internal fun ErrorText(text: String?, modifier: Modifier = Modifier) {
+    if (text != null) Text(text, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = modifier)
+}
+
+@Composable
+internal fun Note(text: String, modifier: Modifier = Modifier, color: Color = muted) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = color, modifier = modifier)
+}
+
+/** A line that shows or hides [content] when tapped. */
+@Composable
+internal fun Foldable(label: String, key: String, onOpen: () -> Unit = {}, content: @Composable () -> Unit) {
+    var open by rememberSaveable(key) { mutableStateOf(false) }
+    // An effect, so a line restored open after the app was closed loads too.
+    LaunchedEffect(open) { if (open) onOpen() }
+    Column {
+        Note(
+            (if (open) "▾ " else "▸ ") + label,
+            Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "Hide" else "Show") {
+                open = !open
+            }.padding(vertical = 6.dp),
+        )
+        if (open) content()
+    }
+}
+
+/** Asks once more before something that can't be undone. */
+@Composable
+internal fun ConfirmDialog(question: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        text = { Text(question) },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                onConfirm()
+            }) { Text(confirm, color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TimeDialog(title: String, initial: LocalTime, onPick: (LocalTime) -> Unit, onDismiss: () -> Unit) {
+    val picker = rememberTimePickerState(initial.hour, initial.minute)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { TimePicker(picker, modifier = Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                onPick(LocalTime.of(picker.hour, picker.minute))
+            }) { Text("OK") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** How long the cards that wait on an answer ignore taps after they change. The web's delays. */
+internal const val QUESTION_ARMING_MS = 400L
+internal const val MERGE_ARMING_MS = 1_200L
+
+/**
+ * Whether [shown] has been on screen long enough to tap. It is false from the
+ * first frame of every change, so a tap aimed at one card can't answer another
+ * that moved under the finger.
+ */
+@Composable
+internal fun rememberArmed(shown: Any, delayMs: Long): Boolean {
+    var armedFor by remember { mutableStateOf<Any?>(null) }
+    LaunchedEffect(shown) {
+        delay(delayMs)
+        armedFor = shown
+    }
+    return armedFor == shown
+}

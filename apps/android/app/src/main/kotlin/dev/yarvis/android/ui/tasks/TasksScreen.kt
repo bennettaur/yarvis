@@ -335,7 +335,7 @@ private fun stageColor(stage: String): Color = when (stage) {
 }
 
 @Composable
-private fun Chip(text: String, tint: Color) {
+internal fun Chip(text: String, tint: Color) {
     Surface(color = tint.copy(alpha = 0.15f), contentColor = tint, shape = MaterialTheme.shapes.small) {
         Text(text, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
     }

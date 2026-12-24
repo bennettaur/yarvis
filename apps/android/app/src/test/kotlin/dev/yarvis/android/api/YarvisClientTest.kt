@@ -427,31 +427,6 @@ class YarvisClientTest {
     }
 
     @Test
-    fun `heads-down questions are found by id, answered with a choice, and dismissed`() = runTest {
-        server.enqueue(
-            json(
-                200,
-                """[{"id":"h1","kind":"approval","streamId":null,"question":"Merge #12?","situation":null,"options":["approve","deny"],
-                   "action":"merge","toolArgs":null,"status":"open","choice":null,"answer":null,"answeredBy":null,"argsHash":null,
-                   "usedAt":null,"createdAt":"2026-11-20T10:00:00.000Z","answeredAt":null}]""",
-            ),
-        )
-        server.enqueue(json(200, "{}"))
-        server.enqueue(json(200, """{"dismissed":true}"""))
-
-        val question = client.headsDownQuestion("h1")!!
-        client.answerHeadsDown(question.id, HeadsDownAnswer(choice = "approve"))
-        client.dismissHeadsDown(question.id)
-
-        assertEquals(listOf("approve", "deny"), question.options)
-        assertEquals("/api/sidecar/api/heads-down/questions", server.next().url.encodedPath)
-        val answer = server.next()
-        assertEquals("/api/sidecar/api/heads-down/questions/h1/answer", answer.url.encodedPath)
-        assertEquals(Json.parseToJsonElement("""{"choice":"approve"}"""), bodyOf(answer))
-        assertEquals("/api/sidecar/api/heads-down/questions/h1/dismiss", server.next().url.encodedPath)
-    }
-
-    @Test
     fun `a dot id is refused before a request is made`() = runTest {
         try {
             client.answerQuestion("..", emptyList())
