@@ -62,6 +62,25 @@ cargo test --manifest-path src-tauri/Cargo.toml --all-targets
 (cd src-tauri && cargo audit)     # run from src-tauri/ so its accepted-advisory list applies
 ```
 
+### Debug info
+
+Dev and test builds of `server/` and `src-tauri/` keep only file and line debug
+info (`debug = "line-tables-only"` in each `Cargo.toml`), which makes them
+faster to build and smaller: about half the size for the server. Panics and
+backtraces still show file and line, but a debugger can't show variables. To use
+a debugger, build with full debug info:
+
+```bash
+CARGO_PROFILE_DEV_DEBUG=full cargo test --manifest-path server/Cargo.toml -p yarvis-git
+CARGO_PROFILE_DEV_DEBUG=full bun run tauri dev      # the app and its server
+```
+
+Cargo keeps both kinds of build in `target`. To get the space back, run
+`cargo clean --manifest-path server/Cargo.toml`, and the same for
+`src-tauri/Cargo.toml` if you built the app. That removes the normal build too,
+so the next one starts from scratch. Release builds have no debug info either
+way.
+
 ### Changing the schema
 
 yarvis-server owns the `public` schema. It migrates it with sqlx
@@ -215,11 +234,6 @@ The server's checks are split over several jobs:
 
 The archive is kept for three days. After that, re-run every job rather than
 only the failed ones.
-
-The test build sets `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, which makes it
-faster and about half the size. Panics and backtraces still show file and line.
-Only what a debugger needs to show variables is left out. Local builds and
-releases don't use it.
 
 On a pull request, the frontend and server jobs run only the tests the change
 can reach, picked as in [Running tests](#running-tests). A push to main does
