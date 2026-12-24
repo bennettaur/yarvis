@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.voice
 
+import android.annotation.SuppressLint
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -14,7 +15,8 @@ class ChatVoiceViewModel(
     api: VoiceApi,
     devices: VoiceDevices,
     thread: ChatThreadViewModel,
-    private val appLifecycle: Lifecycle,
+    // The process lifecycle, which outlives every activity, so there is nothing to leak.
+    @SuppressLint("StaticFieldLeak") private val appLifecycle: Lifecycle,
 ) : ViewModel() {
     val session = VoiceSession(api, devices, thread.state, viewModelScope) { text -> thread.send(text, TurnSource.Voice) }
 
