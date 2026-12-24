@@ -72,6 +72,22 @@ scrollback that has scrolled off screen are not searched.
 These use Cmd only, so Ctrl+D, Ctrl+T and Ctrl+W still reach the shell. See
 [Terminals](terminals.md).
 
+## PRs
+
+| Keys | Does |
+| --- | --- |
+| ↑ / ↓ | In a list, pick the previous / next PR |
+| Enter | Open the picked PR. In the filter box, move to the list |
+| J / K | In an open PR, go to the next / previous changed file |
+| N | Go to the next file you haven't viewed |
+| V | Mark the picked file viewed, or unviewed |
+| Esc | Back to the list |
+
+These are plain keys, so they do nothing while you type in a field, while a
+dialog or menu is open, or with Cmd, Ctrl, Option or Shift held. Esc also stays
+put while a comment has text in it, so it can't throw the comment away. See
+[PR review](pr-review.md). In an Omni widget they work once you click inside it.
+
 ## Review
 
 | Keys | Does |

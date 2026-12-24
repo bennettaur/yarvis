@@ -53,7 +53,16 @@ The PRs tab has four lists:
 Each list is grouped under a header per repo. A repo you collapse stays
 collapsed across tabs and restarts.
 
-The box above the lists jumps straight to a PR you can already name. It
+The filter box above a list narrows it to the PRs whose title, repo, author or
+`#number` hold every word you type. It stays as you switch lists. ↑ and ↓ pick
+a PR and Enter opens it; going back lands on the PR you left. Right-click a PR
+to open it, open it externally, copy its link, star it or open it in a review
+workspace.
+
+On GitHub each row shows its CI state. **CI unknown** means the checks couldn't
+be read; hover it for why. They are read again when you come back to the list.
+
+The box at the top of the page jumps straight to a PR you can already name. It
 accepts:
 
 - a link, such as `https://github.com/owner/repo/pull/123` or
@@ -133,8 +142,18 @@ added on and on a device with the `admin` scope.
 - A PR the factory opened is approved from its request on the Factory page
   instead.
 
+### Keep an open PR current
+
+An open PR is read again every minute while the page is visible, so its checks,
+reviews and stack stay up to date. When someone pushes, the diff and your viewed
+files reload too. While you are writing a comment none of this happens, so
+the text isn't lost; it catches up within a minute of you finishing.
+
 ### Read a diff
 
+- **J** and **K** go to the next and previous file, **N** to the next one you
+  haven't viewed, and **V** marks the picked file viewed. **Esc** goes back to
+  the list. See [Keyboard shortcuts](keyboard-shortcuts.md#prs).
 - Files open as you scroll toward them. **Collapse all** and **Expand all**
   fold the whole set.
 - **Unified** and **Split** switch between one column and old-beside-new. The
