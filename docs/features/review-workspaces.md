@@ -281,7 +281,8 @@ for, suggests a decision, and lists every reason for it:
   high finding on a line the PR stacked above changes (see below; it still
   blocks too),
   CI that hasn't passed on the current commit (still running, no checks, or
-  not read yet), or a check not yet run on that commit.
+  not read yet), a check not yet run on that commit, or one that covered only
+  part of the change: it left files unread, or part of it failed.
 - **Looks ready to approve** when CI passed, the checks have run on this
   commit, and none of that is there.
 - **Run the checks first** when nothing has run on this commit.
@@ -628,6 +629,12 @@ If it fails again while other groups answered, the check says that group
 didn't complete, so you know to review that area by hand. Otherwise, as for
 a check that runs once over the whole PR, the run fails and the check's last
 good result stays. A run's time limit covers all of its processes.
+
+An agent can also answer without opening every diff it was given. Yarvis checks
+what each one read, and asks for another pass over just the diffs it skipped,
+twice at most and only while the run has time. If some are still unread, the
+check counts as incomplete: the **Decision** says so, and won't suggest
+approving.
 
 Yarvis then counts, from the files the agents actually opened, which changed
 files no check read in full. A read only counts when it shows the lines: a

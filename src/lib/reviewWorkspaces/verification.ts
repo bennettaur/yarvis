@@ -534,6 +534,8 @@ export interface ChecklistRun {
   costUsd: number | null;
   startedAt: string;
   finishedAt: string | null;
+  /** Why its answer covers only part of the change, on a result where it does. */
+  incomplete?: string;
 }
 
 export type ChecklistThemeId = "understand" | "correctness" | "risk" | "maintainability" | "repo";
