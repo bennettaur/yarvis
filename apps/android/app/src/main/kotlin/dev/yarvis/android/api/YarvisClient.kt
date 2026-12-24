@@ -321,10 +321,10 @@ class YarvisClient(
 
     // ---- tasks ----
 
-    override suspend fun openTasks(owner: TaskOwner): List<UserTask> =
+    override suspend fun openUserTasks(owner: TaskOwner): List<UserTask> =
         rest.get("$SIDECAR/tasks?status=open&owner=${ownerParam(owner)}", ListSerializer(UserTask.serializer()))
 
-    override suspend fun doneTasks(owner: TaskOwner, limit: Int): List<UserTask> =
+    override suspend fun doneUserTasks(owner: TaskOwner, limit: Int): List<UserTask> =
         rest.get("$SIDECAR/tasks?status=done&owner=${ownerParam(owner)}&limit=$limit", ListSerializer(UserTask.serializer()))
 
     override suspend fun createTask(new: NewTask) {

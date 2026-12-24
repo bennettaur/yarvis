@@ -48,10 +48,11 @@ data class NewWorkspaceState(
 class NewWorkspaceViewModel(
     private val api: WorkspacesApi,
     name: String = "",
-    taskId: String? = null,
+    /** The task the form opened from. */
+    task: WorkspaceTask? = null,
     private val startWork: Boolean = false,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(NewWorkspaceState(name = name, taskId = taskId))
+    private val _state = MutableStateFlow(NewWorkspaceState(name = name, tasks = listOfNotNull(task), taskId = task?.id))
     val state: StateFlow<NewWorkspaceState> = _state.asStateFlow()
 
     init {
@@ -66,15 +67,17 @@ class NewWorkspaceViewModel(
             }
         }
         viewModelScope.launch {
-            // Linking a task is optional, so a failure only hides the picker.
-            val tasks = try {
+            // Linking a task is optional, so a failure says nothing. The task the form
+            // opened from stays in the picker, so its link can be seen and removed.
+            val open = try {
                 api.openTasks()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 emptyList()
             }
-            _state.update { it.copy(tasks = tasks) }
+            val linked = listOfNotNull(task).filter { task -> open.none { it.id == task.id } }
+            _state.update { it.copy(tasks = linked + open) }
         }
         viewModelScope.launch {
             // The agent picker is a choice, not a requirement: a config that

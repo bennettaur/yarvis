@@ -5,10 +5,10 @@ import kotlinx.serialization.Serializable
 
 /** The server's task-list routes behind `/api/sidecar`. */
 interface TasksApi {
-    suspend fun openTasks(owner: TaskOwner): List<UserTask>
+    suspend fun openUserTasks(owner: TaskOwner): List<UserTask>
 
     /** The most recently finished tasks, newest first. */
-    suspend fun doneTasks(owner: TaskOwner, limit: Int): List<UserTask>
+    suspend fun doneUserTasks(owner: TaskOwner, limit: Int): List<UserTask>
 
     /** Adds one of the user's own tasks. */
     suspend fun createTask(new: NewTask)

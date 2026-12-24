@@ -33,7 +33,7 @@ class TasksClientTest {
             ),
         )
 
-        val task = client.openTasks(TaskOwner.Yarvis).single()
+        val task = client.openUserTasks(TaskOwner.Yarvis).single()
 
         assertEquals(TaskOwner.Yarvis, task.owner)
         assertEquals(TaskScope.Weekly, task.scope)
@@ -48,7 +48,7 @@ class TasksClientTest {
     fun `a server too old to send an owner sends the user's tasks`() = runTest {
         server.enqueue(json(200, """[{"id":"t1","title":"Ship it","status":"done","scope":"daily","targetDate":"2026-11-27"}]"""))
 
-        val task = client.doneTasks(TaskOwner.User, limit = 30).single()
+        val task = client.doneUserTasks(TaskOwner.User, limit = 30).single()
 
         assertEquals(UserTask("t1", "Ship it", status = "done", scope = TaskScope.Daily, targetDate = "2026-11-27"), task)
         assertEquals("status=done&owner=user&limit=30", server.next().url.query)

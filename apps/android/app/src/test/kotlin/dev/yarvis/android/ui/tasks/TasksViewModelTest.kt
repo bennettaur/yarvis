@@ -78,7 +78,7 @@ class TasksViewModelTest {
         vm.refresh()
         advanceUntilIdle()
 
-        assertEquals("Couldn't load tasks: offline", vm.state.value.error)
+        assertEquals("Couldn't load tasks: offline", vm.state.value.loadError)
         assertEquals(listOf("m"), vm.state.value.open?.map { it.id })
         assertFalse(vm.state.value.refreshing)
     }
@@ -130,7 +130,7 @@ class TasksViewModelTest {
         vm.add()
         advanceUntilIdle()
 
-        assertEquals("Couldn't add the task: offline", vm.state.value.error)
+        assertEquals("Couldn't add the task: offline", vm.state.value.actionError)
         assertEquals("Ship it", vm.state.value.newTitle)
         assertFalse(vm.state.value.adding)
     }
@@ -144,6 +144,27 @@ class TasksViewModelTest {
         advanceUntilIdle()
 
         assertEquals(listOf("complete:m", "open:User", "done:User:30", "reopen:d1", "open:User", "done:User:30"), api.calls)
+    }
+
+    @Test
+    fun `a reload that lands after a failed action keeps the action's error`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        api.openGates[TaskOwner.User] = gate
+        val vm = viewModel()
+        vm.toggleDone(mine)
+        api.actionFailure = IOException("offline")
+        vm.toggleDone(task("b"))
+        assertTrue(vm.state.value.refreshing)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("m"), vm.state.value.open?.map { it.id })
+        assertEquals("Couldn't complete the task: offline", vm.state.value.actionError)
+        assertNull(vm.state.value.loadError)
+
+        vm.dismissActionError()
+        assertNull(vm.state.value.actionError)
     }
 
     @Test

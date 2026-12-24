@@ -21,14 +21,14 @@ class FakeTasksApi : TasksApi {
     /** Holds [createTask] back until completed. */
     var createGate: CompletableDeferred<Unit>? = null
 
-    override suspend fun openTasks(owner: TaskOwner): List<UserTask> {
+    override suspend fun openUserTasks(owner: TaskOwner): List<UserTask> {
         calls += "open:$owner"
         openGates[owner]?.await()
         loadFailure?.let { throw it }
         return open[owner].orEmpty()
     }
 
-    override suspend fun doneTasks(owner: TaskOwner, limit: Int): List<UserTask> {
+    override suspend fun doneUserTasks(owner: TaskOwner, limit: Int): List<UserTask> {
         calls += "done:$owner:$limit"
         return done[owner].orEmpty()
     }

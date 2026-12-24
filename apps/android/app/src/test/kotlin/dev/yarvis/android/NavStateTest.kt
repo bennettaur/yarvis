@@ -2,6 +2,7 @@ package dev.yarvis.android
 
 import dev.yarvis.android.api.TaskScope
 import dev.yarvis.android.api.UserTask
+import dev.yarvis.android.api.WorkspaceTask
 import dev.yarvis.android.ui.attention.AttentionDestination
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -88,7 +89,7 @@ class NavStateTest {
         val nav = tasks.openNewWorkspace(task, startWork = true)
 
         assertEquals(Tab.Workspaces, nav.tab)
-        assertEquals(listOf(Route.WorkspaceList, Route.NewWorkspace("Ship it", "1a2b3c4d-5e6f", startWork = true)), nav.stack)
+        assertEquals(listOf(Route.WorkspaceList, Route.NewWorkspace("Ship it", WorkspaceTask("1a2b3c4d-5e6f", "Ship it"), startWork = true)), nav.stack)
         assertEquals(listOf(Route.More, Route.Tasks), nav.stacks[Tab.More])
     }
 
@@ -96,7 +97,7 @@ class NavStateTest {
     fun `the state survives being saved`() {
         val nav = NavState()
             .select(Tab.More).push(Route.Tasks)
-            .select(Tab.Workspaces).push(Route.NewWorkspace("Ship it", "t1", startWork = true))
+            .select(Tab.Workspaces).push(Route.NewWorkspace("Ship it", WorkspaceTask("t1", "Ship it"), startWork = true))
 
         assertEquals(nav, decodeNavState(nav.encode()))
     }

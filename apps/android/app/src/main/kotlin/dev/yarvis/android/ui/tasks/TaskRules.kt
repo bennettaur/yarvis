@@ -64,7 +64,7 @@ fun groupTasks(tasks: List<UserTask>, today: String): TaskGroups {
         }
         group += task
     }
-    return TaskGroups(overdue, due, upcoming, weekly, fromAgents)
+    return TaskGroups(overdue = overdue, today = due, upcoming = upcoming, weekly = weekly, fromAgents = fromAgents)
 }
 
 /** The page's sections, top to bottom. Today, This week and Yarvis's tasks show even when empty. */

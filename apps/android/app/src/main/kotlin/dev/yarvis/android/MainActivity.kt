@@ -66,6 +66,7 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.yarvis.android.api.PtyIds
 import dev.yarvis.android.api.UserTask
+import dev.yarvis.android.api.WorkspaceTask
 import dev.yarvis.android.lock.DeviceAuth
 import dev.yarvis.android.lock.LockScreen
 import dev.yarvis.android.lock.LockState
@@ -183,7 +184,7 @@ internal sealed interface Route {
 
     /** The New workspace form, filled in when it opens from a task. */
     @Serializable
-    data class NewWorkspace(val name: String = "", val taskId: String? = null, val startWork: Boolean = false) : Route
+    data class NewWorkspace(val name: String = "", val task: WorkspaceTask? = null, val startWork: Boolean = false) : Route
 
     @Serializable
     data object More : Route
@@ -248,7 +249,10 @@ internal data class NavState(
 
     /** Opens the New workspace form over the workspace list, with the task's name and link filled in. */
     fun openNewWorkspace(task: UserTask, startWork: Boolean): NavState =
-        show(Tab.Workspaces, listOf(Route.WorkspaceList, Route.NewWorkspace(workspaceNameFor(task), task.id, startWork)))
+        show(
+            Tab.Workspaces,
+            listOf(Route.WorkspaceList, Route.NewWorkspace(workspaceNameFor(task), WorkspaceTask(task.id, task.title), startWork)),
+        )
 
     private fun show(tab: Tab, stack: List<Route>) = copy(tab = tab, stacks = stacks + (tab to stack))
 
@@ -444,7 +448,7 @@ private fun RouteContent(
         }
         is Route.NewWorkspace -> {
             val vm = viewModel(key = "new-workspace:${session.id}") {
-                NewWorkspaceViewModel(session.client, top.name, top.taskId, top.startWork)
+                NewWorkspaceViewModel(session.client, top.name, top.task, top.startWork)
             }
             NewWorkspaceScreen(
                 vm,

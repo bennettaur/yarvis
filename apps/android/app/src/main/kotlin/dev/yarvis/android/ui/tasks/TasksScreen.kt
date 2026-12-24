@@ -81,30 +81,42 @@ fun TasksScreen(
     val sections = remember(state.filter, state.open, state.done, today) {
         taskSections(state.filter, state.open.orEmpty(), state.done, today)
     }
-    PullToRefreshBox(
-        isRefreshing = state.refreshing && !state.loading,
-        onRefresh = viewModel::refresh,
-        modifier = modifier.fillMaxSize().imePadding(),
-    ) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item(key = "filter") { OwnerFilters(state.filter, viewModel::setFilter) }
-            if (TaskOwner.User in state.filter.owners) item(key = "add") { AddForm(state, viewModel) }
-            state.error?.let { error ->
-                item(key = "error") { Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
-            }
-            if (state.loading) {
-                item(key = "loading") {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text("Loading tasks…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(modifier.fillMaxSize().imePadding()) {
+        TaskErrors(state, onDismiss = viewModel::dismissActionError)
+        PullToRefreshBox(
+            isRefreshing = state.refreshing && !state.loading,
+            onRefresh = viewModel::refresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                item(key = "filter") { OwnerFilters(state.filter, viewModel::setFilter) }
+                if (TaskOwner.User in state.filter.owners) item(key = "add") { AddForm(state, viewModel) }
+                if (state.loading) {
+                    item(key = "loading") {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            Text("Loading tasks…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
+                } else {
+                    for (section in sections) taskSection(section, today, viewModel, onNewWorkspace)
                 }
-            } else {
-                for (section in sections) taskSection(section, today, viewModel, onNewWorkspace)
             }
         }
     }
     state.pendingDelete?.let { DeleteTaskDialog(it, onDelete = viewModel::confirmDelete, onDismiss = viewModel::cancelDelete) }
+}
+
+/** Above the list rather than in it, so a failure shows however far down the user has scrolled. */
+@Composable
+private fun TaskErrors(state: TasksState, onDismiss: () -> Unit) {
+    state.loadError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+    state.actionError?.let { error ->
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+            TextButton(onClick = onDismiss) { Text("OK") }
+        }
+    }
 }
 
 @Composable

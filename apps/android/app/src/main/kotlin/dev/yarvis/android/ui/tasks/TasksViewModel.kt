@@ -24,7 +24,9 @@ data class TasksState(
     /** Newest finished first. */
     val done: List<UserTask> = emptyList(),
     val refreshing: Boolean = false,
-    val error: String? = null,
+    val loadError: String? = null,
+    /** Why an add, complete, reopen or delete failed. It stays until the user dismisses it or acts again. */
+    val actionError: String? = null,
     val newTitle: String = "",
     val newScope: TaskScope = TaskScope.Daily,
     val adding: Boolean = false,
@@ -32,7 +34,7 @@ data class TasksState(
     val pendingDelete: UserTask? = null,
 ) {
     /** Nothing to show yet, and no failure to show instead. */
-    val loading: Boolean get() = open == null && error == null
+    val loading: Boolean get() = open == null && loadError == null
 }
 
 /** The Tasks page: open and recently finished tasks, whose to show, and the add form. */
@@ -50,17 +52,17 @@ class TasksViewModel(private val api: TasksApi, private val today: () -> String 
             try {
                 val owners = _state.value.filter.owners
                 val (open, done) = coroutineScope {
-                    val open = owners.map { async { api.openTasks(it) } }
-                    val done = owners.map { async { api.doneTasks(it, DONE_LIMIT) } }
+                    val open = owners.map { async { api.openUserTasks(it) } }
+                    val done = owners.map { async { api.doneUserTasks(it, DONE_LIMIT) } }
                     open.awaitAll().flatten() to done.awaitAll().flatten()
                 }
                 _state.update {
-                    it.copy(open = open, done = done.sortedByDescending { task -> task.completedAt.orEmpty() }, refreshing = false, error = null)
+                    it.copy(open = open, done = done.sortedByDescending { task -> task.completedAt.orEmpty() }, refreshing = false, loadError = null)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(refreshing = false, error = "Couldn't load tasks: ${e.message}") }
+                _state.update { it.copy(refreshing = false, loadError = "Couldn't load tasks: ${e.message}") }
             }
         }
     }
@@ -68,7 +70,7 @@ class TasksViewModel(private val api: TasksApi, private val today: () -> String 
     fun setFilter(filter: OwnerFilter) {
         if (filter == _state.value.filter) return
         // The other owner's tasks don't belong under this filter.
-        _state.update { it.copy(filter = filter, open = null, done = emptyList(), error = null) }
+        _state.update { it.copy(filter = filter, open = null, done = emptyList(), loadError = null) }
         refresh()
     }
 
@@ -109,6 +111,8 @@ class TasksViewModel(private val api: TasksApi, private val today: () -> String 
         if (asksBeforeDelete(task)) _state.update { it.copy(pendingDelete = task) } else delete(task)
     }
 
+    fun dismissActionError() = _state.update { it.copy(actionError = null) }
+
     fun cancelDelete() = _state.update { it.copy(pendingDelete = null) }
 
     fun confirmDelete() {
@@ -122,14 +126,15 @@ class TasksViewModel(private val api: TasksApi, private val today: () -> String 
     }
 
     private suspend fun act(failure: String, action: suspend () -> Unit) {
+        // Cleared before the action, not after: another action may fail while this one runs.
+        dismissActionError()
         try {
             action()
-            _state.update { it.copy(error = null) }
             refresh()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _state.update { it.copy(error = "$failure: ${e.message}") }
+            _state.update { it.copy(actionError = "$failure: ${e.message}") }
         }
     }
 
