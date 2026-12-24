@@ -20,6 +20,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -47,9 +51,9 @@ import kotlinx.serialization.json.JsonNull
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun StreamCard(stream: WorkStream, page: HeadsDownPage, links: WorkspaceLinks, viewModel: HeadsDownViewModel) {
+internal fun StreamCard(stream: WorkStream, page: HeadsDownPage, armed: Boolean, links: WorkspaceLinks, viewModel: HeadsDownViewModel) {
     val key = ActionKey.stream(stream.id)
-    val busy = key in page.busy
+    val enabled = armed && key !in page.busy
     val paused = stream.pausedAt != null
     val small = MaterialTheme.typography.bodySmall
     Card(Modifier.fillMaxWidth()) {
@@ -70,18 +74,18 @@ internal fun StreamCard(stream: WorkStream, page: HeadsDownPage, links: Workspac
             Text(stream.title, style = MaterialTheme.typography.titleSmall)
             watchLine(stream)?.let { Note(it, color = Violet) }
             stream.ship?.let { ShipStages(it) }
-            if (isShipping(stream)) SafeToShipRow(stream, busy, viewModel)
+            if (isShipping(stream)) SafeToShipRow(stream, enabled, viewModel)
             stream.waitingOn?.takeIf { it.isNotEmpty() }?.let { MentionText("Waiting on: $it", links, style = small, color = Amber) }
             stream.nextAction?.takeIf { it.isNotEmpty() }?.let { MentionText("Next: $it", links, style = small, color = muted) }
             if (stream.wakeAt != null && isSnoozed(stream)) Note("Not before ${dateAndTime(stream.wakeAt)}")
             stream.links.forEach { StreamLink(it, links) }
             ErrorText(page.actionErrors[key])
             Row {
-                TextButton(enabled = !busy, onClick = { viewModel.setStreamPaused(stream, !paused) }) { Text(if (paused) "Resume" else "Pause") }
-                TextButton(enabled = !busy, onClick = { viewModel.setStreamStatus(stream, "done") }) { Text("Done") }
-                TextButton(enabled = !busy, onClick = { viewModel.setStreamStatus(stream, "dropped") }) { Text("Drop") }
+                TextButton(enabled = enabled, onClick = { viewModel.setStreamPaused(stream, !paused) }) { Text(if (paused) "Resume" else "Pause") }
+                TextButton(enabled = enabled, onClick = { viewModel.setStreamStatus(stream, "done") }) { Text("Done") }
+                TextButton(enabled = enabled, onClick = { viewModel.setStreamStatus(stream, "dropped") }) { Text("Drop") }
             }
-            StreamComments(stream, page, viewModel)
+            StreamComments(stream, page, armed, viewModel)
         }
     }
 }
@@ -111,15 +115,24 @@ private fun ShipStages(ship: WorkStreamShip) {
 }
 
 @Composable
-private fun SafeToShipRow(stream: WorkStream, busy: Boolean, viewModel: HeadsDownViewModel) {
+private fun SafeToShipRow(stream: WorkStream, enabled: Boolean, viewModel: HeadsDownViewModel) {
+    var confirming by remember { mutableStateOf(false) }
     val safe = stream.ship?.safeToShip
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (safe != null) {
             Chip("Safe to ship at ${safe.headSha.take(7)}", Emerald)
-            TextButton(enabled = !busy, onClick = { viewModel.setSafeToShip(stream, false) }) { Text("Unmark") }
+            TextButton(enabled = enabled, onClick = { viewModel.setSafeToShip(stream, false) }) { Text("Unmark") }
         } else {
-            TextButton(enabled = !busy, onClick = { viewModel.setSafeToShip(stream, true) }) { Text("Mark safe to ship") }
+            TextButton(enabled = enabled, onClick = { confirming = true }) { Text("Mark safe to ship") }
         }
+    }
+    if (confirming) {
+        ConfirmDialog(
+            safeToShipQuestion(stream),
+            "Mark safe to ship",
+            onConfirm = { viewModel.setSafeToShip(stream, true) },
+            onDismiss = { confirming = false },
+        )
     }
 }
 
@@ -148,14 +161,14 @@ private fun StreamLink(link: WorkStreamLink, links: WorkspaceLinks) {
 
 /** What the user told heads-down mode about one work stream, and a box to add to it. */
 @Composable
-private fun StreamComments(stream: WorkStream, page: HeadsDownPage, viewModel: HeadsDownViewModel) {
+private fun StreamComments(stream: WorkStream, page: HeadsDownPage, armed: Boolean, viewModel: HeadsDownViewModel) {
     val key = ActionKey.comment(stream.id)
-    val busy = key in page.busy
+    val enabled = armed && key !in page.busy
     for (comment in stream.comments) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Note("${dateAndTime(comment.createdAt)} · ${commentReadState(comment, stream.pausedAt != null)}", Modifier.weight(1f))
             if (comment.seenAt == null) {
-                TextButton(enabled = !busy, onClick = { viewModel.deleteComment(stream, comment) }) { Text("Delete") }
+                TextButton(enabled = enabled, onClick = { viewModel.deleteComment(stream, comment) }) { Text("Delete") }
             }
         }
         Text(comment.body, style = MaterialTheme.typography.bodySmall)
@@ -171,8 +184,8 @@ private fun StreamComments(stream: WorkStream, page: HeadsDownPage, viewModel: H
             modifier = Modifier.fillMaxWidth(),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = !busy && draft.isNotBlank(), onClick = { viewModel.send(key, stream) }) { Text("Send comment") }
-            TextButton(enabled = !busy, onClick = { viewModel.dropDraft(key) }) { Text("Cancel") }
+            Button(enabled = enabled && draft.isNotBlank(), onClick = { viewModel.send(key, stream) }) { Text("Send comment") }
+            TextButton(enabled = enabled, onClick = { viewModel.dropDraft(key) }) { Text("Cancel") }
         }
     }
     ErrorText(page.actionErrors[key])

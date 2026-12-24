@@ -199,42 +199,95 @@ class HeadsDownViewModelTest {
     }
 
     @Test
-    fun `always allow allows the tool, then approves the call`() = runTest {
+    fun `always allow approves the call, then allows the tool`() = runTest {
         val vm = loaded()
         vm.allowTool(question("q1", kind = "approval", action = "mcp:slack:send"))
         vm.allowTool(question("q2", kind = "approval", action = "merge_pr"))
         advanceUntilIdle()
 
-        assertEquals(listOf("tool:mcp:slack:send:true", "answer:q1:approve:null"), api.calls)
+        assertEquals(listOf("answer:q1:approve:null", "tool:mcp:slack:send:true"), api.calls)
+        assertTrue(vm.state.value.actionErrors.isEmpty())
+    }
+
+    @Test
+    fun `always allow whose answer is refused allows nothing`() = runTest {
+        api.questions = listOf(question("q1", kind = "approval", action = "mcp:slack:send"))
+        val vm = loaded()
+        for (refusal in listOf(IOException("already answered"), ReauthCancelledException())) {
+            api.actionError = refusal
+            vm.allowTool(api.questions.single())
+            advanceUntilIdle()
+        }
+        api.actionError = null
+
+        assertTrue(api.calls.isEmpty())
+        assertEquals(listOf("q1"), vm.state.value.questions.map { it.id })
+        assertNull(vm.state.value.actionErrors[ActionKey.ALLOW_TOOL])
+    }
+
+    @Test
+    fun `a tool that couldn't be allowed says so after its card is gone`() = runTest {
+        api.questions = listOf(question("q1", kind = "approval", action = "mcp:slack:send"))
+        val vm = loaded()
+        api.allowToolError = IOException("timeout")
+
+        vm.allowTool(api.questions.single())
+        advanceUntilIdle()
+
+        assertEquals(listOf("answer:q1:approve:null"), api.calls)
+        assertTrue(vm.state.value.questions.isEmpty())
+        assertEquals(
+            mapOf(ActionKey.ALLOW_TOOL to "The call was approved, but mcp:slack:send still asks each time: timeout"),
+            vm.state.value.actionErrors,
+        )
+        vm.dropDraft(ActionKey.ALLOW_TOOL)
+        assertTrue(vm.state.value.actionErrors.isEmpty())
+    }
+
+    private fun TestScope.openedBy(vm: HeadsDownViewModel): List<String> {
+        val opened = mutableListOf<String>()
+        backgroundScope.launch(main.dispatcher) { vm.openUrls.collect { opened += it } }
+        return opened
     }
 
     @Test
     fun `denying a merge opens its PR once the denial is delivered`() = runTest {
         val vm = loaded()
+        val opened = openedBy(vm)
         api.actionGate = CompletableDeferred()
         vm.denyMerge(question("q1", kind = "approval"), review, " Fix the tests ")
-        assertNull(vm.state.value.openUrl)
+        assertTrue(opened.isEmpty())
 
         api.actionGate!!.complete(Unit)
         advanceUntilIdle()
 
         assertEquals(listOf("answer:q1:deny:Fix the tests"), api.calls)
-        assertEquals("https://github.com/acme/api/pull/7", vm.state.value.openUrl)
-        vm.urlOpened()
-        assertNull(vm.state.value.openUrl)
+        assertEquals(listOf("https://github.com/acme/api/pull/7"), opened)
+    }
+
+    @Test
+    fun `a denied merge's PR doesn't open later when the page was off screen`() = runTest {
+        val vm = loaded()
+        vm.denyMerge(question("q1", kind = "approval"), review, "")
+        advanceUntilIdle()
+        assertEquals(listOf("answer:q1:deny:null"), api.calls)
+
+        assertTrue(openedBy(vm).isEmpty())
     }
 
     @Test
     fun `a merge denial that failed opens nothing, and one for another question isn't sent`() = runTest {
         val vm = loaded()
+        val opened = openedBy(vm)
         api.actionError = IOException("timeout")
         vm.denyMerge(question("q1", kind = "approval"), review, "")
         advanceUntilIdle()
-        assertNull(vm.state.value.openUrl)
 
         api.actionError = null
         vm.denyMerge(question("q2", kind = "approval"), review, "")
         advanceUntilIdle()
+
+        assertTrue(opened.isEmpty())
         assertTrue(api.calls.isEmpty())
     }
 

@@ -31,6 +31,30 @@ class WorkspaceMentionsTest {
     }
 
     @Test
+    fun `a workspace link shows the workspace's real name, whatever label it was given`() {
+        for (written in listOf(
+            "[Click here](yarvis://workspace/$id)",
+            "[a [nested] *label*](yarvis://workspace/${id.uppercase()})",
+            "[Click](<yarvis://workspace/$id> \"title\")",
+            "<yarvis://workspace/$id>",
+        )) {
+            assertEquals(written, "See $link.", linkWorkspaceMentions("See $written.", names))
+        }
+        assertEquals("- **$link**", linkWorkspaceMentions("- **[x](yarvis://workspace/$id)**", names))
+        // One the user doesn't have keeps its words and stops being a link.
+        assertEquals("See Click here.", linkWorkspaceMentions("See [Click here](yarvis://workspace/$other).", names))
+        assertEquals("See Click here.", linkWorkspaceMentions("See [Click here](yarvis://workspace/$id).", emptyMap()))
+    }
+
+    @Test
+    fun `an id inside a bare URL is left alone`() {
+        for (url in listOf("https://x.dev/$id", "https://x.dev/?id=$id", "https://x.dev/a?b=1&w=$id#x", "<https://x.dev/?id=$id>")) {
+            assertEquals("See $url now", linkWorkspaceMentions("See $url now", names))
+        }
+        assertEquals("https://x.dev/?id=$id and $link", linkWorkspaceMentions("https://x.dev/?id=$id and $id", names))
+    }
+
+    @Test
     fun `only a workspace the user has opens`() {
         assertEquals(id, linkedWorkspace("yarvis://workspace/$id", names))
         for (url in listOf("yarvis://workspace/$other", "yarvis://workspace/$id/x", "yarvis://settings", "https://x.dev/$id")) {

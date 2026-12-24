@@ -49,6 +49,9 @@ class FakeHeadsDownApi : HeadsDownApi {
     /** Thrown by every change until cleared. */
     var actionError: Exception? = null
 
+    /** Thrown when a tool is allowed, for a second step that fails alone. */
+    var allowToolError: Exception? = null
+
     /** While set, changes wait on it before they answer. */
     var actionGate: CompletableDeferred<Unit>? = null
 
@@ -159,6 +162,7 @@ class FakeHeadsDownApi : HeadsDownApi {
     }
     override suspend fun headsDownAllowedTools() = side(tools)
     override suspend fun setHeadsDownToolAllowed(id: String, allowed: Boolean) {
+        allowToolError?.let { throw it }
         change("tool:$id:$allowed")
         if (!allowed) tools = tools.filterNot { it.id == id }
     }

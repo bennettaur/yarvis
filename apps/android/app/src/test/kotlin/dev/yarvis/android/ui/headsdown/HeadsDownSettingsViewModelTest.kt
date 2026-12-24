@@ -110,6 +110,26 @@ class HeadsDownSettingsViewModelTest {
     }
 
     @Test
+    fun `nothing is saved while a field shows a number that isn't allowed`() = runTest {
+        assertEquals(240, parseInRange("240", 1..240))
+        for (text in listOf("241", "0", "", "5m")) assertNull(text, parseInRange(text, 1..240))
+
+        vm.refresh()
+        vm.edit { it.copy(minSleepMinutes = 9) }
+        vm.setFieldInvalid("Longest sleep (min)", true)
+        assertFalse(vm.state.value.canSave)
+        vm.save()
+        advanceUntilIdle()
+        assertTrue(api.calls.isEmpty())
+
+        vm.setFieldInvalid("Longest sleep (min)", false)
+        assertTrue(vm.state.value.canSave)
+        vm.save()
+        advanceUntilIdle()
+        assertEquals(1, api.calls.size)
+    }
+
+    @Test
     fun `turning any time off brings the last hours back`() = runTest {
         vm.refresh()
         vm.setAnyTime(false)

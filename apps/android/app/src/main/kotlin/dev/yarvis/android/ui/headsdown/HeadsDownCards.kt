@@ -14,6 +14,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -23,12 +24,11 @@ import dev.yarvis.android.api.HeadsDownAnswer
 import dev.yarvis.android.api.HeadsDownQuestion
 import dev.yarvis.android.ui.tasks.Chip
 import dev.yarvis.android.ui.workspaces.openUrl
-import kotlinx.serialization.json.JsonNull
 
 /**
  * One thing heads-down mode is waiting on the user for. An approval shows the
  * exact call it would make, since approving lets that call, and only that one,
- * run. A held merge shows the PR's open feedback instead.
+ * run. A held merge shows the PR's open feedback too.
  */
 @Composable
 internal fun QuestionCard(
@@ -43,12 +43,14 @@ internal fun QuestionCard(
     val enabled = armed && key !in page.busy
     val draft = page.drafts[key].orEmpty()
     val onDraft = { text: String -> viewModel.setDraft(key, text.take(MAX_ANSWER_CHARS)) }
+    val content = remember(question, review, links) { questionCardContent(question, review, links.names) }
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CardContent(content, links)
             when {
-                review != null -> MergeReviewBody(question, review, draft, onDraft, enabled, viewModel)
-                question.kind == "approval" -> ApprovalBody(question, draft, onDraft, enabled, links, viewModel)
-                else -> QuestionBody(question, draft, onDraft, enabled, links, viewModel)
+                review != null -> MergeReviewActions(question, review, draft, onDraft, enabled, viewModel)
+                question.kind == "approval" -> ApprovalActions(question, draft, onDraft, enabled, viewModel)
+                else -> QuestionActions(question, draft, onDraft, enabled, viewModel)
             }
             ErrorText(page.actionErrors[key])
             TextButton(enabled = enabled, onClick = { viewModel.dismiss(question) }) { Text("Dismiss") }
@@ -61,16 +63,13 @@ private fun CardLabel(text: String) = Text(text, style = MaterialTheme.typograph
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuestionBody(
+private fun QuestionActions(
     question: HeadsDownQuestion,
     draft: String,
     onDraft: (String) -> Unit,
     enabled: Boolean,
-    links: WorkspaceLinks,
     viewModel: HeadsDownViewModel,
 ) {
-    CardLabel("Question")
-    Asked(question, links)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (option in question.options) {
             OutlinedButton(enabled = enabled, onClick = { viewModel.answer(question, HeadsDownAnswer(choice = option)) }) { Text(option) }
@@ -88,24 +87,31 @@ private fun QuestionBody(
 }
 
 @Composable
-private fun Asked(question: HeadsDownQuestion, links: WorkspaceLinks) {
-    MentionText(question.question, links, style = MaterialTheme.typography.bodyLarge)
-    question.situation?.takeIf { it.isNotEmpty() }?.let { MentionText(it, links, style = MaterialTheme.typography.bodySmall, color = muted) }
+private fun CardContent(content: QuestionCardContent, links: WorkspaceLinks) {
+    CardLabel(content.label)
+    MentionText(content.question, links, style = MaterialTheme.typography.bodyLarge)
+    content.situation?.let { MentionText(it, links, style = MaterialTheme.typography.bodySmall, color = muted) }
+    content.workspace?.let { Note("Workspace: $it") }
+    content.review?.let { review ->
+        review.instruction?.let {
+            Note("It would send this to the workspace's session:")
+            CodeBlock(it)
+        }
+        review.unchecked?.let { Text("It couldn't check the PR for open review feedback: $it", style = MaterialTheme.typography.bodyMedium) }
+        review.prs.forEach { PrFeedbackView(it) }
+    }
+    content.arguments?.let { ArgumentsBlock(it) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ApprovalBody(
+private fun ApprovalActions(
     question: HeadsDownQuestion,
     draft: String,
     onDraft: (String) -> Unit,
     enabled: Boolean,
-    links: WorkspaceLinks,
     viewModel: HeadsDownViewModel,
 ) {
-    CardLabel("Approval")
-    Asked(question, links)
-    question.toolArgs?.takeIf { it != JsonNull }?.let { ArgumentsBlock(it) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(enabled = enabled, onClick = { viewModel.answer(question, denial(draft)) }) {
             Text(if (draft.isBlank()) "Deny" else "Deny with directions")
@@ -127,7 +133,7 @@ private fun Directions(placeholder: String, draft: String, onDraft: (String) -> 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MergeReviewBody(
+private fun MergeReviewActions(
     question: HeadsDownQuestion,
     review: MergeReview,
     draft: String,
@@ -135,13 +141,6 @@ private fun MergeReviewBody(
     enabled: Boolean,
     viewModel: HeadsDownViewModel,
 ) {
-    CardLabel(review.heading)
-    review.instruction?.let {
-        Note("It would send this to the workspace's session:")
-        CodeBlock(it)
-    }
-    review.unchecked?.let { Text("It couldn't check the PR for open review feedback: $it", style = MaterialTheme.typography.bodyMedium) }
-    review.prs.forEach { PrFeedbackView(it) }
     Directions("If you don't approve, what should heads down do instead? (optional)", draft, onDraft)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(enabled = enabled, onClick = { viewModel.denyMerge(question, review, draft) }) { Text(review.denyLabel) }

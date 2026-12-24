@@ -1,5 +1,14 @@
 package dev.yarvis.android.ui.headsdown
 
+import org.intellij.markdown.IElementType
+import org.intellij.markdown.MarkdownElementTypes
+import org.intellij.markdown.MarkdownTokenTypes
+import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.flavours.gfm.GFMTokenTypes
+import org.intellij.markdown.parser.CancellationToken
+import org.intellij.markdown.parser.MarkdownParser
+
 // Heads-down mode refers to workspaces by their id, a UUID. These turn an id
 // the user has a workspace for into a link named after the workspace. An id
 // that matches no workspace is left as written.
@@ -28,53 +37,89 @@ fun splitWorkspaceMentions(text: String, names: Map<String, String>): List<Menti
     return segments
 }
 
-/** The workspace a `yarvis://workspace/<id>` link names, if the user has it. */
-fun linkedWorkspace(url: String, names: Map<String, String>): String? {
+/** The id a `yarvis://workspace/<id>` link names, or null for any other link. */
+private fun workspaceIdOf(url: String): String? {
     if (!url.startsWith(WORKSPACE_SCHEME)) return null
-    val id = url.removePrefix(WORKSPACE_SCHEME).lowercase()
-    return id.takeIf { EXACT_ID.matches(it) && it in names }
+    return url.removePrefix(WORKSPACE_SCHEME).lowercase().takeIf(EXACT_ID::matches)
 }
 
-private val FENCE = Regex("^\\s*(`{3,}|~{3,})")
+/** The workspace a `yarvis://workspace/<id>` link names, if the user has it. */
+fun linkedWorkspace(url: String, names: Map<String, String>): String? = workspaceIdOf(url)?.takeIf { it in names }
 
-// A code span, or a whole [label](target) link, both of which hold ids that aren't plain mentions.
-private val SPAN = Regex("(`+)(.+?)\\1|\\[[^\\]]*]\\([^)]*\\)")
+private val PARSER = MarkdownParser(GFMFlavourDescriptor(), true, CancellationToken.NonCancellable)
+
+// Where an id is never a mention: code, HTML, and links that go somewhere else.
+private val LEFT_ALONE = setOf(
+    MarkdownElementTypes.CODE_FENCE, MarkdownElementTypes.CODE_BLOCK, MarkdownElementTypes.HTML_BLOCK,
+    MarkdownElementTypes.IMAGE, MarkdownElementTypes.FULL_REFERENCE_LINK, MarkdownElementTypes.SHORT_REFERENCE_LINK,
+    MarkdownElementTypes.LINK_DEFINITION, MarkdownTokenTypes.HTML_TAG, GFMTokenTypes.GFM_AUTOLINK,
+)
+
+/** A stretch of the markdown to replace, or with a null [text] to leave alone. */
+private class Span(val range: IntRange, val text: String?)
 
 /**
- * [markdown] with the ids of known workspaces turned into links. Fenced code
- * and existing links stay as they are, as does inline code with more in it
- * than one id.
+ * [markdown] with the ids of known workspaces turned into links. A workspace
+ * link the text wrote itself shows the workspace's real name, whatever label it
+ * chose, and becomes plain text when the user has no such workspace. Code
+ * blocks, bare URLs and other links stay as they are, as does inline code with
+ * more in it than one id.
  */
 fun linkWorkspaceMentions(markdown: String, names: Map<String, String>): String {
-    if (names.isEmpty() || !EXACT_ID.containsMatchIn(markdown)) return markdown
-    var fence: String? = null
-    return markdown.split('\n').joinToString("\n") { line ->
-        val marker = FENCE.find(line)?.groupValues?.get(1)
-        val open = fence
-        when {
-            open == null && marker != null -> line.also { fence = marker }
-            open == null -> linkLine(line, names)
-            else -> line.also { if (marker != null && marker.startsWith(open)) fence = null }
+    if (!EXACT_ID.containsMatchIn(markdown)) return markdown
+    val spans = mutableListOf<Span>()
+    collectSpans(PARSER.buildMarkdownTreeFromString(markdown as CharSequence), markdown, names, spans)
+    val mentions = MENTION.findAll(markdown).mapNotNull { match ->
+        val id = match.value.lowercase()
+        val name = names[id]
+        if (name == null || spans.any { it.range.first <= match.range.last && match.range.first <= it.range.last }) return@mapNotNull null
+        Span(match.range, workspaceLink(id, name))
+    }
+    return buildString {
+        var last = 0
+        for (span in (spans + mentions).filter { it.text != null }.sortedBy { it.range.first }) {
+            append(markdown, last, span.range.first)
+            append(span.text)
+            last = span.range.last + 1
         }
+        append(markdown, last, markdown.length)
     }
 }
 
-private fun linkLine(line: String, names: Map<String, String>): String = buildString {
-    var last = 0
-    for (span in SPAN.findAll(line)) {
-        append(linkText(line.substring(last, span.range.first), names))
-        val code = span.groups[2]?.value?.trim()?.lowercase()
-        val name = names[code]
-        append(if (code != null && name != null) workspaceLink(code, name) else span.value)
-        last = span.range.last + 1
+private fun collectSpans(node: ASTNode, markdown: String, names: Map<String, String>, spans: MutableList<Span>) {
+    val range = node.startOffset until node.endOffset
+    val source = node.source(markdown)
+    when (node.type) {
+        in LEFT_ALONE -> spans += Span(range, null)
+        MarkdownElementTypes.CODE_SPAN -> {
+            val id = source.trim('`').trim().lowercase()
+            spans += Span(range, names[id]?.let { workspaceLink(id, it) })
+        }
+        MarkdownElementTypes.INLINE_LINK -> {
+            // A target written as <url> parses as an autolink, not a destination.
+            val url = node.child(MarkdownElementTypes.LINK_DESTINATION, MarkdownElementTypes.AUTOLINK)?.source(markdown).orEmpty()
+            val label = node.child(MarkdownElementTypes.LINK_TEXT)?.source(markdown).orEmpty().removeSurrounding("[", "]")
+            spans += Span(range, ownWorkspaceLink(url.removeSurrounding("<", ">"), label, names))
+        }
+        MarkdownElementTypes.AUTOLINK -> {
+            val url = source.removeSurrounding("<", ">")
+            spans += Span(range, ownWorkspaceLink(url, url, names))
+        }
+        else -> node.children.forEach { collectSpans(it, markdown, names, spans) }
     }
-    append(linkText(line.substring(last), names))
 }
 
-private fun linkText(text: String, names: Map<String, String>): String =
-    splitWorkspaceMentions(text, names).joinToString("") { if (it.workspaceId != null) workspaceLink(it.workspaceId, it.text) else it.text }
+private fun ASTNode.source(markdown: String): String = markdown.substring(startOffset, endOffset)
+
+private fun ASTNode.child(vararg types: IElementType): ASTNode? = children.firstOrNull { it.type in types }
+
+/** What replaces a workspace link the text wrote, or null for a link to anywhere else. */
+private fun ownWorkspaceLink(url: String, label: String, names: Map<String, String>): String? {
+    val id = workspaceIdOf(url) ?: return null
+    return names[id]?.let { workspaceLink(id, it) } ?: label
+}
 
 private fun workspaceLink(id: String, name: String): String =
     "[${name.replace(MARKDOWN_SPECIALS) { "\\" + it.value }}]($WORKSPACE_SCHEME$id)"
 
-private val MARKDOWN_SPECIALS = Regex("[\\\\`*_\\[\\]<>]")
+private val MARKDOWN_SPECIALS = Regex("[\\\\`*_\\[\\]<>|~]")

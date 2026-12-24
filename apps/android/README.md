@@ -147,9 +147,10 @@ devices list, so you can revoke it there.
   page's SSE stream at `/api/heads-down/stream` carries the pass in flight and
   says when to reload the lists. It doesn't replay what was missed, so the app
   reloads on every connect, and follows it only while the tab is on screen. An
-  answer goes to the question on the card that was tapped, and the cards ignore
-  taps for a moment after they change, so a tap can't land on one that just
-  moved. The rules are in `ui/headsdown/HeadsDownRules.kt`.
+  answer goes to the question on the card that was tapped, and the cards and
+  work streams ignore taps for a moment after they change, so a tap can't land
+  on one that just moved. The rules are in `ui/headsdown/HeadsDownRules.kt`, and
+  what a card shows is in `ui/headsdown/QuestionCards.kt`.
 - Terminals attach over `/api/pty/{id}` with OkHttp (`api/PtyConnection.kt`).
   The token goes in the first message, a reconnect resumes from the last byte
   received, and an agent session's id is checked with `pty_exists` before each

@@ -66,12 +66,19 @@ data class HeadsDownSettingsState(
     val providers: List<ProviderInfo>? = null,
     val loadError: String? = null,
     val saving: Boolean = false,
+    /** Number fields showing something that isn't in their range, by label. The draft holds their last good value. */
+    val invalidFields: Set<String> = emptySet(),
     /** Why a save, or loading or changing the lists beside the form, failed. */
     val actionError: String? = null,
     val keepAwake: KeepAwakeConfig? = null,
     val savingKeepAwake: Boolean = false,
     val keepAwakeError: String? = null,
-)
+) {
+    val canSave: Boolean get() = draft != null && !saving && invalidFields.isEmpty()
+}
+
+/** The number typed into a settings field, or null when it isn't one the server takes. */
+fun parseInRange(text: String, range: IntRange): Int? = text.toIntOrNull()?.takeIf { it in range }
 
 /** The Heads down page's Settings tab: pace, working hours, model, allowed tools, and keeping the server's Mac awake. */
 class HeadsDownSettingsViewModel(
@@ -129,6 +136,10 @@ class HeadsDownSettingsViewModel(
         it.copy(draft = draft, lastHours = draft?.workingHours ?: it.lastHours)
     }
 
+    fun setFieldInvalid(label: String, invalid: Boolean) = _state.update {
+        it.copy(invalidFields = if (invalid) it.invalidFields + label else it.invalidFields - label)
+    }
+
     fun setAnyTime(anyTime: Boolean) = _state.update {
         it.copy(draft = it.draft?.copy(workingHours = if (anyTime) null else it.lastHours))
     }
@@ -136,7 +147,7 @@ class HeadsDownSettingsViewModel(
     fun save() {
         val sent = _state.value.draft ?: return
         val started = _state.value.saved ?: return
-        if (_state.value.saving) return
+        if (!_state.value.canSave) return
         saves++
         _state.update { it.copy(saving = true, actionError = null) }
         viewModelScope.launch {

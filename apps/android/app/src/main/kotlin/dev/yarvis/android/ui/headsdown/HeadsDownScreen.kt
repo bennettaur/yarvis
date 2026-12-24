@@ -54,6 +54,7 @@ import dev.yarvis.android.api.HeadsDownRun
 import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.ui.workspaces.openUrl
 import java.time.LocalTime
+import kotlinx.coroutines.launch
 
 /** The Heads down tab, laid out as the web's Heads down page. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -77,19 +78,18 @@ fun HeadsDownScreen(
     val links = remember(page.workspaceNames) { WorkspaceLinks(page.workspaceNames) { id, name -> openWorkspace(id, name) } }
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
-    LaunchedEffect(viewModel, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.follow() } }
-    LaunchedEffect(page.openUrl) {
-        page.openUrl?.let {
-            viewModel.urlOpened()
-            openUrl(context, it)
+    LaunchedEffect(viewModel, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            launch { viewModel.openUrls.collect { openUrl(context, it) } }
+            viewModel.follow()
         }
     }
 
     val showsMerge = alerts.isNotEmpty() || questions.any { it.id in reviews }
-    val armed = rememberArmed(
-        shown = questions.map { it.id to (it.id in reviews) } to alerts.map { it.first.id },
-        delayMs = if (showsMerge) MERGE_ARMING_MS else QUESTION_ARMING_MS,
-    )
+    val armingMs = if (showsMerge) MERGE_ARMING_MS else QUESTION_ARMING_MS
+    val cards = remember(page, questions, reviews, alerts) { cardsShown(page, questions, reviews, alerts) }
+    val armed = rememberArmed(cards, armingMs)
+    val streamsArmed = rememberArmed(remember(cards, page) { streamsShown(cards, page) }, armingMs)
     val listState = rememberLazyListState()
     val tabsIndex = 1 + (if (questions.isEmpty()) 0 else 1 + questions.size) + alerts.size
     LaunchedEffect(page.tab) {
@@ -104,6 +104,12 @@ fun HeadsDownScreen(
 
     Column(modifier.fillMaxSize().imePadding()) {
         ErrorText(page.loadError, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        page.actionErrors[ActionKey.ALLOW_TOOL]?.let { error ->
+            Row(Modifier.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ErrorText(error, Modifier.weight(1f))
+                TextButton(onClick = { viewModel.dropDraft(ActionKey.ALLOW_TOOL) }) { Text("Dismiss") }
+            }
+        }
         PullToRefreshBox(
             isRefreshing = page.refreshing && page.status != null,
             onRefresh = viewModel::refresh,
@@ -122,7 +128,7 @@ fun HeadsDownScreen(
                 }
                 stickyHeader(key = "tabs") { TabBar(page, viewModel::selectTab) }
                 when (page.tab) {
-                    HeadsDownTab.Overview -> overview(page, live, links, viewModel)
+                    HeadsDownTab.Overview -> overview(page, live, streamsArmed, links, viewModel)
                     HeadsDownTab.Conversation -> conversation(page, live, links, viewModel)
                     HeadsDownTab.Routines -> routines(page, viewModel)
                     HeadsDownTab.History -> passes(page, live, links, viewModel, limit = null)
@@ -138,7 +144,13 @@ fun HeadsDownScreen(
     }
 }
 
-private fun LazyListScope.overview(page: HeadsDownPage, live: State<LivePass?>, links: WorkspaceLinks, viewModel: HeadsDownViewModel) {
+private fun LazyListScope.overview(
+    page: HeadsDownPage,
+    live: State<LivePass?>,
+    streamsArmed: Boolean,
+    links: WorkspaceLinks,
+    viewModel: HeadsDownViewModel,
+) {
     if (page.autoApprovals.isNotEmpty()) {
         sectionItem("approved", "Approved on its own")
         items(page.autoApprovals, key = { "approved:${it.id}" }) { PageBox { AutoApprovalRow(it) } }
@@ -156,7 +168,7 @@ private fun LazyListScope.overview(page: HeadsDownPage, live: State<LivePass?>, 
             )
         }
     } else {
-        items(streams, key = { "stream:${it.id}" }) { PageBox { StreamCard(it, page, links, viewModel) } }
+        items(streams, key = { "stream:${it.id}" }) { PageBox { StreamCard(it, page, streamsArmed, links, viewModel) } }
     }
     passes(page, live, links, viewModel, limit = RECENT_PASSES)
     sectionItem("message", "Tell it something")

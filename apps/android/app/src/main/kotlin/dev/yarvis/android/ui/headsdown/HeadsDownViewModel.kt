@@ -27,8 +27,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -80,13 +83,12 @@ data class HeadsDownPage(
     val startStopTime: LocalTime? = null,
     /** The Add routine form while it is open. */
     val routineForm: RoutineForm? = null,
-    /** A PR to open in the browser, once. */
-    val openUrl: String? = null,
 )
 
 /** Names one control on the page, so its spinner, error and typed text stay its own. */
 object ActionKey {
     const val RUN = "run"
+    const val ALLOW_TOOL = "allow-tool"
     const val MESSAGE = "message"
     const val REPLY = "reply"
     const val ROUTINES = "routines"
@@ -115,6 +117,11 @@ class HeadsDownViewModel(
 
     /** The pass in flight. Apart from [state], since it changes with every streamed token. */
     val live: StateFlow<LivePass?> = _live.asStateFlow()
+
+    private val _openUrls = MutableSharedFlow<String>(extraBufferCapacity = 1)
+
+    /** PRs to open in the browser. One that arrives while the page is off screen is dropped, not opened later. */
+    val openUrls: SharedFlow<String> = _openUrls.asSharedFlow()
 
     /** The bell's items, which carry held merges and merge alerts. */
     val attentionState = attention.state
@@ -278,17 +285,29 @@ class HeadsDownViewModel(
         act(ActionKey.question(question.id)) {
             api.answerHeadsDown(question.id, denial(directions))
             settle(question)
-            _state.update { it.copy(openUrl = review.reviewUrl) }
+            review.reviewUrl?.let(_openUrls::tryEmit)
         }
     }
 
-    /** Lets heads-down mode call this approval's tool from now on, and approves this call. */
+    /**
+     * Approves this call, then lets heads-down mode make it unasked from now on.
+     * In that order, so a refused answer allows nothing. The card is gone by the
+     * second step, so its failure shows over the page.
+     */
     fun allowTool(question: HeadsDownQuestion) {
         val tool = allowableTool(question) ?: return
         act(ActionKey.question(question.id)) {
-            api.setHeadsDownToolAllowed(tool, true)
+            dropDraft(ActionKey.ALLOW_TOOL)
             api.answerHeadsDown(question.id, HeadsDownAnswer(choice = "approve"))
             settle(question)
+            try {
+                api.setHeadsDownToolAllowed(tool, true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val error = "The call was approved, but $tool still asks each time: ${e.message ?: "no answer from the server"}"
+                _state.update { it.copy(actionErrors = it.actionErrors + (ActionKey.ALLOW_TOOL to error)) }
+            }
         }
     }
 
@@ -306,8 +325,6 @@ class HeadsDownViewModel(
 
     /** Clears a merge alert from the bell. The merge itself doesn't wait on it. */
     fun acknowledgeMerge(item: AttentionItem) = act(ActionKey.merge(item.id)) { attention.dismissItem(item.id) }
-
-    fun urlOpened() = _state.update { it.copy(openUrl = null) }
 
     // ---- work streams and messages ----
 

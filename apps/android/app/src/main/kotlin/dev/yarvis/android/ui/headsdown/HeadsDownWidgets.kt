@@ -1,10 +1,8 @@
 package dev.yarvis.android.ui.headsdown
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -93,10 +91,11 @@ internal fun PassMarkdown(content: String, links: WorkspaceLinks) {
 
 private val PrettyJson = Json { prettyPrint = true }
 
-/** A tool call's arguments, as indented JSON in a box that scrolls when they are long. */
+/** A tool call's arguments, as indented JSON. */
 @Composable
 internal fun ArgumentsBlock(args: JsonElement) = CodeBlock(remember(args) { PrettyJson.encodeToString(JsonElement.serializer(), args) })
 
+/** Shows all of [text], wrapped, since the user may be approving it. */
 @Composable
 internal fun CodeBlock(text: String) {
     Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
@@ -104,11 +103,7 @@ internal fun CodeBlock(text: String) {
             text,
             style = MaterialTheme.typography.bodySmall,
             fontFamily = FontFamily.Monospace,
-            modifier = Modifier
-                .heightIn(max = 200.dp)
-                .verticalScroll(rememberScrollState())
-                .horizontalScroll(rememberScrollState())
-                .padding(8.dp),
+            modifier = Modifier.padding(8.dp),
         )
     }
 }
@@ -174,7 +169,7 @@ internal fun TimeDialog(title: String, initial: LocalTime, onPick: (LocalTime) -
     )
 }
 
-/** How long the cards that wait on an answer ignore taps after they change. The web's delays. */
+/** How long the cards and work streams ignore taps after they change. The web's delays. */
 internal const val QUESTION_ARMING_MS = 400L
 internal const val MERGE_ARMING_MS = 1_200L
 
@@ -185,10 +180,11 @@ internal const val MERGE_ARMING_MS = 1_200L
  */
 @Composable
 internal fun rememberArmed(shown: Any, delayMs: Long): Boolean {
-    var armedFor by remember { mutableStateOf<Any?>(null) }
-    LaunchedEffect(shown) {
+    // Kept per change, so going back to what was shown before waits again.
+    val armed = remember(shown) { mutableStateOf(false) }
+    LaunchedEffect(armed) {
         delay(delayMs)
-        armedFor = shown
+        armed.value = true
     }
-    return armedFor == shown
+    return armed.value
 }

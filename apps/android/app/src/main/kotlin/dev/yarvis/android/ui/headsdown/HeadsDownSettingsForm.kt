@@ -21,6 +21,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,24 +78,24 @@ internal fun HeadsDownSettingsForm(viewModel: HeadsDownSettingsViewModel) {
             )
             Note("Every pass follows this, on this machine only. It can't override asking you for approval.")
         }
-        PaceFields(draft, edit)
+        PaceFields(draft, viewModel)
         Column {
             SwitchRow("Limit passes per day", draft.maxPassesPerDay != null) { on ->
                 edit { it.copy(maxPassesPerDay = if (on) DEFAULT_DAILY_PASSES else null) }
             }
             draft.maxPassesPerDay?.let { limit ->
-                NumberField("Most passes in a day", limit, 1..DAY_MINUTES) { n -> edit { it.copy(maxPassesPerDay = n) } }
+                NumberField("Most passes in a day", limit, 1..DAY_MINUTES, viewModel) { n -> edit { it.copy(maxPassesPerDay = n) } }
             }
             Note("Once it is reached, no pass runs until midnight, even for a message or an answer.")
         }
         HorizontalDivider()
-        NightShiftFields(draft, edit)
+        NightShiftFields(draft, viewModel)
         HorizontalDivider()
         WorkingHoursFields(draft, viewModel)
         HorizontalDivider()
         AllowedTools(state, viewModel)
         ErrorText(state.actionError)
-        Button(enabled = !state.saving, onClick = viewModel::save) { Text("Save") }
+        Button(enabled = state.canSave, onClick = viewModel::save) { Text("Save") }
     }
 }
 
@@ -158,34 +159,40 @@ private fun Dropdown(description: String, label: String, items: @Composable (clo
 }
 
 @Composable
-private fun PaceFields(draft: HeadsDownConfig, edit: Edit) {
+private fun PaceFields(draft: HeadsDownConfig, viewModel: HeadsDownSettingsViewModel) {
+    val edit = viewModel::edit
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        NumberField("Shortest sleep between passes (min)", draft.minSleepMinutes, 1..DAY_MINUTES) { n -> edit { it.copy(minSleepMinutes = n) } }
-        NumberField("Longest sleep (min)", draft.maxSleepMinutes, 1..DAY_MINUTES) { n -> edit { it.copy(maxSleepMinutes = n) } }
-        NumberField("Sleep when there's little to do (min)", draft.idleSleepMinutes, 1..DAY_MINUTES) { n -> edit { it.copy(idleSleepMinutes = n) } }
-        NumberField("You count as away after (min)", draft.userAwayAfterMinutes, 1..WEEK_MINUTES) { n -> edit { it.copy(userAwayAfterMinutes = n) } }
-        NumberField("Longest a pass may run (min, up to 240)", draft.passTimeoutMinutes, 1..240) { n -> edit { it.copy(passTimeoutMinutes = n) } }
-        NumberField("Routines per pass (0 for none)", draft.maxRoutinesPerPass, 0..10) { n -> edit { it.copy(maxRoutinesPerPass = n) } }
-        NumberField("Watch production after a ship's deploy (min, 0 for no minimum)", draft.shipMonitorWindowMinutes, 0..DAY_MINUTES) { n ->
+        NumberField("Shortest sleep between passes (min)", draft.minSleepMinutes, 1..DAY_MINUTES, viewModel) { n -> edit { it.copy(minSleepMinutes = n) } }
+        NumberField("Longest sleep (min)", draft.maxSleepMinutes, 1..DAY_MINUTES, viewModel) { n -> edit { it.copy(maxSleepMinutes = n) } }
+        NumberField("Sleep when there's little to do (min)", draft.idleSleepMinutes, 1..DAY_MINUTES, viewModel) { n -> edit { it.copy(idleSleepMinutes = n) } }
+        NumberField("You count as away after (min)", draft.userAwayAfterMinutes, 1..WEEK_MINUTES, viewModel) { n -> edit { it.copy(userAwayAfterMinutes = n) } }
+        NumberField("Longest a pass may run (min, up to 240)", draft.passTimeoutMinutes, 1..240, viewModel) { n -> edit { it.copy(passTimeoutMinutes = n) } }
+        NumberField("Routines per pass (0 for none)", draft.maxRoutinesPerPass, 0..10, viewModel) { n -> edit { it.copy(maxRoutinesPerPass = n) } }
+        NumberField("Watch production after a ship's deploy (min, 0 for no minimum)", draft.shipMonitorWindowMinutes, 0..DAY_MINUTES, viewModel) { n ->
             edit { it.copy(shipMonitorWindowMinutes = n) }
         }
-        NumberField("Check production every (min, 5 to 240)", draft.shipCheckEveryMinutes, 5..240) { n -> edit { it.copy(shipCheckEveryMinutes = n) } }
+        NumberField("Check production every (min, 5 to 240)", draft.shipCheckEveryMinutes, 5..240, viewModel) { n -> edit { it.copy(shipCheckEveryMinutes = n) } }
     }
 }
 
-/** Keeps the last number in [range]. Anything else shows as an error, and goes back to it when the field loses focus. */
+/** Keeps the last number in [range]. Anything else shows as an error, holds Save back, and goes back to it when the field loses focus. */
 @Composable
-private fun NumberField(label: String, value: Int, range: IntRange, onChange: (Int) -> Unit) {
+private fun NumberField(label: String, value: Int, range: IntRange, viewModel: HeadsDownSettingsViewModel, onChange: (Int) -> Unit) {
     var text by remember(value) { mutableStateOf("$value") }
+    val invalid = parseInRange(text, range) == null
+    DisposableEffect(invalid) {
+        viewModel.setFieldInvalid(label, invalid)
+        onDispose { viewModel.setFieldInvalid(label, false) }
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(label, modifier = Modifier.weight(1f))
         OutlinedTextField(
             value = text,
             onValueChange = { typed ->
                 text = typed
-                typed.toIntOrNull()?.takeIf { it in range }?.let(onChange)
+                parseInRange(typed, range)?.let(onChange)
             },
-            isError = text.toIntOrNull()?.let { it in range } != true,
+            isError = invalid,
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier
@@ -197,7 +204,8 @@ private fun NumberField(label: String, value: Int, range: IntRange, onChange: (I
 }
 
 @Composable
-private fun NightShiftFields(draft: HeadsDownConfig, edit: Edit) {
+private fun NightShiftFields(draft: HeadsDownConfig, viewModel: HeadsDownSettingsViewModel) {
+    val edit = viewModel::edit
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SwitchRow("Night shift", draft.nightShift != null) { on -> edit { it.copy(nightShift = if (on) DEFAULT_NIGHT_SHIFT else null) } }
         val night = draft.nightShift ?: return@Column
@@ -207,7 +215,7 @@ private fun NightShiftFields(draft: HeadsDownConfig, edit: Edit) {
             onStart = { time -> edit { it.copy(nightShift = it.nightShift?.copy(start = time)) } },
             onEnd = { time -> edit { it.copy(nightShift = it.nightShift?.copy(end = time)) } },
         )
-        NumberField("Shortest sleep at night (min)", draft.nightShiftMinSleepMinutes, 1..DAY_MINUTES) { n ->
+        NumberField("Shortest sleep at night (min)", draft.nightShiftMinSleepMinutes, 1..DAY_MINUTES, viewModel) { n ->
             edit { it.copy(nightShiftMinSleepMinutes = n) }
         }
         Note("Every day. Passes are further apart, and a routine can slow down or skip these hours with nightShift in its file.")
