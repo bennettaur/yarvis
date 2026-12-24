@@ -118,9 +118,12 @@ const safe = (text: string, max: number) => clip(redactSecrets(text), max);
 
 const KEY_START = "-----BEGIN PRIVATE KEY-----";
 
+const keyMarkers = (text: string) =>
+  text.match(/-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/g) ?? [];
+
 /** Whether a private key starts in `text` and hasn't ended by the end of it. */
 function endsInsideKey(text: string): boolean {
-  const markers = text.match(/-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/g) ?? [];
+  const markers = keyMarkers(text);
   return markers[markers.length - 1]?.startsWith("-----BEGIN") ?? false;
 }
 
@@ -138,6 +141,15 @@ function safeParts(parts: { text: string; max: number }[]): string[] {
   });
 }
 
+/**
+ * The log lines, with a BEGIN put back when they open inside a private key. The
+ * report holds only the newest lines, so a key's BEGIN can be older than them.
+ */
+function withKeyStart(logLines: string[]): string[] {
+  const opensInsideKey = keyMarkers(logLines.join("\n"))[0]?.startsWith("-----END");
+  return opensInsideKey ? [KEY_START + logLines[0], ...logLines.slice(1)] : logLines;
+}
+
 /** The issue's title and Markdown body, redacted. */
 export function buildErrorReport(input: ErrorReportInput): { title: string; body: string } {
   const firstLine = input.error.message.split("\n")[0].trim() || "Unknown error";
@@ -146,7 +158,7 @@ export function buildErrorReport(input: ErrorReportInput): { title: string; body
   const [message, detail, ...log] = safeParts([
     { text: input.error.message, max: MESSAGE_CHARS },
     { text: input.error.detail ?? "", max: DETAIL_CHARS },
-    ...input.logLines.map((text) => ({ text, max: LOG_LINE_CHARS })),
+    ...withKeyStart(input.logLines).map((text) => ({ text, max: LOG_LINE_CHARS })),
   ]);
 
   const sections = [

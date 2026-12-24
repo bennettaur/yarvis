@@ -166,6 +166,18 @@ describe("buildErrorReport", () => {
     expect(body).toContain("[redacted private key] after\nnext line");
   });
 
+  it("removes a private key whose start is older than the log lines", () => {
+    const { body } = buildErrorReport({
+      ...base,
+      error: { message: "kept message", detail: "kept detail" },
+      logLines: ["MIIEpA", "-----END PRIVATE KEY----- after", "next line"],
+    });
+    expect(body).not.toContain("MIIEpA");
+    expect(body).toContain("[redacted private key] after\nnext line");
+    expect(body).toContain("kept message");
+    expect(body).toContain("kept detail");
+  });
+
   it("removes a private key cut off in the message or running into the log", () => {
     const { title, body } = buildErrorReport({
       ...base,

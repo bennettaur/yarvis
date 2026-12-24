@@ -94,6 +94,16 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         #expect(report.body.contains("[redacted private key] after\nnext line"))
     }
 
+    @Test func removesAPrivateKeyWhoseStartIsOlderThanTheLogLines() {
+        let report = ErrorReport.build(view: "Chat", message: "kept message", detail: "kept detail",
+                                       appVersion: "0.1.0", os: "macOS",
+                                       logLines: ["MIIEpA", "-----END PRIVATE KEY----- after", "next line"])
+        #expect(!report.body.contains("MIIEpA"))
+        for part in ["[redacted private key] after\nnext line", "kept message", "kept detail"] {
+            #expect(report.body.contains(part))
+        }
+    }
+
     @Test func removesAPrivateKeyCutOffInTheMessageOrRunningIntoTheLog() {
         let report = ErrorReport.build(view: "Chat", message: "bad key -----BEGIN PRIVATE KEY-----MIIEpA",
                                        detail: "IBAAKC", appVersion: "0.1.0", os: "macOS", logLines: ["AQEAxy"])

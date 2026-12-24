@@ -70,7 +70,7 @@ public enum ErrorReport {
         let title = safe("Error report: \(firstLine.isEmpty ? "Unknown error" : firstLine)", titleChars)
 
         let parts = safeParts([(message, messageChars), (detail ?? "", detailChars)]
-            + logLines.map { ($0, logLineChars) })
+            + withKeyStart(logLines).map { ($0, logLineChars) })
 
         var lines = [
             "## What happened", "",
@@ -109,7 +109,7 @@ public enum ErrorReport {
     private static func safeParts(_ parts: [(text: String, max: Int)]) -> [String] {
         var insideKey = false
         return parts.map { text, max in
-            let whole = insideKey ? "-----BEGIN PRIVATE KEY-----" + text : text
+            let whole = insideKey ? keyStart + text : text
             insideKey = endsInsideKey(whole)
             return safe(whole, max)
         }
@@ -117,7 +117,22 @@ public enum ErrorReport {
 
     /// Whether a private key starts in `text` and hasn't ended by the end of it.
     private static func endsInsideKey(_ text: String) -> Bool {
-        text.matches(of: /-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/).last?.output.hasPrefix("-----BEGIN") ?? false
+        keyMarkers(text).last?.hasPrefix("-----BEGIN") ?? false
+    }
+
+    /// The log lines, with a BEGIN put back when they open inside a private key.
+    /// The report holds only the newest lines, so a key's BEGIN can be older than them.
+    private static func withKeyStart(_ logLines: [String]) -> [String] {
+        guard let first = logLines.first,
+              keyMarkers(logLines.joined(separator: "\n")).first?.hasPrefix("-----END") == true
+        else { return logLines }
+        return [keyStart + first] + logLines.dropFirst()
+    }
+
+    private static let keyStart = "-----BEGIN PRIVATE KEY-----"
+
+    private static func keyMarkers(_ text: String) -> [Substring] {
+        text.matches(of: /-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/).map(\.output)
     }
 
     private static func clip(_ text: String, _ max: Int) -> String {
