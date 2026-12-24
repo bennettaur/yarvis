@@ -455,6 +455,7 @@ async fn returns_the_items_fields_in_camel_case() {
         "updatedAt",
         "readAt",
         "resolvedAt",
+        "quiet",
     ];
     want.sort_unstable();
     assert_eq!(keys, want);
@@ -542,13 +543,13 @@ async fn answers_503_while_the_database_is_down() {
 
 // ---- the stream and its bridge ----
 
-struct Stream {
+pub struct Stream {
     body: BodyDataStream,
     buffer: String,
 }
 
 impl Stream {
-    async fn open(api: &Api) -> Self {
+    pub async fn open(api: &Api) -> Self {
         Self::open_as(api, &api.token).await
     }
 
@@ -572,7 +573,7 @@ impl Stream {
     }
 
     /// The next frame's `data`, parsed.
-    async fn next(&mut self) -> Value {
+    pub async fn next(&mut self) -> Value {
         self.next_or_end().await.expect("the stream ended")
     }
 

@@ -80,41 +80,41 @@ describe("loadState order", () => {
 
 describe("stateAfterCloseTab", () => {
   it("drops the tab and its focus entry", () => {
-    const next = stateAfterCloseTab(withTabs(2), "t1", "none", null);
+    const next = stateAfterCloseTab(withTabs(2), "t1", "none", []);
     expect(next.tabs.map((t) => t.id)).toEqual(["t0"]);
     expect(next.focused.t1).toBeUndefined();
   });
 
   it("keeps the saved strip order", () => {
     const prev = { ...withTabs(2), order: ["t1", "pinned:a", "t0"] };
-    expect(stateAfterCloseTab(prev, "t0", "none", null).order).toEqual(prev.order);
+    expect(stateAfterCloseTab(prev, "t0", "none", []).order).toEqual(prev.order);
   });
 
   it("moves the selection off a closed active tab", () => {
-    const next = stateAfterCloseTab(withTabs(2), "t0", "none", null);
+    const next = stateAfterCloseTab(withTabs(2), "t0", "none", []);
     expect(next.activeTabId).toBe("t1");
   });
 
   it("leaves the selection alone when a background tab closes", () => {
-    const next = stateAfterCloseTab(withTabs(2), "t1", "none", null);
+    const next = stateAfterCloseTab(withTabs(2), "t1", "none", []);
     expect(next.activeTabId).toBe("t0");
   });
 
   it('reopens a shell when the last tab closes, for "terminal"', () => {
-    const next = stateAfterCloseTab(withTabs(1), "t0", "terminal", null);
+    const next = stateAfterCloseTab(withTabs(1), "t0", "terminal", []);
     expect(next.tabs).toHaveLength(1);
   });
 
   it('leaves the surface empty when the last tab closes, for "none"', () => {
     // The bug this guards: respawning here made the extra terminal tab
     // unclosable — closing it just produced another one.
-    const next = stateAfterCloseTab(withTabs(1), "t0", "none", "agent");
+    const next = stateAfterCloseTab(withTabs(1), "t0", "none", [pinnedTabId("agent")]);
     expect(next.tabs).toHaveLength(0);
     expect(next.activeTabId).toBe(pinnedTabId("agent"));
   });
 
   it("leaves nothing selected when the last tab closes with no pinned tab", () => {
-    const next = stateAfterCloseTab(withTabs(1), "t0", "none", null);
+    const next = stateAfterCloseTab(withTabs(1), "t0", "none", []);
     expect(next.tabs).toHaveLength(0);
     expect(next.activeTabId).toBe("");
   });

@@ -105,6 +105,9 @@ impl Tool for RecordsBrowserRead {
                 self.web.no_browser_to_read();
                 return Ok(output);
             }
+            self.reads
+                .has_read_browser_page
+                .store(true, Ordering::Relaxed);
             if self.web.is_research() {
                 // A research run's report quotes these pages, so its caller
                 // has to treat it like any other page.
@@ -1066,6 +1069,31 @@ mod tests {
             let family = build(BrowserBridge::default());
             let out = run(&family, "list_browser_tabs", json!({})).await;
             assert!(str_of(&out, "error").contains("No browser is connected"));
+        }
+
+        #[tokio::test]
+        async fn notes_a_page_was_read_only_when_a_browser_answered() {
+            let bridge = BrowserBridge::default();
+            let mut family = build(bridge.clone());
+            let reads = Arc::new(UntrustedReads::default());
+            for tool in &mut family.tools {
+                tool.tool = Arc::new(RecordsBrowserRead {
+                    inner: tool.tool.clone(),
+                    web: Arc::default(),
+                    reads: reads.clone(),
+                });
+            }
+            let noted = || reads.has_read_browser_page.load(Ordering::Relaxed);
+            run(&family, "list_browser_tabs", json!({})).await;
+            assert!(!noted());
+
+            let answered = recording(&bridge, 1, ok(json!([])));
+            while bridge.profiles().is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            run(&family, "list_browser_tabs", json!({})).await;
+            answered.await.unwrap();
+            assert!(noted());
         }
 
         #[tokio::test]

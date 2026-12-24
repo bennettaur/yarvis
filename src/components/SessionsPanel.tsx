@@ -12,10 +12,11 @@ import {
 } from "../lib/cc";
 import { ccSessionRows, ccSessionTitle } from "../lib/ccSessions";
 import LoadingIndicator from "./LoadingIndicator";
+import LiveSessionsList from "./workspaces/LiveSessionsList";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-type View = "sessions" | "plans";
+type View = "live" | "sessions" | "plans";
 
 export default function SessionsPanel() {
   const [view, setView] = useState<View>("sessions");
@@ -127,9 +128,12 @@ export default function SessionsPanel() {
   return (
     <div className="space-y-4">
       <div className="flex gap-1">
+        {tab("live", "Live")}
         {tab("sessions", "Sessions")}
         {tab("plans", "Plans")}
       </div>
+
+      {view === "live" && <LiveSessionsList />}
 
       {view === "sessions" && (
         <div className="space-y-3">

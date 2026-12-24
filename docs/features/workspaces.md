@@ -452,6 +452,10 @@ Workspace tabs are terminals, so everything in [Terminals](terminals.md)
 applies, including splits. A workspace's tabs can also hold diffs, the file
 editor, setup logs, and the **Run** pane for a repo's run script.
 
+To keep a file or diff open beside the agent, drag its tab over the content
+area. See [Two tabs at once](terminals.md#two-tabs-at-once). Each workspace
+remembers its own split.
+
 ### Remote Control
 
 Remote Control lets you pick up a Claude Code session from claude.ai/code or
@@ -537,6 +541,45 @@ and that read updates the badges too.
 
 A workspace with something waiting on you is also marked in the list. See
 [The attention bell](#the-attention-bell).
+
+### Linking work
+
+**Link work** in a workspace's header attaches an open task, a GitHub issue
+from one of its repos, or a JIRA ticket by key or URL.
+
+**New ticket** writes one for work that started without a ticket:
+
+1. Pick the repo. The ticket goes where that repo's
+   [Tickets go to](issues-and-tasks.md#which-tracker-a-repo-uses) setting says:
+   GitHub issues, JIRA or Azure Boards. With nothing set, a repo on GitHub uses
+   its own issues.
+2. Press **Draft ticket**. A model writes a title and description from the
+   workspace's brief, that repo's commit messages and list of changed files,
+   and a recap of the Claude Code session if there is one. In a workspace with
+   several repos it gets only the chosen repo's commit messages and list of
+   changed files. It isn't given the code itself.
+3. Edit the draft. You can also skip the draft and write it yourself.
+4. Press **File ticket**. Nothing is filed before that. The new ticket is linked
+   to the workspace.
+
+Yarvis warns you when the ticket goes to a public GitHub repo, or when it can't
+tell. Secrets Yarvis stores, and text that looks like a key or token, are masked
+before the model sees them. A ticket that holds a stored secret or a common token
+format, such as a GitHub or AWS key, is refused. Neither check catches
+everything, so read the draft first.
+
+The brief and the recap cover every repo in a workspace. They are left out when
+there are several, so a ticket in a public repo can't pick up a private repo's
+work from them. The same goes for a workspace the factory opened to build a plan
+you shaped, since each repo's build shares the whole plan.
+
+If the ticket is filed but can't be linked, the dialog shows the ticket and a
+**Try linking again** button, which doesn't file it a second time. If the tracker
+stops answering partway through, look there for the ticket before you file again:
+Yarvis can't tell whether it was created.
+
+The `ticket-drafter` specialist writes the draft, on your medium complexity
+model. See [The assistant](assistant.md) for how to change a specialist.
 
 ### Linking a pull request
 
@@ -1160,6 +1203,44 @@ window is in front, so it can lag a few seconds behind the agent.
 Archived workspaces are hidden from the list. **Show archived** brings them
 back.
 
+### What each session is doing
+
+Under the workspace's name, a line for each running Claude Code session sums
+up what it is doing. That covers the agent tab and any session you started in a
+terminal tab. Click it to see:
+
+- **Kind of work**: research, coding, testing, shell, planning, reviewing,
+  delegating, thinking or idle. It is the most common kind among the last six
+  tool calls of the turn, and *thinking* until there is one. A subagent's comes
+  from its type until its first call, so an Explore agent starts as *research*.
+  A session waiting on a permission prompt says so instead.
+- **Last action**: the last tool it called and a short label, such as
+  `Edit main.rs` or `Bash cargo`. Search text and command arguments are left
+  out.
+- **Model** and **context use**: how many tokens the last reply was given, and
+  what share of the model's window that is.
+- **Subagents** that are running, each with its own kind of work, last action
+  and model. One that has done nothing for 30 minutes is left out.
+
+To see every session at once, open the **Sessions** tab and pick **Live**.
+Clicking a workspace's name there opens that session's terminal.
+
+A detail Claude Code hasn't reported is left out rather than guessed. The
+window's size and each subagent's model need Claude Code 2.1.345 or later, and
+without the size only the token count shows. After a compaction the context use
+is blank until the next reply.
+
+If you interrupt a turn with Esc, the session looks busy until Claude Code says
+it is waiting for you, which takes about a minute. It can take longer while a
+background subagent is still running. A container build's session may not be
+listed, and shows no context use, since its process and transcript are inside
+the container. In a workspace set up by an older Yarvis, a subagent shows from
+its first tool call rather than from its start, and a turn that ends on an API
+error looks busy in the same way.
+
+Yarvis keeps only these details, in memory, until the session ends. They are gone when it
+restarts and come back with the session's next action.
+
 ## Revert investigations
 
 When a PR you wrote, or one a Yarvis workspace opened, is reverted, Yarvis
@@ -1296,6 +1377,10 @@ points at, if anything.
   Yarvis forward and opens the item, as clicking its row in the bell would.
   If it was answered or dismissed in the meantime, the click still takes you
   to where it came from.
+- **Quiet when it can wait.** The decision model can judge whether a new item is
+  worth a notification, if you turn that on. It is off by default, and a quieted
+  item still shows in the bar and counts on the bell. See
+  [Uses you can try first](assistant.md#uses-you-can-try-first).
 - **Marked where it happened.** A workspace with something pending is marked in
   the workspace list, and its tab is marked in the tab strip.
 - **Notifications you can click (Mac app).** In the native Mac app, clicking an

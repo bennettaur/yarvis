@@ -10,7 +10,7 @@ use axum::routing::{get, post, put};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
-use yarvis_forge::azure_boards::{AzureBoardsClient, BoardsFieldUpdate};
+use yarvis_forge::azure_boards::{AzureBoardsClient, BoardsFieldUpdate, NewWorkItem};
 
 use super::service::{BoardsStartWorkOptions, apply_boards_start_work_side_effects};
 use super::validation::{is_project_name, parse_tag_list, parse_work_item_id};
@@ -23,6 +23,7 @@ use crate::features::issues::routes::{StartWorkReceipt, len16, length_within};
 use crate::features::issues::service::{
     IssuePromptInput, UpsertLinkInput, build_issue_prompt, upsert_link,
 };
+use crate::features::issues::types::IssueSummary;
 use crate::features::workspaces::service::{
     CreateWorkspaceInput, create_workspace, start_kick_off,
 };
@@ -48,7 +49,7 @@ pub fn router() -> Router<AppState> {
 }
 
 /// The database and a Boards client, or the answer naming what's missing.
-async fn boards(state: &AppState) -> Result<(PgPool, AzureBoardsClient), Failure> {
+pub(crate) async fn boards(state: &AppState) -> Result<(PgPool, AzureBoardsClient), Failure> {
     let db = state.db.pool()?.clone();
     let client = TrackerCredentials::read(state)
         .await?
@@ -69,6 +70,35 @@ fn upstream(e: impl std::fmt::Display) -> Failure {
 /// The id goes into the API path, so only plain digits in range are accepted.
 fn work_item_id(raw: &str) -> Result<i64, Failure> {
     parse_work_item_id(raw).ok_or_else(|| Failure::bad_request("invalid work item id"))
+}
+
+/// Files a work item and records that it was. The caller has checked the
+/// project name and the item's fields.
+pub(crate) async fn create_item(
+    db: &PgPool,
+    client: &AzureBoardsClient,
+    project: &str,
+    item_type: &str,
+    item: &NewWorkItem,
+) -> Result<IssueSummary, Failure> {
+    let created = client
+        .create_work_item(project, item_type, item)
+        .await
+        .map_err(upstream)?;
+    emit_event(
+        db,
+        NewEvent {
+            source: Some("azure_boards"),
+            payload: Some(json!({
+                "id": created.external_id.parse::<i64>().ok(),
+                "project": project,
+                "type": item_type,
+            })),
+            ..NewEvent::new(EventType::AzureBoardsItemCreated)
+        },
+    )
+    .await;
+    Ok(created)
 }
 
 fn updated_event(payload: serde_json::Value) -> NewEvent<'static> {

@@ -1,9 +1,9 @@
 //! The browser bridge's endpoints, mounted at `/browser` outside the device
 //! token wall. Like attention ingest, they authenticate with their own scoped
 //! token, so the extension's host reaches these routes without a device
-//! token. With the side panel's chat mounted, that token also runs agent
-//! turns and reads recent chats from every surface, since the panel picks
-//! from them.
+//! token. The same host posts the browsing history (`history`). With the side
+//! panel's chat mounted, that token also runs agent turns and reads recent
+//! chats from every surface, since the panel picks from them.
 
 use axum::Json;
 use axum::body::Body;
@@ -29,6 +29,7 @@ pub fn router() -> axum::Router<AppState> {
         .route("/ping", get(ping))
         .route("/next", get(next))
         .route("/result", post(result))
+        .route("/history", post(super::history::record_route))
 }
 
 /// Proof the request is addressed to this machine's loopback and carries the
@@ -85,7 +86,7 @@ async fn ping(_: BrowserToken) -> StatusCode {
 
 /// Control, format and private-use characters, which a profile name typed in
 /// the extension never needs and a model would read back.
-fn is_hidden(c: char) -> bool {
+pub(super) fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(c,
             '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{180E}'
@@ -98,7 +99,7 @@ fn is_hidden(c: char) -> bool {
 /// How a Chrome profile identifies itself. The name is what the user typed
 /// in the extension and what a model passes back, so it is kept short and
 /// printable, the same cleaning `extension/profile.js` applies when it is saved.
-fn parse_profile(id: Option<&str>, name: Option<&str>) -> Option<BrowserProfile> {
+pub(super) fn parse_profile(id: Option<&str>, name: Option<&str>) -> Option<BrowserProfile> {
     let id = id.filter(|id| {
         (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })?;

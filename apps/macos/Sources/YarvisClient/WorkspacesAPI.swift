@@ -92,6 +92,37 @@ extension YarvisClient {
         ]))
     }
 
+    /// Where each of the workspace's repos files its tickets.
+    public func workspaceTicketTargets(id: String) async throws -> [TicketTarget] {
+        try await get([TicketTarget].self, Self.workspacePath(id, "/ticket-targets"))
+    }
+
+    /// Has a model draft a ticket for a repo's work. Files nothing.
+    public func draftWorkspaceTicket(id: String, repo workspaceRepoId: String) async throws -> TicketDraft {
+        var req = try request("POST", Self.workspacePath(id, "/ticket-draft"),
+                              body: .object(["workspaceRepoId": .string(workspaceRepoId)]))
+        // Two model calls, each allowed two minutes by the server.
+        req.timeoutInterval = 5 * 60
+        let (data, res) = try await session.data(for: req, delegate: SameOriginRedirects(origin: baseURL))
+        try checkAuthed(data, res)
+        return try Self.decode(TicketDraft.self, data)
+    }
+
+    /// Files a ticket and links it to the workspace. `requestId` is one per
+    /// ticket, sent again on a retry so the server doesn't file it twice.
+    public func fileWorkspaceTicket(id: String, requestId: String, target: TicketTarget, type: String,
+                                    title: String, body: String) async throws -> FiledTicket {
+        try await post(FiledTicket.self, Self.workspacePath(id, "/ticket"), body: .object([
+            "requestId": .string(requestId),
+            "workspaceRepoId": .string(target.workspaceRepoId),
+            "provider": target.provider.map(JSONValue.string) ?? .null,
+            "destination": target.destination.map(JSONValue.string) ?? .null,
+            "issueType": target.needsType ? .string(type) : .null,
+            "title": .string(title),
+            "body": .string(body),
+        ]))
+    }
+
     public func unlinkWorkspaceTask(id: String, taskId: String) async throws {
         try await send("DELETE", Self.workspacePath(id, "/tasks/\(encodePathSegment(taskId))"))
     }
