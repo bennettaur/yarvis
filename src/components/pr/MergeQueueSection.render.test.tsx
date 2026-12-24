@@ -13,6 +13,7 @@ interface SentRequest {
 
 const sent: SentRequest[] = [];
 let mergeReply: unknown = null;
+let holdMerge: Promise<void> | null = null;
 
 const HEAD_1 = "1".repeat(40);
 const HEAD_2 = "2".repeat(40);
@@ -60,7 +61,9 @@ const queue = {
 stubSidecarApi({
   sidecarFetch: async (path: string, init: RequestInit = {}) => {
     sent.push({ path, body: init.body ? JSON.parse(String(init.body)) : null });
-    const body = path === "/api/github/merge-queue/merge" ? mergeReply : queue;
+    const merge = path === "/api/github/merge-queue/merge";
+    if (merge && holdMerge) await holdMerge;
+    const body = merge ? mergeReply : queue;
     return new Response(JSON.stringify(body), { status: 200 });
   },
 });
@@ -73,6 +76,7 @@ beforeEach(() => {
   sent.length = 0;
   opened.length = 0;
   mergedCalls = 0;
+  holdMerge = null;
   clearResourceCache();
 });
 
@@ -154,6 +158,30 @@ describe("MergeQueueSection", () => {
     button(host, "Merge")?.click();
     await waitFor(() => (host.textContent ?? "").includes("Nothing merged."), "the result");
     expect(merges()).toBe(1);
+  });
+
+  it("keeps a run going when the section is left, and reports it on return", async () => {
+    mergeReply = { merged: [{ owner: "o", repo: "r", number: 1 }], stopped: null };
+    let release = () => {};
+    holdMerge = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = await mount();
+    button(first, "Merge all 2")?.click();
+    await waitFor(() => button(first, "Merge")?.disabled === false, "the confirmation");
+    button(first, "Merge")?.click();
+    await waitFor(() => button(first, "Merging…") !== undefined, "the run");
+    unmount();
+
+    const second = await mount();
+    expect(button(second, "Merging…")?.disabled).toBe(true);
+    release();
+    await waitFor(() => (second.textContent ?? "").includes("Merged #1."), "the result");
+    expect(button(second, "Merge all 2")?.disabled).toBe(false);
+    unmount();
+
+    // The result has been seen, so it isn't shown again.
+    expect((await mount()).textContent).not.toContain("Merged #1.");
   });
 
   it("opens a PR from its row", async () => {

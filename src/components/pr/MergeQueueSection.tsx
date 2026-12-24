@@ -1,6 +1,12 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { prsListPrefix } from "../../lib/pr/cacheKeys";
 import { ghMergeQueue, ghMergeQueued } from "../../lib/pr/github";
+import {
+  dismissMergeResult,
+  finishMergeRun,
+  startMergeRun,
+  useMergeRun,
+} from "../../lib/pr/mergeRun";
 import { refDisplayRepo, refNumber } from "../../lib/pr/ref";
 import type { MergeMethod, MergeQueueEntry, PrSummary, QueueMergeResult } from "../../lib/pr/types";
 import { PROVIDER_FRESHNESS, useCachedResource } from "../../lib/resourceCache";
@@ -64,9 +70,8 @@ export default function MergeQueueSection({
   const queue = useCachedResource(MERGE_QUEUE_KEY, ghMergeQueue, PROVIDER_FRESHNESS);
   const [confirming, setConfirming] = useState(false);
   const armed = useArmed(confirming ? "confirm" : null, ARMING_MS);
-  const [merging, setMerging] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [mergeError, setMergeError] = useState<string | null>(null);
+  const { merging, message, error: mergeError } = useMergeRun();
+  useEffect(() => dismissMergeResult, []);
 
   const entries = queue.data?.entries;
   const ready = useMemo(() => (entries ?? []).filter((e) => e.ready), [entries]);
@@ -75,17 +80,14 @@ export default function MergeQueueSection({
   const { refresh } = queue;
   const mergeAll = useCallback(async () => {
     setConfirming(false);
-    setMerging(true);
-    setMessage(null);
-    setMergeError(null);
+    if (!startMergeRun()) return;
     try {
       const result = await ghMergeQueued(ready);
-      setMessage(resultMessage(result));
+      finishMergeRun({ message: resultMessage(result) });
       if (result.merged.length > 0) onMerged?.();
     } catch (e) {
-      setMergeError(e instanceof Error ? e.message : String(e));
+      finishMergeRun({ error: e instanceof Error ? e.message : String(e) });
     } finally {
-      setMerging(false);
       await refresh();
     }
   }, [ready, onMerged, refresh]);
