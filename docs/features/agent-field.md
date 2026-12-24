@@ -94,8 +94,12 @@ restarted. Claude Code sessions outside a Yarvis workspace don't appear.
 
 Each hook hands its input to Yarvis on your machine, which keeps only the
 tool's name and a short label: a file's name, a command's program (not its
-arguments), or a URL's host. Values that look like secrets are masked.
-Nothing is stored: an event nobody is watching is dropped.
+arguments), or a URL's host. For a tool with none of those, it is the start of
+its search text or description. Values that look like secrets are masked.
+The events aren't stored: one nobody is watching is dropped. Yarvis keeps only
+each session's current state in memory (its last action without any search
+text, model, context window size and running subagents), for
+[what each session is doing](workspaces.md#what-each-session-is-doing).
 
 Each Yarvis window shows its own activity. With a second instance running
 (`bun run dev:instance`), a scheduled job shows on whichever instance ran it.

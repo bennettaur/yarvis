@@ -758,8 +758,9 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       attention/     attention stream: hook ingest, SSE, clearing, held
                      permission prompts
       questions/     questions agents ask over MCP, and their answers
-      activity/      live agent activity for the Agent Field page: the hub, the
-                     Claude Code hook ingest and the SSE stream
+      activity/      live agent activity: the Claude Code hook ingest, the
+                     Agent Field page's hub and SSE stream, and what each
+                     session is doing
       channel/       the channel to a workspace's agent session, and its relay
                      (`yarvis-server channel-relay`)
       browser/       the browser tools, the side panel's chat and tab

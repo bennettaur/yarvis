@@ -84,7 +84,8 @@ Native:
   liveness reads are numbered (`WorkspaceAgentState.beginProbe`) so only the newest answer, never a
   failed or overtaken one, can auto-start the agent. The agent activity
   indicator reads `/api/workspaces/agent-activity` every 5 seconds while the
-  page is visible, as the web does.
+  page is visible, as the web does, and the header's session details
+  (`WorkspaceSessions`) read `/api/workspaces/live-sessions` beside it.
 - Tasks: the open and recently done tasks of the user, Yarvis or both
   (`/api/tasks`, one read per owner and status), grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
@@ -180,7 +181,8 @@ Native:
   (`canRunJobNow`), and switching away from an edited draft asks first
   (`jobDraftIsDirty`, against what the editor opened with). The list's
   search (`filterJobs`) is client-side.
-- Sessions: the read-only `/api/cc` routes, projects and their sessions,
+- Sessions: Live polls `/api/workspaces/live-sessions` every 5 seconds
+  while it is open. The rest is the read-only `/api/cc` routes, projects and their sessions,
   a session's transcript, and the plans. Rows are keyed by session id
   (`ccSessionRows`, which also does the client-side search), so a reload
   that adds a session doesn't shift the rows below it.

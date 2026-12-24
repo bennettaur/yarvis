@@ -1203,6 +1203,44 @@ window is in front, so it can lag a few seconds behind the agent.
 Archived workspaces are hidden from the list. **Show archived** brings them
 back.
 
+### What each session is doing
+
+Under the workspace's name, a line for each running Claude Code session sums
+up what it is doing. That covers the agent tab and any session you started in a
+terminal tab. Click it to see:
+
+- **Kind of work**: research, coding, testing, shell, planning, reviewing,
+  delegating, thinking or idle. It is the most common kind among the last six
+  tool calls of the turn, and *thinking* until there is one. A subagent's comes
+  from its type until its first call, so an Explore agent starts as *research*.
+  A session waiting on a permission prompt says so instead.
+- **Last action**: the last tool it called and a short label, such as
+  `Edit main.rs` or `Bash cargo`. Search text and command arguments are left
+  out.
+- **Model** and **context use**: how many tokens the last reply was given, and
+  what share of the model's window that is.
+- **Subagents** that are running, each with its own kind of work, last action
+  and model. One that has done nothing for 30 minutes is left out.
+
+To see every session at once, open the **Sessions** tab and pick **Live**.
+Clicking a workspace's name there opens that session's terminal.
+
+A detail Claude Code hasn't reported is left out rather than guessed. The
+window's size and each subagent's model need Claude Code 2.1.345 or later, and
+without the size only the token count shows. After a compaction the context use
+is blank until the next reply.
+
+If you interrupt a turn with Esc, the session looks busy until Claude Code says
+it is waiting for you, which takes about a minute. It can take longer while a
+background subagent is still running. A container build's session may not be
+listed, and shows no context use, since its process and transcript are inside
+the container. In a workspace set up by an older Yarvis, a subagent shows from
+its first tool call rather than from its start, and a turn that ends on an API
+error looks busy in the same way.
+
+Yarvis keeps only these details, in memory, until the session ends. They are gone when it
+restarts and come back with the session's next action.
+
 ## Revert investigations
 
 When a PR you wrote, or one a Yarvis workspace opened, is reverted, Yarvis

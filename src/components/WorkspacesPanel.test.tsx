@@ -56,6 +56,20 @@ const JUST_CREATED = {
   issues: [],
 };
 
+const LIVE_SESSION = {
+  workspaceId: JUST_CREATED.id,
+  workspaceName: JUST_CREATED.name,
+  sessionKey: `ws-claude:${JUST_CREATED.id}`,
+  claudeSessionId: "s1",
+  blocked: false,
+  work: "testing",
+  lastAction: "Bash cargo",
+  model: null,
+  contextTokens: null,
+  contextWindow: null,
+  subagents: [],
+};
+
 const WEB_REPO = {
   id: "wr-web",
   workspaceId: "ws-archiving",
@@ -169,6 +183,8 @@ stubSidecarApi({
       ]);
     if (path === "/api/workspaces/agent-activity")
       return json({ [EXISTING.id]: "working", [JUST_CREATED.id]: "blocked" });
+    if (url === `/api/workspaces/live-sessions?workspaceId=${JUST_CREATED.id}`)
+      return json([LIVE_SESSION]);
     if (path === `/api/workspaces/${JUST_CREATED.id}`) return json(JUST_CREATED);
     if (path === `/api/workspaces/${ARCHIVING.id}`) return json(ARCHIVING);
     if (path === `/api/workspaces/${IN_CONTAINER.id}`) return json(IN_CONTAINER);
@@ -245,6 +261,17 @@ describe("WorkspacesPanel", () => {
     expect(html).not.toContain(EMPTY_STATE);
     // The detail view for the new workspace is on screen, not just its list row.
     expect(html).toContain(JUST_CREATED.name);
+  });
+
+  it("shows what the workspace's sessions are doing in its header", async () => {
+    const { host, unmount } = await mountForInteraction(
+      <WorkspacesPanel requested={{ id: JUST_CREATED.id }} />,
+    );
+    try {
+      await waitFor(() => !!host.textContent?.includes("testing"), "the session's work");
+    } finally {
+      unmount();
+    }
   });
 
   it("flags the PR state on the list row, beside the workspace status", async () => {

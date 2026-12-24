@@ -13,6 +13,7 @@ pub mod extra_worktree;
 pub mod files;
 pub mod harnesses;
 pub mod integrity;
+pub mod live_sessions;
 pub mod mcp_config;
 pub mod playbooks;
 pub mod poller;
