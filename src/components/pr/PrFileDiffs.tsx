@@ -32,6 +32,7 @@ import {
   focusRange,
   JUMP_TO_FILE_EVENT,
   prFileAnchorId,
+  TOGGLE_FILE_VIEWED_EVENT,
 } from "./shared";
 import { useAskSelection } from "./useAskSelection";
 import { useExpandOnApproach } from "./useExpandOnApproach";
@@ -445,6 +446,15 @@ function FileDiff({
       }
     });
   };
+  const toggleViewedRef = useRef(toggleViewed);
+  toggleViewedRef.current = toggleViewed;
+  useEffect(() => {
+    const detailsEl = detailsRef.current;
+    if (!detailsEl) return;
+    const onToggle = () => toggleViewedRef.current();
+    detailsEl.addEventListener(TOGGLE_FILE_VIEWED_EVENT, onToggle);
+    return () => detailsEl.removeEventListener(TOGGLE_FILE_VIEWED_EVENT, onToggle);
+  }, []);
 
   return (
     <details

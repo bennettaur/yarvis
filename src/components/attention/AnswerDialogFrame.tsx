@@ -51,6 +51,7 @@ export default function AnswerDialogFrame({
         ref={ref}
         tabIndex={-1}
         role="dialog"
+        data-embedded
         aria-label={label}
         className="flex min-h-0 flex-col outline-none"
       >

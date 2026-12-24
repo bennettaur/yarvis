@@ -100,6 +100,8 @@ export function usePrViewedFiles(ref: PrRef | null): {
   toggle: (path: string) => Promise<void>;
   /** Marks files viewed without unmarking any already marked. */
   markAllViewed: (paths: string[]) => Promise<void>;
+  /** Reads the set again: GitHub unmarks a file that a push changed. */
+  reload: () => Promise<void>;
 } {
   const [viewed, setLocal] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState<boolean>(ref !== null);
@@ -109,6 +111,9 @@ export function usePrViewedFiles(ref: PrRef | null): {
   // what it is about to write before React gets round to rendering it.
   const mirror = useRef(viewed);
   mirror.current = viewed;
+
+  /** Bumped as each write starts and ends, so a reload can tell it overlapped one. */
+  const writes = useRef(0);
 
   const apply = useCallback((next: Set<string>) => {
     mirror.current = next;
@@ -156,6 +161,7 @@ export function usePrViewedFiles(ref: PrRef | null): {
       if (nextViewed) next.add(path);
       else next.delete(path);
       apply(next);
+      writes.current++;
       try {
         await setViewed(ref, path, nextViewed);
       } catch (e) {
@@ -164,6 +170,8 @@ export function usePrViewedFiles(ref: PrRef | null): {
         else rolledBack.add(path);
         apply(rolledBack);
         setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        writes.current++;
       }
     },
     [ref, apply],
@@ -186,7 +194,9 @@ export function usePrViewedFiles(ref: PrRef | null): {
       for (const p of added) optimistic.add(p);
       apply(optimistic);
 
+      writes.current++;
       const failed = await markManyViewed(ref, added);
+      writes.current++;
       if (failed.length === 0) return;
       const rolledBack = new Set(mirror.current);
       for (const p of failed) rolledBack.delete(p);
@@ -196,5 +206,24 @@ export function usePrViewedFiles(ref: PrRef | null): {
     [ref, apply],
   );
 
-  return { viewed, loading, error, toggle, markAllViewed };
+  const refKeyNow = useRef(key);
+  refKeyNow.current = key;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on refKey, not ref identity
+  const reload = useCallback(async () => {
+    if (!ref) return;
+    try {
+      let seen: number;
+      let next: Set<string>;
+      do {
+        seen = writes.current;
+        next = await listViewed(ref);
+        if (refKeyNow.current !== key) return;
+      } while (seen !== writes.current);
+      apply(next);
+    } catch (e) {
+      if (refKeyNow.current === key) setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [key, apply]);
+
+  return { viewed, loading, error, toggle, markAllViewed, reload };
 }

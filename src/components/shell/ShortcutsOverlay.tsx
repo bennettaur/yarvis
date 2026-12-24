@@ -38,7 +38,11 @@ export default function ShortcutsOverlay({
         onClick={onClose}
         className="absolute inset-0 h-full w-full cursor-default bg-black/40"
       />
-      <div className="relative z-10 flex max-h-[76vh] w-[720px] max-w-[92vw] flex-col gap-3 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-4 text-zinc-100 shadow-2xl">
+      <div
+        role="dialog"
+        aria-label="Keyboard shortcuts"
+        className="relative z-10 flex max-h-[76vh] w-[720px] max-w-[92vw] flex-col gap-3 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-4 text-zinc-100 shadow-2xl"
+      >
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-zinc-300">Keyboard shortcuts</span>
           <span className="ml-auto text-xs text-zinc-500">Esc to close</span>

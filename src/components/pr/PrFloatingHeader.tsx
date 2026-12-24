@@ -758,6 +758,7 @@ export default function PrFloatingHeader({
       <div className="flex items-center gap-3">
         <button
           onClick={onBack}
+          title="Back to the list (Esc)"
           className="rounded-md border border-zinc-700 px-2 py-1 text-sm hover:bg-zinc-800"
         >
           ← Back
