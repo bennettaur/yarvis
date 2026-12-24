@@ -109,6 +109,14 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   // Counts the threads this surface has left, so a host can drop what was meant
   // for the last one. `sessionId` can't tell: a first message sets it too.
   const [conversation, setConversation] = useState(0);
+  const latestConversation = useRef(0);
+  const leaveConversation = useCallback(() => {
+    latestConversation.current++;
+    setConversation(latestConversation.current);
+  }, []);
+  // The thread the user moved to is still being created or read. Until it is,
+  // a message would go to the old one, or be wiped when the new one's arrive.
+  const [switching, setSwitching] = useState(false);
 
   // Lets the surface end a turn early. Aborting the fetch disconnects the SSE
   // stream, which the server reads as the client going away and uses to cancel
@@ -172,14 +180,13 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     setActivity([]);
     setApprovals([]);
     setError(null);
-    setConversation((n) => n + 1);
     // Queued messages were written for the thread being left.
     setQueued([]);
     setHeld(false);
   }, []);
 
-  // Bumped on each load, so a slow fetch for a session the user has already
-  // left can't paint its messages under the one they are now in.
+  // Bumped on each load and each new chat, so a slow answer for a thread the
+  // user has already left can't replace the one they are now in.
   const loadSeq = useRef(0);
 
   const loadSession = useCallback(
@@ -187,6 +194,9 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
       // A turn started in another thread would otherwise keep streaming and
       // append its reply here, into a conversation it was never part of.
       abandonTurn();
+      // Reading the open chat again isn't leaving it.
+      if (id !== currentSession.current) leaveConversation();
+      setSwitching(true);
       setSessionId(id);
       const seq = ++loadSeq.current;
       try {
@@ -194,9 +204,11 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
         if (seq === loadSeq.current) setMessages(toThreadMessages(msgs));
       } catch (e) {
         if (seq === loadSeq.current) setError(formatError(e));
+      } finally {
+        if (seq === loadSeq.current) setSwitching(false);
       }
     },
-    [abandonTurn],
+    [abandonTurn, leaveConversation],
   );
 
   // The chat on screen can be deleted from the Chat tab's history while this
@@ -209,12 +221,14 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
         }
         if (currentSession.current !== id) return;
         abandonTurn();
+        leaveConversation();
         // Drops a load of its messages still on the way.
         loadSeq.current++;
+        setSwitching(false);
         setSessionId(null);
         setMessages([]);
       }),
-    [abandonTurn, sessionStorageKey],
+    [abandonTurn, leaveConversation, sessionStorageKey],
   );
 
   // Read through refs so a provider reload keeps the thread's own pick without
@@ -285,15 +299,31 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
 
   const newChat = useCallback(async () => {
     abandonTurn();
-    const session = await createSession();
+    leaveConversation();
+    setSwitching(true);
+    const seq = ++loadSeq.current;
+    let session: ChatSession;
+    try {
+      session = await createSession();
+    } catch (e) {
+      if (seq === loadSeq.current) {
+        setSwitching(false);
+        // Still in the old chat, so what was meant for the new one is dropped.
+        leaveConversation();
+      }
+      throw e;
+    }
+    onSessionCreated?.(session);
+    // The user picked another chat meanwhile.
+    if (seq !== loadSeq.current) return session;
+    setSwitching(false);
     setSessionId(session.id);
     setMessages([]);
     // Anything queued while the session was being created was typed into the
     // chat being left; sent now, it would go there.
     setQueued([]);
-    onSessionCreated?.(session);
     return session;
-  }, [onSessionCreated, abandonTurn]);
+  }, [onSessionCreated, abandonTurn, leaveConversation]);
 
   /**
    * Messages added during a turn are shown before the server has told us their
@@ -342,10 +372,16 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
       const trimmed = text.trim();
       // Nothing to send, nothing to send it with, or a turn already running.
       if (!trimmed || !provider || !model || busy) return false;
+      // Speech is sent from outside a render, so it can arrive after the user
+      // has switched threads but while this callback still names the old one.
+      const meantForOldThread = () =>
+        sendOptions.source === "voice" && conversation !== latestConversation.current;
+      if (meantForOldThread()) return false;
 
       let activeId = sessionId;
       if (!activeId) {
         const session = await createSession();
+        if (meantForOldThread()) return false;
         activeId = session.id;
         setSessionId(activeId);
         onSessionCreated?.(session);
@@ -511,6 +547,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
       provider,
       model,
       busy,
+      conversation,
       sessionId,
       getContext,
       onAttention,
@@ -556,11 +593,10 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   }, [queued, busy, send]);
 
   const queueHeld = held && !busy && queued.length > 0;
-  const sendingNext = !held && queued.length > 0;
   useEffect(() => {
-    if (busy || !sendingNext) return;
+    if (busy || held || queued.length === 0) return;
     sendNextQueued();
-  }, [busy, sendingNext, sendNextQueued]);
+  }, [busy, held, queued, sendNextQueued]);
 
   /**
    * Runs the last user message again. Used after a failure, where the reply is
@@ -613,8 +649,11 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     send,
     queued,
     queueHeld,
-    /** A queued message goes out as soon as the turn in flight ends. */
-    sendingNext,
+    /**
+     * A spoken message must wait even with no turn running: typed ones go
+     * first, held or not, and a thread being switched to isn't ready for it.
+     */
+    holdSpoken: queued.length > 0 || switching,
     conversation,
     enqueue,
     removeQueued,

@@ -121,7 +121,7 @@ type Voice = ReturnType<typeof useVoice>;
 interface SurfaceProps {
   streaming: string;
   busy: boolean;
-  sendingNext?: boolean;
+  holdSpoken?: boolean;
   conversation?: number;
   visible?: boolean;
 }
@@ -213,7 +213,7 @@ async function mountVoice(initial = { streaming: "", busy: false }): Promise<Har
     id,
     streaming,
     busy,
-    sendingNext = false,
+    holdSpoken = false,
     conversation = 0,
     visible = true,
   }: SurfaceProps & { id: number }) {
@@ -229,7 +229,7 @@ async function mountVoice(initial = { streaming: "", busy: false }): Promise<Har
       },
       streaming,
       busy,
-      sendingNext,
+      holdSpoken,
       conversation,
       visible,
       io,
@@ -639,14 +639,30 @@ describe("useVoice", () => {
     expect(active.voice.error).toBeNull();
   });
 
+  it("discards a recording still open when the surface moves to another conversation", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    active.voice.startListening();
+    await waitFor(() => active?.voice.recording === true, "the recorder to start");
+
+    await active.rerender({ streaming: "", busy: false, conversation: 1 });
+    await waitFor(() => active?.voice.recording === false, "the mic to close");
+    expect(transcribeCalls).toBe(0);
+    expect(active.sent).toEqual([]);
+
+    deliverUtterance = null;
+    await speakUtterance(active);
+    await waitFor(() => active?.sent.length === 1, "the new chat's message to be sent");
+  });
+
   it("waits for the surface's own queued message before sending a held one", async () => {
     storedConfig = { ...configured };
     active = await mountVoice();
-    await active.rerender({ streaming: "", busy: true, sendingNext: true });
+    await active.rerender({ streaming: "", busy: true, holdSpoken: true });
     await speakUtterance(active);
     await waitFor(() => active?.voice.queued === 1, "the message to be held");
 
-    await active.rerender({ streaming: "", busy: false, sendingNext: true });
+    await active.rerender({ streaming: "", busy: false, holdSpoken: true });
     expect(active.sent).toEqual([]);
     await active.rerender({ streaming: "", busy: true });
     expect(active.sent).toEqual([]);

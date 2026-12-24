@@ -58,7 +58,7 @@ export default function OmniChat({
     send,
     queued,
     queueHeld,
-    sendingNext,
+    holdSpoken,
     conversation,
     enqueue,
     removeQueued,
@@ -95,7 +95,7 @@ export default function OmniChat({
     send,
     streaming,
     busy,
-    sendingNext,
+    holdSpoken,
     conversation,
     visible: open && !headsDownMode,
   });

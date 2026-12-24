@@ -44,7 +44,13 @@ The controls beside the microphone:
 You can record a message while the assistant is replying or waiting for an
 approval. It shows as **queued** and is sent when the reply ends. It never
 answers the approval. Press the **Stop** beside the microphone to take it back
-before then. Switching to another chat or tab drops it.
+before then. If you also queued typed messages, those go first. When a reply
+fails or you stop it, typed messages wait for you, and the spoken one waits with
+them.
+
+Switching to another chat drops everything you said to the old one, including a
+recording still open or being transcribed. What you say after the switch goes to
+the new chat. Switching to another tab drops it all too.
 
 Recording stops the spoken reply, and a reply that starts while you're talking
 isn't spoken. The text still arrives.
@@ -90,7 +96,8 @@ While the assistant is replying:
   closing question goes through. This is a check on the transcript, so a badly
   misheard echo can still get through as a turn.
 
-Switching to another chat drops queued turns, and the microphone stays open.
+Switching to another chat drops queued turns and one you're in the middle of
+saying. The microphone stays open for the new chat.
 Switching to another tab, closing Omni Chat, or opening Omni Chat over the Chat
 tab closes the microphone, and drops queued turns. Minimising Yarvis closes
 the microphone too, though turns already queued are still sent.

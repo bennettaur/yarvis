@@ -130,7 +130,7 @@ export default function ChatPanel({
     send,
     queued,
     queueHeld,
-    sendingNext,
+    holdSpoken,
     conversation,
     enqueue,
     removeQueued,
@@ -167,7 +167,7 @@ export default function ChatPanel({
     send,
     streaming,
     busy,
-    sendingNext,
+    holdSpoken,
     conversation,
     visible: active && !overlayOpen,
   });

@@ -97,13 +97,14 @@ export interface UseVoiceOptions {
   /** Whether a turn is in flight on the surface. */
   busy: boolean;
   /**
-   * The surface is about to send a message of its own, such as one the user
-   * typed during the reply. Held turns wait for it, or both would run at once.
+   * Finished turns must wait even though no turn is running: the surface has
+   * messages of its own to send first, or is still opening a conversation.
    */
-  sendingNext: boolean;
+  holdSpoken: boolean;
   /**
-   * Changes when the surface leaves one conversation for another. Held turns
-   * were said to the one being left, so they are dropped.
+   * Changes when the surface leaves one conversation for another. Everything
+   * said to the one being left is dropped: a recording still open, a turn the
+   * user is in the middle of, transcriptions still running and held turns.
    */
   conversation: number;
   /**
@@ -155,7 +156,7 @@ export function useVoice({
   send,
   streaming,
   busy,
-  sendingNext,
+  holdSpoken,
   conversation,
   visible,
   io = REAL_IO,
@@ -172,8 +173,8 @@ export function useVoice({
   ioRef.current = io;
   const busyRef = useRef(busy);
   busyRef.current = busy;
-  const sendingNextRef = useRef(sendingNext);
-  sendingNextRef.current = sendingNext;
+  const holdSpokenRef = useRef(holdSpoken);
+  holdSpokenRef.current = holdSpoken;
 
   const queueRef = useRef<SpeechQueue | null>(null);
   const splitterRef = useRef<SentenceSplitter | null>(null);
@@ -186,6 +187,8 @@ export function useVoice({
    * the user mid-turn. A ref, since a reply can start before a render shows it.
    */
   const userTalkingRef = useRef(false);
+  /** The user's current turn started in a conversation the surface has left. */
+  const staleTurnRef = useRef(false);
   /** The reply text queued for speech so far, for spotting echo. */
   const spokenTextRef = useRef("");
   /** The reply text queued for speech when the user's current turn started; "" when none was. */
@@ -204,8 +207,8 @@ export function useVoice({
   //     transcript that only repeats the reply it was heard over is dropped
   //     here as echo.
   //  2. A transcript is sent at once if the surface is free, or held in
-  //     `heldTurns` while the agent replies or a send is still settling. A
-  //     refused send is held too.
+  //     `heldTurns` while the agent replies, a send is still settling or the
+  //     surface says to wait. A refused send is held too.
   //  3. Once the surface is free, held turns go out joined as one message, in
   //     one attempt: a refusal then drops them and says so.
   const transcribeInOrderRef = useRef<Promise<void>>(Promise.resolve());
@@ -217,7 +220,7 @@ export function useVoice({
   /** A turn has been sent and its send hasn't settled yet. */
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
-  /** Bumped by cancel, so a transcription already in flight is dropped. */
+  /** Bumped by cancel and a change of conversation, so a transcription in flight is dropped. */
   const turnGenerationRef = useRef(0);
 
   // Re-read as each turn starts, not only on mount: the Chat tab stays mounted,
@@ -385,7 +388,12 @@ export function useVoice({
     setHeldTurns(heldTurnsRef.current);
   }, []);
 
-  const dropHeldTurns = useCallback(() => {
+  /** Drops finished turns that haven't been sent, transcriptions still running included. */
+  const dropUnsentTurns = useCallback(() => {
+    turnGenerationRef.current++;
+    // So a dropped transcription that never answers can't hold up the next turn.
+    transcribeInOrderRef.current = Promise.resolve();
+    setPhase((p) => (p === "transcribing" ? "idle" : p));
     // Left alone when already empty: this is called from effects.
     if (heldTurnsRef.current.length === 0) return;
     heldTurnsRef.current = [];
@@ -403,7 +411,7 @@ export function useVoice({
           const mustWait =
             busyRef.current ||
             sendingRef.current ||
-            sendingNextRef.current ||
+            holdSpokenRef.current ||
             heldTurnsRef.current.length > 0;
           if (mustWait) holdTurn(text);
           else sendTurn(text, generation, holdRefusedTurn);
@@ -418,6 +426,10 @@ export function useVoice({
   const handleContinuousTurn = useCallback(
     (wav: Blob) => {
       userTalkingRef.current = false;
+      if (staleTurnRef.current) {
+        staleTurnRef.current = false;
+        return;
+      }
       // Taken and cleared here, so one speech start's reference never applies
       // to a later turn.
       const echoReference = echoReferenceRef.current;
@@ -448,6 +460,7 @@ export function useVoice({
 
   const handleSpeechStart = useCallback(() => {
     userTalkingRef.current = true;
+    staleTurnRef.current = false;
     const replyQueued = queueRef.current !== null;
     // Kept to recognise this turn as the reply's own echo once transcribed,
     // including a turn that starts just after the reply ends (`ECHO_TAIL_MS`).
@@ -496,14 +509,20 @@ export function useVoice({
   }, [continuousListening.error]);
 
   // Before the effect that sends held turns, so none of them reach the new
-  // conversation.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run on a change of conversation
-  useEffect(() => dropHeldTurns(), [conversation, dropHeldTurns]);
+  // conversation. Continuous mode's microphone stays open for it.
+  const conversationRef = useRef(conversation);
+  useEffect(() => {
+    if (conversationRef.current === conversation) return;
+    conversationRef.current = conversation;
+    staleTurnRef.current = userTalkingRef.current;
+    stopRecording({ discard: true });
+    dropUnsentTurns();
+  }, [conversation, stopRecording, dropUnsentTurns]);
 
   // Held turns go out together once the surface is free: they were said as one
   // follow-up, split only by pauses. A second refusal drops them.
   useEffect(() => {
-    if (busy || sending || sendingNext || heldTurns.length === 0) return;
+    if (busy || sending || holdSpoken || heldTurns.length === 0) return;
     // From the ref, not this render's state: a turn held since the render
     // must go out too, not be cleared unsent.
     const turns = heldTurnsRef.current;
@@ -513,7 +532,7 @@ export function useVoice({
     sendTurn(turns.join(" "), turnGenerationRef.current, () =>
       setError("couldn't send what you said; it's been dropped"),
     );
-  }, [busy, sending, sendingNext, heldTurns, sendTurn]);
+  }, [busy, sending, holdSpoken, heldTurns, sendTurn]);
 
   // The streaming effect lifts a barge-in's silence when the reply text clears,
   // but a turn that ends before any reply text never changes it. The next
@@ -559,18 +578,15 @@ export function useVoice({
   }, [stopRecording]);
 
   const cancel = useCallback(() => {
-    turnGenerationRef.current++;
     // Without this, the reply's next token would start a fresh speech queue
     // and speak the whole reply again from the top.
     if (busyRef.current || sendingRef.current) silencedRef.current = true;
     setContinuousArmed(false);
-    // So a cancelled transcription that never answers can't hold up the next turn.
-    transcribeInOrderRef.current = Promise.resolve();
-    dropHeldTurns();
+    dropUnsentTurns();
     stopRecording({ discard: true });
     endSpeech();
     setPhase("idle");
-  }, [stopRecording, endSpeech, dropHeldTurns]);
+  }, [stopRecording, endSpeech, dropUnsentTurns]);
 
   useEffect(() => {
     if (!visible) cancel();

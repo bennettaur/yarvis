@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it, mock } from "bun:test";
-import { createElement, useState } from "react";
+import { createElement, useEffect, useState } from "react";
 import type { HealthResponse } from "../lib/api";
 import { MODEL_HINT, PROVIDER_HINT, SESSION_HINT } from "../lib/chatControlHints";
 import { EFFORT_HINT } from "../lib/effort";
@@ -58,6 +58,9 @@ let healthDelayMs = 0;
 /** What `/api/voice/config` answers; unset leaves voice unconfigured. */
 let voiceConfig: VoiceConfig | null = null;
 
+/** While set, creating a chat and reading one's messages wait for it. */
+let sessionGate: Promise<void> | null = null;
+
 const ARTIFACT_ID = "6f1c2b3a-4d5e-4f60-8a9b-0c1d2e3f4a5b";
 const artifact = {
   id: ARTIFACT_ID,
@@ -85,6 +88,7 @@ stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
     if (path.startsWith("/api/chat/providers")) return json(providers);
     if (path === "/api/chat/sessions" && init?.method === "POST") {
+      await sessionGate;
       created += 1;
       const session = {
         id: `new-session-${created}`,
@@ -96,7 +100,10 @@ stubSidecarApi({
       return json(session);
     }
     if (path === "/api/chat/sessions") return json(sessions);
-    if (path.endsWith("/messages")) return json([]);
+    if (path.endsWith("/messages")) {
+      await sessionGate;
+      return json([]);
+    }
     if (path === "/api/voice/config" && voiceConfig) return json(voiceConfig);
     // A detector that never finishes starting, so the mic stays at "Starting".
     if (path.startsWith("/api/voice/turn-detector")) {
@@ -170,6 +177,11 @@ function ThreadHarness() {
 let voice: UseVoiceResult | null = null;
 /** Stands in for the turn detector: hands `voice` a finished turn. */
 let finishSpokenTurn: () => void = () => {};
+/** The detector hears the user start talking. */
+let startSpokenTurn: () => void = () => {};
+/** What the next spoken turns say; a promise is a transcription still running. */
+let transcripts: (string | Promise<string>)[] = [];
+let transcribing = 0;
 const spokenIO = {
   loadConfig: async () => ({
     ...DEFAULT_VOICE_CONFIG,
@@ -179,17 +191,28 @@ const spokenIO = {
   }),
   startDetector: async () => ({ state: "running", log: [], error: null }),
   openStream: async (_url: string, handlers: TurnStreamHandlers) => {
+    startSpokenTurn = handlers.onSpeechStart;
     finishSpokenTurn = () => handlers.onTurn(new Blob(["pcm"]));
     return { close: () => {} };
   },
-  transcribe: async () => "spoken follow-up",
+  transcribe: async () => {
+    transcribing++;
+    return (await transcripts.shift()) ?? "spoken follow-up";
+  },
 } as unknown as VoiceIO;
+
+/** What `useVoice` last acted on. */
+let spokenThread: { sessionId: string | null; holding: boolean } | null = null;
 
 /** A thread with voice around it, as the chat surfaces have. */
 function SpokenThreadHarness() {
   const chat = useChatThread({});
   thread = chat;
   voice = useVoice({ ...chat, visible: true, io: spokenIO });
+  // Declared after `useVoice`, so its effects have seen the same render.
+  useEffect(() => {
+    spokenThread = { sessionId: chat.sessionId, holding: chat.holdSpoken };
+  });
   return null;
 }
 
@@ -248,6 +271,10 @@ afterEach(() => {
   health = { status: "ok", service: "s", uptimeMs: 3_600_000 };
   healthDelayMs = 0;
   voiceConfig = null;
+  sessionGate = null;
+  spokenThread = null;
+  transcripts = [];
+  transcribing = 0;
   localStorage.clear();
 });
 
@@ -902,14 +929,19 @@ describe("useChatThread", () => {
     expect(sent).toHaveLength(1);
   });
 
-  /** Starts a turn that waits on a gate, then holds a spoken message behind it. */
-  async function speakDuringTurn() {
-    scripted = [{ type: "gate" }, { type: "delta", text: "a reply" }, { type: "done" }];
+  /** Mounts a thread with its microphone open in continuous mode. */
+  async function listen() {
     const mounted = await mountForInteraction(createElement(SpokenThreadHarness));
     unmount = mounted.unmount;
     await waitFor(() => thread?.model !== "" && voice?.ready.stt === true, "chat and voice setup");
     voice?.startListening();
     await waitFor(() => voice?.recording === true, "the mic to open");
+  }
+
+  /** Starts a turn that waits on a gate, then holds a spoken message behind it. */
+  async function speakDuringTurn() {
+    scripted = [{ type: "gate" }, { type: "delta", text: "a reply" }, { type: "done" }];
+    await listen();
     void thread?.send("first question");
     await waitFor(() => gates.length === 1, "the first turn to start");
     finishSpokenTurn();
@@ -940,6 +972,192 @@ describe("useChatThread", () => {
     gates.shift()?.();
     await waitFor(() => thread?.busy === false, "the old chat's turn to end");
     expect(sent).toHaveLength(1);
+  });
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+  /** Moves to a chat and waits until voice has followed. */
+  async function openChat(id: string) {
+    await thread?.loadSession(id);
+    await waitFor(() => spokenThread?.sessionId === id && !spokenThread.holding, `${id} to open`);
+  }
+  const requests = () => sent.map((body) => [body.sessionId, body.message]);
+
+  it("drops speech still being transcribed when the user picks another chat", async () => {
+    await listen();
+    await openChat("chat-a");
+    const late = deferred<string>();
+    transcripts = [late.promise, "for chat b"];
+    finishSpokenTurn();
+    await waitFor(() => transcribing === 1, "transcription to start");
+
+    await openChat("chat-b");
+    late.resolve("for chat a");
+    finishSpokenTurn();
+    await waitFor(() => sent.length > 0, "a message to be sent");
+    await settle();
+    expect(requests()).toEqual([["chat-b", "for chat b"]]);
+  });
+
+  it("never sends speech to the old chat in the moment before the switch renders", async () => {
+    await listen();
+    await openChat("chat-a");
+    void thread?.loadSession("chat-b");
+    finishSpokenTurn();
+    await waitFor(() => spokenThread?.sessionId === "chat-b" && !spokenThread.holding, "chat b");
+    await settle();
+    expect(sent).toEqual([]);
+  });
+
+  it("drops a spoken first message when the user leaves before its chat is created", async () => {
+    await listen();
+    const creating = deferred<void>();
+    sessionGate = creating.promise;
+    finishSpokenTurn();
+    await waitFor(() => transcribing === 1, "transcription to start");
+    await settle();
+    sessionGate = null;
+    await openChat("chat-b");
+
+    creating.resolve();
+    await waitFor(() => created === 1, "the first chat to be created");
+    await settle();
+    expect(sent).toEqual([]);
+    expect(thread?.sessionId).toBe("chat-b");
+  });
+
+  it("keeps speech for the new chat until it exists, and drops the old chat's", async () => {
+    await listen();
+    await openChat("chat-a");
+    const late = deferred<string>();
+    transcripts = [late.promise, "for the new chat"];
+    finishSpokenTurn();
+    await waitFor(() => transcribing === 1, "transcription to start");
+
+    const creating = deferred<void>();
+    sessionGate = creating.promise;
+    const opened = thread?.newChat();
+    await waitFor(() => spokenThread?.holding === true, "voice to wait for the chat");
+    late.resolve("for chat a");
+    finishSpokenTurn();
+    await waitFor(() => voice?.queued === 1, "the new chat's message to be held");
+    expect(sent).toEqual([]);
+
+    creating.resolve();
+    await opened;
+    await waitFor(() => sent.length > 0, "the held message to go out");
+    await settle();
+    expect(requests()).toEqual([["new-session-1", "for the new chat"]]);
+  });
+
+  it("waits for a slow chat to load before sending what was said to it", async () => {
+    await listen();
+    const loading = deferred<void>();
+    sessionGate = loading.promise;
+    const loaded = thread?.loadSession("chat-b");
+    await waitFor(() => spokenThread?.holding === true, "voice to wait for the chat");
+    finishSpokenTurn();
+    await waitFor(() => voice?.queued === 1, "the message to be held");
+    expect(sent).toEqual([]);
+
+    loading.resolve();
+    await loaded;
+    await waitFor(() => sent.length === 1, "the held message to go out");
+    expect(requests()).toEqual([["chat-b", "spoken follow-up"]]);
+    // Loading the chat's messages must not wipe the one just sent.
+    expect(thread?.messages[0]?.content).toBe("spoken follow-up");
+  });
+
+  it("doesn't send speech meant for a new chat that couldn't be created to the old one", async () => {
+    await listen();
+    await openChat("chat-a");
+    let refuse: (e: Error) => void = () => {};
+    sessionGate = new Promise((_resolve, reject) => {
+      refuse = reject;
+    });
+    const opened = thread?.newChat().catch(() => "failed");
+    await waitFor(() => spokenThread?.holding === true, "voice to wait for the chat");
+    finishSpokenTurn();
+    await waitFor(() => voice?.queued === 1, "the message to be held");
+
+    refuse(new Error("server unreachable"));
+    expect(await opened).toBe("failed");
+    await waitFor(() => voice?.queued === 0, "the message to be dropped");
+    await settle();
+    expect(sent).toEqual([]);
+
+    sessionGate = null;
+    finishSpokenTurn();
+    await waitFor(() => sent.length === 1, "the next message to be sent");
+  });
+
+  it("drops a spoken turn that started before the user changed chats", async () => {
+    await listen();
+    await openChat("chat-a");
+    startSpokenTurn();
+    await openChat("chat-b");
+    transcripts = ["for chat b"];
+    finishSpokenTurn();
+    startSpokenTurn();
+    finishSpokenTurn();
+
+    await waitFor(() => sent.length > 0, "a message to be sent");
+    await settle();
+    expect(requests()).toEqual([["chat-b", "for chat b"]]);
+    expect(voice?.recording).toBe(true);
+  });
+
+  for (const ending of ["stopped", "failed"] as const) {
+    it(`holds a spoken message with the typed ones after a ${ending} reply`, async () => {
+      await listen();
+      scripted =
+        ending === "stopped"
+          ? [{ type: "hang" }]
+          : [{ type: "gate" }, { type: "error", message: "model not found" }];
+      void thread?.send("first question");
+      await waitFor(() => sent.length === 1, "the first turn to start");
+      finishSpokenTurn();
+      thread?.enqueue("typed one");
+      thread?.enqueue("typed two");
+      await waitFor(() => voice?.queued === 1 && thread?.queued.length === 2, "both queues");
+
+      scripted = [{ type: "delta", text: "a reply" }, { type: "done" }];
+      if (ending === "stopped") thread?.stop();
+      else gates.shift()?.();
+      await waitFor(() => thread?.queueHeld === true, "the typed queue to be held");
+      // Said while the queue is held, which must not release it either.
+      finishSpokenTurn();
+      await waitFor(() => voice?.queued === 2, "the second spoken message to be held");
+      await settle();
+      expect(sent).toHaveLength(1);
+
+      thread?.sendNextQueued();
+      await waitFor(() => sent.length === 4 && thread?.busy === false, "everything to go out");
+      expect(sent.slice(1).map((body) => body.message)).toEqual([
+        "typed one",
+        "typed two",
+        "spoken follow-up spoken follow-up",
+      ]);
+    });
+  }
+
+  it("sends a spoken message after a stopped reply when nothing typed is held", async () => {
+    await listen();
+    scripted = [{ type: "hang" }];
+    void thread?.send("first question");
+    await waitFor(() => sent.length === 1, "the first turn to start");
+    finishSpokenTurn();
+    await waitFor(() => voice?.queued === 1, "the spoken message to be held");
+
+    scripted = [{ type: "delta", text: "a reply" }, { type: "done" }];
+    thread?.stop();
+    await waitFor(() => sent.length === 2, "the spoken message to go out");
+    expect(sent[1]?.message).toBe("spoken follow-up");
   });
 
   it("explains a dropped stream by the last real event, not a heartbeat", async () => {
