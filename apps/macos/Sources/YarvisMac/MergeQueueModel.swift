@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 import YarvisClient
 
@@ -21,20 +21,22 @@ final class MergeQueueModel {
         }
     }
 
-    func askToMerge() { state.askToMerge() }
+    func askToMerge() { state.askToMerge(at: ProcessInfo.processInfo.systemUptime) }
     func cancelMerge() { state.cancelMerge() }
-    func left() { state.left() }
+    func wentOffScreen() { state.wentOffScreen() }
 
-    /// `onMerged` runs after a run that merged something, so the lists can reload.
-    func mergeAll(onMerged: @escaping @MainActor () -> Void) {
-        guard let entries = state.startMerge() else { return }
+    /// `reloadLists` runs after a run that merged something, or may have.
+    func mergeAll(reloadLists: @escaping @MainActor () -> Void) {
+        guard let entries = state.startMerge(at: ProcessInfo.processInfo.systemUptime,
+                                             doubleClick: NSEvent.doubleClickInterval) else { return }
         Task { [client] in
             do {
                 let result = try await client.mergeQueued(entries)
                 state.merged(result)
-                if !result.merged.isEmpty { onMerged() }
+                if !result.merged.isEmpty { reloadLists() }
             } catch {
-                state.mergeFailed(error.localizedDescription)
+                state.mergeFailed(queueMergeFailure(error))
+                reloadLists()
             }
             load()
         }

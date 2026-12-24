@@ -184,11 +184,13 @@ public func involvementNotes(_ items: [PrInvolvement]) -> [String: String] {
 /// Each start and clear begins a new run, and an answer for an older run is
 /// dropped, so a slow search can't land under a filter the user has moved off.
 public struct PrFilterSearch: Sendable, Equatable {
-    public private(set) var run = 0
+    private var run = 0
     /// The saved filter whose PRs are on show, or being searched for.
     public private(set) var activeId: String?
     public private(set) var isSearching = false
     public private(set) var error: String?
+    /// Why the last add failed. It shows by the form, so results stay up.
+    public private(set) var addError: String?
     private var found: [PrSummary]?
 
     public init() {}
@@ -213,6 +215,7 @@ public struct PrFilterSearch: Sendable, Equatable {
         activeId = id
         isSearching = true
         error = nil
+        addError = nil
         return run
     }
 
@@ -229,8 +232,21 @@ public struct PrFilterSearch: Sendable, Equatable {
         error = message
     }
 
-    /// Adding a filter failed. A search in flight carries on.
-    public mutating func failToAdd(_ message: String) { error = message }
+    /// Returns the run to end the add with.
+    public mutating func startAdd() -> Int {
+        addError = nil
+        return run
+    }
+
+    /// Starts searching for a filter just added. Nil when the user moved to
+    /// another filter or provider while it saved, which leaves theirs on show.
+    public mutating func added(_ id: String, since run: Int) -> Int? {
+        run == self.run ? start(id) : nil
+    }
+
+    public mutating func failToAdd(_ message: String, since run: Int) {
+        if run == self.run { addError = message }
+    }
 
     public mutating func clear() {
         run += 1
@@ -238,6 +254,7 @@ public struct PrFilterSearch: Sendable, Equatable {
         found = nil
         isSearching = false
         error = nil
+        addError = nil
     }
 
     /// A deleted filter takes its results with it.

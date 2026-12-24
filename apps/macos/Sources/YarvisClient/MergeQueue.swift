@@ -96,6 +96,17 @@ public func mergeQueueConfirmation(ready: Int) -> String {
     "Merge \(ready == 1 ? "this PR" : "these \(ready) PRs, in order")?"
 }
 
+/// What to say when the merge request itself failed. The server answers a 4xx
+/// before it merges anything. After any other failure it may have merged some.
+public func queueMergeFailure(_ error: Error) -> String {
+    let message = error.localizedDescription
+    switch error {
+    case YarvisError.unauthorized, YarvisError.reauthRequired, YarvisError.invalidURL: return message
+    case YarvisError.http(let status, _, _) where (400..<500).contains(status): return message
+    default: return "\(message) Some PRs may have merged."
+    }
+}
+
 /// The section's state: the queue on show, the inline confirm and the last merge run.
 public struct MergeQueueState: Sendable, Equatable {
     public private(set) var queue: MergeQueue?
@@ -105,6 +116,7 @@ public struct MergeQueueState: Sendable, Equatable {
     public private(set) var message: String?
     public private(set) var mergeError: String?
     private var loadRun = 0
+    private var askedAt: TimeInterval = 0
 
     public init() {}
 
@@ -118,7 +130,7 @@ public struct MergeQueueState: Sendable, Equatable {
 
     public mutating func loaded(_ run: Int, _ queue: MergeQueue) {
         guard run == loadRun else { return }
-        // The user agreed to the PRs and commits that were on show, not to these.
+        // The user agreed to the PRs, commits and merge methods that were on show, not to these.
         if self.queue?.ready.map(Pin.init) != queue.ready.map(Pin.init) { confirming = false }
         self.queue = queue
         loadError = nil
@@ -129,17 +141,20 @@ public struct MergeQueueState: Sendable, Equatable {
         loadError = message
     }
 
-    public mutating func askToMerge() {
+    /// `now` is on the same clock as `startMerge`'s.
+    public mutating func askToMerge(at now: TimeInterval) {
         guard !merging, let queue, !queue.ready.isEmpty else { return }
+        askedAt = now
         confirming = true
     }
 
     public mutating func cancelMerge() { confirming = false }
 
     /// The PRs to merge, in the order shown. Nil unless the user was asked
-    /// first, so a second click can't start a second run.
-    public mutating func startMerge() -> [MergeQueueEntry]? {
-        guard confirming, !merging, let queue else { return nil }
+    /// first, so a second click can't start a second run. A click within
+    /// `doubleClick` seconds of asking is the end of a double click, not an answer.
+    public mutating func startMerge(at now: TimeInterval, doubleClick: TimeInterval) -> [MergeQueueEntry]? {
+        guard confirming, !merging, now - askedAt > doubleClick, let queue else { return nil }
         confirming = false
         merging = true
         message = nil
@@ -161,7 +176,7 @@ public struct MergeQueueState: Sendable, Equatable {
 
     /// The section went off screen, which ends the confirm and dismisses the
     /// last result. A run still going reports when it ends.
-    public mutating func left() {
+    public mutating func wentOffScreen() {
         confirming = false
         message = nil
         mergeError = nil
@@ -170,10 +185,12 @@ public struct MergeQueueState: Sendable, Equatable {
     private struct Pin: Equatable {
         var ref: PrRef
         var headSha: String
+        var mergeMethod: MergeMethod?
 
         init(_ entry: MergeQueueEntry) {
             ref = entry.summary.ref
             headSha = entry.headSha
+            mergeMethod = entry.mergeMethod
         }
     }
 }

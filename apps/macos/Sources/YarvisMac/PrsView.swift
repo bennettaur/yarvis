@@ -446,6 +446,9 @@ private struct PrFiltersTab: View {
                 }
                 .textFieldStyle(.roundedBorder)
             }
+            if let error = model.filterSearch.addError {
+                Text(error).foregroundStyle(.red).textSelection(.enabled)
+            }
             if let error = model.filterSearch.error {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
             } else if let message = model.filterSearch.message {

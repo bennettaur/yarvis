@@ -387,12 +387,60 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         #expect(search.results == [pr(1)])
     }
 
-    @Test func aFailedAddLeavesTheSearchInFlightRunning() {
+    @Test func anAddedFilterIsSearchedFor() throws {
+        var search = PrFilterSearch()
+        search.finish(search.start("a"), [pr(1)])
+        let adding = search.startAdd()
+        let started = search.added("new", since: adding)
+        let run = try #require(started)
+        #expect(search.activeId == "new")
+        #expect(search.message == "Searching…")
+        search.finish(run, [pr(2)])
+        #expect(search.results == [pr(2)])
+    }
+
+    @Test func anAddedFilterIsNotSearchedForOnceTheUserMovedOn() {
+        var picked = PrFilterSearch()
+        var adding = picked.startAdd()
+        let run = picked.start("b")
+        var started = picked.added("new", since: adding)
+        #expect(started == nil)
+        picked.finish(run, [pr(1)])
+        #expect(picked.activeId == "b")
+        #expect(picked.results == [pr(1)])
+
+        var switched = PrFilterSearch()
+        adding = switched.startAdd()
+        switched.clear()
+        started = switched.added("new", since: adding)
+        #expect(started == nil)
+        #expect(switched.activeId == nil)
+    }
+
+    @Test func aFailedAddLeavesTheResultsUp() {
         var search = PrFilterSearch()
         let run = search.start("a")
-        search.failToAdd("Name taken")
-        #expect(search.error == "Name taken")
-        #expect(search.run == run)
-        #expect(search.activeId == "a")
+        let adding = search.startAdd()
+        search.failToAdd("Name taken", since: adding)
+        search.finish(run, [pr(1)])
+        #expect(search.addError == "Name taken")
+        #expect(search.error == nil)
+        #expect(search.results == [pr(1)])
+        _ = search.startAdd()
+        #expect(search.addError == nil)
+    }
+
+    @Test func aFailedAddIsDroppedOnceTheUserMovedOn() {
+        var search = PrFilterSearch()
+        let adding = search.startAdd()
+        search.clear()
+        search.failToAdd("Name taken", since: adding)
+        #expect(search.addError == nil)
+
+        let again = search.startAdd()
+        search.failToAdd("Name taken", since: again)
+        #expect(search.addError == "Name taken")
+        _ = search.start("b")
+        #expect(search.addError == nil)
     }
 }

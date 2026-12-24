@@ -15,16 +15,23 @@ struct MergeQueueSection: View {
                 content(queue)
             } else {
                 Text("Ready to merge").font(.callout.weight(.medium))
-                Text(state.loadError ?? "Checking which of your PRs can merge…")
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                if state.loadError == nil {
+                    Text("Checking which of your PRs can merge…").foregroundStyle(.secondary)
+                }
+            }
+            if let error = state.loadError {
+                HStack(spacing: 8) {
+                    Text(error).foregroundStyle(.red).textSelection(.enabled)
+                    Button("Retry", action: model.mergeQueue.load).controlSize(.small)
+                }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.2)))
         .onAppear { model.mergeQueue.load() }
-        .onDisappear { model.mergeQueue.left() }
+        .onChange(of: model.resyncs) { model.mergeQueue.load() }
+        .onDisappear { model.mergeQueue.wentOffScreen() }
     }
 
     @ViewBuilder
@@ -84,13 +91,14 @@ struct MergeQueueSection: View {
     @ViewBuilder
     private func mergeControls(_ count: Int) -> some View {
         if state.confirming {
-            Text(mergeQueueConfirmation(ready: count)).font(.caption).foregroundStyle(.secondary)
+            // Merge leads, clear of where the button that asked was.
             Button("Merge") {
                 model.mergeQueue.mergeAll { model.reloadLists() }
             }
             .buttonStyle(.borderedProminent)
             .tint(.green)
             .controlSize(.small)
+            Text(mergeQueueConfirmation(ready: count)).font(.caption).foregroundStyle(.secondary).fixedSize()
             Button("Cancel", action: model.mergeQueue.cancelMerge).controlSize(.small)
         } else {
             Button(mergeQueueButtonLabel(ready: count, merging: state.merging), action: model.mergeQueue.askToMerge)

@@ -13,6 +13,8 @@ final class PrsModel {
     private let persistsPlace: Bool
     /// Set once the page has been on screen; until then a resync has nothing to refresh.
     private var started = false
+    /// Counts resyncs, so the merge queue's section can load again while it is on screen.
+    private(set) var resyncs = 0
 
     /// Nil until the probe answers. A probe that threw sets the error and keeps the last answer.
     private(set) var githubProbe: GithubProbe?
@@ -123,7 +125,7 @@ final class PrsModel {
         if !azureProbing { probeAzure() }
         reloadLists()
         loadRecent()
-        if showsMergeQueue { mergeQueue.load() }
+        resyncs += 1
         if tab == .reviewing { loadReviewing() }
     }
 
@@ -414,8 +416,7 @@ final class PrsModel {
     var newAzureFilterScope = AzureScope.mine
     var newAzureFilterProject = ""
 
-    private func runFilter(_ id: String, _ read: @escaping @Sendable (YarvisClient) async throws -> [PrSummary]) {
-        let run = filterSearch.start(id)
+    private func search(_ run: Int, _ read: @escaping @Sendable (YarvisClient) async throws -> [PrSummary]) {
         Task { [client] in
             do {
                 filterSearch.finish(run, try await read(client))
@@ -425,31 +426,34 @@ final class PrsModel {
         }
     }
 
-    func runGithubFilter(_ filter: GithubFilter) {
+    func runGithubFilter(_ filter: GithubFilter) { search(filter, filterSearch.start(filter.id)) }
+
+    private func search(_ filter: GithubFilter, _ run: Int) {
         let query = filter.query
-        runFilter(filter.id) { try await $0.githubSearch(query) }
+        search(run) { try await $0.githubSearch(query) }
     }
 
-    func runAzureFilter(_ filter: AzureFilter) {
+    func runAzureFilter(_ filter: AzureFilter) { search(filter, filterSearch.start(filter.id)) }
+
+    private func search(_ filter: AzureFilter, _ run: Int) {
         let (scope, project) = (filter.scope, filter.project)
-        runFilter(filter.id) { try await $0.azureSearch(scope: scope, project: project) }
+        search(run) { try await $0.azureSearch(scope: scope, project: project) }
     }
 
     func addGithubFilter() {
         let name = newGithubFilterName.trimmingCharacters(in: .whitespacesAndNewlines)
         let query = newGithubFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !query.isEmpty else { return }
-        let run = filterSearch.run
+        let adding = filterSearch.startAdd()
         Task { [client] in
             do {
                 let created = try await client.createGithubFilter(name: name, query: query)
                 newGithubFilterName = ""
                 newGithubFilterQuery = ""
-                // Not when the user moved to another filter or provider while it saved.
-                if run == filterSearch.run { runGithubFilter(created) }
+                if let run = filterSearch.added(created.id, since: adding) { search(created, run) }
                 reloadLists()
             } catch {
-                filterSearch.failToAdd(error.localizedDescription)
+                filterSearch.failToAdd(error.localizedDescription, since: adding)
             }
         }
     }
@@ -459,17 +463,17 @@ final class PrsModel {
         guard !name.isEmpty else { return }
         let project = newAzureFilterProject.trimmingCharacters(in: .whitespacesAndNewlines)
         let scope = newAzureFilterScope
-        let run = filterSearch.run
+        let adding = filterSearch.startAdd()
         Task { [client] in
             do {
                 let created = try await client.createAzureFilter(name: name, scope: scope, project: project.isEmpty ? nil : project)
                 newAzureFilterName = ""
                 newAzureFilterScope = .mine
                 newAzureFilterProject = ""
-                if run == filterSearch.run { runAzureFilter(created) }
+                if let run = filterSearch.added(created.id, since: adding) { search(created, run) }
                 reloadLists()
             } catch {
-                filterSearch.failToAdd(error.localizedDescription)
+                filterSearch.failToAdd(error.localizedDescription, since: adding)
             }
         }
     }

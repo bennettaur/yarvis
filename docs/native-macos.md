@@ -125,8 +125,9 @@ Native:
   (`nextUnviewedFile`) are in `PrsLogic.swift`, as is the saved filters'
   search state (`PrFilterSearch`), which drops an answer for a filter the
   user has moved off. The merge queue's state is `MergeQueueState` in
-  `MergeQueue.swift`: a merge needs the inline confirm, and a reload that
-  changes the ready PRs or their commits withdraws it.
+  `MergeQueue.swift`: a merge needs the inline confirm, a double
+  click can't give it, and a reload that changes the ready PRs, their
+  commits or their merge methods withdraws it.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the server's
