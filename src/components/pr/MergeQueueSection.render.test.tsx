@@ -118,7 +118,7 @@ describe("MergeQueueSection", () => {
     const host = await mount();
 
     button(host, "Merge all 2")?.click();
-    await waitFor(() => button(host, "Merge") !== undefined, "the confirmation");
+    await waitFor(() => button(host, "Merge")?.disabled === false, "the confirmation");
     expect(sent.some((s) => s.path === "/api/github/merge-queue/merge")).toBe(false);
 
     button(host, "Merge")?.click();
@@ -137,6 +137,23 @@ describe("MergeQueueSection", () => {
     });
     expect(host.textContent).toContain("Merged #1. Stopped at #2: Checks failing");
     expect(mergedCalls).toBe(1);
+  });
+
+  it("doesn't take a double click on Merge all as the answer to its confirm", async () => {
+    mergeReply = { merged: [], stopped: null };
+    const host = await mount();
+    const merges = () => sent.filter((s) => s.path === "/api/github/merge-queue/merge").length;
+
+    button(host, "Merge all 2")?.click();
+    await waitFor(() => button(host, "Merge") !== undefined, "the confirmation");
+    button(host, "Merge")?.click();
+    expect(merges()).toBe(0);
+    expect(button(host, "Merge")).toBeDefined();
+
+    await waitFor(() => button(host, "Merge")?.disabled === false, "the button to arm");
+    button(host, "Merge")?.click();
+    await waitFor(() => (host.textContent ?? "").includes("Nothing merged."), "the result");
+    expect(merges()).toBe(1);
   });
 
   it("opens a PR from its row", async () => {

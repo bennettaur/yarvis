@@ -4,9 +4,13 @@ import { ghMergeQueue, ghMergeQueued } from "../../lib/pr/github";
 import { refDisplayRepo, refNumber } from "../../lib/pr/ref";
 import type { MergeMethod, MergeQueueEntry, PrSummary, QueueMergeResult } from "../../lib/pr/types";
 import { PROVIDER_FRESHNESS, useCachedResource } from "../../lib/resourceCache";
+import { useArmed } from "../../lib/useArmed";
 
 /** The queue's cache key, under the GitHub lists so a credentials change drops it too. */
 export const MERGE_QUEUE_KEY = `${prsListPrefix("github")}merge-queue`;
+
+/** How long the confirm's Merge ignores clicks, so a double click on Merge all can't answer it. */
+const ARMING_MS = 400;
 
 const METHOD_LABEL: Record<MergeMethod, string> = {
   MERGE: "merge commit",
@@ -59,6 +63,7 @@ export default function MergeQueueSection({
 }) {
   const queue = useCachedResource(MERGE_QUEUE_KEY, ghMergeQueue, PROVIDER_FRESHNESS);
   const [confirming, setConfirming] = useState(false);
+  const armed = useArmed(confirming ? "confirm" : null, ARMING_MS);
   const [merging, setMerging] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [mergeError, setMergeError] = useState<string | null>(null);
@@ -111,7 +116,8 @@ export default function MergeQueueSection({
               <button
                 type="button"
                 onClick={() => void mergeAll()}
-                className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700"
+                disabled={!armed}
+                className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
               >
                 Merge
               </button>
