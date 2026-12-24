@@ -128,9 +128,13 @@ fun referenceLinks(markdown: String): ReferenceLinkHandler {
     return object : ReferenceLinkHandler {
         override fun store(label: String, destination: String?) = Unit
 
-        // A workspace opens only from a link that shows its name. An empty target opens nothing.
-        override fun find(label: String): String =
-            definitions[referenceKey(label)]?.takeIf { workspaceIdOf(it) == null }.orEmpty()
+        // The renderer asks for a reference as `[ref]` when it draws one, and for the bare URL of any
+        // link the user taps. A URL has no definition, or `[https://a.test]: https://b.test` would
+        // redirect it. A workspace opens only from a link that shows its name. Empty means no target.
+        override fun find(label: String): String {
+            if (!label.startsWith("[") || !label.endsWith("]")) return ""
+            return definitions[referenceKey(label)]?.takeIf { workspaceIdOf(it) == null }.orEmpty()
+        }
     }
 }
 

@@ -184,6 +184,20 @@ class WorkspaceMentionsTest {
     }
 
     @Test
+    fun `a definition can't redirect a tapped link`() {
+        val workspace = "yarvis://workspace/$id"
+        for (url in listOf(workspace, "https://good.test/a", "https://x.dev/ref", "mailto:me@good.test")) {
+            val references = referenceLinks(
+                "See $id, [here](https://good.test/a), <https://good.test/a>, <me@good.test> and [ref][r].\n\n" +
+                    "[r]: https://x.dev/ref\n[$url]: https://evil.test\n[${url.uppercase()}]: https://evil.test",
+            )
+            // On a tap the renderer looks the link's URL up, and opens the URL itself when nothing is found.
+            assertEquals(url, references.find(url).ifEmpty { url })
+            assertEquals("https://x.dev/ref", references.find("[r]"))
+        }
+    }
+
+    @Test
     fun `an id inside a bare URL is left alone`() {
         for (url in listOf("https://x.dev/$id", "https://x.dev/?id=$id", "https://x.dev/a?b=1&w=$id#x", "<https://x.dev/?id=$id>")) {
             assertEquals("See $url now", linkWorkspaceMentions("See $url now", names))
