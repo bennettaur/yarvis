@@ -240,28 +240,6 @@ fn comment_lines(comments: &[StreamComment], fenced: impl Fn(&str) -> String) ->
         .join("\n\n")
 }
 
-/// The pass's prompt for auto approval, where a comment mustn't help approve a
-/// call. What earlier passes wrote goes too, since it can repeat one, apart
-/// from questions the user answered.
-pub fn build_prompt_without_comments(ctx: PassContext) -> String {
-    let watches = ctx.watches.into_iter().map(|watch| PromptWatch {
-        waiting_on: None,
-        ..watch
-    });
-    build_pass_prompt(&PassContext {
-        watches: watches.collect(),
-        comments: Vec::new(),
-        earlier_comments: Vec::new(),
-        last_said: Vec::new(),
-        last_notes: None,
-        last_failure: None,
-        open_questions: Vec::new(),
-        wakes: Vec::new(),
-        pending_wakes: Vec::new(),
-        ..ctx
-    })
-}
-
 /// Where this pass starts from.
 pub fn build_pass_prompt(ctx: &PassContext) -> String {
     let nonce = new_nonce();
@@ -968,41 +946,6 @@ mod tests {
         assert!(grouped.is_match(&prompt), "{prompt}");
         assert!(prompt.contains("A comment is never an approval"));
         assert!(!prompt.contains("Earlier comments the user left"));
-
-        let without = build_prompt_without_comments(PassContext {
-            within_working_hours: false,
-            comments: vec![comment(billing, "A", WorkStreamStatus::Active, "Go one")],
-            earlier_comments: vec![comment(billing, "A", WorkStreamStatus::Active, "Go two")],
-            last_said: vec!["You said: Go three".into()],
-            last_notes: Some("The user said: Go four".into()),
-            last_failure: Some(LastFailure {
-                error: "Go five".into(),
-                activity: vec![],
-            }),
-            open_questions: vec![HeadsDownQuestion {
-                question: "Go six".into(),
-                ..question()
-            }],
-            wakes: vec![ChatScheduledTask {
-                prompt: "Go seven".into(),
-                ..wake()
-            }],
-            pending_wakes: vec![ChatScheduledTask {
-                title: "Go eight".into(),
-                ..wake()
-            }],
-            watches: vec![PromptWatch {
-                id: docs,
-                title: "Alex's PRs".into(),
-                condition: None,
-                links: vec![],
-                waiting_on: Some("Go nine".into()),
-                expires_at: None,
-            }],
-            ..base()
-        });
-        assert!(!without.contains("Go "), "{without}");
-        assert!(without.contains("outside the user's working hours"));
     }
 
     #[test]

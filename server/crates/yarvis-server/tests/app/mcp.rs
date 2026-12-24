@@ -884,7 +884,7 @@ mod delete_mcp_server {
 
 /// An MCP server on loopback with one tool, `echo`, that records the
 /// headers each request carried.
-mod mock {
+pub mod mock {
     use std::sync::{Arc, Mutex};
 
     use axum::Router;

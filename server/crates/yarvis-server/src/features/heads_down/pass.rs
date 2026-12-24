@@ -28,8 +28,7 @@ use super::policy::{
 };
 use super::prompt::{
     ALWAYS_ON_INSTRUCTIONS, LastFailure, PASS_INSTRUCTIONS, PassContext, PromptRoutine,
-    PromptRoutineTool, PromptWatch, build_pass_prompt, build_prompt_without_comments,
-    build_retry_prompt,
+    PromptRoutineTool, PromptWatch, build_pass_prompt, build_retry_prompt,
 };
 use super::routines::{
     DueInput, SLACK_WATCHER, ToolRow, due_routines, remove_finished_once_routines,
@@ -37,10 +36,11 @@ use super::routines::{
 };
 use super::service::{
     FinishPassInput, HeadsDownMessage, HeadsDownRun, ListQuestionsOptions, QuestionStatus,
-    answered_since, claim_stream_comments, earlier_messages, earlier_stream_comments, finish_pass,
-    get_active_run, last_finished_pass, last_user_activity_at, list_questions, mark_messages_seen,
-    may_run_passes, ms_until_stop, pass_tool_calls, read_a_comment_since, routine_history,
-    start_pass, unseen_messages, unspent_approvals,
+    answered_since, any_pass_had_comments, claim_stream_comments, earlier_messages,
+    earlier_stream_comments, finish_pass, get_active_run, last_finished_pass,
+    last_user_activity_at, list_questions, mark_messages_seen, mark_pass_had_comments,
+    may_run_passes, ms_until_stop, pass_tool_calls, routine_history, start_pass, unseen_messages,
+    unspent_approvals,
 };
 use crate::AppState;
 use crate::features::agent_tools::store::list_registry_tools_in;
@@ -568,13 +568,12 @@ pub async fn run_pass(
         if !comments.is_empty() {
             changed();
         }
-        // One read earlier in the run counts even once its stream has closed,
-        // since what Yarvis said then can repeat it.
-        let has_comments = !comments.is_empty()
-            || !earlier_comments.is_empty()
-            || read_a_comment_since(db, run.started_at)
+        if !comments.is_empty() || !earlier_comments.is_empty() {
+            mark_pass_had_comments(db, pass.id)
                 .await
                 .map_err(|e| e.to_string())?;
+        }
+        let any_pass_had_comments = any_pass_had_comments(db).await.map_err(|e| e.to_string())?;
 
         let tool_deps = PassToolDeps {
             state: state.clone(),
@@ -603,7 +602,7 @@ pub async fn run_pass(
             .any(|r| r.name == REVIEW_PREP_ROUTINE)
             .then_some(pass_started_at);
 
-        let prompt_context = PassContext {
+        let mut message = build_pass_prompt(&PassContext {
             now: local_now.fixed_offset(),
             run: run.clone(),
             guidance: config.guidance.clone(),
@@ -665,10 +664,7 @@ pub async fn run_pass(
             slack_watcher_on,
             wakes,
             pending_wakes,
-        };
-        let mut message = build_pass_prompt(&prompt_context);
-        let prompt_without_comments =
-            has_comments.then(|| build_prompt_without_comments(prompt_context));
+        });
 
         let turn_params = |message: String| {
             let mut params =
@@ -690,7 +686,7 @@ pub async fn run_pass(
                     review: user_said_something.then(|| PassReviewContext {
                         db: db.clone(),
                         user_request: user_request.clone(),
-                        prompt_without_comments: prompt_without_comments.clone(),
+                        any_pass_had_comments,
                         cancel: stop.cancel.clone(),
                         deps: review_deps.clone(),
                     }),
