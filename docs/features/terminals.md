@@ -31,6 +31,32 @@ top bar that lists sessions waiting on you; see
 These shortcuts use Cmd only. Ctrl+D, Ctrl+T and Ctrl+W still go to the shell,
 so `Ctrl+D` to exit and similar work as usual.
 
+### Two tabs at once
+
+With at least two tabs open, drag one over the content area to show it beside
+another. An outline shows where it will land.
+
+- **Side by side:** drop it on the left or right half.
+- **Top and bottom:** hold **Option** and drop it on the top or bottom half.
+- **From the keyboard:** **Cmd+\\** puts the current tab on the right, and
+  pressed again moves it back. It's the same key in a browser tab.
+- Each side has its own strip. Drag a tab onto the other side, or onto its
+  strip, to move it. New tabs open on the side you used last, whose strip has
+  an indigo underline.
+- Drag the divider to resize.
+- Closing or moving a side's last tab folds the split away. To switch between
+  side by side and top and bottom, fold the split and split again.
+
+Moving a tab doesn't restart its shell or lose unsaved edits. This works for any
+tab, including a workspace's files, diffs and agent session.
+
+In the native Mac app, this works on a workspace's main tabs: Terminals, and
+each file, diff, setup log and run script. So a file can sit beside the
+terminals, but the agent and a shell share the Terminals tab, where **Cmd+D**
+splits a shell's own panes. A **Side by side** button does what Cmd+\\ does.
+The Mac app doesn't reopen files when you come back to a workspace, so it
+doesn't bring the split back either.
+
 ### Keys
 
 - **Shift+Enter** inserts a newline in Claude Code instead of submitting.
@@ -41,7 +67,7 @@ so `Ctrl+D` to exit and similar work as usual.
   Claude Code.
 - App shortcuts like Cmd+1–9 and Cmd+/ still work while a terminal has focus.
   See [Keyboard shortcuts](keyboard-shortcuts.md).
-- In a browser tab, the Cmd shortcuts above use **Ctrl+Option** instead
+- In a browser tab, the Cmd shortcuts above except **Cmd+\\** use **Ctrl+Option** instead
   (Ctrl+Option+T, Ctrl+Option+=, and so on), so Cmd+T, Cmd+W and Cmd+= keep
   doing what Chrome does with them.
 
@@ -69,8 +95,8 @@ and desktop UI don't.
 
 - **Across tab switches:** everything. The shell keeps running in the Rust
   core. When you come back, up to 1 MiB of scrollback is replayed.
-- **Across an app restart:** the layout only. Your tabs, splits and the focused
-  pane come back, but each pane gets a new, empty shell. Shells end when the
+- **Across an app restart:** the layout only. Your tabs, splits, the two sides
+  and the focused pane come back, but each pane gets a new, empty shell. Shells end when the
   app quits.
 - New shells in the Terminal tab start in your home folder.
 
@@ -94,7 +120,7 @@ saved layout. The differences:
 
 - A workspace's **agent tab** starts at the front of the strip, and you can drag it
   (or any tab) to another place, which is saved with the layout. It
-  can't be split, and closing it ends the Claude Code session. See
+  can't be split into panes, though it can sit beside another tab, and closing it ends the Claude Code session. See
   [Workspaces](workspaces.md#the-agent-tab).
 - Workspace tabs can also hold diffs, the file editor and setup logs.
 - Workspace shells start in the workspace folder. Terminal tab shells start in
@@ -114,7 +140,7 @@ variables:
 | `YARVIS_WORKSPACE_ID` | The workspace it belongs to (workspace terminals only) |
 | `YARVIS_ATTENTION_TOKEN` | Lets hooks in this terminal raise attention items, pass permission prompts to the app and register a Claude Code session, and nothing else |
 | `YARVIS_SESSION_TOKEN` | Signs this terminal's session registrations, permission prompts and `ask_user` questions, so one terminal can't send them under another's name |
-| `YARVIS_SERVER_PORT`, `YARVIS_MCP_TOKEN` | Let a Claude Code session here reach Yarvis's MCP endpoint, its memory and question tools and, in a workspace, its review comment tools |
+| `YARVIS_SERVER_PORT`, `YARVIS_MCP_TOKEN` | Let a Claude Code session here reach Yarvis's MCP endpoint, its memory, task and question tools and, in a workspace, its review comment tools |
 
 What this gives you:
 

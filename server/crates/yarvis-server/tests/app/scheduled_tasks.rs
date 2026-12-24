@@ -640,6 +640,26 @@ mod the_job {
     }
 
     #[tokio::test]
+    async fn stays_quiet_when_the_chat_was_deleted_before_its_turn() {
+        let api = Api::new().await;
+        let task = due_task(&api, base(new_chat(api.db()).await)).await;
+        let db = api.db().clone();
+        let job = scheduled_tasks_job(runner(move |_| {
+            let db = db.clone();
+            async move {
+                sqlx::query("DELETE FROM chat_sessions WHERE id = $1")
+                    .bind(task.session_id)
+                    .execute(&db)
+                    .await
+                    .unwrap();
+                Err("This chat was deleted.".to_string())
+            }
+        }));
+        run_job(job, soon(&api)).await;
+        assert!(attention_items(api.db()).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn marks_the_row_fired_before_its_turn_runs() {
         let api = Api::new().await;
         let task = due_task(&api, base(new_chat(api.db()).await)).await;

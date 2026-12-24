@@ -70,6 +70,18 @@ private struct DecisionModelCard: View {
             feature("Pick specialists for delegated work",
                     "The assistant can ask which specialist fits a task, and the decision model picks one from their descriptions. The assistant then names it to run it, so an approval prompt always shows which one. If none clearly fits, the assistant picks for itself. A specialist that acts unattended is never picked; it runs only when named. The task text is sent to the decision model.",
                     model.decision.pickSpecialists) { .pickSpecialists($0) }
+            modeSetting("Keep unimportant notifications quiet",
+                        "The decision model judges finished work and what the assistant reports back, such as a scheduled task's result, and one that can wait comes in without a notification. It still shows in the attention bar. Everything else always notifies, questions and approvals included. While it decides, a notification can arrive up to 8 seconds late. The item's title and text are sent to the decision model.",
+                        model.decision.triageAttention) { .triageAttention($0) }
+            modeSetting("Save facts and replace outdated memories",
+                        "After each message you type in chat, the decision model checks whether it holds a fact worth keeping. If it does, and the assistant didn't change its memory on that turn, your chat model writes the fact down and it is saved. When the assistant remembers a fact in chat, the decision model also checks whether it replaces a similar stored one. The old one is kept, marked as replaced. Your messages and similar memories are sent to the decision model.",
+                        model.decision.decideMemory) { .decideMemory($0) }
+            Text("Trial records what the decision model would have done, without doing it.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button(model.recordsOpen ? "Hide past decisions" : "Show past decisions") { model.recordsOpen.toggle() }
+                .buttonStyle(.link)
+                .font(.caption)
+            if model.recordsOpen { DecisionRecords(model: model) }
             if selection != nil {
                 Button(model.playgroundOpen ? "Hide the playground" : "Try a decision") { model.playgroundOpen.toggle() }
                     .buttonStyle(.link)
@@ -90,6 +102,102 @@ private struct DecisionModelCard: View {
         }
         .toggleStyle(.checkbox)
         .disabled(model.decision.model == nil)
+    }
+
+    /// A use that can be tried before it acts.
+    private func modeSetting(_ title: String, _ help: String, _ mode: DecisionMode,
+                             _ patch: @escaping (DecisionMode) -> DecisionModelPatch) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                Spacer()
+                Picker("", selection: Binding(get: { mode }, set: { m in Task { await model.saveDecision(patch(m)) } })) {
+                    ForEach(DecisionMode.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityLabel(title)
+            }
+            Text(help).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .disabled(model.decision.model == nil)
+    }
+}
+
+/// What the decision model answered for the uses with a trial mode, beside
+/// what really happened.
+private struct DecisionRecords: View {
+    @Bindable var model: ToolsTabModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Picker("", selection: $model.recordedDecision) {
+                ForEach(RecordedDecision.allCases) { Text($0.label).tag($0) }
+            }
+            .labelsHidden()
+            .accessibilityLabel("Decisions to show")
+            if let report = model.decisionReport {
+                if report.records.isEmpty {
+                    Text("Nothing recorded in the last 30 days. Decisions show here once this is on trial or on.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    tallies(report.tallies)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(report.records) { row($0) }
+                        }
+                    }
+                    .frame(maxHeight: 320)
+                }
+            }
+            ErrorLine(text: model.decisionReportError)
+        }
+        .task(id: model.recordedDecision) { await model.loadDecisionReport() }
+    }
+
+    private func tallies(_ tallies: [DecisionReport.Tally]) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 2) {
+            GridRow {
+                Text("It answered")
+                Text("What happened")
+                Text("Times")
+            }
+            .foregroundStyle(.secondary)
+            ForEach(tallies, id: \.self) { t in
+                GridRow {
+                    Text(DecisionReport.choiceLabel(t.choice))
+                    Text(DecisionReport.outcomeLabel(t.outcome))
+                    Text("\(t.count)").monospacedDigit()
+                }
+            }
+        }
+        .font(.caption)
+    }
+
+    private var detailPrefix: String {
+        switch model.recordedDecision {
+        case .attentionTriage: ""
+        case .memorySave: "Saved: "
+        case .memoryReplace: "Older: "
+        }
+    }
+
+    private func row(_ r: DecisionRecord) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Divider()
+            Text(verbatim: r.subject ?? "(no longer stored)")
+            if let detail = r.detail {
+                Text(verbatim: detailPrefix + detail)
+                    .foregroundStyle(.secondary)
+            }
+            Text(verbatim: "\(DecisionReport.choiceLabel(r.choice)) · \(DecisionReport.outcomeLabel(r.outcome)) · "
+                + (r.acted ? "acted on" : r.mode == "trial" ? "trial" : "not acted on"))
+            Text(verbatim: "\(r.reason) (\(relativeTime(r.createdAt)), \(r.elapsedMs) ms)").foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -331,14 +439,14 @@ private struct McpServerCard: View {
 // MARK: Endpoint
 
 /// The MCP server Yarvis serves, for a client it didn't start. The token is
-/// masked until asked for: it grants the user's memory, and this screen is
+/// masked until asked for: it grants the user's memory and tasks, and this screen is
 /// the kind of thing that ends up in a screenshot.
 private struct McpEndpointCard: View {
     @Bindable var model: ToolsTabModel
 
     var body: some View {
         SettingsCard(title: "Yarvis MCP endpoint",
-                     help: "Yarvis serves its memory and question tools over MCP, so Claude Code can recall and store memories, and ask you questions you answer from the attention bell. Sessions Yarvis launches are configured automatically. Point another client here to give it the same access — the token is scoped to this endpoint, and both it and the port are reallocated each time the server restarts.") {
+                     help: "Yarvis serves its memory, task and question tools over MCP, so Claude Code can recall and store memories, share your task list, and ask you questions you answer from the attention bell. Sessions Yarvis launches are configured automatically. Point another client here to give it the same access — the token is scoped to this endpoint, and both it and the port are reallocated each time the server restarts.") {
             if let error = model.endpointError {
                 HStack {
                     Text(error).foregroundStyle(.red)

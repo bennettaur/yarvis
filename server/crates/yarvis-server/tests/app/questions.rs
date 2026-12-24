@@ -493,6 +493,7 @@ fn deps(api: &Api, session_id: &str, at_the_app: bool) -> ToolDeps {
         unattended: false,
         specialist_run: false,
         scheduled_task: None,
+        web: Default::default(),
         feeder_repos: Arc::default(),
     }
 }

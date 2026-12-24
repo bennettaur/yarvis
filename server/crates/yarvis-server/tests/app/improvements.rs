@@ -255,10 +255,18 @@ mod creating {
         refuses(&turn, "jira_create_issue").await;
         refuses(&turn, "read_web_page").await;
         refuses(&turn, "update_artifact").await;
+        refuses(&turn, "web_search").await;
+        refuses(&turn, "search_browsing_history").await;
         refuses(&turn, "create_specialist").await;
         refuses(&turn, "delegate").await;
         refuses(&turn, "mcp:server:tool").await;
         refuses(&turn, "no_such_tool").await;
+
+        // It asks in this chat once the browsing history was read, but never in a run.
+        let mut with_a_write = new_specialist("task-filer");
+        with_a_write["tools"] = json!(["create_task"]);
+        let made = call(&turn, "create_specialist", with_a_write).await;
+        assert_eq!(made["ok"], true, "{made}");
 
         // The turn has it, but a specialist's run never does.
         refuses(&turn, "ask_user").await;
@@ -338,6 +346,10 @@ mod creating {
             "jira_get_issue",
             "delegate",
             "recall",
+            "list_tasks",
+            "create_task",
+            "complete_tasks",
+            "search_browsing_history",
             "search_events",
             "list_artifacts",
         ] {

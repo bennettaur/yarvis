@@ -8,10 +8,13 @@
 //! they look like. A finding names the place and line but never the
 //! value, since the message goes to a request the user reads.
 
+use std::sync::LazyLock;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
+use regex::Regex;
 use serde_json::Value;
-use yarvis_llm::error::credential_shapes;
+use yarvis_llm::error::{credential_shapes, redact_secrets};
 
 use super::steps::agent_session_key;
 use super::store::FactoryRun;
@@ -93,23 +96,55 @@ impl HeldSecrets {
         Self(out)
     }
 
-    /// Reads the blob and adds the tokens the run's terminals hold: the
-    /// ingest and MCP tokens every session gets, and the build agent's own
-    /// session token. A failed read is an error, never an empty list: a
-    /// publish checked against nothing would pass whatever it carries.
-    pub async fn read(state: &AppState, run: &FactoryRun) -> Result<Self, String> {
-        let root =
-            state.secrets.read_root_async().await.map_err(|e| {
-                format!("couldn't read the stored secrets to check the publish: {e}")
-            })?;
+    /// Reads the blob and adds the ingest and MCP tokens every session gets.
+    /// A failed read is an error, never an empty list: a publish checked
+    /// against nothing would pass whatever it carries.
+    pub async fn read_shared(state: &AppState) -> Result<Self, String> {
+        let root = state
+            .secrets
+            .read_root_async()
+            .await
+            .map_err(|e| format!("couldn't read the stored secrets to check against: {e}"))?;
         let tokens = &state.session_tokens;
-        let session = run
-            .workspace_id
-            .map(|ws| session_token(&tokens.signing_key, &agent_session_key(ws)));
         let mut held = Self::from_root(&root);
         held.add([tokens.attention.as_str(), tokens.mcp.as_str()]);
+        Ok(held)
+    }
+
+    /// [`Self::read_shared`] and the build agent's own session token.
+    pub async fn read(state: &AppState, run: &FactoryRun) -> Result<Self, String> {
+        let tokens = &state.session_tokens;
+        let session = run
+            .ticket
+            .workspace_id
+            .map(|ws| session_token(&tokens.signing_key, &agent_session_key(ws)));
+        let mut held = Self::read_shared(state).await?;
         held.add(session.as_deref());
         Ok(held)
+    }
+
+    /// `text` with every held secret, credential shape and private key block
+    /// replaced by a placeholder.
+    pub fn mask(&self, text: &str) -> String {
+        static KEY_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+            // To the end of the text when the closing line is missing.
+            Regex::new(
+                r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)",
+            )
+            .expect("valid regex")
+        });
+        let mut out = KEY_BLOCK
+            .replace_all(text, "[redacted private key]")
+            .into_owned();
+        // Longest first, so a secret that contains another goes whole.
+        let mut secrets: Vec<&str> = self.0.iter().map(String::as_str).collect();
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        for secret in secrets {
+            if out.contains(secret) {
+                out = out.replace(secret, "[redacted]");
+            }
+        }
+        redact_secrets(&out)
     }
 
     fn add<'a>(&mut self, values: impl IntoIterator<Item = &'a str>) {
@@ -233,6 +268,27 @@ mod tests {
             "telegram_allowed_chat_ids": [12345],
             "short": "abc",
         }))
+    }
+
+    #[test]
+    fn mask_replaces_held_secrets_and_whole_key_blocks() {
+        let mut held = held();
+        held.add(["another-held-value-00002-longer"]);
+        assert_eq!(
+            held.mask("a another-held-value-00002-longer b plain-looking-held-value-0001 c"),
+            "a [redacted] b [redacted] c"
+        );
+        // Put together here so the file holds no key.
+        let marker = |end: &str| format!("-----{end} RSA PRIVATE KEY-----");
+        let (begin, end) = (marker("BEGIN"), marker("END"));
+        assert_eq!(
+            held.mask(&format!("before {begin}\nMIIbody\n{end} after")),
+            "before [redacted private key] after"
+        );
+        assert_eq!(
+            held.mask(&format!("before {begin}\nMIIbody")),
+            "before [redacted private key]"
+        );
     }
 
     #[test]

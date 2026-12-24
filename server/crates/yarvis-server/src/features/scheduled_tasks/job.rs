@@ -255,7 +255,10 @@ async fn run_due_scheduled_task(
     if let Some(error) = outcome.error {
         let error = redact_secrets(&error);
         tracing::error!("[scheduled-tasks] {} failed: {error}", scheduled_task.id);
-        record_scheduled_task_error(db, scheduled_task.id, &error).await?;
+        // Deleting the chat cancelled the task, so there is no failure to report.
+        if !record_scheduled_task_error(db, scheduled_task.id, &error).await? {
+            return Ok(());
+        }
         // The user is expecting to hear back; a task that broke must not look
         // like one that is still waiting.
         return notify_task_result(

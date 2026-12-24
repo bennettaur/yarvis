@@ -164,13 +164,23 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     }
 
     @Test func patchesOneDecisionField() async throws {
-        let (c, id) = client(200, #"{"model":null,"autoApproveTools":true,"autoApproveHeadsDown":false,"routeComplexity":false,"pickSpecialists":false}"#)
+        let (c, id) = client(200, #"{"model":null,"autoApproveTools":true,"autoApproveHeadsDown":false,"routeComplexity":false,"pickSpecialists":false,"triageAttention":"trial","decideMemory":"off"}"#)
         let saved = try await c.saveDecisionModelConfig(.autoApproveTools(true))
-        #expect(saved.autoApproveTools)
+        #expect(saved.autoApproveTools && saved.triageAttention == .trial)
         let r = try sent(id)
         #expect(r.method == "PATCH" && r.body == .object(["autoApproveTools": .bool(true)]))
         _ = try await c.saveDecisionModelConfig(.model(nil))
         #expect(try sent(id, 1).body == .object(["model": .null]))
+        _ = try await c.saveDecisionModelConfig(.decideMemory(.on))
+        #expect(try sent(id, 2).body == .object(["decideMemory": .string("on")]))
+    }
+
+    @Test func readsWhatADecisionWasAndWhatHappened() async throws {
+        let (c, id) = client(200, #"{"tallies":[{"choice":null,"outcome":"waiting","count":2}],"records":[{"id":"r","mode":"trial","choice":"quiet","reason":"routine","acted":false,"elapsedMs":9,"createdAt":"2026-12-01T10:00:00Z","subject":"Done","detail":null,"outcome":"opened-soon"}]}"#)
+        let report = try await c.decisionReport(.attentionTriage)
+        #expect(try sent(id).query == "decision=attention-triage")
+        #expect(DecisionReport.choiceLabel(report.tallies[0].choice) == "No answer")
+        #expect(DecisionReport.outcomeLabel(report.records[0].outcome) == "read within 5 minutes")
     }
 
     @Test func aSpecialistTrialLeavesOutEmptyOptions() async throws {
@@ -233,6 +243,10 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
 }
 
 @Suite struct CredentialsRulesTests {
+    @Test func offersTheSearchKey() {
+        #expect(CredentialsRules.secrets.contains { $0.key == "parallel_api_key" })
+    }
+
     @Test func namesWhatBecameOfTheSecrets() {
         #expect(CredentialsRules.copyNotice("unchanged", backend: "keychain") == "Already using macOS Keychain. Nothing changed.")
         #expect(CredentialsRules.copyNotice("targetAlreadyHadSecrets", backend: "onepassword")
@@ -559,6 +573,23 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         let (c2, id2) = client(200, config)
         _ = try await c2.saveVerificationRunConfig(sections: ["risk": RunChoice(effort: "high")])
         #expect(try sent(id2).body == .object(["sections": .object(["risk": .object(["effort": .string("high")])])]))
+    }
+
+    @Test func savesHowManyPrsReviewPrepKeepsReady() async throws {
+        let (c, id) = client(200, #"{"maxConcurrentVerifications":2,"maxReady":8}"#)
+        #expect(try await c.saveReviewPrepConfig(ReviewPrepConfig(maxReady: 8)).maxReady == 8)
+        let r = try sent(id)
+        #expect(r.method == "PATCH" && r.path == "/api/sidecar/api/review-prep/config")
+        #expect(r.body == .object(["maxReady": .number(8)]))
+    }
+
+    @Test func thePrsReadyLimitFollowsTheServers() {
+        #expect(PrSettingsRules.commitMaxReady("5", saved: 5) == nil)
+        #expect(PrSettingsRules.commitMaxReady(" 50 ", saved: 5) == .success(50))
+        for raw in ["0", "51", "2.5", ""] {
+            #expect(PrSettingsRules.commitMaxReady(raw, saved: 5)
+                == .failure(.init(message: "PRs ready at once must be a whole number from 1 to 50.")))
+        }
     }
 
     @Test func mutationNumbersFollowTheServersLimits() {

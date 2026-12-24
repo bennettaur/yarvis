@@ -15,8 +15,50 @@ static URL_IN_TEXT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)https?://[^\s<>"'`]+"#).expect("valid regex"));
 
 /// Characters that end a URL in prose but are rarely its last character.
-static TRAILING_PUNCTUATION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"[.,;:!?'"`*_>\]}]+$"#).expect("valid regex"));
+const TRAILING_PUNCTUATION: &str = ".,;:!?'\"`*_>]}";
+
+/// A Markdown link: its label, then its target, which may hold one level of
+/// balanced brackets, as Wikipedia's do.
+pub static MARKDOWN_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"\[((?:[^\[\]\\]|\\.)*)\]\(\s*<?([^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)*)>?(?:\s+["'][^"'\n]*["'])?\s*\)"#,
+    )
+    .expect("valid regex")
+});
+
+/// Every http(s) link in `text`, as written. Markdown targets are read on
+/// their own, since two links with no space between them look like one URL.
+pub fn links_in(text: &str) -> Vec<String> {
+    let http = |url: &str| {
+        let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+        lower.starts_with("http://") || lower.starts_with("https://")
+    };
+    let mut links = Vec::new();
+    let mut end = 0;
+    let bare = |part: &str, links: &mut Vec<String>| {
+        links.extend(URL_IN_TEXT.find_iter(part).map(|m| trim_prose(m.as_str())));
+    };
+    for found in MARKDOWN_LINK.captures_iter(text) {
+        let whole = found.get(0).expect("the whole match");
+        bare(&text[end..whole.start()], &mut links);
+        bare(&found[1], &mut links);
+        if http(&found[2]) {
+            links.push(found[2].to_string());
+        }
+        end = whole.end();
+    }
+    bare(&text[end..], &mut links);
+    links
+}
+
+/// What two spellings of one address share: normalized, with no fragment or
+/// closing slash. `None` for anything but http(s).
+pub fn url_key(url: &str) -> Option<String> {
+    let normalized = normalize(url)?;
+    normalized
+        .starts_with("http")
+        .then(|| normalized.trim_end_matches('/').to_string())
+}
 
 /// Every http(s) URL in the texts, normalized for comparison.
 pub fn urls_in<'a>(texts: impl IntoIterator<Item = &'a str>) -> HashSet<String> {
@@ -30,18 +72,18 @@ pub fn urls_in<'a>(texts: impl IntoIterator<Item = &'a str>) -> HashSet<String> 
 /// Drops the punctuation prose or Markdown leaves after a URL. A `)` stays
 /// when the URL opened one, as Wikipedia links do, and goes when it closes
 /// the Markdown link around the URL.
-fn trim_prose(url: &str) -> String {
-    let mut trimmed = url.to_string();
+pub fn trim_prose(url: &str) -> String {
+    let opens = url.matches('(').count();
+    let mut closes = url.matches(')').count();
+    let mut trimmed = url;
     loop {
-        let before = trimmed.clone();
-        trimmed = TRAILING_PUNCTUATION.replace(&trimmed, "").into_owned();
-        let opens = trimmed.matches('(').count();
-        let closes = trimmed.matches(')').count();
-        if trimmed.ends_with(')') && closes > opens {
-            trimmed.pop();
-        }
-        if trimmed == before {
-            return trimmed;
+        trimmed = trimmed.trim_end_matches(|c| TRAILING_PUNCTUATION.contains(c));
+        match trimmed.strip_suffix(')') {
+            Some(rest) if closes > opens => {
+                trimmed = rest;
+                closes -= 1;
+            }
+            _ => return trimmed.to_string(),
         }
     }
 }
@@ -87,6 +129,38 @@ mod tests {
     fn keeps_a_closing_bracket_the_url_opened_itself() {
         let urls = urls_in(["https://en.wikipedia.org/wiki/Fish_(food)."]);
         assert_eq!(sorted(urls), ["https://en.wikipedia.org/wiki/Fish_(food)"]);
+    }
+
+    #[test]
+    fn trims_mixed_brackets_and_punctuation() {
+        assert_eq!(trim_prose("https://a.test/x).)*)."), "https://a.test/x");
+        assert_eq!(trim_prose("https://a.test/(x))."), "https://a.test/(x)");
+    }
+
+    #[test]
+    fn reads_markdown_links_that_touch_each_other() {
+        assert_eq!(
+            links_in("[a](https://a.test/x)[b](<https://b.test/y_(z)> \"t\") https://c.test/w."),
+            [
+                "https://a.test/x",
+                "https://b.test/y_(z)",
+                "https://c.test/w"
+            ]
+        );
+        assert_eq!(
+            links_in("[a](/rel) [b](javascript:alert(1))"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn one_address_has_one_key() {
+        assert_eq!(
+            url_key("https://A.test/x/#top"),
+            url_key("https://a.test/x")
+        );
+        assert_ne!(url_key("https://a.test/x?q=1"), url_key("https://a.test/x"));
+        assert_eq!(url_key("file:///etc/passwd"), None);
     }
 
     fn given() -> HashSet<String> {

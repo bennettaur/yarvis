@@ -18,6 +18,7 @@ use super::config::{
     HeadsDownConfig, SleepInput, choose_sleep, get_heads_down_config, is_night_shift,
     is_within_working_hours,
 };
+use super::conversation::last_said;
 use super::hub::HeadsDownStreamEvent;
 use super::merge_feedback::{MergeFeedbackLoader, provider_loader};
 use super::pass_record::{AttemptRecord, clip};
@@ -35,9 +36,11 @@ use super::routines::{
 };
 use super::service::{
     FinishPassInput, HeadsDownMessage, HeadsDownRun, ListQuestionsOptions, QuestionStatus,
-    answered_since, earlier_messages, finish_pass, get_active_run, last_finished_pass,
-    last_user_activity_at, list_questions, mark_messages_seen, may_run_passes, ms_until_stop,
-    pass_tool_calls, routine_history, start_pass, unseen_messages, unspent_approvals,
+    answered_since, any_pass_had_comments, claim_stream_comments, earlier_messages,
+    earlier_stream_comments, finish_pass, get_active_run, last_finished_pass,
+    last_user_activity_at, list_questions, mark_messages_seen, mark_pass_had_comments,
+    may_run_passes, ms_until_stop, pass_tool_calls, routine_history, start_pass, unseen_messages,
+    unspent_approvals,
 };
 use crate::AppState;
 use crate::features::agent_tools::store::list_registry_tools_in;
@@ -52,7 +55,9 @@ use crate::features::chat::tool_review::MAX_REQUEST_CHARS;
 use crate::features::chat::types::{ChatMessageMetadata, MessageSource, ToolActivity};
 use crate::features::llm::provider_context;
 use crate::features::scheduled_tasks::service::{claim_due_wakes, list_pending_wakes};
-use crate::features::work_streams::service::{ListStreamsOptions, list_streams};
+use crate::features::work_streams::service::{
+    ListStreamsOptions, list_streams, load_links_by_stream,
+};
 use crate::features::work_streams::ship::github_pr_state_check;
 use crate::features::work_streams::types::WorkStreamStatus;
 use crate::features::work_streams::watches::{
@@ -101,7 +106,12 @@ const PASS_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(30), Duration::fro
 
 /// A question from an earlier run is stale; a long list would crowd out the work.
 const OPEN_QUESTIONS_SHOWN: i64 = 20;
+
+/// How many of Yarvis's own earlier messages a pass is shown.
+const LAST_SAID_SHOWN: i64 = 5;
 const MESSAGES_SHOWN: i64 = 20;
+/// Already read comments shown for each stream.
+const EARLIER_COMMENTS_PER_STREAM: i64 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PassResult {
@@ -408,6 +418,13 @@ pub async fn run_pass(
             Vec::new()
         }
     };
+    let watch_ids: Vec<Uuid> = watches.iter().map(|w| w.id).collect();
+    let watch_links = load_links_by_stream(db, &watch_ids)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("[heads-down] reading the watches' links failed: {e}");
+            Default::default()
+        });
     // Only while the routine can actually run and knows whose messages to
     // look for; otherwise the Messages step keeps reading Slack.
     let slack_watcher_on = config.max_routines_per_pass > 0
@@ -519,6 +536,9 @@ pub async fn run_pass(
         // Claimed only once the pass is sure to run, so a paused run keeps them.
         let wakes = claim_due_wakes(db, now).await.map_err(|e| e.to_string())?;
         let pending_wakes = list_pending_wakes(db).await.map_err(|e| e.to_string())?;
+        let last_said = last_said(db, run.id, LAST_SAID_SHOWN)
+            .await
+            .map_err(|e| e.to_string())?;
         let said: Vec<HeadsDownMessage> = earlier.iter().chain(&messages).cloned().collect();
         // Guidance alone, with nothing said this run, mustn't turn on auto-approval.
         let user_said_something =
@@ -535,6 +555,25 @@ pub async fn run_pass(
         let mut mounted = pass_tool_ids(state, always_on);
         mounted.extend(routine_tools.ids.iter().cloned());
         state.mounted_tools.mount(&session_key, &mounted);
+
+        // Before the claim, so a new comment isn't listed as an earlier one too.
+        let earlier_comments = earlier_stream_comments(db, EARLIER_COMMENTS_PER_STREAM)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Marked read as the prompt is built, not after the pass: once a pass
+        // has a comment, deleting it wouldn't take it back.
+        let comments = claim_stream_comments(db, MESSAGES_SHOWN)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !comments.is_empty() {
+            changed();
+        }
+        if !comments.is_empty() || !earlier_comments.is_empty() {
+            mark_pass_had_comments(db, pass.id)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        let any_pass_had_comments = any_pass_had_comments(db).await.map_err(|e| e.to_string())?;
 
         let tool_deps = PassToolDeps {
             state: state.clone(),
@@ -563,44 +602,6 @@ pub async fn run_pass(
             .any(|r| r.name == REVIEW_PREP_ROUTINE)
             .then_some(pass_started_at);
 
-        let turn_params = |message: String| {
-            let mut params =
-                AgentTurnParams::new(state.clone(), model.clone(), session.id, message);
-            params.model_ref = model_ref.clone();
-            params.budget = budget;
-            params.user_metadata = Some(ChatMessageMetadata {
-                source: Some(MessageSource::HeadsDown),
-                ..ChatMessageMetadata::default()
-            });
-            params.cancel = stop.cancel.clone();
-            params.approval = Some(pass_approval_hooks(
-                state,
-                db.clone(),
-                run.clone(),
-                changed.clone(),
-                PassHookOptions {
-                    // With nothing the user said this run, no call can be shown to fit it.
-                    review: user_said_something.then(|| PassReviewContext {
-                        db: db.clone(),
-                        user_request: user_request.clone(),
-                        cancel: stop.cancel.clone(),
-                        deps: review_deps.clone(),
-                    }),
-                    announced_merges: announced_merges.clone(),
-                    within_working_hours,
-                    merge_feedback: Some(merge_feedback.clone()),
-                    send_instruction: None,
-                    review_prep_since,
-                    check_pr: Some(github_pr_state_check(state.clone())),
-                },
-            ));
-            params.confirm_builtins = Some(confirm_builtins.clone());
-            params.instructions = Some(instructions.clone());
-            params.extra_tools = build_pass_tools(&tool_deps);
-            params.max_retries = Some(PASS_MODEL_RETRIES);
-            params
-        };
-
         let mut message = build_pass_prompt(&PassContext {
             now: local_now.fixed_offset(),
             run: run.clone(),
@@ -611,9 +612,12 @@ pub async fn run_pass(
             minutes_since_user_replied,
             messages: messages.clone(),
             earlier_messages: earlier.clone(),
+            comments,
+            earlier_comments,
             answers,
             approved_calls,
             open_questions,
+            last_said,
             last_notes: last.as_ref().and_then(|p| p.notes.clone()),
             last_failure,
             routines: routines
@@ -647,6 +651,12 @@ pub async fn run_pass(
                     id: w.id,
                     title: w.title.clone(),
                     condition: w.watch_condition.clone(),
+                    links: watch_links
+                        .get(&w.id)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|link| link.link_ref.target())
+                        .collect(),
                     waiting_on: w.waiting_on.clone(),
                     expires_at: w.expires_at.map(|t| t.0),
                 })
@@ -655,6 +665,45 @@ pub async fn run_pass(
             wakes,
             pending_wakes,
         });
+
+        let turn_params = |message: String| {
+            let mut params =
+                AgentTurnParams::new(state.clone(), model.clone(), session.id, message);
+            params.model_ref = model_ref.clone();
+            params.budget = budget;
+            params.user_metadata = Some(ChatMessageMetadata {
+                source: Some(MessageSource::HeadsDown),
+                ..ChatMessageMetadata::default()
+            });
+            params.cancel = stop.cancel.clone();
+            params.approval = Some(pass_approval_hooks(
+                state,
+                db.clone(),
+                run.clone(),
+                changed.clone(),
+                PassHookOptions {
+                    // With nothing the user said this run, no call can be shown to fit it.
+                    review: user_said_something.then(|| PassReviewContext {
+                        db: db.clone(),
+                        user_request: user_request.clone(),
+                        any_pass_had_comments,
+                        cancel: stop.cancel.clone(),
+                        deps: review_deps.clone(),
+                    }),
+                    announced_merges: announced_merges.clone(),
+                    within_working_hours,
+                    merge_feedback: Some(merge_feedback.clone()),
+                    send_instruction: None,
+                    review_prep_since,
+                    check_pr: Some(github_pr_state_check(state.clone())),
+                },
+            ));
+            params.confirm_builtins = Some(confirm_builtins.clone());
+            params.instructions = Some(instructions.clone());
+            params.extra_tools = build_pass_tools(&tool_deps);
+            params.max_retries = Some(PASS_MODEL_RETRIES);
+            params
+        };
         // Every call made this pass, across retries, for the retry prompt.
         let mut calls_this_pass: Vec<ToolActivity> = Vec::new();
         let retry_delays = options
@@ -994,6 +1043,7 @@ mod tests {
             body: body.into(),
             created_at: Timestamp(DateTime::<Utc>::UNIX_EPOCH + chrono::Duration::minutes(minute)),
             seen_at: None,
+            stream_id: None,
         }
     }
 

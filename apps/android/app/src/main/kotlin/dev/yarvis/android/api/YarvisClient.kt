@@ -39,6 +39,9 @@ interface ChatApi {
     suspend fun providers(): List<ProviderInfo>
     suspend fun sessions(): List<ChatSession>
     suspend fun createSession(): ChatSession
+
+    /** Deletes a chat for good. One already deleted from another client counts as done. */
+    suspend fun deleteSession(sessionId: String)
     suspend fun messages(sessionId: String): List<ChatMessage>
 
     /** The turn's events. Cancelling the collector stops the turn. */
@@ -132,6 +135,14 @@ class YarvisClient(
 
     override suspend fun createSession(): ChatSession =
         rest.post("$SIDECAR/chat/sessions", CreateSession(), CreateSession.serializer(), ChatSession.serializer())
+
+    override suspend fun deleteSession(sessionId: String) {
+        try {
+            rest.delete("$SIDECAR/chat/sessions/${encode(sessionId)}")
+        } catch (e: ApiException) {
+            if (e.status != 404) throw e
+        }
+    }
 
     override suspend fun messages(sessionId: String): List<ChatMessage> =
         rest.get("$SIDECAR/chat/sessions/${encode(sessionId)}/messages", ListSerializer(ChatMessage.serializer()))

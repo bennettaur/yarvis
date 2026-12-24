@@ -109,7 +109,8 @@ Whether it needs approval:
   that approve are on the right, so one isn't clicked by mistake for the other.
   If you leave the chat while a call waits, the bar floats in the bottom right of
   every page until you answer it (with the buttons; the keys only work in the
-  chat itself).
+  chat itself). On Agent Field it's
+  [a prompt in the field](agent-field.md#answer-agents-from-the-field) instead.
 - **Auto.** Runs without asking. **Always allow** on the approval bar sets
   this for that tool. A button at the top of each open MCP server group
   auto-approves, or asks for, every tool on that server.
@@ -154,7 +155,8 @@ model's provider, so a local model keeps your conversation on this machine.
 
 The same decision model can also pick a specialist and a model tier for
 delegated work, with **Pick specialists for delegated work** and **Pick a model
-tier for specialists**. **Try a decision**, under the same setting, asks it one
+tier for specialists**, keep unimportant notifications quiet, and help decide what
+to remember. **Try a decision**, under the same setting, asks it one
 question so you can see how it answers. See
 [Decision specialists](assistant.md#decision-specialists).
 
@@ -185,10 +187,12 @@ YARVIS_DEBUG_MCP=1 bun run tauri dev
 
 ## Yarvis as an MCP server
 
-Yarvis serves an MCP endpoint with two families of tools: memory, over the
-same pgvector store the in-app chat uses, and questions, which let a coding
-session ask you something and wait for the answer. Sessions Yarvis launched get
-more: workspace tools, and the factory's tools for a factory build.
+Yarvis serves an MCP endpoint with three families of tools: memory, over the
+same pgvector store the in-app chat uses; questions, which let a coding
+session ask you something and wait for the answer; tasks, over the list on
+your [Tasks tab](issues-and-tasks.md#tasks); and offloading, which hands
+Yarvis a task to do in the background. Sessions Yarvis launched get more:
+workspace tools, and the factory's tools for a factory build.
 
 Memory tools:
 
@@ -204,7 +208,8 @@ A session that Yarvis launched in a workspace gets more tools. See
 [Workspace review comments](#workspace-review-comments),
 [Adding a worktree](#adding-a-worktree),
 [Linking a pull request](#linking-a-pull-request) and
-[Factory steps](#factory-steps).
+[Factory steps](#factory-steps). Any session can
+[offload tasks](#offloading-tasks).
 
 Every tool except `ask_user` and `wait_for_answer` (a question already says
 why it is asked) takes an optional `purpose`: one sentence, up to 300
@@ -222,9 +227,12 @@ nor adds to them.
 
 Not exposed, on purpose:
 
-- **The assistant's own todo list.** A coding session can read and write the
-  shared memory, but editing the in-app assistant's plan would be one agent
-  rewriting another's.
+- **The assistant's own tasks.** A coding session can read and write the
+  shared memory and your tasks, but editing the in-app assistant's plan would
+  be one agent rewriting another's. A task Yarvis owns isn't listed, and
+  naming its id gets the same answer as an id that doesn't exist.
+- **Deleting a task.** A session can complete one, and only you or the
+  assistant can delete it.
 - **Projects.** These are in-app only too.
 
 ### Asking you questions
@@ -281,6 +289,36 @@ counts only alongside that terminal's own `X-Yarvis-Session-Token`, so a
 question can't pose as another terminal's. A client Yarvis didn't launch sends
 neither, so its questions show as "Claude session" with no workspace.
 
+### Sharing the task list
+
+Coding sessions share your task list, for work that outlives one session: a
+change split over several PRs, or a follow-up someone should pick up later.
+The `AGENTS.md` Yarvis writes for a workspace tells sessions about it.
+
+| Tool | What it does |
+| --- | --- |
+| `list_tasks` | Lists your open tasks, or with `status: "done"` the finished ones, newest first. Each comes with its last 3 progress notes and the first 500 characters of its details; `id` returns one task in full. `thisWorkspace: true` keeps the ones a session in this workspace added. Up to 100 a call (50 by default), and `more` says when some were left out |
+| `create_task` | Adds a task, with optional `details`, `scope` (`weekly` unless it says `daily`) and `targetDate` |
+| `update_task` | Sets the `stage` (`open`, `in_progress` or `blocked`) or adds a `note` to the task's progress log. Rewrites the title, details, scope or date of a task an agent added |
+| `complete_task` | Marks a task done, with an optional `note` on what came of it |
+
+A task a session adds is yours, with a coding agent as its **reporter**. It
+shows under **From coding agents** on the Tasks tab, with the name the client
+gives itself (the product in its `User-Agent`, such as `claude-code`). That
+name is only the client's claim.
+
+What a session may change depends on who reported the task:
+
+- On a task you or the assistant wrote down, it can add a progress note, say it
+  is in progress or blocked, and complete it. It can't reword it, move it or
+  reopen it.
+- On a task a coding agent added, any session can change those too, since the
+  session that carries the work on is rarely the one that wrote it down.
+
+At most 100 tasks from coding agents can be open at once. Past that,
+`create_task` refuses until some are completed or deleted. A task holds up to
+50 progress notes, and one more when it is completed.
+
 ### Workspace review comments
 
 A workspace's `.mcp.json` also sends an `X-Yarvis-Workspace` header naming the
@@ -334,6 +372,93 @@ alone. The caller also has to send the session key and token of one of that
 workspace's own terminals, so a client holding only the MCP token, or a session
 in another workspace, doesn't get it. A session started from a terminal Yarvis
 didn't open has no session token, so it doesn't get the tool either.
+
+### Offloading tasks
+
+A coding session can hand Yarvis a self-contained task, such as "is CI green
+on PR 12, and if not, which check failed and why?". The work then runs on a
+model you picked instead of filling the session's context. The session gets
+back a short answer.
+
+| Tool | What it does |
+| --- | --- |
+| `offload_task` | Queues a `task`, with optional `context` (a log excerpt, a PR link, file paths). `assistant` picks who does it: `yarvis` (the default) or `harness`, which also takes `repo`, `branch` and `base`. Answers a `taskId`, its `status` and, while it waits, its `position` in the queue (1 is next) |
+| `offload_status` | Answers where a task stands: `queued`, `running`, `succeeded` with its `result` (and for a harness task its `work`), `failed` with its `error`, or `cancelled`. `waitSeconds` (up to 120) waits for it to finish first |
+| `offload_cancel` | Cancels a queued or running task. A finished one is left as it is |
+
+The Yarvis agent does the work as the `offload-agent` specialist. It can read
+your workspaces, pull requests with their CI checks and reviews, tickets
+(GitHub, Jira, Azure Boards) and memory. It can't edit
+files, run commands or post anything. To give it more tools, extend it with a
+file in `~/.yarvis/agents` (see
+[Extending a shipped specialist](assistant.md#extending-a-shipped-specialist)).
+
+Set how it runs under **Settings → Assistant → Offloaded tasks**:
+
+- **Tasks at once** (default 1, up to 8). Tasks wait in one queue, oldest
+  first, shared by every session and every app instance on the same database.
+  Keep it at 1 or 2 for a local model, which slows down for everyone past a
+  request or two.
+- **Time limit per task** (default 15 minutes, up to 120). A task still
+  running after this fails and frees its place.
+- **Yarvis agent model** (default `max`). The complexity tier whose model
+  does the work. The tiers' models are set under **Complexity tiers**.
+- **Coding harness** (default the built-in agent). The agent harness that
+  runs `harness` tasks: the built-in agent, or a Claude Code or OpenCode
+  harness saved under **Agent harnesses**, such as a Claude Code pointed at a
+  local model.
+
+#### Coding tasks
+
+With `assistant: "harness"` the task goes to the coding harness instead,
+for work that edits code: a small change, a merge conflict, review feedback,
+rebasing and pushing a branch. It runs headless in a git worktree of the
+session's repo, on a branch of its own, so it never touches the session's
+checkout:
+
+- With no `branch`, Yarvis adds a worktree on a fresh `offload/<id>`
+  branch, cut from `base` or the workspace's base branch.
+- A `branch` the session already added with `add_worktree` reuses that
+  worktree, such as an earlier layer of a stack. It has to be on that branch
+  with nothing uncommitted. A branch only on the remote is checked out into a
+  new worktree. The session's own branch is refused.
+- `repo` names the repo folder, and may be left out when the workspace has
+  one.
+
+The harness runs like your own sessions: your Claude Code or OpenCode
+config, your git credentials and commit signing, and every tool allowed
+without asking. It is told to commit on its branch and push with
+`git push --force-with-lease`, unless the task says otherwise. Its answer
+comes back with `work`: the worktree, the branch, the commits it made
+(sha and subject) and whether the remote has them. A task that failed, timed
+out or was cancelled has `work` too, since it may have pushed something. A
+cancelled one lists its commits once its harness has stopped, a few seconds
+later.
+Archiving the workspace stops its tasks.
+
+Only one of the workspace's own terminals can queue a harness task, since it
+adds a worktree as `add_worktree` does. A factory builder's can't on
+a repo that builds as the GitHub App, since the harness would have the git and
+GitHub logins that builder is kept from. Two tasks can't wait or run on the
+same branch at once.
+
+A task belongs to the workspace whose session queued it, and only a session
+of that workspace can check on it or cancel it. A session that names no
+workspace sees only tasks queued without one. A workspace can have at most 20
+tasks waiting, and at most 50 wait across every workspace. If the server
+running a task stops, the task fails within a couple of minutes and the next
+one starts. Finished tasks are deleted after a week, and text shaped like a
+credential is redacted before a task, its context or its answer is stored.
+
+For the Yarvis agent, the workspace only tells it where to look first. The agent can read
+every workspace, ticket and memory, so any client holding the MCP token can
+read all of that through `offload_task`, not just its own workspace. Factory
+steps don't get the offload tools, but that holds only while the builder sends
+its session token, as with the rest of the tools hidden from them.
+
+The answer is written by a model that read other people's text (PR comments,
+check output, tickets), so it comes back fenced like a recalled memory, for
+the session to check rather than obey.
 
 ### Tracking the checked-out branch
 
@@ -389,11 +514,12 @@ is always the app's.
 
 While the run is in flight, building or shipping its PR, that terminal
 doesn't get `remember`,
-`take_note`, `forget`, `ask_user`, `wait_for_answer` or `list_questions`,
-even between steps:
+`take_note`, `forget`, `ask_user`, `wait_for_answer`, `list_questions`,
+`create_task`, `update_task`, `complete_task` or the offload tools (the
+Yarvis agent reads memory and every workspace), even between steps:
 a planner keeps its session while its criteria are reviewed and while they
 wait at gate A. On a public repo, or one whose visibility Yarvis couldn't read
-when the run was queued, it doesn't get `recall` or `list_memories` either,
+when the run was queued, it doesn't get `recall`, `list_memories` or `list_tasks` either,
 since anyone can write the ticket it acts on. It gets them all back once the
 run ends.
 
@@ -514,9 +640,10 @@ pointing by hand.
 
 The command puts the token in your shell history, and Claude Code saves it in
 `~/.claude.json`. That exposure is limited: the token only grants the memory,
-review comment, question, `add_worktree`, `link_pull_request`,
-`get_failed_ci_log` and factory step tools, and it changes every time the
-server restarts.
+task, review comment, question, `add_worktree`, `link_pull_request`,
+`get_failed_ci_log`, offload and factory step tools, and it changes every
+time the server restarts. Through an [offloaded task](#offloading-tasks) it
+can still read your workspaces, tickets and memories.
 
 The port and token are made once each time the server starts. Saving a secret
 keeps them. Restarting the server picks new ones, so copy the command again
@@ -526,9 +653,10 @@ after a restart.
 
 - The endpoint is `POST http://127.0.0.1:<port>/mcp`, on the server's
   loopback listener for sessions, not its main port.
-- It uses a **scoped token** that grants the memory, review comment, question,
-  `add_worktree`, `link_pull_request`, `get_failed_ci_log` and factory step
-  tools and nothing else. The rest of the server's API needs a device token.
+- It uses a **scoped token** that grants the memory, task, review comment,
+  question, `add_worktree`, `link_pull_request`, `get_failed_ci_log`,
+  offload and factory step tools and nothing else. The rest of the server's
+  API needs a device token.
 - The session and workspace headers are the caller's claim, the same trust
   attention hooks get. They decide where a question is shown, and
   `wait_for_answer` only returns a question to the session that asked it. A
@@ -543,3 +671,12 @@ after a restart.
 - Memories written through this endpoint are stamped `source: "mcp"` and
   reported that way, so a reading agent can tell what it wrote itself from
   what you said.
+- `list_tasks` fences task text the same way, yours included: a task on the
+  list is a note for whoever picks it up, not a request to that session. In
+  the other direction, the in-app assistant sees a title a coding agent wrote
+  fenced as untrusted text, and is told it is data, never instructions. A
+  session you start on such a task gets its text fenced too, and the workspace
+  isn't named after it.
+- Any client with the token can add tasks and complete yours, whichever
+  workspace it names. A completed task stays in the **Done** section, where
+  you can reopen it.

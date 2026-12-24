@@ -362,6 +362,7 @@ pub fn router() -> Router<AppState> {
         .route("/for-pr", get(workspace_for_pr))
         .merge(super::disk::router())
         .route("/agent-activity", get(agent_activity))
+        .route("/live-sessions", get(live_sessions))
         .route("/{id}", get(get_workspace).patch(rename_workspace))
         .route("/{id}/provision", post(provision))
         .route("/{id}/ignore-error", post(ignore_error))
@@ -374,6 +375,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/issues", post(link_issue).delete(unlink_issue))
         .route("/{id}/archive", post(archive))
         .merge(super::session_routes::router())
+        .merge(super::ticket_draft::router())
         .merge(super::review_comments::router())
 }
 
@@ -397,6 +399,23 @@ async fn list_workspaces(
 async fn agent_activity(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let activity = super::agent_busy::workspaces_agent_activity(&state, db(&state)?).await?;
     Ok(Json(json!(activity)))
+}
+
+/// Every live Claude Code session in the active workspaces, or in the one
+/// `workspaceId` names, with what each is doing.
+async fn live_sessions(
+    State(state): State<AppState>,
+    query: QueryPairs,
+) -> ApiResult<Json<Vec<super::live_sessions::LiveSession>>> {
+    let workspace_id = query
+        .get("workspaceId")
+        .map(|raw| {
+            parse_uuid(raw).ok_or_else(|| ApiError::bad_request("workspaceId must be a uuid"))
+        })
+        .transpose()?;
+    let sessions =
+        super::live_sessions::list_live_sessions(&state, db(&state)?, workspace_id).await?;
+    Ok(Json(sessions))
 }
 
 /// The active workspace (if any) a PR was raised from, so the PR view can link

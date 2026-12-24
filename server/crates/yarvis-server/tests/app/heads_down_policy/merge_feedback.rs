@@ -825,7 +825,7 @@ mod merging_with_open_feedback {
         assert_eq!(review["unchecked"], "no token");
         assert_eq!(review["instruction"], "Merge PR #12.");
 
-        sqlx::query("TRUNCATE attention_items, heads_down_questions")
+        sqlx::query("TRUNCATE attention_items, heads_down_questions CASCADE")
             .execute(db)
             .await
             .unwrap();
@@ -937,7 +937,7 @@ mod merging_with_open_feedback {
         );
 
         // Pushed now, but outside working hours: still the user's call.
-        sqlx::query("TRUNCATE attention_items, heads_down_questions")
+        sqlx::query("TRUNCATE attention_items, heads_down_questions CASCADE")
             .execute(db)
             .await
             .unwrap();

@@ -35,7 +35,11 @@ const MAX_REASON_CHARS: usize = 500;
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     ToolFamily {
         tools: vec![
-            FamilyTool::plain(suggest(deps.clone())),
+            // Settings keeps the idea after the browsing history is deleted.
+            FamilyTool {
+                confirm: Confirm::after_browsing_history(deps),
+                ..FamilyTool::plain(suggest(deps.clone()))
+            },
             // The prompt reaches every later run of the specialist, and this
             // approval is the only time the user is asked to read it.
             FamilyTool {
@@ -252,8 +256,21 @@ const OWN_FAMILIES: &[&str] = &[
 ];
 
 /// Tools in those families that can return other people's text all the same: a
-/// memory can come from an ingested document, and a finished task from a PR.
-const OUTSIDE_TOOLS: &[&str] = &["delegate", "recall", "list_memories", "find_finished_tasks"];
+/// memory can come from an ingested document, a finished task from a PR, and
+/// coding agents write tasks and notes on them. `create_task` returns the
+/// titles of similar ones.
+const OUTSIDE_TOOLS: &[&str] = &[
+    "delegate",
+    "recall",
+    "list_memories",
+    "find_finished_tasks",
+    "find_similar_tasks",
+    "create_task",
+    "complete_tasks",
+    "list_tasks",
+    "list_todos",
+    "get_todo",
+];
 
 /// Tools that belong to no family and only pick other tools.
 const TOOL_PICKERS: &[&str] = &["search_tools", "mount_tools"];
@@ -261,7 +278,8 @@ const TOOL_PICKERS: &[&str] = &["search_tools", "mount_tools"];
 /// Whether this chat has read text other people wrote. Wider than
 /// `UntrustedReads`, which decides when to ask: this one only adds a line to a
 /// prompt that always shows. Earlier turns count, since the idea often comes
-/// up in one turn and the user agrees to it in the next.
+/// up in one turn and the user agrees to it in the next. What was on screen
+/// counts only on its own turn, since it isn't stored with the message.
 async fn has_read_outside_content(
     deps: &ToolDeps,
     db: &PgPool,

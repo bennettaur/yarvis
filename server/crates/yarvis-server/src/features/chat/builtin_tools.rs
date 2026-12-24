@@ -43,6 +43,8 @@ pub fn builtin_tool_families(deps: &ToolDeps) -> Vec<ToolFamily> {
         google::tools::tools(deps),
         alarms::tools::tools(deps),
         browser::tools::tools(deps),
+        // Empty unless the user is at the app.
+        browser::history_tools::tools(deps),
         web::tools::tools(deps),
         help::tools::tools(deps),
     ]

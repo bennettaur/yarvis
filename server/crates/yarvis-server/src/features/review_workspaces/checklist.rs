@@ -3,7 +3,7 @@
 //! and newest result. The report shown under it is put together from those
 //! results, so a section re-run alone replaces only its own part.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -19,6 +19,9 @@ use super::service::{
 };
 use super::verification::report::{Report, ReportAudit, cross_check};
 use super::verification::run::VerificationDeps;
+use super::verification::second_opinion::{
+    FirstPass, JudgedRun, RanOn, attach_opinions, is_judged,
+};
 use super::verification::{
     CHECK_SECTIONS, PatchSizing, REPORT_SECTIONS, ReportSection, SizedFile, VERIFICATION_RUN_KIND,
     VerificationSize, run_sections, verification_size,
@@ -125,6 +128,11 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
             "Improvements",
             "Refactors and design changes the PR points to, such as a root cause it works around, as follow-ups that never block.",
         ),
+        S::SecondOpinion => (
+            T::Correctness,
+            "Second opinion",
+            "Challenges the other checks: says which of their findings it agrees or disagrees with, and looks for what they missed. Run it once they have finished.",
+        ),
         S::Approach => (
             T::Maintainability,
             "Simpler approach",
@@ -190,7 +198,7 @@ pub struct VerificationChecklist {
     /// The PR's head now.
     pub head_sha: Option<String>,
     pub themes: Vec<ChecklistThemeInfo>,
-    /// In report order.
+    /// In report order. The second opinion is left out until it is turned on or has run.
     pub items: Vec<ChecklistItem>,
     /// `None` until some section has a result.
     pub report: Option<Report>,
@@ -319,6 +327,11 @@ pub async fn verification_checklist(
         }
     };
 
+    // Unreadable settings only hide a check that couldn't start anyway.
+    let second_opinion_on = verification
+        .settings()
+        .await
+        .is_ok_and(|s| s.second_opinion.enabled);
     let results = newest_answers(db, &rows).await?;
     let mut items = Vec::with_capacity(REPORT_SECTIONS.len());
     let mut answers = Vec::new();
@@ -326,6 +339,9 @@ pub async fn verification_checklist(
         let latest = rows
             .iter()
             .find(|r| run_sections(&r.meta).contains(&section));
+        if section == ReportSection::SecondOpinion && latest.is_none() && !second_opinion_on {
+            continue;
+        }
         let result = results.get(&section).map(|(row, report)| {
             answers.push(SectionAnswer::of(section, row, report));
             to_run(row)
@@ -428,6 +444,36 @@ pub async fn report_at_head(db: &PgPool, pr: &ReviewWorkspacePr) -> sqlx::Result
         })
         .collect();
     Ok(assemble_report(&current, Some(head_sha)))
+}
+
+/// What the second opinion judges: the other checks' newest results made at
+/// the PR's current head. `None` when there are none.
+pub async fn first_pass_at_head(
+    db: &PgPool,
+    ref_key: &str,
+    head_sha: &str,
+) -> sqlx::Result<Option<FirstPass>> {
+    let rows = verification_run_rows(db, ref_key).await?;
+    let results = newest_answers(db, &rows).await?;
+    let mut answers = Vec::new();
+    let mut runs = BTreeMap::new();
+    for section in REPORT_SECTIONS.into_iter().filter(|s| is_judged(*s)) {
+        let Some((row, report)) = results.get(&section) else {
+            continue;
+        };
+        if row.head_sha().as_deref() != Some(head_sha) {
+            continue;
+        }
+        answers.push(SectionAnswer::of(section, row, report));
+        runs.insert(
+            section,
+            JudgedRun {
+                run_id: row.id.to_string(),
+                ran_on: RanOn::from_meta(&row.meta),
+            },
+        );
+    }
+    Ok(assemble_report(&answers, Some(head_sha)).map(|report| FirstPass::new(&report, runs)))
 }
 
 /// The tickets named for the newest run that recorded any, as the reviewer typed them.
@@ -553,6 +599,22 @@ pub fn assemble_report(answers: &[SectionAnswer], head_sha: Option<&str>) -> Opt
             Some((_, report)) => report.extend(part),
             None => by_head.push((at, part)),
         }
+    }
+    // Before the parts are cross-checked, so a verdict follows a finding that
+    // folds into another check's copy of it.
+    if let Some(second) = answers
+        .iter()
+        .find(|a| a.section == ReportSection::SecondOpinion)
+        && let Some((_, part)) = by_head
+            .iter_mut()
+            .find(|(h, _)| *h == second.head_sha.as_deref())
+    {
+        attach_opinions(part, |section| {
+            answers
+                .iter()
+                .find(|a| a.section == section)
+                .map(|a| a.run_id.as_str())
+        });
     }
     let mut report = Report::new();
     for (_, part) in &by_head {
@@ -851,6 +913,33 @@ mod tests {
     }
 
     #[test]
+    fn assembling_keeps_a_verdict_when_its_finding_folds_into_another_checks_copy() {
+        let second = json!({ "secondOpinion": {
+            "status": "issues",
+            // Repeats the finding it judged, so it shows once, on the original.
+            "findings": [finding()],
+            "verdicts": [{
+                "verdict": "agree", "reason": "r",
+                "target": { "runId": "quality@h1", "section": "quality", "title": "b is never read", "path": "src/a.ts", "line": 2 },
+            }],
+        } });
+        let one = |key: &str| json!({ key: { "status": "issues", "findings": [finding()] } });
+        let report = assemble_report(
+            &[
+                answer(ReportSection::Tests, "h1", one("tests"), 0),
+                answer(ReportSection::Quality, "h1", one("quality"), 0),
+                answer(ReportSection::SecondOpinion, "h1", second, 0),
+            ],
+            Some("h1"),
+        )
+        .unwrap();
+        let kept = &report["tests"]["findings"][0];
+        assert_eq!(kept["secondOpinion"]["verdict"], "agree");
+        assert_eq!(kept["alsoIn"], json!(["quality", "secondOpinion"]));
+        assert_eq!(findings(&report, "secondOpinion"), 0);
+    }
+
+    #[test]
     fn assembling_counts_coverage_at_the_prs_head_or_at_the_newest_answers_commit_when_none_is() {
         let old = coverage(|c| c.not_examined = vec![gap("a.ts", "not opened")]);
         let answers = [
@@ -896,7 +985,7 @@ mod tests {
         );
         // Before sections could be picked, a run wrote the summary, risk and the checks.
         let mut legacy = vec![S::Summary, S::Risk];
-        legacy.extend(CHECK_SECTIONS);
+        legacy.extend(CHECK_SECTIONS.iter().filter(|s| **s != S::SecondOpinion));
         assert_eq!(run_sections(&json!({})), legacy);
         assert_eq!(
             run_sections(&json!({ "sections": ["tests"] })),

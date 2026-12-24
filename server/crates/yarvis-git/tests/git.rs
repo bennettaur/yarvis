@@ -2286,3 +2286,28 @@ fn agrees_with_itself_on_a_real_repo_whichever_form_git_printed() {
         strings(&["bin.dat", "drop.txt", "edit.txt", "moved.txt"])
     );
 }
+
+// commitMessages
+
+#[tokio::test]
+async fn reads_the_messages_of_the_branchs_own_commits_newest_first() {
+    let repo = StackedRepo::new().await;
+    repo.git(&["checkout", "auth"]).await;
+    repo.git(&[
+        "commit",
+        "--allow-empty",
+        "-m",
+        "auth-3",
+        "-m",
+        "Why it matters",
+    ])
+    .await;
+    let read = |max| commit_messages(default_git_runner(), repo.dir.path(), "main", max);
+    let all = read(50).await.unwrap();
+    let lines: Vec<&str> = all.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines,
+        ["- auth-3", "Why it matters", "- auth-2", "- auth-1"]
+    );
+    assert_eq!(read(1).await.unwrap().trim(), "- auth-3\nWhy it matters");
+}

@@ -53,11 +53,11 @@ From a message like that, the assistant:
 - adds **tasks** to your list: weekly ones for end-of-week goals, daily ones
   for today,
 - saves the story around it (why, who, deadlines) to **memory**,
-- puts anything *it* promised to do ("check Sam's PR before Wednesday") on its
-  own **todo list**, so the promise outlives the conversation.
+- puts anything *it* promised to do ("check Sam's PR before Wednesday") on the
+  same list as **its own** task, so the promise outlives the conversation.
 
-You can see all of this under **Memory → Projects**, **Tasks**, and
-**Memory → Agent todos**.
+You can see all of this under **Memory → Projects** and **Tasks**, where the
+**Yarvis** button shows its own.
 
 For a project with a lot of tickets, ask it to reconcile the project against
 JIRA. It hands that to the `project-manager` specialist (a smaller agent with
@@ -249,16 +249,18 @@ named. It works well for status updates and brag docs.
 
 | Thing | What it is | Where you see it |
 | --- | --- | --- |
-| **Tasks** | What *you* intend to do, scoped to today or this week | Tasks tab |
-| **Agent todos** | What the *assistant* has promised to do, with a progress log | Memory → Agent todos |
+| **Your tasks** | What *you* intend to do, scoped to today or this week | Tasks tab |
+| **Its own tasks** (its todos) | What the *assistant* has promised to do, with a progress log | Tasks tab, under **Yarvis** |
 | **Artifacts** | Markdown documents and diagrams the assistant wrote and can read back, such as a morning brief, a report, an architecture sketch, or a scratchpad it adds to over time | Beside the chat, from a link in a reply; Memory → Artifacts |
 | **Work streams** | Threads of work the assistant is pushing forward, such as a ticket to ship or a message to answer, each with its tickets, workspaces, PRs and messages, what it's waiting on, and the assistant's notes | Heads down page |
 | **Projects** | A status, a focus for the week, and tracked tickets with priorities (urgent, high, medium, low) | Memory → Projects |
 | **Memories** | Durable facts, typed by kind | Memory → Memories |
 | **Activity log** | A record of what you did in the app | Memory → Activity |
 
-Tasks and agent todos are separate on purpose. One is your plan, the other is
-the assistant's.
+They share one list, and each task has an owner: you, or the assistant. The
+Tasks tab starts on yours, and recaps and rollover leave its own out, so its
+bookkeeping doesn't fill up your plan. See
+[Tasks](issues-and-tasks.md#tasks).
 
 ### Artifacts
 
@@ -278,7 +280,7 @@ you can still have any artifact rewritten or deleted from a chat.
 
 Those runs may be working from a ticket or message someone else wrote, so their
 artifacts are marked untrusted. So is anything written in a chat turn after it
-read a web page or an untrusted artifact, and anything written from the Chrome
+read a web page, your browsing history or an untrusted artifact, and anything written from the Chrome
 side panel, whose messages carry the open tab's text. Once a chat turn reads an
 untrusted artifact, actions that can't be undone, rewriting a document among
 them, ask for your approval for the rest of that turn, as they do after reading
@@ -288,8 +290,15 @@ artifacts will ask. Spoken turns always ask before rewriting a document. Like pa
 text, what an artifact says isn't replayed into later turns, and an untrusted
 artifact's title stays out of the activity log.
 
-Only reading a web page or an untrusted artifact, or writing from the side
-panel, marks a chat turn's artifacts untrusted. Text a typed chat turn reads
+An artifact written after your signed-in browser or your browsing history was
+read, in a chat or a [research run](#deep-research), is remembered as such.
+Reading it turns [web search](#searching-the-web) off for that chat, so nothing
+it quotes can end up in a query. Its title is left out of the list the assistant
+sees until it opens the artifact.
+
+Only reading the web (a page, search results or a research report), your
+browsing history, an untrusted artifact or a workspace session's reply, or
+writing from the side panel, marks a chat turn's artifacts untrusted. Text a typed chat turn reads
 from your browser tabs, a ticket, a pull request or an MCP tool doesn't, so an
 artifact written from it is shown as trusted. The same limit already applies to
 the approvals within that turn.
@@ -357,6 +366,7 @@ they can be matched exactly.
 
 When a fact changes, the assistant corrects the memory instead of storing a
 contradiction. The old version stays for the record but drops out of search.
+The [decision model](#uses-you-can-try-first) can help it notice.
 
 ### Decisions it learns from you
 
@@ -441,7 +451,12 @@ one exception is review verdicts: approvals and change requests you give on
 github.com are copied in every hour by the GitHub review sync (source
 `github-sync`). Comments you leave on github.com still don't show up.
 
-Browse and search it under **Memory → Activity**.
+Browse and search it under **Memory → Activity**. Besides the search box and
+the type filter, you can limit it to a date and time range with **From** and
+**To**, in your own time zone. Each end includes the whole minute you pick, and
+either one can be left empty. **Today**, **Yesterday** and **Last 7 days** (today
+and the six days before it) fill in both, and **Clear** drops the range. The
+assistant can search an exact date range too.
 
 ## What it can see
 
@@ -497,7 +512,10 @@ need it turned on. When you ask, the assistant sends that workspace's latest
 few prompts and the end of the agent's reply to the low complexity tier's
 model to write the recap, with credential-shaped strings such as API keys and
 tokens removed first. The recap isn't saved as a memory. It's kept in memory
-only until the session moves on.
+only until the session moves on. **Draft ticket** in a workspace's
+[Link work dialog](workspaces.md#linking-work) makes the same recap when the
+workspace has one repo, then sends it to the medium complexity tier's model with
+the rest of what the draft is written from.
 
 ## What it asks before doing
 
@@ -510,7 +528,8 @@ you asked.
 If you leave the chat while a call waits, for another page or by closing Omni
 Chat, the same bar floats in the bottom right of the page you're on until you
 answer it or go back. The floating copy doesn't take **A** and **D**, since
-your keys there are meant for the page you're on.
+your keys there are meant for the page you're on. On the Agent Field page it's
+[a prompt in the field](agent-field.md#answer-agents-from-the-field) instead.
 
 - **Booking a calendar event** asks every time.
 - **Registering a repo** asks every time. Later tools clone the repo and run
@@ -531,9 +550,21 @@ your keys there are meant for the page you're on.
 - **Reading a web page** asks when the link isn't one you typed in the
   conversation, such as a link the assistant found on a page. A link can carry
   data out in its address, so you see the exact URL first.
-- **After it reads a web page**, the rest of that turn asks before anything
+- **Searching the web** asks every time, and shows the queries. They go to an
+  outside search service. A research run doesn't ask for each search, see
+  [Deep research](#deep-research).
+- **Handing work to a specialist** asks when it could read your signed-in
+  browser. It also asks when the task holds a link you didn't type and the
+  specialist would open it on its own, as `deep-researcher` does.
+- **After it reads the web** (a page, search results or a research report), the rest of that turn asks before anything
   irreversible, the same list as spoken turns below, and auto-approved MCP
   tools ask again too. The page may have been written to steer it.
+- **Reading your browsing history** asks in the side panel, in a chat that has
+  heard a meeting, and once the turn has read a tab, a web page or other text
+  someone else wrote. After it, the rest of that turn asks as it does after a web
+  page, and before saving or correcting a memory, taking a note, creating or
+  changing a task, putting something in the bell, or saving a suggestion. See
+  [Browsing history](browser.md#browsing-history).
 - **Spoken turns** ask before anything irreversible: deleting a task, archiving
   a workspace, starting work, adding a repo to a workspace, filing, editing,
   moving, assigning or commenting on a ticket in GitHub, JIRA or Azure Boards,
@@ -572,7 +603,7 @@ Always available:
   and check or record how you answered a question before.
 - **Projects.** Create, read and update projects, and track, list and untrack
   tickets with priorities.
-- **Todos.** The assistant's own todo list.
+- **Todos.** The tasks the assistant owns.
 - **Activity.** Search the event log and count activity by type.
 - **Planning.** Find dangling work, suggest what's next, dismiss or restore a
   suggestion, and summarize the week.
@@ -624,7 +655,9 @@ Loaded on demand:
 - **Alarms.** List your alarms, set one for a time or for a calendar meeting,
   and cancel one. In heads-down mode it can only set meeting alarms, and can't
   cancel any.
-- **Web.** Read a public web page you link to.
+- **Web.** Read a public web page you link to, and search the web.
+- **Browsing history.** Look up the pages you viewed in Chrome, once you turn
+  [recording](browser.md#browsing-history) on. Only in the app and the side panel.
 - **Claude Code tasks.** Hand a self-contained task to Claude Code without
   starting a workspace, and check on it. See
   [Handing a task to Claude Code](#handing-a-task-to-claude-code).
@@ -664,11 +697,73 @@ Fetching a link you typed doesn't ask. Any other link asks first, and so does
 anything irreversible for the rest of the turn (see
 [What it asks before doing](#what-it-asks-before-doing)). On Telegram, where
 it can't ask, those calls are refused instead. Specialists and scheduled jobs
-can't read web pages unless you grant it to them.
+can't read web pages unless you grant it to them. The shipped `deep-researcher`
+has that grant.
 
 Requests go straight to the site's address after it is checked, which keeps a
 site from passing the check and then pointing its name at your local network.
 That also means they don't go through an HTTP proxy set in your environment.
+
+### Searching the web
+
+Web search goes through [parallel.ai](https://parallel.ai) and needs a key: add
+it in **Settings → Credentials → Parallel API key**. Searches are billed to
+your Parallel account (about US$1 per 1,000 when this was written). Without a
+key the assistant can still read links you give it.
+
+The assistant shows you its queries and asks before each search. Results are
+screened and marked as untrusted the way a page is, and they count as reading a
+web page for the rest of the turn. One turn can make up to 12 searches.
+Telegram can't show the approval, so searching there works only through
+[deep research](#deep-research).
+
+Search and deep research are off for the rest of a chat once it has seen your
+signed-in Chrome, since what it read could end up in a query. That covers
+reading a tab with the [browser](browser.md) tools, looking up your
+[browsing history](browser.md#browsing-history), using the chat from the
+side panel, and opening a report or artifact that may quote your browser. Start
+a new chat to search. Memories and tasks aren't tracked this way: something
+saved to one from a signed-in page can still turn up in a later chat's search.
+
+### Deep research
+
+Ask for research, a comparison or anything else that needs several sources, and
+the assistant hands it to the `deep-researcher` specialist. It searches, reads
+the best pages, and saves a report with links to its sources as an
+[artifact](#artifacts). It takes a few minutes. The reply links the report and
+says what the run used, and the end of the report says it too. A run that found
+nothing to read saves no artifact.
+
+One run is limited to 12 searches, 15 pages, 8 looks at your browser, 30 steps
+and 10 minutes. The last quarter of the time and the last steps are kept for
+writing the report. A run that still runs out of time saves nothing, but says
+what it used. It doesn't ask for each search or page, so these rules are
+enforced in code:
+
+- It opens only links in the task it was given, links from its search results,
+  and links on pages it has read. It can't make up an address. The assistant
+  writes the task, so if it adds a link you didn't type, you are asked first.
+- A link in the report that the run never saw is removed, and the report says
+  how many were. A `#fragment` it never saw is cut from the link.
+- Images in the report are turned into links, so nothing loads by itself.
+
+You don't see its search queries first. It is told to keep private details out
+of them, but nothing checks that, so leave out of your question what you
+wouldn't type into a search engine.
+
+The report is a model's account of what it read. Check the sources before you
+rely on it.
+
+**Without a Parallel key**, it works from the links you give it and says that
+search is missing.
+
+**Pages behind your login.** Say so when you ask, and open the tabs first. The
+approval bar then asks you to allow it for that run. It can list your open
+tabs, read them and scroll them, but not click or load another page. Once it
+has looked at your browser, that run can't search or open web pages any more,
+so what it saw can't leave in a query. The report can quote what it read there.
+Scheduled jobs never get your browser, and a heads-down pass has to ask you
+first. Telegram can't show the approval, so a run started there never gets it.
 
 ### Handing a task to Claude Code
 
@@ -714,22 +809,29 @@ The shipped specialists:
 | `planner` | Three suggestions for what to work on, each with why now and a first step. Prefers finishing over starting, and includes a review when you've done few. | You, via chat |
 | `work-scout` | A short ranked list of everything outstanding, with one next action each. Reports only. | You, via chat |
 | `review-scout` | Finds pull requests worth your review now: review requests, plus PRs in repos, by people or for teams you name. Skips drafts, PRs with two or more approvals (unless your review was requested), ones you last approved, ones already in a review workspace or being prepared, and ones over 3000 changed lines unless your review was requested. Picks at most five and says why for each pick and skip. Reports only; never comments or approves. Extend it to change those rules. | You, via chat, and the [review-prep routine](heads-down.md#routines) |
+| `deep-researcher` | Searches the web, reads the sources and saves a report with cited links. See [Deep research](#deep-research). | You, via chat |
 | `project-manager` | Reconciles a project's tracked tickets against JIRA. Files new tickets only when asked. | You, via chat |
 | `activity-consolidator` | Summarizes a window of events into prose. | The background jobs |
 | `session-summarizer` | Summarizes one Claude Code transcript into work, decisions and feedback. Has no tools, on purpose. | The transcript digest |
-| `workspace-recap` | Says in a few sentences what a workspace's agent session is working on and where it got to. Has no tools, on purpose. | The assistant, when you ask about workspace activity |
+| `workspace-recap` | Says in a few sentences what a workspace's agent session is working on and where it got to. Has no tools, on purpose. | The assistant, when you ask about workspace activity, and **Draft ticket** in a workspace |
+| `ticket-drafter` | Drafts a ticket for work under way in a workspace. Has no tools, on purpose, and files nothing. | **New ticket** in a workspace's **Link work** dialog |
 | `yarvis-guide` | Answers "where is X?" and "how do I set up Y?" about Yarvis itself, from these docs. Replies with steps and links that open the right page or Settings tab. | You, via chat or **Help → Ask Yarvis** |
 | `complexity-router` | A decision specialist. Picks the low, medium or max tier for a specialist that names no model of its own. | Delegated runs and scheduled jobs, when **Pick a model tier for specialists** is on |
+| `offload-agent` | Does a task a Claude Code session [offloaded](mcp.md#offloading-tasks) to Yarvis: looks up PR, CI, workspace, ticket, memory and activity state and answers briefly. Reads only. | Claude Code sessions, through the MCP endpoint |
 | `specialist-picker` | A decision specialist. Picks the specialist for a delegation that doesn't name one. | The assistant, when **Pick specialists for delegated work** is on |
+| `attention-triage` | A decision specialist. Says whether a new item in the attention bar is worth a notification. | The attention bar, when **Keep unimportant notifications quiet** is on or on trial |
+| `memory-save` | A decision specialist. Says whether a message you typed holds a fact worth saving. | Chat, when **Save facts and replace outdated memories** is on or on trial |
+| `memory-replace` | A decision specialist. Says which stored memory a new one makes out of date, if any. | The assistant's `remember` tool and facts saved from your messages, under the same setting |
 
 A delegated run has limits:
 
 - It gets no MCP tools, because it can't stop and ask for approval.
 - It can't delegate further.
-- A tool that writes where other people can see it (filing a JIRA ticket, say)
-  is available only if the definition grants it by name. `project-manager` is
-  the only shipped specialist with such a grant. Settings marks it "acts
-  unattended".
+- A tool that writes where other people can see it (filing a JIRA ticket, say),
+  or sends something out (searching the web, opening a page), is available only
+  if the definition grants it by name. `project-manager`, `merge-reviewer` and
+  `deep-researcher` have such a grant. Settings marks them "acts unattended".
+- It stops after 2 minutes, unless its definition sets `maxMinutes`.
 
 ### Writing your own specialist
 
@@ -753,6 +855,7 @@ tools:
 model: anthropic/claude-sonnet-5   # optional; or complexity: low|medium|max
 effort: medium                      # optional; minimal|low|medium|high|xhigh
 maxSteps: 8                         # optional, default 8, hard cap 30
+maxMinutes: 2                       # optional, default 2, hard cap 15
 ---
 
 You write release notes from a developer's own activity.
@@ -776,8 +879,13 @@ The fields:
 - `effort` is optional: how hard the model thinks, for a model tagged
   `reasoning`. With `complexity`, it overrides the effort saved for that tier.
 - `maxSteps` is optional: default 8, hard cap 30.
+- `maxMinutes` is optional: default 2, hard cap 15. A scheduled job has its own
+  limit instead.
 - `enabled: false` turns a specialist off, including a shipped one.
-- `unattended:` lists write tools the specialist may use without approval.
+- `unattended:` lists the tools that write, or send something out, which the
+  specialist may use without approval. One
+  that grants `web_search` is a research run: it gets the limits, link rules and
+  saved report described under [Deep research](#deep-research).
 
 A misspelled key is an error too. `tool:` instead of `tools:` would otherwise
 give a specialist with no tools and no warning.
@@ -789,7 +897,7 @@ people wrote, such as a web page, a ticket, a recalled document or an external
 tool's result, the prompt says so. What it can create is limited:
 
 - Only a new specialist. It can't change, replace or extend one that exists.
-- No `unattended:` grant, and no model or step budget. Add those to the file
+- No `unattended:` grant, and no model, step budget or time limit. Add those to the file
   yourself.
 - Only built-in tools the assistant has in that chat, and none that need your
   approval.
@@ -837,7 +945,8 @@ Also list issues assigned to me in the repos I work on.
   model, the step budget or an `unattended:` grant, replace the specialist
   with a file of the same name instead. A tool that needs an `unattended:`
   grant does nothing when added this way.
-- A specialist that acts unattended (`project-manager`, `merge-reviewer`)
+- A specialist that acts unattended (`project-manager`, `merge-reviewer`,
+  `deep-researcher`)
   can't be extended. Tools added to it would run in the same unattended run
   as its grant, so changing one takes a full replacement, where you write the
   grant yourself.
@@ -873,8 +982,8 @@ A decision specialist can't set `tools`, `unattended`, `model`, `complexity` or
 digits, `_`, `.` or `-`. When the decision model fails, times out, or isn't
 sure, the feature that asked does what it would have done without it.
 
-The app uses two of them, each behind its own switch under **Settings → Tools &
-MCP → Decision model**, both off by default:
+The app uses five of them, under **Settings → Tools & MCP → Decision model**.
+Every use is off by default. Two have an on/off switch:
 
 - **Pick a model tier for specialists.** A specialist that names no `model`
   or `complexity` gets a tier from `complexity-router`, based on the task it
@@ -887,15 +996,62 @@ MCP → Decision model**, both off by default:
   the prompt shows which specialist will run. If none clearly fits, the
   assistant is asked to name one.
 
-A specialist that acts unattended (Settings marks it) is left out of both. It
+A specialist that acts unattended (Settings marks it) is left out of both of these. It
 is never picked, so it runs only when the assistant names it, and never
 routed, so it keeps the default chat model. It reads text other people wrote
 while holding tools nobody approves per call, so that text must not be able
 to choose it or move it onto a smaller model.
 
-Both send the task text, or the job's prompt, to the decision model's provider. You can override
-either one with a file of the same name, or turn one off with
-`enabled: false`. **Try a decision** under the decision model setting asks
+Both send the task text, or the job's prompt, to the decision model's provider.
+
+#### Uses you can try first
+
+Two more uses have three settings: **Off**, **Trial** and **On**. On trial, the
+decision model is asked and its answer is recorded, but nothing else changes.
+
+- **Keep unimportant notifications quiet.** `attention-triage` judges a new item
+  in the [attention bar](workspaces.md#the-attention-bell). One that can wait
+  comes in without a notification or pop-up, and stays in the bar like any other.
+  - It judges what the assistant reports back (a scheduled task's result, a
+    Claude Code task that ended, a note it left you) and work the app finished
+    for you, such as a verification report that is ready.
+  - Everything else always notifies: questions, approvals, things flagged for you
+    to do, warnings, and anything from a Claude Code session or heads-down mode.
+  - The item shows in the bar at once, and its notification waits for the answer,
+    up to 8 seconds. If a quiet item is raised again with new text, it notifies.
+  - The item's title and text are sent to the decision model.
+- **Save facts and replace outdated memories.**
+  - After each message you type in chat or in Telegram, `memory-save` says
+    whether it holds a fact worth keeping. If it does, and the assistant didn't
+    try to save, change or forget a memory on that turn, your chat model writes
+    the fact down in one sentence and it is saved. The chat doesn't mention it;
+    **Show past decisions** lists it as acted on, and you can delete it under
+    Memory → Memories.
+  - Spoken messages, the Chrome side panel, meetings, scheduled tasks and
+    heads-down runs are never judged. Nor are messages over 2,000 characters or
+    ones that hold what looks like a key or token.
+  - When a fact is saved that way, or the assistant saves one with its
+    `remember` tool, `memory-replace` is shown up to five stored memories of the
+    same kind that read like it, and may pick one it replaces. That one is
+    corrected as usual: it stays for the record and drops out of search.
+  - A new memory never replaces another when it starts later or runs out, is over
+    900 characters, was heard in a meeting, was saved by a specialist or over
+    MCP, or was saved after the assistant read the web, your browser, your
+    browsing history, an untrusted artifact or a workspace session's reply on that turn. Your [saved answers](#decisions-it-learns-from-you) are never
+    replaced this way.
+  - Your messages and the memories compared are sent to the decision model.
+
+Without a clear answer within 8 seconds, the item notifies, nothing is saved from
+your message, and a new memory is saved beside the others.
+
+**Show past decisions**, under these settings, lists the latest 50 answers beside
+what really happened: whether you read the item within 5 minutes, whether the
+assistant saved a memory on that turn itself, or whether the older memory was
+replaced later. The counts at the top cover the last 30 days. A record goes when
+the item, message or memory it is about is deleted.
+
+You can override any of the five with a file of the same name, or turn one off
+with `enabled: false`. **Try a decision** under the decision model setting asks
 the saved model once, so you can check how it answers first. It can run a
 decision specialist or instructions you type there.
 

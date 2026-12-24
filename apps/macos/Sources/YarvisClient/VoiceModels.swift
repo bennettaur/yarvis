@@ -104,6 +104,10 @@ public struct SpeechServerStatus: Codable, Sendable, Equatable {
     public var baseUrl: String
     public var log: [String]
     public var error: String?
+    /// Start with Yarvis and restart after a crash. Nil from a server too old to have the setting.
+    public var autoStart: Bool?
+    /// Why a server set to start automatically isn't running.
+    public var notice: String?
 }
 
 /// One verified local model (`GET /api/voice/server/models`).

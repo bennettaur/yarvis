@@ -280,7 +280,8 @@ fn input_path(input: &Json) -> Option<&str> {
 /// count towards coverage the same way.
 pub struct OpenCodeEventParser {
     checkout: PathBuf,
-    allowed_tools: HashSet<String>,
+    /// `None` for a run given every tool OpenCode has.
+    allowed_tools: Option<HashSet<String>>,
     reads: Vec<FileRead>,
     /// The first tool it used that it wasn't given, which fails the run.
     forbidden: Option<String>,
@@ -296,12 +297,20 @@ impl OpenCodeEventParser {
     pub fn new(checkout: impl Into<PathBuf>, allowed_tools: HashSet<String>) -> Self {
         Self {
             checkout: checkout.into(),
-            allowed_tools,
+            allowed_tools: Some(allowed_tools),
             reads: Vec::new(),
             forbidden: None,
             cost: 0.0,
             step_text: Vec::new(),
             started_at: Instant::now(),
+        }
+    }
+
+    /// For a run with OpenCode's whole tool set, where no tool fails it.
+    pub fn any_tool(checkout: impl Into<PathBuf>) -> Self {
+        Self {
+            allowed_tools: None,
+            ..Self::new(checkout, HashSet::new())
         }
     }
 
@@ -348,7 +357,11 @@ impl OpenCodeEventParser {
         let empty = Json::new();
         let state = as_object(part.get("state")).unwrap_or(&empty);
         let input = as_object(state.get("input")).unwrap_or(&empty);
-        if !self.allowed_tools.contains(tool) && self.forbidden.is_none() {
+        let allowed = self
+            .allowed_tools
+            .as_ref()
+            .is_none_or(|tools| tools.contains(tool));
+        if !allowed && self.forbidden.is_none() {
             self.forbidden = Some(tool.to_string());
         }
         if tool == "read" {

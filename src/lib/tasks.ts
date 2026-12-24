@@ -1,5 +1,21 @@
 import { ensureOk, sidecarFetch } from "./api";
 
+/** Whose job a task is: the user's, or one the assistant took on itself. */
+export type TaskOwner = "user" | "yarvis";
+
+/** Who wrote a task down. "agent" is a coding agent, over the MCP endpoint. */
+export type TaskReporter = "user" | "yarvis" | "agent";
+
+/** How far along a task is, when someone has said. `wont_do` only fits a done one. */
+export type TaskStage = "in_progress" | "blocked" | "wont_do";
+
+export type TaskPriority = "urgent" | "high" | "medium" | "low";
+
+export interface ProgressNote {
+  at: string;
+  text: string;
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -10,9 +26,21 @@ export interface Task {
   sourceSessionId: string | null;
   createdAt: string;
   completedAt: string | null;
+  owner: TaskOwner;
+  reporter: TaskReporter;
+  /** What a coding agent calls itself, such as "claude-code". Unverified. */
+  reporterName: string | null;
+  stage: TaskStage | null;
+  priority: TaskPriority | null;
+  dueAt: string | null;
+  /** Oldest first. */
+  progress: ProgressNote[];
 }
 
 export interface TaskFilter {
+  /** The user's own tasks when left out. */
+  owner?: TaskOwner;
+  limit?: number;
   status?: "open" | "done";
   scope?: "daily" | "weekly";
   targetDate?: string;
@@ -27,6 +55,8 @@ export interface CreateTaskInput {
 
 export async function listTasks(filter: TaskFilter = {}): Promise<Task[]> {
   const params = new URLSearchParams();
+  if (filter.owner) params.set("owner", filter.owner);
+  if (filter.limit) params.set("limit", String(filter.limit));
   if (filter.status) params.set("status", filter.status);
   if (filter.scope) params.set("scope", filter.scope);
   if (filter.targetDate) params.set("targetDate", filter.targetDate);
@@ -54,7 +84,7 @@ export async function completeTask(id: string): Promise<Task> {
 
 export async function updateTask(
   id: string,
-  patch: Partial<Omit<Task, "id" | "createdAt" | "completedAt" | "sourceSessionId">>,
+  patch: Partial<Pick<Task, "title" | "status" | "scope" | "targetDate" | "notes">>,
 ): Promise<Task> {
   const res = await sidecarFetch(`/api/tasks/${id}`, {
     method: "PATCH",

@@ -25,6 +25,14 @@ struct ReviewPrBarView: View {
                 tabButton("Guided review", .guide)
                 tabButton("Story", .story)
                 tabButton("Ask Claude", .claude)
+                if let linked = bar.linkedWorkspace {
+                    Button("Workspace session") {
+                        workspace.openTab(.session(prId: pr.prId, workspaceId: linked.id, workspaceName: linked.name))
+                    }
+                    .controlSize(.small)
+                    .help("Open the “\(linked.name)” workspace's own agent session in a tab. Unlike Ask Claude, it can "
+                        + "change that workspace's files.")
+                }
                 moreMenu
             }
             ReviewPrActionsRow(pr: pr, bar: bar, status: status)
@@ -131,6 +139,12 @@ struct ReviewPrActionsRow: View {
                 if controls.enableAuto { mergeMenu("Enable auto-merge", bar.enableAutoMerge) }
                 if controls.disableAuto {
                     Button("Cancel auto-merge") { bar.disableAutoMerge() }.disabled(bar.busy).help(blocked)
+                }
+                if controls.pastRules {
+                    mergeMenu("Merge past branch rules…", bar.mergePastRules)
+                        .tint(.red)
+                        .help(bar.busy ? blocked
+                            : "Branch rules block this PR. See which, and merge it without them")
                 }
                 if canClosePr(pr.ref, status: status) {
                     Button("Close") { bar.prompt = bar.prompt == .close ? nil : .close }

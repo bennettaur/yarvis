@@ -1,9 +1,9 @@
 //! Review prep's settings, at the `reviewPrep` key in `~/.yarvis/settings.json`.
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
-use crate::settings::SettingsStore;
+use crate::settings::{SectionError, SectionUpdate, SettingsStore};
 
 pub const SETTINGS_KEY: &str = "reviewPrep";
 
@@ -26,7 +26,7 @@ pub const DEFAULT_REVIEW_PREP_CONFIG: ReviewPrepConfig = ReviewPrepConfig {
 
 /// Hand-edited values outside these ranges are clamped rather than refused.
 const MAX_CONCURRENT: usize = 5;
-const MAX_READY: usize = 50;
+pub const MAX_READY: usize = 50;
 
 fn clamped(raw: Option<&Value>, fallback: usize, max: usize) -> usize {
     let value = raw
@@ -65,6 +65,27 @@ pub async fn read_review_prep_section(settings: &SettingsStore) -> Option<Value>
 
 pub async fn get_review_prep_config(settings: &SettingsStore) -> ReviewPrepConfig {
     review_prep_config_from(read_review_prep_section(settings).await.as_ref())
+}
+
+/// Saves how many PRs may be ready at once and leaves the rest of the section
+/// as it is, since it holds values only a hand edit sets. The caller checks
+/// the range.
+pub async fn save_max_ready(
+    settings: &SettingsStore,
+    max_ready: usize,
+) -> Result<ReviewPrepConfig, SectionError> {
+    settings
+        .with_section_async::<Value, _, _>(SETTINGS_KEY, move |stored| {
+            let mut section = match stored {
+                Some(Value::Object(section)) => section,
+                _ => Map::new(),
+            };
+            section.insert("maxReady".into(), json!(max_ready));
+            let section = Value::Object(section);
+            let config = review_prep_config_from(Some(&section));
+            (SectionUpdate::Save(section), config)
+        })
+        .await
 }
 
 #[cfg(test)]

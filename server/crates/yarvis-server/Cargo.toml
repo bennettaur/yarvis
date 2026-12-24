@@ -81,6 +81,7 @@ yarvis-forge = { path = "../yarvis-forge" }
 yarvis-git = { path = "../yarvis-git" }
 yarvis-llm = { path = "../yarvis-llm" }
 zeroize = { version = "1", features = ["zeroize_derive", "serde"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

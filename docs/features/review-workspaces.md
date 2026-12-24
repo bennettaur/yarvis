@@ -262,7 +262,8 @@ theme:
 - **Correctness and tests**: claims, test quality, bugs, performance,
   observability, and mutation testing. Mutation testing runs the PR's own
   tests, so it starts from its own tab, where you agree to that: its row shows
-  the latest pass's verdict and **Open** takes you there.
+  the latest pass's verdict and **Open** takes you there. The
+  [second opinion](#second-opinion) is here too once you turn it on.
 - **Risk and impact**: the risk score and the malicious-intent check.
 - **Maintainability**: complexity, code quality, comment quality,
   improvements, and whether there is a simpler way to do what the PR does.
@@ -321,8 +322,8 @@ row runs that one; tick several and press **Run picked** to start them
 together. The boxes start ticked on the repo's default checks that have no result for
 the PR's current head. Those are the checks picked for the repo under
 **Settings → Repositories → Verification checks**, or, with none picked,
-every check but the flow diagram and the repo's own checks. Each
-row says what its newest result found ("Pass", "2 findings", "Impact 3/5"),
+every check but the flow diagram, the second opinion and the repo's own
+checks. Each row says what its newest result found ("Pass", "2 findings", "Impact 3/5"),
 what that result cost, whether that result is from an older head, and whether
 its last run failed or was cancelled. A failed or cancelled run leaves the
 check's last good result in place. While checks run, the tab checks on them
@@ -338,7 +339,8 @@ built-in agent, a third picker runs the checks with another harness, such as
 a Claude Code pointed at another provider. Its first option is the harness
 set in **Settings → PR review**. On an OpenCode or Pi harness the model picker
 picks a tier, which runs on the model Settings gives it, and the
-effort picker doesn't apply.
+effort picker doesn't apply. The second opinion ignores all three pickers and
+keeps its own settings.
 Nothing asks about cost first: which checks you run is the budget.
 
 Beside the checks are rows for what other tools already reported on the PR,
@@ -384,8 +386,8 @@ under the questions a review answers:
 1. **What is it trying to do?** The summary, the must-read files and the
    change map.
 2. **Does it do what it claims?** The claims.
-3. **Is it safe to ship?** Risk, test quality, bugs, performance and
-   observability.
+3. **Is it safe to ship?** Risk, test quality, bugs, performance,
+   observability, and what the second opinion found the others missed.
 4. **Anything malicious or unrelated?** The malicious-intent check, and the
    change map's outliers.
 5. **Does it meet the quality bar?** The simpler approach, complexity,
@@ -647,6 +649,45 @@ of them read it.
 Under the checklist, the tab names the binary files, any diffs that will be
 cut off, and the bulk the agents will only skim.
 
+### Second opinion
+
+An optional check that challenges the others. It reads the findings the other
+checks made on the current commit, tries to refute each one against the code,
+and then looks for problems they missed. Run it on a different model or
+harness from the checks, so it doesn't share their blind spots.
+
+It is off by default. Turn it on under **Settings → PR review → Second
+opinion**, where it has its own harness, model and effort (Claude Opus at high
+effort unless you change it). If it would run on the same model as any of the
+checks, Settings names them. The report says the same for the run it shows.
+It doesn't judge the repo and playbook checks, since it isn't given the
+instructions they follow.
+
+Once on, it has a row on the checklist, never ticked for you. Run it after the
+other checks have finished: it is refused while one of them is running or
+starting, or when none has a result for the current commit. Its row shows what
+it cost, like any other check.
+
+Each verdict is shown under the finding it is about: **Second opinion agrees**,
+**disagrees** or **is unsure**, with the reason and, where it gave one, the
+line that backs it. A disagreement that doesn't point at a line in the
+checkout is shown as unsure. What it found that
+the others missed is listed under **Second opinion**, and you can post those
+findings, add them to a workspace or give feedback on them like any others. One that
+repeats a finding of another check is folded into it, marked "also reported by
+Second opinion". One that repeats a risk concern or an improvement is shown as
+well as the original, never instead of it.
+
+A disagreement never hides a finding, lowers its severity or takes it out of
+the decision, because the code that convinced the model was written by the
+PR's author. Read the reason and decide yourself. When a check runs again, the
+verdicts on its old findings are dropped and the report says how many, so run
+the second opinion again to judge the new ones. It judges at most 80 findings.
+
+It runs read-only like the other checks. The findings it is given are fenced as
+data, and it doesn't see the PR's title or description, so it judges the code
+rather than the author's account of it.
+
 ### Repo and playbook verification
 
 Two checks follow instructions written for the repo rather than Yarvis's own:
@@ -816,6 +857,40 @@ Claude Code (see [The agent command](workspaces.md#the-agent-command)). That
 setting's own flags (such as `--permission-mode auto`) are left out here. If
 Claude Code can't start (it isn't on your shell's `PATH`, say), the tab closes
 rather than leaving a plain shell behind.
+
+### Workspace session
+
+When the PR in front is connected to a Yarvis [workspace](workspaces.md), the
+PR bar has **Workspace session**. It opens that workspace's own agent session
+as a tab, so you can have the agent change code, run tests or push while you
+read the diff. Put it beside a diff with [Side by side](#side-by-side).
+
+It is the same session the Workspaces page shows, not a copy: what you type in
+one shows in the other. It isn't Ask Claude. **Ask Claude** is a separate,
+read-only session over the review checkouts. The workspace session works in the
+workspace's own folder with the permissions you gave it there. Its tab is
+called **Session:** and the workspace's name and is marked **❯**. While the
+session runs, a green bar above it says it can edit files and run commands.
+
+- Closing the tab, or switching to another one, leaves the session running. To
+  end it, close its tab in the workspace.
+- If no session is running, the tab says so and offers **Start session**, which
+  starts your default agent in the workspace. The tab never starts one by
+  itself.
+- A workspace that is still being created, failed to set up or is archived
+  can't start one.
+- **Open workspace** takes you to the workspace, which starts a session when it
+  opens if none is running.
+- Each connected workspace has one tab, so two PRs from the same workspace
+  share it, and PRs from different workspaces get one each. Removing the PR you
+  last opened it from moves the tab to another PR from the same workspace, or
+  closes it when there is none. The session keeps running either way.
+- A terminal has one size at a time. When the session is also open in
+  another window or on another device, it takes the size of whichever one you
+  typed in last.
+
+A PR with no connected workspace doesn't have the button. Use **Start
+workspace** in the PR bar to make one (not for a PR from a fork).
 
 ### Since last review
 
@@ -1003,7 +1078,8 @@ PR.
 Description, reviewers, checks, comments, since last review and the agent tabs
 stay pinned to the left of the strip, in that order, and each one opens once
 per PR: opening it again brings the open tab forward. Files, diffs (**±**),
-since-review files (**Δ**) and commits (**●**) open to the right of them, and
+since-review files (**Δ**), commits (**●**) and
+[workspace sessions](#workspace-session) (**❯**) open to the right of them, and
 also open only once. Opening a file that is already open jumps to the line
 asked for.
 
@@ -1036,6 +1112,8 @@ places. It comes back if the author asks you to review again. It also has:
 
 - **Guided review**, **Story** and **Ask Claude**, which open those tabs (see
   [Guided review](#guided-review), [Story](#story) and [Ask Claude](#ask-claude)).
+- **Workspace session**, when the PR is connected to a workspace, which opens
+  that workspace's agent session (see [Workspace session](#workspace-session)).
 - **⋯**, with **Update checkout**, which fetches the PR's latest commits,
   **Mark reviewed here**, which records the checkout's commit as where you
   last reviewed (see [Since last review](#since-last-review)),
@@ -1145,8 +1223,7 @@ get a PR ready.
 
 **The review stream.** Review prep keeps at most five PRs (by default) ready
 for you, or being prepared, at once, so you get a steady stream rather than a
-pile. The number is `maxReady` in the `reviewPrep` section of
-`~/.yarvis/settings.json`. Further PRs go into a backlog, oldest first, and
+pile. Change the number in Settings → PR review → Review prep. Further PRs go into a backlog, oldest first, and
 get no workspace until their turn. The backlog is kept in the database, so it
 survives a restart.
 

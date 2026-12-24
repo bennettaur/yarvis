@@ -26,6 +26,7 @@ use super::service::{
 use super::verification::run::{
     DefaultVerificationDeps, StartVerificationOptions, VerificationDeps, start_verification,
 };
+use super::verification::second_opinion::is_judged;
 use super::verification::{ReportSection, VerificationSize, normalize_sections};
 use crate::AppState;
 use crate::features::agent_runs::service::get_agent_run_summary;
@@ -402,13 +403,20 @@ async fn start_report(
     let current: Vec<&ChecklistItem> = items
         .iter()
         .copied()
-        .filter(|i| !is_running(i) && is_current(i))
+        .filter(|i| !is_running(i) && is_current(i, &checklist.items))
         .collect();
-    let pending: Vec<ReportSection> = items
+    let mut pending: Vec<ReportSection> = items
         .iter()
-        .filter(|i| !is_running(i) && (options.rerun || !is_current(i)))
+        .filter(|i| !is_running(i) && (options.rerun || !is_current(i, &checklist.items)))
         .map(|i| i.section)
         .collect();
+    // The checklist leaves out a second opinion that is off. start_verification
+    // refuses it with the reason, rather than the ask being dropped here.
+    pending.extend(
+        asked
+            .iter()
+            .filter(|s| !items.iter().any(|i| i.section == **s)),
+    );
     let mut outcomes = SectionOutcomes {
         running: running.iter().map(|item| item.section).collect(),
         current: if options.rerun {
@@ -534,8 +542,18 @@ fn is_running(item: &ChecklistItem) -> bool {
         .is_some_and(|run| run.status == "running")
 }
 
-fn is_current(item: &ChecklistItem) -> bool {
-    item.result.as_ref().is_some_and(|run| run.current)
+/// Whether an item's result still stands. A second opinion also goes out of date
+/// when a check it judges has run again, even on the same commit.
+fn is_current(item: &ChecklistItem, all: &[ChecklistItem]) -> bool {
+    let Some(run) = item.result.as_ref().filter(|run| run.current) else {
+        return false;
+    };
+    item.section != ReportSection::SecondOpinion
+        || !all
+            .iter()
+            .filter(|other| is_judged(other.section))
+            .filter_map(|other| other.result.as_ref())
+            .any(|other| other.started_at > run.started_at)
 }
 
 fn dedupe(ids: &mut Vec<Uuid>) {

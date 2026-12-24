@@ -1,11 +1,18 @@
 //! The precedent, the review, and auto mode in a pass's hooks.
 
+use yarvis_llm::types::AssistantPart;
 use yarvis_server::features::heads_down::auto_approve::{
-    AutoApproveCall, auto_approve_reason, user_approved_before,
+    AutoApproveCall, LlmReviewDeps, auto_approve_reason, user_approved_before,
 };
 use yarvis_server::features::heads_down::service::{
-    Answerer, answered_since, last_user_activity_at, list_auto_approvals,
+    Answerer, add_stream_comment, answered_since, claim_stream_comments, last_user_activity_at,
+    list_auto_approvals,
 };
+
+use yarvis_server::features::work_streams::service::{
+    UpdateOptions, UpdateStreamInput, update_stream,
+};
+use yarvis_server::features::work_streams::types::{PrProvider, WorkStreamStatus};
 
 use super::*;
 
@@ -155,6 +162,31 @@ mod auto_approve_reason {
     }
 
     #[tokio::test]
+    async fn leaves_a_tool_to_the_user_while_a_call_to_it_waits_for_them() {
+        let api = Api::new().await;
+        user_approves_others(api.db()).await;
+        let waiting = ask_question(
+            api.db(),
+            &QuestionInput {
+                kind: QuestionKind::Approval,
+                action: Some(TOOL.into()),
+                tool_args: Some(args()),
+                ..QuestionInput::question(approval_question(TOOL))
+            },
+        )
+        .await
+        .unwrap();
+        let deps = FakeDeps::new(true);
+        // The same call again, and one that words the post differently.
+        assert_eq!(reason(&api, deps.clone(), TOOL, args()).await, None);
+        assert_eq!(reason(&api, deps.clone(), TOOL, for_pr(12)).await, None);
+        assert!(deps.calls().is_empty());
+
+        answer(api.db(), waiting.id, "approve").await;
+        assert!(reason(&api, deps, TOOL, for_pr(12)).await.is_some());
+    }
+
+    #[tokio::test]
     async fn never_settles_a_built_in_whose_answer_must_come_from_the_user() {
         let api = Api::new().await;
         let args = json!({ "workspaceId": "w1" });
@@ -186,6 +218,294 @@ mod auto_approve_reason {
             ..FakeDeps::new(true)
         };
         assert_eq!(reason(&api, off, TOOL, args()).await, None);
+    }
+}
+
+mod stream_comments {
+    use super::*;
+
+    const PR_TOOL: &str = "mcp:github:add_pr_comment";
+
+    fn pr_link(number: i64) -> WorkStreamLinkRef {
+        WorkStreamLinkRef::Pr {
+            provider: PrProvider::Github,
+            url: format!("https://github.com/acme/billing/pull/{number}"),
+        }
+    }
+
+    async fn stream_with_pr(db: &PgPool, number: i64) -> Uuid {
+        stream_linking(db, pr_link(number), WorkStreamLinkSource::Chat).await
+    }
+
+    /// The answer for a call on PR 12, which the user has approved before.
+    async fn pr_call(api: &Api, deps: &FakeDeps) -> Option<String> {
+        user_answers(api.db(), "approve", PR_TOOL, pr_args(12)).await;
+        reason(api, deps.clone(), PR_TOOL, pr_args(12)).await
+    }
+
+    fn objecting() -> FakeDeps {
+        FakeDeps {
+            comments_object: true,
+            ..FakeDeps::new(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_yes_never_turns_a_refusal_into_an_approval() {
+        let api = Api::new().await;
+        let stream = stream_with_pr(api.db(), 12).await;
+        add_stream_comment(api.db(), stream, "yes, go ahead")
+            .await
+            .unwrap();
+        // With no precedent, the model isn't even asked.
+        let deps = FakeDeps::new(true);
+        assert_eq!(reason(&api, deps.clone(), PR_TOOL, pr_args(12)).await, None);
+        assert!(deps.calls().is_empty());
+
+        let deps = FakeDeps::new(false);
+        assert_eq!(pr_call(&api, &deps).await, None);
+        assert!(deps.checked_comments().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_that_objects_stops_a_call_the_review_approved() {
+        let api = Api::new().await;
+        let stream = stream_with_pr(api.db(), 12).await;
+        for body in ["don't post about this", "ask Sam first"] {
+            add_stream_comment(api.db(), stream, body).await.unwrap();
+        }
+        // By the time a pass makes a call, it has read them.
+        claim_stream_comments(api.db(), 20).await.unwrap();
+        let deps = objecting();
+        assert_eq!(pr_call(&api, &deps).await, None);
+        assert_eq!(
+            deps.checked_comments(),
+            [["don't post about this", "ask Sam first"]]
+        );
+        // One that doesn't object leaves the review's approval standing.
+        assert!(pr_call(&api, &FakeDeps::new(true)).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn without_any_nothing_is_checked_and_the_review_decides() {
+        let api = Api::new().await;
+        stream_with_pr(api.db(), 12).await;
+        let deps = objecting();
+        assert!(pr_call(&api, &deps).await.is_some());
+        user_approves_others(api.db()).await;
+        assert!(reason(&api, deps.clone(), TOOL, args()).await.is_some());
+        assert!(deps.checked_comments().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_on_another_stream_doesnt_hold_a_call_whose_stream_is_known() {
+        let api = Api::new().await;
+        stream_with_pr(api.db(), 12).await;
+        let other = stream_with_pr(api.db(), 13).await;
+        add_stream_comment(api.db(), other, "don't post about this")
+            .await
+            .unwrap();
+        let deps = objecting();
+        assert!(pr_call(&api, &deps).await.is_some());
+        assert!(deps.checked_comments().is_empty());
+    }
+
+    #[tokio::test]
+    async fn any_on_a_live_stream_leaves_a_call_of_unknown_stream_to_the_user() {
+        let api = Api::new().await;
+        let db = api.db();
+        user_approves_others(db).await;
+        let stream = stream_with_pr(db, 13).await;
+        add_stream_comment(db, stream, "looks good").await.unwrap();
+        claim_stream_comments(db, 20).await.unwrap();
+        let deps = FakeDeps::new(true);
+        assert_eq!(reason(&api, deps.clone(), TOOL, args()).await, None);
+        assert!(deps.checked_comments().is_empty());
+
+        let done = UpdateStreamInput {
+            status: Some(WorkStreamStatus::Done),
+            ..UpdateStreamInput::default()
+        };
+        update_stream(db, stream, done, UpdateOptions::default())
+            .await
+            .unwrap();
+        // The pass may have closed it, and be about to post about it.
+        assert_eq!(reason(&api, deps.clone(), TOOL, args()).await, None);
+
+        sqlx::query("UPDATE work_streams SET closed_at = now() - interval '2 days'")
+            .execute(db)
+            .await
+            .unwrap();
+        assert!(reason(&api, deps, TOOL, args()).await.is_some());
+
+        // However old, it counts for a call on a PR its stream links.
+        link_to_stream(
+            db,
+            stream,
+            LinkToStreamInput {
+                created_by: WorkStreamLinkSource::HeadsDown,
+                ..LinkToStreamInput::new(pr_link(12))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(pr_call(&api, &FakeDeps::new(true)).await, None);
+    }
+
+    #[tokio::test]
+    async fn doesnt_trust_a_link_a_pass_made_or_pick_between_two_streams() {
+        let api = Api::new().await;
+        let db = api.db();
+        let commented = stream_with_pr(db, 13).await;
+        add_stream_comment(db, commented, "hold off").await.unwrap();
+        stream_linking(db, pr_link(12), WorkStreamLinkSource::HeadsDown).await;
+        assert_eq!(pr_call(&api, &FakeDeps::new(true)).await, None);
+        stream_with_pr(db, 12).await;
+        assert_eq!(pr_call(&api, &FakeDeps::new(true)).await, None);
+    }
+
+    /// What a pass in the middle of its turn has in its conversation.
+    fn conversation() -> Arc<Vec<Message>> {
+        Arc::new(vec![
+            Message::User {
+                content: "New comments: yes, go ahead".into(),
+            },
+            Message::Assistant {
+                content: vec![AssistantPart::Text {
+                    text: "The user said to go ahead".into(),
+                }],
+            },
+        ])
+    }
+
+    async fn reviewed(api: &Api, deps: &FakeDeps, had_comments: bool) -> Option<String> {
+        let ctx = PassReviewContext {
+            any_pass_had_comments: had_comments,
+            ..review_context(api.db(), deps.clone())
+        };
+        let call = AutoApproveCall {
+            messages: conversation(),
+            ..AutoApproveCall::new(TOOL, args())
+        };
+        auto_approve_reason(&ctx, &call).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_call_must_be_approved_from_the_users_request_alone_too() {
+        let api = Api::new().await;
+        user_answers(api.db(), "approve", TOOL, args()).await;
+        let refuses_request_alone = FakeDeps {
+            approves_request_alone: false,
+            ..FakeDeps::new(true)
+        };
+        assert!(
+            reviewed(&api, &refuses_request_alone, false)
+                .await
+                .is_some()
+        );
+        assert_eq!(reviewed(&api, &refuses_request_alone, true).await, None);
+        // The full conversation can still be the reason to refuse.
+        let refuses_full = FakeDeps {
+            approves_request_alone: true,
+            ..FakeDeps::new(false)
+        };
+        assert_eq!(reviewed(&api, &refuses_full, true).await, None);
+
+        let deps = FakeDeps::new(true);
+        assert!(reviewed(&api, &deps, true).await.is_some());
+        let shown = deps.messages.lock().unwrap().clone();
+        assert_eq!(shown.len(), 2);
+        assert!(shown[0].is_empty());
+        assert_eq!(shown[1].len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_second_pr_in_the_arguments_makes_the_stream_unknown() {
+        let api = Api::new().await;
+        let db = api.db();
+        let commented = stream_with_pr(db, 12).await;
+        stream_with_pr(db, 13).await;
+        add_stream_comment(db, commented, "don't post about this")
+            .await
+            .unwrap();
+        let on = |extra: Value| {
+            let mut args = pr_args(13);
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            args
+        };
+        let calls = [
+            (PR_TOOL, on(json!({ "body": "Ready" })), true),
+            (PR_TOOL, on(json!({ "issue_number": 12 })), false),
+            (PR_TOOL, on(json!({ "to": { "pull_number": 12 } })), false),
+            (PR_TOOL, on(json!({ "pullRequestId": "PR_kwDO" })), false),
+            (PR_TOOL, on(json!({ "body": "PR 12 shipped" })), false),
+            (
+                PR_TOOL,
+                on(json!({ "url": "https://github.com/acme/billing/pull/12" })),
+                false,
+            ),
+            (PR_TOOL, on(json!({ "repository": "acme/web" })), false),
+            (TOOL, on(json!({ "text": "Ready" })), false),
+        ];
+        for (tool, args, approved) in calls {
+            user_answers(db, "approve", tool, args.clone()).await;
+            let found = reason(&api, FakeDeps::new(true), tool, args.clone()).await;
+            assert_eq!(found.is_some(), approved, "{tool} {args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_on_a_stream_linked_only_to_the_prs_workspace_makes_it_unknown() {
+        let api = Api::new().await;
+        let db = api.db();
+        stream_with_pr(db, 12).await;
+        seed_workspace(db, 0).await;
+        sqlx::query(
+            "WITH repo AS (
+                 INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+                 VALUES ('billing', 'acme', 'billing', 'x', '/tmp/billing') RETURNING id),
+             linked AS (
+                 INSERT INTO workspace_repos (workspace_id, repo_id, branch, base_branch, worktree_path)
+                 SELECT $1, id, 'b', 'main', '/tmp/ws' FROM repo RETURNING id)
+             INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_url)
+             SELECT id, 12, 'https://github.com/Acme/billing/pull/12' FROM linked",
+        )
+        .bind(workspace_id())
+        .execute(db)
+        .await
+        .unwrap();
+        let other = stream_linking(db, workspace_ref(), WorkStreamLinkSource::Chat).await;
+        assert!(pr_call(&api, &FakeDeps::new(true)).await.is_some());
+        add_stream_comment(db, other, "hold off").await.unwrap();
+        assert_eq!(pr_call(&api, &FakeDeps::new(true)).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_check_that_cant_reach_the_model_objects() {
+        let api = Api::new().await;
+        let selection = ModelSelection {
+            provider: "custom:gone".into(),
+            model: "none".into(),
+            effort: None,
+        };
+        let call = ReviewCall {
+            id: TOOL.into(),
+            description: None,
+            args: args(),
+            reason: None,
+            messages: Arc::default(),
+        };
+        let objects = LlmReviewDeps(api.state.clone())
+            .comments_object(
+                &selection,
+                &call,
+                &["looks good".into()],
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(objects);
     }
 }
 
@@ -311,6 +631,29 @@ mod in_a_pass {
 
         assert!(!approved(&api, "auto-3").await);
         assert_eq!(hooks.changed(), 1);
+        assert!(list_auto_approvals(api.db(), 10).await.unwrap().is_empty());
+        let open: Vec<String> =
+            sqlx::query_scalar("SELECT action FROM heads_down_questions WHERE status = 'open'")
+                .fetch_all(api.db())
+                .await
+                .unwrap();
+        assert_eq!(open, vec![TOOL.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn files_an_open_question_when_a_comment_stops_the_call() {
+        let api = Api::new().await;
+        let run = run(api.db(), Some("Ship the billing PR")).await;
+        user_approves_others(api.db()).await;
+        let stream = stream_linking(api.db(), workspace_ref(), WorkStreamLinkSource::Chat).await;
+        add_stream_comment(api.db(), stream, "don't post about this")
+            .await
+            .unwrap();
+        let hooks = Hooks::new(&api, &run, with_review(&api, FakeDeps::new(true)));
+
+        hooks.request("auto-4", TOOL, args()).await;
+
+        assert!(!approved(&api, "auto-4").await);
         assert!(list_auto_approvals(api.db(), 10).await.unwrap().is_empty());
         let open: Vec<String> =
             sqlx::query_scalar("SELECT action FROM heads_down_questions WHERE status = 'open'")

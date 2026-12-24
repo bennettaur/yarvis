@@ -10,9 +10,34 @@ import {
   saveChatTabs,
   saveHistoryOpen,
   setTabSession,
+  splitByAge,
 } from "./chatTabs";
 
 afterEach(() => localStorage.clear());
+
+describe("splitByAge", () => {
+  it("puts chats idle for two weeks or more in older, keeping the order", () => {
+    const now = Date.parse("2026-06-15T12:00:00Z");
+    const chat = (id: string, updatedAt: string) => ({
+      id,
+      title: id,
+      // Age counts from the last activity, not from when the chat began.
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt,
+    });
+    const { recent, older } = splitByAge(
+      [
+        chat("today", "2026-06-15T11:00:00.123456Z"),
+        chat("just-under", "2026-06-01T12:00:01Z"),
+        chat("exactly", "2026-06-01T12:00:00Z"),
+        chat("ancient", "2026-02-01T00:00:00Z"),
+      ],
+      now,
+    );
+    expect(recent.map((s) => s.id)).toEqual(["today", "just-under"]);
+    expect(older.map((s) => s.id)).toEqual(["exactly", "ancient"]);
+  });
+});
 
 const two = {
   tabs: [

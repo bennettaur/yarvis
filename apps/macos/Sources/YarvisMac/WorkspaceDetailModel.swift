@@ -81,8 +81,7 @@ final class WorkspaceDetailModel {
     var prErrors: [String: String] = [:]
 
     // Main tabs
-    private(set) var tabs: [WorkspaceTab] = [.terminals]
-    private(set) var selectedTab: WorkspaceTab = .terminals
+    private(set) var tabs = SplitTabs(WorkspaceTab.terminals)
     private(set) var diffs: [WorkspaceTab: WorkspaceDiffModel] = [:]
     private(set) var editors: [WorkspaceTab: WorkspaceEditorModel] = [:]
     /// Run terminals by workspace repo id, once `pty_exists` has answered.
@@ -381,7 +380,7 @@ final class WorkspaceDetailModel {
         // ended terminal is replaced here rather than only on the next click.
         if let active = surface.activePinned { surface.attach(active) }
         guard let key = pendingFocus else { return }
-        if surface.focus(sessionKey: key) { selectedTab = .terminals }
+        if surface.focus(sessionKey: key) { tabs.select(.terminals) }
         // Tried once the agent's state is known: a key the surface still
         // doesn't have is gone, not late.
         pendingFocus = nil
@@ -390,7 +389,7 @@ final class WorkspaceDetailModel {
     /// Brings a terminal pane or the agent into view. Before the first
     /// liveness answer the agent's tab isn't pinned, so the key waits for it.
     func focus(sessionKey: String) {
-        selectedTab = .terminals
+        tabs.select(.terminals)
         guard surface?.focus(sessionKey: sessionKey) != true else { return }
         pendingFocus = sessionKey
         updatePinned()
@@ -399,12 +398,25 @@ final class WorkspaceDetailModel {
     /// The user picked a tab, which overrides a focus still waiting.
     func select(_ tab: WorkspaceTab) {
         pendingFocus = nil
-        selectedTab = tab
+        tabs.select(tab)
     }
 
+    /// Follows a click into a side, without cancelling a focus still waiting.
+    func focusSide(_ side: TabSide) {
+        if side != tabs.focusedSide { tabs.select(tabs.shown(on: side)) }
+    }
+
+    func moveTab(_ tab: WorkspaceTab, to side: TabSide, _ direction: SplitDirection) {
+        tabs.move(tab, to: side, along: direction)
+    }
+
+    func moveSelectedTabToOtherSide() { tabs.moveSelectedToOtherSide() }
+
+    func setTabRatio(_ ratio: Double) { tabs.setRatio(ratio) }
+
     func openTab(_ tab: WorkspaceTab) {
-        if !tabs.contains(tab) {
-            tabs.append(tab)
+        if !tabs.tabs.contains(tab) {
+            tabs.open(tab)
             switch tab {
             case .diff(let repo, let path, let worktree):
                 diffs[tab] = WorkspaceDiffModel(detail: self, client: client, workspaceId: id, workspaceRepoId: repo,
@@ -431,14 +443,13 @@ final class WorkspaceDetailModel {
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-        tabs.removeAll { $0 == tab }
+        tabs.close(tab)
         diffs[tab]?.stop()
         diffs[tab] = nil
         editors[tab]?.stop()
         editors[tab] = nil
         // Closing only detaches: the script keeps running, as the web's Close does.
         if case .run(let repo) = tab { runs.removeValue(forKey: repo)?.stop() }
-        if selectedTab == tab { selectedTab = tabs.last ?? .terminals }
     }
 
     func tabTitle(_ tab: WorkspaceTab) -> String {
@@ -461,7 +472,7 @@ final class WorkspaceDetailModel {
         let sessionId = runSessionId(workspaceRepoId)
         spawn {
             let exists = try? await self.client.ptyExists(sessionId)
-            guard !self.stopped, self.tabs.contains(.run(repo: workspaceRepoId)),
+            guard !self.stopped, self.tabs.tabs.contains(.run(repo: workspaceRepoId)),
                   self.runs[workspaceRepoId] == nil else { return }
             self.runs[workspaceRepoId] = TerminalController(
                 app: self.app, client: self.client, sessionId: sessionId, cwd: repo.worktreePath,
@@ -625,7 +636,7 @@ final class WorkspaceDetailModel {
         return failure
     }
 
-    /// Links a GitHub or JIRA issue. Returns the failure, or nil.
+    /// Links an issue. Returns the failure, or nil.
     func linkIssue(_ input: LinkIssueInput) async -> String? {
         var failure: String?
         if await perform({ failure = $0 }, { [client = self.client, id = self.id] in
@@ -634,6 +645,11 @@ final class WorkspaceDetailModel {
             await reloadAfterChange(list: false)
         }
         return failure
+    }
+
+    /// Shows a ticket the server filed and linked.
+    func ticketLinked() async {
+        await reloadAfterChange(list: false)
     }
 
     func trackCurrentBranch(repo workspaceRepoId: String) {

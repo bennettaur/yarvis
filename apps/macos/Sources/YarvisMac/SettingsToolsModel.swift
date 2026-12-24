@@ -16,6 +16,10 @@ final class ToolsTabModel {
     private(set) var decisionProviders: [ProviderInfo] = []
     private(set) var decisionError: String?
     var playgroundOpen = false
+    var recordsOpen = false
+    var recordedDecision = RecordedDecision.attentionTriage
+    private(set) var decisionReport: DecisionReport?
+    private(set) var decisionReportError: String?
     private(set) var specialists: [Specialist] = []
     private(set) var specialistsError: String?
     var trialSpecialist = ""
@@ -132,6 +136,18 @@ final class ToolsTabModel {
     func pickDecisionModel(_ modelId: String) async {
         guard let provider = decision.model?.provider else { return }
         await saveDecision(.model(ModelSelection(provider: provider, model: modelId)))
+    }
+
+    func loadDecisionReport() async {
+        let wanted = recordedDecision
+        decisionReport = nil
+        decisionReportError = nil
+        do {
+            let report = try await client.decisionReport(wanted)
+            if wanted == recordedDecision { decisionReport = report }
+        } catch {
+            if wanted == recordedDecision, !Task.isCancelled { decisionReportError = error.localizedDescription }
+        }
     }
 
     func loadSpecialists() async {

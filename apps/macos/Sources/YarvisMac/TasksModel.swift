@@ -2,15 +2,51 @@ import Foundation
 import Observation
 import YarvisClient
 
-/// The Tasks page: the user's open tasks, grouped by day, and the add form.
+/// The Tasks page: open and recently finished tasks, whose to show, and the
+/// add form.
 @MainActor @Observable
 final class TasksModel {
     private unowned let app: AppModel
     private let client: YarvisClient
 
-    /// Nil until the first load answers, so the page shows "Loading tasks…"
-    /// only when it has nothing to show.
+    enum OwnerFilter: String, CaseIterable, Identifiable {
+        case mine, yarvis, all
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .mine: return "Mine"
+            case .yarvis: return "Yarvis"
+            case .all: return "All"
+            }
+        }
+        var owners: [UserTask.Owner] {
+            switch self {
+            case .mine: return [.user]
+            case .yarvis: return [.yarvis]
+            case .all: return [.user, .yarvis]
+            }
+        }
+    }
+
+    /// How many finished tasks the Done section shows for each owner.
+    private static let doneLimit = 30
+
+    var filter: OwnerFilter = .mine {
+        didSet {
+            guard filter != oldValue else { return }
+            // The other owner's tasks don't belong under this filter.
+            tasks = nil
+            done = []
+            error = nil
+            Task { await refresh() }
+        }
+    }
+
+    /// The open tasks. Nil until the first load answers, so the page shows
+    /// "Loading tasks…" only when it has nothing to show.
     private(set) var tasks: [UserTask]?
+    /// Newest finished first.
+    private(set) var done: [UserTask] = []
     private(set) var refreshing = false
     var error: String?
 
@@ -49,9 +85,17 @@ final class TasksModel {
         let generation = generation
         refreshing = true
         do {
-            let next = try await client.openUserTasks()
+            var open: [UserTask] = []
+            var finished: [UserTask] = []
+            for owner in filter.owners {
+                async let openTasks = client.openTasks(owner: owner)
+                async let doneTasks = client.doneTasks(owner: owner, limit: Self.doneLimit)
+                open += try await openTasks
+                finished += try await doneTasks
+            }
             guard generation == self.generation else { return }
-            tasks = next
+            tasks = open
+            done = finished.sorted { ($0.completedAt ?? "") > ($1.completedAt ?? "") }
             error = nil
         } catch {
             guard generation == self.generation else { return }
@@ -75,6 +119,10 @@ final class TasksModel {
         await act { try await self.client.completeUserTask(id: task.id) }
     }
 
+    func reopen(_ task: UserTask) async {
+        await act { try await self.client.reopenUserTask(id: task.id) }
+    }
+
     func delete(_ task: UserTask) async {
         await act { try await self.client.deleteUserTask(id: task.id) }
     }
@@ -83,7 +131,7 @@ final class TasksModel {
     /// With `startWork`, the agent starts on the task once the workspace is ready.
     func createWorkspace(for task: UserTask, startWork: Bool) {
         app.section = .workspaces
-        app.workspaces?.startNewWorkspace(name: task.title, taskId: task.id, startWork: startWork ? true : nil)
+        app.workspaces?.startNewWorkspace(name: task.workspaceName, taskId: task.id, startWork: startWork ? true : nil)
     }
 
     private func act(_ action: () async throws -> Void) async {

@@ -331,7 +331,7 @@ mod read_web_page {
     }
 
     async fn read_with(reads: &Arc<UntrustedReads>, options: FetchOptions, input: Value) -> Value {
-        read_web_page(reads.clone(), options)
+        read_web_page(reads.clone(), Arc::default(), options)
             .execute(input, ctx())
             .await
             .unwrap()
@@ -556,7 +556,7 @@ mod read_web_page {
 
     #[tokio::test]
     async fn refuses_arguments_the_schema_rules_out() {
-        let tool = read_web_page(Arc::default(), local());
+        let tool = read_web_page(Arc::default(), Arc::default(), local());
         for input in [
             json!({ "url": "not a url" }),
             json!({ "url": "https://example.com", "maxChars": 10 }),

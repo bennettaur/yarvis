@@ -1,7 +1,7 @@
 import { PlusIcon } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArtifactPaneContext, useArtifactPane } from "../lib/artifactPane";
-import { type ChatSession, listSessions, type ProviderId } from "../lib/chat";
+import { type ChatSession, listSessions, onSessionDeleted, type ProviderId } from "../lib/chat";
 import { MODEL_HINT, PROVIDER_HINT, SESSION_HINT } from "../lib/chatControlHints";
 import { modelTakesEffort, useChatEffort } from "../lib/effort";
 import { type DisplayError, formatError } from "../lib/errors";
@@ -63,6 +63,7 @@ const EMPTY_HINT =
 export default function ChatPanel({
   title = "Chat",
   active = true,
+  covered = false,
   focusOnShow = false,
   requestedSessionId = null,
   onRequestConsumed,
@@ -75,6 +76,8 @@ export default function ChatPanel({
   /** Names this chat on the card the app shell floats while it's off screen. */
   title?: string;
   active?: boolean;
+  /** A dialog is open over the panel, so its approval keys are off. */
+  covered?: boolean;
   focusOnShow?: boolean;
   requestedSessionId?: string | null;
   onRequestConsumed?: () => void;
@@ -96,6 +99,16 @@ export default function ChatPanel({
   const addSession = useCallback((session: ChatSession) => {
     setSessions((prev) => [session, ...prev]);
   }, []);
+  // A list requested before a delete can still name the deleted chat.
+  const deletedIds = useRef(new Set<string>());
+  useEffect(
+    () =>
+      onSessionDeleted((id) => {
+        deletedIds.current.add(id);
+        setSessions((prev) => prev.filter((s) => s.id !== id));
+      }),
+    [],
+  );
 
   const {
     providers,
@@ -194,7 +207,7 @@ export default function ChatPanel({
     if (!active || !showSessionControls) return;
     void (async () => {
       try {
-        const listed = await listSessions();
+        const listed = (await listSessions()).filter((s) => !deletedIds.current.has(s.id));
         setSessions((prev) => {
           const ids = new Set(listed.map((s) => s.id));
           return [...prev.filter((s) => !ids.has(s.id)), ...listed];
@@ -272,7 +285,7 @@ export default function ChatPanel({
       {/* Off screen, an `A` would answer a call nobody can see. */}
       <ToolApprovalBar
         approvals={approvals}
-        visible={active && !overlayOpen}
+        visible={active && !covered && !overlayOpen}
         onRespond={(id, approved) => void respondApproval(id, approved)}
         onAlwaysAllow={(a) => void alwaysAllow(a)}
       />

@@ -186,7 +186,7 @@ final class AppModel {
         jobs = JobsModel(client: client)
         headsDown = HeadsDownModel(app: self, client: client)
         tasks = TasksModel(app: self, client: client)
-        sessions = SessionsModel(client: client)
+        sessions = SessionsModel(app: self, client: client)
         field = AgentFieldModel(client: client)
         voice = VoiceModel(app: self, client: client)
         attention?.start()
