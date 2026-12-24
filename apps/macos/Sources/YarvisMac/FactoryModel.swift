@@ -214,7 +214,7 @@ final class FactoryModel {
             timeLimit = String(next.buildTimeoutMinutes)
             return
         }
-        // Otherwise a typed "07" stays on screen after 7 saves.
+        // Show the number as it is saved, so a typed "090" becomes "90".
         timeLimit = String(minutes)
         next.buildTimeoutMinutes = minutes
         await act { show(try await client.saveFactoryConfig(next)) }

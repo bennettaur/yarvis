@@ -55,7 +55,9 @@ final class FactoryLinesModel {
         await save("Lines saved.") {
             let settings = try await self.client.setFactoryLines(sent.map(\.line))
             // Lines edited while the save ran stay as edited.
-            if self.drafts == sent { self.adoptLines(settings) }
+            guard self.drafts == sent else { return false }
+            self.adoptLines(settings)
+            return true
         }
     }
 
@@ -63,20 +65,22 @@ final class FactoryLinesModel {
         let sent = warning
         await save("Warning saved.") {
             let settings = try await self.client.setFactoryInFlightWarning(FactoryLineRules.warning(sent))
-            if self.warning == sent { self.adoptWarning(settings) }
+            guard self.warning == sent else { return false }
+            self.adoptWarning(settings)
+            return true
         }
     }
 
     /// `action` takes on only what it saved, so unsaved edits to the rest of the card stay.
-    private func save(_ message: String, _ action: () async throws -> Void) async {
+    /// It answers false when what it saved was edited since.
+    private func save(_ message: String, _ action: () async throws -> Bool) async {
         guard !busy else { return }
         error = nil
         notice = nil
         busy = true
         defer { busy = false }
         do {
-            try await action()
-            notice = message
+            notice = try await action() ? message : "\(message) Your later edits aren't saved yet."
         } catch {
             self.error = error.localizedDescription
         }
