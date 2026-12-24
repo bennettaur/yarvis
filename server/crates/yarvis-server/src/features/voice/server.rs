@@ -517,6 +517,10 @@ pub(super) struct OwnedChild {
     started: Instant,
 }
 
+/// A model download's progress bar ends its updates with \r and may not print a
+/// \n for minutes.
+const LINE_ENDS: [char; 2] = ['\n', '\r'];
+
 #[derive(Default)]
 pub(super) struct Inner {
     pub(super) child: Option<OwnedChild>,
@@ -541,7 +545,11 @@ impl Inner {
         self.child.as_ref().is_some_and(|c| c.id == id)
     }
 
-    fn append(&mut self, lines: Vec<String>) {
+    fn append(&mut self, id: u64, lines: Vec<String>) {
+        // A stopped server can still print after the next one started.
+        if self.next_id != id {
+            return;
+        }
         let shown = lines.iter().filter(|l| !l.is_empty());
         self.log.extend(shown.map(|l| self.redactor.redact(l)));
         let extra = self.log.len().saturating_sub(LOG_TAIL_LINES);
@@ -847,10 +855,10 @@ impl LocalSpeechServer {
             let Some(inner) = inner.upgrade() else { return };
             match event {
                 ChildEvent::Stdout(chunk) => {
-                    lock(&inner).append(split_lines(&partial_out, &chunk));
+                    lock(&inner).append(id, split_lines(&partial_out, &chunk, &LINE_ENDS));
                 }
                 ChildEvent::Stderr(chunk) => {
-                    lock(&inner).append(split_lines(&partial_err, &chunk));
+                    lock(&inner).append(id, split_lines(&partial_err, &chunk, &LINE_ENDS));
                 }
                 ChildEvent::Error { not_found, message } => {
                     let mut inner = lock(&inner);
@@ -886,7 +894,7 @@ impl LocalSpeechServer {
                 }
                 ChildEvent::Close(_) => {
                     for partial in [&partial_out, &partial_err] {
-                        lock(&inner).append(split_lines(partial, b"\n"));
+                        lock(&inner).append(id, split_lines(partial, b"\n", &LINE_ENDS));
                     }
                 }
             }
@@ -1557,6 +1565,25 @@ mod tests {
                 "[redacted-token]",
                 "ready"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_a_stopped_servers_late_output_out_of_the_next_ones_log() {
+        let env = env();
+        let (server, spawned) = env.manager(|_| {});
+        server.start().await.unwrap();
+        let old = spawned.lock().unwrap()[0].sink.clone();
+        old(ChildEvent::Stderr(b"shutting".to_vec()));
+        server.stop().await.unwrap();
+        old(ChildEvent::Exit(ExitInfo::code(0)));
+        server.start().await.unwrap();
+        let new = spawned.lock().unwrap()[1].sink.clone();
+        new(ChildEvent::Stderr(b"loading 1%\rloading 2%\r".to_vec()));
+        old(ChildEvent::Close(ExitInfo::code(0)));
+        assert_eq!(
+            server.status().await.unwrap().log,
+            ["loading 1%", "loading 2%"]
         );
     }
 

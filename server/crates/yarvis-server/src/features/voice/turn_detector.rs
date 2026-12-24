@@ -327,7 +327,7 @@ impl TurnDetector {
             let Some(inner) = inner.upgrade() else { return };
             match event {
                 ChildEvent::Stdout(chunk) => {
-                    for line in split_lines(&partial_out, &chunk) {
+                    for line in split_lines(&partial_out, &chunk, &['\n']) {
                         let mut inner = lock(&inner);
                         match ready_port(&line) {
                             Some(port) if inner.is_current(id) => inner.port = Some(port),
@@ -337,7 +337,7 @@ impl TurnDetector {
                     }
                 }
                 ChildEvent::Stderr(chunk) => {
-                    for line in split_lines(&partial_err, &chunk) {
+                    for line in split_lines(&partial_err, &chunk, &['\n']) {
                         let mut inner = lock(&inner);
                         if inner.latest == id {
                             inner.append(&line);
@@ -400,20 +400,18 @@ fn report(inner: &mut Inner, deps: &TurnDetectorDeps, error: &str) {
     (deps.report)(error, &inner.log[start..]);
 }
 
-/// A progress bar ends its updates with \r and may not print a \n for minutes.
-const LINE_ENDS: [char; 2] = ['\n', '\r'];
-
-/// Splits a stream into lines, holding back a line that hasn't ended yet.
-pub(super) fn split_lines(partial: &Mutex<String>, chunk: &[u8]) -> Vec<String> {
+/// Splits a stream into lines at any of `ends`, holding back a line that
+/// hasn't ended yet.
+pub(super) fn split_lines(partial: &Mutex<String>, chunk: &[u8], ends: &[char]) -> Vec<String> {
     let mut partial = partial.lock().unwrap_or_else(|e| e.into_inner());
     partial.push_str(&String::from_utf8_lossy(chunk));
-    let Some(end) = partial.rfind(LINE_ENDS) else {
+    let Some(end) = partial.rfind(ends) else {
         return Vec::new();
     };
     let rest = partial.split_off(end + 1);
     let lines = partial
-        .trim_end_matches(LINE_ENDS)
-        .split(LINE_ENDS)
+        .trim_end_matches(ends)
+        .split(ends)
         .map(str::to_string)
         .collect();
     *partial = rest;
