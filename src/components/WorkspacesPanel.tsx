@@ -32,6 +32,7 @@ import {
   unlinkWorkspaceTask,
   WORKSPACES_KEY,
   type WorkspaceDetail,
+  type WorkspaceFactoryRun,
   type WorkspaceRepoDetail,
   type WorkspaceRepoStatus,
   type WorkspaceStatus,
@@ -148,6 +149,8 @@ interface Group {
   key: string;
   label: string;
   items: WorkspaceSummary[];
+  /** Set on a factory run's group. */
+  run?: WorkspaceFactoryRun;
 }
 
 /**
@@ -183,8 +186,43 @@ export function groupWorkspaces(items: WorkspaceSummary[]): Group[] {
   return [...single, ...multi];
 }
 
+/**
+ * Groups each factory run's workspaces under the run, the run with the newest
+ * first workspace on top. The rest follow, grouped as `groupWorkspaces` does.
+ * `all` also has the archived workspaces the list may be hiding, so a run
+ * keeps its place when its planning workspace is archived.
+ */
+export function groupWorkspacesByRun(
+  items: WorkspaceSummary[],
+  all: WorkspaceSummary[] = items,
+): Group[] {
+  const byRun = new Map<string, Group>();
+  const rest: WorkspaceSummary[] = [];
+  for (const ws of items) {
+    const run = ws.factoryRun;
+    if (!run) {
+      rest.push(ws);
+      continue;
+    }
+    const group = byRun.get(run.id);
+    if (group) {
+      group.items.push(ws);
+    } else {
+      const label = run.sourceNumber === null ? run.title : `${run.title} #${run.sourceNumber}`;
+      byRun.set(run.id, { key: `run:${run.id}`, label, items: [ws], run });
+    }
+  }
+  // The server lists workspaces oldest first.
+  const oldestFirst = [...new Set(all.map((ws) => ws.factoryRun?.id))];
+  const runs = oldestFirst.reverse().flatMap((id) => (id && byRun.get(id)) || []);
+  return [...runs, ...groupWorkspaces(rest)];
+}
+
 const SELECTED_WORKSPACE_KEY = "yarvis.workspaces.selectedId";
 const SHOW_ARCHIVED_KEY = "yarvis.workspaces.showArchived";
+const GROUP_BY_KEY = "yarvis.workspaces.groupBy";
+
+type GroupBy = "repo" | "run";
 
 /** How often the list and the open workspace re-fetch, so PR / checks cache
  *  freshness from the background poller surfaces without a manual reload. The
@@ -217,6 +255,7 @@ export default function WorkspacesPanel({
   onRequestConsumed,
   requestedNew = null,
   onNewRequestConsumed,
+  onOpenFactoryRun,
 }: {
   /** A workspace another tab asked us to open. */
   requested?: OpenWorkspaceRequest | null;
@@ -226,6 +265,8 @@ export default function WorkspacesPanel({
   requestedNew?: NewWorkspaceRequest | null;
   /** Called once we've consumed `requestedNew` so the parent can clear it. */
   onNewRequestConsumed?: () => void;
+  /** Opens a run's page on the Factory page. */
+  onOpenFactoryRun?: (runId: string) => void;
 } = {}) {
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     localStorage.getItem(SELECTED_WORKSPACE_KEY),
@@ -245,6 +286,9 @@ export default function WorkspacesPanel({
   const [justCreated, setJustCreated] = useState<{ id: string; harness?: string } | null>(null);
   const [showArchived, setShowArchived] = useState<boolean>(
     () => localStorage.getItem(SHOW_ARCHIVED_KEY) === "1",
+  );
+  const [groupBy, setGroupBy] = useState<GroupBy>(() =>
+    localStorage.getItem(GROUP_BY_KEY) === "run" ? "run" : "repo",
   );
 
   const listRes = useCachedResource<WorkspaceSummary[]>(WORKSPACES_KEY, listWithBadges);
@@ -320,6 +364,11 @@ export default function WorkspacesPanel({
     else localStorage.removeItem(SHOW_ARCHIVED_KEY);
   }, [showArchived]);
 
+  useEffect(() => {
+    if (groupBy === "run") localStorage.setItem(GROUP_BY_KEY, groupBy);
+    else localStorage.removeItem(GROUP_BY_KEY);
+  }, [groupBy]);
+
   // An archive finishes in the server's background, so keep the list in step
   // while one is in flight — including when the user has moved on to another
   // workspace, which leaves nothing else polling for it. `archiving` with no
@@ -392,7 +441,13 @@ export default function WorkspacesPanel({
   );
   const archivedCount = useMemo(() => items.filter((w) => w.status === "archived").length, [items]);
 
-  const groups = useMemo(() => groupWorkspaces(visibleItems), [visibleItems]);
+  const groups = useMemo(
+    () =>
+      groupBy === "run" ? groupWorkspacesByRun(visibleItems, items) : groupWorkspaces(visibleItems),
+    [groupBy, visibleItems, items],
+  );
+  // Without a factory run's workspace on the list, both choices look the same.
+  const hasRuns = useMemo(() => visibleItems.some((w) => w.factoryRun), [visibleItems]);
   const workspacesNeedingAttention = useAttentionWorkspaceIds();
   const agentActivity = useWorkspaceAgentActivity();
 
@@ -441,6 +496,19 @@ export default function WorkspacesPanel({
         </button>
       </div>
       {error && <p className="px-3 pb-2 text-xs text-red-400">{error}</p>}
+      {hasRuns && (
+        <label className="flex shrink-0 items-center gap-2 px-3 pb-2 text-xs text-zinc-500">
+          Group by
+          <select
+            value={groupBy}
+            onChange={(e) => setGroupBy(e.target.value as GroupBy)}
+            className="rounded-md border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-zinc-300"
+          >
+            <option value="repo">Repo</option>
+            <option value="run">Factory run</option>
+          </select>
+        </label>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {groups.length === 0 && (
           <p className="px-1 py-2 text-xs text-zinc-500">
@@ -449,9 +517,23 @@ export default function WorkspacesPanel({
         )}
         {groups.map((group) => (
           <div key={group.key} className="mb-3">
-            <div className="px-1 py-1 text-xs font-medium uppercase tracking-wide text-zinc-500">
-              {group.label}
-            </div>
+            {group.run ? (
+              <button
+                type="button"
+                onClick={() => group.run && onOpenFactoryRun?.(group.run.id)}
+                title={`Open the factory run: ${group.label}`}
+                className="flex w-full gap-1.5 px-1 py-1 text-left text-xs font-medium text-zinc-500 hover:text-zinc-300 hover:underline"
+              >
+                <span className="truncate">{group.run.title}</span>
+                {group.run.sourceNumber !== null && (
+                  <span className="shrink-0">#{group.run.sourceNumber}</span>
+                )}
+              </button>
+            ) : (
+              <div className="px-1 py-1 text-xs font-medium uppercase tracking-wide text-zinc-500">
+                {group.label}
+              </div>
+            )}
             <ul>
               {group.items.map((ws) => {
                 const needsAttention = workspacesNeedingAttention.has(ws.id);

@@ -574,6 +574,7 @@ export default function App() {
               onRequestConsumed={() => setRequestedWorkspace(null)}
               requestedNew={requestedNewWorkspace}
               onNewRequestConsumed={() => setRequestedNewWorkspace(null)}
+              onOpenFactoryRun={(runId) => navigateTo({ type: "factory", runId })}
             />
           ) : tab === "prs" ? (
             // PRs owns its scroll so the PR detail view can pin a static header
