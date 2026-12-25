@@ -14,7 +14,7 @@ import { ccSessionRows, ccSessionTitle } from "../lib/ccSessions";
 import LoadingIndicator from "./LoadingIndicator";
 import LiveSessionsList from "./workspaces/LiveSessionsList";
 
-const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 type View = "live" | "sessions" | "plans";
 
@@ -27,7 +27,8 @@ export default function SessionsPanel() {
   const [transcript, setTranscript] = useState<CcTranscriptEntry[] | null>(null);
   const [plans, setPlans] = useState<CcPlan[]>([]);
   const [planContent, setPlanContent] = useState<string | null>(null);
-  // One per list, so a failed read hides only its own empty state.
+  // One per list, so a failed read hides only its own empty state. Each also
+  // holds a failure to open something from that list.
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [plansError, setPlansError] = useState<string | null>(null);
@@ -52,24 +53,25 @@ export default function SessionsPanel() {
             const next = await listSessions(p[0].dir);
             if (seq === latestProject.current) setSessions(next);
           } catch (e) {
-            if (seq === latestProject.current) setSessionsError(messageOf(e));
+            if (seq === latestProject.current) setSessionsError(errorText(e));
           }
         }
       } catch (e) {
-        setProjectsError(messageOf(e));
+        setProjectsError(errorText(e));
       } finally {
         setInitialLoading(false);
       }
     })();
     void listPlans()
       .then(setPlans)
-      .catch((e) => setPlansError(messageOf(e)))
+      .catch((e) => setPlansError(errorText(e)))
       .finally(() => setPlansLoading(false));
   }, []);
 
   const selectProject = useCallback(async (dir: string) => {
     const seq = ++latestProject.current;
     setProjectDir(dir);
+    setSessions([]);
     setTranscript(null);
     setSessionsError(null);
     setTranscriptLoading(false);
@@ -78,7 +80,7 @@ export default function SessionsPanel() {
       const next = await listSessions(dir);
       if (seq === latestProject.current) setSessions(next);
     } catch (e) {
-      if (seq === latestProject.current) setSessionsError(messageOf(e));
+      if (seq === latestProject.current) setSessionsError(errorText(e));
     } finally {
       if (seq === latestProject.current) setSessionsLoading(false);
     }
@@ -87,12 +89,13 @@ export default function SessionsPanel() {
   const openTranscript = useCallback(
     async (id: string) => {
       const seq = latestProject.current;
+      setSessionsError(null);
       setTranscriptLoading(true);
       try {
         const next = await getTranscript(projectDir, id);
         if (seq === latestProject.current) setTranscript(next);
       } catch (e) {
-        if (seq === latestProject.current) setSessionsError(messageOf(e));
+        if (seq === latestProject.current) setSessionsError(errorText(e));
       } finally {
         if (seq === latestProject.current) setTranscriptLoading(false);
       }
@@ -101,11 +104,12 @@ export default function SessionsPanel() {
   );
 
   const openPlan = useCallback(async (name: string) => {
+    setPlansError(null);
     setPlanLoading(true);
     try {
       setPlanContent((await getPlan(name)).content);
     } catch (e) {
-      setPlansError(messageOf(e));
+      setPlansError(errorText(e));
     } finally {
       setPlanLoading(false);
     }

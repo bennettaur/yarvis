@@ -205,7 +205,7 @@ export function jobIsRunning(
 }
 
 /** Run now answers only when the run ends, so a job already running would only
- *  answer that it is busy. */
+ *  answer that it is busy. A job the list doesn't hold yet can't be run. */
 export function canRunJobNow(
   status: ScheduledJobStatus | undefined,
   startedHere: ReadonlySet<string>,

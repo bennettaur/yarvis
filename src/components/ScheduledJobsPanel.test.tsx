@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createElement } from "react";
 import { clearResourceCache } from "../lib/resourceCache";
 import { mountForInteraction, renderToHtml, textOf, waitFor } from "../test/render";
@@ -58,7 +58,9 @@ let writeFailure: string | null = null;
 let runFailure: string | null = null;
 /** Set by a test that wants Run now to wait until it says so. */
 let runGate: Promise<void> | null = null;
-/** Set by a test that wants the next save to wait until it says so. */
+/** Jobs the server says are running, by id. */
+const running = new Set<string>();
+/** Set by a test that wants the next write to wait until it says so. */
 let saveGate: Promise<void> | null = null;
 
 stubSidecarApi({
@@ -76,7 +78,9 @@ stubSidecarApi({
       if (writeFailure) return json({ error: writeFailure }, 409);
       if (method === "DELETE") return json({ deleted: true });
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-      return json({ job: { ...JOB, ...body } }, method === "POST" ? 201 : 200);
+      const id = path.split("/").pop();
+      const saved = id === PAUSED_JOB.id ? PAUSED_JOB : JOB;
+      return json({ job: { ...saved, ...body } }, method === "POST" ? 201 : 200);
     }
     if (path.endsWith("/runs")) return json({ runs: RUNS });
     if (path.endsWith("/run")) {
@@ -102,9 +106,15 @@ stubSidecarApi({
             nextRunAt: "2026-09-22T09:00:00.000Z",
             cronValid: true,
             lastRun: RUNS[0],
-            running: false,
+            running: running.has(JOB.id),
           },
-          { job: PAUSED_JOB, nextRunAt: null, cronValid: true, lastRun: null, running: false },
+          {
+            job: PAUSED_JOB,
+            nextRunAt: null,
+            cronValid: true,
+            lastRun: null,
+            running: running.has(PAUSED_JOB.id),
+          },
         ],
       });
     }
@@ -124,6 +134,7 @@ afterEach(() => {
   runFailure = null;
   runGate = null;
   saveGate = null;
+  running.clear();
 });
 
 /** Clicks the first button whose label contains `label`. */
@@ -356,9 +367,15 @@ const field = (host: HTMLElement, placeholder: string) =>
 const listReads = () => requested.filter((r) => r === "GET /api/jobs/agent-jobs").length;
 
 async function openMenu(host: HTMLElement, name: string): Promise<HTMLElement> {
-  row(host, name).dispatchEvent(
-    new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }),
-  );
+  const event = new MouseEvent("contextmenu", {
+    bubbles: true,
+    cancelable: true,
+    clientX: 10,
+    clientY: 10,
+  });
+  row(host, name).dispatchEvent(event);
+  // Otherwise the browser's own menu opens over this one.
+  expect(event.defaultPrevented).toBe(true);
   await waitFor(() => host.querySelector('[role="menu"]') !== null, "the menu");
   return host.querySelector('[role="menu"]') as HTMLElement;
 }
@@ -465,6 +482,104 @@ describe("the job list's search, menu and unsaved edits", () => {
     release();
     await waitFor(() => listReads() > reads && !button(host, "Save changes").disabled, "the save");
     expect(field(host, "Morning sweep")?.value).toBe("Repo audit");
+
+    // The next save goes to the job on screen, not the one the slow save was for.
+    const before = listReads();
+    button(host, "Save changes").click();
+    await waitFor(() => listReads() > before, "the second save");
+    const writes = requested.filter((r) => r.startsWith("PUT") || r.startsWith("PATCH"));
+    expect(writes.map((r) => r.split("/").pop())).toEqual([JOB.id, PAUSED_JOB.id]);
+    expect(sent[1]).toMatchObject({ name: "Repo audit" });
+  });
+
+  /** Holds the next write until the returned function is called. */
+  function holdWrites(): () => void {
+    let release = () => {};
+    saveGate = new Promise((resolve) => {
+      release = resolve;
+    });
+    return release;
+  }
+
+  /** Leaves an edited Morning sweep for Repo audit, dropping the edits. */
+  async function moveToRepoAudit() {
+    row(host, "Repo audit").click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
+    button(host, "Discard changes").click();
+    await waitFor(() => field(host, "Morning sweep")?.value === "Repo audit", "the other job");
+  }
+
+  it("shows the saved values when the job is left and opened again mid-save", async () => {
+    await editMorningSweep();
+    const release = holdWrites();
+    const reads = listReads();
+    button(host, "Save changes").click();
+    await moveToRepoAudit();
+    row(host, "Morning sweep").click();
+    await waitFor(() => field(host, "Morning sweep")?.value === "Morning sweep", "the first job");
+    expect(field(host, "What this job is for")?.value).not.toBe("edited");
+    release();
+    await waitFor(() => listReads() > reads, "the save");
+    await waitFor(() => field(host, "What this job is for")?.value === "edited", "saved values");
+  });
+
+  it("reports a save that fails after the user moved on with the list", async () => {
+    await editMorningSweep();
+    const release = holdWrites();
+    writeFailure = "database is down";
+    button(host, "Save changes").click();
+    await moveToRepoAudit();
+    release();
+    await waitFor(() => host.textContent?.includes("database is down") ?? false, "the failure");
+    const [list, editor] = host.querySelectorAll("section");
+    expect(list?.textContent).toContain("database is down");
+    expect(editor?.textContent).not.toContain("database is down");
+  });
+
+  /** Deletes the open job with the editor's own button, which asks twice. */
+  async function deleteFromEditor() {
+    button(host, "Delete").click();
+    await waitFor(() => host.textContent?.includes("Delete for good?") ?? false, "the second ask");
+    button(host, "Delete for good?").click();
+  }
+
+  it("closes the editor after its own Delete, and shows a failed one there", async () => {
+    row(host, "Morning sweep").click();
+    await waitFor(() => host.textContent?.includes("Run history") ?? false, "the editor");
+    writeFailure = "database is down";
+    await deleteFromEditor();
+    await waitFor(() => host.textContent?.includes("database is down") ?? false, "the failure");
+    expect(host.querySelectorAll("section")[1]?.textContent).toContain("database is down");
+
+    writeFailure = null;
+    button(host, "Delete for good?").click();
+    await waitFor(
+      () => host.textContent?.includes("Pick a job to see its runs") ?? false,
+      "the editor to close",
+    );
+  });
+
+  it("leaves the job the user moved to open when a slow Delete answers", async () => {
+    row(host, "Morning sweep").click();
+    await waitFor(() => host.textContent?.includes("Run history") ?? false, "the editor");
+    const release = holdWrites();
+    const reads = listReads();
+    await deleteFromEditor();
+    row(host, "Repo audit").click();
+    await waitFor(() => field(host, "Morning sweep")?.value === "Repo audit", "the other job");
+    release();
+    await waitFor(() => listReads() > reads, "the delete");
+    expect(field(host, "Morning sweep")?.value).toBe("Repo audit");
+  });
+
+  it("does nothing when the open job's row is clicked again", async () => {
+    await editMorningSweep();
+    row(host, "Morning sweep").click();
+    // A prompt would be up before the search's own re-render.
+    type(host, "Search jobs", "sweep");
+    await waitFor(() => !host.textContent?.includes("Repo audit"), "the filter");
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(field(host, "What this job is for")?.value).toBe("edited");
   });
 
   it("runs a job from its menu and turns Run now off until it ends", async () => {
@@ -494,10 +609,42 @@ describe("the job list's search, menu and unsaved edits", () => {
     expect(host.textContent).toContain("Finished.");
   });
 
+  it("keeps a background run's result off the open job, and re-reads its history", async () => {
+    row(host, "Morning sweep").click();
+    await waitFor(() => host.textContent?.includes("Run history") ?? false, "the editor");
+    const reads = listReads();
+    button(await openMenu(host, "Repo audit"), "Run now").click();
+    await waitFor(() => listReads() > reads, "the background run");
+    await waitFor(
+      () => !row(host, "Repo audit").textContent?.includes("running"),
+      "the run to end",
+    );
+    expect(host.textContent).not.toContain("Finished.");
+
+    const runs = `GET /api/jobs/agent-jobs/${JOB.id}/runs`;
+    const historyReads = () => requested.filter((r) => r === runs).length;
+    const before = historyReads();
+    button(await openMenu(host, "Morning sweep"), "Run now").click();
+    await waitFor(() => host.textContent?.includes("Finished.") ?? false, "the notice");
+    await waitFor(() => historyReads() > before, "the history");
+  });
+
+  it("shows a failed run of the open job in the editor", async () => {
+    row(host, "Morning sweep").click();
+    await waitFor(() => host.textContent?.includes("Run history") ?? false, "the editor");
+    runFailure = "server not ready";
+    button(await openMenu(host, "Morning sweep"), "Run now").click();
+    await waitFor(() => host.textContent?.includes("server not ready") ?? false, "the error");
+    const [list, editor] = host.querySelectorAll("section");
+    expect(editor?.textContent).toContain("server not ready");
+    expect(list?.textContent).not.toContain("server not ready");
+  });
+
   it("opens a job from the menu's Edit, and closes the menu on Escape", async () => {
     const menu = await openMenu(host, "Repo audit");
     menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await waitFor(() => host.querySelector('[role="menu"]') === null, "the menu to close");
+    await waitFor(() => document.activeElement === row(host, "Repo audit"), "focus on the row");
 
     button(await openMenu(host, "Repo audit"), "Edit").click();
     await waitFor(() => field(host, "Morning sweep")?.value === "Repo audit", "the editor");
@@ -583,6 +730,26 @@ describe("the job list's search, menu and unsaved edits", () => {
     row(host, "Morning sweep").dispatchEvent(new Event("pointerdown", { bubbles: true }));
     await waitFor(() => host.querySelector('[role="menu"]') === null, "the menu to close");
   });
+});
+
+it("turns Run now back on once a scheduled run ends", async () => {
+  // The panel's own poll, sped up.
+  const every = globalThis.setInterval;
+  const fast = spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void) =>
+    every(fn, 5)) as typeof setInterval);
+  running.add(PAUSED_JOB.id);
+  const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+  try {
+    await waitFor(() => host.textContent?.includes("running") ?? false, "the running job");
+    expect(button(await openMenu(host, "Morning sweep"), "Run now").disabled).toBe(false);
+    expect(button(await openMenu(host, "Repo audit"), "Run now").disabled).toBe(true);
+
+    running.clear();
+    await waitFor(() => !button(host, "Run now").disabled, "Run now to come back");
+  } finally {
+    unmount();
+    fast.mockRestore();
+  }
 });
 
 afterAll(resetSidecarApi);

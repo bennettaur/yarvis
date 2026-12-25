@@ -10,6 +10,7 @@ const ITEM =
 export default function JobRowMenu({
   x,
   y,
+  opener,
   canRun,
   onRun,
   onEdit,
@@ -18,6 +19,9 @@ export default function JobRowMenu({
 }: {
   x: number;
   y: number;
+  /** Gets focus back when the menu closes. WebKit doesn't focus a pressed
+   *  button, so the focused element isn't reliably the row. */
+  opener: HTMLElement;
   canRun: boolean;
   onRun: () => void;
   onEdit: () => void;
@@ -29,7 +33,6 @@ export default function JobRowMenu({
   close.current = onClose;
 
   useEffect(() => {
-    const opener = document.activeElement;
     menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
 
     const onPointerDown = (e: Event) => {
@@ -46,9 +49,9 @@ export default function JobRowMenu({
       window.removeEventListener("resize", onLeave);
       window.removeEventListener("blur", onLeave);
       // Only when nothing else took it, such as the confirm that Delete opens.
-      if (document.activeElement === document.body && opener instanceof HTMLElement) opener.focus();
+      if (document.activeElement === document.body) opener.focus();
     };
-  }, []);
+  }, [opener]);
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape" || e.key === "Tab") {
