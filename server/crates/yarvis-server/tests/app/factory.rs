@@ -104,6 +104,7 @@ pub(crate) fn line_json(id: &str, repos: &[Uuid], mode: &str, limit: u32) -> Val
         "inFlight": { "limit": limit, "mode": mode },
         // The checker has tests of its own; here it would start a real claude.
         "criteriaReview": "skip",
+        "finalCheck": "skip",
     })
 }
 

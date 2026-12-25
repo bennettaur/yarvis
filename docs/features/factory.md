@@ -135,6 +135,9 @@ Every ticket is queued on a line. A line is a named profile that says:
   tickets**): **When too big for one PR**, to start with, or **Always**;
 - whether you approve those tickets before the build (**Ticket approval**).
   It follows **Criteria approval** until you set it;
+- whether a checker reads the merged code of a run with several tickets
+  (**Final check**), and whether you sign such a run off (**Sign-off**). See
+  [the final check](#the-final-check);
 - how its PRs merge. Only **You merge every PR** exists for now.
 - how its builders are isolated from your credentials (**Builder isolation**;
   see [Builder isolation](#builder-isolation)). **Host**, **Locked** and
@@ -482,8 +485,30 @@ press **Build it again**, which builds it without waiting for that one.
 A line's limit counts runs, so a split run can build several tickets at once
 on a line with a limit of 1.
 
-A split run's PRs say "Part of" the issue instead of closing it. Close the
-issue yourself once they have all merged.
+A split run's PRs say "Part of" the issue instead of closing it. Yarvis closes
+the issue when the run ends as merged.
+
+### The final check
+
+Each PR is reviewed by itself, so once all the tickets of a run have merged,
+one more checker looks at the result. This covers a split run and a run in
+several repos. The checker reads the merged code of each repo, from its base
+branch on the remote, and judges the run's criteria and whatever the planner
+said to check at the end. Like the other checkers it only reads: it can't run
+the code, so try the feature yourself if that matters.
+
+If it finds nothing, the run ends, unless the line's **Sign-off** is **Ask**.
+If it finds problems, or fails twice, the run always waits for you at gate C
+("Factory run to sign off"), where you can:
+
+- **Build a fix**, which adds a ticket to the run for each repo with a problem.
+  They are built, reviewed and merged like the others, and then the final check
+  runs again. A note you add goes to their builders;
+- **Check again**, when the check failed;
+- **Sign off**, which ends the run as it is.
+
+A run that is being checked or waits at gate C doesn't count toward its line's
+limit. Set the line's **Final check** to **Skip** to leave it out.
 
 ## What a build does
 
@@ -1333,6 +1358,8 @@ the builder's or the planner's words.
 - Gate B ("Factory tickets to approve") shows the tickets the planner split
   the work into, with the same three choices. A criterion the planner added
   is marked, since you haven't seen it before.
+- Gate C ("Factory run to sign off") shows the PRs that merged and what
+  [the final check](#the-final-check) found.
 - A ticket too vague to refine, on a line set to **Ask**, shows the planner's
   notes on what is missing. **Answer and refine again** needs your answer: the
   planner gets it and writes criteria. **Fail the run** ends it.
@@ -1373,7 +1400,7 @@ run closes its open requests and clears their bell items.
 
 The Factory page's board has a lane for each line and a column for each
 stage: Queued, Refine, Criteria review, Gate A, Breakdown, Gate B, Building,
-PR review, Fix rounds, Shipping, and Done or failed. A build after the PR reviewer sent the
+PR review, Fix rounds, Shipping, Final check, Gate C, and Done or failed. A build after the PR reviewer sent the
 PR back sits under Fix rounds. Each run is a card in its stage's column, with
 one line saying what it waits on, such as "Builder working" or "Ship stream:
 CI". A run with a request open for you has an amber outline and says so, as
@@ -1506,7 +1533,11 @@ quoted text.
   after the review.
 - **Shipping**: the review passed and a ship stream carries the PR. Its card
   shows the stream's stage.
-- **Merged**: the PR merged.
+- **Final check**: every ticket of a run with several has merged, and a checker
+  is reading the result.
+- **Ready to sign off**: that run waits for you at gate C.
+- **Merged**: the PR merged. A run with several tickets is also through its
+  final check.
 - **PR closed**: the PR closed without merging and you accepted it.
 - **Handed to you**: you took the PR over from a dropped or stalled stream.
 - On a repo that builds as the GitHub App, a run with an open PR has no ship
