@@ -867,6 +867,11 @@ describe("resultVerdict", () => {
       ],
       ["tests", { ...base, tests: check }, { text: "Pass", tone: "good" }],
       [
+        "repoVerify",
+        { ...base, repoVerify: { status: "incomplete", findings: [] } },
+        { text: "Incomplete", tone: "warn" },
+      ],
+      [
         "tests",
         { ...base, tests: { status: "issues", findings: [finding("low"), finding("high")] } },
         { text: "2 findings", tone: "bad" },

@@ -59,10 +59,13 @@ export default function OmniChat({
     send,
     queued,
     queueHeld,
+    holdSpoken,
+    conversation,
     enqueue,
     removeQueued,
     sendNextQueued,
     retry,
+    canRetry,
     rewind,
     stop,
     newChat,
@@ -92,7 +95,14 @@ export default function OmniChat({
   const shownStreaming = useThrottledText(streaming);
   // The overlay stays mounted while hidden, so `open` is what says it's on screen.
   // Heads-down mode hides the thread and the mic controls, so it counts as hidden.
-  const voice = useVoice({ send, streaming, busy, visible: open && !headsDownMode });
+  const voice = useVoice({
+    send,
+    streaming,
+    busy,
+    holdSpoken,
+    conversation,
+    visible: open && !headsDownMode,
+  });
   const panelRef = useRef<HTMLDivElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const artifactPane = useArtifactPane();
@@ -247,14 +257,16 @@ export default function OmniChat({
             <ErrorNotice
               error={error}
               actions={
-                <button
-                  type="button"
-                  onClick={retry}
-                  disabled={busy}
-                  className="rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
-                >
-                  Retry
-                </button>
+                canRetry && (
+                  <button
+                    type="button"
+                    onClick={retry}
+                    disabled={busy}
+                    className="rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+                  >
+                    Retry
+                  </button>
+                )
               }
             />
           )}

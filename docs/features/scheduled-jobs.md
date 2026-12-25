@@ -98,6 +98,7 @@ trigger are under **Settings → Assistant**.
 | PR updates (`pr-updates`) | Every 5 minutes | Checks the PRs you reviewed that are still in a review workspace for new commits, and once they stop arriving fetches them, runs What's changed over them and tells you. See [PR updated since your review](review-workspaces.md#pr-updated-since-your-review). |
 | Stalled work (`stalled-work`) | Every 30 minutes, in working hours | Reminds you about reviews you started and left, prepared reviews you haven't opened, and heads-down questions waiting on you. See [Reminders about stalled work](assistant.md#reminders-about-stalled-work). |
 | Disk watchdog (`disk-watchdog`) | Every 5 minutes | Checks the free space on the disks holding the workspaces folder and the temp folder, and rings the bell once when it drops below the warning or pause line. See [Disk space](workspaces.md#disk-space). |
+| Env file expiry (`env-file-expiry`) | Every minute | Removes env files filled in from 1Password once their time limit passes. See [Secrets from 1Password](workspaces.md#secrets-from-1password). |
 | Browsing history expiry (`browsing-history-expiry`) | Every hour | Deletes recorded [browsing history](browser.md#browsing-history) older than the limit you set. |
 | Scheduled tasks (`scheduled-tasks`) | Every minute | Runs the tasks the assistant scheduled for itself, each as a turn in the chat that asked for it, and rings the bell with what it found. See [Scheduled tasks](assistant.md#scheduled-tasks). |
 

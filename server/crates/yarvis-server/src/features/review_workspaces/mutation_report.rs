@@ -63,6 +63,10 @@ pub struct BaselineResult {
     pub problem: Option<String>,
     /// Untrusted test output.
     pub excerpt: String,
+    /// What this machine lacked, when the command failed for want of a tool,
+    /// a dependency or the network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
 }
 
 /// What a repo verification's command reads of the baseline that ran it.
@@ -74,6 +78,7 @@ impl From<&BaselineResult> for super::repo_commands::BaselineRun {
             test_count: baseline.test_count,
             problem: baseline.problem.clone(),
             excerpt: baseline.excerpt.clone(),
+            missing: baseline.missing.clone(),
         }
     }
 }
@@ -299,6 +304,7 @@ mod tests {
                 test_count: Some(3),
                 problem: None,
                 excerpt: String::new(),
+                missing: None,
             }],
             positive_controls: control
                 .map(|c| vec![mutant(c, "control-unit")])

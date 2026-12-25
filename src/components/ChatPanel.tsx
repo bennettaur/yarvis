@@ -131,10 +131,13 @@ export default function ChatPanel({
     send,
     queued,
     queueHeld,
+    holdSpoken,
+    conversation,
     enqueue,
     removeQueued,
     sendNextQueued,
     retry,
+    canRetry,
     rewind,
     stop,
     newChat,
@@ -164,7 +167,14 @@ export default function ChatPanel({
   // Voice takes every delta; only the markdown on screen is paced.
   const shownStreaming = useThrottledText(streaming);
   // Off screen behind another tab, or under the overlay.
-  const voice = useVoice({ send, streaming, busy, visible: active && !overlayOpen });
+  const voice = useVoice({
+    send,
+    streaming,
+    busy,
+    holdSpoken,
+    conversation,
+    visible: active && !overlayOpen,
+  });
 
   useEffect(() => {
     onSessionChange?.(sessionId);
@@ -173,9 +183,10 @@ export default function ChatPanel({
   // `busy` only turns on once the turn's session exists, and a first message
   // waits for that session to be created. A host must not treat the panel as
   // free in between.
-  const [submitting, setSubmitting] = useState(false);
+  // Counted, since a second message is refused while the first still waits.
+  const [submitting, setSubmitting] = useState(0);
   const awaitingApproval = approvals.length > 0;
-  const working = busy || submitting;
+  const working = busy || submitting > 0;
   useEffect(() => {
     onStatusChange?.({ busy: working, awaitingApproval });
   }, [working, awaitingApproval, onStatusChange]);
@@ -234,12 +245,12 @@ export default function ChatPanel({
     if (queued.length > 0) return queue();
     const text = input;
     setInput("");
-    setSubmitting(true);
+    setSubmitting((count) => count + 1);
     void send(text)
       .then((sent) => {
         if (!sent) setInput((current) => current || text);
       })
-      .finally(() => setSubmitting(false));
+      .finally(() => setSubmitting((count) => count - 1));
   };
 
   const chat = (
@@ -301,9 +312,11 @@ export default function ChatPanel({
           error={error}
           actions={
             <>
-              <Button variant="outline" size="xs" onClick={retry} disabled={busy}>
-                Retry
-              </Button>
+              {canRetry && (
+                <Button variant="outline" size="xs" onClick={retry} disabled={busy}>
+                  Retry
+                </Button>
+              )}
               {/* A stopped turn is the user's own doing, not a failure to report. */}
               {error.tone !== "notice" && <ReportErrorButton error={error} view="Chat" />}
             </>

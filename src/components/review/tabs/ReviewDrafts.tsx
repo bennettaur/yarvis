@@ -1,13 +1,21 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invalidate, prDetailKey } from "../../../lib/pr/cache";
 import { primeCache } from "../../../lib/resourceCache";
 import {
+  clearDraftEdit,
+  type DraftEdit,
+  setDraftEdit,
+  useDraftEdits,
+} from "../../../lib/reviewWorkspaces/draftEdits";
+import {
+  acceptedDraftBeingEdited,
   answerReviewDraft,
   type DraftAnswer,
   draftText,
   postReviewDrafts,
   type ReviewDraft,
   type ReviewDrafts,
+  sameAsShown,
 } from "../../../lib/reviewWorkspaces/drafts";
 import { invalidateLastReview, seenAt } from "../../../lib/reviewWorkspaces/sinceReview";
 import Markdown from "../../Markdown";
@@ -18,9 +26,11 @@ const BUTTON =
   "rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50";
 
 export interface DraftActions {
+  /** The PR the drafts are on. */
+  prId: string;
   answer: (draft: ReviewDraft, answer: DraftAnswer) => Promise<boolean>;
-  /** Resolves true when everything accepted went up. */
-  post: (summary: string) => Promise<boolean>;
+  /** Posts the accepted drafts `shown`. Resolves true when everything went up. */
+  post: (shown: readonly ReviewDraft[], summary: string) => Promise<boolean>;
   busy: boolean;
   error: string | null;
   notice: string | null;
@@ -44,7 +54,7 @@ export function useDraftActions(
     setError(null);
     setNotice(null);
     try {
-      const updated = await answerReviewDraft(ctx.workspaceId, ctx.pr.id, draft.id, a);
+      const updated = await answerReviewDraft(ctx.workspaceId, ctx.pr.id, draft, a);
       primeCache<ReviewDrafts>(key, (current) => ({
         headSha: current?.headSha ?? ctx.pr.headSha,
         drafts: (current?.drafts ?? []).map((d) => (d.id === updated.id ? updated : d)),
@@ -52,18 +62,26 @@ export function useDraftActions(
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      // It may have been refused because the draft on screen is out of date.
+      await refresh();
       return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const post = async (summary: string) => {
+  const post = async (shown: readonly ReviewDraft[], summary: string) => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const result = await postReviewDrafts(ctx.workspaceId, ctx.pr.id, summary, seenAt(ctx.pr));
+      const result = await postReviewDrafts(
+        ctx.workspaceId,
+        ctx.pr.id,
+        shown,
+        summary,
+        seenAt(ctx.pr),
+      );
       if (result.error) {
         setError(`${result.posted} posted, then: ${result.error}`);
         return false;
@@ -82,7 +100,7 @@ export function useDraftActions(
     }
   };
 
-  return { answer, post, busy, error, notice };
+  return { prId: ctx.pr.id, answer, post, busy, error, notice };
 }
 
 /**
@@ -91,7 +109,8 @@ export function useDraftActions(
  * so it renders through the same markdown as comments, which never renders HTML.
  */
 export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: DraftActions }) {
-  const [editing, setEditing] = useState<string | null>(null);
+  const edit = useDraftEdits().get(draft.id);
+  const changed = edit !== undefined && !sameAsShown(edit.shown, draft);
   const accepted = draft.status === "accepted";
 
   return (
@@ -109,29 +128,52 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
           </span>
         )}
       </div>
-      {editing !== null ? (
+      {edit ? (
         <>
+          {changed && (
+            <div className="mb-1 rounded border border-amber-800 p-2 text-zinc-300">
+              <p role="alert" className="text-amber-400">
+                This draft or the code changed since you started editing. It is now on {draft.path}:
+                {draft.line}
+                {" and reads:"}
+              </p>
+              <Markdown>{draftText(draft)}</Markdown>
+              <button
+                type="button"
+                disabled={actions.busy}
+                onClick={() => setDraftEdit(draft.id, { ...edit, shown: draft })}
+                className={BUTTON}
+              >
+                Keep my edit
+              </button>
+            </div>
+          )}
           <GrowingTextarea
             aria-label="Draft comment"
-            value={editing}
-            onChange={(e) => setEditing(e.target.value)}
+            value={edit.text}
+            onChange={(e) => setDraftEdit(draft.id, { ...edit, text: e.target.value })}
             rows={5}
             className="w-full rounded-md border border-zinc-700 bg-zinc-800 p-2 text-sm text-zinc-100"
           />
           <div className="mt-1 flex gap-2">
             <button
               type="button"
-              disabled={actions.busy || !editing.trim()}
+              disabled={actions.busy || changed || !edit.text.trim()}
               onClick={async () => {
-                if (await actions.answer(draft, { action: "accept", body: editing })) {
-                  setEditing(null);
+                if (await actions.answer(edit.shown, { action: "accept", body: edit.text })) {
+                  clearDraftEdit(draft.id);
                 }
               }}
               className="rounded-md bg-violet-700 px-3 py-1 text-xs text-white hover:bg-violet-600 disabled:opacity-50"
             >
               Save and accept
             </button>
-            <button type="button" onClick={() => setEditing(null)} className={BUTTON}>
+            <button
+              type="button"
+              disabled={actions.busy}
+              onClick={() => clearDraftEdit(draft.id)}
+              className={BUTTON}
+            >
               Cancel
             </button>
           </div>
@@ -162,7 +204,13 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
             <button
               type="button"
               disabled={actions.busy}
-              onClick={() => setEditing(draftText(draft))}
+              onClick={() =>
+                setDraftEdit(draft.id, {
+                  prId: actions.prId,
+                  text: draftText(draft),
+                  shown: draft,
+                })
+              }
               className={BUTTON}
             >
               Edit
@@ -198,6 +246,15 @@ export function DraftLine({
   actions: DraftActions;
 }) {
   const [open, setOpen] = useState(false);
+  const edits = useDraftEdits();
+  const editing = drafts
+    .filter((d) => edits.has(d.id))
+    .map((d) => d.id)
+    .join(",");
+  // A draft that changes line moves to another row, which would hide its editor.
+  useEffect(() => {
+    if (editing) setOpen(true);
+  }, [editing]);
   const accepted = drafts.filter((d) => d.status === "accepted").length;
   const labels = [...new Set(drafts.map((d) => d.label))].join(", ");
 
@@ -289,6 +346,30 @@ function StaleDraft({
 }
 
 /**
+ * An edit whose draft has no row to edit it in: its finding is gone, it was
+ * answered somewhere else, or it is on another commit than the page. The typed
+ * text is kept here.
+ */
+function HomelessEdit({ draftId, edit }: { draftId: string; edit: DraftEdit }) {
+  return (
+    <div className="rounded border border-amber-800 p-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <p role="alert" className="text-amber-400">
+          The draft you were editing on {edit.shown.path}:{edit.shown.line} is gone or changed. Your
+          text is kept here to copy.
+        </p>
+        <button type="button" onClick={() => clearDraftEdit(draftId)} className={BUTTON}>
+          Discard edit
+        </button>
+      </div>
+      <p className="mt-1 max-h-[40vh] select-text overflow-y-auto whitespace-pre-wrap text-zinc-100">
+        {edit.text}
+      </p>
+    </div>
+  );
+}
+
+/**
  * The PR's drafts at a glance: how many are left to answer, posting the
  * accepted ones as one review, and the stale ones, whose finding the latest
  * verification no longer reports.
@@ -305,14 +386,24 @@ export function DraftsBar({
   onJump: (draft: ReviewDraft) => void;
 }) {
   const [summary, setSummary] = useState("");
+  const edits = useDraftEdits();
   const current = drafts.filter((d) => !d.stale && d.headSha === ctx.pr.headSha);
   const open = current.filter((d) => d.status === "open");
   const accepted = current.filter((d) => d.status === "accepted");
   const stale = drafts.filter((d) => d.stale && (d.status === "open" || d.status === "accepted"));
-  if (open.length + accepted.length + stale.length === 0 && !actions.notice && !actions.error) {
+  const answerable = new Set([...open, ...accepted].map((d) => d.id));
+  const homeless = [...edits].filter(
+    ([id, edit]) => edit.prId === ctx.pr.id && !answerable.has(id),
+  );
+  if (
+    open.length + accepted.length + stale.length + homeless.length === 0 &&
+    !actions.notice &&
+    !actions.error
+  ) {
     return null;
   }
   const github = ctx.prRef.provider === "github";
+  const edited = acceptedDraftBeingEdited(accepted, edits);
 
   return (
     <div className="space-y-1 border-b border-violet-900/60 bg-violet-950/20 px-3 py-1 text-xs text-zinc-300">
@@ -334,9 +425,9 @@ export function DraftsBar({
             )}
             <button
               type="button"
-              disabled={actions.busy}
+              disabled={actions.busy || edited !== undefined}
               onClick={async () => {
-                if (await actions.post(summary)) setSummary("");
+                if (await actions.post(accepted, summary)) setSummary("");
               }}
               className="rounded bg-violet-700 px-2 py-0.5 text-xs text-white hover:bg-violet-600 disabled:opacity-50"
             >
@@ -344,9 +435,17 @@ export function DraftsBar({
                 ? `Post ${accepted.length} as one review`
                 : `Post ${accepted.length} comment${accepted.length === 1 ? "" : "s"}`}
             </button>
+            {edited && (
+              <span className="text-zinc-400">
+                Save or cancel the edit on {edited.path}:{edited.line} first.
+              </span>
+            )}
           </>
         )}
       </div>
+      {homeless.map(([id, edit]) => (
+        <HomelessEdit key={id} draftId={id} edit={edit} />
+      ))}
       {stale.length > 0 && (
         <ul className="space-y-0.5">
           {stale.map((d) => (

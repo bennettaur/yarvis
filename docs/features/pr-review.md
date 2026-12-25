@@ -99,6 +99,9 @@ it can merge.
   GitHub refuses. The section says what merged
   and where it stopped. This holds even where your account could merge past the
   repo's rules.
+- A [factory](factory.md) PR is held to the same rules as when you merge it
+  alone: the run stops at one that is still being built or reviewed, or that
+  changed after its review. Merging one needs a device with the approve scope.
 - **Not ready** lists the rest with what holds each one up: a draft, conflicts,
   failing or running checks, unresolved threads, changes requested, a review
   still owed (or a code owner's, where the branch requires one), unsigned
@@ -131,8 +134,9 @@ added on and on a device with the `admin` scope.
 - Auto-merge stays off unless a ruleset on the base branch requires a review
   and dismisses it on a new push. Without one, a later push could merge on
   your signature.
-- A PR the factory opened is approved from its request on the Factory page
-  instead.
+- A PR the factory's app opened is approved from its request on the Factory
+  page instead. One the factory opened as you can't be approved while its run
+  is still building or in review, or once it changed after its review.
 
 ### Read a diff
 
@@ -315,7 +319,8 @@ the background, and the attention bell tells you when they're done.
   [Repo and playbook verification](review-workspaces.md#repo-and-playbook-verification))
   unless you name others, each as its own run.
   The setup script never runs: that still needs your answer in the review
-  workspace. A check that already has a result for the PR's current commit,
+  workspace. If you ticked repo verification for a repo with no setup script,
+  its tests, linters and builds do run, in a sandbox. A check that already has a result for the PR's current commit,
   or is already running, isn't started again unless you ask for a fresh one.
   The bell rings once every check it started has finished. Name a model or
   effort ("verify #612 on Haiku") and every check it starts runs on that

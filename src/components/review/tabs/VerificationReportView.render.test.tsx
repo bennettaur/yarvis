@@ -1111,6 +1111,19 @@ describe("VerificationReportView", () => {
     expect(withoutChecks).not.toContain("Code quality");
   });
 
+  it("doesn't say a check passes when one of its commands didn't run", async () => {
+    const text = textOf(
+      await renderToHtml(
+        createElement(VerificationReportView, {
+          report: { ...report, repoVerify: { status: "incomplete", findings: [] } },
+          onOpen: { open: () => {}, canOpen: () => true },
+        }),
+      ),
+    );
+    expect(text).toContain("Repo verificationincomplete: not every command ran");
+    expect(text).not.toContain("Repo verificationpasses");
+  });
+
   it("shows where the repo's instructions came from, how each command ran, and the steps left", async () => {
     const html = await renderToHtml(
       createElement(VerificationReportView, {
@@ -1141,8 +1154,16 @@ describe("VerificationReportView", () => {
                 why: "lint",
                 status: "not-run",
                 exitCode: null,
-                reason: "not an allowed test runner",
+                reason: "not an allowed command",
                 output: "",
+              },
+              {
+                argv: ["bun", "run", "lint"],
+                why: "lint",
+                status: "couldnt-run",
+                exitCode: 127,
+                reason: "`biome` isn't installed",
+                output: "sh: biome: command not found",
               },
             ],
             skipped: [{ step: "Check the staging deploy", reason: "Needs the network." }],
@@ -1155,7 +1176,9 @@ describe("VerificationReportView", () => {
     expect(text).toContain("Instructions from main at abcdef1");
     expect(text).toContain("AGENTS.md, .claude/skills/verify-pr/SKILL.md, and 2 more left out.");
     expect(text).toContain("Failed bun test (it exited with code 1)");
-    expect(text).toContain("Not run make lint (not an allowed test runner)");
+    expect(text).toContain("Not run make lint (not an allowed command)");
+    expect(text).toContain("Couldn't run bun run lint (`biome` isn't installed)");
+    expect(text).toContain("sh: biome: command not found");
     expect(text).toContain("1 step left for you");
     // The PR's test output is shown as text, never as markup.
     expect(html).not.toContain("<img");
