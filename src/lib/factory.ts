@@ -255,6 +255,9 @@ export interface FactoryRequest {
   sourceTitle: string;
   /** How many tickets the run has. */
   runTickets?: number;
+  /** How many unfinished tickets wait on the answer. The list comes with the
+   *  request holding up the most first. */
+  holdsUp?: number;
 }
 
 /** Where a run's ticket is: `waiting` until the run's plan is approved, then

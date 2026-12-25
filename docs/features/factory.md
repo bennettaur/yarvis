@@ -1417,6 +1417,12 @@ the builder's or the planner's words. Invisible characters in a request are
 written out, and the request says what a rendered page would hide, as the plan
 review does.
 
+The request holding up the most tickets comes first, then the oldest. A
+request about a run counts all its unfinished tickets, and one about a ticket
+also counts those that build on it. **Work through what's on me** shows them
+one at a time in that order: answering one brings up the next, and **Skip**
+leaves one for later.
+
 - Answer a question by picking one of its options, writing your own answer, or
   both. The session gets it as its next instruction and carries on.
 - A paused or blocked step offers **Continue the build**, which sends the

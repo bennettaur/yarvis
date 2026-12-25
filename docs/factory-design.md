@@ -914,17 +914,18 @@ The factory spends most of its time waiting on people, for reviews, gates and
 answers. These features aim at that wait:
 
 - **Rank what's on you by what it unblocks.** A run gate B holding five tickets
-  ranks above a question holding one step. The bell and the Factory page use
-  that order.
-- **Walk through everything in one go.** **Work through what's on me** opens the
-  request window on the top-ranked request. Answering one moves to the next,
-  with each gate's summary ready.
+  ranks above a question holding one step. The Factory page uses that order.
+  The bell keeps its own, since it mixes factory items with everything else.
+- **Walk through everything in one go.** **Work through what's on me** shows the
+  top-ranked request by itself on the Factory page. Answering one moves to the
+  next, with each gate's summary ready.
 - **Chase reviews from playbooks.** The PR tail uses the repo's `pickReviewer`
-  playbook, plus a factory-wide default under **Factory settings → Getting
-  reviews**. At Wealthsimple that could be: "Post the PR in #team-reviews with a
-  one-line summary. If nobody picks it up in 4 working hours, DM the repo's
-  CODEOWNERS. Follow up once a day." Heads-down already bumps a review request on
-  the next working day. The factory adds an escalation to you after two bumps.
+  playbook, and heads-down's standing guidance where a repo has none. At
+  Wealthsimple that could be: "Post the PR in #team-reviews with a one-line
+  summary. If nobody picks it up in 4 working hours, DM the repo's CODEOWNERS.
+  Follow up once a day." Heads-down already bumps a review request on the next
+  working day. A separate factory-wide **Getting reviews** setting was cut: it
+  would be a second place for the same instructions, and the two could disagree.
 - **Flag stalls.** A run or ticket that has sat in one stage longer than usual
   for that stage gets flagged on the board, with what it waits on. A conductor
   turn tries to unstick it before it reaches you.
@@ -975,10 +976,10 @@ These are EcoVadis repos worked on from the personal Yarvis.
   the MCP servers named in each repo's `tooling` playbook. That gives discovery
   the docs, tickets and dashboards connected there.
 - `inFlight: { limit: N, mode: warn }`, with a factory-wide threshold too.
-- The factory-wide **Getting reviews** instructions use the Slack MCP tools, and
-  each repo's `pickReviewer` adds the channel or team for that repo. Posting runs
-  through heads-down, which asks before reaching people unless you allowed the
-  tool for heads-down.
+- Heads-down's standing guidance says how to get reviews, with the Slack MCP
+  tools, and each repo's `pickReviewer` adds the channel or team for that repo.
+  Posting runs through heads-down, which asks before reaching people unless you
+  allowed the tool for heads-down.
 
 ## Safety
 
@@ -2162,7 +2163,7 @@ Each phase is usable on its own.
 4. **Environments and reviews.**
    - The new playbook keys and protected paths for other repos.
    - The environment checker, with its own worktree, evidence and captures.
-   - ADO support in ship streams, and factory-wide review instructions.
+   - ADO support in ship streams.
    - The ranked "on you" list.
 5. **Learning and portability.**
    - Change requests mid-run and bug reports against a run.

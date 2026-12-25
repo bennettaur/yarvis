@@ -334,6 +334,9 @@ pub struct FactoryRequest {
     pub run_tickets: i64,
     /// How many repos those are in.
     pub run_repos: i64,
+    /// How many unfinished tickets wait on the answer: the one it is about and
+    /// those that build on it, or all of the run's.
+    pub holds_up: i64,
 }
 
 /// Said with a request that can end one ticket of several, since its options
@@ -379,7 +382,17 @@ macro_rules! select_request {
                     (SELECT count(DISTINCT a.repo_id) FROM factory_tickets a
                      WHERE a.run_id = f.id AND a.replaced_at IS NULL) AS run_repos,
                     (SELECT count(*) FROM factory_tickets a
-                     WHERE a.run_id = f.id AND a.replaced_at IS NULL) AS run_tickets
+                     WHERE a.run_id = f.id AND a.replaced_at IS NULL) AS run_tickets,
+                    (WITH RECURSIVE held(number, status) AS (
+                         SELECT a.number, a.status FROM factory_tickets a
+                         WHERE a.run_id = f.id AND a.replaced_at IS NULL
+                           AND (q.ticket_id IS NULL OR a.id = q.ticket_id)
+                         UNION
+                         SELECT a.number, a.status
+                         FROM factory_tickets a JOIN held h ON h.number = ANY(a.depends_on)
+                         WHERE a.run_id = f.id AND a.replaced_at IS NULL)
+                     SELECT count(*) FROM held WHERE status NOT IN
+                         ('merged', 'closed', 'handed_off', 'failed', 'cancelled')) AS holds_up
              FROM factory_requests q
              JOIN factory_runs f ON f.id = q.run_id
              LEFT JOIN factory_tickets t ON t.id = q.ticket_id
@@ -488,10 +501,11 @@ pub async fn get_request(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRe
         .await
 }
 
-/// Open requests, oldest first, which is the order to answer them in.
+/// Open requests in the order to answer them: the one holding up the most
+/// tickets first, and the oldest first among equals.
 pub async fn open_requests(db: &PgPool) -> sqlx::Result<Vec<FactoryRequest>> {
     sqlx::query_as(select_request!(
-        "WHERE q.status = 'open' ORDER BY q.created_at, q.id"
+        "WHERE q.status = 'open' ORDER BY holds_up DESC, q.created_at, q.id"
     ))
     .fetch_all(db)
     .await

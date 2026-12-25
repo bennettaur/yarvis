@@ -830,6 +830,45 @@ describe("FactoryPanel", () => {
     unmount();
   });
 
+  it("works through the requests one at a time, keeping the one on screen", async () => {
+    runs = [run({ status: "building" })];
+    const first = request({ id: "q1", title: "First question", holdsUp: 3 });
+    const second = request({ id: "q2", title: "Second question", holdsUp: 1 });
+    const third = request({ id: "q3", title: "Third question", holdsUp: 1 });
+    requests = [first, second, third];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const press = (text: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === text)?.click();
+    const shown = () =>
+      requests
+        .concat([first, second, third])
+        .map((r) => r.title)
+        .filter((title, i, all) => all.indexOf(title) === i && host.textContent?.includes(title));
+    await waitFor(() => shown().length === 3, "every request");
+    expect(host.textContent).toContain("Holds up 3 tickets");
+
+    press("Work through what's on me");
+    await waitFor(() => shown().join() === "First question", "only the first");
+    press("Skip");
+    await waitFor(() => shown().join() === "Second question", "the next one");
+
+    // Another request moves ahead of it on the next read.
+    requests = [third, first, second, request({ id: "q4", title: "Fourth question" })];
+    invalidate(FACTORY_CACHE_KEYS.requests);
+    await waitFor(() => host.textContent?.includes("on you (4)") ?? false, "the re-read");
+    expect(shown()).toEqual(["Second question"]);
+
+    press("Skip");
+    await waitFor(() => shown().join() === "Third question", "the last one");
+    press("Skip");
+    await waitFor(() => host.textContent?.includes("Fourth question") ?? false, "the new one");
+    press("Skip");
+    await waitFor(() => shown().length === 4, "the whole list once none is left");
+    unmount();
+  });
+
   it("approves a PR with a security key's signature when the repo requires one", async () => {
     const key = stubSecurityKey();
     stubReposApi({ listRepos: async () => [{ ...REPO, requireSignedApproval: true }] });

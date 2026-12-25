@@ -183,6 +183,9 @@ export function RequestCard({
       <p className="text-sm font-medium text-zinc-100">{request.title}</p>
       <p className="text-xs text-zinc-500">{showInvisible(request.sourceTitle)}</p>
       <HiddenWarning text={request.sourceTitle} subject="The ticket's title" />
+      {(request.holdsUp ?? 1) > 1 ? (
+        <p className="text-xs text-amber-400">Holds up {request.holdsUp} tickets</p>
+      ) : null}
       {request.body ? (
         <div className="space-y-1">
           {label ? <p className="text-xs text-zinc-500">{label}</p> : null}
@@ -270,10 +273,14 @@ export function RequestCard({
   );
 }
 
+const walkButton =
+  "rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600";
+
 /**
  * What the factory is waiting on the user for: a session's question, an
  * escalation, or gate A's criteria to approve. The title is the app's; a body
- * a session wrote is labelled as that session's words.
+ * a session wrote is labelled as that session's words. The user can also work
+ * through them one at a time, in the order the server lists them.
  */
 export default function FactoryRequests({ onAnswered }: { onAnswered: () => Promise<unknown> }) {
   const res = useCachedResource<FactoryRequest[]>(FACTORY_CACHE_KEYS.requests, listFactoryRequests);
@@ -283,6 +290,17 @@ export default function FactoryRequests({ onAnswered }: { onAnswered: () => Prom
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
   }, [refresh]);
+  const loaded = res.data !== undefined && res.data !== null;
+  // While working through the list: the request on screen, and those passed over.
+  const [walk, setWalk] = useState<{ id: string | null; skipped: string[] } | null>(null);
+  const left = walk ? requests.filter((r) => !walk.skipped.includes(r.id)) : [];
+  const current = left.find((r) => r.id === walk?.id) ?? left[0] ?? null;
+  // Holds on to the request on screen, so a re-read that puts another first
+  // doesn't swap it out while the user is answering.
+  useEffect(() => {
+    if (!loaded || !walk) return;
+    if (walk.id !== (current?.id ?? null)) setWalk(current ? { ...walk, id: current.id } : null);
+  }, [loaded, walk, current]);
   if (requests.length === 0) {
     return res.error ? <p className="text-sm text-red-400">{res.error}</p> : null;
   }
@@ -291,9 +309,33 @@ export default function FactoryRequests({ onAnswered }: { onAnswered: () => Prom
   };
   return (
     <section className="space-y-2">
-      <h2 className="text-sm font-semibold text-zinc-200">Waiting on you ({requests.length})</h2>
+      <div className="flex items-center gap-3">
+        <h2 className="text-sm font-semibold text-zinc-200">Waiting on you ({requests.length})</h2>
+        {walk && current ? (
+          <>
+            <button
+              type="button"
+              className={walkButton}
+              onClick={() => setWalk({ id: null, skipped: [...walk.skipped, current.id] })}
+            >
+              Skip
+            </button>
+            <button type="button" className={walkButton} onClick={() => setWalk(null)}>
+              Show all
+            </button>
+          </>
+        ) : requests.length > 1 ? (
+          <button
+            type="button"
+            className={walkButton}
+            onClick={() => setWalk({ id: null, skipped: [] })}
+          >
+            Work through what's on me
+          </button>
+        ) : null}
+      </div>
       <ul className="space-y-2">
-        {requests.map((request) => (
+        {(current ? [current] : requests).map((request) => (
           <RequestCard key={request.id} request={request} onAnswered={answered} />
         ))}
       </ul>
