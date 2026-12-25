@@ -161,12 +161,16 @@ extension YarvisClient {
         struct Key: Decodable {
             var owner, repo: String
             var number: Int
-            var reason: String?
             var ref: PrRef { .github(owner: owner, repo: repo, number: number) }
+        }
+        struct Stopped: Decodable {
+            var owner, repo: String
+            var number: Int
+            var reason: String
         }
         struct Raw: Decodable {
             var merged: [Key]
-            var stopped: Key?
+            var stopped: Stopped?
         }
         let prs: [JSONValue] = entries.compactMap { entry in
             guard case .github(let owner, let repo, let number) = entry.summary.ref else { return nil }
@@ -178,8 +182,9 @@ extension YarvisClient {
         let (data, res) = try await session.data(for: req, delegate: SameOriginRedirects(origin: baseURL))
         try checkAuthed(data, res)
         let raw = try Self.decode(Raw.self, data)
-        return QueueMergeResult(merged: raw.merged.map(\.ref),
-                                stopped: raw.stopped.map { .init(ref: $0.ref, reason: $0.reason ?? "") })
+        return QueueMergeResult(merged: raw.merged.map(\.ref), stopped: raw.stopped.map {
+            .init(ref: .github(owner: $0.owner, repo: $0.repo, number: $0.number), reason: $0.reason)
+        })
     }
 
     // MARK: Saved filters

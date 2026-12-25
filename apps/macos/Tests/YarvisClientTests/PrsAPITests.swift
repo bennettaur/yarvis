@@ -115,7 +115,15 @@ private let ghSummaryJSON = #"""
 
     @Test func filtersAreCreatedAndDeletedByTheirRoutes() async throws {
         let (c, id) = client(200, #"{"id":"f1","name":"Mine","scope":"mine","project":null,"createdAt":"c"}"#)
-        _ = try await c.createAzureFilter(name: "Mine", scope: .mine, project: nil)
+        let azure = try await c.createAzureFilter(name: "Mine", scope: .mine, project: nil)
+        #expect(azure == AzureFilter(id: "f1", name: "Mine", scope: .mine, project: nil, createdAt: "c"))
+        let (gh, ghId) = client(200, #"{"id":"f2","name":"Bugs","query":"is:pr label:bug","createdAt":"c"}"#)
+        let github = try await gh.createGithubFilter(name: "Bugs", query: "is:pr label:bug")
+        #expect(github.id == "f2")
+        #expect(github.query == "is:pr label:bug")
+        let (ghReq, ghBody) = try last(ghId)
+        #expect(path(ghReq) == "/api/sidecar/api/github/filters")
+        #expect(ghBody == .object(["name": .string("Bugs"), "query": .string("is:pr label:bug")]))
         let (req, body) = try last(id)
         #expect(path(req) == "/api/sidecar/api/azure/filters")
         #expect(body == .object(["name": .string("Mine"), "scope": .string("mine"), "project": .null]))

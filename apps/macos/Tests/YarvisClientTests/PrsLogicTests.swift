@@ -17,6 +17,10 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
     @Test func reviewingIsGitHubOnly() {
         #expect(prsTabs(for: .github) == [.mine, .review, .reviewing, .filters])
         #expect(prsTabs(for: .azure) == [.mine, .review, .filters])
+        #expect(mergeQueueShows(on: .mine, provider: .github, available: [.github, .azure]))
+        #expect(!mergeQueueShows(on: .mine, provider: .azure, available: [.github, .azure]))
+        #expect(!mergeQueueShows(on: .review, provider: .github, available: [.github]))
+        #expect(!mergeQueueShows(on: .mine, provider: .github, available: []))
     }
 
     @Test func groupsAreNewestFirstWithinAndAcross() {

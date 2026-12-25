@@ -15,7 +15,9 @@ final class MergeQueueModel {
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     func load() { load(state.startLoad(at: now)) }
-    func loadIfStale() { load(state.startLoadIfStale(at: now)) }
+    func resync() { load(state.resync(at: now)) }
+    func cameOnScreen() { load(state.cameOnScreen(at: now)) }
+    func wentOffScreen() { state.wentOffScreen() }
 
     private func load(_ run: Int?) {
         guard let run else { return }
@@ -30,19 +32,14 @@ final class MergeQueueModel {
 
     func askToMerge() { state.askToMerge(at: now) }
     func cancelMerge() { state.cancelMerge(at: now, doubleClick: NSEvent.doubleClickInterval) }
-    func wentOffScreen() { state.wentOffScreen() }
 
-    /// `reloadLists` runs after a run that merged something, or may have.
-    func mergeAll(reloadLists: @escaping @MainActor () -> Void) {
+    func mergeAll() {
         guard let entries = state.startMerge(at: now, doubleClick: NSEvent.doubleClickInterval) else { return }
         Task { [client] in
             do {
-                let result = try await client.mergeQueued(entries)
-                state.merged(result)
-                if !result.merged.isEmpty { reloadLists() }
+                state.merged(try await client.mergeQueued(entries))
             } catch {
                 state.mergeFailed(queueMergeFailure(error))
-                reloadLists()
             }
             load()
         }

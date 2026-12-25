@@ -243,6 +243,7 @@ final class AppModel {
         review?.resync()
         issues?.resync()
         prs?.resync()
+        mergeQueue?.resync()
         settings?.resync()
         memory?.resync()
         calendar?.resync()

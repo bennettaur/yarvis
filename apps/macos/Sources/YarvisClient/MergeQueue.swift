@@ -103,11 +103,14 @@ public func queueMergeFailure(_ error: Error) -> String {
     switch error {
     case YarvisError.unauthorized, YarvisError.reauthRequired, YarvisError.invalidURL: return message
     case YarvisError.http(let status, _, _) where (400..<500).contains(status): return message
-    default: return "\(message) Some PRs may have merged."
+    default:
+        let ended = message.last.map { ".!?…".contains($0) } ?? true
+        return "\(message)\(ended ? "" : ".") Some PRs may have merged."
     }
 }
 
-/// The section's state: the queue on show, the inline confirm and the last merge run.
+/// The queue on show, the inline confirm and the last merge run. Every section
+/// on screen shares it: the PRs page's, or those in Omni's widgets.
 public struct MergeQueueState: Sendable, Equatable {
     public private(set) var queue: MergeQueue?
     public private(set) var loadError: String?
@@ -115,6 +118,9 @@ public struct MergeQueueState: Sendable, Equatable {
     public private(set) var merging = false
     public private(set) var message: String?
     public private(set) var mergeError: String?
+    /// Goes up when a run merged something, or may have, so the PR lists load again.
+    public private(set) var listReloads = 0
+    private var sectionsOnScreen = 0
     private var loadRun = 0
     private var loading = false
     private var loadStartedAt: TimeInterval = 0
@@ -136,13 +142,24 @@ public struct MergeQueueState: Sendable, Equatable {
         return loadRun
     }
 
-    /// `startLoad` for the section coming on screen. A load costs several
-    /// GitHub calls, so, as on the web, a queue under a minute old is kept.
-    /// A load already running is waited for.
-    public mutating func startLoadIfStale(at now: TimeInterval) -> Int? {
+    /// A section came on screen. Returns a run to load with, or nil when none
+    /// is needed: a load costs several GitHub calls, so, as on the web, a queue
+    /// under a minute old is kept. A load already running is waited for.
+    public mutating func cameOnScreen(at now: TimeInterval) -> Int? {
+        sectionsOnScreen += 1
         if loading { return nil }
         if let queueAsOf, now - queueAsOf < 60 { return nil }
         return startLoad(at: now)
+    }
+
+    /// The server may have restarted or events were missed. With no section on
+    /// screen, the next one to come on screen loads instead.
+    public mutating func resync(at now: TimeInterval) -> Int? {
+        if sectionsOnScreen > 0 { return startLoad(at: now) }
+        loadRun += 1
+        loading = false
+        queueAsOf = nil
+        return nil
     }
 
     public mutating func loaded(_ run: Int, _ queue: MergeQueue) {
@@ -194,16 +211,20 @@ public struct MergeQueueState: Sendable, Equatable {
     public mutating func merged(_ result: QueueMergeResult) {
         merging = false
         message = result.message
+        if !result.merged.isEmpty { listReloads += 1 }
     }
 
     public mutating func mergeFailed(_ message: String) {
         merging = false
         mergeError = message
+        listReloads += 1
     }
 
-    /// The section went off screen, which ends the confirm and dismisses the
-    /// last result. A run still going reports when it ends.
+    /// A section went off screen. The last one to go ends the confirm and
+    /// dismisses the last result. A run still going reports when it ends.
     public mutating func wentOffScreen() {
+        sectionsOnScreen = max(0, sectionsOnScreen - 1)
+        guard sectionsOnScreen == 0 else { return }
         confirming = false
         message = nil
         mergeError = nil

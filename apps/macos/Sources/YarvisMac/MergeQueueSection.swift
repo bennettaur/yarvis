@@ -29,8 +29,7 @@ struct MergeQueueSection: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.2)))
-        .onAppear { model.mergeQueue.loadIfStale() }
-        .onChange(of: model.resyncs) { model.mergeQueue.load() }
+        .onAppear { model.mergeQueue.cameOnScreen() }
         .onDisappear { model.mergeQueue.wentOffScreen() }
     }
 
@@ -92,12 +91,10 @@ struct MergeQueueSection: View {
     private func mergeControls(_ count: Int) -> some View {
         if state.confirming {
             // Merge leads, clear of where the button that asked was.
-            Button("Merge") {
-                model.mergeQueue.mergeAll { model.reloadLists() }
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.green)
-            .controlSize(.small)
+            Button("Merge", action: model.mergeQueue.mergeAll)
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .controlSize(.small)
             Text(mergeQueueConfirmation(ready: count)).font(.caption).foregroundStyle(.secondary).fixedSize()
             Button("Cancel", action: model.mergeQueue.cancelMerge).controlSize(.small)
         } else {

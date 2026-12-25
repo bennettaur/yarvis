@@ -66,7 +66,7 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
         let (req, body) = try #require(sent.last)
         #expect(req.httpMethod == "POST")
         #expect(req.url?.path == "/api/sidecar/api/github/merge-queue/merge")
-        #expect(req.timeoutInterval == YarvisClient.queueMergeTimeout)
+        #expect(req.timeoutInterval >= 15 * 60)
         #expect(bodyJSON(body) == .object(["prs": .array([
             .object(["owner": .string("o"), "repo": .string("r"), "number": .number(2), "headSha": .string(head2)]),
             .object(["owner": .string("o"), "repo": .string("r"), "number": .number(1), "headSha": .string(head1)]),
@@ -111,6 +111,7 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
         #expect(mergeQueueButtonLabel(ready: 1, merging: false) == "Merge")
         #expect(mergeQueueButtonLabel(ready: 3, merging: false) == "Merge all 3")
         #expect(mergeQueueButtonLabel(ready: 3, merging: true) == "Merging…")
+        #expect([MergeMethod.merge, .squash, .rebase].map(\.queueLabel) == ["merge commit", "squash", "rebase"])
         #expect(mergeQueueConfirmation(ready: 1) == "Merge this PR?")
         #expect(mergeQueueConfirmation(ready: 3) == "Merge these 3 PRs, in order?")
     }
@@ -225,22 +226,68 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
 
     @Test func comingOnScreenReadsOnlyAnOldQueueAgain() throws {
         var state = MergeQueueState()
-        let first = state.startLoadIfStale(at: 100)
-        let whileLoading = state.startLoadIfStale(at: 101)
+        let first = state.cameOnScreen(at: 100)
+        let whileLoading = state.cameOnScreen(at: 101)
         #expect(whileLoading == nil)
         state.loaded(try #require(first), queue(entry(1, head1)))
-        let fresh = state.startLoadIfStale(at: 159)
+        let fresh = state.cameOnScreen(at: 159)
         #expect(fresh == nil)
-        let old = state.startLoadIfStale(at: 160)
+        let old = state.cameOnScreen(at: 160)
         state.loadFailed(try #require(old), "Offline")
-        let afterFailure = state.startLoadIfStale(at: 161)
+        let afterFailure = state.cameOnScreen(at: 161)
         state.loaded(try #require(afterFailure), queue(entry(1, head1)))
 
         state.askToMerge(at: 162)
         _ = state.startMerge(at: 163, doubleClick: 0.5)
         state.merged(QueueMergeResult(merged: [ref(1)], stopped: nil))
-        let afterMerge = state.startLoadIfStale(at: 164)
+        let afterMerge = state.cameOnScreen(at: 164)
         #expect(afterMerge != nil)
+    }
+
+    @Test func onlyTheLastSectionToLeaveDismissesTheConfirmAndResult() throws {
+        var state = try loadedState(queue(entry(1, head1)))
+        _ = state.cameOnScreen(at: 1)
+        _ = state.cameOnScreen(at: 1)
+        state.askToMerge(at: 10)
+        state.wentOffScreen()
+        #expect(state.confirming)
+        _ = state.startMerge(at: 20, doubleClick: 0.5)
+        state.mergeFailed("Timed out")
+        _ = state.cameOnScreen(at: 21)
+        state.wentOffScreen()
+        #expect(state.mergeError == "Timed out")
+        state.wentOffScreen()
+        #expect(state.mergeError == nil)
+    }
+
+    @Test func aMergeErrorSurvivesTheReloadThatFollows() throws {
+        var state = try loadedState(queue(entry(1, head1)))
+        state.askToMerge(at: 10)
+        _ = state.startMerge(at: 20, doubleClick: 0.5)
+        state.mergeFailed("Timed out")
+        let run = try begin(&state)
+        state.loaded(run, queue())
+        #expect(state.mergeError == "Timed out")
+    }
+
+    @Test func theListsReloadWhenARunMergedSomethingOrMayHave() {
+        var state = MergeQueueState()
+        state.merged(QueueMergeResult(merged: [], stopped: .init(ref: ref(1), reason: "Checks failing")))
+        #expect(state.listReloads == 0)
+        state.merged(QueueMergeResult(merged: [ref(1)], stopped: nil))
+        #expect(state.listReloads == 1)
+        state.mergeFailed("Timed out")
+        #expect(state.listReloads == 2)
+    }
+
+    @Test func aResyncLoadsNowOrWhenASectionComesOnScreen() throws {
+        var state = try loadedState(queue(entry(1, head1)))
+        let offScreen = state.resync(at: 1)
+        #expect(offScreen == nil)
+        let shown = state.cameOnScreen(at: 2)
+        state.loaded(try #require(shown), queue(entry(1, head1)))
+        let onScreen = state.resync(at: 3)
+        #expect(onScreen != nil)
     }
 
     @Test func aReloadThatChangesTheMergeMethodWithdrawsTheConfirm() throws {
@@ -288,7 +335,8 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
         #expect(queueMergeFailure(URLError(.timedOut)).hasSuffix(maybe))
         #expect(queueMergeFailure(URLError(.networkConnectionLost)).hasSuffix(maybe))
         #expect(queueMergeFailure(YarvisError.badResponse).hasSuffix(maybe))
-        #expect(queueMergeFailure(YarvisError.http(status: 502, error: "Bad gateway", detail: nil)).hasSuffix(maybe))
+        #expect(queueMergeFailure(YarvisError.http(status: 502, error: "Bad gateway", detail: nil)) == "Bad gateway. \(maybe)")
+        #expect(queueMergeFailure(YarvisError.http(status: 502, error: "Bad gateway.", detail: nil)) == "Bad gateway. \(maybe)")
         #expect(queueMergeFailure(YarvisError.http(status: 400, error: "Bad body", detail: nil)) == "Bad body")
         for error in [YarvisError.unauthorized, .reauthRequired, .invalidURL] {
             #expect(!queueMergeFailure(error).hasSuffix(maybe))

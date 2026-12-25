@@ -11,6 +11,11 @@ public func prsTabs(for provider: PrProvider) -> [PrsTab] {
     provider == .github ? [.mine, .review, .reviewing, .filters] : [.mine, .review, .filters]
 }
 
+/// The Ready to merge queue is GitHub-only, and sits at the top of My PRs.
+public func mergeQueueShows(on tab: PrsTab, provider: PrProvider, available: Set<PrProvider>) -> Bool {
+    tab == .mine && provider == .github && available.contains(.github)
+}
+
 /// What to tell the user when Azure DevOps is set up but doesn't work. A
 /// missing token says nothing: that is how a GitHub-only setup looks.
 public func azureSetupMessage(_ probe: AzureProbe?) -> String? {

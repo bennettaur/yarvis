@@ -13,8 +13,6 @@ final class PrsModel {
     private let persistsPlace: Bool
     /// Set once the page has been on screen; until then a resync has nothing to refresh.
     private var started = false
-    /// Counts resyncs, so the merge queue's section can load again while it is on screen.
-    private(set) var resyncs = 0
 
     /// Nil until the probe answers. A probe that threw sets the error and keeps the last answer.
     private(set) var githubProbe: GithubProbe?
@@ -125,7 +123,6 @@ final class PrsModel {
         if !azureProbing { probeAzure() }
         reloadLists()
         loadRecent()
-        resyncs += 1
         if tab == .reviewing { loadReviewing() }
     }
 
@@ -214,8 +211,7 @@ final class PrsModel {
 
     func selectTab(_ next: PrsTab) { tab = next }
 
-    /// The queue is GitHub-only, and sits at the top of My PRs.
-    var showsMergeQueue: Bool { tab == .mine && provider == .github && available.contains(.github) }
+    var showsMergeQueue: Bool { mergeQueueShows(on: tab, provider: provider, available: available) }
 
     // MARK: Lists
 
@@ -416,7 +412,7 @@ final class PrsModel {
     var newAzureFilterScope = AzureScope.mine
     var newAzureFilterProject = ""
 
-    private func finishSearch(_ run: Int, _ read: @escaping @Sendable (YarvisClient) async throws -> [PrSummary]) {
+    private func performSearch(_ run: Int, _ read: @escaping @Sendable (YarvisClient) async throws -> [PrSummary]) {
         Task { [client] in
             do {
                 filterSearch.finish(run, try await read(client))
@@ -430,14 +426,14 @@ final class PrsModel {
 
     private func search(_ filter: GithubFilter, run: Int) {
         let query = filter.query
-        finishSearch(run) { try await $0.githubSearch(query) }
+        performSearch(run) { try await $0.githubSearch(query) }
     }
 
     func runAzureFilter(_ filter: AzureFilter) { search(filter, run: filterSearch.start(filter.id)) }
 
     private func search(_ filter: AzureFilter, run: Int) {
         let (scope, project) = (filter.scope, filter.project)
-        finishSearch(run) { try await $0.azureSearch(scope: scope, project: project) }
+        performSearch(run) { try await $0.azureSearch(scope: scope, project: project) }
     }
 
     func addGithubFilter() {

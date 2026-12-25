@@ -18,6 +18,7 @@ struct PrsView: View {
             }
         }
         .onAppear { model.appeared() }
+        .onChange(of: model.mergeQueue.state.listReloads) { model.reloadLists() }
     }
 
     private var problems: some View {
