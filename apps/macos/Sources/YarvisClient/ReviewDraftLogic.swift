@@ -29,6 +29,8 @@ public struct ReviewDraft: Codable, Sendable, Equatable, Identifiable {
 
     /// The text it posts with.
     public var text: String { editedBody ?? body }
+    /// "src/a.ts:12".
+    public var place: String { "\(path):\(line)" }
     public var isAccepted: Bool { status == "accepted" }
     /// Neither dropped nor posted.
     var isLive: Bool { status == "open" || status == "accepted" }
@@ -92,12 +94,6 @@ public func draftsKey(headSha: String?, checklist: VerificationChecklist?) -> St
     return "\(headSha ?? ""):\(results)"
 }
 
-/// Whether to read the drafts again: `key` moved on from the one they were
-/// last read for, or that read failed.
-public func draftsNeedReading(key: String, lastKey: String?, failed: Bool) -> Bool {
-    key != lastKey || failed
-}
-
 // MARK: Posting only what was shown
 
 /// Whether an answer was saved on the draft as it was shown. A verification
@@ -117,10 +113,60 @@ public func postsAsShown(_ shown: [ReviewDraft], _ current: [ReviewDraft]) -> Bo
     return contents(shown) == contents(current)
 }
 
-/// The first accepted draft open in an editor. Posting would send its old
-/// text and lose the edit.
-public func acceptedDraftBeingEdited(_ accepted: [ReviewDraft], edits: [String: String]) -> ReviewDraft? {
-    accepted.first { edits[$0.id] != nil }
+/// Why the accepted drafts can't post yet, if they can't: one is open in an
+/// editor, whose text posting would lose, or one in `unread` was accepted
+/// with text the reviewer hasn't seen.
+public func draftPostBlock(_ accepted: [ReviewDraft], edits: [String: String], unread: Set<String>) -> String? {
+    if let draft = accepted.first(where: { edits[$0.id] != nil }) {
+        return "Save or cancel the edit on \(draft.place) first."
+    }
+    if let draft = accepted.first(where: { unread.contains($0.id) }) {
+        return "The draft on \(draft.place) changed before it was accepted. Undo it and read it again first."
+    }
+    return nil
+}
+
+public enum DraftAnswerOutcome: Sendable, Equatable {
+    case saved(ReviewDraft)
+    /// The accept landed on a draft other than the one shown and was undone.
+    case reopened(ReviewDraft)
+    /// As `reopened`, but the undo failed, so the draft is still accepted.
+    case undoFailed(ReviewDraft, error: String)
+}
+
+public enum DraftPostOutcome: Sendable, Equatable {
+    /// The drafts couldn't be read again, so nothing was posted.
+    case unread
+    /// The accepted drafts aren't the ones shown, so nothing was posted.
+    case changed(ReviewDrafts)
+    /// The post ran, though it may have stopped part way.
+    case posted(PostedDrafts)
+}
+
+extension YarvisClient {
+    /// Answers a draft as it was `shown`. An accept that landed on a changed
+    /// draft is undone, since it would post text or a line the reviewer never saw.
+    public func answerShownDraft(workspaceId: String, prId: String, shown: ReviewDraft,
+                                 _ answer: DraftAnswer) async throws -> DraftAnswerOutcome {
+        let saved = try await answerReviewDraft(workspaceId: workspaceId, prId: prId, draftId: shown.id, answer)
+        if answeredAsShown(shown, saved, answer) { return .saved(saved) }
+        do {
+            return .reopened(try await answerReviewDraft(workspaceId: workspaceId, prId: prId, draftId: shown.id, .reopen))
+        } catch {
+            return .undoFailed(saved, error: error.localizedDescription)
+        }
+    }
+
+    /// Reads the drafts again, then posts the accepted ones if they are still
+    /// the ones `shown`.
+    public func postShownDrafts(workspaceId: String, prId: String, shown: [ReviewDraft], summary: String,
+                                seen: SeenCommits) async throws -> DraftPostOutcome {
+        guard let latest = try? await reviewDrafts(workspaceId: workspaceId, prId: prId) else { return .unread }
+        guard postsAsShown(shown, ReviewDraftSummary(latest.drafts, headSha: latest.headSha).accepted) else {
+            return .changed(latest)
+        }
+        return .posted(try await postReviewDrafts(workspaceId: workspaceId, prId: prId, summary: summary, seen: seen))
+    }
 }
 
 // MARK: Labels
@@ -130,8 +176,8 @@ public func draftCountLabel(_ count: Int) -> String {
     count == 1 ? "Draft" : "\(count) drafts"
 }
 
-/// Where a line's drafts came from, each source once.
-public func draftSourceLabels(_ drafts: [ReviewDraft]) -> String {
+/// The labels of a line's drafts, each once.
+public func draftLabels(_ drafts: [ReviewDraft]) -> String {
     var labels: [String] = []
     for d in drafts where !labels.contains(d.label) { labels.append(d.label) }
     return labels.joined(separator: ", ")

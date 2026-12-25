@@ -57,6 +57,55 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
         #expect(drag.acting(in: nil) == drag)
     }
 
+    @Test func aRowTakesCommentsOnTheSideOfEachLineItShows() {
+        let (context, removed, added) = (DiffPair(old: 4, new: 5, changed: false), DiffPair(old: 4, new: nil, changed: true),
+                                         DiffPair(old: nil, new: 5, changed: true))
+        #expect(gutterSides(context, layout: .unified) == [.right])
+        #expect(gutterSides(removed, layout: .unified) == [.left])
+        #expect(gutterSides(added, layout: .unified) == [.right])
+        #expect(gutterSides(context, layout: .split) == [.left, .right])
+        #expect(gutterSides(removed, layout: .split) == [.left])
+        #expect(gutterSides(added, layout: .split) == [.right])
+    }
+
+    @Test func aDragSkipsRowsWithoutItsSide() {
+        var drag = CodeLineRange(side: .right, line: 5)
+        drag.drag(over: DiffPair(old: 6, new: nil, changed: true), layout: .unified)
+        #expect(drag.lines == 5...5)
+        drag.drag(over: DiffPair(old: 7, new: 6, changed: false), layout: .unified)
+        #expect(drag.lines == 5...6)
+        var old = CodeLineRange(side: .left, line: 6)
+        old.drag(over: DiffPair(old: 7, new: 6, changed: false), layout: .unified)
+        #expect(old.lines == 6...6)
+        old.drag(over: DiffPair(old: 7, new: 6, changed: false), layout: .split)
+        #expect(old.lines == 6...7)
+    }
+
+    @Test func aDragIsShadedInsteadOfTheSelectionAndComposer() {
+        func shaded(_ line: Int, drag: CodeLineRange?) -> Bool {
+            isLineShaded(side: .right, line: line, drag: drag, selection: CodeLineRange(side: .right, line: 2),
+                         composing: CommentTarget(side: .right, line: 8, startLine: 7))
+        }
+        #expect([2, 7, 8].allSatisfy { shaded($0, drag: nil) })
+        #expect(!shaded(5, drag: nil))
+        let drag = CodeLineRange(side: .right, anchor: 5, head: 4)
+        #expect([4, 5].allSatisfy { shaded($0, drag: drag) })
+        #expect(![2, 7, 8].contains { shaded($0, drag: drag) })
+    }
+
+    @Test func theComposerOpensOnTheDraggedLinesOrGrowsWithShift() {
+        let open = CommentTarget(side: .right, line: 6)
+        #expect(composerTarget(open, side: .right, lines: 9...12, extend: false)
+            == CommentTarget(side: .right, line: 12, startLine: 9))
+        #expect(composerTarget(nil, side: .left, lines: 3...3, extend: false) == CommentTarget(side: .left, line: 3))
+        #expect(composerTarget(open, side: .right, lines: 9...9, extend: true)
+            == CommentTarget(side: .right, line: 9, startLine: 6))
+        #expect(composerTarget(open, side: .right, lines: 2...4, extend: true)
+            == CommentTarget(side: .right, line: 6, startLine: 2))
+        // The other side starts a new comment.
+        #expect(composerTarget(open, side: .left, lines: 9...9, extend: true) == CommentTarget(side: .left, line: 9))
+    }
+
     @Test func aComposerContainsTheLinesItCovers() {
         let range = CommentTarget(side: .right, line: 9, startLine: 5)
         #expect(range.contains(side: .right, line: 5))

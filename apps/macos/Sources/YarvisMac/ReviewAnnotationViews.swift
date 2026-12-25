@@ -63,10 +63,7 @@ struct ReviewFileAnnotations {
                 store.setNotice("Comments go on files the pull request changes.", path: path)
                 return
             }
-            store.openComposer(path: path, side: action.side, line: action.startLine, extend: action.extend)
-            if action.endLine > action.startLine {
-                store.openComposer(path: path, side: action.side, line: action.endLine, extend: true)
-            }
+            store.openComposer(path: path, for: action)
         case .ask:
             // An answer is stored against the head's line numbers, so a
             // question about the old file would come back on the wrong lines.

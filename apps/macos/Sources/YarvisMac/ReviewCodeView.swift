@@ -67,8 +67,8 @@ struct ReviewCodeView: NSViewRepresentable {
     var onFindCount: (@MainActor (Int) -> Void)?
     /// False while the tab is hidden: updates are ignored until it shows again.
     var active = true
-    /// A click on a line number comments there (shift-click stretches the
-    /// open comment) instead of selecting the line.
+    /// Pressing a line number comments there, or on the lines dragged over
+    /// (shift-click stretches the open comment), instead of selecting.
     var commentsOnNumberClick = false
     /// The lines the open comment composer covers, to shade them.
     var composing: CommentTarget?
@@ -141,7 +141,7 @@ struct CodeMetrics {
     static let actionWidth: CGFloat = 38
     static let markerWidth: CGFloat = charWidth + 6
     static let foldHeight: CGFloat = 26
-    /// A line's drafts closed. Known before the row is measured, so the code
+    /// A line's row of drafts while closed. Known before the row is measured, so the code
     /// doesn't move when drafts arrive or scroll into view.
     static let draftRowHeight: CGFloat = 24
     static let annotationPadding: CGFloat = 4
@@ -652,16 +652,17 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         return side == .left ? pair.old : pair.new
     }
 
-    /// Which sides take gutter actions on this row: the side each line shown
-    /// is from, so a removed line comments on the old file.
+    /// Which sides take gutter actions on this row.
     func actionSides(row: Int) -> [DiffSide] {
-        guard let doc = document, row >= 0, row < rows.count, case .pair(let i) = rows[row] else { return [] }
-        let pair = doc.pairs[i]
-        switch doc.mode {
-        case .file: return pair.new != nil ? [.right] : []
-        case .unified: return pair.new != nil ? [.right] : pair.old != nil ? [.left] : []
-        case .split: return [pair.old != nil ? DiffSide.left : nil, pair.new != nil ? .right : nil].compactMap { $0 }
-        }
+        guard let shown = pair(row: row) else { return [] }
+        return gutterSides(shown.pair, layout: shown.layout)
+    }
+
+    /// The lines `row` shows and how they are laid out. A whole file has no
+    /// old side, so it reads as unified.
+    func pair(row: Int) -> (pair: DiffPair, layout: DiffLayout)? {
+        guard let doc = document, row >= 0, row < rows.count, case .pair(let i) = rows[row] else { return nil }
+        return (doc.pairs[i], doc.mode == .split ? .split : .unified)
     }
 
     func lineAction(_ kind: CodeLineAction.Kind, side: DiffSide, line: Int, extend: Bool) {
@@ -681,12 +682,8 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         lineAction(.comment, on: drag, extend: false)
     }
 
-    /// Whether a line is shaded: in the range being dragged for a comment,
-    /// or else selected or covered by the open composer.
     func shades(side: DiffSide, line: Int) -> Bool {
-        if let commentDrag { return commentDrag.acting(in: selection).contains(side: side, line: line) }
-        return selection?.contains(side: side, line: line) == true
-            || view?.composing?.contains(side: side, line: line) == true
+        isLineShaded(side: side, line: line, drag: commentDrag, selection: selection, composing: view?.composing)
     }
 
     /// The side a lane shows on a row: a unified lane shows a removed line from the old file.
@@ -884,6 +881,9 @@ final class CodeTableView: NSTableView {
 
     override func mouseDown(with event: NSEvent) {
         guard let coordinator else { return }
+        // A menu opened mid-drag can take the mouse-up that ends it.
+        selecting = false
+        coordinator.commentDrag = nil
         window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
         guard let at = locate(point) else {
@@ -937,11 +937,8 @@ final class CodeTableView: NSTableView {
         let scrolled = coordinator.view?.fitsContent == true ? enclosingScrollView?.superview : self
         scrolled?.autoscroll(with: event)
         let point = convert(event.locationInWindow, from: nil)
-        let row = row(at: point)
-        // Only rows showing the drag's side: in a unified diff a context row shows the new side.
-        guard coordinator.actionSides(row: row).contains(range.side),
-              let line = coordinator.line(row: row, side: range.side) else { return }
-        range.head = line
+        guard let over = coordinator.pair(row: row(at: point)) else { return }
+        range.drag(over: over.pair, layout: over.layout)
         if coordinator.commentDrag != nil { coordinator.commentDrag = range } else { coordinator.selection = range }
     }
 

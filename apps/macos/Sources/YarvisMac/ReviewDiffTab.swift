@@ -48,8 +48,8 @@ private struct ReviewChangedFileDiff: View {
     @State private var attempt = 0
     /// Why the bytes differ when no line does (line endings, final newline).
     @State private var invisibleNote: String?
-    @State private var draftActions = ReviewDraftActions()
 
+    private var draftActions: ReviewDraftActions { ReviewAnnotationStore.of(context.pr).draftActions }
     private var path: String { file.path }
     private var hasBase: Bool { file.status != "added" }
     private var hasHead: Bool { file.status != "deleted" }

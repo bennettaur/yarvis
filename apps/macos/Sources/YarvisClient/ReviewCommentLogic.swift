@@ -63,6 +63,41 @@ public struct CodeLineRange: Hashable, Sendable {
         guard anchor == head, let selection, selection.contains(side: side, line: anchor) else { return self }
         return selection
     }
+
+    /// Moves the range's end to `pair`'s line. A row that takes no comment on
+    /// the range's side leaves it alone.
+    public mutating func drag(over pair: DiffPair, layout: DiffLayout) {
+        guard gutterSides(pair, layout: layout).contains(side),
+              let line = side == .left ? pair.old : pair.new else { return }
+        head = line
+    }
+}
+
+/// Which sides a row takes comments on: the side each line shown is from, so
+/// a removed line comments on the old file and an unchanged one on the new.
+public func gutterSides(_ pair: DiffPair, layout: DiffLayout) -> [DiffSide] {
+    switch layout {
+    case .unified: pair.new != nil ? [.right] : pair.old != nil ? [.left] : []
+    case .split: (pair.old != nil ? [.left] : []) + (pair.new != nil ? [.right] : [])
+    }
+}
+
+/// Whether a line is shaded: in the range being dragged for a comment, or
+/// without a drag, selected or covered by the open composer.
+public func isLineShaded(side: DiffSide, line: Int, drag: CodeLineRange?, selection: CodeLineRange?,
+                         composing: CommentTarget?) -> Bool {
+    if let drag { return drag.acting(in: selection).contains(side: side, line: line) }
+    return selection?.contains(side: side, line: line) == true
+        || composing?.contains(side: side, line: line) == true
+}
+
+/// The lines the composer covers after a comment action on `lines`. With
+/// `extend` it grows the open composer, if that is on the same side.
+public func composerTarget(_ current: CommentTarget?, side: DiffSide, lines: ClosedRange<Int>,
+                           extend: Bool) -> CommentTarget {
+    var target = CommentTarget(side: side, line: lines.lowerBound)
+    if extend, let current, current.side == side { target = extendTarget(current, to: lines.lowerBound) }
+    return extendTarget(target, to: lines.upperBound)
 }
 
 /// The composer's range after a shift-click on `line`.

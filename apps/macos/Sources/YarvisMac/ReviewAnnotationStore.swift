@@ -83,15 +83,12 @@ final class ReviewAnnotationStore {
     /// because they aren't part of the diff.
     private(set) var movedToFile: [String: CommentTarget] = [:]
 
-    /// Opens the composer on a line, or with `extend` grows an open one on
-    /// the same side to reach it.
-    func openComposer(path: String, side: DiffSide, line: Int, extend: Bool = false) {
+    /// Opens the composer on the action's lines, or grows an open one on the
+    /// same side to reach them.
+    func openComposer(path: String, for action: CodeLineAction) {
         movedToFile[path] = nil
-        if extend, let current = composers[path], current.side == side {
-            composers[path] = extendTarget(current, to: line)
-        } else {
-            composers[path] = CommentTarget(side: side, line: line)
-        }
+        composers[path] = composerTarget(composers[path], side: action.side, lines: action.startLine...action.endLine,
+                                         extend: action.extend)
     }
 
     func closeComposer(path: String) { composers[path] = nil }
@@ -126,9 +123,8 @@ final class ReviewAnnotationStore {
 
     // MARK: Draft comments
 
-    /// Text being edited, per draft id. Every diff tab can post every draft
-    /// of the PR, so each has to know what another has open.
-    var draftEdits: [String: String] = [:]
+    /// Shared by the PR's diff tabs, since each can post every draft of it.
+    let draftActions = ReviewDraftActions()
 
     // MARK: Questions
 

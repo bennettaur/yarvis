@@ -417,10 +417,7 @@ private struct PrsFileCode: View {
     private func perform(_ action: CodeLineAction) {
         guard action.kind == .comment else { return }
         store.setNotice(nil, path: path)
-        store.openComposer(path: path, side: action.side, line: action.startLine, extend: action.extend)
-        if action.endLine > action.startLine {
-            store.openComposer(path: path, side: action.side, line: action.endLine, extend: true)
-        }
+        store.openComposer(path: path, for: action)
     }
 
     /// Shows the patch straight away, then the whole-file version once the head's text is in.

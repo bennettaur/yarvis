@@ -265,14 +265,19 @@ extension YarvisClient {
             body: .object(body)))
     }
 
+    static let postDraftsTimeout: TimeInterval = 10 * 60
+
     /// Posts every accepted draft: one review on GitHub, one thread each on Azure.
     public func postReviewDrafts(workspaceId: String, prId: String, summary: String,
                                  seen: SeenCommits) async throws -> PostedDrafts {
         var body = seen.fields
         if !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["summary"] = .string(summary) }
-        let (data, res) = try await session.data(
-            for: request("POST", Self.reviewPrPath(workspaceId, prId, "/drafts/post"), body: .object(body)),
-            delegate: SameOriginRedirects(origin: baseURL))
+        var req = try request("POST", Self.reviewPrPath(workspaceId, prId, "/drafts/post"), body: .object(body))
+        // The server answers once every draft is up, one request each on
+        // Azure. Giving up sooner would leave posted ones marked accepted, to
+        // go up twice on a retry.
+        req.timeoutInterval = Self.postDraftsTimeout
+        let (data, res) = try await session.data(for: req, delegate: SameOriginRedirects(origin: baseURL))
         // A 502 still says how many went up before the provider refused one.
         if (res as? HTTPURLResponse)?.statusCode == 502,
            let partial = try? JSONDecoder().decode(PostedDrafts.self, from: data) { return partial }

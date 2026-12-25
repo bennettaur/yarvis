@@ -25,29 +25,26 @@ struct Loaded<Value> {
 
 /// Runs `read` into `root[keyPath]` unless a value is there and `force` is
 /// false. An answer equal to what is shown changes nothing, so a poll that
-/// finds nothing new doesn't redraw the views reading it. The task ends with
-/// what this read got, even if a newer read has overtaken it, or nil if it failed.
-@MainActor @discardableResult
+/// finds nothing new doesn't redraw the views reading it.
+@MainActor
 func loadInto<Root: AnyObject & Sendable, V: Sendable & Equatable>(
     _ root: Root, _ keyPath: ReferenceWritableKeyPath<Root, Loaded<V>>, force: Bool, client: YarvisClient,
     _ read: @escaping @Sendable (YarvisClient) async throws -> V
-) -> Task<V?, Never>? {
-    if !force && (root[keyPath: keyPath].value != nil || root[keyPath: keyPath].loading) { return nil }
+) {
+    if !force && (root[keyPath: keyPath].value != nil || root[keyPath: keyPath].loading) { return }
     root[keyPath: keyPath].generation += 1
     let generation = root[keyPath: keyPath].generation
     if root[keyPath: keyPath].value == nil { root[keyPath: keyPath].loading = true }
-    return Task {
+    Task {
         var next = root[keyPath: keyPath]
-        var got: V?
         do {
             let value = try await read(client)
-            got = value
-            guard root[keyPath: keyPath].generation == generation else { return got }
+            guard root[keyPath: keyPath].generation == generation else { return }
             next = root[keyPath: keyPath]
             if next.value != value { next.value = value }
             next.error = nil
         } catch {
-            guard root[keyPath: keyPath].generation == generation else { return nil }
+            guard root[keyPath: keyPath].generation == generation else { return }
             next = root[keyPath: keyPath]
             next.error = error.localizedDescription
         }
@@ -56,7 +53,6 @@ func loadInto<Root: AnyObject & Sendable, V: Sendable & Equatable>(
             || next.loading != root[keyPath: keyPath].loading {
             root[keyPath: keyPath] = next
         }
-        return got
     }
 }
 
@@ -169,11 +165,9 @@ final class ReviewPrModel {
 
     // MARK: Reads
 
-    @discardableResult
     private func load<V: Sendable & Equatable>(_ keyPath: ReferenceWritableKeyPath<ReviewPrModel, Loaded<V>>,
                                                force: Bool,
-                                               _ read: @escaping @Sendable (YarvisClient) async throws -> V)
-        -> Task<V?, Never>? {
+                                               _ read: @escaping @Sendable (YarvisClient) async throws -> V) {
         loadInto(self, keyPath, force: force, client: client, read)
     }
 
@@ -230,14 +224,13 @@ final class ReviewPrModel {
         load(\.insights, force: force) { try await $0.prInsights(ref) }
     }
 
-    /// Reads the drafts when `draftsNeedReading`, or always with `force`.
-    @discardableResult
-    func loadDrafts(force: Bool = false) -> Task<ReviewDrafts?, Never>? {
+    /// Reads the drafts when their key moved on, or always with `force`.
+    func loadDrafts(force: Bool = false) {
         let key = draftsKey(headSha: pr.headSha, checklist: checklist.value)
-        let force = force || draftsNeedReading(key: key, lastKey: draftsReadFor, failed: drafts.error != nil)
+        let force = force || key != draftsReadFor
         draftsReadFor = key
         let (ws, id) = (workspaceId, prId)
-        return load(\.drafts, force: force) { try await $0.reviewDrafts(workspaceId: ws, prId: id) }
+        load(\.drafts, force: force) { try await $0.reviewDrafts(workspaceId: ws, prId: id) }
     }
 
     /// Shows an answer at once, then reads the list again: a read already
@@ -249,10 +242,12 @@ final class ReviewPrModel {
         loadDrafts(force: true)
     }
 
-    /// Reads the drafts and returns them once they are in, or nil if that failed.
-    @discardableResult
-    func refreshDrafts() async -> ReviewDrafts? {
-        await loadDrafts(force: true)?.value
+    /// Shows drafts just read, over any read still running.
+    func setDrafts(_ latest: ReviewDrafts) {
+        drafts.generation += 1
+        drafts.value = latest
+        drafts.loading = false
+        drafts.error = nil
     }
 
     /// After a comment, review or mark: the last review moved. The commits
