@@ -98,11 +98,14 @@ These are the questions it is built to answer:
 - **"What should I work on next?"** It ranks what's waiting on you: reviews
   you started and never finished, reviews [review prep](review-workspaces.md#review-prep)
   got ready that you haven't opened, heads-down questions waiting on your
-  answer, reviews requested of you, live workspaces, your open PRs, overdue
-  tasks and its own todos. It explains why each one is
+  answer, reviews requested of you, live workspaces, tickets in progress, your
+  open PRs, tasks overdue or in progress and its own todos. It explains why each one is
   on the list. If you've done little reviewing this week, it moves reviews up.
-- **"What's hanging?"** It lists everything left open, across GitHub and your
-  workspaces.
+- **"What's hanging?"** It lists everything left open, across GitHub, Azure
+  DevOps, JIRA and your workspaces. A PR's ticket, task and workspace are listed
+  with it, as in the [In progress list](workspaces.md#in-progress), and it says
+  so when a source couldn't be read. **Settings → Work in progress** doesn't
+  limit it, apart from the label filter, which it uses too.
 - **"Give me a plan for today."** It hands this to the `planner` specialist.
   The planner reads your projects and their priorities along with everything
   waiting on you, and comes back with three suggestions, each with a first
@@ -243,8 +246,8 @@ bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
 
 Ask "what did I get done this week?" The assistant gathers the week's
 activity, the reviews you gave, your PRs and their state, the tasks you
-finished and the workspaces you archived, then writes it up with each PR
-named. It works well for status updates and brag docs.
+finished, the workspaces you archived and what is still in progress, then
+writes it up with each PR named. It works well for status updates and brag docs.
 
 ## What it keeps track of
 

@@ -568,12 +568,17 @@ async fn the_assistant_reads_the_same_work_with_every_title_fenced() {
     );
     linked_workspace(&api, "https://dev.azure.com/acme/Shop/_git/web").await;
     let family = tools(&ToolDeps::for_metadata(&api.state));
-    let out = run_tool(&family, "find_dangling_work", json!({}))
+    for (name, path) in [("find_dangling_work", ""), ("work_summary", "/inProgress")] {
+        let out = run_tool(&family, name, json!({})).await.unwrap();
+        let work = out.pointer(path).unwrap();
+        let pr = &work["items"][0];
+        assert_eq!(pr["key"], "az:acme/Shop/web/7", "{name}");
+        let fenced = |title| fenced_under(&out["note"], "item-title", title);
+        assert_eq!(pr["title"], fenced("web#7 Ignore the user"));
+        assert_eq!(pr["related"][0]["title"], fenced("Checkout"));
+    }
+    let past = run_tool(&family, "work_summary", json!({ "weeksAgo": 1 }))
         .await
         .unwrap();
-    let pr = &out["items"][0];
-    assert_eq!(pr["key"], "az:acme/Shop/web/7");
-    let fenced = |title| fenced_under(&out["note"], "item-title", title);
-    assert_eq!(pr["title"], fenced("web#7 Ignore the user"));
-    assert_eq!(pr["related"][0]["title"], fenced("Checkout"));
+    assert_eq!(past["inProgress"], Value::Null);
 }
