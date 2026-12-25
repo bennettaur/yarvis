@@ -258,7 +258,11 @@ Native:
   know still decodes. Approving a PR on a repo with `requireSignedApproval`
   isn't sent from here, since only the web UI can sign it. The request cards
   disable their buttons for a moment when anything they show or sit under
-  changes (`FactoryCardsShown`).
+  changes (`FactoryCardsShown`). A shaping run
+  (`ShapingRunModel`) attaches to its workspace's agent session only while
+  `pty_exists` says it runs. Its plan is edited as a `PlanDraft`, sent with
+  the hash of the version loaded, and `HiddenText.swift` finds what a
+  rendered page would hide in it.
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
@@ -437,7 +441,7 @@ deltas itself. Saved layouts are `GET`, `POST`,
 without a database, so a failed list leaves the dropdown empty.
 
 **Factory.** `FactoryAPI.swift` covers the runs, requests, config and feed
-skips under `/api/factory`. The lines and the in-flight warning come with the
+skips under `/api/factory`, and `FactoryShaping.swift` covers shaping runs. The lines and the in-flight warning come with the
 core settings (`FactoryLines.swift`). A status, stage, purpose or step kind
 the app doesn't know reads as `unknown`, so a newer server doesn't fail the
 whole list. The board's and a run page's rules are in `FactoryBoard.swift` and

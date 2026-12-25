@@ -307,6 +307,42 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(field.text == second)
         #expect(field.submitWaiting() == nil)
     }
+
+    @Test func leavingAnUntouchedLimitDuringAPauseKeepsOneSetElsewhere() {
+        var field = field(typed: "60")
+        #expect(field.submit(busy: true) == nil)
+        field.show(saved: 90)
+        #expect(field.submitWaiting() == nil)
+        #expect(field.text == "90")
+    }
+
+    @Test func puttingTheLimitBackDuringAPauseTakesBackTheOneEntered() {
+        var field = field(typed: "75")
+        #expect(field.submit(busy: true) == nil)
+        field.text = "60"
+        #expect(field.submit(busy: true) == nil)
+        #expect(field.submitWaiting() == nil)
+        #expect(field.text == "60")
+    }
+
+    @Test func aReadOfTheOldLimitDuringASaveKeepsTheNewOne() {
+        var field = field(typed: "90")
+        #expect(field.submit(busy: false) == 90)
+        field.show(saved: 60)
+        field.show(saved: 90)
+        field.finish()
+        #expect(field.text == "90")
+    }
+
+    @Test func theOldLimitTypedDuringASaveStays() {
+        var field = field(typed: "90")
+        #expect(field.submit(busy: false) == 90)
+        field.text = "60"
+        field.show(saved: 90)
+        field.finish()
+        #expect(field.text == "60")
+        #expect(field.submit(busy: false) == 60)
+    }
 }
 
 @Suite struct FactoryRequestTests {
@@ -410,18 +446,24 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         describing.kind = .description
         var described = FactoryQueueForm()
         described.description = "Build it"
+        var pitched = ShapingForm()
+        pitched.pitch = "An idea"
         func board(_ requests: [FactoryRequest]? = nil, outcomes: [String: FactoryCardOutcome] = [:],
                    paused: Bool? = false, runs: [FactoryRun] = [], line shownLine: FactoryLine? = nil,
                    noLines: Bool = false, unreadable: Int = 0,
-                   form: FactoryQueueForm = FactoryQueueForm()) -> FactoryCardsShown {
+                   form: FactoryQueueForm = FactoryQueueForm(), shaping: [ShapingRun] = [],
+                   shapingForm: ShapingForm = ShapingForm(), shapingError: String? = nil) -> FactoryCardsShown {
             FactoryCardsShown(requests: requests ?? [open], outcomes: outcomes, paused: paused,
                               inFlight: FactoryInFlightSummary(runs: runs, lines: [shownLine ?? line], warningAt: nil),
-                              noLines: noLines, unreadableLines: unreadable, form: form)
+                              noLines: noLines, unreadableLines: unreadable, form: form,
+                              shapingRuns: shaping, shapingForm: shapingForm, shapingErrors: [shapingError])
         }
         let changes = [
             board([request(.approvePr) { $0.body = "Approve def5678?" }]), board(outcomes: ["q1": .needsSignature]),
             board(paused: true), board(paused: nil), board(runs: [run()]), board(line: renamed), board(noLines: true),
             board(unreadable: 1), board(form: describing), board(form: described),
+            board(shaping: [ShapingRun(id: "s", title: "T", pitch: "P", status: "active", createdAt: "")]),
+            board(shapingForm: pitched), board(shapingError: "Offline"),
         ]
         #expect(changes.allSatisfy { $0 != board() })
         #expect(board() == board())

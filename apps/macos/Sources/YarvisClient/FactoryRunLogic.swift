@@ -116,15 +116,20 @@ public struct FactoryCardsShown: Equatable, Sendable {
         above = errors
     }
 
-    /// The cards on the board page, under the header, the intro, the counts and the form.
+    /// The cards on the board page, under the header, the shaping section, the
+    /// intro, the counts and the form.
     public init(requests: [FactoryRequest], outcomes: [String: FactoryCardOutcome], paused: Bool?,
-                inFlight: FactoryInFlightSummary?, noLines: Bool, unreadableLines: Int, form: FactoryQueueForm) {
+                inFlight: FactoryInFlightSummary?, noLines: Bool, unreadableLines: Int, form: FactoryQueueForm,
+                shapingRuns: [ShapingRun], shapingForm: ShapingForm, shapingErrors: [String?]) {
         self.requests = requests
         self.outcomes = outcomes
-        // Queueing empties the description, which can shrink its editor.
+        // Queueing or starting empties a text, which can shrink its editor.
         above = [paused.map(String.init), noLines ? "no lines" : nil, String(unreadableLines), form.kind.rawValue,
                  form.description.isEmpty ? nil : "description", inFlight?.text]
-            + (inFlight?.lines.map(\.text) ?? [])
+        above += inFlight?.lines.map(\.text) ?? []
+        above.append(shapingForm.pitch.isEmpty ? nil : "pitch")
+        above += shapingErrors
+        above += shapingRuns.map(\.id)
     }
 }
 
