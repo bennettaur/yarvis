@@ -235,7 +235,7 @@ pages, or to the API one of them reads, updates the Mac app in the
 same PR, so the two never drift: the same features, the same labels and the
 same rules. If the Mac side can't be done in that PR, say so in the PR's
 description and file an issue for it. `apps/android` is deliberately
-smaller (chat, the attention bell, workspaces and terminals); a change to
+smaller (chat, the attention bell, workspaces, terminals and tasks); a change to
 those follows the same rule there. A response change on a `/api/sidecar/api/` route that removes or
 renames a field is a change to every client that decodes it, so check `apps/` before making one.
 Each app folder's `AGENTS.md` repeats this for agents working only there.
@@ -526,6 +526,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   deliberate: what keeps it from the session's work is the worktree, added
   through `add_extra_worktree` (so only a proven terminal can queue one, and
   never an app or locked builder's) on a branch no other live task holds. The
+  one thing it is refused is merging a PR past branch rules
+  (`REFUSED_COMMANDS`, added to the user's config as Claude Code deny rules
+  and OpenCode policies). That is a guard on what a task does by itself, not
+  a boundary, since it has the user's GitHub login. The
   harness's process is recorded on the task's row, and a later task on the
   branch, an archive and the sweep after a crash all see it ended before they
   touch the worktree. The queue is one table for the whole
@@ -1059,7 +1063,14 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
 - Work that happens on a schedule is a `JobDefinition` in `features/jobs/`,
   not a timer loop of its own. The scheduler holds a database lease per job, so two
   instances sharing one database can both tick without doing the work twice, and
-  a crashed run's lease simply expires. `is_due` is pure and covers intervals and
+  a crashed run's lease simply expires. A tick starts due jobs side by side and
+  doesn't wait for them, so a slow one never holds up the per-minute ones. Each
+  job names its `JobLane`: `Model` for one that can spend minutes on model
+  calls, `Memory` for the ones that must run in `registry.rs`'s order because later
+  ones read what earlier ones wrote, and `Independent` for the rest. Two `Model`
+  and `Memory` jobs run at once, and a run by hand doesn't count.
+  `scheduled-tasks` is `Independent` although it runs chat turns, since a reminder
+  shouldn't wait behind an agent job. `is_due` is pure and covers intervals and
   a daily anchor; the anchor compares calendar days rather than elapsed time, so
   a machine asleep at 03:00 still gets its nightly run once, late. A job marks
   its input consumed only after its output is stored — `consolidate-events`
@@ -1214,8 +1225,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   caller interpolates), and no session is saved, so the transcript never
   reaches the nightly session digest and from there memory.
   `yarvis-agent-cli`'s `tests/canary.rs` checks all of that against the real
-  CLI. A spend cap (`max_budget_usd`) is optional. The review runs leave it out: their budget
-  setting only warns, and a run cut off at a cap ends with nothing to show
+  CLI. A spend cap (`max_budget_usd`) is optional. No caller sets one: the review runs' budget
+  setting, itself optional, only warns, and a run cut off at a cap ends with nothing to show
   for what it spent. The timeout still bounds a runaway; `max_turns` limits
   only the main thread.
   Cancelling kills the process group, since the tools a run starts outlive a
@@ -1234,13 +1245,20 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   instead: a deny-by-default `sandbox-exec` profile with no network or DNS,
   loopback only to the ephemeral port range, writes only to the scratch copy
   and a temp folder (which holds a fake `HOME`), no reads of the home folder
-  beyond the toolchains or of other checkouts, no setsid, and no launchd,
+  beyond the toolchains or of other checkouts, no `setsid` call, and no launchd,
   LaunchServices or keychain. One helper per pass runs every command, so the
   profile compiles once.
   A probe script checks it holds before any test runs, and where it can't
-  apply (anything but macOS) the tests don't run. The user already agreed to
-  run the PR's code and its setup runs unsandboxed, so this is defence in
-  depth, not the trust boundary; the server's own writes into the copy still
+  apply (anything but macOS) the tests don't run. For mutation testing the
+  user already agreed to run the PR's code and its setup runs unsandboxed, so
+  this is defence in depth. Repo verification's commands
+  (`review_workspaces/repo_commands.rs`) run in it too, and on a repo with no
+  setup script nobody is asked first, so there it is the trust boundary:
+  never run them outside it, and treat a change that loosens it as a security
+  change. A run nobody is watching (review prep, a specialist) passes
+  `user_asked: false`, which keeps those commands from running unasked. Their wider command list (`AllowedCommands::RepoChecks`) isn't
+  mutation testing's, and output that says a tool is missing makes a command
+  "couldn't run", never a pass. The server's own writes into the copy still
   assume the tests may have planted links (`review_workspaces/mutants.rs`).
   The review workspace's **Ask Claude** tab is the interactive counterpart:
   one PTY session per review workspace that the user drives, started through
@@ -1334,7 +1352,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   text quoted). The verification report is synced when the drafts list is
   read. Only `post_accepted_drafts`, from the reviewer's click, sends anything,
   and a sync puts an accepted draft whose text or line changed back to
-  undecided, so what posts is always what the reviewer saw.
+  undecided. A client must send the drafts it showed as `shown`, and an accept
+  or a post is refused when they changed. Without `shown`, the server acts on
+  the drafts as they are now.
 - Delegation is files, not rows. A specialist (`features/agents/`) is a
   markdown file: frontmatter for its tools, model (or complexity tier — see
   `yarvis-llm`'s `complexity.rs`), optional effort and step budget, body as its system prompt.

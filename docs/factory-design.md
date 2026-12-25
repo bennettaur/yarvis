@@ -1991,8 +1991,7 @@ store. `factory.reviews` (the factory-wide review instructions) is a normal
 setting.
 
 The engine is a loop owned by one instance through `instance.rs`, like
-heads-down's. It isn't a scheduled job, because the job scheduler runs jobs one
-after another. It wakes on:
+heads-down's. It isn't only a scheduled job, because events wake it too:
 
 - factory MCP calls;
 - Stop hooks from factory sessions;

@@ -417,6 +417,7 @@ type Question = keyof typeof QUESTIONS;
 /** Which question each check helps answer. */
 const CHECK_QUESTION: Record<VerificationCheckKey, Question> = {
   malice: "unrelated",
+  security: "safety",
   tests: "safety",
   bugs: "safety",
   performance: "safety",
@@ -432,6 +433,8 @@ const CHECK_QUESTION: Record<VerificationCheckKey, Question> = {
 
 const CHECK_PURPOSE: Record<VerificationCheckKey, string> = {
   malice: "Hidden behaviour: backdoors, data sent out, weakened checks, tampered tests.",
+  security:
+    "Holes the change opens without meaning to: missing access checks, injection, untrusted text reaching a model, and sensitive data in logs or traces.",
   tests: "Whether the tests would catch a mistake in this change.",
   performance: "Slow paths, repeated work, or growth with no bound.",
   observability: "Whether a failure here would show up in logs or metrics.",
@@ -522,6 +525,18 @@ function CheckRow({
   /** What the layers above change; only for a result at the PR's head, whose lines match theirs. */
   upstack?: VerificationUpstack | null;
 }) {
+  if (check.status === "incomplete") {
+    return (
+      <div className="flex items-center gap-2 text-sm">
+        <span className="w-4 text-center text-amber-400" aria-hidden="true">
+          !
+        </span>
+        <span className="text-zinc-200">{label}</span>
+        <span className="text-zinc-500">incomplete: not every command ran</span>
+        {purpose && <span className="text-[11px] text-zinc-600">· {purpose}</span>}
+      </div>
+    );
+  }
   if (check.status === "pass" || check.findings.length === 0) {
     return (
       <div className="flex items-center gap-2 text-sm">
@@ -642,6 +657,7 @@ const COMMAND_STATUS: Record<RepoCommand["status"], string> = {
   passed: "Passed",
   failed: "Failed",
   "not-run": "Not run",
+  "couldnt-run": "Couldn't run",
 };
 
 /**

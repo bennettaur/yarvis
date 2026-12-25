@@ -253,3 +253,13 @@ fun archiveDescription(detail: WorkspaceDetail): String {
     return "Removes the workspace folder and its worktrees from disk$tasks. " +
         "Runs in the background — you can keep working while it finishes."
 }
+
+/**
+ * The remote branches to suggest for what the branch field holds. A full branch
+ * name (a picked one) lists them all, so switching doesn't need the field cleared.
+ */
+fun branchSuggestions(branches: List<String>, typed: String): List<String> {
+    val query = typed.trim()
+    if (query.isEmpty() || query in branches) return branches
+    return branches.filter { it.contains(query, ignoreCase = true) }
+}

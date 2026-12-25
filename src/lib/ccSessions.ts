@@ -16,7 +16,7 @@ interface CcSessionRow {
  * directory hold every word of `query`. A session with no id, which can't open,
  * is keyed by its place in the list, as nothing else names it.
  */
-export function ccSessionRows(sessions: readonly CcSession[], query = ""): CcSessionRow[] {
+export function ccSessionRows(sessions: readonly CcSession[], query: string): CcSessionRow[] {
   return sessions
     .map((session, index) => ({ key: session.id ?? `no-id:${index}`, session }))
     .filter(({ session }) =>

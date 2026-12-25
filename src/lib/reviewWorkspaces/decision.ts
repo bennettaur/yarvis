@@ -12,6 +12,7 @@ import {
   CHECK_LABEL,
   type ChecklistItem,
   changedUpstack,
+  commandsWithoutResult,
   DEFAULT_SECTIONS,
   type EvidenceItem,
   findingCommentBody,
@@ -80,7 +81,7 @@ function ciReasons(
  * high alert, a claim isn't met, or a check found something high. A closer
  * look is due for a risky change, an outlier, a partial claim, a medium
  * finding, a simpler approach, a security bot's comment, CI that hasn't
- * passed, or a check not run on the PR's head. Approving is suggested only
+ * passed, or a check not run on the PR's head or that covered only part of it. Approving is suggested only
  * when none of that is there.
  *
  * `evidence` is null when there is none for the PR's head: not loaded yet, or
@@ -103,6 +104,12 @@ export function assessReview(
   const notRun = judged.filter((i) => !i.result?.current).map((i) => i.label);
 
   ciReasons(evidence, blockers, concerns);
+  // A check that finds nothing in files it never read hasn't cleared them.
+  for (const { label, result } of judged) {
+    if (result?.current && result.incomplete) {
+      concerns.push(`${label} is incomplete: ${result.incomplete}`);
+    }
+  }
   const scanning = evidence?.find((e) => e.id === "code-scanning");
   const highAlerts = scanning?.entries.filter((e) => e.severity === "high").length ?? 0;
   if (highAlerts > 0) {
@@ -144,6 +151,13 @@ export function assessReview(
     }
     const medium = countFindings(report, "medium");
     if (medium > 0) concerns.push(plural(medium, "medium finding", "medium findings"));
+
+    const unrun = commandsWithoutResult(report.repoVerify?.commands).length;
+    if (unrun > 0) {
+      concerns.push(
+        `Repo verification: ${plural(unrun, "command", "commands")} didn't run, so nothing is known from ${unrun === 1 ? "it" : "them"}`,
+      );
+    }
 
     const { risk } = report;
     if (risk && (risk.level === "high" || (risk.impact?.band ?? 0) >= HIGH_IMPACT_BAND)) {

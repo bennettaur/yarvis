@@ -15,7 +15,7 @@ const session = (over: Partial<CcSession>): CcSession => ({
   ...over,
 });
 
-const keys = (sessions: CcSession[], query?: string) =>
+const keys = (sessions: CcSession[], query = "") =>
   ccSessionRows(sessions, query).map((row) => row.key);
 
 describe("ccSessionRows", () => {

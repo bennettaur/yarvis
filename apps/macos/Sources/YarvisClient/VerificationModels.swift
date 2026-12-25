@@ -87,10 +87,64 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var secondOpinion: FindingOpinion?
 }
 
-/// One check's verdict: "pass" exactly when it has no findings, else "issues".
+/// One check's verdict and what it found.
 public struct VerificationCheck: Codable, Sendable, Equatable {
+    /// "pass", "issues", or "incomplete" when it found nothing but a command
+    /// it asked for didn't run.
     public var status: String
     public var findings: [VerificationFinding]
+}
+
+/// A command the repo's instructions asked for, run by the server. `status` is
+/// "passed", "failed", "not-run" or "couldnt-run".
+public struct RepoCommand: Codable, Sendable, Equatable {
+    public var argv: [String]
+    public var why: String?
+    public var status: String
+    public var reason: String?
+    /// Written by the PR's code: shown as plain text.
+    public var output: String?
+
+    /// It says nothing for the PR either way.
+    public var hasNoResult: Bool { status == "not-run" || status == "couldnt-run" }
+
+    public var statusLabel: String {
+        switch status {
+        case "passed": return "Passed"
+        case "failed": return "Failed"
+        case "couldnt-run": return "Couldn't run"
+        default: return "Not run"
+        }
+    }
+}
+
+/// A step the repo's instructions gave that a read-only run couldn't take.
+public struct SkippedStep: Codable, Sendable, Equatable {
+    public var step: String
+    public var reason: String
+}
+
+/// The instruction files the check followed, and the commit they came from.
+public struct RepoInstructions: Codable, Sendable, Equatable {
+    public var branch: String
+    public var commit: String
+    public var files: [String]
+    public var omitted: Int
+
+    public var sentence: String {
+        let more = omitted > 0 ? ", and \(omitted) more left out" : ""
+        let list = files.isEmpty ? "the repo has none" : files.joined(separator: ", ") + more
+        return "Instructions from \(branch) at \(commit.prefix(7)): \(list)."
+    }
+}
+
+/// The check that follows the repo's own instructions.
+public struct RepoVerifyCheck: Codable, Sendable, Equatable {
+    public var status: String
+    public var findings: [VerificationFinding]
+    public var instructions: RepoInstructions?
+    public var commands: [RepoCommand]?
+    public var skipped: [SkippedStep]?
 }
 
 /// The malicious-intent check, plus what the server's fixed rules found.
@@ -282,12 +336,14 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public var claims: VerificationClaims?
     public var risk: VerificationRisk?
     public var malice: MaliceCheck?
+    public var security: VerificationCheck?
     public var tests: VerificationCheck?
     public var complexity: VerificationCheck?
     public var performance: VerificationCheck?
     public var comments: VerificationCheck?
     public var observability: VerificationCheck?
     public var quality: VerificationCheck?
+    public var repoVerify: RepoVerifyCheck?
     public var secondOpinion: SecondOpinionCheck?
     public var approach: VerificationApproach?
     public var flow: VerificationFlow?
@@ -298,12 +354,14 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public func check(_ key: String) -> VerificationCheck? {
         switch key {
         case "malice": return malice.map { VerificationCheck(status: $0.status, findings: $0.findings) }
+        case "security": return security
         case "tests": return tests
         case "complexity": return complexity
         case "performance": return performance
         case "comments": return comments
         case "observability": return observability
         case "quality": return quality
+        case "repoVerify": return repoVerify.map { VerificationCheck(status: $0.status, findings: $0.findings) }
         case "secondOpinion": return secondOpinion.map { VerificationCheck(status: $0.status, findings: $0.findings) }
         default: return nil
         }
@@ -331,6 +389,8 @@ public struct ChecklistRun: Codable, Sendable, Equatable {
     public var costUsd: Double?
     public var startedAt: String
     public var finishedAt: String?
+    /// Why its answer covers only part of the change, on a result where it does.
+    public var incomplete: String?
 }
 
 public struct ChecklistItem: Codable, Sendable, Equatable {
@@ -365,11 +425,12 @@ public struct VerificationChecklist: Codable, Sendable, Equatable {
 
 /// The report's sections, in report order, as the server lists them.
 public enum VerificationSections {
-    public static let checks = ["malice", "tests", "complexity", "performance", "comments", "observability", "quality", "secondOpinion"]
+    public static let checks = ["malice", "security", "tests", "complexity", "performance", "comments", "observability", "quality", "repoVerify", "secondOpinion"]
     public static let all = ["summary", "changeMap", "claims", "risk"] + checks + ["approach", "flow"]
-    /// What runs when none are picked: everything but the diagram, and the
-    /// second opinion, which judges the others once they have finished.
-    public static let defaults = all.filter { $0 != "flow" && $0 != "secondOpinion" }
+    /// What runs when none are picked: everything but the diagram, the repo's
+    /// own check, and the second opinion, which judges the others once they
+    /// have finished.
+    public static let defaults = all.filter { !["flow", "repoVerify", "secondOpinion"].contains($0) }
     /// Mirrors the server's `MAX_NAMED_TICKETS`.
     public static let maxNamedTickets = 5
 }
@@ -420,6 +481,7 @@ public struct VerificationRunConfig: Codable, Sendable, Equatable {
         public var effort: String
     }
 
+    /// 0 is no budget.
     public var maxBudgetUsd: Double
     public var harness: String?
     public var harnesses: [Harness]
@@ -594,6 +656,7 @@ public struct StartedMutation: Codable, Sendable, Equatable {
 
 public struct MutationTestingConfig: Codable, Sendable, Equatable {
     public var planningModel: String?
+    /// 0 is no budget, here and for the explanation.
     public var planningBudgetUsd: Double
     public var explanationModel: String?
     public var explanationBudgetUsd: Double
@@ -602,7 +665,7 @@ public struct MutationTestingConfig: Codable, Sendable, Equatable {
 
     /// What the tab shows when the config can't be read.
     public static let defaults = MutationTestingConfig(
-        planningModel: "sonnet", planningBudgetUsd: 1, explanationModel: "sonnet", explanationBudgetUsd: 0.5,
+        planningModel: "sonnet", planningBudgetUsd: 0, explanationModel: "sonnet", explanationBudgetUsd: 0,
         maxMutants: 12, testTimeoutCapSeconds: 300)
 }
 
@@ -645,12 +708,14 @@ public enum MutationProgressEvent: Sendable, Equatable {
 /// What each check is called, in the report, on the diff and in drafted comments.
 public let verificationCheckLabels: [String: String] = [
     "malice": "Malicious intent",
+    "security": "Security",
     "tests": "Test quality",
     "complexity": "Complexity",
     "performance": "Performance",
     "comments": "Comment quality",
     "observability": "Observability",
     "quality": "Code quality",
+    "repoVerify": "Repo verification",
     "secondOpinion": "Second opinion",
 ]
 
@@ -663,7 +728,6 @@ public func findingListLabel(_ key: String) -> String? {
     case "concerns": return "Risk"
     case "bugs": return "Bugs"
     case "improvements": return "Improvements"
-    case "repoVerify": return "Repo verification"
     case "playbookVerify": return "Playbook verification"
     default: return verificationCheckLabels[key]
     }

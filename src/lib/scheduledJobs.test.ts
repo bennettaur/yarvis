@@ -6,6 +6,7 @@ import {
   jobDraftIsDirty,
   jobInputFrom,
   jobIsRunning,
+  keepJobEdits,
   runDurationMs,
   type ScheduledJob,
   type ScheduledJobRun,
@@ -114,6 +115,37 @@ describe("unsaved edits", () => {
 
   it("counts a draft with no baseline as edited", () => {
     expect(jobDraftIsDirty(emptyJobInput(), null)).toBe(true);
+  });
+});
+
+describe("edits typed while a save runs", () => {
+  const before = jobInputFrom(job);
+  const edits: typeof before = {
+    name: "edited",
+    description: "edited",
+    cron: "0 1 * * *",
+    prompt: "edited",
+    enabled: !before.enabled,
+    target: { kind: "claude-code", cwd: "/edited", model: null, permissionMode: "plan" },
+  };
+  const saved: typeof before = {
+    name: "saved",
+    description: "saved",
+    cron: "0 2 * * *",
+    prompt: "saved",
+    enabled: before.enabled,
+    target: { kind: "claude-code", cwd: "/saved", model: null, permissionMode: null },
+  };
+
+  it("takes what was saved where nothing was typed", () => {
+    expect(keepJobEdits(before, before, saved)).toEqual(saved);
+  });
+
+  it("keeps an edit to one field and takes the rest from the save", () => {
+    for (const key of Object.keys(edits) as (keyof typeof edits)[]) {
+      const current = { ...before, [key]: edits[key] };
+      expect(keepJobEdits(current, before, saved)).toEqual({ ...saved, [key]: edits[key] });
+    }
   });
 });
 

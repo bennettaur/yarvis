@@ -45,6 +45,7 @@ fn report_with(overrides: Value) -> Value {
         "claims": { "items": [], "gaps": [] },
         "risk": { "level": "low", "clientImpact": "None: internal only.", "mitigations": [], "concerns": [] },
         "malice": pass(),
+        "security": pass(),
         "tests": pass(),
         "complexity": pass(),
         "performance": pass(),
@@ -1793,6 +1794,19 @@ fn a_failed_repo_command_is_a_medium_finding_sorted_in_and_sets_issues() {
     with_command_results(clean, &[result(CommandStatus::Passed, Some(0))]);
     assert_eq!(clean["status"], "pass");
     assert_eq!(clean["findings"], json!([]));
+
+    for unrun in [CommandStatus::CouldntRun, CommandStatus::NotRun] {
+        with_command_results(
+            clean,
+            &[
+                result(CommandStatus::Passed, Some(0)),
+                result(unrun, Some(127)),
+            ],
+        );
+        assert_eq!(clean["status"], "incomplete", "{unrun:?}");
+        assert_eq!(clean["findings"], json!([]));
+    }
+    assert_eq!(clean["commands"][1]["status"], "not-run");
 }
 
 #[test]
@@ -1829,4 +1843,59 @@ fn the_second_opinion_never_replaces_what_another_check_said() {
     let concern = &deduped["risk"]["concerns"][0];
     assert_eq!(concern["detail"], "Every login waits.");
     assert!(concern.get("alsoIn").is_none());
+}
+
+#[test]
+fn keeps_a_security_hole_as_a_finding_that_holds_the_pr_not_as_a_risk_concern() {
+    let hole = || {
+        at(
+            "Email text reaches the agent prompt unfenced",
+            10,
+            "src/a.ts",
+        )
+    };
+    let Value::Object(report) = report_with(json!({
+        "security": issues(vec![hole()]),
+        "risk": { "level": "low", "clientImpact": "", "mitigations": [], "concerns": [hole()] },
+    })) else {
+        unreachable!()
+    };
+    let deduped = cross_check(&report, &mut ReportAudit::default());
+    assert_eq!(titles(&deduped, "security").len(), 1);
+    assert_eq!(deduped["risk"]["concerns"], json!([]));
+}
+
+#[test]
+fn keeps_one_copy_of_what_a_follow_up_pass_reports_again() {
+    let finding = |title: &str, line: u32, severity: &str| json!({ "title": title, "detail": "d", "severity": severity, "path": "src/a.ts", "line": line });
+    let first = json!({ "status": "issues", "findings": [
+        finding("saveFeedback drops the second save", 10, "low"),
+        finding("saveFeedback drops the second save", 11, "low"),
+    ] });
+    let again = json!({ "status": "issues", "findings": [
+        finding("saveFeedback drops the second save", 12, "high"),
+        finding("saveFeedback drops the second save", 90, "medium"),
+    ] });
+    let combined = combine_section_answers(ReportSection::Bugs, &[first, again], &[false, false]);
+    let kept: Vec<_> = combined["bugs"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["line"].as_u64().unwrap(), f["severity"].as_str().unwrap()))
+        .collect();
+    // One pass's own findings both stay, and the more severe copy wins.
+    assert_eq!(kept, [(12, "high"), (90, "medium"), (11, "low")]);
+
+    let risk = |title: &str| {
+        json!({
+            "level": "low", "clientImpact": "", "mitigations": [], "concerns": [],
+            "changes": [{ "title": title, "kind": "logic", "path": "src/a.ts", "line": 10 }],
+        })
+    };
+    let answers = [
+        risk("Retry a failed charge once"),
+        risk("Retry a failed charge once"),
+    ];
+    let combined = combine_section_answers(ReportSection::Risk, &answers, &[false, false]);
+    assert_eq!(combined["risk"]["changes"].as_array().unwrap().len(), 1);
 }
