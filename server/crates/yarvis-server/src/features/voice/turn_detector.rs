@@ -404,8 +404,10 @@ fn report(inner: &mut Inner, deps: &TurnDetectorDeps, error: &str) {
 /// hasn't ended yet.
 pub(super) fn split_lines(partial: &Mutex<String>, chunk: &[u8], ends: &[char]) -> Vec<String> {
     let mut partial = partial.lock().unwrap_or_else(|e| e.into_inner());
+    // The held-back text has no line end, so only the chunk is searched.
+    let held = partial.len();
     partial.push_str(&String::from_utf8_lossy(chunk));
-    let Some(end) = partial.rfind(ends) else {
+    let Some(end) = partial[held..].rfind(ends).map(|at| held + at) else {
         return Vec::new();
     };
     let rest = partial.split_off(end + 1);
@@ -820,6 +822,23 @@ mod tests {
             h.detector.status().log,
             ["Traceback (most recent call last):"]
         );
+    }
+
+    #[tokio::test]
+    async fn keeps_a_private_key_out_of_the_log_and_forgets_it_on_restart() {
+        let h = detector();
+        h.detector.start();
+        h.child(0)
+            .stderr("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n");
+        assert_eq!(
+            h.detector.status().log,
+            ["[redacted-token]", "[redacted-token]"]
+        );
+        h.child(0).close(1);
+
+        h.detector.start();
+        h.child(1).stderr("ready\n");
+        assert_eq!(h.detector.status().log, ["ready"]);
     }
 
     #[tokio::test]

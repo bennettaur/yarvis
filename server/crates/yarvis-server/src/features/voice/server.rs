@@ -547,6 +547,7 @@ impl Inner {
 
     fn append(&mut self, id: u64, lines: Vec<String>) {
         // A stopped server can still print after the next one started.
+        // `next_id` is the id of the last one started.
         if self.next_id != id {
             return;
         }
@@ -855,10 +856,12 @@ impl LocalSpeechServer {
             let Some(inner) = inner.upgrade() else { return };
             match event {
                 ChildEvent::Stdout(chunk) => {
-                    lock(&inner).append(id, split_lines(&partial_out, &chunk, &LINE_ENDS));
+                    let lines = split_lines(&partial_out, &chunk, &LINE_ENDS);
+                    lock(&inner).append(id, lines);
                 }
                 ChildEvent::Stderr(chunk) => {
-                    lock(&inner).append(id, split_lines(&partial_err, &chunk, &LINE_ENDS));
+                    let lines = split_lines(&partial_err, &chunk, &LINE_ENDS);
+                    lock(&inner).append(id, lines);
                 }
                 ChildEvent::Error { not_found, message } => {
                     let mut inner = lock(&inner);
@@ -894,7 +897,8 @@ impl LocalSpeechServer {
                 }
                 ChildEvent::Close(_) => {
                     for partial in [&partial_out, &partial_err] {
-                        lock(&inner).append(id, split_lines(partial, b"\n", &LINE_ENDS));
+                        let lines = split_lines(partial, b"\n", &LINE_ENDS);
+                        lock(&inner).append(id, lines);
                     }
                 }
             }
@@ -1574,16 +1578,37 @@ mod tests {
         let (server, spawned) = env.manager(|_| {});
         server.start().await.unwrap();
         let old = spawned.lock().unwrap()[0].sink.clone();
-        old(ChildEvent::Stderr(b"shutting".to_vec()));
+        old(ChildEvent::Stderr(
+            b"-----BEGIN PRIVATE KEY-----\nshutting".to_vec(),
+        ));
         server.stop().await.unwrap();
         old(ChildEvent::Exit(ExitInfo::code(0)));
         server.start().await.unwrap();
         let new = spawned.lock().unwrap()[1].sink.clone();
-        new(ChildEvent::Stderr(b"loading 1%\rloading 2%\r".to_vec()));
+        new(ChildEvent::Stderr(
+            b"loading 1%\rloading 2%\rready\r".to_vec(),
+        ));
         old(ChildEvent::Close(ExitInfo::code(0)));
         assert_eq!(
             server.status().await.unwrap().log,
-            ["loading 1%", "loading 2%"]
+            ["loading 1%", "loading 2%", "ready"]
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_stdout_and_stderr_lines_apart_when_they_arrive_in_pieces() {
+        let env = env();
+        let (server, spawned) = env.manager(|_| {});
+        server.start().await.unwrap();
+        let sink = spawned.lock().unwrap()[0].sink.clone();
+        sink(ChildEvent::Stdout(b"load".to_vec()));
+        sink(ChildEvent::Stderr(b"-----BEGIN PRI".to_vec()));
+        sink(ChildEvent::Stdout(b"ing 1%".to_vec()));
+        sink(ChildEvent::Stderr(b"VATE KEY-----\n".to_vec()));
+        sink(ChildEvent::Close(ExitInfo::code(0)));
+        assert_eq!(
+            server.status().await.unwrap().log,
+            ["[redacted-token]", "loading 1%"]
         );
     }
 
