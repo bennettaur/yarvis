@@ -26,7 +26,7 @@ let file: WorkspaceFile = fileOf("src/a.ts", "const a = 1;\n", HASH_A);
 let filesByPath: Record<string, WorkspaceFile> = {};
 /** Served to reads that name a second worktree. */
 let worktreeFile: WorkspaceFile | null = null;
-let saved: { path: string; content: string; expectedHash: string }[] = [];
+let saved: { path: string; content: string; expectedHash: string; worktree?: string }[] = [];
 /** Set to have the next save be refused the way a concurrent write is. */
 let conflictOnSave = false;
 let loadError: string | null = null;
@@ -48,9 +48,10 @@ stubWorkspacesApi({
     path: string,
     content: string,
     expectedHash: string,
+    worktree?: string,
   ) => {
     if (conflictOnSave) throw new FileConflictError("changed on disk");
-    saved.push({ path, content, expectedHash });
+    saved.push({ path, content, expectedHash, worktree });
     return { hash: HASH_B, size: content.length };
   },
 });
@@ -279,7 +280,9 @@ describe("WorkspaceFileEditor", () => {
     button(host, "Overwrite with mine")?.click();
     await waitFor(() => saved.length === 1, "the save");
 
-    expect(saved[0]?.expectedHash).toBe(HASH_B);
+    expect(saved).toEqual([
+      { path: "src/a.ts", content: "MINE\n", expectedHash: HASH_B, worktree: "/ws/second" },
+    ]);
   });
 
   it("keeps a save from running twice against the same base hash", async () => {
