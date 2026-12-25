@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { GITHUB_ISSUES_PREFIX } from "../lib/issues/cacheKeys";
 import {
   type CreateRepoInput,
@@ -57,6 +57,10 @@ interface Draft {
   /** As typed; "" keeps the file until archive. */
   envTtlMinutes: string;
   requireSignedApproval: boolean;
+  /** The setting when this form opened, or as this form last saved it. A save
+   *  compares against it, so an old form can't undo a change made elsewhere.
+   *  Null after a failed change, which the server may still have made. */
+  signedApprovalBefore: boolean | null;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -87,6 +91,7 @@ function blankDraft(): Draft {
     envPath: "",
     envTtlMinutes: "",
     requireSignedApproval: false,
+    signedApprovalBefore: false,
   };
 }
 
@@ -113,6 +118,7 @@ function draftFromRepo(r: Repo): Draft {
     envPath: r.envPath ?? "",
     envTtlMinutes: r.envTtlMinutes?.toString() ?? "",
     requireSignedApproval: r.requireSignedApproval ?? false,
+    signedApprovalBefore: r.requireSignedApproval ?? false,
   };
 }
 
@@ -160,6 +166,10 @@ export default function ReposSection() {
   const [editingId, setEditingId] = useState<string | "new" | null>(null);
   const [draft, setDraft] = useState<Draft>(blankDraft);
   const [error, setError] = useState<string | null>(null);
+  // One save at a time, with the form held still. A second one would compare
+  // against a signed approval setting the first is still changing.
+  const [saving, setSaving] = useState(false);
+  const savingNow = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -190,6 +200,9 @@ export default function ReposSection() {
   }, []);
 
   const saveDraft = useCallback(async () => {
+    if (savingNow.current) return;
+    savingNow.current = true;
+    setSaving(true);
     try {
       if (!draft.cloneUrl.trim()) {
         setError("A clone URL is required.");
@@ -227,14 +240,21 @@ export default function ReposSection() {
         // Only a repo on the app identity can require signatures.
         const requireSignedApproval = draft.githubIdentity === "app" && draft.requireSignedApproval;
         const saved = repos.find((r) => r.id === id);
-        const signingChanged = (saved?.requireSignedApproval ?? false) !== requireSignedApproval;
+        const signingChanged = draft.signedApprovalBefore !== requireSignedApproval;
         // The server refuses these two changes while signatures are required.
         // Otherwise the requirement changes last, so a failed save keeps it.
         const offFirst =
           signingChanged &&
           !requireSignedApproval &&
           (draft.githubIdentity !== "app" || payload.cloneUrl !== saved?.cloneUrl);
-        if (offFirst) await setRequireSignedApproval(id, false);
+        const changeSigning = async () => {
+          const setBefore = (signedApprovalBefore: boolean | null) =>
+            setDraft((d) => (d.id === id ? { ...d, signedApprovalBefore } : d));
+          setBefore(null);
+          await setRequireSignedApproval(id, requireSignedApproval);
+          setBefore(requireSignedApproval);
+        };
+        if (offFirst) await changeSigning();
         await updateRepo(id, {
           ...payload,
           githubIdentity: draft.githubIdentity,
@@ -242,9 +262,7 @@ export default function ReposSection() {
           containerBuilds: draft.containerBuilds,
           protectedPaths: draft.protectedPaths.split("\n"),
         });
-        if (signingChanged && !offFirst) {
-          await setRequireSignedApproval(id, requireSignedApproval);
-        }
+        if (signingChanged && !offFirst) await changeSigning();
       } else {
         await createRepo(payload);
       }
@@ -258,10 +276,13 @@ export default function ReposSection() {
       setEditingId(null);
       setDraft(blankDraft());
     } catch (e) {
-      // Part of the save may have gone through, and the next one compares
-      // against this list.
+      // Part of the save may have gone through, and the next one compares its
+      // clone URL against this list.
       await refresh();
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      savingNow.current = false;
+      setSaving(false);
     }
   }, [draft, refresh, repos]);
 
@@ -303,30 +324,32 @@ export default function ReposSection() {
 
       {error && <p className="mb-3 text-sm text-red-400">{error}</p>}
 
-      {isEditing && (
-        <DraftEditor
-          draft={draft}
-          setDraft={setDraft}
-          onSave={() => void saveDraft()}
-          onCancel={cancelEdit}
-        />
-      )}
+      <fieldset disabled={saving} className="min-w-0">
+        {isEditing && (
+          <DraftEditor
+            draft={draft}
+            setDraft={setDraft}
+            onSave={() => void saveDraft()}
+            onCancel={cancelEdit}
+          />
+        )}
 
-      <div className="space-y-3">
-        {repos.length === 0 && !isEditing && (
-          <p className="text-xs text-zinc-500">No repositories registered.</p>
-        )}
-        {repos.map((r) =>
-          editingId === r.id ? null : (
-            <RepoCard
-              key={r.id}
-              repo={r}
-              onEdit={() => beginEdit(r)}
-              onDelete={() => void remove(r.id)}
-            />
-          ),
-        )}
-      </div>
+        <div className="space-y-3">
+          {repos.length === 0 && !isEditing && (
+            <p className="text-xs text-zinc-500">No repositories registered.</p>
+          )}
+          {repos.map((r) =>
+            editingId === r.id ? null : (
+              <RepoCard
+                key={r.id}
+                repo={r}
+                onEdit={() => beginEdit(r)}
+                onDelete={() => void remove(r.id)}
+              />
+            ),
+          )}
+        </div>
+      </fieldset>
     </section>
   );
 }
@@ -510,7 +533,7 @@ function DraftEditor({
             </select>
             <span className="mt-1 block normal-case tracking-normal text-zinc-500">
               A factory build on this repo never runs less isolated than this, whatever its line
-              says. Only the host builder exists so far.
+              says. Container builders can't be picked yet.
             </span>
           </Labeled>
         )}

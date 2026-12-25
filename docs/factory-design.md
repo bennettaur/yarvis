@@ -120,8 +120,7 @@ lists what carries over and what doesn't.
 | **Checker session** | A session that starts fresh and sees only what it checks, so it can't be talked into agreeing with the work. Slack-intake calls these goldfish. | Headless run or fresh workspace session |
 | **Request** | Something waiting on a person: a run gate, a question, an escalation. | New table, raised into the bell |
 | **Run gate** | A point where a run waits for approval of its plan: A (criteria), B (tickets and checks), C (sign-off after all tickets merge). | Requests |
-| **Repo gate** | A rule a PR must meet before merge, such as `ci_green`. | `repos.gates` |
-| **Conductor turn** | A short LLM turn on the line's orchestrator model, scoped to one run, that makes a judgement call and returns a decision. | Hidden chat, like a heads-down pass |
+| **Conductor turn** (dropped) | A short LLM turn on the line's orchestrator model, scoped to one run, that makes a judgement call and returns a decision. | Hidden chat, like a heads-down pass |
 | **Retro** | A checker run at the end of a run that reviews what needed correcting and proposes playbook or skill changes. | Headless run |
 
 ## Shaping
@@ -278,7 +277,7 @@ You can export it as markdown.
   gate C (sign-off once everything merges) and merging, you pick **check in**
   (`ask`) or **automatic** (`auto`), starting from the line's settings. An
   automatic gate still goes through its checks: breakdown review, PR review,
-  CI and the repo's gates. Repo gates and protected paths can't be turned off
+  CI and GitHub's branch rules. Protected paths can't be turned off
   here, as a line can't turn them off, and on yarvis merging is always a
   check-in (see [GitHub identity and merging](#github-identity-and-merging)).
 
@@ -410,9 +409,12 @@ one can't skip a gate.
 [Sessions and workspaces](#sessions-and-workspaces)). It reports its result
 through factory tools on Yarvis's MCP endpoint.
 
-**Conductor turns make judgement calls.** When the engine hits something code
-can't decide, it queues a conductor turn on the line's orchestrator model.
-Examples:
+**Conductor turns were dropped.** The engine reminds a session that goes quiet
+and then asks you, which has been enough, and a model judging stuck runs is one
+more thing that can go wrong. With them go the orchestrator model's turn
+limits. The rest of this section, and other mentions of conductor turns, record
+the original idea: when the engine hits something code can't decide, it queues
+a conductor turn on the line's orchestrator model. Examples:
 
 - A session went idle without reporting.
 - A failure needs reading.
@@ -606,21 +608,13 @@ a repo whose staging and production deploys differ says so in it.
 
 ### Repo gates
 
-`reviewBeforeMerge` today is text that a pass judges. The factory needs checks
-that code can run, so a repo also gets a list of **repo gates**:
-
-| Gate | Checked by |
-| --- | --- |
-| `ci_green` | code, from the PR's checks |
-| `human_pr_approval` | code: an approval on the head commit from a maintainer who is a person, isn't a bot and isn't the PR's own author identity (bot approvals don't count; on `app` repos, only approvals the engine submitted from your tap count) |
-| `verify_verdict` (with the highest verdict allowed, such as `agent`) | code, from the report the engine's own review run stored |
-| `env_check_passed` | code records the environment checker's claim; see above |
-| `chat_approval` | code, from a request you answered in the app |
-| `staging_test_passed` | the ship stream's stage result |
-| `custom` (text) | a conductor turn. It can block or escalate, but on a line that merges without you it can't pass a PR on its own. |
-
-A line can add repo gates but never remove one. When a repo has gates, the ship
-stream's merge stage checks them instead of only judging `reviewBeforeMerge`.
+Dropped. A list of gates per repo would mostly repeat what already holds a PR
+back: GitHub's branch rules cover CI and human approval, the factory's own
+review covers verification, and protected paths cover changes a person has to
+see. A `custom` gate judged by a model would also be the least dependable of
+the lot. A line with `merge: auto` merges once the reviewer passed the PR
+without needing a person, a check passed, none failed, and GitHub reports
+every branch rule met.
 
 ### Protected paths
 
@@ -635,7 +629,7 @@ path is a file or folder from the repo's root, with no wildcards. See
 **Export factory config** writes one file with:
 
 - your lines and factory settings;
-- the playbooks, repo gates and protected paths of the repos you pick.
+- the playbooks and protected paths of the repos you pick.
 
 Harnesses and MCP servers are referenced by name. Secrets stored in the secret
 store are left out. Playbook text is scanned for anything shaped like a
@@ -649,7 +643,7 @@ personal machine is your call to make.
   proposals do.
 - Each change that loosens something needs its own confirmation:
   - a line moving from `merge: ask` to `auto`;
-  - a run gate or repo gate removed or set to `auto`;
+  - a run gate removed or set to `auto`;
   - a feeder author added;
   - a protected path removed;
   - a new harness named.
@@ -684,7 +678,7 @@ them.
   checkerHarness: claude     # environment check harness id
   orchestrator: { provider: "custom:qwen", model: "<local model id>" }
   tracker: github            # overrides the repo's tracker; none = internal only
-  merge: ask                 # ask: you approve; auto: merges once repo gates pass
+  merge: ask                 # ask: you approve; auto: merges once its review and CI pass
   maxFixRounds: 2
   inFlight: { limit: 1, mode: hold }   # mode: warn | hold
   feeder:                    # optional; keeps the queue topped up
@@ -703,7 +697,6 @@ default harness and limits. You can't edit it, but you can copy it into a line
 of your own.
 
 `auto` run gates still go through their reviews. They just don't wait for you.
-A line can't turn off a repo gate such as `human_pr_approval`.
 
 The harnesses a line names must be ones you ticked **The assistant may start
 this harness** for. The core already refuses others.
@@ -972,7 +965,7 @@ These are EcoVadis repos worked on from the personal Yarvis.
 - `tracker: azure-boards` with an area path: a parent item per run, a child per
   ticket, each PR linked.
 - PR tail: an ADO repo, so ship streams need ADO support (see
-  [Build order](#build-order)). `human_pr_approval` is a repo gate.
+  [Build order](#build-order)). Your approval is always needed.
 
 ### Wealthsimple, work environment
 
@@ -1016,8 +1009,8 @@ hardening the verify gate.
 **The yarvis bot opens PRs, and you approve them.** On the yarvis repo, the
 existing yarvis bot GitHub App becomes the factory's identity. Factory PRs are
 authored by the bot. You are a different account, so GitHub lets you approve
-them, and that approval is the `human_pr_approval` repo gate. After your
-approval, CI and the other repo gates, the engine merges through the app. No
+them, and that approval is always needed. After your
+approval and CI, the engine merges through the app. No
 model can produce the thing that allows a merge.
 
 This replaces `verify.yml`'s approve-and-auto-merge flow (see
@@ -1169,8 +1162,8 @@ Two options I didn't pick:
 - `user` (the default): sessions use your `gh` login, as every workspace
   session does today. This is the only option where the app can't be
   installed, such as the work org. The factory can't be a PR author separate
-  from you, so `human_pr_approval` has to come from another maintainer.
-  `merge: auto` isn't offered.
+  from you, so an approval GitHub requires has to come from another maintainer.
+  `merge: auto` merges with your login, within GitHub's branch rules.
 - `app`: the engine opens PRs and pushes as the app. In practice this means the
   yarvis repo. Main's ruleset requires a review and the bot can't approve its
   own PR, so `merge: ask` is the only option here too, until credential hiding
@@ -2090,7 +2083,7 @@ requests mid-run and bug triage. The last two are in phase 4.
 - **Ship streams:** let the engine open one (today only you can). Add an Azure DevOps merge check, which is
   GitHub-only today.
 - **Work streams:** a `factory` kind whose status only the engine writes.
-- **Repo settings:** the new playbook keys, repo gates and protected paths.
+- **Repo settings:** the new playbook keys and protected paths.
 - **Workspace list:** group by run.
 - **Azure Boards client:** write parent/child relations and PR artifact links.
   It writes fields and comments only today.
@@ -2103,7 +2096,6 @@ requests mid-run and bug triage. The last two are in phase 4.
 
 - the factory engine;
 - the queue, lines and feeders;
-- conductor turns;
 - the factory tables;
 - the Factory page;
 - the factory skills;
@@ -2133,7 +2125,7 @@ Each phase is usable on its own.
    - The builder in a ticket workspace.
    - The factory MCP tools, with role scoping and no memory writes.
    - The verification report as PR review, then hand-off to a ship stream.
-   - A missing report escalates to you (conductor turns come in phase 3).
+   - A missing report escalates to you (conductor turns were dropped).
    - A basic Factory page with the queue and board, and assistant tools to
      enqueue, reorder and read status.
 
@@ -2168,10 +2160,9 @@ Each phase is usable on its own.
      writes.
    - Group workspaces by run.
 4. **Environments and reviews.**
-   - The new playbook keys, repo gates and protected paths for other repos.
+   - The new playbook keys and protected paths for other repos.
    - The environment checker, with its own worktree, evidence and captures.
    - ADO support in ship streams, and factory-wide review instructions.
-   - Conductor turns and orchestrator turn limits.
    - The ranked "on you" list.
 5. **Learning and portability.**
    - Change requests mid-run and bug reports against a run.

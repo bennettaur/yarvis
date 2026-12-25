@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
+import { localDay } from "../lib/localDay";
 import { requestNewWorkspace } from "../lib/nav";
 import { useCachedResource } from "../lib/resourceCache";
 import {
@@ -72,13 +73,9 @@ function useOwnerTasks(owner: TaskOwner, shown: boolean) {
   };
 }
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 /** Friendly date label for a task's target date, relative to today. */
 function describeDate(target: string): string {
-  const today = todayIso();
+  const today = localDay();
   if (target === today) return "Today";
   const t = new Date(`${target}T00:00:00`);
   const now = new Date(`${today}T00:00:00`);
@@ -92,7 +89,7 @@ function describeDate(target: string): string {
 
 function isOverdue(target: string | null): boolean {
   if (!target) return false;
-  return target < todayIso();
+  return target < localDay();
 }
 
 export interface TaskGroups {
@@ -244,7 +241,7 @@ function TaskRow({
           className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
             overdue
               ? "bg-red-900/40 text-red-200"
-              : task.targetDate === todayIso()
+              : task.targetDate === localDay()
                 ? "bg-indigo-900/40 text-indigo-200"
                 : "bg-zinc-800 text-zinc-400"
           }`}
@@ -385,7 +382,7 @@ export default function TasksPanel() {
     await createTask({
       title: trimmed,
       scope,
-      targetDate: scope === "daily" ? todayIso() : null,
+      targetDate: scope === "daily" ? localDay() : null,
     });
     setTitle("");
     await refresh();
@@ -404,7 +401,7 @@ export default function TasksPanel() {
   }, [refresh]);
 
   const { overdue, today, upcoming, weekly, fromAgents } = useMemo(
-    () => groupTasks(mine.open, todayIso()),
+    () => groupTasks(mine.open, localDay()),
     [mine.open],
   );
   const done = useMemo(
