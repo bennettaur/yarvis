@@ -331,6 +331,8 @@ let allowedToolsAnswer: unknown[] = [{ id: "mcp:slack:read_channel", name: "read
 let safeHead: string | null = "abc1234def";
 /** Why marking safe to ship is refused; null lets it through. */
 let markError: string | null = null;
+/** What a safe-to-ship request, named as "METHOD path", waits for before it answers. */
+const shipGates = new Map<string, Promise<void>>();
 
 let conversationAnswer: unknown = CONVERSATION;
 /** Paths the page read, in order. */
@@ -386,6 +388,7 @@ stubSidecarApi({
       if (path === "/api/heads-down/messages" && messageError) {
         return json({ error: messageError }, 400);
       }
+      await shipGates.get(`${method} ${path}`);
       if (method === "POST" && path.endsWith("/safe-to-ship") && markError) {
         return json({ error: markError }, 409);
       }
@@ -409,6 +412,7 @@ stubSidecarApi({
     if (path === "/api/heads-down/questions") return json(questionsAnswer);
     if (path === "/api/work-streams") return json(streamsAnswer);
     if (path.endsWith("/safe-to-ship")) {
+      await shipGates.get(`GET ${path}`);
       return safeHead ? json({ headSha: safeHead }) : json({ error: "couldn't read the PR" }, 400);
     }
     if (path === "/api/workspaces") return json([{ id: WORKSPACE_ID, name: "Billing invoices" }]);
@@ -470,6 +474,7 @@ afterEach(() => {
   allowedToolsAnswer = [{ id: "mcp:slack:read_channel", name: "read_channel" }];
   safeHead = "abc1234def";
   markError = null;
+  shipGates.clear();
   reads.length = 0;
   conversationAnswer = CONVERSATION;
   streamsAnswer = [STREAM, WATCH];
@@ -1403,7 +1408,7 @@ describe("HeadsDownPanel pausing", () => {
     const host = await mount();
     await waitForText(host, "acme/api#13");
     for (const button of host.querySelectorAll<HTMLButtonElement>(
-      'button[aria-label^="Mark Ship"]',
+      'button[aria-label*="safe to ship"]',
     )) {
       button.click();
     }
@@ -1413,6 +1418,40 @@ describe("HeadsDownPanel pausing", () => {
       "the second PR's confirm step",
     );
     expect(dialogs()).toHaveLength(1);
+  });
+
+  it("keeps another PR's confirm step open when an earlier mark finishes", async () => {
+    streamsAnswer = [
+      { ...STREAM, ship: SHIP },
+      { ...STREAM, id: "s2", title: "Ship the search PR", ship: { ...SHIP, number: 13 } },
+    ];
+    markError = "The PR has a newer commit";
+    const readSecond = Promise.withResolvers<void>();
+    const markFirst = Promise.withResolvers<void>();
+    shipGates.set("GET /api/work-streams/s2/safe-to-ship", readSecond.promise);
+    shipGates.set("POST /api/work-streams/s1/safe-to-ship", markFirst.promise);
+    const host = await mount();
+    await waitForText(host, "acme/api#13");
+    const [first, second] = host.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label*="safe to ship"]',
+    );
+    first?.click();
+    second?.click();
+    const confirm = buttonNamed(await markDialog(host), "Mark safe to ship");
+    await waitFor(
+      () => !confirm.disabled,
+      "the confirm button to arm",
+      AUTO_OPEN_ARMING_MS + 5_000,
+    );
+    confirm.click();
+    await waitForWrite("POST", "/api/work-streams/s1/safe-to-ship");
+    readSecond.resolve();
+    const dialog = () => host.querySelector('[role="alertdialog"]')?.textContent ?? "";
+    await waitFor(() => dialog().includes("acme/api#13"), "the second PR's confirm step");
+    markFirst.resolve();
+    await waitForText(host, "The PR has a newer commit");
+    await waitFor(() => first?.disabled === false, "the first card to finish");
+    expect(dialog()).toContain("acme/api#13");
   });
 
   it("asks nothing when the PR's head can't be read", async () => {
@@ -1428,7 +1467,8 @@ describe("HeadsDownPanel pausing", () => {
 
   it("links a commit only when the sha is hex", () => {
     expect(prCommitUrl(SHIP.url, "abc1234def")).toBe(`${SHIP.url}/commits/abc1234def`);
-    expect(prCommitUrl(SHIP.url, "../../evil")).toBeNull();
+    expect(prCommitUrl(SHIP.url, "../abc")).toBeNull();
+    expect(prCommitUrl(SHIP.url, "abc/../evil")).toBeNull();
     expect(prCommitUrl(SHIP.url, "")).toBeNull();
   });
 
