@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::io::BufRead;
 use std::ops::ControlFlow;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
 use super::line::{Block, Content, Line};
@@ -95,6 +95,85 @@ fn trim_owned(s: String) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// How full a session's context was at its last reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextUse {
+    pub model: String,
+    /// The input tokens of the last request, cached ones included. `None` once
+    /// the session has been compacted, until its next reply.
+    pub tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct UsageLine {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    subtype: Option<String>,
+    #[serde(rename = "isSidechain", default)]
+    is_sidechain: bool,
+    #[serde(default)]
+    message: Option<UsageMessage>,
+}
+
+#[derive(Deserialize)]
+struct UsageMessage {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    usage: Option<Usage>,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    input_tokens: u64,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
+}
+
+/// Past any real model's window, so a corrupt count is dropped, not shown.
+pub const MAX_CONTEXT_TOKENS: u64 = 100_000_000;
+
+/// The model Claude Code names on a message it wrote itself, such as an API error.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
+/// Finds the main thread's last reply, reading from the end.
+pub(super) fn parse_context_use(transcript: &[u8]) -> Option<ContextUse> {
+    let mut compacted = false;
+    for line in transcript.rsplit(|b| *b == b'\n') {
+        let Ok(line) = serde_json::from_slice::<UsageLine>(line) else {
+            continue;
+        };
+        if line.kind == "system" && line.subtype.as_deref() == Some("compact_boundary") {
+            compacted = true;
+        }
+        if line.kind != "assistant" || line.is_sidechain {
+            continue;
+        }
+        let Some(UsageMessage {
+            model: Some(model),
+            usage: Some(usage),
+        }) = line.message
+        else {
+            continue;
+        };
+        if model == SYNTHETIC_MODEL {
+            continue;
+        }
+        let tokens = usage
+            .input_tokens
+            .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0))
+            .saturating_add(usage.cache_read_input_tokens.unwrap_or(0));
+        return Some(ContextUse {
+            model,
+            tokens: (!compacted && tokens <= MAX_CONTEXT_TOKENS).then_some(tokens),
+        });
+    }
+    None
 }
 
 /// Calls `f` with each line that parses as JSON, in order, until it breaks.
@@ -944,5 +1023,55 @@ mod tests {
                     .is_empty()
             );
         }
+    }
+
+    fn reply(model: &str, tokens: u64, sidechain: bool) -> Value {
+        json!({
+            "type": "assistant", "isSidechain": sidechain,
+            "message": { "model": model, "content": [], "usage": {
+                "input_tokens": tokens, "cache_creation_input_tokens": 20,
+                "cache_read_input_tokens": 300, "output_tokens": 9_000,
+            } },
+        })
+    }
+
+    fn context_use(values: &[Value]) -> Option<(String, Option<u64>)> {
+        parse_context_use(lines(values).as_bytes()).map(|c| (c.model, c.tokens))
+    }
+
+    #[test]
+    fn context_use_is_the_main_threads_last_reply() {
+        assert_eq!(context_use(&[json!({ "type": "user" })]), None);
+        assert_eq!(
+            context_use(&[
+                reply("old", 1, false),
+                reply("claude-opus-5-5", 4, false),
+                reply("claude-haiku-4-5", 7, true),
+                reply("<synthetic>", 0, false),
+                json!({ "type": "user", "message": { "role": "user", "content": "hi" } }),
+            ]),
+            Some(("claude-opus-5-5".into(), Some(324)))
+        );
+    }
+
+    #[test]
+    fn context_use_is_unknown_between_a_compaction_and_the_next_reply() {
+        let boundary = json!({ "type": "system", "subtype": "compact_boundary" });
+        assert_eq!(
+            context_use(&[reply("m", 4, false), boundary.clone()]),
+            Some(("m".into(), None))
+        );
+        assert_eq!(
+            context_use(&[reply("m", 4, false), boundary, reply("m", 1, false)]),
+            Some(("m".into(), Some(321)))
+        );
+    }
+
+    #[test]
+    fn context_use_drops_a_count_no_model_could_hold() {
+        assert_eq!(
+            context_use(&[reply("m", u64::MAX, false)]),
+            Some(("m".into(), None))
+        );
     }
 }

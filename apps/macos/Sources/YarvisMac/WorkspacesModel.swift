@@ -13,6 +13,8 @@ final class WorkspacesModel {
     /// Which workspaces' agents are working or blocked. A failed read keeps
     /// the last answer: the indicator is a glance, not worth an error.
     var agentActivity: [String: WorkspaceAgentActivity] = [:]
+    /// The selected workspace's running sessions, kept the same way.
+    private(set) var liveSessions: [LiveSession] = []
     var selectedId: String? {
         didSet {
             serverDefaults.set(selectedId, Self.selectedKey)
@@ -20,6 +22,8 @@ final class WorkspacesModel {
                 newWorkspace?.stop()
                 newWorkspace = nil
                 mountDetail()
+                liveSessions = []
+                Task { await refreshLiveSessions() }
             }
         }
     }
@@ -152,6 +156,7 @@ final class WorkspacesModel {
     func appeared() {
         Task { await refresh(background: true) }
         Task { await refreshAgentActivity() }
+        Task { await refreshLiveSessions() }
         detail?.appeared()
     }
 
@@ -219,7 +224,10 @@ final class WorkspacesModel {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 guard let self, !Task.isCancelled else { return }
-                if self.pageVisible { await self.refreshAgentActivity() }
+                if self.pageVisible {
+                    await self.refreshAgentActivity()
+                    await self.refreshLiveSessions()
+                }
             }
         }
     }
@@ -227,6 +235,12 @@ final class WorkspacesModel {
     private func refreshAgentActivity() async {
         guard let fresh = try? await client.workspaceAgentActivity() else { return }
         if fresh != agentActivity { agentActivity = fresh }
+    }
+
+    private func refreshLiveSessions() async {
+        guard let id = selectedId, let fresh = try? await client.liveSessions(workspaceId: id),
+              id == selectedId else { return }
+        if fresh != liveSessions { liveSessions = fresh }
     }
 
     /// A selected id missing from the list may be brand new (a workspace an

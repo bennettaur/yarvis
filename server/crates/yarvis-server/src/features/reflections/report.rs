@@ -223,12 +223,14 @@ pub struct SavedReflection {
 }
 
 /// Stores the report as an artifact and raises the one attention item that
-/// links to it. Saving twice in a week updates the same item.
+/// links to it. Saving twice in a week updates the same item. `from_browser`
+/// says the writer had read the user's signed-in browser.
 pub async fn save_reflection(
     state: &AppState,
     kind: ReflectionKind,
     report: &ReflectionReport,
     now: DateTime<Utc>,
+    from_browser: bool,
 ) -> Result<SavedReflection, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let hub = &state.artifacts;
@@ -249,6 +251,7 @@ pub async fn save_reflection(
             content: Some(content.clone()),
             writer: ArtifactWriter::HeadsDown,
             untrusted: true,
+            from_browser,
             ..ArtifactPatch::default()
         };
         artifact = update_artifact(db, hub, existing.id, patch)
@@ -261,6 +264,7 @@ pub async fn save_reflection(
             let input = NewArtifact {
                 writer: ArtifactWriter::HeadsDown,
                 untrusted: true,
+                from_browser,
                 ..NewArtifact::markdown(title.clone(), Some(content))
             };
             create_artifact(db, hub, input)

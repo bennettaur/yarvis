@@ -68,7 +68,10 @@ async function fakeSidecar(path: string, init: RequestInit = {}): Promise<Respon
   if (/^\/api\/voice\/voices\/[^/]+\/clip$/.test(path) && method === "GET") {
     return new Response(CLIP_BYTES, { headers: { "content-type": "audio/wav" } });
   }
-  if (path === "/api/voice/server") return json(server);
+  if (path === "/api/voice/server") {
+    if (method === "PATCH") server = { ...server, ...body };
+    return json(server);
+  }
   if (path === "/api/voice/server/models") return json(models);
   if (path === "/api/voice/server/stop") {
     server = stoppedServer();
@@ -106,6 +109,8 @@ function stoppedServer(): SpeechServerStatus {
     baseUrl: "http://127.0.0.1:8000/v1",
     log: [],
     error: null,
+    autoStart: false,
+    notice: null,
   };
 }
 
@@ -437,6 +442,11 @@ describe("Speech server section", () => {
     expect(await serverReadsOver(POLL_WINDOW_MS)).toBeGreaterThan(0);
   });
 
+  it("polls a running server that restarts after a crash", async () => {
+    server = { ...stoppedServer(), state: "running", autoStart: true };
+    expect(await serverReadsOver(POLL_WINDOW_MS)).toBeGreaterThan(0);
+  });
+
   it("doesn't poll a server that isn't changing", async () => {
     expect(await serverReadsOver(POLL_WINDOW_MS)).toBe(0);
   });
@@ -499,6 +509,22 @@ describe("Speech server section", () => {
     expect(host.textContent).toContain("Running (started elsewhere)");
     expect(button(host, "Use for voice").disabled).toBe(false);
     expect(() => button(host, "Stop")).toThrow();
+  });
+
+  it("turns on automatic start, and shows why the server didn't start", async () => {
+    server = { ...stoppedServer(), notice: "Not started automatically: no model." };
+    const host = await mountServer();
+    expect(host.textContent).toContain("Not started automatically: no model.");
+    const box = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    box.click();
+    await waitFor(() => server.autoStart, "the setting to save");
+    expect(requests).toContainEqual({
+      method: "PATCH",
+      path: "/api/voice/server",
+      body: { autoStart: true },
+    });
+    await waitFor(() => box.checked && !box.disabled, "the box to show it");
   });
 
   it("won't use a port another program answers on", async () => {

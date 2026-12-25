@@ -12,7 +12,6 @@ import {
   type VerificationEffort,
   type VerificationModel,
 } from "../../../lib/pr/models";
-import { refKey } from "../../../lib/pr/ref";
 import type { PrRef, SeenCommits } from "../../../lib/pr/types";
 import { invalidate } from "../../../lib/resourceCache";
 import { assessReview } from "../../../lib/reviewWorkspaces/decision";
@@ -34,10 +33,11 @@ import {
 import { BUILTIN_HARNESS_ID } from "../../../lib/settings";
 import { openExternal } from "../../../lib/url";
 import { createReviewComment } from "../../../lib/workspaceReview";
-import { findWorkspaceForPr, type WorkspaceForPr } from "../../../lib/workspaces";
+import type { WorkspaceForPr } from "../../../lib/workspaces";
 import { Loader } from "../../ai-elements/loader";
 import CopyButton from "../../CopyButton";
 import LoadingIndicator from "../../LoadingIndicator";
+import { useLinkedWorkspace } from "../useLinkedWorkspace";
 import DecisionPanel from "./DecisionPanel";
 import type { FeedbackController, FindingPoster, ReportActions } from "./ReportItemActions";
 import {
@@ -56,23 +56,6 @@ import { FileNotices, fileNotices } from "./SizeNotices";
 import type { TabContext } from "./types";
 import { reviewInsightsKey } from "./useReviewInsights";
 import VerificationReportView, { Location, type OpenLocation } from "./VerificationReportView";
-
-/** The Yarvis workspace the PR was raised from, if any: where its findings can go as local comments. */
-function useLinkedWorkspace(prRef: PrRef): WorkspaceForPr | null {
-  const [workspace, setWorkspace] = useState<WorkspaceForPr | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on ref identity, not the unstable ref object
-  useEffect(() => {
-    let live = true;
-    setWorkspace(null);
-    findWorkspaceForPr(prRef)
-      .then((w) => live && setWorkspace(w))
-      .catch(() => live && setWorkspace(null));
-    return () => {
-      live = false;
-    };
-  }, [refKey(prRef)]);
-  return workspace;
-}
 
 /**
  * Sends a finding the reviewer chose: to the PR as a line comment, or into the
@@ -187,6 +170,24 @@ export function resultVerdict(
       return report.flow.mermaid
         ? { text: "Drawn", tone: "muted" }
         : { text: "Not drawn", tone: "muted" };
+    case "secondOpinion": {
+      const second = report.secondOpinion;
+      if (!second) return null;
+      const { findings, tally } = second;
+      const unsettled = tally.unsure + second.unjudged;
+      const parts = [
+        tally.disagree > 0 && `disagrees with ${tally.disagree}`,
+        findings.length > 0 && `found ${findings.length} more`,
+      ].filter(Boolean);
+      if (parts.length === 0) {
+        // An answer that settled nothing isn't a clean result.
+        return unsettled > 0
+          ? { text: `${unsettled} unsettled`, tone: "warn" }
+          : { text: "Nothing to add", tone: "good" };
+      }
+      const high = findings.some((f) => f.severity === "high");
+      return { text: parts.join(", "), tone: high ? "bad" : "warn" };
+    }
     default: {
       const check = report[section];
       if (!check) return null;
@@ -705,7 +706,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
             {harnesses.length > 1 && (
               <select
                 aria-label="Harness for the checks you run"
-                title="Run the checks you start with another Claude Code, OpenCode or Pi harness than the one set in Settings"
+                title="Run the checks you start with another Claude Code, OpenCode or Pi harness than the one set in Settings. The second opinion keeps its own."
                 value={runHarness}
                 onChange={(e) => setRunHarness(e.target.value)}
                 className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
@@ -726,7 +727,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
             )}
             <select
               aria-label="Model for the checks you run"
-              title="Run the checks you start on one model instead of each check's own, set in Settings"
+              title="Run the checks you start on one model instead of each check's own, set in Settings. The second opinion keeps its own."
               value={runChoice.model ?? ""}
               onChange={(e) =>
                 setRunChoice((prev) => ({
@@ -745,7 +746,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
             </select>
             <select
               aria-label="Effort for the checks you run"
-              title="Run the checks you start at one effort instead of each check's own, set in Settings"
+              title="Run the checks you start at one effort instead of each check's own, set in Settings. The second opinion keeps its own."
               value={runChoice.effort ?? ""}
               onChange={(e) =>
                 setRunChoice((prev) => ({

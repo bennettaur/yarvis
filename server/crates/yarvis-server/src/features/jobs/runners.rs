@@ -90,6 +90,7 @@ fn default_agent_definition(state: &AppState) -> SpecialistDefinition {
         complexity_tier: None,
         effort: None,
         max_steps: DEFAULT_AGENT_MAX_STEPS,
+        max_minutes: super::agent_jobs::RUN_TIMEOUT.as_secs() / 60,
         enabled: true,
         source: SpecialistSource::Builtin,
         path: String::new(),
@@ -116,8 +117,12 @@ async fn run_yarvis_job(input: AgentJobRunInput) -> Result<String, String> {
     };
     let mut request = RunSpecialist::new(definition.name.clone(), input.prompt);
     request.cancel = Some(input.cancel);
+    request.time_limit = Some(input.timeout);
     let run = run_specialist_definition(&input.state, &definition, request).await?;
-    Ok(run.text)
+    Ok(match run.research.and_then(|r| r.saved) {
+        Some(saved) => format!("Saved as [{}]({})\n\n{}", saved.title, saved.link, run.text),
+        None => run.text,
+    })
 }
 
 /// Ceiling on how much of a headless run's output is kept in memory.

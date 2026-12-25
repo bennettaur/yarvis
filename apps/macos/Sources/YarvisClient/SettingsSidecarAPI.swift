@@ -121,20 +121,104 @@ public struct ModelSelection: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// Off, recording what it would decide without acting, or acting on it.
+public enum DecisionMode: String, Codable, Sendable, CaseIterable {
+    case off, trial, on
+}
+
+/// The decisions the server keeps a record of.
+public enum RecordedDecision: String, Sendable, CaseIterable, Identifiable {
+    case attentionTriage = "attention-triage"
+    case memorySave = "memory-save"
+    case memoryReplace = "memory-replace"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .attentionTriage: "Notifications to keep quiet"
+        case .memorySave: "Facts to save"
+        case .memoryReplace: "Memories to replace"
+        }
+    }
+}
+
+public struct DecisionRecord: Decodable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var mode: String
+    /// Nil when the model gave no usable answer.
+    public var choice: String?
+    public var reason: String
+    public var acted: Bool
+    public var elapsedMs: Int
+    public var createdAt: String
+    public var subject: String?
+    public var detail: String?
+    /// What really happened, or nil when there is nothing to compare.
+    public var outcome: String?
+}
+
+public struct DecisionReport: Decodable, Sendable, Equatable {
+    public struct Tally: Decodable, Sendable, Hashable {
+        public var choice: String?
+        public var outcome: String?
+        public var count: Int
+    }
+
+    /// How often each answer went with each outcome, over every record kept.
+    public var tallies: [Tally]
+    /// The latest records, newest first.
+    public var records: [DecisionRecord]
+
+    /// A value this build doesn't know shows as it came.
+    public static func choiceLabel(_ choice: String?) -> String {
+        switch choice {
+        case nil: "No answer"
+        case "interrupt": "Notify"
+        case "quiet": "Keep quiet"
+        case "save": "Save"
+        case "skip": "Skip"
+        case "replace": "Replace"
+        case "keep": "Keep both"
+        case let other?: other
+        }
+    }
+
+    public static func outcomeLabel(_ outcome: String?) -> String {
+        switch outcome {
+        case nil: "nothing to compare"
+        case "waiting": "still waiting"
+        case "opened-soon": "read within 5 minutes"
+        case "opened-later": "read later"
+        case "settled": "settled without you"
+        case "saved": "the assistant saved a memory"
+        case "not-saved": "the assistant saved nothing"
+        case "corrected-later": "replaced later"
+        case "both-kept": "both kept"
+        case let other?: other
+        }
+    }
+}
+
 public struct DecisionModelConfig: Codable, Sendable, Equatable {
     public var model: ModelSelection?
     public var autoApproveTools: Bool
     public var autoApproveHeadsDown: Bool
     public var routeComplexity: Bool
     public var pickSpecialists: Bool
+    public var triageAttention: DecisionMode
+    public var decideMemory: DecisionMode
 
     public init(model: ModelSelection? = nil, autoApproveTools: Bool = false, autoApproveHeadsDown: Bool = false,
-                routeComplexity: Bool = false, pickSpecialists: Bool = false) {
+                routeComplexity: Bool = false, pickSpecialists: Bool = false,
+                triageAttention: DecisionMode = .off, decideMemory: DecisionMode = .off) {
         self.model = model
         self.autoApproveTools = autoApproveTools
         self.autoApproveHeadsDown = autoApproveHeadsDown
         self.routeComplexity = routeComplexity
         self.pickSpecialists = pickSpecialists
+        self.triageAttention = triageAttention
+        self.decideMemory = decideMemory
     }
 }
 
@@ -145,6 +229,8 @@ public enum DecisionModelPatch: Sendable, Equatable {
     case autoApproveHeadsDown(Bool)
     case routeComplexity(Bool)
     case pickSpecialists(Bool)
+    case triageAttention(DecisionMode)
+    case decideMemory(DecisionMode)
 
     var json: JSONValue {
         switch self {
@@ -154,6 +240,8 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .autoApproveHeadsDown(let on): return .object(["autoApproveHeadsDown": .bool(on)])
         case .routeComplexity(let on): return .object(["routeComplexity": .bool(on)])
         case .pickSpecialists(let on): return .object(["pickSpecialists": .bool(on)])
+        case .triageAttention(let mode): return .object(["triageAttention": .string(mode.rawValue)])
+        case .decideMemory(let mode): return .object(["decideMemory": .string(mode.rawValue)])
         }
     }
 
@@ -166,6 +254,8 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .autoApproveHeadsDown(let on): c.autoApproveHeadsDown = on
         case .routeComplexity(let on): c.routeComplexity = on
         case .pickSpecialists(let on): c.pickSpecialists = on
+        case .triageAttention(let mode): c.triageAttention = mode
+        case .decideMemory(let mode): c.decideMemory = mode
         }
         return c
     }
@@ -396,6 +486,10 @@ extension YarvisClient {
     public func saveDecisionModelConfig(_ patch: DecisionModelPatch) async throws -> DecisionModelConfig {
         try Self.decode(DecisionModelConfig.self,
                         await send("PATCH", Self.sidecar("/api/decision-model"), body: patch.json))
+    }
+
+    public func decisionReport(_ decision: RecordedDecision) async throws -> DecisionReport {
+        try await get(DecisionReport.self, Self.sidecar("/api/decision-records?decision=\(decision.rawValue)"))
     }
 
     public func tryDecision(_ trial: DecisionTrial) async throws -> DecisionTrialResult {

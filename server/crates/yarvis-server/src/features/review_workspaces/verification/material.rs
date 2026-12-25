@@ -9,7 +9,8 @@ use crate::features::pr::tickets::LinkedTickets;
 use crate::features::pr::types::{CheckItem, ReviewThread};
 use crate::features::review_workspaces::agent_context::{clip, plural_as};
 use crate::features::review_workspaces::patch_files::{
-    IndexOptions, PatchIndexEntry, READER_BUDGET_BYTES, group_file, patch_index, reading_groups,
+    IndexOptions, PatchIndexEntry, READER_BUDGET_BYTES, ReadingGroup, group_file, patch_index,
+    reading_groups,
 };
 
 use super::answer::MAX_MUST_READ_FLAGS;
@@ -86,8 +87,8 @@ pub struct VerificationMaterial {
     /// `index.md`.
     pub index_file: String,
     pub limits: ReportLimits,
-    /// How many reading groups the patches were split into: processes per grouped section.
-    pub groups: usize,
+    /// The groups the patches were split into, one process each per grouped section.
+    pub groups: Vec<ReadingGroup>,
     /// `groups/<n>.md`, in group order from 1.
     pub group_files: Vec<String>,
 }
@@ -335,12 +336,12 @@ pub fn build_verification_material(
             },
         ),
         limits,
-        groups: groups.len(),
         group_files: groups
             .iter()
             .enumerate()
             .map(|(i, g)| group_file(g, i + 1))
             .collect(),
+        groups,
     }
 }
 

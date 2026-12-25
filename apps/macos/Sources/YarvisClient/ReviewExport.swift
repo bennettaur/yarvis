@@ -145,10 +145,17 @@ private func alsoInSuffix(_ alsoIn: [String]?) -> String {
     return labels.isEmpty ? "" : " (also reported by \(labels))"
 }
 
+private func opinionLine(_ o: FindingOpinion?) -> String? {
+    o.map {
+        "\($0.label)\($0.sameModel == true ? " (same model as this check)" : "")\(locationSuffix($0.path, $0.line)): \($0.reason)"
+    }
+}
+
 private func findingList(_ findings: [VerificationFinding]) -> String {
     if findings.isEmpty { return "No findings." }
     return findings.map {
-        entry("[\($0.severity)] \($0.title)", locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn), [$0.detail])
+        entry("[\($0.severity)] \($0.title)", locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn),
+              [$0.detail, opinionLine($0.secondOpinion)])
     }
     .joined(separator: "\n")
 }
@@ -239,7 +246,10 @@ private func riskSection(_ risk: VerificationRisk?) -> String? {
     }
     if !risk.mitigations.isEmpty { parts.append("Mitigations:\n\n\(bullets(risk.mitigations))") }
     if !risk.concerns.isEmpty {
-        parts.append("Concerns:\n\n" + risk.concerns.map { entry($0.title, locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn), [$0.detail]) }
+        parts.append("Concerns:\n\n" + risk.concerns.map {
+            entry($0.title, locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn),
+                  [$0.detail, opinionLine($0.secondOpinion)])
+        }
             .joined(separator: "\n"))
     }
     return parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -252,6 +262,9 @@ private func checkSections(_ report: VerificationReport) -> [String] {
         let unrun = key == "repoVerify" ? (report.repoVerify?.commands ?? []).filter(\.hasNoResult) : []
         if !unrun.isEmpty {
             parts.append("Commands that didn't run:\n\n" + bullets(unrun.map { "\($0.argv.joined(separator: " ")): \($0.reason ?? "no reason given")" }))
+        }
+        if key == "secondOpinion", let second = report.secondOpinion {
+            parts.append(second.summary.map(line).joined(separator: "\n\n"))
         }
         let tripwires = key == "malice" ? report.malice?.tripwires ?? [] : []
         if !tripwires.isEmpty {

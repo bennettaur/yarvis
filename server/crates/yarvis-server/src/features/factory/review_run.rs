@@ -10,6 +10,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::steps::{StepKind, StepStatus};
+use super::store::FactoryRun;
 use crate::AppState;
 
 /// A review reads; it never writes, runs commands, delegates or reaches the
@@ -59,6 +60,14 @@ impl Review {
         match self {
             Self::Criteria => StepKind::CriteriaReview,
             Self::Pr => StepKind::PrReview,
+        }
+    }
+
+    /// The ticket a review step of this kind belongs to, on a run read for it.
+    fn ticket_of(self, run: &FactoryRun) -> Option<Uuid> {
+        match self {
+            Self::Criteria => None,
+            Self::Pr => Some(run.ticket.id),
         }
     }
 
@@ -169,18 +178,21 @@ pub async fn ended_run(
     })
 }
 
-/// The review step of `review`'s kind that is live for a run.
+/// The review step of `review`'s kind that is live for a run: its one criteria
+/// review, or the PR review of the ticket the run was read for.
 pub async fn live_review_step(
     conn: &mut PgConnection,
     review: Review,
-    run_id: Uuid,
+    run: &FactoryRun,
 ) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
         "SELECT id FROM factory_steps
-         WHERE run_id = $1 AND kind = $2 AND status IN ('running', 'waiting')",
+         WHERE run_id = $1 AND kind = $2 AND ticket_id IS NOT DISTINCT FROM $3
+           AND status IN ('running', 'waiting')",
     )
-    .bind(run_id)
+    .bind(run.id)
     .bind(review.step_kind().as_str())
+    .bind(review.ticket_of(run))
     .fetch_optional(conn)
     .await
 }
@@ -296,20 +308,23 @@ pub async fn end_review_step(conn: &mut PgConnection, step: EndedStep<'_>) -> sq
     Ok(())
 }
 
-/// For a run that ended: closes its attempts in flight and cancels their
-/// agent runs that are running here. One running in another instance finds
-/// the run ended when it settles.
-pub async fn cancel_attempts(state: &AppState, review: Review, run_id: Uuid) {
+/// For a run or ticket that ended: closes its attempts in flight and cancels
+/// their agent runs that are running here. One running in another instance
+/// finds it ended when it settles.
+pub async fn cancel_attempts(state: &AppState, review: Review, run: &FactoryRun) {
     let Ok(db) = state.db.pool() else {
         return;
     };
     let running: Vec<Option<Uuid>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "UPDATE {} SET error = 'the run ended', finished_at = now()
-         WHERE run_id = $1 AND verdict IS NULL AND error IS NULL
+         WHERE step_id IN (SELECT id FROM factory_steps
+                           WHERE run_id = $1 AND ticket_id IS NOT DISTINCT FROM $2)
+           AND verdict IS NULL AND error IS NULL
          RETURNING agent_run_id",
         review.table()
     )))
-    .bind(run_id)
+    .bind(run.id)
+    .bind(review.ticket_of(run))
     .fetch_all(db)
     .await
     .unwrap_or_default();

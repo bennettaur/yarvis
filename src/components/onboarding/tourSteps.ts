@@ -47,7 +47,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     tab: "tasks",
     title: "Tasks",
-    body: "Your own to-do list for today and this week. The assistant adds to it when you tell it what you need to do.",
+    body: "Your own to-do list for today and this week. The assistant adds to it when you tell it what you need to do, and coding sessions share it.",
   },
   {
     tab: "prs",
@@ -62,7 +62,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     tab: "memory",
     title: "Memory",
-    body: "What the assistant knows and is doing: memories, projects and their priorities, recent events, and the todos it has taken on.",
+    body: "What the assistant knows and has written: memories, recent events, artifacts, and projects and their priorities.",
   },
   {
     tab: "calendar",

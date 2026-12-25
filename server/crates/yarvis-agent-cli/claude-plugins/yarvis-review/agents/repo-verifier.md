@@ -76,8 +76,8 @@ many instruction files weren't read, so the check may be partial.
 - At most 5 findings, most severe first, and at most 5 skipped steps. A
   finding is about what you read; a command's result is Yarvis's to report,
   so don't predict it as a finding. No praise, no restating the change.
-- If nothing qualifies, return a pass. Passing is the expected answer for
-  most PRs; an invented finding costs the reviewer time.
+- If nothing qualifies, return a pass. An invented finding costs the
+  reviewer time, and a missed one ships.
 
 Reply with one JSON object and nothing else:
 

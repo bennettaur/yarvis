@@ -167,6 +167,40 @@ describe("a problem several sections reported", () => {
     );
   });
 
+  it("carries the second opinion's verdict under the finding it judged", () => {
+    const finding = deduped.bugs?.findings[0];
+    if (!finding) throw new Error("fixture has no finding");
+    const report: VerificationReport = {
+      ...deduped,
+      bugs: {
+        status: "issues",
+        findings: [
+          {
+            ...finding,
+            secondOpinion: { verdict: "disagree", reason: "Guarded\nabove", path: "a.py", line: 9 },
+          },
+        ],
+      },
+      secondOpinion: {
+        status: "pass",
+        findings: [],
+        unjudged: 1,
+        ranOn: { harness: "claude", model: "sonnet" },
+        sameModelSections: ["bugs"],
+        tally: { agree: 0, disagree: 1, unsure: 0, outdated: 0 },
+      },
+    };
+    const md = verificationReportMarkdown(input({ report }), "n");
+    expect(md).toContain("  > Second opinion disagrees (`a.py:9`): Guarded\n  > above");
+    expect(md).toContain("## Second opinion\n\nNo findings.\n\nRan on sonnet");
+    expect(md).toContain("Same model as Bugs, so it may share their blind spots.");
+    // A disputed finding still counts, so the PR's own code can't talk one away.
+    expect(assessReview(report, null, []).blockers).toEqual(
+      assessReview(deduped, null, []).blockers,
+    );
+    expect(draftComments(report, [], new Set(["bugs"]))[0]?.pickedByDefault).toBe(true);
+  });
+
   it("is drafted once, under the finding rather than the claim", () => {
     const drafts = draftComments(deduped, [], new Set(["claims", "bugs"]));
     expect(drafts.map((d) => d.title)).toEqual(["Blocked turn scores 0"]);

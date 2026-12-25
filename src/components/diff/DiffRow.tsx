@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { DiffRow } from "../../lib/pr/diff";
 
 /**
@@ -20,8 +21,11 @@ export function rowClass(kind: DiffRow["kind"]): string {
  *
  * The markup comes from highlight.js, which escapes every character of the
  * source it wraps — nothing out of the file itself reaches the DOM as HTML.
+ *
+ * Memoized because React rewrites the markup on every render, which is slow in a
+ * long diff and drops any text the user has selected.
  */
-export function CodeText({
+export const CodeText = memo(function CodeText({
   html,
   text,
   wrap = false,
@@ -52,4 +56,4 @@ export function CodeText({
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
-}
+});

@@ -37,12 +37,11 @@ use yarvis_agent_cli::args::RunPolicy;
 use yarvis_db::Timestamp;
 
 pub use self::checker::{CheckerAnswer, Evidence, Problem, ProblemKind, ReviewVerdict};
-use self::checker::{answer_schema, checker_prompt, fenced_problems};
+use self::checker::{Checkout, answer_schema, checker_prompt, fenced_problems};
 use super::engine::tick_soon;
 use super::notes::send_step_message;
 use super::protocol::checker_send_back_message;
 use super::refine::{GateReason, RefineSettings, fail_from_request, gate_or_build};
-use super::report::ticket;
 use super::requests::{
     AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FactoryRequest,
     NewRunRequest, REFINE_AGAIN_OPTION, REVIEW_AGAIN_OPTION, RequestKind, RequestOption,
@@ -180,7 +179,7 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
     {
         return Ok(Due::Nothing);
     }
-    let Some(step_id) = live_review_step(&mut tx, Review::Criteria, run_id).await? else {
+    let Some(step_id) = live_review_step(&mut tx, Review::Criteria, &run).await? else {
         // Held for the user after the checker failed twice.
         return Ok(Due::Nothing);
     };
@@ -189,7 +188,7 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
             .await?
             .unwrap_or_default();
         tx.commit().await?;
-        cancel_checker(state, run.id).await;
+        cancel_checker(state, &run).await;
         clear_request_bells(db, &cancelled).await;
         tick_soon(state);
         return Ok(Due::Nothing);
@@ -210,7 +209,7 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
     };
     let answer = ended
         .answer()
-        .and_then(|value| CheckerAnswer::checked(value, run.criteria().len()));
+        .and_then(|value| CheckerAnswer::checked(value, run.criteria_count()));
     match answer {
         Ok(answer) => {
             settle_answer(state, tx, &run, step_id, planning, &attempt, answer).await?;
@@ -261,7 +260,7 @@ async fn claim_attempt(
         };
         if run.status != "building"
             || run.stage() != Some(Stage::CriteriaReview)
-            || live_review_step(&mut tx, Review::Criteria, run_id).await? != Some(step_id)
+            || live_review_step(&mut tx, Review::Criteria, &run).await? != Some(step_id)
         {
             return Ok(None);
         }
@@ -277,7 +276,7 @@ async fn claim_attempt(
         .bind(run_id)
         .bind(step_id)
         .bind(round)
-        .bind(Json(run.criteria()))
+        .bind(Json(flat_criteria(&run)))
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -285,6 +284,48 @@ async fn claim_attempt(
     }
     .await;
     claimed.map_err(|e| e.to_string())
+}
+
+/// The criteria the checker judges, in the order its prompt numbers them:
+/// every repo's, one repo after another.
+fn flat_criteria(run: &FactoryRun) -> Vec<String> {
+    if run.has_many_tickets() {
+        run.plan_criteria()
+            .into_iter()
+            .flat_map(|t| t.criteria)
+            .collect()
+    } else {
+        run.criteria().to_vec()
+    }
+}
+
+/// Where the planning workspace has each of the run's repos, first to last.
+/// An error when one has no checkout, since its criteria couldn't be judged.
+async fn planning_checkouts(
+    db: &PgPool,
+    run: &FactoryRun,
+    planning: Uuid,
+) -> Result<Vec<Checkout>, String> {
+    let paths: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT repo_id, worktree_path FROM workspace_repos WHERE workspace_id = $1",
+    )
+    .bind(planning)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    run.current_tickets()
+        .map(|ticket| {
+            let repo = ticket.repo();
+            let (_, path) = paths
+                .iter()
+                .find(|(id, _)| *id == ticket.repo_id)
+                .ok_or_else(|| format!("the planning workspace has no checkout of {repo}"))?;
+            Ok(Checkout {
+                path: path.clone(),
+                repo,
+            })
+        })
+        .collect()
 }
 
 /// What state the planner's checkout was in when a review started. `None`
@@ -319,17 +360,18 @@ async fn launch(
         .await
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
-    let worktree: String = sqlx::query_scalar(
-        "SELECT worktree_path FROM workspace_repos
-         WHERE workspace_id = $1 AND repo_id = $2 LIMIT 1",
-    )
-    .bind(planning)
-    .bind(run.repo_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| e.to_string())?
-    .ok_or("the planning workspace has no checkout")?;
-    let changed = checkout_changed(state, &worktree).await;
+    let checkouts = planning_checkouts(db, &run, planning).await?;
+    let Some((worktree, others)) = checkouts.split_first() else {
+        return Err("the planning workspace has no checkout".into());
+    };
+    let mut changed = Some(false);
+    for checkout in &checkouts {
+        changed = match (changed, checkout_changed(state, &checkout.path).await) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        };
+    }
     sqlx::query("UPDATE factory_criteria_reviews SET checkout_dirty = $2 WHERE id = $1")
         .bind(review_id)
         .bind(changed)
@@ -337,7 +379,7 @@ async fn launch(
         .await
         .map_err(|e| e.to_string())?;
 
-    let criteria = run.criteria().len();
+    let criteria = run.criteria_count();
     let output = OutputSpec::new(answer_schema(), move |value| {
         CheckerAnswer::checked(value, criteria)
             .and_then(|answer| serde_json::to_value(answer).map_err(|e| e.to_string()))
@@ -350,13 +392,14 @@ async fn launch(
     let options = ClaudeRunOptions {
         kind: CRITERIA_REVIEW_RUN_KIND.into(),
         target_key: format!("factory-run:{run_id}"),
-        cwd: worktree,
-        prompt: checker_prompt(&run, checkout_note),
+        cwd: worktree.path.clone(),
+        prompt: checker_prompt(&run, &checkouts, checkout_note),
         policy: RunPolicy {
             tools: Some(ALLOWED_TOOLS.map(String::from).into()),
             restricted: true,
             allowed_tools: ALLOWED_TOOLS.map(String::from).into(),
             disallowed_tools: DISALLOWED_TOOLS.map(String::from).into(),
+            add_dirs: others.iter().map(|c| c.path.clone()).collect(),
             max_turns: Some(REVIEW_MAX_TURNS),
             ..RunPolicy::default()
         },
@@ -461,7 +504,7 @@ async fn settle_answer(
         if !set_stage(&mut tx, run.id, Stage::CriteriaReview, Stage::Refine).await? {
             return Ok(());
         }
-        start_step(&mut tx, run.id, StepKind::Refine, planning).await?;
+        start_step(&mut tx, run.id, None, StepKind::Refine, planning).await?;
         tx.commit().await?;
         let message = checker_send_back_message(&fenced_problems(&answer.problems));
         let delivered = send_step_message(state, run.id, planning, &message).await;
@@ -534,7 +577,7 @@ async fn settle_failure(
         },
     )
     .await?;
-    let title = format!("Factory criteria review failed: {}", ticket(run));
+    let title = format!("Factory criteria review failed: {}", run.plan_label());
     let body = format!(
         "The criteria checker couldn't review the criteria, twice: {why}. The run waits \
          until you choose. Review again runs the checker once more."
@@ -543,6 +586,7 @@ async fn settle_failure(
         &mut tx,
         &NewRunRequest {
             run_id: run.id,
+            ticket_id: None,
             step_id: Some(step_id),
             kind: RequestKind::Escalation,
             title: &title,
@@ -580,8 +624,8 @@ async fn settle_failure(
 
 /// For a run that ended: closes its checker attempts in flight and stops
 /// their runs here.
-pub async fn cancel_checker(state: &AppState, run_id: Uuid) {
-    cancel_attempts(state, Review::Criteria, run_id).await;
+pub async fn cancel_checker(state: &AppState, run: &FactoryRun) {
+    cancel_attempts(state, Review::Criteria, run).await;
 }
 
 /// The user's answer to the escalation after the checker failed twice: run
@@ -623,7 +667,7 @@ async fn review_again(
     if run.status != "building" || run.stage() != Some(Stage::CriteriaReview) {
         return Err(AnswerError::Closed);
     }
-    start_step(&mut tx, run.id, StepKind::CriteriaReview, planning).await?;
+    start_step(&mut tx, run.id, None, StepKind::CriteriaReview, planning).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     tick_soon(state);

@@ -5,6 +5,75 @@ import Foundation
 // `reviewWorkspaces/checklist.ts`. All of the report's text is model-written
 // from the PR's code, so it is shown as plain text, never Markdown.
 
+/// What the second opinion made of another check's finding. It only adds to
+/// the finding: a disagreement never lowers or hides one.
+public struct FindingOpinion: Codable, Sendable, Equatable, Hashable {
+    /// "agree", "disagree" or "unsure".
+    public var verdict: String
+    public var reason: String
+    /// The code that backs the verdict.
+    public var path: String?
+    public var line: Int?
+    /// True when the check that found it ran on the second opinion's model.
+    public var sameModel: Bool?
+
+    public var label: String {
+        switch verdict {
+        case "agree": return "Second opinion agrees"
+        case "disagree": return "Second opinion disagrees"
+        default: return "Second opinion is unsure"
+        }
+    }
+}
+
+/// The check that judges the others' findings; its own are what they missed.
+public struct SecondOpinionCheck: Codable, Sendable, Equatable {
+    public struct RanOn: Codable, Sendable, Equatable {
+        public var harness: String
+        public var model: String
+    }
+
+    /// `outdated` counts verdicts on checks that have run again since.
+    public struct Tally: Codable, Sendable, Equatable {
+        public var agree: Int
+        public var disagree: Int
+        public var unsure: Int
+        public var outdated: Int
+    }
+
+    public var status: String
+    public var findings: [VerificationFinding]
+    /// Findings it was given and didn't answer on.
+    public var unjudged: Int
+    public var ranOn: RanOn
+    /// The checks it judged that ran on its own model.
+    public var sameModelSections: [String]
+    public var tally: Tally
+
+    /// Set when it shares a model with a check it judged.
+    public var sameModelWarning: String? { secondOpinionSameModelText(sameModelSections) }
+
+    /// What it made of the other checks' findings, and what it ran on.
+    public var summary: [String] {
+        var lines = [
+            "Ran on \(ranOn.model) with the \(ranOn.harness) harness. Of the other checks' findings, it agrees with \(tally.agree), disagrees with \(tally.disagree) and is unsure about \(tally.unsure).",
+        ]
+        if let sameModelWarning { lines.append(sameModelWarning) }
+        if unjudged > 0 { lines.append("It gave no verdict on \(unjudged) it was given.") }
+        if tally.outdated > 0 {
+            lines.append("\(tally.outdated) of its verdicts are about results that have been replaced since. Run it again to judge the new ones.")
+        }
+        return lines
+    }
+}
+
+/// The warning that the second opinion runs on the model of the checks named, or nil when it shares none.
+public func secondOpinionSameModelText(_ sections: [String]) -> String? {
+    if sections.isEmpty { return nil }
+    let labels = sections.map { key in ReposRules.reportSections.first { $0.key == key }?.label ?? key }
+    return "Same model as \(labels.joined(separator: ", ")), so it may share their blind spots."
+}
+
 public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var title: String
     public var detail: String
@@ -14,6 +83,8 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var line: Int?
     /// The other lists that reported the same problem; see `findingListLabel`.
     public var alsoIn: [String]?
+    /// Nil when no second opinion judged it.
+    public var secondOpinion: FindingOpinion?
 }
 
 /// One check's verdict: "pass" exactly when it has no findings, else "issues".
@@ -84,6 +155,8 @@ public struct VerificationConcern: Codable, Sendable, Equatable, Hashable {
     public var line: Int?
     /// The other lists that reported the same problem; see `findingListLabel`.
     public var alsoIn: [String]?
+    /// Nil when no second opinion judged it.
+    public var secondOpinion: FindingOpinion?
 }
 
 /// A scored change from the server's `verify/impact.rs`. `band` is 1–5.
@@ -248,6 +321,7 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public var claims: VerificationClaims?
     public var risk: VerificationRisk?
     public var malice: MaliceCheck?
+    public var security: VerificationCheck?
     public var tests: VerificationCheck?
     public var complexity: VerificationCheck?
     public var performance: VerificationCheck?
@@ -255,15 +329,17 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public var observability: VerificationCheck?
     public var quality: VerificationCheck?
     public var repoVerify: RepoVerifyCheck?
+    public var secondOpinion: SecondOpinionCheck?
     public var approach: VerificationApproach?
     public var flow: VerificationFlow?
     public var coverage: ReportCoverage?
 
     /// The findings-only checks by key; the malicious-intent check's findings
-    /// come from `malice`.
+    /// come from `malice`, and the second opinion's from `secondOpinion`.
     public func check(_ key: String) -> VerificationCheck? {
         switch key {
         case "malice": return malice.map { VerificationCheck(status: $0.status, findings: $0.findings) }
+        case "security": return security
         case "tests": return tests
         case "complexity": return complexity
         case "performance": return performance
@@ -271,6 +347,7 @@ public struct VerificationReport: Codable, Sendable, Equatable {
         case "observability": return observability
         case "quality": return quality
         case "repoVerify": return repoVerify.map { VerificationCheck(status: $0.status, findings: $0.findings) }
+        case "secondOpinion": return secondOpinion.map { VerificationCheck(status: $0.status, findings: $0.findings) }
         default: return nil
         }
     }
@@ -297,6 +374,8 @@ public struct ChecklistRun: Codable, Sendable, Equatable {
     public var costUsd: Double?
     public var startedAt: String
     public var finishedAt: String?
+    /// Why its answer covers only part of the change, on a result where it does.
+    public var incomplete: String?
 }
 
 public struct ChecklistItem: Codable, Sendable, Equatable {
@@ -331,10 +410,12 @@ public struct VerificationChecklist: Codable, Sendable, Equatable {
 
 /// The report's sections, in report order, as the server lists them.
 public enum VerificationSections {
-    public static let checks = ["malice", "tests", "complexity", "performance", "comments", "observability", "quality", "repoVerify"]
+    public static let checks = ["malice", "security", "tests", "complexity", "performance", "comments", "observability", "quality", "repoVerify", "secondOpinion"]
     public static let all = ["summary", "changeMap", "claims", "risk"] + checks + ["approach", "flow"]
-    /// What runs when none are picked: everything but the diagram and the repo's own check.
-    public static let defaults = all.filter { $0 != "flow" && $0 != "repoVerify" }
+    /// What runs when none are picked: everything but the diagram, the repo's
+    /// own check, and the second opinion, which judges the others once they
+    /// have finished.
+    public static let defaults = all.filter { !["flow", "repoVerify", "secondOpinion"].contains($0) }
     /// Mirrors the server's `MAX_NAMED_TICKETS`.
     public static let maxNamedTickets = 5
 }
@@ -394,6 +475,16 @@ public struct VerificationRunConfig: Codable, Sendable, Equatable {
     /// By harness id: the `provider/model` an OpenCode or Pi harness runs each
     /// tier on, since a section's model is a Claude Code alias.
     public var harnessModels: [String: [String: String]]?
+    /// The check that judges the others' findings, off until turned on.
+    public var secondOpinion: SecondOpinionConfig?
+    /// The checks that, with these settings, run on the second opinion's model.
+    public var secondOpinionSameModel: [String]?
+}
+
+public struct SecondOpinionConfig: Codable, Sendable, Equatable {
+    public var enabled: Bool
+    /// The harness it runs with; nil is the same one as the checks.
+    public var harness: String?
 }
 
 // MARK: CI evidence and the stack above
@@ -600,6 +691,7 @@ public enum MutationProgressEvent: Sendable, Equatable {
 /// What each check is called, in the report, on the diff and in drafted comments.
 public let verificationCheckLabels: [String: String] = [
     "malice": "Malicious intent",
+    "security": "Security",
     "tests": "Test quality",
     "complexity": "Complexity",
     "performance": "Performance",
@@ -607,6 +699,7 @@ public let verificationCheckLabels: [String: String] = [
     "observability": "Observability",
     "quality": "Code quality",
     "repoVerify": "Repo verification",
+    "secondOpinion": "Second opinion",
 ]
 
 /// What the report calls each list a problem can be reported in: a check's

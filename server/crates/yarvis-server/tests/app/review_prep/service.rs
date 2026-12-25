@@ -252,6 +252,7 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
         ReportSection::Summary,
         ReportSection::Risk,
         ReportSection::Malice,
+        ReportSection::Security,
     ]))
     .await;
     prep(&env, &github(1)).await;
@@ -260,7 +261,10 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
     env.settled().await;
 
     assert_eq!(env.state_of(&github(1)).await.as_deref(), Some("ready"));
-    assert_eq!(run_sections(&env).await, ["malice", "risk", "summary"]);
+    assert_eq!(
+        run_sections(&env).await,
+        ["malice", "risk", "security", "summary"]
+    );
     let items = env.prep_items().await;
     let body = items[0]["body"].as_str().unwrap();
     let small =
@@ -269,7 +273,9 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
     assert!(small.is_match(body), "{body}");
     // The checks it skipped on purpose aren't counted against the verdict.
     assert!(
-        body.contains("only the summary, risk, malicious-intent and the repo's own checks ran"),
+        body.contains(
+            "only the summary, risk, malicious-intent, security and the repo's own checks ran"
+        ),
         "{body}"
     );
     assert!(!body.contains("without a result"), "{body}");
@@ -418,6 +424,8 @@ async fn starts_the_oldest_backlogged_pr_first() {
     prep(&env, &github(3)).await;
     prep(&env, &github(2)).await;
     release_held(&env).await;
+    // Held so PR 3 can't fail and free its slot for PR 2 before the checks below.
+    env.hold_checkouts();
     assert_eq!(
         start_backlog(&env).await,
         BacklogResult {
@@ -426,6 +434,8 @@ async fn starts_the_oldest_backlogged_pr_first() {
         }
     );
     assert!(started(&env, &github(3)).await);
+    assert_eq!(env.state_of(&github(2)).await.as_deref(), Some("backlog"));
+    env.release_checkouts();
     env.settled().await;
     // PR 3's checkout failed, which freed its slot for PR 2 without a pass or the job.
     assert_eq!(env.state_of(&github(2)).await.as_deref(), Some("failed"));

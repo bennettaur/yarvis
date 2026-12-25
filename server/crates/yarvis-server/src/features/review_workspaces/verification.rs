@@ -17,6 +17,7 @@ pub mod report;
 #[cfg(test)]
 mod report_tests;
 pub mod run;
+pub mod second_opinion;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -42,6 +43,7 @@ pub enum ReportSection {
     Claims,
     Risk,
     Malice,
+    Security,
     Bugs,
     Tests,
     Performance,
@@ -52,13 +54,15 @@ pub enum ReportSection {
     RepoVerify,
     PlaybookVerify,
     Improvements,
+    SecondOpinion,
     Approach,
     Flow,
 }
 
 /// The checks, in the order the report runs them.
-pub const CHECK_SECTIONS: [ReportSection; 11] = [
+pub const CHECK_SECTIONS: [ReportSection; 13] = [
     ReportSection::Malice,
+    ReportSection::Security,
     ReportSection::Bugs,
     ReportSection::Tests,
     ReportSection::Performance,
@@ -69,16 +73,18 @@ pub const CHECK_SECTIONS: [ReportSection; 11] = [
     ReportSection::RepoVerify,
     ReportSection::PlaybookVerify,
     ReportSection::Improvements,
+    ReportSection::SecondOpinion,
 ];
 
 /// The sections a reviewer can pick. `summary` writes the summary and the
 /// must-read files.
-pub const REPORT_SECTIONS: [ReportSection; 17] = [
+pub const REPORT_SECTIONS: [ReportSection; 19] = [
     ReportSection::Summary,
     ReportSection::ChangeMap,
     ReportSection::Claims,
     ReportSection::Risk,
     ReportSection::Malice,
+    ReportSection::Security,
     ReportSection::Bugs,
     ReportSection::Tests,
     ReportSection::Performance,
@@ -89,6 +95,7 @@ pub const REPORT_SECTIONS: [ReportSection; 17] = [
     ReportSection::RepoVerify,
     ReportSection::PlaybookVerify,
     ReportSection::Improvements,
+    ReportSection::SecondOpinion,
     ReportSection::Approach,
     ReportSection::Flow,
 ];
@@ -101,6 +108,7 @@ impl ReportSection {
             Self::Claims => "claims",
             Self::Risk => "risk",
             Self::Malice => "malice",
+            Self::Security => "security",
             Self::Bugs => "bugs",
             Self::Tests => "tests",
             Self::Performance => "performance",
@@ -111,6 +119,7 @@ impl ReportSection {
             Self::RepoVerify => "repoVerify",
             Self::PlaybookVerify => "playbookVerify",
             Self::Improvements => "improvements",
+            Self::SecondOpinion => "secondOpinion",
             Self::Approach => "approach",
             Self::Flow => "flow",
         }
@@ -141,10 +150,11 @@ pub fn section_run_default(section: ReportSection) -> SectionRun {
     use ReportSection as S;
     use VerificationModel::{Haiku, Opus, Sonnet};
     let (model, effort) = match section {
-        S::Risk | S::Malice => (Opus, High),
+        // Refuting another model's finding takes at least as strong a model.
+        S::Risk | S::Malice | S::SecondOpinion => (Opus, High),
         S::Comments | S::Observability => (Haiku, Low),
         // Tracing values through callers takes more reasoning than the other checks' medium.
-        S::Bugs => (Sonnet, High),
+        S::Security | S::Bugs => (Sonnet, High),
         S::Summary
         | S::ChangeMap
         | S::Claims
@@ -162,12 +172,15 @@ pub fn section_run_default(section: ReportSection) -> SectionRun {
 }
 
 /// A run that doesn't say, for a repo with no checks of its own picked: every
-/// section but the diagram, which costs more and isn't always wanted, and the
-/// repo's own checks, which its settings turn on.
+/// section but the diagram, which costs more and isn't always wanted, the
+/// repo's own checks, which its settings turn on, and the second opinion,
+/// which can only start once the other checks have answered.
 pub fn default_sections() -> Vec<ReportSection> {
     REPORT_SECTIONS
         .into_iter()
-        .filter(|s| *s != ReportSection::Flow && !s.is_repo_section())
+        .filter(|s| {
+            !matches!(s, ReportSection::Flow | ReportSection::SecondOpinion) && !s.is_repo_section()
+        })
         .collect()
 }
 
@@ -180,6 +193,7 @@ impl ReportSection {
             Self::Claims => "yarvis-review:claims-verifier",
             Self::Risk => "yarvis-review:risk-reviewer",
             Self::Malice => "yarvis-review:intent-reviewer",
+            Self::Security => "yarvis-review:security-reviewer",
             Self::Tests => "yarvis-review:test-reviewer",
             Self::Complexity => "yarvis-review:complexity-reviewer",
             Self::Performance => "yarvis-review:performance-reviewer",
@@ -188,6 +202,7 @@ impl ReportSection {
             Self::Quality => "yarvis-review:quality-reviewer",
             Self::Bugs => "yarvis-review:bug-hunter",
             Self::Improvements => "yarvis-review:improvement-reviewer",
+            Self::SecondOpinion => "yarvis-review:second-opinion",
             Self::Approach => "yarvis-review:approach-reviewer",
             Self::Flow => "yarvis-review:flow-diagram",
             Self::RepoVerify => "yarvis-review:repo-verifier",
@@ -197,7 +212,8 @@ impl ReportSection {
 }
 
 /// The model and effort a section runs on: the run's own choice first, then the
-/// user's setting for the section, then its default.
+/// user's setting for the section, then its default. The second opinion never
+/// takes the run's choice: put on the checks' model it would be no second opinion.
 pub fn section_run_choice(
     section: ReportSection,
     settings: &VerificationRunConfig,
@@ -209,6 +225,11 @@ pub fn section_run_choice(
         .copied()
         .unwrap_or_default();
     let fallback = section_run_default(section);
+    let choice = if section == ReportSection::SecondOpinion {
+        RunChoice::default()
+    } else {
+        choice
+    };
     SectionRun {
         model: choice.model.or(saved.model).unwrap_or(fallback.model),
         effort: choice.effort.or(saved.effort).unwrap_or(fallback.effort),
@@ -216,10 +237,14 @@ pub fn section_run_choice(
 }
 
 /// Whether a run is judged without the PR's own account of itself: the
-/// malicious-intent check gets no `pr.md`, so a persuasive description,
-/// comment thread or ticket can't talk it out of a finding.
+/// malicious-intent check and the second opinion get no `pr.md`, so a
+/// persuasive description, comment thread or ticket can't talk them out of a
+/// finding.
 pub fn without_story(sections: &[ReportSection]) -> bool {
-    sections == [ReportSection::Malice]
+    matches!(
+        sections,
+        [ReportSection::Malice | ReportSection::SecondOpinion]
+    )
 }
 
 /// The picked sections in report order, without repeats; `defaults` when none are given.
@@ -364,6 +389,7 @@ pub fn run_sections(meta: &Value) -> Vec<ReportSection> {
         None => [ReportSection::Summary, ReportSection::Risk]
             .into_iter()
             .chain(CHECK_SECTIONS)
+            .filter(|s| *s != ReportSection::SecondOpinion)
             .map(ReportSection::as_str)
             .collect(),
     };
@@ -617,7 +643,7 @@ pub fn verification_size(
 
 impl VerificationSize {
     /// About what running `sections` costs, each as its own run: each on its
-    /// own model, or all on `model` when the run picked one.
+    /// own model, or all but the second opinion on `model` when the run picked one.
     pub fn cost_of(&self, sections: &[ReportSection], model: Option<VerificationModel>) -> f64 {
         checks_cost_usd(
             &self.check_cost_usd,
@@ -639,7 +665,8 @@ pub fn checks_cost_usd(
 ) -> f64 {
     let mut usd = 0.0;
     for section in sections {
-        let Some(runs_on) = model.or_else(|| section_models.get(section).copied()) else {
+        let picked = model.filter(|_| *section != ReportSection::SecondOpinion);
+        let Some(runs_on) = picked.or_else(|| section_models.get(section).copied()) else {
             continue;
         };
         usd += check_cost_usd.get(&runs_on).copied().unwrap_or_default();
@@ -702,6 +729,7 @@ pub fn check_outcome(check: &CheckItem) -> CheckOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::pr::models::SecondOpinionConfig;
 
     fn check(status: &str, conclusion: Option<&str>) -> CheckItem {
         CheckItem {
@@ -767,10 +795,15 @@ mod tests {
                 effort: ClaudeEffort::Low,
             }
         );
-        assert_eq!(
-            section_run_default(ReportSection::Bugs).effort,
-            ClaudeEffort::High
-        );
+        for section in [ReportSection::Bugs, ReportSection::Security] {
+            assert_eq!(
+                section_run_default(section),
+                SectionRun {
+                    model: VerificationModel::Sonnet,
+                    effort: ClaudeEffort::High,
+                }
+            );
+        }
     }
 
     use ReportSection as S;
@@ -796,6 +829,7 @@ mod tests {
             sections,
             harness: None,
             harness_models: BTreeMap::new(),
+            second_opinion: SecondOpinionConfig::default(),
         }
     }
 
@@ -1067,6 +1101,25 @@ mod tests {
     }
 
     #[test]
+    fn the_second_opinion_keeps_its_own_model_when_a_run_picks_one_for_every_check() {
+        let haiku = Some(VerificationModel::Haiku);
+        let choice = RunChoice {
+            model: haiku,
+            effort: Some(ClaudeEffort::Low),
+        };
+        assert_eq!(
+            section_run_choice(S::SecondOpinion, &choice_settings(), choice),
+            section_run_default(S::SecondOpinion)
+        );
+        let files = [f("src/a.ts", 2_000, false)];
+        let sized = size(&files, &[], &[], &config(2.0, BTreeMap::new()));
+        assert_eq!(
+            sized.cost_of(&[S::SecondOpinion], haiku),
+            sized.check_cost_usd[&VerificationModel::Opus]
+        );
+    }
+
+    #[test]
     fn picking_keeps_report_order_and_drops_repeats_and_runs_the_default_set_when_none_are_picked()
     {
         let defaults = default_sections();
@@ -1076,6 +1129,7 @@ mod tests {
         );
         assert_eq!(normalize_sections(Some(&[]), &defaults), defaults);
         assert!(!normalize_sections(None, &defaults).contains(&S::Flow));
+        assert!(!defaults.contains(&S::SecondOpinion));
     }
 
     #[test]

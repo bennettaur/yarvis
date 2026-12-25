@@ -218,7 +218,7 @@ async fn a_queued_run_refines_in_a_planning_workspace_then_builds_to_its_criteri
     let refine = Refine::start(json!({})).await;
     let refining = refine.run().await;
     assert_eq!(refining.stage.as_deref(), Some("refine"));
-    assert_eq!(refining.workspace_id, None);
+    assert_eq!(refining.ticket.workspace_id, None);
     let steps = refine.steps().await;
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0].kind, "refine");
@@ -253,7 +253,7 @@ async fn a_queued_run_refines_in_a_planning_workspace_then_builds_to_its_criteri
     refine.tick().await;
     let building = refine.run().await;
     assert_eq!(building.stage.as_deref(), Some("build"));
-    let workspace_id = building.workspace_id.expect("a build workspace");
+    let workspace_id = building.ticket.workspace_id.expect("a build workspace");
     assert_ne!(workspace_id, refine.planning);
     let brief: String =
         sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
@@ -458,7 +458,7 @@ async fn gate_a_waits_for_approval_then_starts_the_build() {
 
     // The gate has no time limit and starts nothing on its own.
     refine.tick().await;
-    assert_eq!(refine.run().await.workspace_id, None);
+    assert_eq!(refine.run().await.ticket.workspace_id, None);
 
     let (status, body) = refine.answer(&gate, json!({ "choice": "Approve" })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -466,10 +466,10 @@ async fn gate_a_waits_for_approval_then_starts_the_build() {
     refine.tick().await;
     let building = refine.run().await;
     assert_eq!(building.stage.as_deref(), Some("build"));
-    assert!(building.workspace_id.is_some());
+    assert!(building.ticket.workspace_id.is_some());
     let brief: String =
         sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
-            .bind(building.workspace_id.unwrap())
+            .bind(building.ticket.workspace_id.unwrap())
             .fetch_one(refine.api().db())
             .await
             .unwrap();
@@ -750,7 +750,7 @@ async fn cancelling_a_queued_build_ends_the_run() {
     refine.tick().await;
     let run = refine.run().await;
     assert_eq!(run.status, "cancelled");
-    assert_eq!(run.workspace_id, None);
+    assert_eq!(run.ticket.workspace_id, None);
     refine.wait_for_planning_archive().await;
 }
 
@@ -783,7 +783,8 @@ async fn the_planning_workspace_is_archived_once_the_run_succeeds() {
     // Building: the planner's workspace stays while the run is in flight.
     assert_eq!(refine.workspace_status(refine.planning).await, "active");
     sqlx::query(
-        "UPDATE factory_runs SET status = 'pr_open', stage = NULL, pr_number = 12 WHERE id = $1",
+        "WITH run AS (UPDATE factory_runs SET status = 'pr_open', stage = NULL WHERE id = $1)
+         UPDATE factory_tickets SET status = 'pr_open', pr_number = 12 WHERE run_id = $1",
     )
     .bind(refine.run_id)
     .execute(refine.api().db())
@@ -850,8 +851,8 @@ pub(crate) async fn accept_criteria(refine: &Refine, criteria: &[&str]) {
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE factory_runs SET criteria = $2, criteria_accepted = true, shaping_run_id = $3
-         WHERE id = $1",
+        "WITH ticket AS (UPDATE factory_tickets SET criteria = $2 WHERE run_id = $1)
+         UPDATE factory_runs SET criteria_accepted = true, shaping_run_id = $3 WHERE id = $1",
     )
     .bind(refine.run_id)
     .bind(json!(criteria))

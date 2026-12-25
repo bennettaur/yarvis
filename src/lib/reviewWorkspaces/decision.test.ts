@@ -192,6 +192,43 @@ describe("the suggested decision", () => {
     expect(whereToLook(withIdeas).map((p) => p.path)).not.toContain("src/screen.ts");
   });
 
+  it("holds the PR on a security finding", () => {
+    const withHole = (severity: "high" | "medium"): VerificationReport => ({
+      ...clean,
+      security: {
+        status: "issues",
+        findings: [{ title: "Email text reaches the prompt unfenced", detail: "d", severity }],
+      },
+    });
+    expect(assessReview(withHole("high"), green, items())).toMatchObject({
+      suggestion: "request_changes",
+      blockers: ["1 high finding"],
+    });
+    expect(assessReview(withHole("medium"), green, items()).suggestion).toBe("review_deeper");
+  });
+
+  it("won't suggest approving on a check that covered only part of the change", () => {
+    const partial = items().map((i) =>
+      i.section === "bugs" || i.section === "improvements"
+        ? { ...i, result: { ...run(true), incomplete: "3 changed files not read" } }
+        : i,
+    );
+    expect(assessReview(clean, green, partial)).toEqual({
+      suggestion: "review_deeper",
+      blockers: [],
+      // Improvements are follow-ups, so a partial one isn't waited on.
+      concerns: ["bugs is incomplete: 3 changed files not read"],
+      notRun: [],
+    });
+    // An older commit's result is only listed as not run.
+    const stale = items().map((i) =>
+      i.section === "bugs"
+        ? { ...i, result: { ...run(false), incomplete: "part of it failed" } }
+        : i,
+    );
+    expect(assessReview(clean, green, stale)).toMatchObject({ concerns: [], notRun: ["bugs"] });
+  });
+
   it("puts a finding on a file the PR doesn't change into the summary, not on a line", () => {
     const report: VerificationReport = {
       ...clean,

@@ -1,9 +1,13 @@
 //! Specialists: the agents chat can delegate to, defined as markdown files.
 
 pub mod catalog;
+pub mod create;
 pub mod decide;
+pub mod decision_records;
+pub mod files;
 pub mod frontmatter;
 mod playground;
+pub mod research;
 mod routes;
 pub mod run;
 pub mod state;
@@ -32,6 +36,11 @@ pub fn router() -> Router<AppState> {
 /// `/api/sidecar/api/decision-playground`.
 pub fn decision_playground_router() -> Router<AppState> {
     playground::router()
+}
+
+/// `/api/sidecar/api/decision-records`.
+pub fn decision_records_router() -> Router<AppState> {
+    decision_records::router()
 }
 
 /// Every built-in tool name, which a definition's `tools:` is checked against.

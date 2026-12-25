@@ -23,6 +23,17 @@ use crate::registry::{
 use crate::system_one::{NoulQuestion, SystemOneRequest, system_one_ask};
 use crate::types::{JsonSchemaFormat, Message};
 
+/// How far a use of the decision model goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DecisionMode {
+    #[default]
+    Off,
+    /// Asks and records the answer, but does nothing with it.
+    Trial,
+    On,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DecisionModelConfig {
@@ -39,6 +50,11 @@ pub struct DecisionModelConfig {
     pub route_complexity: bool,
     /// Let it pick the specialist for a delegation that names none.
     pub pick_specialists: bool,
+    /// Let it decide that a new attention item needs no notification.
+    pub triage_attention: DecisionMode,
+    /// Let it save a fact the assistant missed, and replace a stored memory
+    /// that a new one makes out of date.
+    pub decide_memory: DecisionMode,
 }
 
 /// A partial save. `model: null` clears the selection; a field left out
@@ -52,6 +68,8 @@ pub struct DecisionModelConfigPatch {
     pub auto_approve_heads_down: Option<bool>,
     pub route_complexity: Option<bool>,
     pub pick_specialists: Option<bool>,
+    pub triage_attention: Option<DecisionMode>,
+    pub decide_memory: Option<DecisionMode>,
 }
 
 impl DecisionModelConfig {
@@ -72,6 +90,12 @@ impl DecisionModelConfig {
             if let Some(value) = value {
                 *field = value;
             }
+        }
+        if let Some(mode) = patch.triage_attention {
+            self.triage_attention = mode;
+        }
+        if let Some(mode) = patch.decide_memory {
+            self.decide_memory = mode;
         }
         self
     }

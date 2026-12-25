@@ -103,6 +103,23 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
             == .runChecks)
     }
 
+    @Test func holdsThePROnASecurityFinding() {
+        var report = clean
+        report.security = VerificationCheck(status: "issues", findings: [finding("Email text reaches the prompt unfenced", "high")])
+        let a = assessReview(report: report, evidence: green, items: items())
+        #expect(a.suggestion == .requestChanges)
+        #expect(a.blockers == ["1 high finding"])
+    }
+
+    @Test func wontSuggestApprovingOnACheckThatCoveredOnlyPartOfTheChange() {
+        var partial = items()
+        let quality = partial.firstIndex { $0.section == "quality" }!
+        partial[quality].result?.incomplete = "3 changed files not read"
+        let a = assessReview(report: clean, evidence: green, items: partial)
+        #expect(a.suggestion == .reviewDeeper)
+        #expect(a.concerns == ["quality is incomplete: 3 changed files not read"])
+    }
+
     @Test func stillBlocksOnAHighFindingAStackedLayerChangesAndSaysWhereToLook() {
         var report = clean
         report.tests = VerificationCheck(status: "issues", findings: [finding("No test", "high", line: 10)])

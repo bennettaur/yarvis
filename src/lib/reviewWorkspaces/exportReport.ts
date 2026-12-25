@@ -23,7 +23,10 @@ import {
   commandsWithoutResult,
   coverageKnown,
   type EvidenceItem,
+  type FindingOpinion,
   findingListLabel,
+  OPINION_LABEL,
+  secondOpinionSummary,
   THEME_RISK_LABEL,
   VERIFICATION_CHECKS,
   type VerificationApproach,
@@ -121,6 +124,11 @@ const alsoInSuffix = (alsoIn: string[] | undefined) => {
   return labels ? ` (also reported by ${labels})` : "";
 };
 
+const opinionLine = (o: FindingOpinion | undefined) =>
+  o
+    ? `${OPINION_LABEL[o.verdict]}${o.sameModel ? " (same model as this check)" : ""}${locationSuffix(o.path, o.line)}: ${o.reason}`
+    : null;
+
 function findingList(findings: readonly VerificationFinding[]): string {
   if (findings.length === 0) return "No findings.";
   return findings
@@ -128,7 +136,7 @@ function findingList(findings: readonly VerificationFinding[]): string {
       entry(
         `[${f.severity}] ${f.title}`,
         `${locationSuffix(f.path, f.line)}${alsoInSuffix(f.alsoIn)}`,
-        [f.detail],
+        [f.detail, opinionLine(f.secondOpinion)],
       ),
     )
     .join("\n");
@@ -272,7 +280,7 @@ function riskSection(risk: VerificationReport["risk"]): string | null {
       entry(
         c.severity ? `[${c.severity}] ${c.title}` : c.title,
         `${locationSuffix(c.path, c.line)}${alsoInSuffix(c.alsoIn)}`,
-        [c.detail, c.fix ? `Suggested fix: ${c.fix}` : null],
+        [c.detail, c.fix ? `Suggested fix: ${c.fix}` : null, opinionLine(c.secondOpinion)],
       ),
     );
     parts.push(`Concerns:\n\n${concerns.join("\n")}`);
@@ -290,6 +298,8 @@ function checkSections(report: VerificationReport): string[] {
       const list = unrun.map((c) => `${c.argv.join(" ")}: ${c.reason ?? "no reason given"}`);
       parts.push(`Commands that didn't run:\n\n${bullets(list)}`);
     }
+    const second = key === "secondOpinion" ? report.secondOpinion : undefined;
+    if (second) parts.push(secondOpinionSummary(second).map(oneLine).join("\n\n"));
     const tripwires = key === "malice" ? (report.malice?.tripwires ?? []) : [];
     if (tripwires.length > 0) {
       const list = tripwires.map(

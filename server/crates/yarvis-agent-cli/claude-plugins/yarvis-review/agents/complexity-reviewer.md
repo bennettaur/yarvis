@@ -44,8 +44,7 @@ touch.
   local simplification. Drop anything smaller.
 - At most 5 findings, most severe first. No praise, no restating the change.
 - If nothing is materially simpler, return `{"status":"pass","findings":[]}`.
-  Passing is the expected answer for most PRs; an invented finding costs the
-  reviewer time.
+  An invented finding costs the reviewer time, and a missed one ships.
 
 Reply with one JSON object and nothing else:
 

@@ -29,6 +29,7 @@ pub mod github;
 pub mod google;
 pub mod heads_down;
 pub mod help;
+pub mod improvements;
 pub mod issues;
 pub mod jira;
 pub mod jobs;
@@ -39,6 +40,7 @@ pub mod logs;
 pub mod mcp;
 pub mod mcp_server;
 pub mod memory;
+pub mod offload;
 pub mod omni;
 pub mod pr;
 pub mod projects;
@@ -85,6 +87,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .nest("/alarms", alarms::router())
         .nest("/attention", attention::router())
+        .nest("/browser-history", browser::history::settings_router())
         .nest("/calendar", google::router())
         .nest("/cc", cc::router())
         .nest("/clipboard", clipboard::router())
@@ -104,10 +107,13 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/azure-boards", azure_boards::router())
         .nest("/chat", chat::router())
         .nest("/decision-playground", agents::decision_playground_router())
+        .nest("/decision-records", agents::decision_records_router())
         .nest("/factory", factory::router())
+        .nest("/offload", offload::router())
         .nest("/github", github::router())
         .nest("/github-auth", github::auth_router())
         .nest("/heads-down", heads_down::routes::router())
+        .nest("/improvements", improvements::router())
         .nest("/issues", issues::router())
         .nest("/jira", jira::router())
         .nest("/jobs", jobs::routes::router())

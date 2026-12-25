@@ -44,6 +44,10 @@ where
             "SELECT jsonb_build_object(
                 'run', (SELECT jsonb_build_object('status', status, 'stage', stage, 'error', error)
                         FROM factory_runs WHERE id = $1),
+                'tickets', (SELECT jsonb_agg(jsonb_build_object('status', t.status,
+                                                                'error', t.error)
+                                             ORDER BY t.position)
+                            FROM factory_tickets t WHERE t.run_id = $1),
                 'latestStep', (SELECT jsonb_build_object('kind', kind, 'status', status,
                                                          'summary', summary)
                                FROM factory_steps WHERE run_id = $1
@@ -164,6 +168,7 @@ async fn queue_on(
             fed: None,
             shaping_run_id: None,
             accepted: None,
+            more_tickets: &[],
         },
     )
     .await
@@ -220,7 +225,7 @@ async fn tick_to_build_from_refine(api: &Api, run_id: Uuid) -> Uuid {
     // Without `no_background_ticks`, the report's own tick may be the one
     // that starts the build.
     until("the build's workspace", || async {
-        run(api, run_id).await.workspace_id
+        run(api, run_id).await.ticket.workspace_id
     })
     .await
 }
@@ -255,6 +260,7 @@ async fn a_ticket_can_only_be_queued_once_while_live() {
             fed: None,
             shaping_run_id: None,
             accepted: None,
+            more_tickets: &[],
         },
     )
     .await
@@ -275,7 +281,7 @@ async fn a_tick_starts_only_as_many_builds_as_the_limit() {
     let refining = run(&api, first.id).await;
     assert_eq!(refining.status, "building");
     assert_eq!(refining.stage.as_deref(), Some("refine"));
-    assert_eq!(refining.workspace_id, None);
+    assert_eq!(refining.ticket.workspace_id, None);
     let planner = pending_brief(&api, refining.planning_workspace_id.unwrap()).await;
     assert!(planner.contains("Ticket 1"));
     assert!(planner.contains("You are the planner"));
@@ -340,7 +346,7 @@ async fn a_linked_pr_finishes_the_build_and_sends_it_to_review() {
     let built = run(&api, queued.id).await;
     assert_eq!(built.status, "building");
     assert_eq!(built.stage.as_deref(), Some("pr_review"));
-    assert_eq!(built.pr_number, Some(41));
+    assert_eq!(built.ticket.pr_number, Some(41));
 
     // The PR-ready bell waits for the review to pass.
     let items = list_attention(
@@ -582,7 +588,7 @@ async fn the_assistant_queues_an_issue_by_repo_name_once() {
 }
 
 async fn repo_private(api: &Api, run_id: Uuid) -> Option<bool> {
-    sqlx::query_scalar("SELECT repo_private FROM factory_runs WHERE id = $1")
+    sqlx::query_scalar("SELECT repo_private FROM factory_tickets WHERE run_id = $1")
         .bind(run_id)
         .fetch_one(api.db())
         .await
@@ -738,7 +744,7 @@ async fn a_cancelled_build_ignores_a_later_pr() {
     assert_eq!(tick(&api.state).await.unwrap().built, 0);
     let cancelled = run(&api, queued.id).await;
     assert_eq!(cancelled.status, "cancelled");
-    assert_eq!(cancelled.workspace_id, Some(workspace_id));
+    assert_eq!(cancelled.ticket.workspace_id, Some(workspace_id));
 }
 
 #[tokio::test]
@@ -1073,11 +1079,14 @@ async fn runs_queued_before_lines_build_one_at_a_time() {
     let repo = add_repo(&api).await;
     for number in [1, 2] {
         sqlx::query(
-            "INSERT INTO factory_runs
-                (repo_id, source_kind, source_number, source_title, source_body,
-                 source_url, position)
-             VALUES ($1, 'github_issue', $2, 'Old ticket', 'Do it.',
-                 'https://github.com/acme/widget/issues/' || $2, $2)",
+            "WITH run AS (
+                INSERT INTO factory_runs
+                    (repo_id, source_kind, source_number, source_title, source_body,
+                     source_url, position)
+                VALUES ($1, 'github_issue', $2, 'Old ticket', 'Do it.',
+                    'https://github.com/acme/widget/issues/' || $2, $2)
+                RETURNING id, repo_id)
+             INSERT INTO factory_tickets (run_id, repo_id) SELECT id, repo_id FROM run",
         )
         .bind(repo)
         .bind(number)

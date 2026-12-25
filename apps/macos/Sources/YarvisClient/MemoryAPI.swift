@@ -1,7 +1,7 @@
 import Foundation
 
 /// The Memory page's routes: memories, the activity log, the assistant's
-/// todos, its artifacts and the projects it tracks.
+/// artifacts and the projects it tracks.
 extension YarvisClient {
     // MARK: Memories
 
@@ -53,27 +53,14 @@ extension YarvisClient {
 
     /// A page of the activity log. `types` filters by exact type; nil asks
     /// for every type. `search` matches the type, source and payload.
-    public func events(types: [String]?, search: String?, limit: Int, offset: Int) async throws -> ListPage<EventRecord> {
+    public func events(types: [String]?, search: String?, range: EventRange = EventRange(),
+                       limit: Int, offset: Int) async throws -> ListPage<EventRecord> {
         var params = (types ?? []).map { "type=\(encodeQueryValue($0))" }
         if let search, !search.isEmpty { params.append("q=\(encodeQueryValue(search))") }
+        if let since = range.since { params.append("since=\(encodeQueryValue(since))") }
+        if let before = range.before { params.append("before=\(encodeQueryValue(before))") }
         params += ["limit=\(limit)", "offset=\(offset)"]
         return try await get(ListPage<EventRecord>.self, Self.sidecar("/api/events?\(params.joined(separator: "&"))"))
-    }
-
-    // MARK: Agent todos
-
-    public func agentTodos(statuses: [TodoStatus]) async throws -> [AgentTodo] {
-        let query = statuses.map { "status=\($0.rawValue)" }.joined(separator: "&")
-        return try await get([AgentTodo].self, Self.sidecar("/api/todos\(query.isEmpty ? "" : "?\(query)")"))
-    }
-
-    public func setAgentTodoStatus(id: String, _ status: TodoStatus) async throws {
-        try await send("PATCH", Self.sidecar("/api/todos/\(encodePathSegment(id))"),
-                       body: .object(["status": .string(status.rawValue)]))
-    }
-
-    public func deleteAgentTodo(id: String) async throws {
-        try await send("DELETE", Self.sidecar("/api/todos/\(encodePathSegment(id))"))
     }
 
     // MARK: Artifacts

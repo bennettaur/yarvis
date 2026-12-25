@@ -158,6 +158,17 @@ public func resultVerdict(section: String, report: VerificationReport) -> Report
     case "flow":
         guard let flow = report.flow else { return nil }
         return ReportChip(flow.mermaid.isEmpty ? "Not drawn" : "Drawn", .muted)
+    case "secondOpinion":
+        guard let second = report.secondOpinion else { return nil }
+        var parts: [String] = []
+        if second.tally.disagree > 0 { parts.append("disagrees with \(second.tally.disagree)") }
+        if !second.findings.isEmpty { parts.append("found \(second.findings.count) more") }
+        if parts.isEmpty {
+            // An answer that settled nothing isn't a clean result.
+            let unsettled = second.tally.unsure + second.unjudged
+            return unsettled > 0 ? ReportChip("\(unsettled) unsettled", .warn) : ReportChip("Nothing to add", .good)
+        }
+        return ReportChip(parts.joined(separator: ", "), second.findings.contains { $0.severity == "high" } ? .bad : .warn)
     default:
         guard let check = report.check(section) else { return nil }
         if check.status == "incomplete" { return ReportChip("Incomplete", .warn) }

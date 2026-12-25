@@ -45,6 +45,7 @@ fn report_with(overrides: Value) -> Value {
         "claims": { "items": [], "gaps": [] },
         "risk": { "level": "low", "clientImpact": "None: internal only.", "mitigations": [], "concerns": [] },
         "malice": pass(),
+        "security": pass(),
         "tests": pass(),
         "complexity": pass(),
         "performance": pass(),
@@ -1806,4 +1807,95 @@ fn a_failed_repo_command_is_a_medium_finding_sorted_in_and_sets_issues() {
         assert_eq!(clean["findings"], json!([]));
     }
     assert_eq!(clean["commands"][1]["status"], "not-run");
+}
+
+#[test]
+fn the_second_opinion_never_replaces_what_another_check_said() {
+    let same = |detail: &str| {
+        finding(
+            "Migration locks the users table",
+            json!({ "detail": detail, "path": "src/a.ts", "line": 4 }),
+        )
+    };
+    let mut report = report_with(json!({
+        "risk": risk_with(json!({ "concerns": [same("Every login waits.")] })),
+        "improvements": { "status": "issues", "findings": [same("Batch it.")] },
+        "secondOpinion": { "status": "issues", "findings": [same("Already handled, harmless.")] },
+        "claims": { "items": [{
+            "claim": "Migration locks the users table briefly", "source": "description",
+            "status": "partial", "evidence": "e", "path": "src/a.ts", "line": 4,
+        }], "gaps": [] },
+    }))
+    .as_object()
+    .unwrap()
+    .clone();
+    let deduped = dedupe_findings(&report, &mut ReportAudit::default());
+    assert_eq!(
+        deduped["improvements"]["findings"][0]["detail"],
+        "Batch it."
+    );
+    assert_eq!(titles(&deduped, "secondOpinion").len(), 1);
+    assert!(deduped["claims"]["items"][0].get("coveredBy").is_none());
+
+    // Without the improvement, the concern has nothing left to fold into.
+    report.remove("improvements");
+    let deduped = dedupe_findings(&report, &mut ReportAudit::default());
+    let concern = &deduped["risk"]["concerns"][0];
+    assert_eq!(concern["detail"], "Every login waits.");
+    assert!(concern.get("alsoIn").is_none());
+}
+
+#[test]
+fn keeps_a_security_hole_as_a_finding_that_holds_the_pr_not_as_a_risk_concern() {
+    let hole = || {
+        at(
+            "Email text reaches the agent prompt unfenced",
+            10,
+            "src/a.ts",
+        )
+    };
+    let Value::Object(report) = report_with(json!({
+        "security": issues(vec![hole()]),
+        "risk": { "level": "low", "clientImpact": "", "mitigations": [], "concerns": [hole()] },
+    })) else {
+        unreachable!()
+    };
+    let deduped = cross_check(&report, &mut ReportAudit::default());
+    assert_eq!(titles(&deduped, "security").len(), 1);
+    assert_eq!(deduped["risk"]["concerns"], json!([]));
+}
+
+#[test]
+fn keeps_one_copy_of_what_a_follow_up_pass_reports_again() {
+    let finding = |title: &str, line: u32, severity: &str| json!({ "title": title, "detail": "d", "severity": severity, "path": "src/a.ts", "line": line });
+    let first = json!({ "status": "issues", "findings": [
+        finding("saveFeedback drops the second save", 10, "low"),
+        finding("saveFeedback drops the second save", 11, "low"),
+    ] });
+    let again = json!({ "status": "issues", "findings": [
+        finding("saveFeedback drops the second save", 12, "high"),
+        finding("saveFeedback drops the second save", 90, "medium"),
+    ] });
+    let combined = combine_section_answers(ReportSection::Bugs, &[first, again], &[false, false]);
+    let kept: Vec<_> = combined["bugs"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["line"].as_u64().unwrap(), f["severity"].as_str().unwrap()))
+        .collect();
+    // One pass's own findings both stay, and the more severe copy wins.
+    assert_eq!(kept, [(12, "high"), (90, "medium"), (11, "low")]);
+
+    let risk = |title: &str| {
+        json!({
+            "level": "low", "clientImpact": "", "mitigations": [], "concerns": [],
+            "changes": [{ "title": title, "kind": "logic", "path": "src/a.ts", "line": 10 }],
+        })
+    };
+    let answers = [
+        risk("Retry a failed charge once"),
+        risk("Retry a failed charge once"),
+    ];
+    let combined = combine_section_answers(ReportSection::Risk, &answers, &[false, false]);
+    assert_eq!(combined["risk"]["changes"].as_array().unwrap().len(), 1);
 }

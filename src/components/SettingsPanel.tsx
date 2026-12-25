@@ -4,6 +4,7 @@ import AccountSection from "./AccountSection";
 import AgentSection from "./AgentSection";
 import AppearanceSection from "./AppearanceSection";
 import ApprovalsList from "./ApprovalsList";
+import BrowserHistorySection from "./BrowserHistorySection";
 import ChatBudgetSection from "./ChatBudgetSection";
 import ComplexityModelSection from "./ComplexityModelSection";
 import CustomProviderSection from "./CustomProviderSection";
@@ -14,6 +15,7 @@ import DiskSection from "./DiskSection";
 import EmbeddingsSection from "./EmbeddingsSection";
 import FactoryContainersSection from "./FactoryContainersSection";
 import FactoryLinesSection from "./FactoryLinesSection";
+import ImprovementsSection from "./ImprovementsSection";
 import IntegrationSettingsSection from "./IntegrationSettingsSection";
 import JobsSection from "./JobsSection";
 import KeepAwakeSettings from "./KeepAwakeSettings";
@@ -22,9 +24,11 @@ import McpEndpointSection from "./McpEndpointSection";
 import McpServerSection from "./McpServerSection";
 import ModelCatalogSection from "./ModelCatalogSection";
 import MutationTestingSection from "./MutationTestingSection";
+import OffloadSection from "./OffloadSection";
 import PrModelSection from "./PrModelSection";
 import PrReviewSection from "./PrReviewSection";
 import ReposSection from "./ReposSection";
+import ReviewPrepSection from "./ReviewPrepSection";
 import SecretBackendSection from "./SecretBackendSection";
 import SecurityKeysSection from "./SecurityKeysSection";
 import SpecialistSection from "./SpecialistSection";
@@ -51,6 +55,7 @@ export default function SettingsPanel({
   const [active, select] = useSettingsTab(requestedTab, onRequestConsumed);
   // The Models list shows custom providers' models, so it reloads when one changes.
   const [providerRevision, setProviderRevision] = useState(0);
+  const [specialistsCreated, setSpecialistsCreated] = useState(0);
 
   return (
     <div className="space-y-5">
@@ -105,15 +110,20 @@ export default function SettingsPanel({
         <div className="space-y-5">
           <ChatBudgetSection />
           <ComplexityModelSection />
-          <SpecialistSection />
+          <OffloadSection />
+          <ImprovementsSection onCreated={() => setSpecialistsCreated((n) => n + 1)} />
+          {/* Remounted when a suggested specialist is created, so the list shows it. */}
+          <SpecialistSection key={specialistsCreated} />
           <JobsSection />
           <KeepAwakeSettings />
+          <BrowserHistorySection />
         </div>
       )}
       {active === "prs" && (
         <div className="space-y-5">
           <PrReviewSection />
           <PrModelSection />
+          <ReviewPrepSection />
           <MutationTestingSection />
         </div>
       )}

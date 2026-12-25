@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -22,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,6 +36,7 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -66,11 +71,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikepenz.markdown.m3.Markdown
+import dev.yarvis.android.api.ChatSession
 import dev.yarvis.android.api.ToolActivity
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.PendingApproval
 import java.time.Instant
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+
+private const val UNTITLED = "Untitled chat"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,6 +94,11 @@ fun ChatListScreen(
     val replying by viewModel.replying.collectAsStateWithLifecycle()
     // Runs each time the list is shown, and when a turn ends, so a new chat's title and time appear.
     LaunchedEffect(replying) { viewModel.refresh() }
+    var olderOpen by rememberSaveable { mutableStateOf(false) }
+    val (older, recent) = remember(state.sessions) {
+        val now = Instant.now()
+        state.sessions.partition { isOlderChat(it.updatedAt, now) }
+    }
     Box(modifier.fillMaxSize()) {
         PullToRefreshBox(isRefreshing = state.loading, onRefresh = viewModel::refresh, modifier = Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
@@ -92,18 +108,24 @@ fun ChatListScreen(
                 if (!state.loading && state.error == null && state.sessions.isEmpty()) {
                     item { Text("No chats yet.", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                items(state.sessions, key = { it.id }) { session ->
-                    ListItem(
-                        headlineContent = { Text(session.title ?: "Untitled chat", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text(relativeTime(session.updatedAt, Instant.now())) },
-                        trailingContent = {
-                            if (session.id in replying) {
-                                Text("Replying…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                            }
-                        },
-                        modifier = Modifier.clickable { onOpen(session.id) },
-                    )
-                    HorizontalDivider()
+                chatRows(recent, replying, onOpen, viewModel::askToDelete)
+                if (older.isNotEmpty()) {
+                    item(key = "older") {
+                        ListItem(
+                            headlineContent = { Text("Older (${older.size})", style = MaterialTheme.typography.labelLarge) },
+                            supportingContent = { Text("No activity for two weeks") },
+                            trailingContent = {
+                                Icon(
+                                    Icons.Filled.ArrowDropDown,
+                                    contentDescription = if (olderOpen) "Hide older chats" else "Show older chats",
+                                    modifier = Modifier.rotate(if (olderOpen) 180f else 0f),
+                                )
+                            },
+                            modifier = Modifier.clickable { olderOpen = !olderOpen },
+                        )
+                        HorizontalDivider()
+                    }
+                    if (olderOpen) chatRows(older, replying, onOpen, viewModel::askToDelete)
                 }
             }
         }
@@ -114,6 +136,54 @@ fun ChatListScreen(
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
         )
     }
+    state.deletion?.let { DeleteChatDialog(it, onDelete = viewModel::confirmDelete, onDismiss = viewModel::cancelDelete) }
+}
+
+private fun LazyListScope.chatRows(
+    sessions: List<ChatSession>,
+    replying: Set<String>,
+    onOpen: (sessionId: String?) -> Unit,
+    onDelete: (ChatSession) -> Unit,
+) = items(sessions, key = { it.id }) { session ->
+    val title = session.title ?: UNTITLED
+    ListItem(
+        headlineContent = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = { Text(relativeTime(session.updatedAt, Instant.now())) },
+        trailingContent = {
+            if (session.id in replying) {
+                Text("Replying…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            } else {
+                IconButton(onClick = { onDelete(session) }) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Delete $title")
+                }
+            }
+        },
+        modifier = Modifier.clickable { onOpen(session.id) },
+    )
+    HorizontalDivider()
+}
+
+@Composable
+private fun DeleteChatDialog(deletion: ChatDeletion, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete “${deletion.session.title ?: UNTITLED}”?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Deletes the chat and its messages for good. Anything Yarvis scheduled to do in this chat is " +
+                        "cancelled. Tasks, artifacts and memories made in it are kept.",
+                )
+                deletion.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDelete, enabled = !deletion.busy) {
+                Text(if (deletion.busy) "Deleting…" else "Delete", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !deletion.busy) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -332,7 +402,8 @@ private fun ToolActivityList(calls: List<ToolActivity>) {
 
 @Composable
 private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (Boolean) -> Unit) {
-    var expanded by rememberSaveable(approval.id) { mutableStateOf(false) }
+    // Approving a new specialist approves its whole file, so none of it starts hidden.
+    var expanded by rememberSaveable(approval.id) { mutableStateOf(approval.name == "create_specialist") }
     Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val server = if (approval.server.isNotEmpty()) " on ${approval.server}" else ""
@@ -341,6 +412,13 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                 style = MaterialTheme.typography.titleSmall,
             )
             approval.reason?.let { Text("The assistant says: $it", style = MaterialTheme.typography.bodySmall) }
+            if (((approval.args as? JsonObject)?.get("fromOutsideContent") as? JsonPrimitive)?.booleanOrNull == true) {
+                Text(
+                    "This chat has read text other people wrote. Check that this is something you want.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             // The arguments are always shown: they are what the call will do, and the reason is only the model's claim.
             approval.args?.toString()?.let { args ->
                 val long = args.length > ARGS_PREVIEW_CHARS

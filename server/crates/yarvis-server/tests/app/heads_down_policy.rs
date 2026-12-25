@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use yarvis_llm::complexity::ModelSelection;
 use yarvis_llm::decision::DecisionModelConfig;
+use yarvis_llm::types::Message;
 use yarvis_server::features::chat::tool_review::ToolReviewOutcome;
 use yarvis_server::features::heads_down::auto_approve::{
     PassReviewContext, ReviewDeps, approval_question, approval_situation,
@@ -48,7 +49,7 @@ async fn run(db: &PgPool, focus: Option<&str>) -> HeadsDownRun {
 }
 
 /// The user answering an approval for `tool` with `args` on the page.
-async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
+pub async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
     let question = ask_question(
         db,
         &QuestionInput {
@@ -130,24 +131,42 @@ async fn stream_linking(db: &PgPool, link: WorkStreamLinkRef, by: WorkStreamLink
 
 /// Decision model calls that never touch a network; `approves` is its verdict.
 #[derive(Clone)]
-struct FakeDeps {
-    approves: bool,
-    enabled: bool,
-    usable: bool,
-    calls: Arc<Mutex<Vec<String>>>,
+pub struct FakeDeps {
+    pub approves: bool,
+    pub enabled: bool,
+    pub usable: bool,
+    /// The verdict on a call shown without the conversation.
+    pub approves_request_alone: bool,
+    /// The comment check's answer.
+    pub comments_object: bool,
+    pub calls: Arc<Mutex<Vec<String>>>,
+    /// The messages each review was shown.
+    pub messages: Arc<Mutex<Vec<Vec<Message>>>>,
+    pub user_requests: Arc<Mutex<Vec<String>>>,
+    /// The comments each comment check was given.
+    pub comments: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl FakeDeps {
-    fn new(approves: bool) -> Self {
+    pub fn new(approves: bool) -> Self {
         Self {
             approves,
             enabled: true,
             usable: true,
+            approves_request_alone: approves,
+            comments_object: false,
             calls: Arc::default(),
+            messages: Arc::default(),
+            user_requests: Arc::default(),
+            comments: Arc::default(),
         }
     }
 
-    fn calls(&self) -> Vec<String> {
+    fn checked_comments(&self) -> Vec<Vec<String>> {
+        self.comments.lock().unwrap().clone()
+    }
+
+    pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -173,18 +192,36 @@ impl ReviewDeps for FakeDeps {
         &self,
         _selection: &ModelSelection,
         call: &ReviewCall,
-        _user_request: &str,
+        user_request: &str,
         _cancel: CancellationToken,
     ) -> ToolReviewOutcome {
         self.calls.lock().unwrap().push(call.id.clone());
+        self.messages.lock().unwrap().push(call.messages.to_vec());
+        self.user_requests.lock().unwrap().push(user_request.into());
+        let approved = if call.messages.is_empty() {
+            self.approves_request_alone
+        } else {
+            self.approves
+        };
         ToolReviewOutcome {
-            approved: self.approves,
-            reason: if self.approves {
+            approved,
+            reason: if approved {
                 "posts the review request asked for".into()
             } else {
                 "no".into()
             },
         }
+    }
+
+    async fn comments_object(
+        &self,
+        _selection: &ModelSelection,
+        _call: &ReviewCall,
+        comments: &[String],
+        _cancel: CancellationToken,
+    ) -> bool {
+        self.comments.lock().unwrap().push(comments.to_vec());
+        self.comments_object
     }
 }
 
@@ -192,6 +229,7 @@ fn review_context(db: &PgPool, deps: FakeDeps) -> PassReviewContext {
     PassReviewContext {
         db: db.clone(),
         user_request: "Ship the billing PR".into(),
+        any_pass_had_comments: false,
         cancel: CancellationToken::new(),
         deps: Arc::new(deps),
     }

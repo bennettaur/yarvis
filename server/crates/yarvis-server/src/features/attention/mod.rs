@@ -13,6 +13,7 @@ pub mod permissions;
 pub mod raise;
 pub mod service;
 pub mod tools;
+pub mod triage;
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -61,7 +62,15 @@ async fn list_route(
         status: query.get("status").and_then(AttentionStatus::parse),
         ..ListAttention::default()
     };
-    Ok(Json(list_attention(state.db.pool()?, &options).await?))
+    // Read before the rows too: a decision that lands in between would leave
+    // an item that is about to be quieted looking settled.
+    let deciding = state.attention.deciding();
+    let mut items = list_attention(state.db.pool()?, &options).await?;
+    state.attention.mark_deciding(&mut items);
+    for item in &mut items {
+        item.deciding |= deciding.contains(&item.id);
+    }
+    Ok(Json(items))
 }
 
 /// Forward only: no replay. The stream ends whenever this client may have
@@ -70,7 +79,7 @@ async fn stream_route(
     State(state): State<AppState>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     state.db.pool()?;
-    let rx = state.attention.subscribe(&state.db_notify, &state.db).await;
+    let rx = state.attention.subscribe(&state).await;
     let frames = futures_util::stream::unfold(rx, |mut rx| async move {
         let data = match tokio::time::timeout(HEARTBEAT, rx.recv()).await {
             Ok(Ok(HubMessage::Frame(frame))) => Event::default().data(&*frame),

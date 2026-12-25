@@ -107,6 +107,22 @@ final class Recorder: @unchecked Sendable {
         #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer secret-token")
     }
 
+    @Test func deletesAChatAndTakesAMissingOneAsDone() async throws {
+        for (status, body) in [(204, ""), (404, #"{"error":"This chat was already deleted."}"#)] {
+            let (session, id) = StubProtocol.session { _, _ in (status, json(body)) }
+            try await YarvisClient(baseURL: base, token: "t", session: session).deleteChatSession(id: "s1")
+            let req = try #require(StubProtocol.recorded(id).first?.0)
+            #expect(req.httpMethod == "DELETE")
+            #expect(req.url?.path == "/api/sidecar/api/chat/sessions/s1")
+        }
+        let refusal = "A reply is still running in this chat."
+        let (session, _) = StubProtocol.session { _, _ in (409, json(#"{"error":"\#(refusal)"}"#)) }
+        let client = YarvisClient(baseURL: base, token: "t", session: session)
+        await #expect(throws: YarvisError.http(status: 409, error: refusal, detail: nil)) {
+            try await client.deleteChatSession(id: "s1")
+        }
+    }
+
     @Test func a401SignsOut() async throws {
         let (session, _) = StubProtocol.session { _, _ in (401, json(#"{"error":"sign in first"}"#)) }
         let lost = Counter()
@@ -505,6 +521,15 @@ final class NeverEndingSSE: URLProtocol, @unchecked Sendable {
         #expect(t.tools == [ToolActivity(id: "c1", name: "recall", status: "ok", result: "3 hits", durationMs: 4)])
     }
 
+    @Test func onlyADelegationThatAsksForTheBrowserSaysSo() {
+        func reads(_ toolId: String, _ args: JSONValue) -> Bool {
+            ToolApprovalRequest(id: "a", toolId: toolId, name: "delegate", args: args).readsBrowser
+        }
+        #expect(reads("delegate", .object(["browser": .bool(true)])))
+        #expect(!reads("delegate", .object(["browser": .bool(false)])))
+        #expect(!reads("mcp:x:delegate", .object(["browser": .bool(true)])))
+    }
+
     @Test func aSavedTurnKeepsItsReplyUntilReloaded() {
         var t = LiveTurn()
         t.apply(.delta("Hi"))
@@ -574,6 +599,27 @@ final class NeverEndingSSE: URLProtocol, @unchecked Sendable {
         _ = inbox.loadItems([item("a", seq: 1), item("b", seq: 2)])
         #expect(inbox.apply(item("a", seq: 1, status: "resolved")) == nil)
         #expect(inbox.items.map(\.id) == ["b"])
+    }
+
+    @Test func anItemBeingDecidedIsNewsOnlyOnceSettledAndNotQuiet() {
+        var inbox = AttentionInbox()
+        _ = inbox.loadItems([])
+        for id in ["ring", "hush"] {
+            var deciding = item(id, seq: 1)
+            deciding.deciding = true
+            #expect(inbox.apply(deciding) == nil)
+            #expect(inbox.loadItems([deciding]).isEmpty)
+            #expect(inbox.items.map(\.id) == [id])
+        }
+        var hush = item("hush", seq: 1)
+        hush.quiet = true
+        #expect(inbox.apply(hush) == nil)
+        #expect(inbox.apply(hush) == nil)
+        #expect(inbox.loadItems([hush, item("ring", seq: 1)]).map(\.id) == ["ring"])
+        #expect(inbox.items.count == 2)
+        // Raised again with new text, it is no longer quiet.
+        #expect(inbox.apply(item("hush", seq: 1))?.id == "hush")
+        #expect(inbox.apply(item("hush", seq: 1)) == nil)
     }
 
     @Test func newestFirst() {

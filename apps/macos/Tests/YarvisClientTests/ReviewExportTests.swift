@@ -156,6 +156,36 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(drafts.map(\.title) == ["Blocked turn scores 0"])
     }
 
+    @Test func carriesTheSecondOpinionUnderTheFindingItJudged() throws {
+        var report = try JSONDecoder().decode(VerificationReport.self, from: Data(#"""
+        {
+          "tests": { "status": "issues", "findings": [
+            { "title": "Untested", "detail": "d", "severity": "high", "path": "a.ts", "line": 2,
+              "secondOpinion": { "verdict": "disagree", "reason": "b.ts covers it", "path": "b.ts", "line": 9, "sameModel": true } }
+          ] },
+          "secondOpinion": {
+            "status": "issues", "findings": [{ "title": "Two tabs race", "detail": "d", "severity": "medium" }],
+            "unjudged": 1, "ranOn": { "harness": "claude", "model": "sonnet" }, "sameModelSections": ["tests"],
+            "tally": { "agree": 0, "disagree": 1, "unsure": 0, "outdated": 2 }
+          }
+        }
+        """#.utf8))
+        let md = verificationReportMarkdown(input(report: report), nonce: "n")
+        #expect(md.contains("- **[high] Untested** (`a.ts:2`)\n  > d\n  > Second opinion disagrees (same model as this check) (`b.ts:9`): b.ts covers it"))
+        #expect(md.contains("## Second opinion\n\n- **[medium] Two tabs race**\n  > d\n\nRan on sonnet with the claude harness."))
+        #expect(md.contains("Same model as Test quality, so it may share their blind spots."))
+        #expect(resultVerdict(section: "secondOpinion", report: report)
+            == ReportChip("disagrees with 1, found 1 more", .warn))
+        report.secondOpinion?.findings = []
+        report.secondOpinion?.tally.disagree = 0
+        #expect(resultVerdict(section: "secondOpinion", report: report) == ReportChip("1 unsettled", .warn))
+        report.secondOpinion?.unjudged = 0
+        #expect(resultVerdict(section: "secondOpinion", report: report) == ReportChip("Nothing to add", .good))
+        // A disputed finding still counts, so the PR's own code can't talk one away.
+        #expect(draftComments(report: report, evidence: nil, currentSections: ["tests"]).first?.title == "Untested")
+        #expect(!VerificationSections.defaults.contains("secondOpinion"))
+    }
+
     @Test func includesAFinishedMutationPassAndSkipsOneThatDidnt() {
         let summary = MutationSummary(killed: 3, survived: 1, timeouts: 0, errors: 0, uncovered: 0, equivalent: 0, valid: 4,
                                       killRate: 0.75, verdict: "mixed", notes: ["Slow tests"])

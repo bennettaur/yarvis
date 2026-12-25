@@ -101,7 +101,8 @@ fn queue_github_with(
                 };
                 let sha = if number == 1 { HEAD_1 } else { HEAD_4 };
                 data[format!("m{i}")] = json!({ "pullRequest": {
-                    "mergeStateStatus": status, "headRefOid": sha
+                    "mergeStateStatus": status, "headRefOid": sha,
+                    "isMergeQueueEnabled": false
                 }});
             }
             data
@@ -176,6 +177,21 @@ async fn holds_back_a_pr_github_says_is_blocked() {
     assert!(entries.iter().all(|e| e["ready"] == json!(false)));
     let first = entries.iter().find(|e| e["number"] == json!(1)).unwrap();
     assert_eq!(first["blockers"][0]["kind"], json!("blocked_by_rule"));
+}
+
+// The user may be allowed to merge past the rules, but not from here.
+#[tokio::test]
+async fn merge_all_doesnt_merge_a_pr_its_branch_rules_block() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github(&fake, "BLOCKED");
+    let body = merge_all(
+        &api,
+        json!([{ "owner": "o", "repo": "r", "number": 1, "headSha": HEAD_1 }]),
+    )
+    .await;
+    assert_eq!(body["merged"], json!([]));
+    assert_eq!(body["stopped"]["reason"], json!("Blocked by a branch rule"));
+    assert!(merges(&fake).is_empty());
 }
 
 #[tokio::test]

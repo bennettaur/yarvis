@@ -1,8 +1,8 @@
 import SwiftUI
 import YarvisClient
 
-/// The Sessions page: Claude Code sessions by project, with their
-/// transcripts, and the saved plans.
+/// The Sessions page: the live sessions, then Claude Code sessions by
+/// project, with their transcripts, and the saved plans.
 struct SessionsView: View {
     @Bindable var model: SessionsModel
     @State private var sessionQuery = ""
@@ -16,6 +16,7 @@ struct SessionsView: View {
             .labelsHidden()
             .fixedSize()
             switch model.view {
+            case .live: LiveSessionsList(model: model)
             case .sessions: sessions
             case .plans: plans
             }

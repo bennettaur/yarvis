@@ -150,6 +150,13 @@ pub fn strip_invisible(text: &str) -> StrippedText {
     StrippedText { text, removed }
 }
 
+/// `text` on one line with nothing invisible in it, for a name or title that
+/// must not be able to start a line of its own where it is quoted.
+pub fn single_line(text: &str) -> String {
+    let visible = strip_invisible(text).text;
+    visible.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// JavaScript's `\s`. Unlike
 /// `char::is_whitespace` it includes U+FEFF and leaves out U+0085.
 pub(crate) fn is_js_space(c: char) -> bool {

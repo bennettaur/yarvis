@@ -12,6 +12,11 @@
 //! - The decision model: judged against the user's own words for this run,
 //!   the call fits and is neither risky nor destructive.
 //!
+//! The user's comments on work streams count towards neither. They can only
+//! take an approval back (`comment_veto`).
+//!
+//! A tool with a call already waiting for the user is left to them.
+//!
 //! Only MCP tools, as with chat auto mode: a built-in that asks is one whose
 //! answer must come from the user.
 
@@ -26,6 +31,7 @@ use yarvis_llm::complexity::ModelSelection;
 use yarvis_llm::decision::{DecisionModelConfig, resolve_decision_model};
 use yarvis_llm::types::Message;
 
+use super::comment_veto::{CommentsForCall, comments_for_call, comments_object};
 use super::service::hash_args;
 use crate::AppState;
 use crate::features::chat::tool_review::{ToolReviewOutcome, review_tool_call};
@@ -99,6 +105,17 @@ pub async fn user_approved_before(db: &PgPool, tool: &str, args: &Value) -> sqlx
         && latest.iter().all(|c| c.as_deref() == Some("approve")))
 }
 
+/// Any call to the tool counts, since a retry can word its arguments differently.
+async fn has_open_approval(db: &PgPool, tool: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM heads_down_questions
+         WHERE kind = 'approval' AND status = 'open' AND action = $1)",
+    )
+    .bind(tool)
+    .fetch_one(db)
+    .await
+}
+
 /// The decision model calls, replaceable so a test needs no model.
 #[async_trait]
 pub trait ReviewDeps: Send + Sync {
@@ -112,6 +129,15 @@ pub trait ReviewDeps: Send + Sync {
         user_request: &str,
         cancel: CancellationToken,
     ) -> ToolReviewOutcome;
+    /// Whether the user's comments object to a call the review approved. True
+    /// as well when that can't be checked.
+    async fn comments_object(
+        &self,
+        selection: &ModelSelection,
+        call: &ReviewCall,
+        comments: &[String],
+        cancel: CancellationToken,
+    ) -> bool;
 }
 
 /// The real decision model, through the user's settings and providers.
@@ -148,6 +174,19 @@ impl ReviewDeps for LlmReviewDeps {
             },
         }
     }
+
+    async fn comments_object(
+        &self,
+        selection: &ModelSelection,
+        call: &ReviewCall,
+        comments: &[String],
+        cancel: CancellationToken,
+    ) -> bool {
+        match provider_context(&self.0.secrets, &self.0.settings).await {
+            Ok(ctx) => comments_object(&ctx, selection, call, comments, cancel).await,
+            Err(_) => true,
+        }
+    }
 }
 
 /// What a pass gives the reviewer: the user's own words for this run.
@@ -156,6 +195,9 @@ pub struct PassReviewContext {
     pub db: PgPool,
     /// The run's focus and the user's messages, which is what the user asked for.
     pub user_request: String,
+    /// A pass was once shown a stream comment, which mustn't help approve a
+    /// call, so what this one read or wrote may repeat it.
+    pub any_pass_had_comments: bool,
     pub cancel: CancellationToken,
     pub deps: Arc<dyn ReviewDeps>,
 }
@@ -181,7 +223,8 @@ impl AutoApproveCall {
 
 /// The decision model's reason when it may approve this call, or `None` when
 /// the user must be asked: auto approval off, no usable decision model, no
-/// precedent, or anything short of a clear yes.
+/// precedent, a call to the same tool already waiting for the user, anything
+/// short of a clear yes, or a comment that may object.
 pub async fn auto_approve_reason(
     ctx: &PassReviewContext,
     call: &AutoApproveCall,
@@ -200,6 +243,11 @@ pub async fn auto_approve_reason(
     if !user_approved_before(&ctx.db, &call.tool, &call.args).await? {
         return Ok(None);
     }
+    // The user's messages are part of what the review judges, so a "yes" sent
+    // while a call to this tool waits for them would act as their approval.
+    if has_open_approval(&ctx.db, &call.tool).await? {
+        return Ok(None);
+    }
     let review = ReviewCall {
         id: call.tool.clone(),
         description: call.description.clone(),
@@ -207,9 +255,44 @@ pub async fn auto_approve_reason(
         reason: None,
         messages: call.messages.clone(),
     };
+    if ctx.any_pass_had_comments {
+        // The conversation can repeat a comment anywhere in it, so the call
+        // must also be approved from the user's request alone.
+        let request_only = ReviewCall {
+            messages: Arc::default(),
+            ..review.clone()
+        };
+        let outcome = ctx
+            .deps
+            .review(
+                &selection,
+                &request_only,
+                &ctx.user_request,
+                ctx.cancel.clone(),
+            )
+            .await;
+        if !outcome.approved {
+            return Ok(None);
+        }
+    }
     let outcome = ctx
         .deps
         .review(&selection, &review, &ctx.user_request, ctx.cancel.clone())
         .await;
-    Ok(outcome.approved.then_some(outcome.reason))
+    if !outcome.approved {
+        return Ok(None);
+    }
+    let found = comments_for_call(&ctx.db, &call.tool, &call.args).await?;
+    let allowed = match &found {
+        CommentsForCall::None => true,
+        CommentsForCall::UnknownStream => false,
+        CommentsForCall::OnItsStream(comments) => {
+            !ctx.deps
+                .comments_object(&selection, &review, comments, ctx.cancel.clone())
+                .await
+                // One left while the check ran hasn't been checked.
+                && comments_for_call(&ctx.db, &call.tool, &call.args).await? == found
+        }
+    };
+    Ok(allowed.then_some(outcome.reason))
 }

@@ -211,9 +211,9 @@ export default function PlanReviewPanel({
         </button>
       </div>
       <p className="text-xs text-zinc-500">
-        Accepting starts a build for each repo below, and approves its criteria. Each build opens
-        its own draft PR, and you merge it. On a public repo the title and criteria are public once
-        the PR opens.
+        Accepting starts one run with a build for each repo below, and approves the criteria. Each
+        build opens its own draft PR, and you merge it. On a public repo the title and criteria are
+        public once the PR opens.
       </p>
       {error ? (
         <p role="alert" className="text-xs text-red-400">

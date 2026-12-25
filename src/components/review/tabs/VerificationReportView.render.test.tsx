@@ -70,6 +70,70 @@ describe("VerificationReportView", () => {
     expect(text).toContain("Refactors and design changes the PR points to");
   });
 
+  it("shows the second opinion's verdict on the finding it judged, and says when it shares a model", async () => {
+    const finding = report.tests?.findings[0];
+    const concern = report.risk?.concerns[0];
+    if (!finding || !concern || !report.risk) throw new Error("fixture has no findings");
+    const text = textOf(
+      await renderToHtml(
+        createElement(VerificationReportView, {
+          report: {
+            ...report,
+            tests: {
+              status: "issues",
+              findings: [
+                {
+                  ...finding,
+                  secondOpinion: {
+                    verdict: "disagree",
+                    reason: "A test in lru.test.ts fills it.",
+                    path: "src/lru.test.ts",
+                    line: 9,
+                  },
+                },
+              ],
+            },
+            risk: {
+              ...report.risk,
+              concerns: [
+                {
+                  ...concern,
+                  secondOpinion: {
+                    verdict: "agree",
+                    reason: "Nothing clears it.",
+                    sameModel: true,
+                  },
+                },
+              ],
+            },
+            secondOpinion: {
+              status: "issues",
+              findings: [{ title: "Two tabs race", detail: "d", severity: "medium" }],
+              unjudged: 0,
+              ranOn: { harness: "oc", model: "openai/gpt-6" },
+              sameModelSections: ["risk"],
+              tally: { agree: 1, disagree: 1, unsure: 0, outdated: 2 },
+            },
+          },
+          onOpen: { open: () => {}, canOpen: () => true },
+        }),
+      ),
+    );
+    const at = (s: string) => {
+      const i = text.indexOf(s);
+      expect(i, s).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    // The disputed finding keeps its place and rating.
+    expect(at("Second opinion disagrees")).toBeGreaterThan(at("Eviction is untested"));
+    expect(at("src/lru.test.ts:9")).toBeLessThan(at("Two tabs race"));
+    expect(at("Second opinion agrees")).toBeGreaterThan(at("No invalidation on write"));
+    expect(at("same model as this check")).toBeLessThan(at("Eviction is untested"));
+    at("Ran on openai/gpt-6 with the oc harness.");
+    at("Same model as Risk, so it may share their blind spots.");
+    at("2 of its verdicts are about results that have been replaced since.");
+  });
+
   it("groups the sections under the questions a review answers, each saying what it is for", async () => {
     const text = textOf(
       await renderToHtml(

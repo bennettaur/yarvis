@@ -21,6 +21,14 @@ final class AttentionModel {
     }
     /// What has just come in, shown over the page while the bar is collapsed.
     private(set) var toasts = AttentionToasts()
+    /// The Agent Field shows some items to be answered on the page, so they get no toast there.
+    var visibleToasts: [AttentionToast] {
+        guard app.section == .field else { return toasts.shown }
+        return toasts.shown.filter {
+            if case .item(let item) = $0.subject { return !item.isFieldPrompt }
+            return true
+        }
+    }
     var items: [AttentionItem] { inbox.items }
     var groups: [AttentionGroup] { groupAttention(inbox.items) }
     var approvals: [Approval] { inbox.approvals }
@@ -337,7 +345,7 @@ final class AttentionModel {
     /// Closes the answer sheet and jumps to the session that asked, without
     /// answering. A permission prompt is marked read on the way, as on the web.
     func goToSession(_ item: AttentionItem) {
-        answering = nil
+        closeSheet(for: item)
         if item.isHookPermission {
             inbox.remove(itemId: item.id)
             perform { [client] in try await client.setAttentionStatus(id: item.id, "read") }
@@ -407,7 +415,12 @@ final class AttentionModel {
     /// Called after a question or prompt is answered elsewhere in the app.
     func markAnswered(_ item: AttentionItem) {
         inbox.remove(itemId: item.id)
-        answering = nil
+        closeSheet(for: item)
+    }
+
+    /// Leaves a sheet for another item open: an Agent Field card can finish behind it.
+    private func closeSheet(for item: AttentionItem) {
+        if answering?.id == item.id { answering = nil }
     }
 
     func perform(_ action: @escaping @Sendable () async throws -> Void) {

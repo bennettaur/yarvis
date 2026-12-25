@@ -78,6 +78,7 @@ fn report() -> Value {
         "performance": pass,
         "comments": pass,
         "malice": pass,
+        "security": pass,
         "observability": pass,
         "quality": pass,
         "bugs": pass,
@@ -226,6 +227,7 @@ impl VerificationDeps for FakeVerification {
                 .collect(),
             harness: None,
             harness_models: Default::default(),
+            second_opinion: Default::default(),
         })
     }
 

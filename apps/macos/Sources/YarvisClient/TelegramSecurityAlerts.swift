@@ -7,7 +7,7 @@ public struct TelegramSecurityEvent: Codable, Sendable, Equatable {
     public var seq: Int64
     /// Epoch milliseconds.
     public var ts: Int64
-    /// `unlock`, `lock`, `failed` or `lockout`.
+    /// `unlock`, `lock`, `failed`, `lockout` or `tailscale`.
     public var type: String
     public var chatId: Int64
 
@@ -32,8 +32,10 @@ extension YarvisClient {
 public func describeSecurityEvent(_ event: TelegramSecurityEvent) -> (title: String, body: String)? {
     switch event.type {
     case "unlock": return ("Telegram unlocked", "A Telegram chat unlocked Yarvis.")
-    case "lockout": return ("Telegram locked out", "Too many failed unlock attempts on Telegram.")
-    case "failed": return ("Telegram unlock failed", "An invalid unlock code was submitted on Telegram.")
+    case "lockout": return ("Telegram locked out", "Too many wrong codes on Telegram.")
+    case "failed": return ("Telegram code refused", "A wrong or already used code was sent on Telegram.")
+    case "tailscale":
+        return ("Telegram asked for Tailscale", "A Telegram chat asked Yarvis to publish itself on your tailnet.")
     default: return nil
     }
 }

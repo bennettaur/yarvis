@@ -28,11 +28,13 @@ use yarvis_git::{
 use crate::features::workspaces::integrity::{check_before_write, describe_findings};
 
 use super::container_build::{self, ContainerSource};
-use super::{app_bot_login, claim_run, engine_client, release_run};
+use super::{app_bot_login, claim_ticket, engine_client, release_ticket};
 use crate::AppState;
 use crate::factory_lines::BuilderIsolation;
 use crate::features::factory::publish_scan::{HeldSecrets, scan, scan_changed};
-use crate::features::factory::store::{FactoryRun, get_run, record_event};
+use crate::features::factory::store::{
+    FactoryRun, build_key_sql, get_ticket_run, record_ticket_event,
+};
 
 /// The most files one hand-off may change.
 pub const MAX_FILES: usize = 300;
@@ -173,6 +175,7 @@ pub(super) struct Target {
 
 async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishError> {
     let workspace_id = run
+        .ticket
         .workspace_id
         .ok_or_else(|| failed("the run has no build workspace"))?;
     type Row = (String, String, String, String, String, String, String);
@@ -183,16 +186,16 @@ async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishErr
          WHERE wr.workspace_id = $1 AND wr.repo_id = $2",
     )
     .bind(workspace_id)
-    .bind(run.repo_id)
+    .bind(run.ticket.repo_id)
     .fetch_optional(db)
     .await
     .map_err(failed)?;
     let (clone, worktree, owner, repo, branch, base_branch, remote_url) =
         row.ok_or_else(|| failed("the build workspace has no checkout of the run's repo"))?;
-    let container = (run.builder_isolation.as_deref()
+    let container = (run.ticket.builder_isolation.as_deref()
         == Some(BuilderIsolation::Container.as_str()))
     .then_some(ContainerSource {
-        repo_id: run.repo_id,
+        repo_id: run.ticket.repo_id,
         remote_url,
     });
     Ok(Target {
@@ -203,7 +206,7 @@ async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishErr
         branch,
         base_branch,
         quarantine: PathBuf::new(),
-        fetched_ref: format!("refs/yarvis/factory-published/{}", run.id),
+        fetched_ref: format!("refs/yarvis/factory-published/{}", run.build_key()),
         bot_login: String::new(),
         container,
     })
@@ -444,7 +447,7 @@ pub fn pr_body(run: &FactoryRun, summary: &str) -> String {
     let source = match run.source_number {
         Some(number) => format!(
             "Closes #{number}\n\nThe Yarvis factory built this from {}/{}#{number}.",
-            run.repo_owner, run.repo_name
+            run.ticket.repo_owner, run.ticket.repo_name
         ),
         None => "The Yarvis factory built this from a description queued in Yarvis.".into(),
     };
@@ -521,7 +524,7 @@ async fn fetch_pr_branch(target: &Target) -> Result<String, GitError> {
 /// the repo's whole history out of the local clone.
 const QUARANTINE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8 * 60);
 
-/// The server-owned bare repo a run's publish reads, beside `settings.json`
+/// The server-owned bare repo a build's publish reads, beside `settings.json`
 /// like the PR reviewer's snapshot repos. Every workspace session can write
 /// the shared clone's object store, and git doesn't re-hash an object it
 /// reads there, so publishing reads nothing from it directly: the builder's
@@ -529,7 +532,7 @@ const QUARANTINE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// The repo is in no sandbox grant and no workspace folder, and borrows no
 /// objects. Each publish fills it afresh and removes it when done, and the
 /// tick sweeps any a crash left ([`sweep_quarantine`]).
-pub fn quarantine_repo(state: &AppState, run_id: Uuid) -> PathBuf {
+pub fn quarantine_repo(state: &AppState, build_key: Uuid) -> PathBuf {
     state
         .settings
         .path()
@@ -537,12 +540,12 @@ pub fn quarantine_repo(state: &AppState, run_id: Uuid) -> PathBuf {
         .unwrap_or(Path::new("."))
         .join("factory")
         .join("quarantine")
-        .join(run_id.to_string())
+        .join(build_key.to_string())
 }
 
-/// Removes the quarantine repo of every run that isn't building, so a
-/// publish cut short by a crash, or a run that ended mid-publish, leaves
-/// nothing behind. A building run's repo may be in use by a publish.
+/// Removes the quarantine repo of every ticket that isn't being built, so a
+/// publish cut short by a crash, or a ticket that ended mid-publish, leaves
+/// nothing behind. A building ticket's repo may be in use by a publish.
 pub async fn sweep_quarantine(state: &AppState, db: &PgPool) -> Result<(), String> {
     let root = quarantine_repo(state, Uuid::nil())
         .parent()
@@ -553,11 +556,14 @@ pub async fn sweep_quarantine(state: &AppState, db: &PgPool) -> Result<(), Strin
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.to_string()),
     };
-    let building: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM factory_runs WHERE status = 'building'")
-            .fetch_all(db)
-            .await
-            .map_err(|e| e.to_string())?;
+    let building: Vec<Uuid> = sqlx::query_scalar(concat!(
+        "SELECT ",
+        build_key_sql!(),
+        " FROM factory_tickets t WHERE t.status IN ('build', 'pr_review')"
+    ))
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
     for entry in entries.flatten() {
         let keep = entry
             .file_name()
@@ -649,7 +655,7 @@ async fn parent_of(
     run: &FactoryRun,
     head: &str,
 ) -> Result<String, PublishError> {
-    if let Some(published) = &run.published_head_sha {
+    if let Some(published) = &run.ticket.published_head_sha {
         // GitHub made that commit; the quarantine repo has it from the PR
         // branch fetched before it was filled.
         if !has_commit(&target.quarantine, published).await {
@@ -996,7 +1002,7 @@ fn parse_batch(out: &[u8], wanted: &[&RawChange]) -> Result<Vec<(String, Vec<u8>
 /// hand-off then fails its ancestry check and asks the user.
 async fn follow_published(
     target: &Target,
-    run_id: Uuid,
+    run: &FactoryRun,
     db: &PgPool,
     built: &str,
     published: &str,
@@ -1015,7 +1021,7 @@ async fn follow_published(
     .await;
     if let Err(e) = synced {
         tracing::warn!("[factory] couldn't move the builder's branch to the published commit: {e}");
-        let _ = record_event(db, run_id, "local_sync_failed", Some(&e.to_string())).await;
+        let _ = record_ticket_event(db, run, "local_sync_failed", Some(&e.to_string())).await;
     }
 }
 
@@ -1057,19 +1063,19 @@ async fn record_published(
     published: &str,
 ) -> Result<bool, PublishError> {
     let recorded = sqlx::query(
-        "UPDATE factory_runs SET published_head_sha = $2, pr_branch = $3, updated_at = now()
+        "UPDATE factory_tickets SET published_head_sha = $2, pr_branch = $3, updated_at = now()
          WHERE id = $1 AND published_head_sha IS NOT DISTINCT FROM $4",
     )
-    .bind(run.id)
+    .bind(run.ticket.id)
     .bind(published)
     .bind(&target.branch)
-    .bind(&run.published_head_sha)
+    .bind(&run.ticket.published_head_sha)
     .execute(db)
     .await
     .map_err(failed)?
     .rows_affected();
     if recorded == 1
-        && let Err(e) = record_event(db, run.id, "published", Some(published)).await
+        && let Err(e) = record_ticket_event(db, run, "published", Some(published)).await
     {
         tracing::warn!("[factory] couldn't record the publish: {e}");
     }
@@ -1086,12 +1092,12 @@ async fn published_meanwhile(
     run: &FactoryRun,
     summary: &str,
 ) -> Result<Option<Published>, PublishError> {
-    let fresh = get_run(db, run.id)
+    let fresh = get_ticket_run(db, run.ticket.id)
         .await
         .map_err(failed)?
         .ok_or_else(|| failed("the run no longer exists"))?;
-    match &fresh.published_head_sha {
-        Some(head) if fresh.published_head_sha != run.published_head_sha => {
+    match &fresh.ticket.published_head_sha {
+        Some(head) if fresh.ticket.published_head_sha != run.ticket.published_head_sha => {
             let (pr_number, pr_url) = ensure_pr(db, github, target, &fresh, summary).await?;
             Ok(Some(Published {
                 head: head.clone(),
@@ -1114,12 +1120,12 @@ pub async fn publish_build(
     summary: &str,
 ) -> Result<Published, PublishError> {
     let db = state.db.pool().map_err(failed)?;
-    let Some(until) = claim_run(db, run.id, "building", PUBLISH_CLAIM_SECONDS)
+    let Some(until) = claim_ticket(db, run.ticket.id, "build", PUBLISH_CLAIM_SECONDS)
         .await
         .map_err(failed)?
     else {
         // The claim passes over a paused run.
-        let paused = get_run(db, run.id)
+        let paused = get_ticket_run(db, run.ticket.id)
             .await
             .map_err(failed)?
             .is_some_and(|r| r.paused_at.is_some());
@@ -1129,13 +1135,13 @@ pub async fn publish_build(
             PublishError::Busy
         });
     };
-    let published = match get_run(db, run.id).await {
+    let published = match get_ticket_run(db, run.ticket.id).await {
         Ok(Some(fresh)) => publish_claimed(state, db, &fresh, summary).await,
         Ok(None) => Err(failed("the run no longer exists")),
         Err(e) => Err(failed(e)),
     };
     // Filled afresh by each publish, so nothing is kept between them.
-    if let Err(e) = std::fs::remove_dir_all(quarantine_repo(state, run.id))
+    if let Err(e) = std::fs::remove_dir_all(quarantine_repo(state, run.build_key()))
         && e.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!(
@@ -1143,7 +1149,7 @@ pub async fn publish_build(
             run.id
         );
     }
-    release_run(db, run.id, until).await;
+    release_ticket(db, run.ticket.id, until).await;
     published
 }
 
@@ -1176,7 +1182,7 @@ async fn publish_claimed(
     let github = engine_client(state, &target.owner, &target.repo)
         .await
         .map_err(PublishError::Failed)?;
-    target.quarantine = quarantine_repo(state, run.id);
+    target.quarantine = quarantine_repo(state, run.build_key());
     let head = match &target.container {
         // A container build never touches the clone.
         Some(source) => container_build::fill_quarantine(state, &target, source, run).await?,
@@ -1197,10 +1203,10 @@ async fn publish_claimed(
             }
             // GitHub made the published commit, so the clone has it only once
             // it fetched the PR branch, and the quarantine repo only from there.
-            if run.published_head_sha.is_some() {
+            if run.ticket.published_head_sha.is_some() {
                 fetch_pr_branch(&target).await.map_err(failed)?;
             }
-            fill_quarantine(&target, run.published_head_sha.is_some()).await?
+            fill_quarantine(&target, run.ticket.published_head_sha.is_some()).await?
         }
     };
     let parent = parent_of(&github, &target, run, &head).await?;
@@ -1208,7 +1214,7 @@ async fn publish_claimed(
         // Everything is on GitHub already. A retry after the commit landed
         // but the PR didn't open, or after the PR opened but the step didn't
         // finish, ends here.
-        return match &run.published_head_sha {
+        return match &run.ticket.published_head_sha {
             Some(published) => {
                 let (pr_number, pr_url) = ensure_pr(db, &github, &target, run, summary).await?;
                 Ok(Published {
@@ -1280,13 +1286,13 @@ async fn publish_claimed(
     // The first hand-off creates the PR branch at the fork point. A branch
     // somewhere else is either an earlier publish that wasn't recorded, or
     // someone else's commits.
-    let expected = run.published_head_sha.as_deref().unwrap_or(&parent);
+    let expected = run.ticket.published_head_sha.as_deref().unwrap_or(&parent);
     let remote = github
         .branch_head(&target.owner, &target.repo, &target.branch)
         .await
         .map_err(failed)?;
     match remote.as_deref() {
-        None if run.published_head_sha.is_none() => github
+        None if run.ticket.published_head_sha.is_none() => github
             .create_branch(&target.owner, &target.repo, &target.branch, &parent)
             .await
             .map_err(failed)?,
@@ -1355,10 +1361,9 @@ async fn finish_publish(
     }
     match &target.container {
         Some(source) => {
-            container_build::follow_published(state, db, target, source, run.id, head, published)
-                .await
+            container_build::follow_published(state, db, target, source, run, head, published).await
         }
-        None => follow_published(target, run.id, db, head, published).await,
+        None => follow_published(target, run, db, head, published).await,
     }
     let (pr_number, pr_url) = ensure_pr(db, github, target, run, summary).await?;
     Ok(Published {
@@ -1377,15 +1382,15 @@ async fn ensure_pr(
     run: &FactoryRun,
     summary: &str,
 ) -> Result<(i32, String), PublishError> {
-    if let (Some(number), Some(url)) = (run.pr_number, &run.pr_url) {
+    if let (Some(number), Some(url)) = (run.ticket.pr_number, &run.ticket.pr_url) {
         return Ok((number, url.clone()));
     }
     let (number, url) = open_pr(github, target, run, summary).await?;
     let recorded = sqlx::query(
-        "UPDATE factory_runs SET pr_number = $2, pr_url = $3, updated_at = now()
+        "UPDATE factory_tickets SET pr_number = $2, pr_url = $3, updated_at = now()
          WHERE id = $1 AND (pr_number IS NULL OR pr_number = $2)",
     )
-    .bind(run.id)
+    .bind(run.ticket.id)
     .bind(number)
     .bind(&url)
     .execute(db)

@@ -151,7 +151,7 @@ mod activity_ingest {
     }
 
     #[tokio::test]
-    async fn refuses_a_malformed_hook_while_a_page_is_watching_and_publishes_nothing() {
+    async fn refuses_a_malformed_hook_and_publishes_nothing() {
         let api = Api::without_db().await;
         let mut rx = api.state.activity.subscribe();
         assert_eq!(
@@ -171,13 +171,19 @@ mod activity_ingest {
     }
 
     #[tokio::test]
-    async fn does_nothing_while_no_page_is_watching() {
+    async fn keeps_what_the_session_is_doing_while_no_page_is_watching() {
         let api = Api::without_db().await;
-        // A malformed body still answers 204: nothing is parsed without a viewer.
-        assert_eq!(
-            ingest(&api, &json!({ "nope": true })).await,
-            StatusCode::NO_CONTENT
-        );
+        assert_eq!(ingest(&api, &pre_tool_use()).await, StatusCode::NO_CONTENT);
+        let seen = api
+            .state
+            .activity
+            .sessions
+            .snapshot(
+                &session_key(WORKSPACE_ID),
+                "d8cb83ea-8ef9-42b0-95b2-bf4602c282bc",
+            )
+            .unwrap();
+        assert_eq!(seen.last_action.as_deref(), Some("Read README.md"));
     }
 }
 
