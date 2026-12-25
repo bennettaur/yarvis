@@ -550,6 +550,7 @@ copy of the app, or for debugging.
 | `YARVIS_BACKGROUND_WORKERS` | `1` or `0`: whether this instance runs the pollers, jobs and Telegram bot, and starts the speech server automatically |
 | `YARVIS_GITHUB_CLIENT_ID` | The OAuth App that **Sign in with GitHub** uses, in place of the built-in one. The app needs **Enable Device Flow** ticked. |
 | `YARVIS_GLOBAL_SHORTCUTS` | `1` or `0`: whether this instance owns the global hotkeys |
+| `YARVIS_DEV_POSTGRES_URL` | The Postgres server `bun run dev:server` creates its database on. Default `postgres://localhost:5432`. |
 | `YARVIS_DEV_PORT` | Pin the Vite dev-server port. Default 1420. |
 | `YARVIS_DEBUG_MCP` | `1` logs raw MCP server replies |
 | `YARVIS_DEBUG_MEMORY` | `1` logs memory store operations |

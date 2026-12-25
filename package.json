@@ -10,6 +10,7 @@
     "tauri": "tauri",
     "tauri:build": "tauri build --config src-tauri/tauri.release.conf.json",
     "dev:instance": "bun run scripts/dev-instance.ts",
+    "dev:server": "bun run scripts/dev-server.ts",
     "browser:install": "bun run scripts/browser/install.ts",
     "demo": "playwright test -c demo/playwright.config.ts",
     "e2e": "playwright test -c e2e/playwright.config.ts",
