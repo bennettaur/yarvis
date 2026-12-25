@@ -12,7 +12,7 @@
 //! link, never when the pass did. A link the factory made is not the user's
 //! go-ahead either: acting on a PR only the factory linked always asks.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
@@ -58,6 +58,7 @@ use crate::features::work_streams::types::{
     PrProvider, ShipStage, TicketProvider, WorkStreamLinkRef, WorkStreamShip,
 };
 use crate::features::workspaces::service::get_repo;
+use crate::features::workspaces::service::{RepoRemote, parse_repo_remote};
 use crate::pty::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 
 /// Tools a pass never runs, so asking the user about them would be noise.
@@ -396,7 +397,7 @@ pub async fn decide_call(
     // Review prep and planned work above only read a PR or start on a ticket.
     // Anything past here that acts on a factory PR waits for the user, even
     // through a tool allowed unattended or a session the loop may steer: the
-    // user merges every factory PR, and the factory's links aren't their
+    // user or the factory itself merges it, and the factory's links aren't their
     // go-ahead. Their own approval of the exact call below still is.
     let factory_pr = touches_factory_pr(db, tool, args).await?;
     // Marking the PR safe to ship was the user's go-ahead for what shipping
@@ -955,10 +956,40 @@ impl PrId {
     }
 }
 
-/// The PR a GitHub PR link points at.
-fn github_pr_of(url: &str) -> Option<PrId> {
-    let m = PR_URL_RE.captures(url)?;
-    Some(PrId::new(&m[1], &m[2], m[3].parse().ok()?))
+/// The owner an Azure DevOps PR's id has here.
+const AZURE_OWNER: &str = "_git";
+
+/// An Azure DevOps PR, by its number alone: numbers are unique across an
+/// organization, and calls name the repo by a GUID as often as by name.
+fn azure_pr(number: i64) -> PrId {
+    PrId::new(AZURE_OWNER, "", number)
+}
+
+/// The end of an Azure DevOps PR's web link or REST path.
+static AZURE_PR: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bpullrequests?/(\d+)\b"));
+
+fn azure_prs_in(text: &str) -> impl Iterator<Item = PrId> {
+    AZURE_PR
+        .captures_iter(text)
+        .filter_map(|m| Some(azure_pr(m[1].parse().ok()?)))
+}
+
+/// Whether an argument's key says its value is an Azure DevOps PR's number:
+/// `pullRequestId`, `pull_request_id` and the like.
+fn is_pr_id_key(key: &str) -> bool {
+    let key: String = key.chars().filter(char::is_ascii_alphanumeric).collect();
+    matches!(
+        key.to_lowercase().as_str(),
+        "pullrequestid" | "prid" | "pullrequestnumber" | "prnumber"
+    )
+}
+
+/// The PR a GitHub or Azure DevOps link points at.
+fn pr_of(url: &str) -> Option<PrId> {
+    if let Some(m) = PR_URL_RE.captures(url) {
+        return Some(PrId::new(&m[1], &m[2], m[3].parse().ok()?));
+    }
+    azure_prs_in(url).next()
 }
 
 /// A PR heads-down mode only watches, because the factory made it.
@@ -972,13 +1003,20 @@ struct FactoryPr {
 /// The factory's PRs the user hasn't handed to heads-down mode: every PR a
 /// factory ticket has, whatever its status (one still building is in review or a
 /// fix round), and one the factory ever linked to a stream, open or closed,
-/// so closing the ship stream doesn't lift it. The user merges every factory
-/// PR, and nothing the factory did is them handing it over; a chat link to an
+/// so closing the ship stream doesn't lift it. The user or the factory itself
+/// merges it, and nothing the factory did is them handing it over; a chat link to an
 /// open, unpaused stream is.
 async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
-    type TicketRow = (String, String, Option<i32>, Option<String>, Option<String>);
+    type TicketRow = (
+        String,
+        String,
+        String,
+        Option<i32>,
+        Option<String>,
+        Option<String>,
+    );
     let tickets: Vec<TicketRow> = sqlx::query_as(
-        "SELECT repos.owner, repos.repo, factory_tickets.pr_number, factory_tickets.pr_url,
+        "SELECT repos.owner, repos.repo, repos.clone_url, factory_tickets.pr_number, factory_tickets.pr_url,
                 factory_tickets.pr_node_id
          FROM factory_tickets JOIN repos ON repos.id = factory_tickets.repo_id
          WHERE factory_tickets.pr_number IS NOT NULL OR factory_tickets.pr_url IS NOT NULL",
@@ -992,11 +1030,17 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
     .await?;
 
     let mut node_ids: HashMap<PrId, String> = HashMap::new();
-    let mut protected: BTreeSet<PrId> = BTreeSet::new();
-    for (owner, repo, number, url, node_id) in tickets {
+    // Each with the key a stream links it by.
+    let mut protected: BTreeMap<PrId, String> = BTreeMap::new();
+    for (owner, repo, clone_url, number, url, node_id) in tickets {
+        let azure = matches!(
+            parse_repo_remote(&clone_url),
+            Some(RepoRemote::Azure { .. })
+        );
         let id = match number {
+            Some(n) if azure => azure_pr(i64::from(n)),
             Some(n) => PrId::new(&owner, &repo, i64::from(n)),
-            None => match url.as_deref().and_then(github_pr_of) {
+            None => match url.as_deref().and_then(pr_of) {
                 Some(id) => id,
                 None => continue,
             },
@@ -1007,26 +1051,33 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
         {
             node_ids.insert(id.clone(), node_id);
         }
-        protected.insert(id);
+        let key = match url {
+            Some(url) if azure => ref_key_of(&WorkStreamLinkRef::Pr {
+                provider: PrProvider::Azure,
+                url,
+            }),
+            _ => id.ref_key(),
+        };
+        protected.insert(id, key);
     }
     for key in linked {
         // A PR's ref key is `["pr", "<its canonical URL>"]`.
         if let Ok((kind, url)) = serde_json::from_str::<(String, String)>(&key)
             && kind == "pr"
-            && let Some(id) = github_pr_of(&url)
+            && let Some(id) = pr_of(&url)
         {
-            protected.insert(id);
+            protected.insert(id, key);
         }
     }
     if protected.is_empty() {
         return Ok(Vec::new());
     }
-    let keys: Vec<String> = protected.iter().map(PrId::ref_key).collect();
+    let keys: Vec<String> = protected.values().cloned().collect();
     let handed_over = chat_linked_to_open_streams(db, &keys).await?;
     Ok(protected
         .into_iter()
-        .filter(|id| !handed_over.contains(&id.ref_key()))
-        .map(|id| FactoryPr {
+        .filter(|(_, key)| !handed_over.contains(key))
+        .map(|(id, _)| FactoryPr {
             node_id: node_ids.remove(&id),
             id,
         })
@@ -1116,11 +1167,21 @@ impl ArgFacts {
                         self.refs.insert(PrId::new(&caps[1], &caps[2], number));
                     }
                 }
+                self.refs.extend(azure_prs_in(&text));
                 self.lowered.push(trimmed.to_lowercase());
                 self.strings.push(text);
             }
             Value::Array(items) => items.iter().for_each(|v| self.add(v)),
-            Value::Object(map) => map.values().for_each(|v| self.add(v)),
+            Value::Object(map) => {
+                for (key, value) in map {
+                    let mut given = Self::default();
+                    if is_pr_id_key(key) {
+                        given.add(value);
+                    }
+                    self.refs.extend(given.numbers.into_iter().map(azure_pr));
+                    self.add(value);
+                }
+            }
             _ => {}
         }
     }
@@ -1140,7 +1201,8 @@ impl ArgFacts {
         {
             return true;
         }
-        self.numbers.contains(&pr.id.number)
+        pr.id.owner != AZURE_OWNER
+            && self.numbers.contains(&pr.id.number)
             && (self.names_repo(&pr.id) || tool_names_repo(tool, &pr.id.repo))
     }
 
@@ -1223,7 +1285,7 @@ async fn touches_factory_pr(db: &PgPool, tool: &str, args: &Value) -> sqlx::Resu
     Ok(workspace_pr_urls(db, workspace_id)
         .await?
         .iter()
-        .filter_map(|url| github_pr_of(url))
+        .filter_map(|url| pr_of(url))
         .any(|id| prs.iter().any(|pr| pr.id == id)))
 }
 

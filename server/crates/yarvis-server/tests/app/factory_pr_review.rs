@@ -8,8 +8,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use uuid::Uuid;
+use yarvis_forge::azure::{ClientError, Request, Response, Transport};
+use yarvis_forge::github::GithubEndpoints;
 use yarvis_git::FakeGitRunner;
 use yarvis_git::runner::{exit, stdout};
 use yarvis_server::auth::Scope;
@@ -20,6 +23,7 @@ use yarvis_server::features::factory::report::{CompleteInput, ReportError, compl
 use yarvis_server::features::factory::requests::FAILED_BY_USER;
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::FactoryRun;
+use yarvis_server::features::github::State as ForgeState;
 use yarvis_server::features::work_streams::service::{
     CreateStreamInput, LinkToStreamInput, create_stream_with_links,
 };
@@ -30,6 +34,7 @@ use yarvis_server::features::work_streams::types::{
 use yarvis_server::features::workspaces::State;
 
 use crate::agent_runs::{fake_claude, lines, result_line};
+use crate::azure_boards;
 use crate::common::features::Api;
 use crate::common::until;
 use crate::factory::{
@@ -2460,4 +2465,440 @@ async fn merging_a_factory_pr_needs_the_approve_scope() {
             .await;
         assert_ne!(status, StatusCode::FORBIDDEN, "{route}: {body}");
     }
+}
+
+/// GitHub's merge side of the PR, for a line that merges its own PRs.
+#[derive(Clone)]
+struct MergeSide {
+    /// The one check's conclusion.
+    check: Arc<Mutex<&'static str>>,
+    draft: Arc<Mutex<bool>>,
+    /// Why GitHub refuses the merge, when it does.
+    refusal: Arc<Mutex<Option<&'static str>>>,
+    /// `ready`, or `merge` with its method and head, in order.
+    log: Arc<Mutex<Vec<String>>>,
+    /// The state of the one human review, when there is one.
+    review: Arc<Mutex<Option<&'static str>>>,
+    /// Marking the PR ready fails.
+    ready_fails: Arc<Mutex<bool>>,
+}
+
+impl MergeSide {
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn reply(&self, forge: &Forge, body: &Value) -> axum::response::Response {
+        let query = body["query"].as_str().unwrap_or_default();
+        let vars = &body["variables"];
+        let data = if query.contains("markPullRequestReadyForReview") {
+            if *self.ready_fails.lock().unwrap() {
+                return json_reply(200, &json!({ "errors": [{ "message": "Not allowed" }] }));
+            }
+            *self.draft.lock().unwrap() = false;
+            self.log.lock().unwrap().push("ready".into());
+            json!({ "markPullRequestReadyForReview": { "clientMutationId": null } })
+        } else if query.contains("mergePullRequest") {
+            if let Some(why) = *self.refusal.lock().unwrap() {
+                return json_reply(200, &json!({ "errors": [{ "message": why }] }));
+            }
+            self.log.lock().unwrap().push(format!(
+                "merge {} {}",
+                vars["method"].as_str().unwrap(),
+                vars["head"].as_str().unwrap()
+            ));
+            forge.set_merged();
+            json!({ "mergePullRequest": { "clientMutationId": null } })
+        } else if query.contains("object(oid:") {
+            json!({ "repository": { "object": {
+                "oid": vars["oid"],
+                "statusCheckRollup": { "contexts": { "nodes": [{
+                    "__typename": "CheckRun",
+                    "status": "COMPLETED",
+                    "conclusion": *self.check.lock().unwrap(),
+                }] } }
+            } } })
+        } else {
+            let merged = *forge.merged.lock().unwrap();
+            let reviews: Vec<Value> = (*self.review.lock().unwrap())
+                .iter()
+                .map(|state| json!({ "state": state }))
+                .collect();
+            json!({ "repository": {
+                "mergeCommitAllowed": true,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true,
+                "pullRequest": {
+                    "id": "PR_node",
+                    "state": if merged { "MERGED" } else { "OPEN" },
+                    "merged": merged,
+                    "mergeStateStatus": "CLEAN",
+                    "isDraft": *self.draft.lock().unwrap(),
+                    "baseRefName": *forge.base_ref.lock().unwrap(),
+                    "headRefOid": forge.head(),
+                    "latestOpinionatedReviews": { "nodes": reviews },
+                }
+            } })
+        };
+        json_reply(200, &json!({ "data": data }))
+    }
+}
+
+impl Review {
+    /// Sets how the line merges, as it is now and as the run was queued with.
+    async fn set_merge(&self, now: &str, queued: &str) {
+        let mut line: Value = serde_json::to_value(self.run().await.line().unwrap()).unwrap();
+        line["merge"] = json!(queued);
+        sqlx::query("UPDATE factory_runs SET line_config = $2 WHERE id = $1")
+            .bind(self.run_id)
+            .bind(&line)
+            .execute(self.db())
+            .await
+            .unwrap();
+        line["merge"] = json!(now);
+        let (status, body) = self
+            .api
+            .core("set_factory_lines", json!({ "lines": [line] }))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// Puts the run on a line that merges its own PRs.
+    async fn merges_itself(&self) -> MergeSide {
+        self.set_merge("auto", "auto").await;
+        let side = MergeSide {
+            check: Arc::new(Mutex::new("SUCCESS")),
+            draft: Arc::new(Mutex::new(true)),
+            refusal: Arc::new(Mutex::new(None)),
+            log: Arc::new(Mutex::new(Vec::new())),
+            review: Arc::new(Mutex::new(None)),
+            ready_fails: Arc::new(Mutex::new(false)),
+        };
+        let (forge, github) = (self.forge.clone(), side.clone());
+        self.github.answer(move |seen| match seen.path.as_str() {
+            "/repos/acme/widget/pulls/41" => forge.pr_reply(41),
+            "/graphql" => github.reply(&forge, &seen.body),
+            _ => json_reply(500, &json!({ "message": "use REST" })),
+        });
+        side
+    }
+
+    /// Ticks as if everything about the shipping PR were `minutes` older.
+    async fn tick_after(&self, minutes: i32) {
+        sqlx::query(
+            "UPDATE factory_tickets SET pr_checked_at = pr_checked_at - make_interval(mins => $2),
+                    pr_ready_at = pr_ready_at - make_interval(mins => $2),
+                    ship_stage_changed_at = ship_stage_changed_at - make_interval(mins => $2)
+             WHERE run_id = $1",
+        )
+        .bind(self.run_id)
+        .bind(minutes)
+        .execute(self.db())
+        .await
+        .unwrap();
+        self.tick().await;
+    }
+
+    async fn tick_later(&self) {
+        self.tick_after(10).await;
+    }
+
+    /// The text of the pending bell about the PR.
+    async fn pr_bell(&self) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT body FROM attention_items WHERE title = $1 AND status = 'pending'",
+        )
+        .bind(PR_READY_BELL)
+        .fetch_optional(self.db())
+        .await
+        .unwrap()
+    }
+}
+
+const PR_READY_BELL: &str = "Factory PR ready: acme/widget#41";
+
+#[tokio::test]
+async fn a_line_that_merges_its_prs_marks_a_passed_one_ready_then_merges_it() {
+    let review = Review::start(2, vec![pass()]).await;
+    let github = review.merges_itself().await;
+    review.review_until_shipping().await;
+    review.tick().await;
+    assert_eq!(github.log(), ["ready"], "CI gets time to start");
+    review.tick_later().await;
+    // The repo doesn't allow squashing.
+    assert_eq!(github.log(), ["ready", &format!("merge MERGE {HEAD}")]);
+    assert_eq!(review.run().await.status, "merged");
+    assert!(!review.has_bell(PR_READY_BELL).await);
+}
+
+#[tokio::test]
+async fn a_failed_check_holds_the_merge_and_rings_once_until_it_passes() {
+    let review = Review::start(2, vec![pass()]).await;
+    let github = review.merges_itself().await;
+    *github.check.lock().unwrap() = "FAILURE";
+    review.review_until_shipping().await;
+    review.tick().await;
+    review.tick_later().await;
+    review.tick_later().await;
+    assert_eq!(github.log(), ["ready"]);
+    assert!(review.has_bell(PR_READY_BELL).await);
+    assert_eq!(review.events("auto_merge_waiting").await, 1);
+
+    *github.check.lock().unwrap() = "SUCCESS";
+    review.tick_later().await;
+    assert_eq!(review.run().await.status, "merged");
+    assert!(!review.has_bell(PR_READY_BELL).await);
+}
+
+#[tokio::test]
+async fn a_merge_github_goes_on_refusing_leaves_the_pr_to_the_user() {
+    let review = Review::start(2, vec![pass()]).await;
+    let github = review.merges_itself().await;
+    *github.refusal.lock().unwrap() = Some("Merges are frozen");
+    review.review_until_shipping().await;
+    review.tick().await;
+    review.tick_later().await;
+    assert_eq!(review.pr_bell().await, None, "one refusal can pass");
+    review.tick_after(60).await;
+    assert_eq!(review.run().await.status, "pr_open");
+    let bell = review.pr_bell().await.unwrap();
+    assert!(bell.contains("Merges are frozen"), "{bell}");
+}
+
+#[tokio::test]
+async fn a_pr_yarvis_cant_mark_ready_goes_to_the_user_after_an_hour() {
+    let review = Review::start(2, vec![pass()]).await;
+    let github = review.merges_itself().await;
+    *github.ready_fails.lock().unwrap() = true;
+    review.review_until_shipping().await;
+    review.tick().await;
+    assert_eq!(review.pr_bell().await, None);
+    review.tick_after(61).await;
+    let bell = review.pr_bell().await.unwrap();
+    assert!(bell.contains("mark it ready"), "{bell}");
+}
+
+#[tokio::test]
+async fn a_reviewer_asking_for_changes_holds_the_merge() {
+    let review = Review::start(2, vec![pass()]).await;
+    let github = review.merges_itself().await;
+    review.review_until_shipping().await;
+    review.tick().await;
+    *github.review.lock().unwrap() = Some("CHANGES_REQUESTED");
+    review.tick_later().await;
+    assert_eq!(github.log(), ["ready"]);
+    let bell = review.pr_bell().await.unwrap();
+    assert!(bell.contains("asked for changes"), "{bell}");
+}
+
+#[tokio::test]
+async fn a_stalled_pr_still_merges_once_it_can() {
+    let review = Review::start(2, vec![pass()]).await;
+    let github = review.merges_itself().await;
+    *github.refusal.lock().unwrap() = Some("Review required");
+    review.review_until_shipping().await;
+    review.tick().await;
+    review.tick_after(49 * 60).await;
+    assert_eq!(
+        review.open_request().await.unwrap()["purpose"],
+        "ship_stalled"
+    );
+    *github.refusal.lock().unwrap() = None;
+    review.tick_later().await;
+    assert_eq!(review.run().await.status, "merged");
+    assert!(review.open_request().await.is_none());
+}
+
+#[tokio::test]
+async fn a_pr_the_review_sent_to_the_user_never_merges_itself() {
+    let review = Review::start(2, vec![pass()]).await;
+    let github = review.merges_itself().await;
+    review.forge.set_names("M\t.github/workflows/ci.yml\n");
+    let request = review.request_until("pr_review_unresolved").await;
+    let (status, body) = review
+        .answer(&request, json!({ "choice": "Ship it as is" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    review.review_until_shipping().await;
+    review.tick().await;
+    review.tick_later().await;
+    assert!(github.log().is_empty(), "{:?}", github.log());
+    assert!(review.has_bell(PR_READY_BELL).await);
+}
+
+#[tokio::test]
+async fn a_pr_the_user_sent_back_to_the_builder_never_merges_itself() {
+    let review = Review::start(0, vec![fix(), pass()]).await;
+    let github = review.merges_itself().await;
+    let request = review.request_until("pr_review_unresolved").await;
+    let (status, body) = review
+        .answer(
+            &request,
+            json!({ "choice": "Fix again", "answer": "List the devices." }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    review.forge.set_head(NEW_HEAD);
+    review.report_done(None).await.unwrap();
+    review.review_until_shipping().await;
+    review.tick().await;
+    review.tick_later().await;
+    assert!(github.log().is_empty(), "{:?}", github.log());
+    assert!(review.has_bell(PR_READY_BELL).await);
+}
+
+#[tokio::test]
+async fn turning_the_setting_off_or_the_pr_back_to_draft_stops_the_merge() {
+    let review = Review::start(2, vec![pass()]).await;
+    let github = review.merges_itself().await;
+    review.review_until_shipping().await;
+    review.tick().await;
+    *github.draft.lock().unwrap() = true;
+    review.tick_later().await;
+    *github.draft.lock().unwrap() = false;
+    review.set_merge("ask", "auto").await;
+    review.tick_later().await;
+    assert_eq!(github.log(), ["ready"]);
+    assert_eq!(review.run().await.status, "pr_open");
+    let bell = review.pr_bell().await.unwrap();
+    assert!(bell.contains("no longer merges its own"), "{bell}");
+}
+
+const AZURE_CLONE: &str = "https://dev.azure.com/acme/Shop/_git/widget";
+const AZURE_PR: &str = "https://dev.azure.com/acme/Shop/_git/widget/pullrequest/41";
+
+/// Azure DevOps answering about PR 41 as [`Forge`] has it.
+struct AzureSide(Forge);
+
+impl Transport for AzureSide {
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, ClientError>> {
+        let path = request
+            .url
+            .split('?')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let found =
+            path == "https://dev.azure.com/acme/Shop/_apis/git/repositories/widget/pullRequests/41";
+        let branch = path.ends_with("/repositories/widget/refs");
+        let found = found || branch;
+        let refs = json!({ "value": [
+            { "name": "refs/heads/factory/7", "objectId": self.0.head() },
+        ] });
+        let pr = json!({
+            "pullRequestId": 41,
+            "status": if *self.0.merged.lock().unwrap() { "completed" } else { "active" },
+            "isDraft": true,
+            "sourceRefName": "refs/heads/factory/7",
+            "targetRefName": "refs/heads/main",
+            "lastMergeSourceCommit": { "commitId": self.0.head() },
+            "lastMergeTargetCommit": { "commitId": BASE },
+        });
+        let body = if branch { refs } else { pr };
+        Box::pin(async move {
+            Ok(Response {
+                status: if found { 200 } else { 404 },
+                body: body.to_string().into_bytes(),
+            })
+        })
+    }
+}
+
+impl Review {
+    /// Moves the run's repo and PR to Azure DevOps.
+    async fn moves_to_azure(&mut self) {
+        azure_boards::configure(&self.api, "https://dev.azure.com/acme");
+        let github = GithubEndpoints::loopback("http://127.0.0.1:1", "http://127.0.0.1:1/graphql");
+        self.api.state.forge = ForgeState::with_azure_transport(
+            github.unwrap(),
+            Arc::new(AzureSide(self.forge.clone())),
+        );
+        sqlx::query("UPDATE repos SET owner = '_git', clone_url = $1 WHERE repo = 'widget'")
+            .bind(AZURE_CLONE)
+            .execute(self.db())
+            .await
+            .unwrap();
+        for table in ["factory_tickets", "workspace_repo_pr"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {table} SET pr_url = $1"
+            )))
+            .bind(AZURE_PR)
+            .execute(self.db())
+            .await
+            .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pr_in_azure_devops_is_reviewed_shipped_and_seen_merged() {
+    let mut review = Review::start(2, vec![pass()]).await;
+    // The line merging its own PRs changes nothing on Azure DevOps.
+    review.set_merge("auto", "auto").await;
+    review.moves_to_azure().await;
+    review.review_until_shipping().await;
+
+    let calls = review.forge.calls.lock().unwrap().clone();
+    let (fetch, _) = calls
+        .iter()
+        .find(|(args, _)| args.iter().any(|a| a == "fetch"))
+        .unwrap();
+    assert!(
+        fetch.contains(&"+refs/heads/factory/7:refs/factory/pull/41".to_string()),
+        "{fetch:?}"
+    );
+
+    let (ship, provider, url): (Value, String, String) = sqlx::query_as(
+        "SELECT w.ship, l.ref->>'provider', l.ref->>'url'
+         FROM work_streams w JOIN work_stream_links l ON l.stream_id = w.id AND l.kind = 'pr'",
+    )
+    .fetch_one(review.db())
+    .await
+    .unwrap();
+    assert_eq!(ship["repo"], "acme/Shop/widget");
+    assert_eq!((provider.as_str(), url.as_str()), ("azure", AZURE_PR));
+    // The bell rings just after the ticket gets its stream.
+    let target: Value = review
+        .until("the ready bell", async || {
+            sqlx::query_scalar("SELECT nav_target FROM attention_items WHERE title = $1")
+                .bind("Factory PR ready: _git/widget#41")
+                .fetch_optional(review.db())
+                .await
+                .unwrap()
+        })
+        .await;
+    assert_eq!(
+        (&target["org"], &target["project"], &target["prId"]),
+        (&json!("acme"), &json!("Shop"), &json!(41)),
+        "{target}"
+    );
+
+    review.tick_later().await;
+    assert_eq!(review.run().await.status, "pr_open");
+    review.forge.set_merged();
+    review.tick_after(20).await;
+    assert_eq!(review.run().await.status, "merged");
+}
+
+#[tokio::test]
+async fn an_azure_repo_in_another_organization_isnt_read_with_this_ones_token() {
+    let mut review = Review::start(2, vec![pass()]).await;
+    review.moves_to_azure().await;
+    azure_boards::configure(&review.api, "https://dev.azure.com/other");
+    review.tick().await;
+    review.tick().await;
+    assert_eq!(review.run().await.status, "building");
+    assert!(review.forge.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_azure_pr_merged_before_its_review_ends_its_run_as_merged() {
+    let mut review = Review::start(2, vec![]).await;
+    review.moves_to_azure().await;
+    review.forge.set_merged();
+    review
+        .tick_until("the run to end", |r| r.status == "merged")
+        .await;
+    assert!(review.forge.calls.lock().unwrap().is_empty());
+    assert!(review.open_request().await.is_none());
 }

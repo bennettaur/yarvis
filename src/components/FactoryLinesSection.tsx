@@ -420,10 +420,23 @@ function LineEditor({
             planner writes from the ticket, so whoever writes the ticket defines the spec.
           </p>
         ) : null}
-        <div className="text-xs text-zinc-400">
-          <span className="mb-1 block">Merge</span>
-          <span className="block py-1 text-sm text-zinc-300">You merge every PR</span>
-        </div>
+        <Field label="Merge">
+          <select
+            aria-label="Merge"
+            value={line.merge}
+            onChange={(e) => onChange({ ...line, merge: e.target.value as FactoryLine["merge"] })}
+            className={inputClass}
+          >
+            <option value="ask">You merge every PR</option>
+            <option value="auto">When its review and CI pass</option>
+          </select>
+        </Field>
+        {line.merge === "auto" ? (
+          <p className="col-span-full text-xs text-zinc-500">
+            Yarvis marks the PR ready and merges it as you. A PR its review sent to you, or one in a
+            repo that builds as the GitHub App or is in Azure DevOps, still waits for you.
+          </p>
+        ) : null}
         <div className="flex items-end justify-end">
           <button
             type="button"

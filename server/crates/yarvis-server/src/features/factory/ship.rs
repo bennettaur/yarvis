@@ -8,7 +8,8 @@
 //! shipping the PR. Its links are `factory`-sourced, so heads-down doesn't
 //! count the PR as work the user handed it, and asks before acting on it.
 //! The PR stays a draft: the stream waits at its reviewer stage until the
-//! user marks it ready, and the user merges it. Only a stream the factory
+//! user marks it ready, and the user merges it, unless the run's line merges its
+//! own PRs ([`auto_merge`](super::auto_merge)). Only a stream the factory
 //! opened is dropped when the run ends early; one it took over is left to
 //! the user.
 //!
@@ -34,13 +35,14 @@
 use chrono::Utc;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-use yarvis_forge::types::pr::PrRef;
 
 use super::app_identity::GithubIdentity;
 use super::app_identity::approve::{ask_about_unpublished, request_approval};
+use super::auto_merge;
 use super::engine::tick_soon;
 use super::feeder::requeue_fed;
-use super::pr_review::snapshot::{checked_branch, forge_head};
+use super::forge::{forge_head, pr_link, pr_ref, pr_url, ship_repo};
+use super::pr_review::snapshot::checked_branch;
 use super::queue::{
     QueueError, QueueTicket, lock_for_retry, queue_ticket, requeue_description, retry_ticket_in,
 };
@@ -56,42 +58,28 @@ use super::requests::{
 use super::steps::{StepKind, start_step};
 use super::store::{
     FactoryRun, SOURCE_DESCRIPTION, ShipEnd, Stage, clear_request_bells, end_shipping_in,
-    lock_and_get_ticket_run, lock_ticket, record_ticket_event, reopen_shipping, shipping_runs,
+    lock_and_get_ticket_run, record_ticket_event, reopen_shipping, shipping_runs,
 };
 use crate::AppState;
 use crate::error::ApiError;
 use crate::features::attention::nav_target::pr_nav_target;
-use crate::features::attention::raise::{RaisableKind, RaiseAttention, raise_attention};
-use crate::features::attention::service::AttentionCategory;
+use crate::features::attention::raise::{
+    RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
+};
+use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::work_streams::service::{
     CreateStreamInput, LinkToStreamInput, UpdateOptions, UpdateStreamInput,
     create_stream_with_links, find_streams_linked_to, update_stream,
 };
 use crate::features::work_streams::ship::{ShipPr, initial_ship, ship_next_action};
 use crate::features::work_streams::types::{
-    PrProvider, ShipStage, WorkStreamLinkRef, WorkStreamLinkSource, WorkStreamStatus,
+    ShipStage, WorkStreamLinkRef, WorkStreamLinkSource, WorkStreamStatus,
 };
 
 /// How long a ship stream's stage may stay put, with the PR open, before the
 /// user is asked. A stage that hasn't moved in two days is stuck on CI, a
 /// reviewer or the user, and a factory run shouldn't sit on it unseen.
 pub const SHIP_STALL_LIMIT: chrono::Duration = chrono::Duration::hours(48);
-
-fn pr_url(run: &FactoryRun, number: i32) -> String {
-    run.ticket.pr_url.clone().unwrap_or_else(|| {
-        format!(
-            "https://github.com/{}/{}/pull/{number}",
-            run.ticket.repo_owner, run.ticket.repo_name
-        )
-    })
-}
-
-fn pr_link(run: &FactoryRun, number: i32) -> WorkStreamLinkRef {
-    WorkStreamLinkRef::Pr {
-        provider: PrProvider::Github,
-        url: pr_url(run, number),
-    }
-}
 
 /// Opens the ship stream for a shipping run's PR, or takes over an open one
 /// already shipping it, records it on the ticket, and tells the user the PR is
@@ -131,6 +119,9 @@ pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
         return Ok(());
     }
     let number = run.ticket.pr_number.ok_or("the run has no PR")?;
+    let merges_itself = auto_merge::applies(state, db, &run)
+        .await
+        .map_err(|e| e.to_string())?;
     let link = pr_link(&run, number);
     let existing = find_streams_linked_to(db, &link)
         .await
@@ -146,13 +137,18 @@ pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
             (stream.id, stage, owned)
         }
         None => {
-            let repo = format!("{}/{}", run.ticket.repo_owner, run.ticket.repo_name);
+            let repo = ship_repo(&pr_ref(&run, number));
             // The app's words only: the ticket's title was written by whoever
             // filed it, and a ship stream's text is read by unattended passes.
             let title = format!("Ship {repo}#{number}");
             let summary = format!(
-                "The factory built {} and its PR passed review. It stays a draft until you mark it ready, and you merge it.",
-                ticket(&run)
+                "The factory built {} and its PR passed review. {}",
+                ticket(&run),
+                if merges_itself {
+                    "Yarvis marks it ready and merges it once CI passes."
+                } else {
+                    "It stays a draft until you mark it ready, and you merge it."
+                }
             );
             let mut links = vec![LinkToStreamInput {
                 created_by: WorkStreamLinkSource::Factory,
@@ -203,7 +199,15 @@ pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
-    if let Err(e) = tell_user_pr_is_ready(db, &run, number).await {
+    if merges_itself {
+        return Ok(());
+    }
+    let body = format!(
+        "The factory built {} ({}). The PR is a draft waiting for your review.",
+        ticket(&run),
+        run.build_title()
+    );
+    if let Err(e) = tell_user_pr_is_ready(db, &run, &body).await {
         tracing::warn!("[factory] couldn't raise the PR-ready bell: {e}");
     }
     Ok(())
@@ -223,9 +227,18 @@ async fn factory_opened(db: &PgPool, stream_id: Uuid) -> sqlx::Result<bool> {
     .await
 }
 
-/// Rings when the PR is handed to its ship stream. Keyed by build, so ringing
+fn pr_bell(run: &FactoryRun) -> String {
+    format!("factory-pr:{}", run.build_key())
+}
+
+/// Rings when the PR needs the user to take it on. Keyed by build, so ringing
 /// again for the same one (a hand-off retried after a crash) is harmless.
-async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sqlx::Result<()> {
+pub(super) async fn tell_user_pr_is_ready(
+    db: &PgPool,
+    run: &FactoryRun,
+    body: &str,
+) -> sqlx::Result<()> {
+    let number = run.ticket.pr_number.unwrap_or_default();
     let title = format!(
         "Factory PR ready: {}/{}#{number}",
         run.ticket.repo_owner, run.ticket.repo_name
@@ -233,17 +246,9 @@ async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sq
     raise_attention(
         db,
         RaiseAttention {
-            body: Some(format!(
-                "The factory built {} ({}). The PR is a draft waiting for your review.",
-                ticket(run),
-                run.build_title()
-            )),
-            nav_target: Some(pr_nav_target(&PrRef::Github {
-                owner: run.ticket.repo_owner.clone(),
-                repo: run.ticket.repo_name.clone(),
-                number: i64::from(number),
-            })),
-            dedupe_key: Some(format!("factory-pr:{}", run.build_key())),
+            body: Some(body.to_string()),
+            nav_target: Some(pr_nav_target(&pr_ref(run, number))),
+            dedupe_key: Some(pr_bell(run)),
             ..RaiseAttention::new(AttentionCategory::Review, RaisableKind::Action, title)
         },
     )
@@ -384,7 +389,10 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
         seen => seen,
     };
     let ask_about = match seen {
-        Seen::Nothing if !facts.waiting => return recheck(state, run, false).await,
+        Seen::Nothing if !facts.waiting => return recheck(state, run, None).await,
+        Seen::Nothing if facts.open_purpose.as_deref() == Some(STALLED) => {
+            return while_waiting(state, run, facts).await;
+        }
         Seen::Nothing => return Ok(()),
         Seen::NeedsStream => return hand_off(state, run.ticket.id).await,
         Seen::StageMoved(stage) => {
@@ -422,11 +430,20 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
     ask(state, run, ask_about).await
 }
 
-/// While a request waits on the user, only a dropped-stream one keeps the
-/// GitHub read going: the poller may be gone, and a merge or close settles it.
+const STALLED: &str = "ship_stalled";
+
+/// While a request waits on the user, a dropped-stream one keeps the GitHub
+/// read going: the poller may be gone, and a merge or close settles it. So
+/// does a stalled one on a line that merges its own PRs, which a late review
+/// or check can still let through.
 async fn while_waiting(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<(), String> {
-    if facts.open_purpose.as_deref() == Some(RequestPurpose::StreamDropped.as_str()) {
-        return recheck(state, run, true).await;
+    let open = facts.open_purpose.as_deref();
+    let dropped = RequestPurpose::StreamDropped;
+    if open == Some(dropped.as_str()) {
+        return recheck(state, run, Some(dropped)).await;
+    }
+    if open == Some(STALLED) && auto_merge::wanted(state, run) {
+        return recheck(state, run, Some(RequestPurpose::ShipStalled)).await;
     }
     Ok(())
 }
@@ -457,7 +474,7 @@ async fn confirm_head_changed(state: &AppState, run: &FactoryRun) -> Result<(), 
 }
 
 /// How often a shipping run reads its PR from GitHub when nothing else
-/// prompted a read.
+/// prompted a read and its line doesn't merge it.
 const PR_RECHECK: chrono::Duration = chrono::Duration::minutes(10);
 
 /// Whether GitHub's head or base branch differs from what the run's last
@@ -478,14 +495,23 @@ fn changed_since_review(run: &FactoryRun, head: &yarvis_forge::types::pr::PrHead
 /// once the build workspace is archived and never reports a retargeted
 /// base, so a merge, a close, a push or a new base can otherwise go unseen.
 /// A merge ends the run. A close or a change files its request; with a
-/// dropped-stream request open (`dropped_open`), that request is cancelled
-/// first, since the new one supersedes it.
-async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Result<(), String> {
+/// request `open`, that one is cancelled first, since the new one supersedes
+/// it.
+async fn recheck(
+    state: &AppState,
+    run: &FactoryRun,
+    open: Option<RequestPurpose>,
+) -> Result<(), String> {
+    let every = if auto_merge::wanted(state, run) {
+        auto_merge::RECHECK
+    } else {
+        PR_RECHECK
+    };
     let due = run
         .ticket
         .pr_checked_at
         .as_ref()
-        .is_none_or(|at| Utc::now() - at.0 > PR_RECHECK);
+        .is_none_or(|at| Utc::now() - at.0 > every);
     let Some(number) = run.ticket.pr_number else {
         return Ok(());
     };
@@ -517,10 +543,12 @@ async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Resu
             head_sha: head.head_sha,
             base_ref: head.base_ref,
         }
-    } else {
+    } else if open == Some(RequestPurpose::StreamDropped) {
         return Ok(());
+    } else {
+        return auto_merge::advance(state, db, run, i64::from(number)).await;
     };
-    if dropped_open {
+    if let Some(open) = open {
         let mut tx = db.begin().await.map_err(|e| e.to_string())?;
         let Some(locked) = lock_and_get_ticket_run(&mut tx, run.ticket.id)
             .await
@@ -536,7 +564,7 @@ async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Resu
              WHERE ticket_id = $1 AND status = 'open' AND purpose = $2 RETURNING id",
         )
         .bind(run.ticket.id)
-        .bind(RequestPurpose::StreamDropped.as_str())
+        .bind(open.as_str())
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
@@ -666,13 +694,12 @@ pub fn check_failed(e: &ApiError) -> String {
 pub(super) async fn end_as_merged(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-    if lock_ticket(&mut tx, ticket_id)
+    let Some(run) = lock_and_get_ticket_run(&mut tx, ticket_id)
         .await
         .map_err(|e| e.to_string())?
-        .is_none()
-    {
+    else {
         return Ok(());
-    }
+    };
     let Some(cancelled) = end_shipping_in(&mut tx, ticket_id, ShipEnd::Merged, None)
         .await
         .map_err(|e| e.to_string())?
@@ -681,6 +708,9 @@ pub(super) async fn end_as_merged(state: &AppState, ticket_id: Uuid) -> Result<(
     };
     tx.commit().await.map_err(|e| e.to_string())?;
     clear_request_bells(db, &cancelled).await;
+    if let Err(e) = resolve_raised_attention(db, &pr_bell(&run), AttentionSource::System).await {
+        tracing::warn!("[factory] couldn't clear a merged PR's bell: {e}");
+    }
     Ok(())
 }
 

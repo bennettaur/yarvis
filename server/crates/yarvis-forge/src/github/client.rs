@@ -1430,6 +1430,7 @@ impl GithubClient {
         }
         Ok(PrHead {
             head_sha,
+            head_ref: format!("refs/pull/{number}/head"),
             base_sha,
             node_id: str_or(&pr["node_id"], ""),
             base_ref: str_or(&pr["base"]["ref"], ""),

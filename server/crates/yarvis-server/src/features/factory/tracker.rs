@@ -17,6 +17,7 @@ use yarvis_forge::github::{GithubClient, IssueUpdate};
 
 use super::app_identity::publish::{fenced, pr_title};
 use super::created_issues::{IssueOrigin, record_created_issue, record_pending_create};
+use super::forge::is_azure;
 use super::publish_scan::{HeldSecrets, scan};
 use super::store::{FactoryRun, get_ticket_run, record_event, record_ticket_event};
 use crate::AppState;
@@ -279,6 +280,12 @@ async fn file_github(
     run: &FactoryRun,
     held: &HeldSecrets,
 ) -> Result<Filed, String> {
+    if is_azure(&run.ticket.repo_clone_url) {
+        return Err(
+            "the repo is in Azure DevOps, which has no GitHub issues; set the line to file in Azure Boards"
+                .into(),
+        );
+    }
     let github = clients.github()?;
     let (owner, repo) = (&run.ticket.repo_owner, &run.ticket.repo_name);
     let title = ticket_title(run);

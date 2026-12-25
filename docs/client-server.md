@@ -973,7 +973,8 @@ Features:
   `GET /api/sidecar/api/mcp-server/connection`, which hands the frontend the
   MCP endpoint and token for outside clients. Answers to tool
   approvals, permission prompts and agent questions need `approve`, and so
-  does merging a PR past its branch rules (`POST .../merge-bypass`).
+  do merging a PR past its branch rules (`POST .../merge-bypass`) and marking
+  one safe to ship (`POST` or `DELETE .../safe-to-ship`).
   Saving a file into a worktree, or filling or removing its env file, needs
   `terminal`; every other workspace route, starting a workspace or an agent run included, is `chat`. Rules are
   matched on the percent-decoded path, as the router decodes it before
