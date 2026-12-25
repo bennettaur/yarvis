@@ -322,6 +322,7 @@ async fn a_paused_factory_starts_nothing() {
 #[tokio::test]
 async fn a_linked_pr_finishes_the_build_and_sends_it_to_review() {
     let mut api = Api::new().await;
+    no_background_ticks(&mut api);
     let _root = offline_workspaces(&mut api);
     let repo = add_repo(&api).await;
     let queued = queue(&api, repo, 3).await;
