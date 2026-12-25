@@ -198,6 +198,9 @@ private let head = String(repeating: "a", count: 40)
         let d = ReposRules.Draft(repo(required: false))
         #expect(ReposRules.signingChange(d, saved: repo(required: true), cloneUrl: "u") == nil)
         #expect(ReposRules.signingChange(d, saved: repo(required: true), cloneUrl: "v") == nil)
+        // Moved onto the app elsewhere, with the requirement already on.
+        #expect(ReposRules.signingChange(ReposRules.Draft(repo(required: true, identity: "user")),
+                                         saved: repo(required: true), cloneUrl: "u") == nil)
     }
 
     @Test func readsTheRequirementFromTheServersRepo() throws {
@@ -337,6 +340,34 @@ private final class RepoServer: @unchecked Sendable {
         #expect(required(id) == [.bool(true), .bool(false)])
         #expect(patches(id).last == .object(["githubIdentity": .string("user"),
                                              "playbooks": .object(["ci": .string("old")])]))
+    }
+
+    /// Nothing was stored, so an edit put back has nothing to undo.
+    @Test @MainActor func forgetsAnEditThatWasNeverStored() async throws {
+        let server = RepoServer(failing: true)
+        let (c, id) = server.client()
+        let refused = OpenForm(ReposRules.Draft(saved))
+        refused.draft.setupScript = "bun install"
+        await #expect(throws: YarvisError.self) { try await save(c, refused) }
+        refused.draft.setupScript = ""
+
+        // Turning the requirement off goes first here, and fails.
+        let cancelled = OpenForm(ReposRules.Draft(saved))
+        cancelled.draft.setupScript = "bun install"
+        cancelled.draft.cloneUrl = "v"
+        cancelled.draft.requireSignedApproval = false
+        server.signingFails = true
+        await #expect(throws: YarvisError.self) { try await save(c, cancelled) }
+        cancelled.draft.setupScript = ""
+        cancelled.draft.cloneUrl = "u"
+
+        server.failing = false
+        server.signingFails = false
+        for form in [refused, cancelled] {
+            form.draft.name = "renamed"
+            try await save(c, form)
+            #expect(patches(id).last == .object(["name": .string("renamed")]))
+        }
     }
 
     @Test func sendsTheRequirementLast() async throws {

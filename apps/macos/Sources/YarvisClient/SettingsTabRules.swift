@@ -597,7 +597,10 @@ public enum ReposRules {
     /// refuses a clone URL for another repo and a move off the app, so turning
     /// it off along with either goes first.
     public static func signingChange(_ d: Draft, saved: Repo?, cloneUrl: String) -> SigningChange? {
-        guard d.buildsAsApp || saved?.githubIdentity == "app" else { return nil }
+        // A repo another device moved onto the app isn't this form's to turn off.
+        let leavesApp = saved?.githubIdentity == "app"
+            && (d.opened?.githubIdentity == "app" || d.sentFields.contains("githubIdentity"))
+        guard d.buildsAsApp || leavesApp else { return nil }
         let required = d.buildsAsApp && d.requireSignedApproval
         guard required != d.openedRequireSignedApproval else { return nil }
         return SigningChange(required: required,

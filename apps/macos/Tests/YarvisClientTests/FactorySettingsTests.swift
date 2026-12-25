@@ -189,6 +189,19 @@ private func repo(_ id: String) -> Repo {
         }
     }
 
+    /// They match what is being saved, but not what was opened.
+    @Test func refusesToSaveOverTheSameLinesSavedMeanwhile() async throws {
+        let now = Self.fullLine.replacingOccurrences(of: #""name":"A""#, with: #""name":"Sent""#)
+        let (c, id) = client(#"{"factoryLines":[\#(now)]}"#)
+        let opened = try lines("[\(Self.fullLine)]")
+        var drafts = FactoryLineDraft.drafts(opened)
+        drafts[0].line.name = "Sent"
+        await #expect(throws: FactoryLinesSaveError.changedElsewhere) {
+            _ = try await c.setFactoryLines(drafts, opened: opened)
+        }
+        #expect(commands(id) == ["get_settings"])
+    }
+
     private func settings(_ lines: String) throws -> CoreSettings {
         try JSONDecoder().decode(CoreSettings.self, from: json(#"{"factoryLines":\#(lines)}"#))
     }
