@@ -190,28 +190,27 @@ async fn decide_inner<T: DeserializeOwned>(
     request: DecisionRequest<'_, T>,
     cancel: &CancellationToken,
 ) -> Result<T, LlmError> {
-    let system_one = system_one_target_for(ctx, &selection.provider, &selection.model);
-    let gemini = gemini_decisions_target_for(ctx, &selection.provider, &selection.model);
-    let is_gemini = gemini.is_some();
-    if let Some(target) = system_one.or(gemini) {
-        let Some(system_one) = request.system_one else {
+    let system_one_target = system_one_target_for(ctx, &selection.provider, &selection.model);
+    let gemini_target = gemini_decisions_target_for(ctx, &selection.provider, &selection.model);
+    if let Some(target) = gemini_target.as_ref().or(system_one_target.as_ref()) {
+        let Some(decision) = request.system_one else {
             return Err(LlmError::Config(
                 "this decision can't be asked of a System One or Gemini Decision model".into(),
             ));
         };
         let ask = SystemOneRequest {
-            target: &target,
+            target,
             state: request.prompt,
-            questions: &system_one.questions,
+            questions: &decision.questions,
             timeout: DECISION_TIMEOUT,
             cancel,
         };
-        let probabilities = if is_gemini {
+        let probabilities = if gemini_target.is_some() {
             gemini_decisions_ask(&ctx.http, ask).await?
         } else {
             system_one_ask(&ctx.http, ask).await?
         };
-        return Ok((system_one.to_answer)(&probabilities));
+        return Ok((decision.to_answer)(&probabilities));
     }
 
     let resolved =

@@ -30,6 +30,8 @@ pub struct NoulCriteria {
     pub no: String,
 }
 
+/// Yes/no questions about one shared text. Gemini's Decisions API takes the
+/// same request.
 pub struct SystemOneRequest<'a> {
     pub target: &'a DirectTarget,
     /// The context every question is asked about.

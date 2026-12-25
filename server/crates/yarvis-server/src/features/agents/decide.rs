@@ -70,9 +70,8 @@ pub struct DecisionAnswer {
     pub reason: String,
 }
 
-/// How sure a System One model must be of the option it picks. Its
-/// probabilities aren't known to be calibrated, so this errs high, matching
-/// auto mode's bar.
+/// How sure a System One or Gemini Decision model must be of the option it
+/// picks. Matches auto mode's bar, which isn't measured on either.
 const SYSTEM_ONE_CONFIDENCE: f64 = 0.8;
 
 /// Long enough for one sentence; a reason is shown in logs and the playground.

@@ -13,7 +13,7 @@ use crate::system_one::{NoulQuestion, NoulResponse, SystemOneRequest};
 
 /// Whether a Gemini model answers decision questions only. Google lists the
 /// models by id, and nothing else in the API tells them apart.
-pub fn is_decision_only_model(model_id: &str) -> bool {
+pub fn is_gemini_decision_model(model_id: &str) -> bool {
     model_id.starts_with("gemini-decision-")
 }
 

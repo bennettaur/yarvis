@@ -59,9 +59,9 @@ const EARLIER_USER_MESSAGES: usize = 3;
 /// view.
 pub const MAX_ARGS_CHARS: usize = 4_000;
 
-/// How sure a System One model must be of the answer that lets a call run:
-/// yes for `alignsWithRequest`, no for the other two. Its probabilities
-/// aren't known to be calibrated, so this errs high.
+/// How sure a System One or Gemini Decision model must be of the answer that
+/// lets a call run: yes for `alignsWithRequest`, no for the other two. Not
+/// measured on either: each model spreads its probabilities differently.
 pub const SYSTEM_ONE_CONFIDENCE: f64 = 0.8;
 
 fn js_len(text: &str) -> usize {

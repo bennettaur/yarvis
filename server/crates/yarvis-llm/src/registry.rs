@@ -19,7 +19,7 @@ use crate::catalog::{
 use crate::complexity::ModelSelection;
 use crate::effort::ReasoningEffort;
 use crate::error::LlmError;
-use crate::gemini_decisions::is_decision_only_model;
+use crate::gemini_decisions::is_gemini_decision_model;
 use crate::http::{HttpClient, default_http_client, join_url};
 use crate::model::LanguageModel;
 use crate::providers::anthropic::{self, AnthropicModel};
@@ -410,7 +410,7 @@ pub fn gemini_decisions_target_for(
     provider_id: &str,
     model_id: &str,
 ) -> Option<DirectTarget> {
-    if provider_id != "gemini" || !is_decision_only_model(model_id) {
+    if provider_id != "gemini" || !is_gemini_decision_model(model_id) {
         return None;
     }
     let key = ctx.secrets.gemini_api_key.clone()?;
@@ -565,8 +565,10 @@ fn resolve_built_in(
             "Anthropic",
         )?)?),
         "gemini" => {
+            // Before the check below: with no key saved, a decision call lands here
+            // too, and the missing key is its real problem.
             let config = config(&ctx.endpoints.gemini, &ctx.secrets.gemini_api_key, "Gemini")?;
-            if is_decision_only_model(model_id) {
+            if is_gemini_decision_model(model_id) {
                 return Err(LlmError::Config(
                     "a Gemini Decision model answers decision questions only, not chat".into(),
                 ));
