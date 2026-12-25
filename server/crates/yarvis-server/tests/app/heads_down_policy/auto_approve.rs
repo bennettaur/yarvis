@@ -1,6 +1,6 @@
 //! The precedent, the review, and auto mode in a pass's hooks.
 
-use yarvis_llm::types::{AssistantPart, ToolOutput, ToolResultPart};
+use yarvis_llm::types::AssistantPart;
 use yarvis_server::features::heads_down::auto_approve::{
     AutoApproveCall, LlmReviewDeps, auto_approve_reason, user_approved_before,
 };
@@ -375,21 +375,12 @@ mod stream_comments {
                     text: "The user said to go ahead".into(),
                 }],
             },
-            Message::Tool {
-                content: ["get_work_stream", "slack_read_thread"]
-                    .map(|name| ToolResultPart {
-                        tool_call_id: name.into(),
-                        tool_name: name.into(),
-                        output: ToolOutput::Text("found".into()),
-                    })
-                    .into(),
-            },
         ])
     }
 
-    async fn reviewed(api: &Api, deps: &FakeDeps, has_comments: bool) -> Option<String> {
+    async fn reviewed(api: &Api, deps: &FakeDeps, had_comments: bool) -> Option<String> {
         let ctx = PassReviewContext {
-            prompt_without_comments: has_comments.then(|| PROMPT_WITHOUT_COMMENTS.into()),
+            any_pass_had_comments: had_comments,
             ..review_context(api.db(), deps.clone())
         };
         let call = AutoApproveCall {
@@ -400,18 +391,22 @@ mod stream_comments {
     }
 
     #[tokio::test]
-    async fn a_call_must_be_approved_without_them_in_the_prompt_too() {
+    async fn a_call_must_be_approved_from_the_users_request_alone_too() {
         let api = Api::new().await;
         user_answers(api.db(), "approve", TOOL, args()).await;
-        let refuses_without = FakeDeps {
-            approves_without_comments: false,
+        let refuses_request_alone = FakeDeps {
+            approves_request_alone: false,
             ..FakeDeps::new(true)
         };
-        assert!(reviewed(&api, &refuses_without, false).await.is_some());
-        assert_eq!(reviewed(&api, &refuses_without, true).await, None);
+        assert!(
+            reviewed(&api, &refuses_request_alone, false)
+                .await
+                .is_some()
+        );
+        assert_eq!(reviewed(&api, &refuses_request_alone, true).await, None);
         // The full conversation can still be the reason to refuse.
         let refuses_full = FakeDeps {
-            approves_without_comments: true,
+            approves_request_alone: true,
             ..FakeDeps::new(false)
         };
         assert_eq!(reviewed(&api, &refuses_full, true).await, None);
@@ -420,13 +415,8 @@ mod stream_comments {
         assert!(reviewed(&api, &deps, true).await.is_some());
         let shown = deps.messages.lock().unwrap().clone();
         assert_eq!(shown.len(), 2);
-        assert!(matches!(
-            &shown[0][..],
-            [Message::User { content }, Message::Tool { content: results }]
-                if content == PROMPT_WITHOUT_COMMENTS
-                    && matches!(&results[..], [r] if r.tool_name == "slack_read_thread")
-        ));
-        assert_eq!(shown[1].len(), 3);
+        assert!(shown[0].is_empty());
+        assert_eq!(shown[1].len(), 2);
     }
 
     #[tokio::test]

@@ -337,6 +337,7 @@ export interface VerificationReport {
     tripwires?: VerificationTripwire[];
     tripwiresOmitted?: number;
   };
+  security?: VerificationCheck;
   tests?: VerificationCheck;
   complexity?: VerificationCheck;
   performance?: VerificationCheck;
@@ -378,6 +379,7 @@ export interface VerificationTripwire {
 /** The checks shown as one row each, in the order the report lists them. */
 export const VERIFICATION_CHECKS = [
   "malice",
+  "security",
   "bugs",
   "tests",
   "complexity",
@@ -395,6 +397,7 @@ export type VerificationCheckKey = (typeof VERIFICATION_CHECKS)[number];
 /** What each check is called, in the report, on the diff and in drafted comments. */
 export const CHECK_LABEL: Record<VerificationCheckKey, string> = {
   malice: "Malicious intent",
+  security: "Security",
   tests: "Test quality",
   complexity: "Complexity",
   performance: "Performance",
@@ -534,6 +537,8 @@ export interface ChecklistRun {
   costUsd: number | null;
   startedAt: string;
   finishedAt: string | null;
+  /** Why its answer covers only part of the change, on a result where it does. */
+  incomplete?: string;
 }
 
 export type ChecklistThemeId = "understand" | "correctness" | "risk" | "maintainability" | "repo";

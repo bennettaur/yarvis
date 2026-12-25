@@ -140,6 +140,12 @@ struct ReviewPrActionsRow: View {
                 if controls.disableAuto {
                     Button("Cancel auto-merge") { bar.disableAutoMerge() }.disabled(bar.busy).help(blocked)
                 }
+                if controls.pastRules {
+                    mergeMenu("Merge past branch rules…", bar.mergePastRules)
+                        .tint(.red)
+                        .help(bar.busy ? blocked
+                            : "Branch rules block this PR. See which, and merge it without them")
+                }
                 if canClosePr(pr.ref, status: status) {
                     Button("Close") { bar.prompt = bar.prompt == .close ? nil : .close }
                         .disabled(bar.busy)

@@ -985,6 +985,34 @@ pub async fn unpushed_commit_count(
         .map_err(|_| GitError::Refused(format!("git rev-list gave no count: {}", out.trim())))
 }
 
+/// The messages of the branch's own commits, newest first and at most `max`.
+pub async fn commit_messages(
+    runner: &dyn GitRunner,
+    worktree_path: &Path,
+    base_ref: &str,
+    max: usize,
+) -> Result<String, GitError> {
+    let range = format!("{base_ref}..HEAD");
+    let max = format!("--max-count={max}");
+    // A repo's config can turn signature checks on, which runs a program it names.
+    git(
+        runner,
+        &[
+            "log",
+            "--no-show-signature",
+            "--no-merges",
+            "--format=- %s%n%b",
+            &max,
+            &range,
+            "--",
+        ],
+        Some(worktree_path),
+        None,
+        None,
+    )
+    .await
+}
+
 /// Whether a worktree has changes `git worktree remove` would refuse to drop,
 /// untracked files included.
 pub async fn has_uncommitted_changes(

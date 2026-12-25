@@ -116,6 +116,8 @@ fn keeps_the_model_when_only_auto_mode_is_toggled() {
             "autoApproveHeadsDown": false,
             "routeComplexity": false,
             "pickSpecialists": false,
+            "triageAttention": "off",
+            "decideMemory": "off",
         })
     );
     let cleared = saved.apply(serde_json::from_value(json!({"model": null})).unwrap());

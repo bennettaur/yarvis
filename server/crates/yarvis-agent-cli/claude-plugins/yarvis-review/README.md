@@ -8,7 +8,7 @@ This folder is the source. yarvis-server embeds every file listed in
 private temp directory for each run, removed when the run ends.
 
 The verification report has one run per section (summary, change map,
-claims, risk, malicious intent, bugs, tests, complexity, performance,
+claims, risk, malicious intent, security, bugs, tests, complexity, performance,
 comments, observability, quality, improvements, the second opinion,
 approach, the flow diagram, and the repo's own and the user's playbook verification), so each can be
 re-run on its own, and `server/crates/yarvis-server/src/features/review_workspaces/checklist.rs` puts the report

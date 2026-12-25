@@ -1,7 +1,7 @@
 //! Starting a review PR's report sections: one fan-out run per section, each
 //! with a context folder of its own that goes when the run ends.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -17,8 +17,8 @@ use yarvis_agent_cli::plugins::PluginName;
 
 use crate::AppState;
 use crate::features::agent_runs::service::{
-    AfterAnswer, FanOutBackend, FanOutRunOptions, OutputSpec, RunActivity, RunDeps,
-    start_claude_fan_out_run,
+    AfterAnswer, FanOutBackend, FanOutRunOptions, FollowUp, OutputSpec, RunActivity, RunDeps,
+    RunPart, start_claude_fan_out_run,
 };
 use crate::features::core::{Core, HarnessRunEnv};
 use crate::features::lib::keyed_lock::KeyedLock;
@@ -33,10 +33,11 @@ use crate::features::review_workspaces::agent_context::{
 };
 use crate::features::review_workspaces::checklist::first_pass_at_head;
 use crate::features::review_workspaces::coverage::{
-    LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage,
+    LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
 };
 use crate::features::review_workspaces::patch_files::{
-    PatchIndexEntry, PatchRead, PatchSource, PatchText, WriteOptions, write_patch_files,
+    GroupItem, PatchIndexEntry, PatchRead, PatchSource, PatchText, ReadingGroup, WriteOptions,
+    group_file, write_patch_files,
 };
 use crate::features::review_workspaces::repo_commands::{
     CommandRequest, CommandsRun, run_repo_commands,
@@ -57,8 +58,8 @@ use crate::harness::{BUILTIN_HARNESS_ID, HarnessKind};
 use super::answer::MAX_REPO_COMMANDS;
 use super::material::{PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material};
 use super::report::{
-    ReportAudit, ReportLimits, check_section_answer, combine_section_answers, parse_report,
-    report_schema, section_answer_schema, with_command_results,
+    ReportAudit, ReportLimits, UNREAD_KEY, check_section_answer, combine_section_answers,
+    is_grouped, parse_report, report_schema, section_answer_schema, with_command_results,
 };
 use super::second_opinion::{self, FINDINGS_FILE, FirstPass, RanOn};
 use super::{
@@ -655,6 +656,54 @@ async fn write_instructions(
     Ok((task.join("\n"), Some(recorded)))
 }
 
+/// Asks a check's process that skipped some of its patches for another pass
+/// over just those. Agents are told to open every patch and often don't, and a
+/// check that passes on files it never opened reads as a clean one.
+fn unread_follow_up(
+    agent: &'static str,
+    task: &str,
+    groups: Vec<ReadingGroup>,
+    index: Vec<PatchIndexEntry>,
+    cwd: String,
+    context_dir: String,
+) -> FollowUp {
+    let task = task.to_string();
+    Arc::new(move |part, pass, reads| {
+        let at = Where {
+            cwd: &cwd,
+            context_dir: &context_dir,
+        };
+        let group = groups.get(part)?;
+        let items = unread_items(&group.items, &index, reads, at);
+        if items.is_empty() {
+            return None;
+        }
+        // Named apart from the numbered groups, so what an agent does only for
+        // GROUP=1 isn't done twice.
+        let name = format!("{}-unread-{}", part + 1, pass + 1);
+        let paths: BTreeSet<&str> = items.iter().map(|i| i.path.as_str()).collect();
+        let (left, total) = (paths.len(), group.items.len());
+        let file = Path::new(&context_dir).join(format!("groups/{name}.md"));
+        let unread = ReadingGroup { items, bytes: 0 };
+        if let Err(e) = std::fs::write(&file, group_file(&unread, &name)) {
+            tracing::error!("[verification] could not write a follow-up group: {e}");
+            return None;
+        }
+        Some(RunPart {
+            description: format!("group {}, {left} of {total} patches unread", part + 1),
+            agent: agent.into(),
+            prompt: format!(
+                "{task}\nGROUP={name}\nAn earlier pass of this check answered for the rest of \
+                 group {n}. It never opened these patches, or stopped partway through them. Open \
+                 every one, then answer for these only. They belong to group {n} in index.md, so \
+                 where your instructions say which group owns a change, these are yours.",
+                n = part + 1
+            ),
+            fallback: None,
+        })
+    })
+}
+
 /// Shared between the run's callbacks and the task that tidies up once it ends.
 #[derive(Default)]
 struct RunRecord {
@@ -794,6 +843,11 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         let cwd = pr.worktree_path.clone();
         let context_str = context_str.clone();
         let record = record.clone();
+        // Every patch a check's processes were given between them.
+        let given: Option<Vec<GroupItem>> = is_grouped(section).then(|| {
+            let groups = material.groups.iter();
+            groups.flat_map(|g| g.items.clone()).collect()
+        });
         let read: Vec<Value> = tickets
             .map(|t| {
                 t.tickets
@@ -837,6 +891,18 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                 )
             });
             record.lock().expect("run record lock").volumes = counted.volumes;
+            if let Some(given) = &given {
+                let at = Where {
+                    cwd: &cwd,
+                    context_dir: &context_str,
+                };
+                let unread: BTreeSet<String> =
+                    unread_items(given, &index, &activity.answered_reads, at)
+                        .into_iter()
+                        .map(|i| i.path)
+                        .collect();
+                report.insert(UNREAD_KEY.into(), json!(unread));
+            }
             // What the claims were checked against is the server's record, not the agent's.
             if let Some(Value::Object(claims)) = report.get_mut("claims") {
                 if let Some(Value::Array(items)) = claims.get_mut("items") {
@@ -920,7 +986,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         "binaryFiles": index.iter().filter(|e| e.binary).count(),
         "truncatedFiles": index.iter().filter(|e| e.truncated).count(),
         "patchBytes": index.iter().map(|e| e.bytes).sum::<usize>(),
-        "readingGroups": material.groups,
+        "readingGroups": material.groups.len(),
         "detailLoaded": inputs.detail.is_some(),
         "sections": sections,
         "model": model,
@@ -952,8 +1018,18 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             max_turns: Some(MAX_TURNS),
             ..RunPolicy::default()
         },
-        parts: section_parts(section, &task, material.groups),
+        parts: section_parts(section, &task, material.groups.len()),
         part_schema,
+        follow_up: is_grouped(section).then(|| {
+            unread_follow_up(
+                section.agent(),
+                &task,
+                material.groups.clone(),
+                index.clone(),
+                pr.worktree_path.clone(),
+                context_str.clone(),
+            )
+        }),
         combine: Box::new(move |answers, fell_back| {
             Ok(combine_section_answers(section, &answers, &fell_back))
         }),

@@ -80,6 +80,8 @@ export const SUITES: Record<string, Suite> = {
       "./src/omni/prompt.test.ts",
       // Reads the approval key file and the workflow that uses it.
       "./scripts/approvals/approval.test.ts",
+      // Compares the server's speech package versions with uv.lock.
+      "./scripts/speechPackages.test.ts",
       // Checks that the docs pages the demo site links to exist.
       "./demo/buildSite.test.ts",
       // Checks the server's features and test modules against the selection.

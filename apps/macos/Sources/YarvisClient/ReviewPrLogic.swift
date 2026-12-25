@@ -199,21 +199,29 @@ public struct MergeControls: Sendable, Equatable {
     public var merge = false
     public var enableAuto = false
     public var disableAuto = false
+    /// Merge past the branch rules blocking the PR, which GitHub says the viewer may do.
+    public var pastRules = false
 
-    public init(merge: Bool = false, enableAuto: Bool = false, disableAuto: Bool = false) {
+    public init(merge: Bool = false, enableAuto: Bool = false, disableAuto: Bool = false, pastRules: Bool = false) {
         self.merge = merge
         self.enableAuto = enableAuto
         self.disableAuto = disableAuto
+        self.pastRules = pastRules
     }
 }
 
-/// Azure lists no merge methods, so it gets none of these.
+/// Azure lists no merge methods, so it gets none of these. GitHub merges past
+/// branch rules without a word when the viewer may, so a PR those rules block
+/// never gets the plain "Merge", only the one that says so.
 public func mergeControlsFor(_ detail: PrDetail?, status: PrUiStatus) -> MergeControls {
     guard let detail, status != .merged, status != .closed else { return MergeControls() }
-    if detail.autoMergeEnabled { return MergeControls(disableAuto: detail.canDisableAutoMerge) }
+    let pastRules = detail.canBypassRules == true
+    if detail.autoMergeEnabled {
+        return MergeControls(disableAuto: detail.canDisableAutoMerge, pastRules: pastRules)
+    }
     if detail.mergeMethods.isEmpty { return MergeControls() }
-    let merge = status == .readyToMerge
-    return MergeControls(merge: merge, enableAuto: !merge && detail.canEnableAutoMerge)
+    let merge = status == .readyToMerge && !pastRules
+    return MergeControls(merge: merge, enableAuto: !merge && detail.canEnableAutoMerge, pastRules: pastRules)
 }
 
 /// "Close" is GitHub only, like merge, and only while the PR is still open.
@@ -270,6 +278,8 @@ public func resolveMergePin(head: String?, refusal: String?) -> MergePin {
 
 public enum MergeOperation: Sendable, Equatable {
     case merge, enableAutoMerge
+    /// Skips the branch rules the server's offer lists.
+    case mergePastRules(MergeBypassOffer)
 }
 
 /// What the merge confirmation asks, naming the commit it is pinned to.
@@ -297,7 +307,24 @@ public func mergeConfirmation(_ op: MergeOperation, method: MergeMethod, pr: Str
             message: "It merges into \(base) on its own (\(method.menuLabel.lowercased())) once its required "
                 + "checks and reviews pass. \(pin)",
             action: "Enable auto-merge", busyLabel: "Enabling…")
+    case .mergePastRules(let offer):
+        return MergeConfirmation(
+            title: "Merge \(pr) into \(offer.baseRef) past its branch rules?",
+            message: "This skips:\n" + offer.rules.map { "• \($0)" }.joined(separator: "\n")
+                + "\n\n\(method.menuLabel). \(pin)",
+            action: "Skip these rules and merge", busyLabel: "Merging…")
     }
+}
+
+/// Why what the server offered can't be merged this way at the commit on screen, or nil when it can.
+public func bypassRefusal(_ offer: MergeBypassOffer, method: MergeMethod, head: String) -> String? {
+    if offer.headSha != head {
+        return "This pull request was pushed to since you opened it. Reload it and look again."
+    }
+    if !offer.mergeMethods.contains(method) {
+        return "\(offer.baseRef) doesn't allow that way of merging. Pick another."
+    }
+    return nil
 }
 
 /// What the conflict banner says once the agent has the conflicts.

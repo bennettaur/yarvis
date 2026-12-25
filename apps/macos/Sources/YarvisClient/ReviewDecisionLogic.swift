@@ -45,7 +45,7 @@ private func countFindings(_ report: VerificationReport, severity: String) -> In
 /// a high alert, a claim isn't met, or a check found something high. A closer
 /// look is due for a risky change, an outlier, a partial claim, a medium
 /// finding, a simpler approach, a security bot's comment, CI that hasn't
-/// passed, or a check not run on the PR's head.
+/// passed, or a check not run on the PR's head or that covered only part of it.
 ///
 /// `evidence` is nil when there is none for the PR's head: not loaded yet, or
 /// read at another commit.
@@ -60,6 +60,12 @@ public func assessReview(report: VerificationReport?, evidence: [EvidenceItem]?,
         if ci.tone == "bad" { blockers.append("CI: \(ci.summary)") } else if ci.tone != "good" { concerns.append("CI: \(ci.summary)") }
     } else {
         concerns.append("No CI results for this commit yet")
+    }
+    // A check that finds nothing in files it never read hasn't cleared them.
+    for item in judged {
+        if let result = item.result, result.current, let incomplete = result.incomplete {
+            concerns.append("\(item.label) is incomplete: \(incomplete)")
+        }
     }
     let highAlerts = evidence?.first(where: { $0.id == "code-scanning" })?.entries.filter { $0.severity == "high" }.count ?? 0
     if highAlerts > 0 {

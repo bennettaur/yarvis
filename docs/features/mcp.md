@@ -155,7 +155,8 @@ model's provider, so a local model keeps your conversation on this machine.
 
 The same decision model can also pick a specialist and a model tier for
 delegated work, with **Pick specialists for delegated work** and **Pick a model
-tier for specialists**. **Try a decision**, under the same setting, asks it one
+tier for specialists**, keep unimportant notifications quiet, and help decide what
+to remember. **Try a decision**, under the same setting, asks it one
 question so you can see how it answers. See
 [Decision specialists](assistant.md#decision-specialists).
 
@@ -426,7 +427,7 @@ checkout:
 
 The harness runs like your own sessions: your Claude Code or OpenCode
 config, your git credentials and commit signing, and every tool allowed
-without asking. It is told to commit on its branch and push with
+without asking (with one exception, below). It is told to commit on its branch and push with
 `git push --force-with-lease`, unless the task says otherwise. Its answer
 comes back with `work`: the worktree, the branch, the commits it made
 (sha and subject) and whether the remote has them. A task that failed, timed
@@ -434,6 +435,15 @@ out or was cancelled has `work` too, since it may have pushed something. A
 cancelled one lists its commits once its harness has stopped, a few seconds
 later.
 Archiving the workspace stops its tasks.
+
+One thing a task is refused is merging a pull request past its branch rules:
+`gh pr merge --admin`, or a merge through `gh api`. That stays
+[your call](pr-review.md#merge-past-branch-rules). A plain
+`gh pr merge` still works when the rules allow it. The check reads the text
+of each shell command, so a commit message or search that quotes a refused
+command is refused too. It stops a task from doing this on its own
+initiative, but it isn't a security boundary: the task runs with your GitHub
+login.
 
 Only one of the workspace's own terminals can queue a harness task, since it
 adds a worktree as `add_worktree` does. A factory builder's can't on

@@ -50,8 +50,8 @@ wrong is the claims check's finding, not yours.
   can't fail and the coverage it was meant to give are one finding, not two.
   No praise, no restating the change.
 - If the important behaviour is covered by tests that can fail, return
-  `{"status":"pass","findings":[]}`. Passing is the expected answer for a
-  well-tested PR; an invented finding costs the reviewer time.
+  `{"status":"pass","findings":[]}`. An invented finding costs the reviewer
+  time, and a missed one ships.
 
 Reply with one JSON object and nothing else:
 

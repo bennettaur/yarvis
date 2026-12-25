@@ -210,16 +210,18 @@ impl FindingList {
 }
 
 /// The first list here to report a problem keeps it. Malicious intent comes
-/// first, so a planted backdoor is never filed as a plain bug. Then bugs,
-/// whose text carries the trigger and the fix, then unfinished work, then the
+/// first, so a planted backdoor is never filed as a plain bug. Then security,
+/// so a hole keeps the account of who can use it. Then bugs, whose text
+/// carries the trigger and the fix, then unfinished work, then the
 /// remaining checks in report order. The second opinion comes after them, so
 /// what it repeats shows beside the original, but before improvements, which
 /// never hold the PR. It keeps nobody else's copy (see [`dedupe_findings`]).
 /// Risk concerns come last: the verdict
 /// counts findings and unfinished work by severity but not concerns, so a
 /// finding folded into a concern would stop holding the PR.
-const KEEP_ORDER: [FindingList; 14] = [
+const KEEP_ORDER: [FindingList; 15] = [
     FindingList::Check(ReportSection::Malice),
+    FindingList::Check(ReportSection::Security),
     FindingList::Check(ReportSection::Bugs),
     FindingList::Gaps,
     FindingList::Check(ReportSection::Tests),
@@ -811,6 +813,7 @@ fn section_fields(
         S::Approach => to_value(parse::<Approach>(name, value)?),
         S::Flow => to_value(parse::<Flow>(name, value)?),
         S::Malice
+        | S::Security
         | S::Bugs
         | S::Tests
         | S::Performance
@@ -926,6 +929,7 @@ pub fn check_section_answer(section: ReportSection, answer: &Value) -> Result<()
         S::Approach => parse::<ApproachAnswer>(name, answer).map(drop),
         S::Flow => parse::<Flow>(name, answer).map(drop),
         S::Malice
+        | S::Security
         | S::Bugs
         | S::Tests
         | S::Performance
@@ -1007,6 +1011,10 @@ pub fn report_schema(limits: &ReportLimits) -> Value {
 // ---------------------------------------------------------------------------
 // A section's parts put together
 // ---------------------------------------------------------------------------
+
+/// Where a check's stored answer lists the changed files it was given and
+/// never finished reading. The server's own count, beside `coverage`.
+pub const UNREAD_KEY: &str = "unread";
 
 pub const CHECK_FAILED_TITLE: &str = "Check did not complete";
 pub const CHECK_FAILED_DETAIL: &str =
@@ -1096,9 +1104,39 @@ fn split_fallbacks<'a>(
     (answered, gap)
 }
 
+/// Whether two answers report the same thing: the same place, or neither with
+/// one, under titles about the same thing.
+fn same_item(a: &Value, b: &Value) -> bool {
+    let near = match (placed(a), placed(b)) {
+        (Some((x, i)), Some((y, j))) => x == y && i.abs_diff(j) <= NEARBY_LINES,
+        (None, None) => str_field(a, "path") == str_field(b, "path"),
+        _ => false,
+    };
+    let title = |v| str_field(v, "title").unwrap_or_default().to_string();
+    near && similar_titles(&title(a), &title(b))
+}
+
+/// Every answer's items under `key`, each problem once. A follow-up pass over
+/// what its group left unread can report again what the first pass saw. The
+/// earlier copy's place in the list goes to whichever is more severe, and an
+/// answer's own items are never compared with each other.
+fn distinct_items<'a>(answers: impl Iterator<Item = &'a Value>, key: &str) -> Vec<&'a Value> {
+    let mut kept: Vec<&Value> = Vec::new();
+    for answer in answers {
+        let earlier = kept.len();
+        for item in list(answer, key) {
+            match kept[..earlier].iter().position(|k| same_item(k, item)) {
+                Some(i) if severity_rank(item) < severity_rank(kept[i]) => kept[i] = item,
+                Some(_) => {}
+                None => kept.push(item),
+            }
+        }
+    }
+    kept
+}
+
 /// The most severe first, group order breaking ties, cut to leave room for the gap.
-fn most_severe<'a>(items: impl Iterator<Item = &'a Value>, room: usize) -> Vec<Value> {
-    let mut items: Vec<&Value> = items.collect();
+fn most_severe(mut items: Vec<&Value>, room: usize) -> Vec<Value> {
     items.sort_by_key(|item| severity_rank(item));
     items.into_iter().take(room).cloned().collect()
 }
@@ -1141,7 +1179,7 @@ fn combine_risk(answers: &[Value], fell_back: &[bool]) -> Value {
     let top_first =
         std::iter::once(top).chain(real.iter().copied().filter(|a| !std::ptr::eq(*a, top)));
     let mut concerns = most_severe(
-        top_first.flat_map(|a| list(a, "concerns")),
+        distinct_items(top_first, "concerns"),
         MAX_FINDINGS - gap.len(),
     );
     concerns.extend(gap);
@@ -1151,9 +1189,8 @@ fn combine_risk(answers: &[Value], fell_back: &[bool]) -> Value {
         .take(MAX_MITIGATIONS)
         .cloned()
         .collect();
-    let changes: Vec<Value> = real
-        .iter()
-        .flat_map(|a| list(a, "changes"))
+    let changes: Vec<Value> = distinct_items(real.iter().copied(), "changes")
+        .into_iter()
         .cloned()
         .collect();
     json!({
@@ -1206,7 +1243,7 @@ pub fn combine_section_answers(
     }
     let (answered, gap) = split_fallbacks(answers, fell_back, "findings");
     let mut findings = most_severe(
-        answered.iter().flat_map(|a| list(a, "findings")),
+        distinct_items(answered.iter().copied(), "findings"),
         MAX_FINDINGS - gap.len(),
     );
     findings.extend(gap);

@@ -70,6 +70,10 @@ export interface AttentionItem {
   risk?: RiskLevel | null;
   /** What the producer attached; a `question` item carries `{ questionId }`. */
   payload?: unknown;
+  /** The decision model judged it not worth a notification. */
+  quiet?: boolean;
+  /** The decision model is still being asked, so the next frame says whether to notify. */
+  deciding?: boolean;
   createdAt: string;
   updatedAt: string;
 }

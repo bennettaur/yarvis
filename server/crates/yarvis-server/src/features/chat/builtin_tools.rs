@@ -23,6 +23,7 @@ pub fn builtin_tool_families(deps: &ToolDeps) -> Vec<ToolFamily> {
         events::tools::tools(deps),
         digest::tools::tools(deps),
         agents::tools::tools(deps),
+        improvements::tools::tools(deps),
         claude_tasks::tools::tools(deps),
         workspaces::tools::tools(deps),
         jira::tools::tools(deps),
@@ -42,6 +43,8 @@ pub fn builtin_tool_families(deps: &ToolDeps) -> Vec<ToolFamily> {
         google::tools::tools(deps),
         alarms::tools::tools(deps),
         browser::tools::tools(deps),
+        // Empty unless the user is at the app.
+        browser::history_tools::tools(deps),
         web::tools::tools(deps),
         help::tools::tools(deps),
     ]

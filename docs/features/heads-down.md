@@ -556,6 +556,13 @@ alarms, steer a workspace on a stream. Treat a file from someone else like a
 script they sent you. That includes its `tools`, which a pass will have
 ready, and its `config`.
 
+### Ideas a pass suggests
+
+A pass can also suggest something that would help it with later work, such as a
+new specialist or a tool it doesn't have. It waits under **Settings → Assistant
+→ [Suggestions from Yarvis](assistant.md#suggestions-from-yarvis)** and holds
+nothing up. A pass can't create a specialist itself.
+
 ## What it does without asking
 
 - Setting an alarm for a meeting you accepted, or one with no guest list.
@@ -929,9 +936,11 @@ stream waits, and the first pass after you resume the stream reads it.
 A comment is direction, not an approval. A merge or any other call that needs
 your approval still asks you under **Needs you**, and a comment doesn't
 mark a PR safe to ship. A comment can stop a call Yarvis would otherwise
-[approve on its own](#when-it-needs-you), never allow one. Once the decision
-model has approved a call, a separate check reads the comments on the call's
-stream. If one objects, as in "don't post about this", or they are too long
+[approve on its own](#when-it-needs-you), never allow one. Once a pass has read
+a comment, even one deleted since, the decision model also has to approve each
+call from your focus, guidance and messages alone, so Yarvis may ask you a bit
+more often. After the decision model approves a call, a separate check reads
+the comments on the call's stream. If one objects, as in "don't post about this", or they are too long
 or can't be checked, the call waits for you.
 
 Yarvis knows a call's stream only when a GitHub tool's call names one PR, and

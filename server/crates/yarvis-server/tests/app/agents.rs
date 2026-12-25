@@ -334,7 +334,7 @@ mod parsing_a_decision_specialist {
 mod the_catalogue {
     use super::*;
 
-    const BUILTIN_COUNT: usize = 13;
+    const BUILTIN_COUNT: usize = 17;
 
     #[tokio::test]
     async fn ships_the_built_in_definitions_parsed() {
@@ -357,8 +357,11 @@ mod the_catalogue {
             names,
             [
                 "activity-consolidator",
+                "attention-triage",
                 "complexity-router",
                 "deep-researcher",
+                "memory-replace",
+                "memory-save",
                 "merge-reviewer",
                 "offload-agent",
                 "planner",
@@ -366,6 +369,7 @@ mod the_catalogue {
                 "review-scout",
                 "session-summarizer",
                 "specialist-picker",
+                "ticket-drafter",
                 "work-scout",
                 "workspace-recap",
                 "yarvis-guide",
@@ -401,8 +405,9 @@ mod the_catalogue {
         // the chat default.
         assert_eq!(tier("session-summarizer"), "low");
         assert_eq!(tier("workspace-recap"), "low");
-        // The two transcript readers act on nothing they read.
+        // These read text other people wrote, and act on nothing they read.
         assert!(get("workspace-recap").tools.is_empty());
+        assert!(get("ticket-drafter").tools.is_empty());
         assert_eq!(tier("activity-consolidator"), "medium");
         let decisions: Vec<(&str, &[String])> = catalog
             .specialists
@@ -414,9 +419,15 @@ mod the_catalogue {
             decisions,
             [
                 (
+                    "attention-triage",
+                    &["interrupt".to_string(), "quiet".into()][..]
+                ),
+                (
                     "complexity-router",
                     &["low".to_string(), "medium".into(), "max".into()][..]
                 ),
+                ("memory-replace", &[][..]),
+                ("memory-save", &["save".to_string(), "skip".into()][..]),
                 ("specialist-picker", &[][..]),
             ]
         );
@@ -774,7 +785,7 @@ mod choosing_a_specialist {
 
     #[tokio::test]
     async fn returns_everything_for_an_empty_query_rather_than_nothing() {
-        assert_eq!(search("").await.len(), 11);
+        assert_eq!(search("").await.len(), 12);
     }
 
     // A decision specialist can't run a task, so delegation never offers one.
@@ -788,7 +799,7 @@ mod choosing_a_specialist {
 
 /// A local decision model: a custom provider served by a fake Ollama or
 /// System One, tagged `decision` in the catalogue.
-mod decision_model {
+pub mod decision_model {
     use std::sync::{Arc, Mutex};
 
     use axum::Router;
@@ -809,6 +820,8 @@ mod decision_model {
         calls: Arc<Mutex<Vec<Value>>>,
         /// The reply body, or a 500 when `None`.
         reply: Arc<Mutex<Option<Value>>>,
+        /// Never answers.
+        stuck: Arc<Mutex<bool>>,
     }
 
     pub struct App {
@@ -823,6 +836,11 @@ mod decision_model {
         /// (`ollama` or `systemone`), saved in the catalogue but not yet
         /// selected.
         pub async fn new(api_kind: &str) -> Self {
+            Self::on(api_kind, Api::without_db().await).await
+        }
+
+        /// [`App::new`] on an app of the caller's, such as one with a database.
+        pub async fn on(api_kind: &str, mut api: Api) -> Self {
             let fake = Fake::default();
             let router = Router::new()
                 .route("/api/chat", post(answer))
@@ -833,7 +851,6 @@ mod decision_model {
             tokio::spawn(async move { axum::serve(listener, router).await });
 
             let dir = tempfile::tempdir().unwrap();
-            let mut api = Api::without_db().await;
             api.state.agents = State::with_dir(dir.path().to_path_buf());
             let app = Self {
                 api,
@@ -919,6 +936,11 @@ mod decision_model {
                 answer.map(|a| json!({ "message": { "content": a.to_string() } }));
         }
 
+        /// The fake takes requests and never answers them.
+        pub fn stuck(&self) {
+            *self.fake.stuck.lock().unwrap() = true;
+        }
+
         /// The fake answers System One's way with each option's probability.
         pub fn probabilities(&self, answers: Value) {
             let answers: serde_json::Map<String, Value> = answers
@@ -988,6 +1010,10 @@ mod decision_model {
         axum::Json(body): axum::Json<Value>,
     ) -> (StatusCode, axum::Json<Value>) {
         fake.calls.lock().unwrap().push(body);
+        let stuck = *fake.stuck.lock().unwrap();
+        if stuck {
+            std::future::pending::<()>().await;
+        }
         match fake.reply.lock().unwrap().clone() {
             Some(reply) => (StatusCode::OK, axum::Json(reply)),
             None => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!("boom"))),

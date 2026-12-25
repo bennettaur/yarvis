@@ -526,6 +526,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   deliberate: what keeps it from the session's work is the worktree, added
   through `add_extra_worktree` (so only a proven terminal can queue one, and
   never an app or locked builder's) on a branch no other live task holds. The
+  one thing it is refused is merging a PR past branch rules
+  (`REFUSED_COMMANDS`, added to the user's config as Claude Code deny rules
+  and OpenCode policies). That is a guard on what a task does by itself, not
+  a boundary, since it has the user's GitHub login. The
   harness's process is recorded on the task's row, and a later task on the
   branch, an archive and the sweep after a crash all see it ended before they
   touch the worktree. The queue is one table for the whole
@@ -941,10 +945,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `ask_user` question can both add decision memories, and neither is the user
   approving a tool. The user's work stream comments can only take such an
   approval back (`heads_down/comment_veto.rs`): they are checked only
-  after the review approved. When a pass in the run has read a comment, the
-  review must also approve without the comments and what passes wrote, such as
-  notes and messages. When the call's stream can't be told, any comment on a
-  live stream leaves the call to the user.
+  after the review approved. Once any pass has been shown a comment, the
+  review must also approve seeing only the call and the user's request, not the
+  conversation, since anything a pass wrote or read back can repeat one. When
+  the call's stream can't be told, any comment on a live stream leaves the call
+  to the user.
 - A pop-up that opens on its own ignores clicks and Escape until armed, and
   focuses the dialog, never a button (`src/lib/useArmed.ts`), so input already
   on its way can't answer it.
@@ -1352,12 +1357,19 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     rule as auto mode: a failed or unsure decision model means the old
     behavior, never a guessed answer. `run_specialist_definition` refuses one, so
     it can't be delegated to or scheduled. A task specialist with `unattended`
-    grants is kept out of both shipped uses: the picker never offers it and
+    grants is kept out of delegation's two uses: the picker never offers it and
     complexity routing never changes its model, because the task text it is
     judged on can be shaped by what other people wrote. The picker only
     suggests: `delegate` with no name returns the pick and runs nothing, so a
     run always takes a call that names its specialist, which is what an
     approval prompt on `delegate` shows.
+    A use with a trial mode (`DecisionMode`) calls `judge` instead and stores
+    every answer in `decision_records`, acted on or not. Attention triage
+    (`attention/triage.rs`) can only set an item's `quiet` flag, and
+    `may_triage` lists what it may judge by source and kind. An app item
+    (`System`) is judged only as `Completed`, so never raise one that needs
+    the user under that kind. Memory decisions
+    (`memory/auto.rs`) only add or supersede, never delete.
   - A user file with `extends: <built-in>` adds tools to a shipped task
     specialist and appends its body to the prompt (`apply_extension`), keeping
     the rest. It may set only `extends`, `name`, `tools` and `enabled`, so an
@@ -1368,6 +1380,18 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     checked-out repo. A definition is a system prompt plus a tool list, so a repo
     that could contribute one could hand the agent instructions and the means to
     act on them.
+  - The chat can create one with `create_specialist` (`features/improvements/`),
+    which always asks, since the approval is the only check on a prompt every
+    later run follows. `write_specialist_file` (`agents/create.rs`) refuses a
+    name in the catalogue or on disk, writes with `O_EXCL | O_NOFOLLOW`, checks
+    the file reads back as given, and takes no key but name, description and
+    tools, so it can't grant `unattended` or extend anything. A tool the
+    turn couldn't pass on, or one that needs a grant, refuses the call. So
+    does a chat that read other people's text when the model doesn't declare
+    it: `has_read_outside_content` counts any tool outside `OWN_FAMILIES`, on
+    earlier turns too. A pass gets only `suggest_improvement`, which
+    saves a row for the user to accept in Settings; the accept route takes the
+    file the page showed and saves only that. A specialist gets neither.
   - Splitting the document is ours; parsing the frontmatter is the
     `serde_yaml_ng` crate's. A hand-rolled subset went in first and quietly turned every
     description containing a comma into a list — an agent file is user-facing
@@ -1507,11 +1531,14 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   connect *out*, so the direction is reversed: a native-messaging host
   (`yarvis-server browser-host`, `features/browser/host/`) long-polls the
   server's `/browser/next` on the session listener and posts
-  answers to `/browser/result`, behind a scoped token like attention-ingest and
+  answers to `/browser/result` and viewed pages to `/browser/history`, behind a scoped token like attention-ingest and
   `/mcp`. The token and the (per-launch) port reach the host through one file per
   instance in `~/.yarvis/browser/instances/`, and the host polls every live
-  instance — nothing about the browser is singular to the machine, so this is
-  deliberately not behind `instance.rs`. Each Chrome profile polls under an id
+  instance — driving the browser isn't singular to the machine, so this is
+  deliberately not behind `instance.rs`. Viewed pages are the exception: they go
+  only to the instance named `main`. Only `search_browsing_history` may read them
+  (`browser/history.rs`); keep them out of `events`, the MCP endpoint, model calls
+  in jobs, and logs. Each Chrome profile polls under an id
   and a name the user sets in the extension's popup, and every tool takes that
   name as `profile`. Everything a page says is third-party text — a Slack DM is prime
   injection material — so `browser/tools.rs` fences it with a per-request nonce.
@@ -1557,7 +1584,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   URL a way out, so two approvals hang off it, both decided at call time by
   the tool's `Confirm::When` condition (`chat/tool_family.rs`): a URL the user didn't
   type in the conversation (`web/provenance.rs`) asks before it is fetched, and
-  once a turn has read a page the destructive set and auto-approved MCP tools ask
+  once a turn has read a page (or the browsing history) the destructive set and auto-approved MCP tools ask
   for the rest of it, as on a spoken turn. A surface with no approval channel
   gets those calls refused (`wrap_tool_with_conditional_approval`), and an unattended
   run needs an explicit grant in `agents/run.rs` to have the tool at all.
