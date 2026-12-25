@@ -10,6 +10,7 @@ import {
   jobDraftIsDirty,
   jobInputFrom,
   jobIsRunning,
+  keepJobEdits,
   listScheduledJobRuns,
   listScheduledJobs,
   runScheduledJob,
@@ -87,6 +88,11 @@ export default function ScheduledJobsPanel() {
   // Counts editor openings and closings, so a save that answers after the user
   // moved on leaves the editor they moved to alone.
   const editorGeneration = useRef(0);
+  // The same count, as the editor's key: saving a new job keeps its fields, and
+  // the focus in them, where a key of the job's id would replace them.
+  const [editorKey, setEditorKey] = useState(0);
+  // The job the editor's Delete is waiting on.
+  const deleting = useRef<string | null>(null);
 
   // A run on the schedule ends without telling this page, and Run now stays off
   // until the list says it did.
@@ -94,7 +100,15 @@ export default function ScheduledJobsPanel() {
   const refreshJobs = jobsRes.refresh;
   useEffect(() => {
     if (!anyRunning) return;
-    const timer = setInterval(() => void refreshJobs(), RUNNING_POLL_MS);
+    // One read at a time: a refresh drops the answer to the one before it, so on
+    // a slow link overlapping reads would never show any.
+    let reading = false;
+    const timer = setInterval(async () => {
+      if (reading) return;
+      reading = true;
+      await refreshJobs();
+      reading = false;
+    }, RUNNING_POLL_MS);
     return () => clearInterval(timer);
   }, [anyRunning, refreshJobs]);
 
@@ -102,6 +116,13 @@ export default function ScheduledJobsPanel() {
   const statusOf = (id: string) => jobs.find((s) => s.job.id === id);
   const canRunNow = (id: string) => canRunJobNow(statusOf(id), startedHere);
   const openStatus = selectedId ? statusOf(selectedId) : undefined;
+
+  // The open job's history gains its result when a run on the schedule ends.
+  const openIsRunning = openStatus?.running ?? false;
+  useEffect(() => {
+    if (!selectedId || !openIsRunning) return;
+    return () => invalidate(runsKey(selectedId));
+  }, [selectedId, openIsRunning]);
 
   const runsRes = useCachedResource<ScheduledJobRun[]>(
     selectedId ? runsKey(selectedId) : null,
@@ -125,6 +146,7 @@ export default function ScheduledJobsPanel() {
 
   const openEditor = (id: string | null, input: ScheduledJobInput | null) => {
     editorGeneration.current += 1;
+    setEditorKey(editorGeneration.current);
     setOpenJob(id, input);
     setDraft(input);
     setError(null);
@@ -161,11 +183,11 @@ export default function ScheduledJobsPanel() {
       const stillOpen = generation === editorGeneration.current;
       if (stillOpen || saved.id === openId.current) {
         const input = jobInputFrom(saved);
-        // A job left and opened again mid-save shows its values from before it.
-        const untouched = stillOpen ? draft : baseline;
+        // What the editor holds if nothing was typed since Save: the draft sent,
+        // or, for a job left and opened again meanwhile, its values before it.
+        const untouched = stillOpen ? draft : (baseline ?? draft);
         setOpenJob(saved.id, input);
-        // Edits typed while the save ran stay, as unsaved edits.
-        setDraft((current) => (jobDraftIsDirty(current, untouched) ? current : input));
+        setDraft((current) => current && keepJobEdits(current, untouched, input));
       }
       await reloadJobs();
     } catch (e) {
@@ -178,8 +200,10 @@ export default function ScheduledJobsPanel() {
   };
 
   const remove = async () => {
-    if (!selectedId) return;
+    // A second click while it runs would report a job that is already gone.
+    if (!selectedId || deleting.current === selectedId) return;
     const id = selectedId;
+    deleting.current = id;
     try {
       await deleteScheduledJob(id);
       if (id === openId.current) closeEditor();
@@ -188,10 +212,12 @@ export default function ScheduledJobsPanel() {
       const message = e instanceof Error ? e.message : String(e);
       if (id === openId.current) setError(message);
       else setListError(message);
+    } finally {
+      if (deleting.current === id) deleting.current = null;
     }
   };
 
-  /** Delete from the row's menu, once confirmed. It may not be the open job. */
+  /** Delete from the row's menu, once confirmed. The job may or may not be the open one. */
   const removeFromList = async (id: string) => {
     await deleteScheduledJob(id);
     if (id === openId.current) closeEditor();
@@ -309,7 +335,7 @@ export default function ScheduledJobsPanel() {
         {draft ? (
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
             <JobEditor
-              key={selectedId ?? "new"}
+              key={editorKey}
               value={draft}
               specialists={specialistsRes.data ?? NO_SPECIALISTS}
               savedId={selectedId}

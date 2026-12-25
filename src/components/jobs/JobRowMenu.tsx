@@ -49,7 +49,8 @@ export default function JobRowMenu({
       window.removeEventListener("resize", onLeave);
       window.removeEventListener("blur", onLeave);
       // Only when nothing else took it, such as the confirm that Delete opens.
-      if (document.activeElement === document.body) opener.focus();
+      // Without a scroll, since scrolling the row away may be what closed it.
+      if (document.activeElement === document.body) opener.focus({ preventScroll: true });
     };
   }, [opener]);
 

@@ -194,6 +194,26 @@ export function jobDraftIsDirty(
 }
 
 /**
+ * The saved job with the user's later edits on top: each field that differs
+ * from `before` keeps its edit, and the rest take what was saved.
+ */
+export function keepJobEdits(
+  current: ScheduledJobInput,
+  before: ScheduledJobInput,
+  saved: ScheduledJobInput,
+): ScheduledJobInput {
+  return {
+    name: current.name === before.name ? saved.name : current.name,
+    description:
+      current.description === before.description ? saved.description : current.description,
+    cron: current.cron === before.cron ? saved.cron : current.cron,
+    prompt: current.prompt === before.prompt ? saved.prompt : current.prompt,
+    enabled: current.enabled === before.enabled ? saved.enabled : current.enabled,
+    target: sameTarget(current.target, before.target) ? saved.target : current.target,
+  };
+}
+
+/**
  * Running on its schedule, or a Run now from this page still waiting. The
  * list's `running` only changes when it is read again, after the run.
  */

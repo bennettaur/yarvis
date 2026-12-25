@@ -109,6 +109,12 @@ describe("SessionsPanel", () => {
     expect(html).not.toContain("No Claude Code projects found.");
   });
 
+  function pick(host: HTMLElement, dir: string) {
+    const picker = host.querySelector("select") as HTMLSelectElement;
+    picker.value = dir;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
   it("hides only the failed list's empty state, until the project changes", async () => {
     sessions = [];
     plansFailure = "plans unreadable";
@@ -120,9 +126,7 @@ describe("SessionsPanel", () => {
       await waitFor(() => says("sessions unreadable") && says("plans unreadable"), "the errors");
       expect(says("No sessions in this project.")).toBe(false);
 
-      const picker = host.querySelector("select") as HTMLSelectElement;
-      picker.value = "other";
-      picker.dispatchEvent(new Event("change", { bubbles: true }));
+      pick(host, "other");
       await waitFor(() => says("No sessions in this project."), "the empty state");
       expect(says("sessions unreadable")).toBe(false);
 
@@ -134,12 +138,6 @@ describe("SessionsPanel", () => {
       unmount();
     }
   });
-
-  function pick(host: HTMLElement, dir: string) {
-    const picker = host.querySelector("select") as HTMLSelectElement;
-    picker.value = dir;
-    picker.dispatchEvent(new Event("change", { bubbles: true }));
-  }
 
   it("drops the last project's sessions when the next one's can't be read", async () => {
     projects = [PROJECT, { dir: "other", path: "/work/other", sessionCount: 0 }];
