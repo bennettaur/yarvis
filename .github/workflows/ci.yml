@@ -510,7 +510,24 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - name: Work out the server's cache key
+        id: server-key
+        run: |
+          key="$(bun run scripts/e2e-server-cache.ts key)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      # Running a cached binary trusts the cache no more than a build here does,
+      # since rust-cache already restores the objects that build would link. The
+      # nightly run always builds, so a stale binary can't hide a failure for
+      # more than a day.
+      - name: Reuse a server built on main
+        id: server-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/e2e-server
+          key: ${{ steps.server-key.outputs.key }}
+          lookup-only: ${{ github.event_name == 'schedule' }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: ${{ steps.server-cache.outputs.cache-hit != 'true' || github.event_name == 'schedule' }}
         with:
           workspaces: server
       - name: Install dependencies
@@ -520,8 +537,22 @@ jobs:
       - name: Build the web UI
         run: bun run build
       - name: Build yarvis-server
-        run: cargo build --manifest-path server/Cargo.toml -p yarvis-server
+        if: ${{ steps.server-cache.outputs.cache-hit != 'true' || github.event_name == 'schedule' }}
+        run: |
+          cargo build --manifest-path server/Cargo.toml -p yarvis-server
+          bun run scripts/e2e-server-cache.ts check-inputs server/target/debug/yarvis-server.d
+          mkdir -p "$RUNNER_TEMP/e2e-server"
+          cp server/target/debug/yarvis-server "$RUNNER_TEMP/e2e-server/"
+      # Only main saves, so a pull request's build is never what others test.
+      - name: Save the server for later runs
+        if: ${{ github.ref == 'refs/heads/main' && steps.server-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/e2e-server
+          key: ${{ steps.server-key.outputs.key }}
       - name: Run the end-to-end tests
+        env:
+          YARVIS_SERVER_BIN: ${{ runner.temp }}/e2e-server/yarvis-server
         run: bun run e2e
       - name: Keep traces of failed tests
         if: failure()
