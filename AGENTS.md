@@ -578,7 +578,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   (`factory/ship.rs`), with `factory`-sourced links. Heads-down never counts
   those as work the user handed over, and `heads_down/policy.rs` makes it
   ask before acting on a PR only the factory linked. The PR stays a draft
-  and the user merges it. On a repo that builds as the yarvis GitHub App
+  and the user merges it, unless the line merges its own PRs
+  (`factory/auto_merge.rs`): then the engine merges as the user, only the
+  commit a clean review read (never one the review sent to the user), and
+  only once a check passed, none failed and GitHub reports the merge clean.
+  On a repo that builds as the yarvis GitHub App
   (`factory/app_identity/`) there is no ship stream: the engine publishes
   the builder's commits as the bot, read from a bare repo it keeps per ticket
   (`factory/quarantine/`, filled from the clone through `upload-pack` so

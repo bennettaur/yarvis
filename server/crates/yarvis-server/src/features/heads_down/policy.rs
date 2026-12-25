@@ -396,7 +396,7 @@ pub async fn decide_call(
     // Review prep and planned work above only read a PR or start on a ticket.
     // Anything past here that acts on a factory PR waits for the user, even
     // through a tool allowed unattended or a session the loop may steer: the
-    // user merges every factory PR, and the factory's links aren't their
+    // user or the factory itself merges it, and the factory's links aren't their
     // go-ahead. Their own approval of the exact call below still is.
     let factory_pr = touches_factory_pr(db, tool, args).await?;
     // Marking the PR safe to ship was the user's go-ahead for what shipping
@@ -972,8 +972,8 @@ struct FactoryPr {
 /// The factory's PRs the user hasn't handed to heads-down mode: every PR a
 /// factory ticket has, whatever its status (one still building is in review or a
 /// fix round), and one the factory ever linked to a stream, open or closed,
-/// so closing the ship stream doesn't lift it. The user merges every factory
-/// PR, and nothing the factory did is them handing it over; a chat link to an
+/// so closing the ship stream doesn't lift it. The user or the factory itself
+/// merges it, and nothing the factory did is them handing it over; a chat link to an
 /// open, unpaused stream is.
 async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
     type TicketRow = (String, String, Option<i32>, Option<String>, Option<String>);
