@@ -375,9 +375,8 @@ export function useVoice({
           const accepted = await sendRef.current(text, { source: "voice" });
           if (accepted === false && generation === turnGenerationRef.current) onRefused(text);
         } catch (e) {
-          if (generation === turnGenerationRef.current) {
-            setError(e instanceof Error ? e.message : String(e));
-          }
+          // Shown even after a cancel or a change of chat: the message is lost.
+          setError(e instanceof Error ? e.message : String(e));
         } finally {
           sendingRef.current = false;
           setSending(false);
