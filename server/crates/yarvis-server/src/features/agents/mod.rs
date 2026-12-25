@@ -1,8 +1,10 @@
 //! Specialists: the agents chat can delegate to, defined as markdown files.
 
 pub mod catalog;
+pub mod create;
 pub mod decide;
 pub mod decision_records;
+pub mod files;
 pub mod frontmatter;
 mod playground;
 pub mod research;

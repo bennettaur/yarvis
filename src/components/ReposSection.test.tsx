@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import type { Repo, UpdateRepoInput } from "../lib/repos";
-import { mountForInteraction, waitFor } from "../test/render";
+import { mountForInteraction, typeInto, waitFor } from "../test/render";
 import { resetReposApi, stubReposApi } from "../test/reposApi";
 import { stubServerRoutes } from "../test/serverRoutes";
 import ReposSection from "./ReposSection";
@@ -22,14 +22,19 @@ const REPO = {
   githubIdentity: "user",
 } as unknown as Repo;
 
+let checkFails = false;
 const updates: { id: string; input: UpdateRepoInput }[] = [];
 let listed: Repo = REPO;
 
 stubReposApi({
   listRepos: async () => [listed],
-  updateRepo: async (id: string, input: UpdateRepoInput) => {
-    updates.push({ id, input });
-    return REPO;
+  checkEnvTemplate: async (template: string) => {
+    if (checkFails) throw new Error("offline");
+    return template
+      .split("\n")
+      .flatMap((text, i) =>
+        text.startsWith("DB_PASSWORD=") ? [{ line: i + 1, message: "looks like a secret" }] : [],
+      );
   },
 });
 
@@ -38,7 +43,15 @@ afterAll(resetReposApi);
 let unmount = () => {};
 
 beforeEach(() => {
+  // Some tests replace this one, so each test starts with it back in place.
+  stubReposApi({
+    updateRepo: async (id: string, input: UpdateRepoInput) => {
+      updates.push({ id, input });
+      return REPO;
+    },
+  });
   updates.length = 0;
+  checkFails = false;
   listed = REPO;
 });
 
@@ -323,6 +336,21 @@ describe("ReposSection signed approvals", () => {
   });
 });
 
+describe("ReposSection protected paths", () => {
+  it("shows the saved paths and saves one per line", async () => {
+    listed = { ...REPO, protectedPaths: ["src/billing", "db/schema.sql"] };
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    const field = () => host.querySelector<HTMLTextAreaElement>("[aria-label='Protected paths']");
+    await waitFor(() => field()?.value === "src/billing\ndb/schema.sql", "the saved paths");
+    typeInto(field() as HTMLTextAreaElement, "src/billing\ninfra");
+    await waitFor(() => field()?.value.endsWith("infra") ?? false, "the edit");
+    button(host, "Save")?.click();
+    await waitFor(() => updates.length === 1, "the save");
+    expect(updates[0]?.input.protectedPaths).toEqual(["src/billing", "infra"]);
+  });
+});
+
 describe("ReposSection container setup", () => {
   it("shows the container setup script only for a repo that builds in a container", async () => {
     const first = await mountWithRepo();
@@ -356,5 +384,79 @@ describe("ReposSection container setup", () => {
     if (!linux) throw new Error("no Builds on Linux checkbox");
     linux.click();
     await waitFor(() => host.textContent?.includes("Container setup") ?? false, "the field");
+  });
+});
+
+describe("ReposSection env template", () => {
+  it("saves the template, and blanks as null", async () => {
+    listed = {
+      ...REPO,
+      envTemplate: "A=op://v/i/f",
+      envPath: "app/.env",
+      envTtlMinutes: 30,
+    } as unknown as Repo;
+    const { host } = await mountWithRepo();
+    expect(host.textContent).toContain("env ✓");
+    button(host, "Edit")?.click();
+    await waitFor(() => button(host, "Save") !== undefined, "the edit form");
+    button(host, "Save")?.click();
+    await waitFor(() => updates.length === 1, "the update call");
+    expect(updates[0]?.input).toMatchObject({
+      envTemplate: "A=op://v/i/f",
+      envPath: "app/.env",
+      envTtlMinutes: 30,
+    });
+    unmount();
+
+    listed = REPO;
+    const blank = await mountWithRepo();
+    button(blank.host, "Edit")?.click();
+    await waitFor(() => button(blank.host, "Save") !== undefined, "the edit form");
+    button(blank.host, "Save")?.click();
+    await waitFor(() => updates.length === 2, "the second update");
+    expect(updates[1]?.input).toMatchObject({
+      envTemplate: null,
+      envPath: null,
+      envTtlMinutes: null,
+    });
+  });
+
+  it("warns about a line that looks like a secret, and still saves it", async () => {
+    const envTemplate = "PORT=3000\nDB_PASSWORD=x";
+    listed = { ...REPO, envTemplate } as unknown as Repo;
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(
+      () => host.textContent?.includes("Line 2: looks like a secret") ?? false,
+      "the warning",
+    );
+    button(host, "Save")?.click();
+    await waitFor(() => updates.length === 1, "the update call");
+    expect(updates[0]?.input).toMatchObject({ envTemplate });
+  });
+
+  it("still saves when the check fails", async () => {
+    checkFails = true;
+    listed = { ...REPO, envTemplate: "DB_PASSWORD=x" } as unknown as Repo;
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => button(host, "Save") !== undefined, "the edit form");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    button(host, "Save")?.click();
+    await waitFor(() => updates.length === 1, "the update call");
+  });
+
+  it("refuses a time limit that isn't a whole number of minutes", async () => {
+    listed = { ...REPO, envTtlMinutes: 1.5 } as unknown as Repo;
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => button(host, "Save") !== undefined, "the edit form");
+    button(host, "Save")?.click();
+    await waitFor(
+      () => host.textContent?.includes("whole number of minutes") ?? false,
+      "the error",
+    );
+    expect(updates).toEqual([]);
   });
 });

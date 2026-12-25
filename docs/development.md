@@ -247,11 +247,35 @@ the native macOS and Android app jobs work the same way for `apps/macos/` and
 `apps/android/`. `cargo audit` always runs, since a new advisory doesn't need a
 code change.
 
+The end-to-end job runs on every change, but builds the server only when
+something it is built from changed. Otherwise it reuses the binary a run on
+main saved. `scripts/e2e-server-cache.ts` works out the key: `server/`,
+`.cargo/`, `ci.yml`, the Rust toolchain, the runner image, and the names of the
+files in `docs/`. The text of the docs isn't in it, so an end-to-end test that
+reads a page through the server needs `docs` moved to `BY_CONTENT` there. Only
+main saves a binary, and the nightly run always builds.
+
 Every night the same workflow runs everything on main. It also does when
 started by hand (`gh workflow run ci.yml`), and on every push to main once
 `VERIFY_MODE` is `enforce`, because the automatic revert of a bad auto-merge
 acts on the push's own run. GitHub emails a failed nightly run to whoever last
 edited the schedule in `ci.yml`.
+
+Dependabot (`.github/dependabot.yml`) opens weekly version updates for Bun,
+Cargo, uv, Gradle, Swift and GitHub Actions, with most minor and patch bumps
+grouped into one PR per ecosystem. It waits 7 days after a release, like
+`bunfig.toml` and `.cargo/config.toml`. A new project needs an entry in
+`dependabot.yml`, which `scripts/dependabot.test.ts` checks. Some things stay
+manual:
+
+- The Bun pin (see `AGENTS.md`).
+- Security updates for Bun packages, which Dependabot doesn't offer. CI's
+  `bun audit --prod` covers only the root's production dependencies, not dev
+  dependencies or `video/`.
+- A Cargo PR that bumps a crate the bridge uses fails CI until
+  `server/crates/yarvis-bridge/Cargo.image.lock` is updated to match.
+- A uv PR that bumps a speech package fails CI until the versions in
+  `server/crates/yarvis-server/src/features/voice/server.rs` match.
 
 ## Verifying a PR for merge
 
@@ -718,6 +742,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       agents/        specialists and bounded delegated runs; decision
                      specialists (decide.rs), their playground route and
                      the record of what they decided
+      improvements/  what Yarvis suggests would help it, and the tool that
+                     creates a specialist
       agent_runs/    headless Claude Code, OpenCode and Pi runs streamed to the
                      UI, and the models.dev catalog OpenCode runs read
       claude_tasks/  tasks the assistant hands to a headless Claude Code run in

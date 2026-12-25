@@ -104,6 +104,7 @@ pub(crate) fn line_json(id: &str, repos: &[Uuid], mode: &str, limit: u32) -> Val
         "inFlight": { "limit": limit, "mode": mode },
         // The checker has tests of its own; here it would start a real claude.
         "criteriaReview": "skip",
+        "finalCheck": "skip",
     })
 }
 
@@ -1208,7 +1209,10 @@ async fn the_brief_carries_the_repos_build_and_test_playbook() {
     let repo = add_repo(&api).await;
     sqlx::query("UPDATE repos SET playbooks = $2 WHERE id = $1")
         .bind(repo)
-        .bind(json!({ "buildAndTest": "Run `just ci` before pushing." }))
+        .bind(json!({
+            "buildAndTest": "Run `just ci` before pushing.",
+            "testEnvironment": "Try it on the demo server.",
+        }))
         .execute(api.db())
         .await
         .unwrap();
@@ -1220,6 +1224,8 @@ async fn the_brief_carries_the_repos_build_and_test_playbook() {
         "{brief}"
     );
     assert!(brief.contains("Run `just ci` before pushing."), "{brief}");
+    assert!(brief.contains("## Test environment"), "{brief}");
+    assert!(brief.contains("Try it on the demo server."), "{brief}");
     assert!(!brief.contains("## Tools for this repo"));
 }
 

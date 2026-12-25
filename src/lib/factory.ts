@@ -24,15 +24,24 @@ export type FactoryRunStatus =
 
 export type FactoryStepStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
 
-export type FactoryStepKind = "refine" | "criteria_review" | "build" | "pr_review";
+export type FactoryStepKind =
+  | "refine"
+  | "criteria_review"
+  | "breakdown"
+  | "breakdown_review"
+  | "build"
+  | "pr_review"
+  | "integration";
 
 /** What a step's session reported with `factory_complete_step`. */
 export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "failed";
 
 /** One agent session doing one job for a run: `refine` (the planner writes
  *  the acceptance criteria), `criteria_review` (the checker reviews them; no
- *  session, so it never reports), `build` (the builder opens the PR, or fixes
- *  what the PR reviewer found) or `pr_review` (the PR reviewer; no session). */
+ *  session, so it never reports), `breakdown` (the planner splits the work into
+ *  tickets), `breakdown_review` (the checker reviews those), `build` (the builder opens the PR, or fixes
+ *  what the PR reviewer found), `pr_review` (the PR reviewer; no session) or
+ *  `integration` (the final check of the merged code; no session). */
 export interface FactoryStep {
   id: string;
   runId: string;
@@ -54,35 +63,56 @@ export interface FactoryStep {
 export type FactoryBodySource = "builder" | "planner" | "app";
 
 /** Where a building run is: the planner writing criteria, the checker
- *  reviewing them, the criteria waiting at gate A, approved and about to
- *  build, building, or the PR reviewer reviewing the PR. */
+ *  reviewing them, the criteria waiting at gate A, the planner splitting the
+ *  work, the checker reviewing the tickets, the tickets waiting at gate B, the
+ *  plan approved and about to build, building, or the PR reviewer reviewing.
+ *  A run with several tickets goes on, once all have merged, to the final check
+ *  (`integration`) and then gate C, where the user signs it off. */
 export type FactoryStage =
   | "refine"
   | "criteria_review"
   | "gate_a"
+  | "breakdown"
+  | "breakdown_review"
+  | "gate_b"
   | "build_queued"
   | "build"
-  | "pr_review";
+  | "pr_review"
+  | "integration"
+  | "gate_c";
+
+/** Whether a run's builds are done, so it no longer counts toward a limit. */
+export function pastBuilds(run: Pick<FactoryRun, "stage">): boolean {
+  return run.stage === "integration" || run.stage === "gate_c";
+}
 
 /** One thing the criteria checker found, in its words. */
 export interface CriteriaProblem {
   kind: "missing" | "untestable" | "contradicts_ticket" | "beyond_ticket" | "other";
-  /** The 1-based criterion it is about; null for the criteria as a whole. */
+  /** The 1-based criterion it is about, or ticket on a review of the tickets;
+   *  null for them all. */
   criterion: number | null;
+  /** The `owner/name` to fix it in, on the final check only. */
+  repo?: string;
   detail: string;
 }
 
-/** One attempt by the criteria checker at reviewing a run's criteria. */
+/** One attempt by the criteria checker at reviewing a run's criteria or its
+ *  tickets. */
 export interface CriteriaReview {
   id: string;
   runId: string;
   stepId: string;
+  /** `breakdown` for a review of the run's tickets, `integration` for the
+   *  final check of the merged code. */
+  subject?: "criteria" | "breakdown" | "integration";
   round: number;
   agentRunId: string | null;
   /** Null while it runs and when it failed. */
   verdict: "pass" | "revise" | null;
   problems: CriteriaProblem[] | null;
-  /** The criteria it reviewed, as they were then. */
+  /** The criteria it reviewed, as they were then, or the tickets' titles. The
+   *  final check adds the planner's checks. */
   criteria: string[];
   /** The checker asks for a person to look at the criteria. */
   needsHuman: boolean | null;
@@ -154,9 +184,9 @@ export const APPROVE_OPTION = "Approve";
 export const FAIL_OPTION = "Fail the run";
 export const STOP_RUN_OPTION = "Stop the run";
 export const LEAVE_PR_OPTION = "Leave the PR to me";
-/** The same words as `ENDS_ONE_REPO` in factory/requests.rs. */
-export const ENDS_ONE_REPO =
-  "Ending it here ends only this repo's part of the run. The other repos carry on.";
+/** The same words as `ENDS_ONE_TICKET` in factory/requests.rs. */
+export const ENDS_ONE_TICKET =
+  "Ending it here ends only this ticket. The run's other tickets carry on, unless they build on it.";
 
 /** Why the app made a request. Set only by the app, never by a session, so
  *  it is what to key behaviour on, not an option's label. */
@@ -165,6 +195,8 @@ export type FactoryRequestPurpose =
   | "blocked"
   | "unreported"
   | "gate"
+  | "gate_b"
+  | "gate_c"
   | "vague_refine"
   | "review_failed"
   | "publish_failed"
@@ -194,7 +226,7 @@ export interface FactoryRequest {
   /** The ticket it is about; null for one about the whole run. */
   ticketId?: string | null;
   stepId: string | null;
-  /** `gate` is run gate A: the user approves the criteria before the build. */
+  /** `gate` is the user approving part of the run's plan, or a PR. */
   kind: "question" | "escalation" | "gate";
   status: "open" | "answered" | "cancelled";
   /** Written by the app. */
@@ -221,11 +253,11 @@ export interface FactoryRequest {
   /** Null for a description run, which has no issue. */
   sourceNumber: number | null;
   sourceTitle: string;
-  /** How many repos the run builds in. */
+  /** How many tickets the run has. */
   runTickets?: number;
 }
 
-/** Where a run's ticket is: `waiting` until the criteria pass gate A, then
+/** Where a run's ticket is: `waiting` until the run's plan is approved, then
  *  the build, the PR review and shipping, and last how it ended. */
 export type FactoryTicketStatus =
   | "waiting"
@@ -245,12 +277,21 @@ export interface FactoryTicket {
   repoId: string;
   repoOwner: string;
   repoName: string;
+  /** Its number in the run's breakdown; null when the run wasn't split. */
+  number?: number | null;
+  /** The planner's name for it, and what it said the ticket covers. */
+  title?: string | null;
+  scope?: string | null;
+  /** Numbers of the run's tickets that have to merge before it is built. */
+  dependsOn?: number[];
   status: FactoryTicketStatus;
-  /** The criteria this repo's PR has to meet. */
+  /** The criteria this ticket's PR has to meet. */
   criteria: string[];
   workspaceId: string | null;
   prNumber: number | null;
   prUrl: string | null;
+  /** The issue or work item it is filed as in its line's tracker. */
+  trackerUrl?: string | null;
   shipStage: ShipStage | null;
   /** As `FactoryRun.builderIsolation`. */
   builderIsolation: BuilderIsolation | null;
@@ -264,7 +305,7 @@ export interface FactoryTicket {
   markedReady: boolean;
   /** Why it failed, or why it couldn't be queued again. */
   error: string | null;
-  /** The user built this repo's part again, so a later ticket stands in for it. */
+  /** The user built it again, so a later ticket stands in for it. */
   replaced: boolean;
 }
 
@@ -297,9 +338,13 @@ export interface FactoryRun {
   refineNotes: string | null;
   /** Who let the criteria through gate A; null before it. */
   gateAPassedBy: "user" | "auto" | "auto_after_checker" | null;
+  /** Who let the tickets through gate B; null on a run that wasn't split. */
+  gateBPassedBy?: "user" | "auto" | "auto_after_checker" | null;
+  /** The split into tickets the planner last proposed. */
+  breakdown?: { checks: string[]; notes: string | null } | null;
   /** The criteria came with a shaped plan the user accepted. */
   criteriaAccepted?: boolean;
-  /** Refine said the ticket is too big for one PR. */
+  /** Refine said the ticket is too big for one PR, so it is split into several. */
   tooBig: boolean;
   priority: number;
   position: number;
@@ -340,9 +385,16 @@ export interface FactoryRun {
   criteriaReviews: CriteriaReview[];
   /** The PR reviewer's attempts, oldest first. */
   prReviews: PrReview[];
-  /** One per repo of the run, and any that were built again. The run's own PR
+  /** One per repo of the run, or per ticket once it is split, and any that were built again. The run's own PR
    *  and build fields are its first ticket's. */
   tickets: FactoryTicket[];
+}
+
+/** What a ticket is called among its run's: its repo, and its number when the
+ *  run was split. */
+export function ticketName(ticket: FactoryTicket): string {
+  const repo = `${ticket.repoOwner}/${ticket.repoName}`;
+  return ticket.number ? `${repo} ticket ${ticket.number}` : repo;
 }
 
 /** The run's tickets, without those a later one stands in for. */
@@ -418,19 +470,17 @@ export async function listFactoryRuns(): Promise<FactoryRun[]> {
 
 /**
  * A run's ticket in a few words: `widget#7`, or `widget description 1a2b3c4d`
- * (the run's short id, as bell items name it) when it has no issue. A run in
- * several repos names each.
+ * (the run's short id, as bell items name it) when it has no issue. A run with
+ * no issue in several repos names each.
  */
 export function ticketRef(
   run: Pick<FactoryRun, "id" | "repoName" | "sourceKind" | "sourceNumber" | "tickets">,
 ): string {
-  if (hasManyTickets(run)) {
-    const repos = currentTickets(run).map((t) => t.repoName);
-    return `${repos.join(" + ")} description ${run.id.slice(0, 8)}`;
-  }
-  return run.sourceKind === "description"
-    ? `${run.repoName} description ${run.id.slice(0, 8)}`
-    : `${run.repoName}#${run.sourceNumber}`;
+  if (run.sourceKind !== "description") return `${run.repoName}#${run.sourceNumber}`;
+  const repos = hasManyTickets(run)
+    ? [...new Set(currentTickets(run).map((t) => t.repoName))]
+    : [run.repoName];
+  return `${repos.join(" + ")} description ${run.id.slice(0, 8)}`;
 }
 
 /** An open GitHub issue by number, or a description of work with no issue. */

@@ -544,6 +544,48 @@ public struct WorkStreamLink: Decodable, Sendable, Identifiable, Equatable {
     }
 }
 
+/// Where a stream that ships one PR has got to.
+public struct WorkStreamShip: Decodable, Sendable, Equatable {
+    public struct StageResult: Decodable, Sendable, Equatable {
+        /// `done`, `skipped` or `failed`.
+        public var status: String
+    }
+
+    public struct LogEntry: Decodable, Sendable, Equatable {
+        public var stage: String
+        public var text: String
+    }
+
+    /// The last review check before the merge, for this head commit; a push needs a new one.
+    public struct ReviewGate: Decodable, Sendable, Equatable {
+        /// `met` or `overridden`.
+        public var result: String
+        public var headSha: String
+        public var note: String
+    }
+
+    /// The user's go-ahead to ship the PR at this head commit; a push ends it.
+    public struct SafeToShip: Decodable, Sendable, Equatable {
+        public var headSha: String
+    }
+
+    /// `owner/name`.
+    public var repo: String
+    public var number: Int
+    /// The stage it is at, one of `shipStages`.
+    public var stage: String
+    /// How each finished stage went, by stage.
+    public var stages: [String: StageResult]
+    public var monitorUntil: String?
+    /// Oldest first.
+    public var log: [LogEntry]
+    public var reviewGate: ReviewGate?
+    public var safeToShip: SafeToShip?
+
+    /// The PR it ships, as `owner/name#12`.
+    public var prName: String { "\(repo)#\(number)" }
+}
+
 public struct WorkStream: Decodable, Sendable, Identifiable, Equatable {
     public var id: String
     public var title: String
@@ -557,6 +599,8 @@ public struct WorkStream: Decodable, Sendable, Identifiable, Equatable {
     public var wakeAt: String?
     /// Set while the user has paused it: heads-down mode leaves it alone.
     public var pausedAt: String?
+    /// Set when the stream ships one PR.
+    public var ship: WorkStreamShip?
     public var updatedAt: String
     public var links: [WorkStreamLink]
     /// What the user said about this stream, newest first. Nil from a server

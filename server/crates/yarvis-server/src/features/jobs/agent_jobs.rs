@@ -23,7 +23,7 @@ use yarvis_llm::error::redact_secrets;
 use super::cron::{is_valid_cron, next_cron_run};
 use super::runners::{AgentJobRunInput, RunnerSet, default_runners};
 use super::schedule::JobSchedule;
-use super::scheduler::{JobContext, JobDefinition, JobError, JobResult, JobTrigger};
+use super::scheduler::{JobContext, JobDefinition, JobError, JobLane, JobResult, JobTrigger};
 use super::store::anchor_job;
 use crate::AppState;
 
@@ -472,9 +472,7 @@ pub fn truncate_output(text: &str, max: usize) -> String {
 /// How long an agent gets before its run is abandoned.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
-/// The lease an agent job holds. Longer than the run timeout, so a run still
-/// going never loses its lease to another tick: the timeout ends a run, not
-/// the lease expiring under it.
+/// How long a crashed run blocks the job's next one. A live run renews it.
 pub const AGENT_JOB_LEASE: Duration = Duration::from_secs(20 * 60);
 
 /// A job and what the panel shows beside it.
@@ -550,6 +548,7 @@ pub fn to_job_definition(job: AgentJob, runners: RunnerSet, timeout: Duration) -
             .into(),
         schedule: JobSchedule::Cron(job.cron.clone()),
         lease: Some(AGENT_JOB_LEASE),
+        lane: JobLane::Model,
         run: Arc::new(move |ctx| {
             Box::pin(run_agent_job(job.clone(), ctx, runners.clone(), timeout))
         }),
@@ -563,6 +562,23 @@ async fn run_agent_job(
     timeout: Duration,
 ) -> Result<JobResult, JobError> {
     let db = ctx.state.db.pool().map_err(|e| e.to_string())?.clone();
+    // A scheduled run can wait a while for its turn, so it runs the job as the
+    // user has it now, or not at all.
+    let job = match ctx.trigger {
+        JobTrigger::Manual => job,
+        JobTrigger::Schedule => match get_agent_job(&db, job.id)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Some(current) if current.enabled => Arc::new(current),
+            _ => {
+                return Ok(JobResult {
+                    skipped: true,
+                    ..Default::default()
+                });
+            }
+        },
+    };
     let stale_before =
         ctx.now - chrono::Duration::from_std(timeout).unwrap_or(chrono::Duration::MAX);
     fail_stale_runs(&db, job.id, stale_before)

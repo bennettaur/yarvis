@@ -18,6 +18,7 @@ struct PrsView: View {
             }
         }
         .onAppear { model.appeared() }
+        .onChange(of: model.mergeQueue.state.listReloads) { model.reloadLists() }
     }
 
     private var problems: some View {
@@ -67,7 +68,7 @@ struct PrsView: View {
                     }
                     PrRecentlyViewed(model: model)
                     tabBar
-                    if model.tab != .filters || model.filterResults != nil {
+                    if model.tab != .filters || model.filterSearch.activeId != nil {
                         TextField("Filter by title, repo, author or #number", text: $model.listFilter)
                             .textFieldStyle(.roundedBorder)
                             .frame(maxWidth: 360)
@@ -163,6 +164,7 @@ struct PrsView: View {
     private var tabContent: some View {
         switch model.tab {
         case .mine:
+            if model.showsMergeQueue { MergeQueueSection(model: model) }
             PrGroupedList(model: model, prs: model.filtered(model.currentLists.mine))
         case .review:
             PrGroupedList(model: model, prs: model.filtered(model.currentLists.review))
@@ -192,8 +194,8 @@ struct OmniPrsWidget: View {
             if let model { PrsView(model: model) }
         }
         .onAppear {
-            guard model == nil, let client = app.client else { return }
-            model = PrsModel(app: app, client: client, persistsPlace: false)
+            guard model == nil, let client = app.client, let mergeQueue = app.mergeQueue else { return }
+            model = PrsModel(app: app, client: client, mergeQueue: mergeQueue, persistsPlace: false)
         }
     }
 }
@@ -445,7 +447,14 @@ private struct PrFiltersTab: View {
                 }
                 .textFieldStyle(.roundedBorder)
             }
-            if let results = model.filterResults {
+            if let error = model.filterSearch.addError {
+                Text(error).foregroundStyle(.red).textSelection(.enabled)
+            }
+            if let error = model.filterSearch.error {
+                Text(error).foregroundStyle(.red).textSelection(.enabled)
+            } else if let message = model.filterSearch.message {
+                Text(message).foregroundStyle(.secondary)
+            } else if let results = model.filterSearch.results {
                 PrGroupedList(model: model, prs: model.filtered(results))
             }
         }
@@ -453,11 +462,17 @@ private struct PrFiltersTab: View {
 
     private func chips<F: Identifiable & Sendable>(_ filters: [F], name: KeyPath<F, String>,
                                                    run: @escaping (F) -> Void,
-                                                   delete: @escaping @MainActor (F) async throws -> Void) -> some View {
+                                                   delete: @escaping @MainActor (F) async throws -> Void) -> some View
+    where F.ID == String {
         WrapLayout(spacing: 8) {
             ForEach(filters) { filter in
+            let active = model.filterSearch.activeId == filter.id
             HStack(spacing: 4) {
-                Button(filter[keyPath: name]) { run(filter) }.buttonStyle(.plain)
+                Button(filter[keyPath: name]) { run(filter) }
+                    .buttonStyle(.plain)
+                    .fontWeight(active ? .medium : nil)
+                    .foregroundStyle(active ? Color.accentColor : .primary)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 Button {
                     Task { try? await delete(filter) }
                 } label: {

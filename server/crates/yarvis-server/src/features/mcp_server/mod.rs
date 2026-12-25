@@ -52,7 +52,12 @@ pub fn router() -> Router<AppState> {
 
 async fn connection_route(AxumState(state): AxumState<AppState>) -> Response {
     match state.session_port.get() {
-        Some(port) => Json(connection_info(&state, port)).into_response(),
+        // `no-store` also keeps the token out of compression (`crate::compression`).
+        Some(port) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(connection_info(&state, port)),
+        )
+            .into_response(),
         None => crate::error::ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "the session listener isn't open yet",

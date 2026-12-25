@@ -69,6 +69,9 @@ public enum PrSettingsRules {
             }
         }
 
+        /// A budget can also be 0, for none.
+        public var isBudget: Bool { self == .planningBudgetUsd || self == .explanationBudgetUsd }
+
         public var integer: Bool { self == .maxMutants || self == .testTimeoutCapSeconds }
 
         public func value(in config: MutationTestingConfig) -> Double {
@@ -93,8 +96,10 @@ public enum PrSettingsRules {
     /// `.failure` with the web's message when it's out of range.
     public static func commit(_ raw: String, _ field: MutationNumber,
                               saved: MutationTestingConfig) -> Result<Double, NumberProblem>? {
-        let value = Double(raw.trimmingCharacters(in: .whitespaces))
+        let typed = raw.trimmingCharacters(in: .whitespaces)
+        let value = field.isBudget && typed.isEmpty ? 0 : Double(typed)
         if value == field.value(in: saved) { return nil }
+        if field.isBudget, value == 0 { return .success(0) }
         let (min, max) = field.limits
         guard let value, value.isFinite, value >= min, max.map({ value <= $0 }) ?? true,
               !field.integer || value.rounded() == value else {
@@ -111,6 +116,16 @@ public enum PrSettingsRules {
     /// A number as JavaScript's `String()` prints it: `1`, not `1.0`.
     public static func format(_ n: Double) -> String {
         n.rounded() == n && abs(n) < 1e15 ? String(Int(n)) : String(n)
+    }
+
+    /// A saved budget as its field shows it: 0 is no budget, an empty field.
+    public static func budgetText(_ budget: Double) -> String {
+        budget == 0 ? "" : format(budget)
+    }
+
+    public static func text(_ field: MutationNumber, in config: MutationTestingConfig) -> String {
+        let value = field.value(in: config)
+        return field.isBudget ? budgetText(value) : format(value)
     }
 
     // MARK: Review prep
@@ -167,10 +182,11 @@ public enum PrSettingsRules {
         }
     }
 
-    /// The budget a typed value commits to; nil leaves it as saved.
+    /// The budget a typed value commits to, 0 (or nothing) being none; nil leaves it as saved.
     public static func commitBudget(_ raw: String, saved: Double) -> Result<Double, NumberProblem>? {
-        guard let budget = Double(raw.trimmingCharacters(in: .whitespaces)), budget.isFinite,
-              budget >= verificationBudgetMinUsd else {
+        let typed = raw.trimmingCharacters(in: .whitespaces)
+        guard let budget = typed.isEmpty ? 0 : Double(typed), budget.isFinite,
+              budget == 0 || budget >= verificationBudgetMinUsd else {
             return .failure(NumberProblem(message: "The budget must be at least $\(format(verificationBudgetMinUsd))."))
         }
         return budget == saved ? nil : .success(budget)
@@ -198,6 +214,7 @@ public enum PrSettingsRules {
 /// A model and effort for one verification check; nil means its default.
 /// A change to the verification run settings: only the fields set are sent.
 public struct VerificationRunConfigPatch: Sendable, Equatable {
+    /// 0 clears it.
     public var maxBudgetUsd: Double?
     public var sections: [String: RunChoice]?
     /// `.some(nil)` goes back to the built-in agent.

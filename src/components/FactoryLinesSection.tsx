@@ -14,6 +14,7 @@ import {
   type FactoryLineFeeder,
   type FactoryLineInFlightMode,
   type FactoryLinePriority,
+  type FactoryTracker,
   getSettings,
   MAX_CRITERIA_REVIEW_ROUNDS,
   MAX_FIX_ROUNDS,
@@ -52,6 +53,65 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       <span className="mb-1 block">{label}</span>
       {children}
     </label>
+  );
+}
+
+/** Where the line's tickets are also filed, with what Azure Boards needs. */
+function TrackerFields({
+  tracker,
+  onChange,
+}: {
+  tracker: FactoryTracker | null;
+  onChange: (next: FactoryTracker | null) => void;
+}) {
+  const pick = (kind: string) => {
+    if (kind === "github") onChange({ kind });
+    else if (kind === "azureBoards") onChange({ kind, project: "", itemType: "Task" });
+    else onChange(null);
+  };
+  return (
+    <>
+      <Field label="File tickets in">
+        <select
+          aria-label="File tickets in"
+          value={tracker?.kind ?? ""}
+          onChange={(e) => pick(e.target.value)}
+          className={inputClass}
+        >
+          <option value="">Nowhere: only in Yarvis</option>
+          <option value="github">GitHub issues</option>
+          <option value="azureBoards">Azure Boards</option>
+        </select>
+      </Field>
+      {tracker?.kind === "azureBoards" ? (
+        <>
+          <Field label="Boards project">
+            <input
+              aria-label="Boards project"
+              value={tracker.project}
+              onChange={(e) => onChange({ ...tracker, project: e.target.value })}
+              className={inputClass}
+            />
+          </Field>
+          <Field label="Work item type">
+            <input
+              aria-label="Work item type"
+              value={tracker.itemType}
+              onChange={(e) => onChange({ ...tracker, itemType: e.target.value })}
+              className={inputClass}
+            />
+          </Field>
+          <Field label="Area path (optional)">
+            <input
+              aria-label="Area path (optional)"
+              value={tracker.areaPath ?? ""}
+              onChange={(e) => onChange({ ...tracker, areaPath: e.target.value || undefined })}
+              className={inputClass}
+            />
+          </Field>
+        </>
+      ) : null}
+    </>
   );
 }
 
@@ -266,6 +326,30 @@ function LineEditor({
             <option value="ask">Ask: I approve first</option>
           </select>
         </Field>
+        <Field label="Split into tickets">
+          <select
+            aria-label="Split into tickets"
+            value={line.breakdown ?? "whenTooBig"}
+            onChange={(e) =>
+              onChange({ ...line, breakdown: e.target.value as FactoryLine["breakdown"] })
+            }
+            className={inputClass}
+          >
+            <option value="whenTooBig">When too big for one PR</option>
+            <option value="always">Always</option>
+          </select>
+        </Field>
+        <Field label="Ticket approval">
+          <select
+            aria-label="Ticket approval"
+            value={line.gateB ?? line.gateA}
+            onChange={(e) => onChange({ ...line, gateB: e.target.value as FactoryLine["gateB"] })}
+            className={inputClass}
+          >
+            <option value="auto">Auto: build once split</option>
+            <option value="ask">Ask: I approve first</option>
+          </select>
+        </Field>
         <Field label="Criteria checker">
           <select
             aria-label="Criteria checker"
@@ -275,10 +359,38 @@ function LineEditor({
             }
             className={inputClass}
           >
-            <option value="on">On: review the criteria</option>
+            <option value="on">On: review criteria and tickets</option>
             <option value="skip">Skip</option>
           </select>
         </Field>
+        <Field label="Final check">
+          <select
+            aria-label="Final check"
+            value={line.finalCheck ?? "on"}
+            onChange={(e) =>
+              onChange({ ...line, finalCheck: e.target.value as FactoryLine["finalCheck"] })
+            }
+            className={inputClass}
+          >
+            <option value="on">On: read the merged code</option>
+            <option value="skip">Skip</option>
+          </select>
+        </Field>
+        <Field label="Sign-off">
+          <select
+            aria-label="Sign-off"
+            value={line.gateC ?? "auto"}
+            onChange={(e) => onChange({ ...line, gateC: e.target.value as FactoryLine["gateC"] })}
+            className={inputClass}
+          >
+            <option value="auto">Auto: finish once checked</option>
+            <option value="ask">Ask: I sign off</option>
+          </select>
+        </Field>
+        <TrackerFields
+          tracker={line.tracker ?? null}
+          onChange={(tracker) => onChange({ ...line, tracker })}
+        />
         <Field label="Checker rounds">
           <input
             aria-label="Checker rounds"

@@ -35,9 +35,9 @@ enum Methods {
 /// segment (`*` is any one segment) on the path and everything below it. The
 /// first match wins, so the narrow exceptions come before their prefixes.
 ///
-/// `terminal`: saving a file into a worktree, the one feature route that is
-/// raw shell access by another name (a planted hook runs as the server's
-/// user). Starting workspaces and driving their agent sessions is `chat`,
+/// `terminal`: saving a file into a worktree, which is raw shell access by
+/// another name (a planted hook runs as the server's user), and filling a
+/// worktree's env file from 1Password, which a chat bot's token mustn't reach. Starting workspaces and driving their agent sessions is `chat`,
 /// since that is what a chat device is for.
 ///
 /// `admin`: routes that change what the server or its agents may do: MCP
@@ -58,6 +58,11 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/jobs/agent-jobs/*/run", Methods::Writes, Scope::Chat),
     (
         "/api/workspaces/*/repos/*/file",
+        Methods::Writes,
+        Scope::Terminal,
+    ),
+    (
+        "/api/workspaces/*/repos/*/env",
         Methods::Writes,
         Scope::Terminal,
     ),
@@ -141,6 +146,8 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/keep-awake/config", Methods::Writes, Scope::Admin),
     ("/api/browser-history", Methods::Writes, Scope::Admin),
     ("/api/specialists", Methods::Writes, Scope::Admin),
+    // Accepting a suggested specialist writes its file.
+    ("/api/improvements", Methods::Writes, Scope::Admin),
     // Repo playbooks reach unattended factory builders unfenced, so writes stay admin.
     ("/api/repos", Methods::Writes, Scope::Admin),
     // Accepting a plan registers repos with their playbooks and approves criteria.
@@ -505,7 +512,13 @@ mod tests {
     /// workspace routes, starting one and driving its agent included, are what
     /// a chat device is for.
     #[test]
-    fn only_saving_a_worktree_file_needs_terminal() {
+    fn only_writing_a_worktree_file_needs_terminal() {
+        for method in [Method::POST, Method::DELETE] {
+            assert_eq!(
+                required_scope(&method, "/api/workspaces/w1/repos/r1/env"),
+                Scope::Terminal
+            );
+        }
         assert_eq!(
             required_scope(&Method::PUT, "/api/workspaces/w1/repos/r1/file"),
             Scope::Terminal
@@ -667,6 +680,18 @@ mod tests {
         // A token the server doesn't know is still this device's 401.
         let response = send("not-a-token".into()).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn allowing_tools_needs_admin() {
+        for (method, path) in [
+            (Method::PUT, "/api/mcp/tools/consent"),
+            (Method::PUT, "/api/mcp/tools/risk"),
+            (Method::PUT, "/api/mcp/servers/s/trust"),
+            (Method::PATCH, "/api/mcp/tools/mcp:s:t"),
+        ] {
+            assert_eq!(required_scope(&method, path), Scope::Admin);
+        }
     }
 
     #[test]

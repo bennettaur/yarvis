@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement, useState } from "react";
 import {
-  ENDS_ONE_REPO,
+  ENDS_ONE_TICKET,
   FACTORY_CACHE_KEYS,
   type FactoryConfig,
   type FactoryEvent,
@@ -914,7 +914,7 @@ describe("FactoryPanel", () => {
       [...host.querySelectorAll("button")].find((b) => b.textContent === text);
     try {
       await waitFor(() => button("Approve (recommended)") !== undefined, "the request");
-      expect(host.textContent).toContain(ENDS_ONE_REPO);
+      expect(host.textContent).toContain(ENDS_ONE_TICKET);
       button("Approve (recommended)")?.click();
       await waitFor(() => button("Sign and approve") !== undefined, "the signing dialog");
       expect(posts[0].body).toMatchObject({ number: 9 });
@@ -1185,45 +1185,49 @@ describe("FactoryPanel", () => {
     unmount();
   });
 
-  it("answers gate A, and sends criteria back only with a note", async () => {
-    runs = [run({ status: "building", stage: "gate_a" })];
-    requests = [
-      request({
-        kind: "gate",
-        stepId: null,
-        title: "Factory criteria to approve: acme/widget#7",
-        body: "Verdict: complete\n\nAcceptance criteria:\n1. The page lists devices",
-        bodySource: "planner",
-        purpose: "gate",
-        options: [
-          { label: "Approve", recommended: true },
-          { label: "Send back", recommended: false },
-          { label: "Fail the run", recommended: false },
-        ],
-      }),
-    ];
-    const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
-    );
-    await waitFor(() => host.textContent?.includes("The planner wrote:") ?? false, "the gate");
-    const buttonNamed = (label: string) =>
-      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
-    expect(buttonNamed("Send back")?.disabled).toBe(true);
-    const input = host.querySelector<HTMLInputElement>(
-      "input[aria-label='A note for the session']",
-    );
-    if (!input) throw new Error("no note box");
-    expect(input.placeholder).toContain("needed to send back");
-    await typeInto(input, "Cover the empty state");
-    await waitFor(() => buttonNamed("Send back")?.disabled === false, "Send back enabled");
-    buttonNamed("Send back")?.click();
-    await waitFor(() => posts.length === 1, "the answer");
-    expect(posts[0]).toEqual({
-      path: "/api/factory/requests/q1/answer",
-      body: { choice: "Send back", answer: "Cover the empty state" },
+  for (const [gate, stage, purpose] of [
+    ["A", "gate_a", "gate"],
+    ["B", "gate_b", "gate_b"],
+  ] as const)
+    it(`answers gate ${gate}, and sends the plan back only with a note`, async () => {
+      runs = [run({ status: "building", stage })];
+      requests = [
+        request({
+          kind: "gate",
+          stepId: null,
+          title: "Factory criteria to approve: acme/widget#7",
+          body: "Verdict: complete\n\nAcceptance criteria:\n1. The page lists devices",
+          bodySource: "planner",
+          purpose,
+          options: [
+            { label: "Approve", recommended: true },
+            { label: "Send back", recommended: false },
+            { label: "Fail the run", recommended: false },
+          ],
+        }),
+      ];
+      const { host, unmount } = await mountForInteraction(
+        createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+      );
+      await waitFor(() => host.textContent?.includes("The planner wrote:") ?? false, "the gate");
+      const buttonNamed = (label: string) =>
+        [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
+      expect(buttonNamed("Send back")?.disabled).toBe(true);
+      const input = host.querySelector<HTMLInputElement>(
+        "input[aria-label='A note for the session']",
+      );
+      if (!input) throw new Error("no note box");
+      expect(input.placeholder).toContain("needed to send back");
+      await typeInto(input, "Cover the empty state");
+      await waitFor(() => buttonNamed("Send back")?.disabled === false, "Send back enabled");
+      buttonNamed("Send back")?.click();
+      await waitFor(() => posts.length === 1, "the answer");
+      expect(posts[0]).toEqual({
+        path: "/api/factory/requests/q1/answer",
+        body: { choice: "Send back", answer: "Cover the empty state" },
+      });
+      unmount();
     });
-    unmount();
-  });
 
   it("gives a session's question with a 'Send back' button no gate behaviour", async () => {
     runs = [run({ status: "building" })];
@@ -1883,6 +1887,55 @@ describe("a run in several repos", () => {
     await waitFor(() => posts.length === 1, "the retry");
     expect(posts[0].path).toBe("/api/factory/runs/f1/tickets/t2/retry");
     await waitFor(() => !retries[0].disabled, "the page to re-read");
+    unmount();
+  });
+
+  it("shows a split run's tickets by number, with what each does and waits for", async () => {
+    const split = { gateBPassedBy: "user", breakdown: { checks: ["Save, reload"], notes: null } };
+    runs = [
+      run({
+        status: "building",
+        stage: "build",
+        gateAPassedBy: "user",
+        ...(split as Partial<FactoryRun>),
+        tickets: [
+          ticket({ number: 1, title: "Store", scope: "Only the table.", criteria: ["Saves"] }),
+          ticket({
+            id: "t2",
+            number: 2,
+            title: "Page",
+            dependsOn: [1],
+            status: "build_queued",
+            criteria: ["Loads"],
+          }),
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => labelled(host, "acme/widget ticket 2") !== null, "the ticket sections");
+    const store = labelled(host, "acme/widget ticket 1")?.textContent ?? "";
+    expect(store).toContain("The planner calls it: Store");
+    expect(store).toContain("Only the table.");
+    expect(labelled(host, "acme/widget ticket 2")?.textContent).toContain(
+      "Waiting for ticket 1 to merge",
+    );
+    expect(host.textContent).toContain("Split into tickets. Approved by you");
+    expect(host.textContent).toContain("Save, reload");
+    unmount();
+  });
+
+  it("offers no retry when a run failed while its work was being split", async () => {
+    runs = [
+      planRun({
+        status: "failed",
+        stage: null,
+        steps: [step({ kind: "breakdown", status: "failed" })],
+        tickets: [ticket({ status: "failed" }), ticket({ ...GADGET, status: "failed" })],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => labelled(host, "acme/gadget ticket") !== null, "the ticket sections");
+    expect(host.textContent).not.toContain("Build it again");
     unmount();
   });
 

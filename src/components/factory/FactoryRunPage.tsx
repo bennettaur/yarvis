@@ -25,6 +25,7 @@ import {
   retryFactoryTicket,
   setFactoryRunPaused,
   tellFactoryRun,
+  ticketName,
   ticketRef,
 } from "../../lib/factory";
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
@@ -45,9 +46,9 @@ const VERDICT_LABEL: Record<RefineVerdict, string> = {
   too_big: "too big for one PR",
 };
 
-/** Each repo's criteria, and the number its first one has on the page. A run in
- *  several repos numbers them all from 1, as the criteria checker does. */
-function criteriaByRepo(run: FactoryRun): { ticket: FactoryTicket; start: number }[] {
+/** Each ticket's criteria, and the number its first one has on the page. A run
+ *  with several numbers them all from 1, as the criteria checker does. */
+function criteriaByTicket(run: FactoryRun): { ticket: FactoryTicket; start: number }[] {
   let start = 1;
   return currentTickets(run).map((ticket) => {
     const group = { ticket, start };
@@ -59,29 +60,32 @@ function criteriaByRepo(run: FactoryRun): { ticket: FactoryTicket; start: number
 /** The criteria refine wrote and its notes, all labelled as the planner's. */
 function Criteria({ run }: { run: FactoryRun }) {
   const groups = hasManyTickets(run)
-    ? criteriaByRepo(run).map(({ ticket, start }) => ({
-        repo: `${ticket.repoOwner}/${ticket.repoName}`,
+    ? criteriaByTicket(run).map(({ ticket, start }) => ({
+        name: ticketName(ticket),
         criteria: ticket.criteria,
         start,
       }))
-    : [{ repo: null, criteria: run.criteria ?? [], start: 1 }];
+    : [{ name: null, criteria: run.criteria ?? [], start: 1 }];
   if (groups.every((g) => g.criteria.length === 0) && !run.refineNotes && !run.gateAPassedBy)
     return null;
   return (
     <div className="mt-2 space-y-1 rounded-lg border border-zinc-800 px-3 py-2 text-xs">
-      {run.gateAPassedBy ? (
-        <p className="text-zinc-400">{GATE_A_PASSED_BY[run.gateAPassedBy]}</p>
+      {run.gateAPassedBy ? <p className="text-zinc-400">{PASSED_BY[run.gateAPassedBy]}</p> : null}
+      {run.gateBPassedBy ? (
+        <p className="text-zinc-400">Split into tickets. {PASSED_BY[run.gateBPassedBy]}</p>
       ) : null}
       <p className="text-zinc-500">
-        {run.criteriaAccepted
-          ? "Acceptance criteria, as you accepted them with the plan"
-          : "Acceptance criteria, as the planner wrote them"}
+        {run.gateBPassedBy
+          ? "Acceptance criteria, as the planner split them between tickets"
+          : run.criteriaAccepted
+            ? "Acceptance criteria, as you accepted them with the plan"
+            : "Acceptance criteria, as the planner wrote them"}
         {run.refineVerdict ? ` (it judged the ticket ${VERDICT_LABEL[run.refineVerdict]})` : ""}:
       </p>
-      {groups.map(({ repo, criteria, start }) =>
+      {groups.map(({ name, criteria, start }) =>
         criteria.length > 0 ? (
-          <div key={repo}>
-            {repo ? <p className="font-medium text-zinc-400">{repo}</p> : null}
+          <div key={name}>
+            {name ? <p className="font-medium text-zinc-400">{name}</p> : null}
             <ol start={start} className="list-decimal space-y-0.5 pl-5 text-zinc-300">
               {criteria.map((criterion, i) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: criteria can repeat and never reorder
@@ -97,6 +101,19 @@ function Criteria({ run }: { run: FactoryRun }) {
           {run.refineNotes}
         </p>
       ) : null}
+      {run.gateBPassedBy && run.breakdown?.checks.length ? (
+        <div className="text-zinc-400">
+          <p className="text-zinc-500">
+            What the planner says to check once everything has merged:
+          </p>
+          <ul className="list-disc space-y-0.5 pl-5">
+            {run.breakdown.checks.map((check, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: checks can repeat and never reorder
+              <li key={i}>{check}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -109,13 +126,39 @@ const PROBLEM_LABEL: Record<CriteriaProblem["kind"], string> = {
   other: "other",
 };
 
+/** The title the app gives a ticket for what the final check found. */
+const FIX_TITLE = "Fix what the final check found";
+
+type ReviewSubject = NonNullable<CriteriaReview["subject"]>;
+
+/** How each kind of review is worded: what it is called, one of the numbered
+ *  things it judges, and its verdicts on one. */
+const REVIEW_WORDS: Record<
+  ReviewSubject,
+  { title: string; item: string; ok: string; notOk: string }
+> = {
+  criteria: { title: "Criteria check", item: "criterion", ok: "met", notOk: "not met" },
+  breakdown: { title: "Ticket check", item: "ticket", ok: "right", notOk: "not right" },
+  integration: { title: "Final check", item: "item", ok: "met", notOk: "not met" },
+};
+
+function problemLabel(kind: CriteriaProblem["kind"], subject: ReviewSubject): string {
+  if (subject === "breakdown" && kind === "untestable") return "can't merge by itself";
+  return PROBLEM_LABEL[kind];
+}
+
 function reviewOutcome(review: CriteriaReview): string {
+  if (review.subject === "integration" && review.verdict) {
+    return review.verdict === "pass"
+      ? "no problems in the merged code"
+      : "it found problems in the merged code";
+  }
   if (review.verdict === "pass") return "the checker passed them";
   if (review.verdict === "revise") return "the checker asked for changes";
   return review.error ? "the check failed" : "checking";
 }
 
-const GATE_A_PASSED_BY: Record<NonNullable<FactoryRun["gateAPassedBy"]>, string> = {
+const PASSED_BY: Record<NonNullable<FactoryRun["gateAPassedBy"]>, string> = {
   user: "Approved by you",
   auto: "Let through by the line",
   auto_after_checker: "Let through by the line after the checker passed them",
@@ -144,46 +187,61 @@ function CriteriaReviews({ reviews }: { reviews: CriteriaReview[] }) {
   if (reviews.length === 0) return null;
   return (
     <ul className="mt-2 space-y-1 text-xs">
-      {reviews.map((review) => (
-        <li key={review.id} className="text-zinc-400">
-          <span className="font-medium text-zinc-300">Criteria check, round {review.round}</span>
-          {": "}
-          {reviewOutcome(review)}
-          {review.checkoutDirty ? (
-            <span className="text-amber-400">
-              {" "}
-              (the planner's checkout had uncommitted changes)
+      {reviews.map((review) => {
+        const subject = review.subject ?? "criteria";
+        const { title, item, ok, notOk } = REVIEW_WORDS[subject];
+        return (
+          <li key={review.id} className="text-zinc-400">
+            <span className="font-medium text-zinc-300">
+              {title}, round {review.round}
             </span>
-          ) : null}
-          {review.needsHuman ? <NeedsHuman who="checker" reason={review.needsHumanReason} /> : null}
-          {review.evidence?.length ? (
-            <div className="mt-0.5">
-              <p className="text-zinc-500">The checker's evidence, criterion by criterion:</p>
-              <ul className="list-disc space-y-0.5 pl-5 text-zinc-400">
-                {review.evidence.map((item) => (
-                  <li key={item.n}>
-                    Criterion {item.n}: {item.ok ? "met" : "not met"} — {item.evidence}
+            {": "}
+            {reviewOutcome(review)}
+            {review.checkoutDirty ? (
+              <span className="text-amber-400">
+                {" "}
+                (the planner's checkout had uncommitted changes)
+              </span>
+            ) : null}
+            {review.needsHuman ? (
+              <NeedsHuman who="checker" reason={review.needsHumanReason} />
+            ) : null}
+            {review.evidence?.length ? (
+              <div className="mt-0.5">
+                <p className="text-zinc-500">
+                  The checker's evidence, {item} by {item}:
+                </p>
+                <ul className="list-disc space-y-0.5 pl-5 text-zinc-400">
+                  {review.evidence.map((entry) => (
+                    <li key={entry.n}>
+                      {`${item[0].toUpperCase()}${item.slice(1)} ${entry.n}: ${entry.ok ? ok : notOk}`}
+                      {subject === "integration" && review.criteria[entry.n - 1]
+                        ? ` (${review.criteria[entry.n - 1]})`
+                        : ""}{" "}
+                      — {entry.evidence}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {review.problems?.length ? (
+              <ul className="mt-0.5 list-disc space-y-0.5 pl-5 text-zinc-400">
+                {review.problems.map((problem, i) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: a review's problems never reorder
+                  <li key={i}>
+                    <span className="text-zinc-500">
+                      The checker says ({problemLabel(problem.kind, subject)}
+                      {problem.criterion ? `, ${item} ${problem.criterion}` : ""}
+                      {problem.repo ? `, in ${problem.repo}` : ""}):{" "}
+                    </span>
+                    {problem.detail}
                   </li>
                 ))}
               </ul>
-            </div>
-          ) : null}
-          {review.problems?.length ? (
-            <ul className="mt-0.5 list-disc space-y-0.5 pl-5 text-zinc-400">
-              {review.problems.map((problem, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: a review's problems never reorder
-                <li key={i}>
-                  <span className="text-zinc-500">
-                    The checker says ({PROBLEM_LABEL[problem.kind]}
-                    {problem.criterion ? `, criterion ${problem.criterion}` : ""}):{" "}
-                  </span>
-                  {problem.detail}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </li>
-      ))}
+            ) : null}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -316,15 +374,21 @@ function PrReviews({ reviews, offset = 0 }: { reviews: PrReview[]; offset?: numb
 const STEP_KIND_LABEL: Record<FactoryStepKind, string> = {
   refine: "Refine",
   criteria_review: "Criteria check",
+  breakdown: "Breakdown",
+  breakdown_review: "Ticket check",
   pr_review: "PR review",
+  integration: "Final check",
   build: "Build",
 };
 
-/** Whose words a step's report is. The two reviews have no session, so
+/** Whose words a step's report is. The reviews have no session, so
  *  their summary is always the app's. */
 const STEP_SPEAKER: Record<FactoryStepKind, string | null> = {
   criteria_review: null,
+  breakdown_review: null,
+  breakdown: "planner",
   pr_review: null,
+  integration: null,
   refine: "planner",
   build: "builder",
 };
@@ -414,10 +478,11 @@ function OpenRequests({
   );
 }
 
-/** One repo's part of a run with several: where it is, what it waits on the
+/** One ticket of a run with several: where it is, what it waits on the
  *  user for, its PR, and its own steps and reviews. */
 function TicketSection({
   ticket,
+  tickets,
   steps,
   reviews,
   open,
@@ -430,6 +495,8 @@ function TicketSection({
   onOpenHeadsDown,
 }: {
   ticket: FactoryTicket;
+  /** All of the run's. */
+  tickets: FactoryTicket[];
   steps: FactoryStep[];
   reviews: PrReview[];
   open: FactoryRequest[];
@@ -442,24 +509,29 @@ function TicketSection({
   onOpenWorkspace: (workspaceId: string) => void;
   onOpenHeadsDown: () => void;
 }) {
-  const repo = `${ticket.repoOwner}/${ticket.repoName}`;
+  const name = ticketName(ticket);
   const canRetry =
     retryable && !ticket.replaced && (ticket.status === "failed" || ticket.status === "closed");
   return (
     <section
-      aria-label={ticket.replaced ? `${repo}, earlier ticket` : `${repo} ticket`}
+      aria-label={
+        ticket.replaced ? `${name}, earlier ticket` : ticket.number ? name : `${name} ticket`
+      }
       className={`space-y-2 rounded-xl border px-3 py-2 ${
         open.length > 0 ? "border-amber-700" : "border-zinc-800"
       }`}
     >
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <h2 className="text-sm font-semibold text-zinc-200">{repo}</h2>
-        <span className={`font-medium ${ticketClass(ticket)}`}>{ticketLabel(ticket, open)}</span>
+        <h2 className="text-sm font-semibold text-zinc-200">{name}</h2>
+        <span className={`font-medium ${ticketClass(ticket)}`}>
+          {ticketLabel(ticket, open, tickets)}
+        </span>
         {ticket.builderIsolation ? <IsolationLabel mode={ticket.builderIsolation} /> : null}
         {ticket.status === "pr_open" && ticket.shippedHeadSha ? (
           <ReviewedAt sha={ticket.shippedHeadSha} />
         ) : null}
         <span className="ml-auto flex gap-2">
+          {ticket.trackerUrl ? <TrackerLink url={ticket.trackerUrl} /> : null}
           {ticket.prUrl ? <PrLink url={ticket.prUrl} number={ticket.prNumber} /> : null}
           {ticket.shipStage ? (
             <ActionButton onClick={onOpenHeadsDown}>Ship stream</ActionButton>
@@ -471,6 +543,17 @@ function TicketSection({
           ) : null}
         </span>
       </div>
+      {ticket.title ? (
+        <div className="text-xs text-zinc-400">
+          <p>
+            {ticket.title === FIX_TITLE ? null : (
+              <span className="text-zinc-500">The planner calls it: </span>
+            )}
+            {ticket.title}
+          </p>
+          {ticket.scope ? <p className="whitespace-pre-wrap">{ticket.scope}</p> : null}
+        </div>
+      ) : null}
       {ticket.error ? <p className="text-xs text-red-400">{ticket.error}</p> : null}
       <OpenRequests requests={open} onAnswered={onAnswered} />
       <Steps steps={steps} onOpenWorkspace={onOpenWorkspace} />
@@ -507,12 +590,29 @@ function PrLink({ url, number }: { url: string; number: number | null }) {
   );
 }
 
+function TrackerLink({ url }: { url: string }) {
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="rounded-lg border border-zinc-700 px-2 py-1 text-zinc-300 hover:border-zinc-500"
+    >
+      Tracker item
+    </a>
+  );
+}
+
 /** What each of the run's events means, in the app's words. */
 const EVENT_LABEL: Record<string, string> = {
   queued: "Queued",
   refining: "Planner started",
   refined: "Planner wrote the criteria",
   checker_sent_back: "Checker sent the criteria back",
+  breaking_down: "Planner asked to split the work",
+  broken_down: "Planner split the work into tickets",
+  checker_sent_tickets_back: "Checker sent the tickets back",
+  tickets_sent_back: "You sent the tickets back",
   building: "Build started",
   pr_review: "PR sent to the reviewer",
   pr_sent_back: "Reviewer sent the PR back",
@@ -529,6 +629,11 @@ const EVENT_LABEL: Record<string, string> = {
   failed: "Failed",
   cancelled: "Cancelled",
   ticket_queued_again: "You built it again",
+  final_check: "The final check finished",
+  fix_queued: "You asked for a fix",
+  issue_closed: "Closed the issue",
+  tracker_filed: "Filed in the tracker",
+  tracker_failed: "Couldn't file it in the tracker",
   user_note: "You left a note",
   note_delivered: "Your note went to the running session",
   paused: "You paused the run",
@@ -548,7 +653,7 @@ interface TimelineEntry {
   undelivered?: boolean;
 }
 
-/** The run's events and requests, oldest first. With several repos, each names
+/** The run's events and requests, oldest first. With several tickets, each names
  *  the one it is about. A request's title already does. */
 function timeline(
   run: FactoryRun,
@@ -557,10 +662,14 @@ function timeline(
   unreadNoteIds: string[],
 ): TimelineEntry[] {
   const unread = new Set(unreadNoteIds);
-  const repoOf = new Map(hasManyTickets(run) ? run.tickets.map((t) => [t.id, t.repoName]) : []);
+  const nameOf = new Map(
+    hasManyTickets(run)
+      ? run.tickets.map((t) => [t.id, t.number ? `${t.repoName} ticket ${t.number}` : t.repoName])
+      : [],
+  );
   const about = (ticketId: string | null | undefined) => {
-    const repo = ticketId ? repoOf.get(ticketId) : undefined;
-    return repo ? `${repo}: ` : "";
+    const name = ticketId ? nameOf.get(ticketId) : undefined;
+    return name ? `${name}: ` : "";
   };
   const entries: TimelineEntry[] = events.map((e) => ({
     key: `e:${e.id}`,
@@ -611,7 +720,7 @@ function Timeline({ entries }: { entries: TimelineEntry[] }) {
   );
 }
 
-/** The user's note for a live run. A refine or build step with no question
+/** The user's note for a live run. A planning or build step with no question
  *  open gets it now; otherwise it waits for the next step that talks to a
  *  session. No confirm: the user typed it. */
 function TellRun({ runId, onSent }: { runId: string; onSent: () => Promise<unknown> }) {
@@ -682,8 +791,15 @@ function ActionButton({
 
 /** A run in several repos, each with its own owner. */
 function severalRepos(run: FactoryRun): string {
-  const repos = currentTickets(run).map((t) => `${t.repoOwner}/${t.repoName}`);
+  const repos = [...new Set(currentTickets(run).map((t) => `${t.repoOwner}/${t.repoName}`))];
   return `${repos.join(" + ")} description ${run.id.slice(0, 8)}`;
+}
+
+/** Whether the run's tickets are the ones to build: a run that ended while its
+ *  work was being split still has those from before. */
+function planApproved(run: FactoryRun): boolean {
+  if (run.gateBPassedBy) return true;
+  return Boolean(run.gateAPassedBy) && !run.steps.some((s) => s.kind === "breakdown");
 }
 
 const LIVE: FactoryRun["status"][] = ["queued", "building", "pr_open"];
@@ -754,10 +870,12 @@ export default function FactoryRunPage({
   const paused = isPaused(run);
   const many = hasManyTickets(run);
   const reload = () => Promise.all([refresh(), onChanged()]);
-  /** With several repos, a ticket's own steps and requests show under it. */
+  /** With several tickets, a ticket's own steps and requests show under it. */
   const forWholeRun = (of: { ticketId?: string | null }) => !many || !of.ticketId;
   const criteriaBefore = (ticket: FactoryTicket) =>
-    (criteriaByRepo(run).find((g) => g.ticket.repoId === ticket.repoId)?.start ?? 1) - 1;
+    (criteriaByTicket(run).find(
+      (g) => g.ticket.repoId === ticket.repoId && g.ticket.number === ticket.number,
+    )?.start ?? 1) - 1;
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -782,7 +900,9 @@ export default function FactoryRunPage({
             </a>
           ) : (
             <span className="text-zinc-500">
-              {many ? severalRepos(run) : `${run.repoOwner}/${ticketRef(run)}`}
+              {many && run.sourceKind === "description"
+                ? severalRepos(run)
+                : `${run.repoOwner}/${ticketRef(run)}`}
             </span>
           )}
           {run.lineName ? (
@@ -854,11 +974,12 @@ export default function FactoryRunPage({
             <TicketSection
               key={ticket.id}
               ticket={ticket}
+              tickets={run.tickets}
               steps={run.steps.filter((s) => s.ticketId === ticket.id)}
               reviews={run.prReviews.filter((r) => r.ticketId === ticket.id)}
               open={open.filter((r) => r.ticketId === ticket.id)}
               criteriaBefore={criteriaBefore(ticket)}
-              retryable={run.gateAPassedBy !== null && run.status !== "cancelled"}
+              retryable={planApproved(run) && run.status !== "cancelled"}
               busy={busy}
               onAnswered={reload}
               onRetry={() => void act(() => retryFactoryTicket(run.id, ticket.id))}
