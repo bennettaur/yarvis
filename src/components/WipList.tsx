@@ -39,7 +39,7 @@ function WipRow({ item, onOpen }: { item: WipItem; onOpen: (item: WipItem) => vo
           )}
         </span>
       </button>
-      {item.related && (
+      {item.related && item.related.length > 0 && (
         <div className="-mt-1.5 flex flex-wrap gap-1.5 px-4 pb-3">
           {item.related.map((part) => (
             <button

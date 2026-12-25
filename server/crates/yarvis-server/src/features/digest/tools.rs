@@ -116,7 +116,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         let state = deps.state.clone();
         typed_tool::<FindInput, _>(
             "find_dangling_work",
-            "Everything the user has left in flight: their own open PRs, reviews requested of them, reviews they started and never signed off, reviews review prep got ready that they haven't opened, issues and tickets they have in progress, heads-down questions waiting on them, active workspaces, overdue tasks, and your own open todos. Items linked to the same workspace are listed together: a PR, or without one the ticket, then the task, holds the rest under related. Covers GitHub, Azure DevOps and JIRA, whichever are set up; one that couldn't be read is named in unavailable, so say the list may be incomplete. Use it for 'what have I got hanging', or before suggesting what to work on. Items the user has dismissed are left out.",
+            "Everything the user has left in flight: their own open PRs, reviews requested of them, reviews they started and never signed off, reviews review prep got ready that they haven't opened, issues and tickets they have in progress, heads-down questions waiting on them, active workspaces, tasks that are overdue or marked in progress, and your own open todos. Items linked to the same workspace are listed together: a PR, or without one the ticket, then the task, holds the rest under related. Covers GitHub, Azure DevOps and JIRA, whichever are set up; one that couldn't be read is named in unavailable, so say the list may be incomplete. Use it for 'what have I got hanging', or before suggesting what to work on. Items the user has dismissed are left out.",
             move |input, _| {
                 let state = state.clone();
                 async move {
@@ -139,7 +139,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         let state = deps.state.clone();
         typed_tool::<SuggestInput, _>(
             "suggest_next_work",
-            "A ranked short list of what to pick up next, with why each one and how much reviewing the user has done this week. Finishing started work outranks starting new work, and a week with little review activity promotes a review. Relay the reasoning, and if the user turns something down call dismiss_suggestion so it stops coming back.",
+            "A ranked short list of what to pick up next, with why each one and how much reviewing the user has done this week. Finishing started work outranks starting new work, and a week with little review activity promotes a review. Relay the reasoning, and if the user turns something down call dismiss_suggestion so it stops coming back, with the keys under related too if they are dropping the whole piece of work. If unavailable names a source, say the list may be incomplete.",
             move |input, _| {
                 let state = state.clone();
                 async move {
@@ -171,7 +171,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         let state = deps.state.clone();
         typed_tool::<DismissInput, _>(
             "dismiss_suggestion",
-            "Record that the user does not want to be offered something — a PR they are not going to review, a task they are not doing now. Pass the item's key from find_dangling_work or suggest_next_work. Use expiresInDays when they said 'not this week' rather than 'never'.",
+            "Record that the user does not want to be offered something — a PR they are not going to review, a task they are not doing now. Pass the item's key from find_dangling_work or suggest_next_work. Items listed under related have keys of their own: when the user drops the whole piece of work, dismiss those too. Use expiresInDays when they said 'not this week' rather than 'never'.",
             move |input, _| {
                 let state = state.clone();
                 async move {
@@ -213,7 +213,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         let state = deps.state.clone();
         typed_tool::<SummaryInput, _>(
             "work_summary",
-            "The material for a summary of a period's work: activity counts, review verdicts given, the user's own PRs and their current state, tasks completed, workspaces archived, any day summaries already written and, for the current week, what is still in progress. Use it for 'what did I get done this week' and write the prose yourself from what it returns.",
+            "The material for a summary of a period's work: activity counts, review verdicts given, the user's own PRs and their current state, tasks completed, workspaces archived, any day summaries already written and, for the current week, what is still in progress. Use it for 'what did I get done this week' and write the prose yourself from what it returns. If inProgress.unavailable names a source, say that part may be incomplete.",
             move |input, _| {
                 let state = state.clone();
                 async move {

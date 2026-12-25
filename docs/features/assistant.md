@@ -99,7 +99,7 @@ These are the questions it is built to answer:
   you started and never finished, reviews [review prep](review-workspaces.md#review-prep)
   got ready that you haven't opened, heads-down questions waiting on your
   answer, reviews requested of you, live workspaces, tickets in progress, your
-  open PRs, overdue tasks and its own todos. It explains why each one is
+  open PRs, tasks overdue or in progress and its own todos. It explains why each one is
   on the list. If you've done little reviewing this week, it moves reviews up.
 - **"What's hanging?"** It lists everything left open, across GitHub, Azure
   DevOps, JIRA and your workspaces. A PR's ticket, task and workspace are listed

@@ -63,8 +63,8 @@ function Toggle({
 }
 
 /**
- * Configures the work-in-progress roll-up shown in the attention bar: which
- * sources are included, and the GitHub issue labels that drive the "labeled
+ * Configures the work-in-progress roll-up shown in the attention bar and on
+ * the Tasks page: which sources are included, and the GitHub issue labels that drive the "labeled
  * issues" source (open issues assigned to you, across issue-tracked repos,
  * carrying any of these labels). Persisted to the database via /api/wip/config.
  */
