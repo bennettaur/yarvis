@@ -1110,6 +1110,15 @@ no result back because the pass ended first. Open a pass
 to see each tool call it made and what came back. A pass you stopped shows as
 stopped, not failed.
 
+Each pass, and the header's **Passes today** line, shows the tokens it used
+and roughly what they cost. Hover for input, cached input, output, the model
+and its steps. The cost is an estimate from list prices, shown only when Yarvis
+knows the price of every model used. The counts are only for you to see:
+nothing slows, warns or stops because of them. They leave out specialist runs a
+pass delegates to, a model call cut off part way, passes from before Yarvis kept
+count, a provider that reports no usage, and the smaller calls around a pass,
+such as auto mode's reviews and summaries of a long chat.
+
 ## When a pass fails
 
 A rate limit or a server error from the model's provider is retried a few

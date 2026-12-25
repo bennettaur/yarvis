@@ -1153,6 +1153,48 @@ mod routes {
     }
 
     #[tokio::test]
+    async fn totals_what_todays_passes_used_and_what_it_cost_where_prices_are_known() {
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap();
+        assert_eq!(get(&api, "").await["usageToday"], Value::Null);
+        let pass_using = async |model: &str| {
+            let session = create_session(db, None, true).await.unwrap().id;
+            let pass = start_pass(db, run.id, session, &[]).await.unwrap();
+            sqlx::query(
+                "INSERT INTO chat_turn_usage
+                     (session_id, model, steps, input_tokens, output_tokens, cache_read_tokens,
+                      cache_write_tokens, tools_offered)
+                 VALUES ($1, $2, 1, 1000000, 0, 0, 0, 5)",
+            )
+            .bind(session)
+            .bind(model)
+            .execute(db)
+            .await
+            .unwrap();
+            pass.id
+        };
+        let yesterday = pass_using("claude-opus-5-5").await;
+        sqlx::query(
+            "UPDATE heads_down_passes SET started_at = now() - interval '2 days' WHERE id = $1",
+        )
+        .bind(yesterday)
+        .execute(db)
+        .await
+        .unwrap();
+        pass_using("claude-opus-5-5").await;
+        let today = get(&api, "").await["usageToday"].clone();
+        assert_eq!(today["inputTokens"], 1_000_000);
+        assert_eq!(today["costUsd"], 4.0);
+
+        // With no price for one model, the cost of the rest would mislead.
+        pass_using("qwen3:32b").await;
+        let today = get(&api, "").await["usageToday"].clone();
+        assert_eq!(today["inputTokens"], 2_000_000);
+        assert_eq!(today["costUsd"], Value::Null);
+    }
+
+    #[tokio::test]
     async fn pauses_and_resumes_without_dropping_the_questions_it_asked() {
         let api = Api::new().await;
         assert_eq!(post(&api, "/pause", None).await.0, StatusCode::CONFLICT);

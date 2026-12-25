@@ -15,6 +15,7 @@ pub mod tool_replay;
 pub mod tool_review;
 pub mod tool_review_evals;
 pub mod types;
+pub mod usage;
 
 use axum::Router;
 

@@ -3,6 +3,7 @@ import { dailyLimitReached } from "../../lib/automations";
 import {
   type AllowedTool,
   clearHeadsDown,
+  describeUsage,
   getHeadsDownConfig,
   getHeadsDownConversation,
   getHeadsDownState,
@@ -29,6 +30,7 @@ import {
   setHeadsDownStopAt,
   startHeadsDown,
   stopHeadsDown,
+  usageDetail,
   wakeHeadsDown,
 } from "../../lib/headsDown";
 import { CARD_ARMING_MS, questionCardsKey, streamCardsKey } from "../../lib/headsDownArming";
@@ -163,7 +165,8 @@ function StopTime({
 
 function describePassesToday(state: HeadsDownState): string {
   const limit = state.maxPassesPerDay === null ? "" : ` of ${state.maxPassesPerDay}`;
-  return `Passes today: ${state.passesToday}${limit}`;
+  const usage = state.usageToday ? ` · ${describeUsage(state.usageToday)}` : "";
+  return `Passes today: ${state.passesToday}${limit}${usage}`;
 }
 
 /** The header's line about what happens next: paused, working, or when it looks again. */
@@ -267,7 +270,12 @@ function RunHeader({
               >
                 {describeNextPass(state, run, working)}
               </p>
-              <p className="mt-1 text-xs text-zinc-500">{describePassesToday(state)}</p>
+              <p
+                className="mt-1 text-xs text-zinc-500"
+                title={state.usageToday ? usageDetail(state.usageToday) : undefined}
+              >
+                {describePassesToday(state)}
+              </p>
               <ModelLine model={state.model} />
               <StopTime
                 stopAt={run.stopAt}

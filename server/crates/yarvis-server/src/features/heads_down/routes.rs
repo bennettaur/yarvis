@@ -44,11 +44,13 @@ use super::service::{
     StopAtChange, add_message, add_stream_comment, answer_question, count_passes_since,
     delete_unread_comment, dismiss_question, get_active_run, get_pass, last_finished_pass,
     list_auto_approvals, list_messages, list_passes, list_questions, list_unattended_tools,
-    pass_call_summaries, pass_limit_reached, routine_history, set_tool_unattended,
+    pass_call_summaries, pass_limit_reached, pass_usage_since, routine_history,
+    set_tool_unattended,
 };
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::chat::service::get_messages;
+use crate::features::chat::usage::{UsageTotals, usage_by_session};
 use crate::features::work_streams::service::get_stream;
 use crate::features::{Patch, QueryPairs, json_body, parse_uuid};
 
@@ -119,10 +121,12 @@ async fn status_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let db = state.db.pool()?;
     let now = Local::now();
     let open = ListQuestionsOptions::default();
-    let (run, questions, passes_today) = tokio::try_join!(
+    let today = start_of_local_day(&now);
+    let (run, questions, passes_today, usage_today) = tokio::try_join!(
         get_active_run(db),
         list_questions(db, &open),
-        count_passes_since(db, start_of_local_day(&now)),
+        count_passes_since(db, today),
+        pass_usage_since(db, today),
     )?;
     // A settings file that won't parse mustn't take the page down with it.
     let hd = heads_down_config_or_default(&state.settings).await;
@@ -151,6 +155,7 @@ async fn status_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         "openQuestionCount": questions.len(),
         "passesToday": passes_today,
         "maxPassesPerDay": hd.max_passes_per_day,
+        "usageToday": usage_today,
         "model": model,
     })))
 }
@@ -666,11 +671,17 @@ async fn passes_route(State(state): State<AppState>) -> ApiResult<Json<Vec<Value
     let db = state.db.pool()?;
     let passes = list_passes(db, 50).await?;
     let sessions: Vec<_> = passes.iter().filter_map(|p| p.chat_session_id).collect();
-    let summaries = pass_call_summaries(db, &sessions).await?;
+    let (summaries, usage) = tokio::try_join!(
+        pass_call_summaries(db, &sessions),
+        usage_by_session(db, &sessions),
+    )?;
     Ok(Json(
         passes
             .into_iter()
-            .map(|pass| with_summary(pass, &summaries))
+            .map(|pass| {
+                let used = pass.chat_session_id.and_then(|id| usage.get(&id));
+                with_summary(pass, &summaries, used)
+            })
             .collect(),
     ))
 }
@@ -678,6 +689,7 @@ async fn passes_route(State(state): State<AppState>) -> ApiResult<Json<Vec<Value
 fn with_summary(
     pass: HeadsDownPass,
     summaries: &std::collections::HashMap<uuid::Uuid, super::service::PassCallSummary>,
+    usage: Option<&UsageTotals>,
 ) -> Value {
     let summary = pass
         .chat_session_id
@@ -686,6 +698,7 @@ fn with_summary(
     let mut value = json!(pass);
     if let (Value::Object(map), Value::Object(extra)) = (&mut value, json!(summary)) {
         map.extend(extra);
+        map.insert("usage".into(), json!(usage));
     }
     value
 }

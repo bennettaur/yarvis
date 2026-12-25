@@ -68,6 +68,7 @@ public enum FactoryRequestPurpose: String, OpenEnum, CaseIterable {
     case gateC = "gate_c"
     case vagueRefine = "vague_refine"
     case reviewFailed = "review_failed"
+    case publishFailed = "publish_failed"
     case prReviewUnresolved = "pr_review_unresolved"
     case prReviewFailed = "pr_review_failed"
     case shipStalled = "ship_stalled"

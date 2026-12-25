@@ -2,7 +2,8 @@ import SwiftUI
 import YarvisClient
 
 /// Settings → Repositories, as the web's `ReposSection`, `AgentSection`
-/// (with `AgentHarnessesField`), `TerminalSection` and `DiskSection`.
+/// (with `AgentHarnessesField`), the factory sections, `TerminalSection` and
+/// `DiskSection`.
 struct SettingsReposTab: View {
     @State private var model: ReposTabModel
 
@@ -15,6 +16,8 @@ struct SettingsReposTab: View {
             Text("Repositories").font(.title2.bold())
             ReposCard(model: model)
             AgentCard(model: model)
+            FactoryLinesCard(client: model.client, core: model.core, repos: model.repos)
+            FactoryContainersCard(client: model.client, repos: model.repos)
             TerminalsCard(model: model)
             DiskCard(model: model)
         }
@@ -112,7 +115,8 @@ private struct RepoEditor: View {
                     TextField("", text: field(\.jiraProjectKey, ""), prompt: Text("PROJ")).textFieldStyle(.roundedBorder)
                 }
             }
-            if model.draft?.buildsAsApp == true {
+            if model.draft?.id != nil { factoryIdentity }
+            if model.draft?.id != nil && model.draft?.buildsAsApp == true {
                 Toggle(isOn: field(\.requireSignedApproval, false)) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Require a signed approval")
@@ -122,7 +126,10 @@ private struct RepoEditor: View {
                 }
                 .toggleStyle(.checkbox)
             }
-            if model.draft?.id != nil { protectedPaths }
+            if model.draft?.id != nil {
+                builderIsolation
+                protectedPaths
+            }
             playbooks
             verificationChecks
             HStack {
@@ -136,6 +143,31 @@ private struct RepoEditor: View {
         .task(id: model.draft?.envTemplate) { await model.checkEnvTemplate() }
     }
 
+    private var factoryIdentity: some View {
+        LabeledField(label: "Factory builds as") {
+            Picker("Factory builds as", selection: field(\.githubIdentity, "user")) {
+                ForEach(ReposRules.githubIdentityChoices, id: \.value) { Text($0.label).tag($0.value) }
+            }
+            .labelsHidden()
+            SettingsHint("With the app, Yarvis commits and opens the PR as the bot, and merges only once you approve it in Yarvis (Factory page or the bell) and CI passes. That protects the merge, not the build: the builder still runs as you, and can reach your credentials, above all the GitHub login in your login Keychain, or an SSH agent your setup lets it reach. Each publish also runs its code in CI, with the repo's secrets, before you approve. Needs the app's client ID and private key in Settings → Credentials, and the app installed on this repo.")
+        }
+    }
+
+    @ViewBuilder private var builderIsolation: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            IsolationPicker(label: "Least builder isolation", none: "No floor: the line decides",
+                            selection: field(\.minBuilderIsolation, ""))
+            SettingsHint("A factory build on this repo never runs less isolated than this, whatever its line says. Container builders can't be picked yet.")
+        }
+        Toggle(isOn: field(\.containerBuilds, false)) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Builds on Linux")
+                SettingsHint("The repo builds and tests in a Linux container. The factory refuses container builds on a repo without this.")
+            }
+        }
+        .toggleStyle(.checkbox)
+    }
+
     private func script(_ label: String, _ helper: String, _ placeholder: String, _ text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label.uppercased()).font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -147,9 +179,9 @@ private struct RepoEditor: View {
     private var playbooks: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("PLAYBOOKS").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            Text("Your own instructions for shipping a PR in this repo. Agents read them as written here and never from the repo itself.")
+            Text("Your own instructions for working in this repo and shipping a PR from it. Agents read them as written here and never from the repo itself.")
                 .font(.caption).foregroundStyle(.secondary)
-            ForEach(ReposRules.playbookFields) { f in
+            ForEach(ReposRules.playbookFields(for: model.draft)) { f in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(f.label.uppercased()).font(.caption)
                     Text(f.hint).font(.caption).foregroundStyle(.secondary)

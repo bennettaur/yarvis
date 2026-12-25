@@ -10,7 +10,7 @@ import YarvisClient
 @MainActor @Observable
 final class ReposTabModel {
     private let settings: SettingsModel
-    private var client: YarvisClient { settings.client }
+    var client: YarvisClient { settings.client }
 
     // MARK: Repos
 
@@ -118,29 +118,22 @@ final class ReposTabModel {
         guard !savingRepo, let d = draft else { return }
         savingRepo = true
         defer { savingRepo = false }
-        switch ReposRules.input(d) {
-        case .failure(let refusal):
-            reposError = refusal.message
-        case .success(let input):
-            do {
-                if let id = d.id {
-                    let signing = ReposRules.signingChange(d, saved: repos.first { $0.id == id },
-                                                           cloneUrl: input.cloneUrl)
-                    try await client.updateRepo(
-                        id: id, input, signing: signing,
-                        code: { [app = settings.app] in await app.askForCode(refusal: $0) },
-                        stored: { self.draft?.signingStored($0) })
-                } else {
-                    try await client.createRepo(input)
-                }
-                await refreshRepos()
-                draft = nil
-            } catch {
-                // Part of the save may have gone through, and the next one
-                // compares its clone URL against this list.
-                await refreshRepos()
-                reposError = error.localizedDescription
+        do {
+            if let id = d.id {
+                try await client.saveRepo(
+                    id: id, d,
+                    code: { [app = settings.app] in await app.askForCode(refusal: $0) },
+                    sent: { self.draft?.recordSent($0) },
+                    stored: { self.draft?.signingStored($0) })
+            } else {
+                try await client.createRepo(try ReposRules.input(d).get())
             }
+            await refreshRepos()
+            draft = nil
+        } catch {
+            // Part of the save may have gone through.
+            await refreshRepos()
+            reposError = error.localizedDescription
         }
     }
 

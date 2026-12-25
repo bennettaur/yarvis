@@ -61,6 +61,7 @@ enum Turn {
 /// request.
 struct PassModel {
     turns: Vec<Turn>,
+    reports_usage: bool,
     calls: Mutex<Vec<ModelRequest>>,
 }
 
@@ -68,6 +69,16 @@ impl PassModel {
     fn new(turns: Vec<Turn>) -> Arc<Self> {
         Arc::new(Self {
             turns,
+            reports_usage: true,
+            calls: Mutex::default(),
+        })
+    }
+
+    /// A provider that says nothing about tokens.
+    fn without_usage(turns: Vec<Turn>) -> Arc<Self> {
+        Arc::new(Self {
+            turns,
+            reports_usage: false,
             calls: Mutex::default(),
         })
     }
@@ -106,10 +117,18 @@ impl PassModel {
     }
 }
 
-fn finished(finish_reason: FinishReason) -> Result<ModelEvent, LlmError> {
+fn finished(finish_reason: FinishReason, reports_usage: bool) -> Result<ModelEvent, LlmError> {
     Ok(ModelEvent::Finish {
         finish_reason,
-        usage: Usage::default(),
+        usage: if reports_usage {
+            Usage {
+                input_tokens: 10,
+                output_tokens: 2,
+                ..Usage::default()
+            }
+        } else {
+            Usage::default()
+        },
     })
 }
 
@@ -148,6 +167,7 @@ impl LanguageModel for PassModel {
             let i = (calls.len() - 1).min(self.turns.len() - 1);
             self.turns[i].clone()
         };
+        let reports_usage = self.reports_usage;
         async move {
             Ok(match turn {
                 Turn::Parts(parts) => {
@@ -164,18 +184,19 @@ impl LanguageModel for PassModel {
                             })
                         })
                         .collect();
-                    events.push(finished(if calls_tools {
+                    let reason = if calls_tools {
                         FinishReason::ToolCalls
                     } else {
                         FinishReason::Stop
-                    }));
+                    };
+                    events.push(finished(reason, reports_usage));
                     stream::iter(events).boxed()
                 }
                 Turn::StreamError(error) => stream::iter(vec![Err(error)]).boxed(),
                 Turn::Hang(None) => stream::pending().boxed(),
                 Turn::Hang(Some(after)) => stream::once(async move {
                     tokio::time::sleep(after).await;
-                    finished(FinishReason::Stop)
+                    finished(FinishReason::Stop, reports_usage)
                 })
                 .boxed(),
             })
@@ -668,11 +689,49 @@ mod a_heads_down_pass {
             .map(|c| c.name.as_str())
             .collect();
         assert_eq!(names, ["ask_user"]);
+        // Three of the four model calls answered, over both of the pass's turns.
+        crate::common::until("the pass's token use", || async {
+            let listed = api.get("/api/heads-down/passes").await.1;
+            let usage = &listed[0]["usage"];
+            (usage["inputTokens"] == 30).then(|| {
+                assert_eq!(usage["outputTokens"], 6);
+                assert_eq!(usage["costUsd"], Value::Null);
+                assert_eq!(usage["models"], json!(["test"]));
+                assert_eq!(usage["steps"], 3);
+                assert_eq!(
+                    usage["toolsOffered"],
+                    model.calls()[0]
+                        .tools
+                        .len()
+                        .max(model.calls()[2].tools.len())
+                );
+            })
+        })
+        .await;
         // The retry's first model call is the one that sees the list.
         assert!(model.prompt(2).contains("done: ask_user"));
         let summaries = pass_call_summaries(db, &[session]).await.unwrap();
         assert_eq!(summaries[&session].call_count, 2);
         assert!(summaries[&session].failed_calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shows_no_usage_when_the_provider_reports_none() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        pass(
+            &api,
+            &run,
+            &PassModel::without_usage(vec![finish(), stop()]),
+        )
+        .await;
+        // Its count would have been stored before the next pass's.
+        pass(&api, &run, &PassModel::new(vec![finish(), stop()])).await;
+        crate::common::until("the second pass's token use", || async {
+            let listed = api.get("/api/heads-down/passes").await.1;
+            (!listed[0]["usage"].is_null()).then(|| assert_eq!(listed[1]["usage"], Value::Null))
+        })
+        .await;
     }
 
     #[tokio::test]

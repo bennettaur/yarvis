@@ -16,6 +16,7 @@ use yarvis_db::Timestamp;
 use super::attention::settle_question_attention;
 use super::config::{HeadsDownConfig, start_of_local_day};
 use crate::features::chat::types::{CUT_SHORT_RESULT, ToolActivity};
+use crate::features::chat::usage::{UsageTotals, usage_by_session};
 use crate::features::mcp::chat_tools::ToolReviewOutcome;
 use crate::features::work_streams::service::OPEN_STREAM_STATUSES;
 use crate::features::work_streams::types::{WorkStreamKind, WorkStreamStatus};
@@ -1153,6 +1154,26 @@ pub async fn count_passes_since(db: &PgPool, since: DateTime<Utc>) -> sqlx::Resu
         .bind(since)
         .fetch_one(db)
         .await
+}
+
+/// What the passes started at or after `since` used, in any run. `None` when
+/// nothing is recorded for them.
+pub async fn pass_usage_since(
+    db: &PgPool,
+    since: DateTime<Utc>,
+) -> sqlx::Result<Option<UsageTotals>> {
+    let sessions: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT chat_session_id FROM heads_down_passes
+         WHERE started_at >= $1 AND chat_session_id IS NOT NULL",
+    )
+    .bind(since)
+    .fetch_all(db)
+    .await?;
+    let usage = usage_by_session(db, &sessions).await?;
+    Ok(usage.into_values().reduce(|mut total, pass| {
+        total.add(&pass);
+        total
+    }))
 }
 
 /// Whether today's passes, in any run, have reached the daily pass limit.
