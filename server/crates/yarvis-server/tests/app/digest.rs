@@ -29,7 +29,7 @@ use yarvis_server::features::todos::{NewTodo, create_todo};
 
 use crate::common::features::Api;
 
-async fn task(api: &Api, title: &str, due: &str) {
+async fn task(api: &Api, title: &str, due: &str) -> Uuid {
     create_task(
         api.db(),
         NewTask {
@@ -38,7 +38,8 @@ async fn task(api: &Api, title: &str, due: &str) {
         },
     )
     .await
-    .unwrap();
+    .unwrap()
+    .id
 }
 
 async fn todo(api: &Api, title: &str) -> Uuid {
@@ -71,6 +72,8 @@ async fn reports_overdue_tasks_open_todos_and_active_workspaces_and_says_github_
     let api = Api::new().await;
     task(&api, "slipped task", "2026-01-01").await;
     task(&api, "future task", "2099-01-01").await;
+    let finished = task(&api, "finished task", "2026-01-01").await;
+    complete_task(api.db(), finished).await.unwrap();
     todo(&api, "my own follow-up").await;
     workspace(&api, "live workspace", "live-workspace").await;
 
@@ -81,6 +84,7 @@ async fn reports_overdue_tasks_open_todos_and_active_workspaces_and_says_github_
     assert!(titles.contains(&"live workspace"));
     // Today's or tomorrow's work is the plan, not something left hanging.
     assert!(!titles.contains(&"future task"));
+    assert!(!titles.contains(&"finished task"));
     assert!(work.unavailable[0].contains("github"));
 }
 

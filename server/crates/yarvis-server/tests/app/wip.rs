@@ -1,19 +1,23 @@
 //! Tests for the work-in-progress page.
 
+use std::time::Duration;
+
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_forge::types::pr::PrRef;
 use yarvis_server::features::chat::tool_family::ToolDeps;
 use yarvis_server::features::digest::dismissals::record_dismissal;
-use yarvis_server::features::digest::service::{FindDanglingOptions, find_dangling_work};
+use yarvis_server::features::digest::service::{
+    DanglingKind, FindDanglingOptions, find_dangling_work,
+};
 use yarvis_server::features::digest::tools::tools;
 use yarvis_server::features::pr::guides::{SaveGuideInput, save_guide, set_guide_progress};
 
 use crate::azure_boards::configure as configure_azure;
-use crate::azure_boards::fake_azure::install_routes;
+use crate::azure_boards::fake_azure::{install_routes, install_routes_beside};
 use crate::common::features::{Api, fenced_under};
-use crate::issues::fake_github::install as install_github;
+use crate::issues::fake_github::{STALLED, install as install_github, serve as serve_github};
 use crate::issues::run_tool;
 use crate::jira::configure as configure_jira;
 use crate::jira::fake_jira::install as install_jira;
@@ -140,6 +144,29 @@ async fn linked_workspace(api: &Api, clone_url: &str) -> Uuid {
     workspace
 }
 
+/// Azure ticket 1, started in the workspace.
+async fn link_ticket(api: &Api, workspace: Uuid) {
+    sqlx::query(
+        "INSERT INTO issue_links (provider, source_key, external_id, workspace_id, local_status)
+         VALUES ('azure', 'Shop', '1', $1, 'in_progress')",
+    )
+    .bind(workspace)
+    .execute(api.db())
+    .await
+    .unwrap();
+}
+
+async fn overdue_task(api: &Api, workspace: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO tasks (title, scope, target_date, workspace_id)
+         VALUES ('Ship it', 'daily', '2020-01-01', $1) RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(api.db())
+    .await
+    .unwrap()
+}
+
 fn azure_pr(id: i64, title: &str) -> Value {
     json!({ "pullRequestId": id, "title": title, "status": "active",
         "repository": { "name": "web", "webUrl": "https://dev.azure.com/acme/Shop/_git/web",
@@ -199,22 +226,15 @@ async fn lists_an_azure_pr_once_with_its_linked_ticket_and_workspace() {
     let prs = json!({ "value": [azure_pr(7, "Faster checkout"), azure_pr(8, "Other")] });
     install_routes(&mut api, azure_routes(Ok(prs)));
     let workspace = linked_workspace(&api, "https://dev.azure.com/acme/shop/_git/web").await;
+    link_ticket(&api, workspace).await;
     sqlx::query(
-        "INSERT INTO issue_links (provider, source_key, external_id, workspace_id, local_status)
-         VALUES ('azure', 'Shop', '1', $1, 'in_progress'), ('azure', 'Shop', '9', NULL, 'in_progress')",
+        "INSERT INTO issue_links (provider, source_key, external_id, local_status)
+         VALUES ('azure', 'Shop', '9', 'in_progress')",
     )
-    .bind(workspace)
     .execute(api.db())
     .await
     .unwrap();
-    let task: Uuid = sqlx::query_scalar(
-        "INSERT INTO tasks (title, scope, target_date, workspace_id)
-         VALUES ('Ship it', 'daily', '2020-01-01', $1) RETURNING id",
-    )
-    .bind(workspace)
-    .fetch_one(api.db())
-    .await
-    .unwrap();
+    let task = overdue_task(&api, workspace).await;
 
     let (items, unavailable) = overview(&api).await;
     // Ticket 2 isn't in progress.
@@ -271,9 +291,149 @@ async fn asks_azure_again_only_for_a_refresh_or_another_account() {
     assert!(refreshed > first);
     overview(&api).await;
     assert_eq!(asked(), refreshed);
+    // Another token can be another person's, on the same organization.
+    api.state
+        .secrets
+        .set_secret("azure_devops_token", "another".into())
+        .unwrap();
+    overview(&api).await;
+    let retokened = asked();
+    assert!(retokened > refreshed);
     configure_azure(&api, "https://dev.azure.com/other");
     overview(&api).await;
-    assert!(asked() > refreshed);
+    assert!(asked() > retokened);
+}
+
+/// What the assistant is told is in flight, as (key, kind), and what couldn't
+/// be read.
+async fn assistant(api: &Api) -> (Vec<(String, DanglingKind)>, Vec<String>) {
+    let work = find_dangling_work(&api.state, &FindDanglingOptions::default())
+        .await
+        .unwrap();
+    let items = work.items.into_iter().map(|i| (i.key, i.kind)).collect();
+    (items, work.unavailable)
+}
+
+#[tokio::test]
+async fn the_assistant_tells_azure_prs_awaiting_review_from_the_users_own() {
+    let mut api = Api::new().await;
+    configure_azure(&api, "https://dev.azure.com/acme");
+    let mut routes = azure_routes(Ok(json!({ "value": [azure_pr(7, "Mine")] })));
+    routes.retain(|(key, _)| !key.contains("/wit/"));
+    routes[1].0 = "GET /_apis/git/pullrequests?creatorId";
+    routes.push((
+        "GET /_apis/git/pullrequests?reviewerId",
+        Ok(json!({ "value": [azure_pr(8, "Theirs")] })),
+    ));
+    routes.push(("POST /_apis/wit/wiql", Ok(json!({ "workItems": [] }))));
+    install_routes(&mut api, routes);
+    assert_eq!(
+        assistant(&api).await.0,
+        [
+            ("az:acme/Shop/web/8".into(), DanglingKind::ReviewRequested),
+            ("az:acme/Shop/web/7".into(), DanglingKind::MyPr),
+        ]
+    );
+}
+
+fn github_token(api: &Api) {
+    api.state
+        .secrets
+        .set_secret("github_token", "ghp_test".into())
+        .unwrap();
+}
+
+/// GitHub's answer to a search that finds the PR o/r#3.
+fn github_pr() -> (u16, String) {
+    let pr = json!({ "number": 3, "title": "Mine", "state": "open",
+        "html_url": "https://github.com/o/r/pull/3", "pull_request": {},
+        "repository_url": "https://api.github.com/repos/o/r", "user": { "login": "me" } });
+    (200, json!({ "items": [pr] }).to_string())
+}
+
+/// The search for the user's own PRs, as the client encodes it.
+fn is_own_prs(path: &str) -> bool {
+    path.contains("author%3A%40me")
+}
+
+#[tokio::test]
+async fn a_failed_review_search_keeps_the_users_own_prs_and_says_why_in_fixed_words() {
+    let mut api = Api::new().await;
+    github_token(&api);
+    // The label's read fails too, and GitHub is still named once.
+    api.call(
+        "PUT",
+        "/api/wip/config",
+        Some(config(true, json!(["doing"]))),
+    )
+    .await;
+    for (status, reason) in [(500, "request failed"), (401, "token rejected")] {
+        install_github(&mut api, move |_, path, _| {
+            if is_own_prs(path) {
+                return github_pr();
+            }
+            (status, json!({ "message": "quoted text" }).to_string())
+        })
+        .await;
+        assert_eq!(
+            assistant(&api).await,
+            (
+                vec![("gh:o/r/3".into(), DanglingKind::MyPr)],
+                vec![format!("github ({reason})")]
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stalled_read_is_reported_and_holds_back_nothing_else() {
+    let mut api = Api::new().await;
+    github_token(&api);
+    configure_azure(&api, "https://dev.azure.com/acme");
+    api.state.digest.provider_timeout = Duration::from_secs(1);
+    let (github, _) = serve_github(|_, path, _| {
+        if is_own_prs(path) {
+            github_pr()
+        } else {
+            (STALLED, String::new())
+        }
+    })
+    .await;
+    let prs = json!({ "value": [azure_pr(7, "Faster checkout")] });
+    install_routes_beside(&mut api, github, azure_routes(Ok(prs)));
+    let work = tokio::time::timeout(Duration::from_secs(10), assistant(&api));
+    let (items, unavailable) = work.await.expect("the stalled read is given up on");
+    let keys: Vec<_> = items.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["az:acme/Shop/web/7", "gh:o/r/3", "issue:azure:Shop:1"]
+    );
+    assert_eq!(unavailable, ["github (no answer in time)"]);
+}
+
+#[tokio::test]
+async fn a_pr_unlinked_from_a_workspace_leaves_its_ticket_task_and_workspace_alone() {
+    let mut api = Api::new().await;
+    configure_azure(&api, "https://dev.azure.com/acme");
+    let prs = json!({ "value": [azure_pr(7, "Faster checkout")] });
+    install_routes(&mut api, azure_routes(Ok(prs)));
+    let workspace = linked_workspace(&api, "https://dev.azure.com/acme/Shop/_git/web").await;
+    link_ticket(&api, workspace).await;
+    let task = overdue_task(&api, workspace).await;
+    sqlx::query("UPDATE workspace_repo_pr SET dismissed = true")
+        .execute(api.db())
+        .await
+        .unwrap();
+    assert_eq!(
+        overview(&api).await.0,
+        [
+            ("az:acme/Shop/web/7".to_string(), vec![]),
+            (
+                "issue:azure:Shop:1".to_string(),
+                vec![format!("task:{task}"), format!("workspace:{workspace}")]
+            ),
+        ]
+    );
 }
 
 #[tokio::test]
