@@ -111,6 +111,7 @@ private struct RepoEditor: View {
                     TextField("", text: field(\.jiraProjectKey, ""), prompt: Text("PROJ")).textFieldStyle(.roundedBorder)
                 }
             }
+            if model.draft?.id != nil { protectedPaths }
             playbooks
             verificationChecks
             HStack {
@@ -146,6 +147,18 @@ private struct RepoEditor: View {
                         set: { model.draft?.playbooks[f.key] = String($0.prefix(ReposRules.playbookMaxChars)) }))
                 }
             }
+        }
+    }
+
+    private var protectedPaths: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("PROTECTED PATHS").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            BorderedEditor(text: Binding(
+                get: { model.draft?.protectedPaths ?? "" },
+                set: { model.draft?.protectedPaths = $0 }),
+                placeholder: "src/billing\ndb/schema.sql", monospaced: true)
+            Text("One file or folder per line, from the repo's root. A factory PR that changes one always waits for you, whatever its reviewer says.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 

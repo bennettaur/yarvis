@@ -22,7 +22,9 @@ use super::oauth::{
     CLIENT_NAME, GuardedOAuthHttp, Invalidate, McpOAuthCredentials, McpOAuthProvider,
     ProviderCredentialStore, ServerStateStore, discover_protected_resource_scopes, redirect_uri,
 };
+use super::trust::{endpoint_hash, forget_server_trust};
 use crate::AppState;
+use crate::features::agent_tools::risk::refine_in_background;
 use crate::features::agent_tools::store::{
     SyncScope, ToolDescriptor, ToolSource, delete_server_tools, sync_tool_set,
 };
@@ -94,6 +96,24 @@ pub struct McpServerUpdate {
     pub enabled: Option<bool>,
 }
 
+impl McpServerUpdate {
+    /// The part that decides what the server's entry connects to.
+    fn apply_endpoint(&self, row: &mut McpServerRow) {
+        if let Some(v) = self.transport {
+            row.transport = v;
+        }
+        if let Some(v) = &self.url {
+            row.url = v.clone();
+        }
+        if let Some(v) = &self.command {
+            row.command = v.clone();
+        }
+        if let Some(v) = &self.args {
+            row.args = v.clone();
+        }
+    }
+}
+
 type Section = BTreeMap<String, McpServerRow>;
 
 /// What `new Date().toISOString()` gives.
@@ -159,33 +179,35 @@ pub async fn create_mcp_server(
     Ok(row)
 }
 
+/// Pointing a server at another address or command takes away the user's trust
+/// in it and drops its connection, so no call goes to the old one under trust
+/// given to the new one.
 pub async fn update_mcp_server(
     state: &AppState,
     id: &str,
     patch: McpServerUpdate,
-) -> Result<Option<McpServerRow>, SectionError> {
-    let id = id.to_string();
-    state
+) -> Result<Option<McpServerRow>, ServerChangeError> {
+    let Some(before) = get_mcp_server(state, id).await? else {
+        return Ok(None);
+    };
+    let mut after = before.clone();
+    patch.apply_endpoint(&mut after);
+    let moved = endpoint_hash(&after) != endpoint_hash(&before);
+    if moved {
+        // Before the change, so a failure leaves the server as it was.
+        forget_server_trust(state.db.pool()?, id).await?;
+    }
+    let row_id = id.to_string();
+    let updated = state
         .settings
         .with_section_async(SETTINGS_KEY, move |current: Option<Section>| {
             let mut section = current.unwrap_or_default();
-            let Some(row) = section.get_mut(&id) else {
+            let Some(row) = section.get_mut(&row_id) else {
                 return (SectionUpdate::Keep, None);
             };
+            patch.apply_endpoint(row);
             if let Some(v) = patch.name {
                 row.name = v;
-            }
-            if let Some(v) = patch.transport {
-                row.transport = v;
-            }
-            if let Some(v) = patch.url {
-                row.url = v;
-            }
-            if let Some(v) = patch.command {
-                row.command = v;
-            }
-            if let Some(v) = patch.args {
-                row.args = v;
             }
             if let Some(v) = patch.header_names {
                 row.header_names = v;
@@ -203,11 +225,16 @@ pub async fn update_mcp_server(
             let updated = row.clone();
             (SectionUpdate::Save(section), Some(updated))
         })
-        .await
+        .await?;
+    if moved {
+        state.mcp.disconnect(id).await;
+    }
+    Ok(updated)
 }
 
+/// Why changing or deleting a server failed.
 #[derive(Debug, thiserror::Error)]
-pub enum DeleteError {
+pub enum ServerChangeError {
     #[error(transparent)]
     Settings(#[from] SectionError),
     #[error(transparent)]
@@ -222,7 +249,7 @@ pub enum DeleteError {
 /// The rows go before the settings entry: if deleting them fails, the server
 /// is still there and the whole delete can be retried, instead of leaving
 /// rows with no server to clean them up against.
-pub async fn delete_mcp_server(state: &AppState, id: &str) -> Result<bool, DeleteError> {
+pub async fn delete_mcp_server(state: &AppState, id: &str) -> Result<bool, ServerChangeError> {
     if get_mcp_server(state, id).await?.is_none() {
         return Ok(false);
     }
@@ -535,13 +562,19 @@ async fn connect_and_sync(state: &AppState, server: &McpServerRow) -> RefreshRes
     match state.mcp.connect(&server.id, &server.name, transport).await {
         Ok(listed) => match sync_server_tools(state, &server.id, listed).await {
             Ok(tool_count) => {
-                // The user may have removed or turned it off while it connected.
+                // The user may have removed it, turned it off or pointed it
+                // elsewhere while it connected.
                 let current = get_mcp_server(state, &server.id).await;
-                if !matches!(current, Ok(Some(row)) if row.enabled) {
+                let unchanged =
+                    |row: &McpServerRow| row.enabled && endpoint_hash(row) == endpoint_hash(server);
+                if !matches!(current, Ok(Some(row)) if unchanged(&row)) {
                     state.mcp.disconnect(&server.id).await;
-                    return RefreshResult::failed("the server was removed or turned off".into());
+                    return RefreshResult::failed(
+                        "the server was removed, turned off or changed while it connected".into(),
+                    );
                 }
-                state.mcp.offer(&server.id);
+                state.mcp.offer(&server.id, endpoint_hash(server));
+                refine_in_background(state, &server.id);
                 RefreshResult {
                     connected: true,
                     tool_count,
@@ -667,18 +700,8 @@ async fn sync_server_tools(
 ) -> Result<usize, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let embedder = choose_embedder(state).await.map_err(|e| e.to_string())?;
-    let descriptors: Vec<ToolDescriptor> = listed
-        .into_iter()
-        .map(|d| ToolDescriptor {
-            id: format!("mcp:{server_id}:{}", d.name),
-            source: ToolSource::Mcp,
-            server_id: Some(server_id.to_string()),
-            name: d.name,
-            description: d.description.unwrap_or_default(),
-            input_schema: Some(d.input_schema),
-            default_policy: None,
-        })
-        .collect();
+    let descriptors: Vec<ToolDescriptor> =
+        listed.iter().map(|d| d.for_registry(server_id)).collect();
     let scope = SyncScope {
         source: ToolSource::Mcp,
         server_id: Some(server_id.to_string()),

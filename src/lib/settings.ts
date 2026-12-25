@@ -115,6 +115,12 @@ export interface FactoryLineFeeder {
   labels: string[];
 }
 
+/** Where a line's tickets are also filed: as issues in each ticket's own repo,
+ *  or as work items in an Azure Boards project. */
+export type FactoryTracker =
+  | { kind: "github" }
+  | { kind: "azureBoards"; project: string; itemType: string; areaPath?: string };
+
 /** One factory line; mirrors `FactoryLine` in the server's `factory_lines.rs`. */
 export interface FactoryLine {
   /** Lower-case letters, digits and dashes. Runs record it. */
@@ -145,6 +151,15 @@ export interface FactoryLine {
   gateB?: "auto" | "ask";
   /** Whether the criteria checker reviews the criteria and the tickets. */
   criteriaReview: "on" | "skip";
+  /** Whether a checker reads the merged code once every ticket of a run with
+   *  several has merged. The server treats a missing value as `on`. */
+  finalCheck?: "on" | "skip";
+  /** Run gate C: whether the user signs such a run off. The server treats a
+   *  missing value as `auto`. */
+  gateC?: "auto" | "ask";
+  /** Where the line's tickets are also filed. The server treats a missing
+   *  value as nowhere. */
+  tracker?: FactoryTracker | null;
   /** How many times the checker may send the criteria back before the
    *  user decides at gate A. */
   criteriaReviewRounds: number;

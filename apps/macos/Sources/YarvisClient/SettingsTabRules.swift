@@ -404,6 +404,13 @@ public enum ReposRules {
     public static let playbookMaxChars = 4000
 
     public static let playbookFields: [PlaybookField] = [
+        PlaybookField(key: "buildAndTest", label: "Build and test",
+                      hint: "How to build, lint and run tests locally beyond the setup script, and which commands are slow or flaky."),
+        PlaybookField(key: "tooling", label: "Tooling",
+                      hint: "Tools to use here and what each is for: CLIs, internal dashboards, MCP servers by name."),
+        PlaybookField(key: "testEnvironment", label: "Test environment",
+                      hint: "What to test a change against and how: a URL, how to get a test user, how to seed data. "
+                        + "Factory builders try each acceptance criterion there before they report done."),
         PlaybookField(key: "ci", label: "CI", hint: "How to handle failing or flaky checks."),
         PlaybookField(key: "pickReviewer", label: "Pick a reviewer", hint: "Who should review a PR here, and how to choose."),
         PlaybookField(key: "feedback", label: "Review feedback", hint: "How to handle review comments and change requests."),
@@ -489,6 +496,8 @@ public enum ReposRules {
         public var playbooks: [String: String] = [:]
         /// Nil keeps Yarvis's default checks, which change with the app.
         public var verificationChecks: [String]?
+        /// One path per line.
+        public var protectedPaths = ""
         public var envTemplate = ""
         public var envPath = ""
         /// As typed; "" keeps the file until archive.
@@ -509,6 +518,7 @@ public enum ReposRules {
             jiraProjectKey = r.tracker?.provider == "jira" ? r.tracker?.projectKey ?? "" : ""
             playbooks = r.playbooks ?? [:]
             verificationChecks = r.verificationChecks
+            protectedPaths = (r.protectedPaths ?? []).joined(separator: "\n")
             envTemplate = r.envTemplate ?? ""
             envPath = r.envPath ?? ""
             envTtlMinutes = r.envTtlMinutes.map(String.init) ?? ""
@@ -545,7 +555,8 @@ public enum ReposRules {
         }
         // Every field is sent, blank included, as the web does: the server
         // stores only playbooks with text.
-        let playbooks = Dictionary(uniqueKeysWithValues: playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") })
+        // A save replaces every playbook, so one this form doesn't show is sent back as it was.
+        let playbooks = d.playbooks.merging(playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") }) { $1 }
         return .success(RepoInput(
             cloneUrl: trim(d.cloneUrl),
             name: trim(d.name).isEmpty ? nil : trim(d.name),
@@ -555,6 +566,7 @@ public enum ReposRules {
             tracker: tracker,
             playbooks: playbooks,
             verificationChecks: d.verificationChecks,
+            protectedPaths: d.id == nil ? nil : d.protectedPaths.split(whereSeparator: \.isNewline).map(String.init),
             envTemplate: trim(d.envTemplate).isEmpty ? nil : trim(d.envTemplate),
             envPath: trim(d.envPath).isEmpty ? nil : trim(d.envPath),
             envTtlMinutes: minutes))

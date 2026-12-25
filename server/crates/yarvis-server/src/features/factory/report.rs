@@ -102,9 +102,10 @@ pub(super) fn step_ticket(ticket_id: Option<Uuid>, run: &FactoryRun) -> String {
 fn session_source(kind: StepKind) -> BodySource {
     match kind {
         StepKind::Refine | StepKind::Breakdown => BodySource::Planner,
-        StepKind::CriteriaReview | StepKind::BreakdownReview | StepKind::PrReview => {
-            BodySource::App
-        }
+        StepKind::CriteriaReview
+        | StepKind::BreakdownReview
+        | StepKind::PrReview
+        | StepKind::Integration => BodySource::App,
         StepKind::Build => BodySource::Builder,
     }
 }
@@ -115,6 +116,7 @@ fn session_role(kind: StepKind) -> &'static str {
         StepKind::Refine | StepKind::Breakdown => "planner",
         StepKind::CriteriaReview | StepKind::BreakdownReview => "criteria checker",
         StepKind::PrReview => "PR reviewer",
+        StepKind::Integration => "final check",
         StepKind::Build => "builder",
     }
 }
@@ -179,7 +181,10 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
             }
         }
         // Never bound to a terminal, so no session asks for its context.
-        StepKind::CriteriaReview | StepKind::BreakdownReview | StepKind::PrReview => {}
+        StepKind::CriteriaReview
+        | StepKind::BreakdownReview
+        | StepKind::PrReview
+        | StepKind::Integration => {}
         StepKind::Build => {
             step_json["acceptanceCriteria"] = json!(fenced_criteria(run.criteria(), &fence));
         }
@@ -221,7 +226,7 @@ fn task(kind: StepKind, identity: GithubIdentity) -> &'static str {
         StepKind::Refine | StepKind::CriteriaReview => REFINE_TASK,
         StepKind::Breakdown | StepKind::BreakdownReview => BREAKDOWN_TASK,
         StepKind::Build | StepKind::PrReview if identity == GithubIdentity::App => APP_BUILD_TASK,
-        StepKind::Build | StepKind::PrReview => BUILD_TASK,
+        StepKind::Build | StepKind::PrReview | StepKind::Integration => BUILD_TASK,
     }
 }
 

@@ -51,6 +51,7 @@ impl Refine {
             "inFlight": { "limit": 1, "mode": "hold" },
             // The checker's own tests turn it on.
             "criteriaReview": "skip",
+            "finalCheck": "skip",
         });
         // A null setting removes the key, as on a line saved before it existed.
         for (key, value) in settings.as_object().unwrap() {

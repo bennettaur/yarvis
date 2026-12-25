@@ -54,6 +54,9 @@ pub struct Problem {
     /// The 1-based criterion, or ticket of a breakdown, it is about; `None` for
     /// them all, or when the checker named one that doesn't exist.
     pub criterion: Option<u32>,
+    /// The `owner/name` to fix it in. Only the final check of a run says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub detail: String,
 }
 

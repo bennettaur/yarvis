@@ -686,6 +686,8 @@ mod tests {
     fn allowing_tools_needs_admin() {
         for (method, path) in [
             (Method::PUT, "/api/mcp/tools/consent"),
+            (Method::PUT, "/api/mcp/tools/risk"),
+            (Method::PUT, "/api/mcp/servers/s/trust"),
             (Method::PATCH, "/api/mcp/tools/mcp:s:t"),
         ] {
             assert_eq!(required_scope(&method, path), Scope::Admin);

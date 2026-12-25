@@ -554,7 +554,8 @@ your keys there are meant for the page you're on. On the Agent Field page it's
 - **Creating a specialist** asks every time, since every later run of it
   follows the prompt you approve. Read all of it first.
 - **MCP tools** ask unless you allowed them in chat, in the Tool manager or on
-  the approval bar.
+  the approval bar, or confirmed them as read on a server you trust (see
+  [Risk and trust](mcp.md#risk-and-trust)).
 - **Reading a web page** asks when the link isn't one you typed in the
   conversation, such as a link the assistant found on a page. A link can carry
   data out in its address, so you see the exact URL first.
@@ -1010,6 +1011,10 @@ while holding tools nobody approves per call, so that text must not be able
 to choose it or move it onto a smaller model.
 
 Both send the task text, or the job's prompt, to the decision model's provider.
+
+Apart from these uses, a decision model you have set up also rates the
+[risk of MCP tools](mcp.md#risk-and-trust). That has no switch, since it can
+only make a tool ask more often.
 
 #### Uses you can try first
 

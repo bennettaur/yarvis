@@ -3,7 +3,7 @@
 //! command, records its argv and prompt and prints the answers each test
 //! queues, one per run.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -41,6 +41,37 @@ const CLEAN: Checkout = Checkout {
     status: "",
     local_commits: "0\n",
 };
+
+/// A claude that gives `replies` in turn, and keeps each run's prompt and
+/// arguments in `dir` as `prompt-<n>.txt` and `argv-<n>.txt`.
+pub(crate) fn fake_checker(dir: &Path, replies: &[Reply]) -> String {
+    let d = std::fs::canonicalize(dir).unwrap();
+    for (i, reply) in replies.iter().enumerate() {
+        let n = i + 1;
+        match reply {
+            Reply::Answer(answer) => std::fs::write(
+                d.join(format!("answer-{n}.jsonl")),
+                lines(&[result_line(json!({ "structured_output": answer }))]),
+            )
+            .unwrap(),
+            Reply::Crash => std::fs::write(d.join(format!("crash-{n}")), "").unwrap(),
+            Reply::Hang => std::fs::write(d.join(format!("hang-{n}")), "").unwrap(),
+        }
+    }
+    let d = d.display();
+    fake_claude(
+        dir,
+        "claude",
+        &format!(
+            r#"n=$(cat "{d}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{d}/count"
+cat > "{d}/prompt.tmp"; mv "{d}/prompt.tmp" "{d}/prompt-$n.txt"
+printf '%s\n' "$@" > "{d}/argv.tmp"; mv "{d}/argv.tmp" "{d}/argv-$n.txt"
+[ -e "{d}/crash-$n" ] && exit 1
+[ -e "{d}/hang-$n" ] && sleep 60
+cat "{d}/answer-$n.jsonl""#
+        ),
+    )
+}
 
 /// A run refining on a line with the checker on, the fake claude it uses,
 /// and the folder the fake writes to.
@@ -86,32 +117,7 @@ impl Checker {
         std::fs::create_dir_all(&worktree).unwrap();
 
         let dir = tempfile::tempdir().unwrap();
-        let d = std::fs::canonicalize(dir.path()).unwrap();
-        for (i, reply) in replies.iter().enumerate() {
-            let n = i + 1;
-            match reply {
-                Reply::Answer(answer) => std::fs::write(
-                    d.join(format!("answer-{n}.jsonl")),
-                    lines(&[result_line(json!({ "structured_output": answer }))]),
-                )
-                .unwrap(),
-                Reply::Crash => std::fs::write(d.join(format!("crash-{n}")), "").unwrap(),
-                Reply::Hang => std::fs::write(d.join(format!("hang-{n}")), "").unwrap(),
-            }
-        }
-        let d = d.display();
-        let program = fake_claude(
-            dir.path(),
-            "claude",
-            &format!(
-                r#"n=$(cat "{d}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{d}/count"
-cat > "{d}/prompt.tmp"; mv "{d}/prompt.tmp" "{d}/prompt-$n.txt"
-printf '%s\n' "$@" > "{d}/argv.tmp"; mv "{d}/argv.tmp" "{d}/argv-$n.txt"
-[ -e "{d}/crash-$n" ] && exit 1
-[ -e "{d}/hang-$n" ] && sleep 60
-cat "{d}/answer-$n.jsonl""#
-            ),
-        );
+        let program = fake_checker(dir.path(), &replies);
         refine
             .api()
             .state

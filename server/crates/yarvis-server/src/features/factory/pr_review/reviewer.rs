@@ -334,7 +334,7 @@ pub fn reviewer_prompt(run: &FactoryRun, pr_number: i32, diff: &DiffNote<'_>) ->
         ticket = run.ticket_name(),
         part = match &run.ticket.scope {
             Some(scope) if run.is_split() => format!(
-                "What the planner said this ticket covers:\n\n{}\n\n",
+                "What this ticket covers, as the builder was told:\n\n{}\n\n",
                 spotlight(
                     "ticket-scope",
                     &sanitize_issue_text(&format!("{}\n\n{scope}", run.build_title()))

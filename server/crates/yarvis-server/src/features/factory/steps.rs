@@ -39,8 +39,17 @@
 //! |                 |                     | Ship it as is                               |
 //! | pr_review       | (waits)             | the reviewer wants a person, or still wants |
 //! |                 |                     | a fix after the line's `fixRounds`          |
+//! | (all merged)    | integration         | the run has several tickets, and the line   |
+//! |                 |                     | has the final check or gate C on            |
+//! | integration     | gate_c              | the check found problems or failed twice,   |
+//! |                 |                     | or passed on an `ask` line                  |
+//! | integration     | (run is merged)     | the check passed on an `auto` line          |
+//! | gate_c          | (run is merged)     | the user signed off                         |
+//! | gate_c          | build_queued        | the user had the problems fixed, which adds |
+//! |                 |                     | tickets                                     |
+//! | gate_c          | integration         | the user ran a failed check again           |
 //!
-//! A run can wait on a request with no live step: at gate A or B, on the
+//! A run can wait on a request with no live step: at gate A, B or C, on the
 //! escalation for a vague ticket, on the ones after the criteria checker or
 //! the PR reviewer failed twice, on an unresolved PR review, and while
 //! shipping (`ship.rs`). Those requests are filed with `insert_run_request`.
@@ -124,6 +133,9 @@ pub enum StepKind {
     /// A read-only Claude Code run reviews the PR against the criteria. Like
     /// the criteria checker, it has no session.
     PrReview,
+    /// A read-only Claude Code run judges the merged code of a run with several
+    /// tickets. It has no session either, and no workspace.
+    Integration,
 }
 
 impl StepKind {
@@ -135,6 +147,7 @@ impl StepKind {
             "breakdown_review" => Some(Self::BreakdownReview),
             "build" => Some(Self::Build),
             "pr_review" => Some(Self::PrReview),
+            "integration" => Some(Self::Integration),
             _ => None,
         }
     }
@@ -147,6 +160,7 @@ impl StepKind {
             Self::BreakdownReview => "breakdown_review",
             Self::Build => "build",
             Self::PrReview => "pr_review",
+            Self::Integration => "integration",
         }
     }
 
@@ -154,7 +168,7 @@ impl StepKind {
     pub fn has_session(self) -> bool {
         !matches!(
             self,
-            Self::CriteriaReview | Self::BreakdownReview | Self::PrReview
+            Self::CriteriaReview | Self::BreakdownReview | Self::PrReview | Self::Integration
         )
     }
 
@@ -168,7 +182,7 @@ impl StepKind {
         match self {
             Self::Refine => RefineData::parse(data).map(|_| ()),
             Self::Breakdown => BreakdownData::parse(data).map(|_| ()),
-            Self::CriteriaReview | Self::BreakdownReview | Self::PrReview => {
+            Self::CriteriaReview | Self::BreakdownReview | Self::PrReview | Self::Integration => {
                 Err("a review has no session to report this way".into())
             }
             Self::Build => BUILD_DATA.validate(data),

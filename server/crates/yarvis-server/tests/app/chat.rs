@@ -1204,6 +1204,8 @@ mod agent {
     use yarvis_server::features::mcp::chat_tools::{
         ApprovalHooks, ApprovalRequested, McpLiveTool, model_tool_key,
     };
+    use yarvis_server::features::mcp::service::{McpServerInput, Transport, create_mcp_server};
+    use yarvis_server::features::mcp::trust::{endpoint_hash, set_server_trust};
 
     use crate::common::features::Api;
 
@@ -1597,6 +1599,7 @@ mod agent {
     fn live_tool(id: &str, name: &str, schema: Value) -> McpLiveTool {
         McpLiveTool {
             registry_id: id.to_string(),
+            content_hash: String::new(),
             tool: yarvis_llm::generate::tool(name, name, schema, |_, _| {
                 async { Ok(json!({ "pages": [] })) }.boxed()
             }),
@@ -1668,6 +1671,65 @@ mod agent {
         assert_eq!(status["read"], ToolActivityStatus::Ok);
         assert_eq!(status["after-delete"], ToolActivityStatus::Denied);
         assert_eq!(status["after-mcp"], ToolActivityStatus::Denied);
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_read_tool_asks_until_its_server_is_trusted() {
+        let (api, session) = setup().await;
+        let input = McpServerInput {
+            name: "notes".into(),
+            transport: Transport::Http,
+            url: Some("https://mcp.example.com/mcp".into()),
+            command: None,
+            args: vec![],
+            header_names: vec![],
+            oauth: false,
+            oauth_scope: None,
+            enabled: true,
+        };
+        let server = create_mcp_server(&api.state, input).await.unwrap();
+        let id = format!("mcp:{}:get_note", server.id);
+        sqlx::query(
+            "INSERT INTO agent_tools (id, source, server_id, name, description, policy, content_hash, risk_confirmed)
+             VALUES ($1, 'mcp', $2::uuid, 'get_note', '', 'always', '', 'read')",
+        )
+        .bind(&id)
+        .bind(&server.id)
+        .execute(api.db())
+        .await
+        .unwrap();
+        // How the call ended, and how many approvals the turn asked for.
+        let turn = async || {
+            let args = json!({ "callReason": "The user asked" });
+            let model = ScriptedModel::new(vec![
+                calls("c1", &model_tool_key(&id), args),
+                Step::text("done"),
+            ]);
+            let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let denying = denying(&api).on_request;
+            let counter = asked.clone();
+            let mut params = params(&api, model, session);
+            params.approval = Some(ApprovalHooks {
+                on_request: Arc::new(move |request| {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    denying(request)
+                }),
+                denied_message: None,
+            });
+            params.live_tools = Some(vec![live_tool(
+                &id,
+                "get_note",
+                json!({ "type": "object", "properties": {} }),
+            )]);
+            let status = tool_result(&run(params).await).unwrap().0;
+            (status, asked.load(std::sync::atomic::Ordering::Relaxed))
+        };
+
+        assert_eq!(turn().await, (ToolActivityStatus::Denied, 1));
+        set_server_trust(&api.state, &server.id, true, Some(&endpoint_hash(&server)))
+            .await
+            .unwrap();
+        assert_eq!(turn().await, (ToolActivityStatus::Ok, 0));
     }
 
     #[tokio::test]

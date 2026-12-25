@@ -66,12 +66,17 @@ pub const STOP_RUN_OPTION: &str = "Stop the run";
 /// The options when the PR closed without merging.
 pub const ACCEPT_CLOSE_OPTION: &str = "Accept the close";
 pub const QUEUE_AGAIN_OPTION: &str = "Queue it again";
+/// Gate C's options: end the run, add tickets for what the final check found,
+/// or run a check that failed again.
+pub const SIGN_OFF_OPTION: &str = "Sign off";
+pub const BUILD_FIX_OPTION: &str = "Build a fix";
+pub const CHECK_AGAIN_OPTION: &str = "Check again";
 /// The first option when the ship stream was dropped with the PR still open.
 pub const LEAVE_PR_OPTION: &str = "Leave the PR to me";
 
 /// Labels only the app's own requests offer. A session can't offer them, so
 /// a button with one of these labels is always the app's.
-const RESERVED_OPTIONS: [&str; 13] = [
+const RESERVED_OPTIONS: [&str; 16] = [
     CONTINUE_OPTION,
     FAIL_OPTION,
     APPROVE_OPTION,
@@ -85,6 +90,9 @@ const RESERVED_OPTIONS: [&str; 13] = [
     ACCEPT_CLOSE_OPTION,
     QUEUE_AGAIN_OPTION,
     LEAVE_PR_OPTION,
+    SIGN_OFF_OPTION,
+    BUILD_FIX_OPTION,
+    CHECK_AGAIN_OPTION,
 ];
 
 /// What a request is for. Set by the app when it files the request, so an
@@ -101,6 +109,8 @@ pub enum RequestPurpose {
     Gate,
     /// Run gate B: the user approves the tickets.
     GateB,
+    /// Run gate C: the user signs off a run whose tickets have all merged.
+    GateC,
     /// The escalation for a ticket too vague to refine.
     VagueRefine,
     /// The escalation after the criteria checker failed twice.
@@ -146,6 +156,7 @@ impl RequestPurpose {
             Self::Unreported => "unreported",
             Self::Gate => "gate",
             Self::GateB => "gate_b",
+            Self::GateC => "gate_c",
             Self::VagueRefine => "vague_refine",
             Self::ReviewFailed => "review_failed",
             Self::PublishFailed => "publish_failed",
@@ -172,6 +183,7 @@ impl RequestPurpose {
             "unreported" => Self::Unreported,
             "gate" => Self::Gate,
             "gate_b" => Self::GateB,
+            "gate_c" => Self::GateC,
             "vague_refine" => Self::VagueRefine,
             "review_failed" => Self::ReviewFailed,
             "publish_failed" => Self::PublishFailed,
@@ -199,6 +211,7 @@ impl RequestPurpose {
             Self::Gate | Self::GateB | Self::VagueRefine | Self::ReviewFailed => {
                 Some("The criteria checker")
             }
+            Self::GateC => Some("The final check"),
             Self::PrReviewUnresolved | Self::PrReviewFailed => Some("The PR reviewer"),
             Self::Question
             | Self::Blocked
@@ -913,6 +926,10 @@ pub async fn answer_request(
         }
         Some(RequestPurpose::GateB) if request.kind == RequestKind::Gate => {
             return answer_gate_b(state, &request, choice, text, answer.via).await;
+        }
+        Some(RequestPurpose::GateC) if request.kind == RequestKind::Gate => {
+            return super::integration::answer_gate_c(state, &request, choice, text, answer.via)
+                .await;
         }
         Some(RequestPurpose::VagueRefine) if escalation => {
             return answer_vague(state, &request, choice, text, answer.via).await;

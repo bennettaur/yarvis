@@ -126,13 +126,33 @@ const PROBLEM_LABEL: Record<CriteriaProblem["kind"], string> = {
   other: "other",
 };
 
-/** How a review of the tickets words the same kinds. */
-const SPLIT_PROBLEM_LABEL: Record<CriteriaProblem["kind"], string> = {
-  ...PROBLEM_LABEL,
-  untestable: "can't merge by itself",
+/** The title the app gives a ticket for what the final check found. */
+const FIX_TITLE = "Fix what the final check found";
+
+type ReviewSubject = NonNullable<CriteriaReview["subject"]>;
+
+/** How each kind of review is worded: what it is called, one of the numbered
+ *  things it judges, and its verdicts on one. */
+const REVIEW_WORDS: Record<
+  ReviewSubject,
+  { title: string; item: string; ok: string; notOk: string }
+> = {
+  criteria: { title: "Criteria check", item: "criterion", ok: "met", notOk: "not met" },
+  breakdown: { title: "Ticket check", item: "ticket", ok: "right", notOk: "not right" },
+  integration: { title: "Final check", item: "item", ok: "met", notOk: "not met" },
 };
 
+function problemLabel(kind: CriteriaProblem["kind"], subject: ReviewSubject): string {
+  if (subject === "breakdown" && kind === "untestable") return "can't merge by itself";
+  return PROBLEM_LABEL[kind];
+}
+
 function reviewOutcome(review: CriteriaReview): string {
+  if (review.subject === "integration" && review.verdict) {
+    return review.verdict === "pass"
+      ? "no problems in the merged code"
+      : "it found problems in the merged code";
+  }
   if (review.verdict === "pass") return "the checker passed them";
   if (review.verdict === "revise") return "the checker asked for changes";
   return review.error ? "the check failed" : "checking";
@@ -168,13 +188,12 @@ function CriteriaReviews({ reviews }: { reviews: CriteriaReview[] }) {
   return (
     <ul className="mt-2 space-y-1 text-xs">
       {reviews.map((review) => {
-        const ofTickets = review.subject === "breakdown";
-        const item = ofTickets ? "ticket" : "criterion";
-        const problemLabel = ofTickets ? SPLIT_PROBLEM_LABEL : PROBLEM_LABEL;
+        const subject = review.subject ?? "criteria";
+        const { title, item, ok, notOk } = REVIEW_WORDS[subject];
         return (
           <li key={review.id} className="text-zinc-400">
             <span className="font-medium text-zinc-300">
-              {ofTickets ? "Ticket check" : "Criteria check"}, round {review.round}
+              {title}, round {review.round}
             </span>
             {": "}
             {reviewOutcome(review)}
@@ -195,9 +214,10 @@ function CriteriaReviews({ reviews }: { reviews: CriteriaReview[] }) {
                 <ul className="list-disc space-y-0.5 pl-5 text-zinc-400">
                   {review.evidence.map((entry) => (
                     <li key={entry.n}>
-                      {ofTickets
-                        ? `Ticket ${entry.n}: ${entry.ok ? "right" : "not right"}`
-                        : `Criterion ${entry.n}: ${entry.ok ? "met" : "not met"}`}{" "}
+                      {`${item[0].toUpperCase()}${item.slice(1)} ${entry.n}: ${entry.ok ? ok : notOk}`}
+                      {subject === "integration" && review.criteria[entry.n - 1]
+                        ? ` (${review.criteria[entry.n - 1]})`
+                        : ""}{" "}
                       — {entry.evidence}
                     </li>
                   ))}
@@ -210,8 +230,9 @@ function CriteriaReviews({ reviews }: { reviews: CriteriaReview[] }) {
                   // biome-ignore lint/suspicious/noArrayIndexKey: a review's problems never reorder
                   <li key={i}>
                     <span className="text-zinc-500">
-                      The checker says ({problemLabel[problem.kind]}
-                      {problem.criterion ? `, ${item} ${problem.criterion}` : ""}):{" "}
+                      The checker says ({problemLabel(problem.kind, subject)}
+                      {problem.criterion ? `, ${item} ${problem.criterion}` : ""}
+                      {problem.repo ? `, in ${problem.repo}` : ""}):{" "}
                     </span>
                     {problem.detail}
                   </li>
@@ -356,6 +377,7 @@ const STEP_KIND_LABEL: Record<FactoryStepKind, string> = {
   breakdown: "Breakdown",
   breakdown_review: "Ticket check",
   pr_review: "PR review",
+  integration: "Final check",
   build: "Build",
 };
 
@@ -366,6 +388,7 @@ const STEP_SPEAKER: Record<FactoryStepKind, string | null> = {
   breakdown_review: null,
   breakdown: "planner",
   pr_review: null,
+  integration: null,
   refine: "planner",
   build: "builder",
 };
@@ -508,6 +531,7 @@ function TicketSection({
           <ReviewedAt sha={ticket.shippedHeadSha} />
         ) : null}
         <span className="ml-auto flex gap-2">
+          {ticket.trackerUrl ? <TrackerLink url={ticket.trackerUrl} /> : null}
           {ticket.prUrl ? <PrLink url={ticket.prUrl} number={ticket.prNumber} /> : null}
           {ticket.shipStage ? (
             <ActionButton onClick={onOpenHeadsDown}>Ship stream</ActionButton>
@@ -522,7 +546,9 @@ function TicketSection({
       {ticket.title ? (
         <div className="text-xs text-zinc-400">
           <p>
-            <span className="text-zinc-500">The planner calls it: </span>
+            {ticket.title === FIX_TITLE ? null : (
+              <span className="text-zinc-500">The planner calls it: </span>
+            )}
             {ticket.title}
           </p>
           {ticket.scope ? <p className="whitespace-pre-wrap">{ticket.scope}</p> : null}
@@ -564,6 +590,19 @@ function PrLink({ url, number }: { url: string; number: number | null }) {
   );
 }
 
+function TrackerLink({ url }: { url: string }) {
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="rounded-lg border border-zinc-700 px-2 py-1 text-zinc-300 hover:border-zinc-500"
+    >
+      Tracker item
+    </a>
+  );
+}
+
 /** What each of the run's events means, in the app's words. */
 const EVENT_LABEL: Record<string, string> = {
   queued: "Queued",
@@ -590,6 +629,11 @@ const EVENT_LABEL: Record<string, string> = {
   failed: "Failed",
   cancelled: "Cancelled",
   ticket_queued_again: "You built it again",
+  final_check: "The final check finished",
+  fix_queued: "You asked for a fix",
+  issue_closed: "Closed the issue",
+  tracker_filed: "Filed in the tracker",
+  tracker_failed: "Couldn't file it in the tracker",
   user_note: "You left a note",
   note_delivered: "Your note went to the running session",
   paused: "You paused the run",
