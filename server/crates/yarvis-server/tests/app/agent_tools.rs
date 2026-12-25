@@ -1150,7 +1150,6 @@ mod registry {
             "create_diagram",
             "search_events",
             "search_yarvis_docs",
-            "post_merge_review",
         ] {
             assert!(names.iter().any(|n| n == name), "{name} is not registered");
         }

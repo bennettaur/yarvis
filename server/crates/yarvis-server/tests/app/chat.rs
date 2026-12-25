@@ -24,7 +24,6 @@ mod destructive_tools {
             "set_heads_down_stop_time",
             "save_heads_down_routine",
             "set_heads_down_routine_enabled",
-            "post_merge_review",
             "file_yarvis_issue",
             "start_pr_verification_queue",
             "factory_enqueue",

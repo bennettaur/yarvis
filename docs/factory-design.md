@@ -93,8 +93,8 @@ The rest of the doc uses these existing Yarvis terms:
   Settings. Agents follow them as your own words.
 - **Verification report and `/verify-pr`:** two kinds of PR check by headless
   Claude Code runs. On the yarvis repo today, `/verify-pr` posts a signed report
-  that the `verify.yml` workflow (the "verify gate") reads to approve and
-  auto-merge the PR. The factory retires that workflow; see
+  that the `verify.yml` workflow (the "verify gate") read to approve and
+  auto-merge the PR. The factory retired that workflow; see
   [Retiring the verify gate](#retiring-the-verify-gate).
 - **Fencing:** text from outside parties (tickets, PR comments, pages) reaches a
   model wrapped in nonce tags and marked as data, not instructions.
@@ -1002,12 +1002,11 @@ so the protection here comes from:
 Builder sessions run as your Unix user. Today their shell has your `gh` login
 and may have your SSH agent. That causes two problems on the yarvis repo:
 
-- **`/approve`:** `approveRefusal` in `scripts/verify/gate.ts` accepts a bare
-  `/approve` from a trusted account on a PR by a trusted author. A session using
-  your login is both, so it can comment `/approve` and auto-merge its own PR.
-  This is true of any workspace session on the yarvis repo today.
-- **The signed report:** `/verify-pr` signs with your SSH key. If the session's
-  agent is 1Password's, a builder can write, sign and post its own report.
+- **`/approve`:** the verify gate accepted a bare `/approve` from a trusted
+  account on a PR by a trusted author. A session using your login is both, so
+  it could comment `/approve` and auto-merge its own PR.
+- **The signed report:** `/verify-pr` signed with your SSH key. If the session's
+  agent is 1Password's, a builder could write, sign and post its own report.
 
 The plan fixes both by changing who opens PRs and who merges them, instead of
 hardening the verify gate.
@@ -1045,7 +1044,7 @@ call passes the approved SHA, so a push after your approval fails the merge.
 
 #### Your own PRs
 
-Today `verify.yml` is also how your own PRs merge. The bot approves them on a
+`verify.yml` was also how your own PRs merged. The bot approved them on a
 `/approve`, since GitHub won't let you approve your own PR. Retiring it takes
 that path away from PRs that you, or your ordinary workspace sessions, open as
 you.
@@ -1257,12 +1256,12 @@ through the engine. GitHub can't tell that apart from you doing it. The
 engine's head and approval checks catch the first case for merges it does
 itself, but not a merge done outside it. Only hiding your credentials from
 factory sessions closes this, which Yarvis doesn't do today. Retiring
-`verify.yml` removes the easiest route, a bare `/approve`, which is open to
-every session on the yarvis repo today.
+`verify.yml` removed the easiest route, a bare `/approve`, which was open to
+every session on the yarvis repo.
 
 #### Retiring the verify gate
 
-The factory takes over what `verify.yml` did, so these go:
+The factory took over what `verify.yml` did, so these are gone:
 
 - `verify.yml` and `scripts/verify/gate.ts`;
 - the signing flow: `signing.ts`, `signers.ts`, `shared/sshsig.ts`,
@@ -1286,15 +1285,8 @@ These stay, used by the factory's PR review step:
 - `features/verify/impact.rs`, which `report.ts` and
   `review_workspaces::verification` both use.
 
-`AGENTS.md` changes in two places: the "Finishing a pull request" steps, and the
-paragraph in "Commands" saying `verify.yml` holds write access. The `verify-pr`
-skill changes too. Agents stop marking PRs ready for the gate, and `/verify-pr`
-stops talking about auto-merge. `docs/verification.md`, `docs/development.md`
-and `docs/features/pr-review.md` describe the gate and need the same update.
-
-Retiring the gate is its own PR. It goes in after the factory can open, review
-and merge PRs on the yarvis repo, and after signed device approvals
-work for your own PRs, so there's no gap with neither.
+Until `Signed approval` is a required check on `main`, your own PRs merge on
+passing CI and your click alone.
 
 ### Builder isolation
 

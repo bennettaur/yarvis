@@ -28,17 +28,17 @@ import {
   type Reach,
   scoreImpact,
 } from "./shared/impact.ts";
-import { REPORT_NAMESPACE, signPayload } from "./signing.ts";
 import { floorTier, isDependencyFile, stricterTier, type Tier } from "./tier.ts";
 
-/** Marks a comment as a verification report. The gate looks for it. */
+/** Marks a comment as a verification report, for the next run to replace and calibration to find. */
 export const REPORT_MARKER = "<!-- yarvis-verify -->";
 /**
- * The data block and its signature, which always end a posted report.
- * Anchored to the end so a block smuggled into the text above is never read.
+ * The data block that ends a posted report. Anchored to the end so a block
+ * smuggled into the text above is never read. Reports on older PRs carry a
+ * signature after it, which calibration skips over.
  */
-const SIGNED_DATA_PATTERN =
-  /<!-- yarvis-verify-data ([A-Za-z0-9+/=]+) -->\s*<!-- yarvis-verify-sig ([A-Za-z0-9+/=]+) -->\s*$/;
+const DATA_PATTERN =
+  /<!-- yarvis-verify-data ([A-Za-z0-9+/=]+) -->\s*(?:<!-- yarvis-verify-sig [A-Za-z0-9+/=]+ -->\s*)?$/;
 
 /** Changed-line coverage at or above this passes; below the floor fails. */
 const COVERAGE_PASS = 0.8;
@@ -66,7 +66,7 @@ type Status = z.infer<typeof Status>;
 
 /**
  * `visual` is a PR that is otherwise clean but changes what the app shows:
- * the maintainer looks at its screenshots and merges it with `/approve`.
+ * the maintainer looks at its screenshots before merging it.
  */
 const Verdict = z.enum(["auto", "visual", "agent", "human"]);
 type Verdict = z.infer<typeof Verdict>;
@@ -88,8 +88,7 @@ const Change = z
     reach: z.enum(REACHES),
     evidence: z.enum(EVIDENCE),
     sensitive: z.boolean().default(false),
-    // No `internal` flag: this band can auto-merge, and no fact here can
-    // confirm a change is internal-only.
+    // No `internal` flag: no fact here can confirm a change is internal-only.
     /** How many alike changes this entry stands for. */
     count: z.number().int().min(1).max(1000).default(1),
     /** What a reviewer should check. Required on a change scored high enough to list. */
@@ -174,23 +173,21 @@ export const Review = z.object({
 export type Review = z.infer<typeof Review>;
 
 /**
- * What the gate reads back out of a posted report. The repo, PR and commit
- * are inside what's signed, so a signed report can't be moved to another PR
- * or kept past a push.
+ * What calibration and a recheck read back out of a posted report.
  */
 const ReportData = z.object({
   version: z.literal(2),
   repo: z.string(),
   pr: z.number().int().positive(),
   headSha: z.string(),
-  /** When it was signed, ISO 8601, so a re-posted old report can be refused. */
+  /** When it was written, ISO 8601. */
   issuedAt: z.string().datetime(),
   verdict: Verdict,
   /** The stricter of the changed paths' tier and the assessed one. */
   riskTier: z.enum(["low", "standard", "high"]),
   /**
-   * The files the skill assessed out of those the path floor flagged. The
-   * gate counts any flagged file missing here as high.
+   * The files the skill assessed out of those the path floor flagged. A
+   * flagged file missing here counted as high.
    */
   assessed: z.array(z.string()).optional(),
   blockers: z.number().int().nonnegative(),
@@ -199,8 +196,7 @@ const ReportData = z.object({
   flagged: z.array(z.string()),
   /**
    * A person has to look at what the PR shows before it merges: the verdict
-   * is `visual`, or the UI check was flagged. The merge reviewer can't
-   * approve one, whatever the verdict.
+   * is `visual`, or the UI check was flagged.
    */
   needsVisual: z.boolean().optional(),
   /** The model that reviewed, so calibration can compare verdicts across models. */
@@ -405,8 +401,8 @@ export function finalVerdict(review: Review, facts: Facts): { verdict: Verdict; 
   ];
   if (statuses.includes("fail")) requireAtLeast("human", "a check failed");
   if (statuses.includes("concern")) requireAtLeast("agent", "a check has concerns");
-  // A UI change is judged by looking at it, so one with no screenshots can't
-  // merge on the report. Whether a person also looks is the review's call:
+  // A UI change is judged by looking at it, so one with no screenshots needs a
+  // closer look than the report. Whether a person also looks is the review's call:
   // `visual` for a new screen or a design change, not for a small one the
   // screenshots already show working.
   if (ui.status === "pass" && review.screenshots.length === 0) {
@@ -417,7 +413,7 @@ export function finalVerdict(review: Review, facts: Facts): { verdict: Verdict; 
 
 const STATUS_ICON: Record<Status, string> = { pass: "✅", concern: "⚠️", fail: "❌", "n/a": "➖" };
 const VERDICT_TITLE: Record<Verdict, string> = {
-  auto: "✅ Can auto-merge",
+  auto: "✅ Good to merge",
   visual: "👁️ Good to merge after a visual check",
   agent: "🤖 Needs an agent or human review",
   human: "👀 Needs a human review",
@@ -516,23 +512,20 @@ function bulletList(items: string[], limit = 15): string {
   return shown.join("\n");
 }
 
-/** Where a report will be posted, which its signed data names. */
+/** Where a report will be posted, which its data names. */
 export interface ReportTarget {
   /** `owner/name`. */
   repo: string;
   pr: number;
 }
 
-/**
- * The report's markdown, ending in its data block, and that block's base64
- * text: the exact string `signing.ts`'s `signPayload` signs.
- */
+/** The report's markdown, ending in its data block, and that data. */
 export function renderReport(
   review: Review,
   facts: Facts,
   target: ReportTarget,
   now: Date = new Date(),
-): { body: string; data: ReportData; payload: string } {
+): { body: string; data: ReportData } {
   const { verdict, why } = finalVerdict(review, facts);
   const impact = measuredImpact(review, facts);
   const coverage = coverageStatus(facts.coverage);
@@ -716,35 +709,18 @@ export function renderReport(
     `<sub>${inline(review.model)} · ${inline(review.reviewers.join(", "))} · suites: ${suites}</sub>`,
     `<!-- yarvis-verify-data ${payload} -->`,
   );
-  return { body: lines.join("\n"), data, payload };
+  return { body: lines.join("\n"), data };
 }
 
-/** Appends the signature block that the gate requires after the data block. */
-export function withSignature(body: string, signature: string): string {
-  return `${body}\n<!-- yarvis-verify-sig ${signature} -->`;
-}
-
-export interface SignedReport {
-  data: ReportData;
-  /** The data block's base64 text, which is what was signed. */
-  payload: string;
-  /** The armored SSH signature, base64-encoded. */
-  signature: string;
-}
-
-/**
- * Reads the data block and its signature from a report comment, or `null` if
- * either is missing or the data is malformed. It doesn't check the signature;
- * `signing.ts`'s `verifiedSigner` does.
- */
-export function parseSignedReport(body: string): SignedReport | null {
-  const match = body.match(SIGNED_DATA_PATTERN);
+/** The data block of a report comment, or `null` if it is missing or malformed. */
+export function parseReport(body: string): ReportData | null {
+  const match = body.match(DATA_PATTERN);
   if (!match) return null;
   try {
     const parsed = ReportData.safeParse(
       JSON.parse(Buffer.from(match[1], "base64").toString("utf8")),
     );
-    return parsed.success ? { data: parsed.data, payload: match[1], signature: match[2] } : null;
+    return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
@@ -779,7 +755,7 @@ if (import.meta.main) {
     "--jq",
     ".nameWithOwner",
   ]).stdout.trim();
-  const { body, data, payload } = renderReport(review, facts, { repo, pr: Number(values.pr) });
+  const { body, data } = renderReport(review, facts, { repo, pr: Number(values.pr) });
 
   const outDir = realpathSync(dirname(values.facts));
   for (const shot of review.screenshots) {
@@ -789,8 +765,8 @@ if (import.meta.main) {
     }
   }
   const bodyFile = join(outDir, "report.md");
+  writeFileSync(bodyFile, body);
   if (values["dry-run"]) {
-    writeFileSync(bodyFile, body);
     console.log(body);
     process.exit(0);
   }
@@ -801,10 +777,6 @@ if (import.meta.main) {
       `the PR head is ${pr.head.sha.slice(0, 7)} but the facts describe ${facts.head.slice(0, 7)}; re-run collect`,
     );
   }
-
-  // Signed last, after every check that could refuse the post, so a
-  // 1Password prompt only appears for a report that will be posted.
-  writeFileSync(bodyFile, withSignature(body, signPayload(payload, REPORT_NAMESPACE)));
 
   const me = ghApi<{ id: number }>("user").id;
   const previous = ghApiPages<Comment>(
