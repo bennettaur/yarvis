@@ -164,7 +164,7 @@ fn only(id: &str, capability: ModelCapability) -> ModelInfo {
 /// tagged `chat`. Claude Haiku 4.5 is not tagged `reasoning`: it predates the
 /// effort parameter.
 pub fn default_models(provider_id: &str) -> Vec<ModelInfo> {
-    use ModelCapability::{Reasoning, Stt, Tts, Vision};
+    use ModelCapability::{Decision, Reasoning, Stt, Tts, Vision};
     match provider_id {
         "anthropic" => vec![
             chat("claude-opus-4-7", 150_000, &[Vision, Reasoning]),
@@ -183,6 +183,8 @@ pub fn default_models(provider_id: &str) -> Vec<ModelInfo> {
             chat("gemini-3.1-pro-preview", 800_000, &[Vision, Stt, Reasoning]),
             only("gemini-2.5-flash-preview-tts", Tts),
             only("gemini-2.5-pro-preview-tts", Tts),
+            only("gemini-decision-2", Decision),
+            only("gemini-decision-1", Decision),
         ],
         "cerebras" => vec![
             chat("zai-glm-4.6", 50_000, &[]),

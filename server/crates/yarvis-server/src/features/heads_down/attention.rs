@@ -80,6 +80,9 @@ pub async fn ask_user(
     if let Some(review) = merge_review {
         let mut review = serde_json::to_value(review).expect("a merge review serializes");
         review["questionId"] = json!(question.id);
+        if let Some(verdict) = &question.decision_review {
+            review["decisionReview"] = json!(verdict);
+        }
         item.payload = Some(json!({ "headsDownMergeReview": review }));
     }
     create_attention(db, item).await?;

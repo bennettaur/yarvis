@@ -26,6 +26,8 @@ data class QuestionCardContent(
     val call: String?,
     /** The arguments of the call an approval lets run. Null for a question, which runs nothing, and for a call with none. */
     val arguments: JsonElement?,
+    /** What the decision model made of the call. Null when it wasn't asked. */
+    val decision: String?,
     /** Set for a held merge: its instruction, its PRs' feedback, or why that couldn't be checked. */
     val review: MergeReview?,
     /** False for a held merge that names neither its PR nor the tool it would call, which nobody could judge. */
@@ -49,6 +51,7 @@ fun questionCardContent(question: HeadsDownQuestion, review: MergeReview?, works
             else -> "It would call $tool with:"
         },
         arguments = arguments,
+        decision = question.decisionReview?.label,
         review = review,
         canApprove = review?.unchecked == null || tool != null,
     )

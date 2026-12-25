@@ -317,8 +317,8 @@ one place. From the top:
    failed, or a command it asked for didn't run; the commands are named. It
    shows only when there are some, and is never folded. **Go to the checks** opens the checklist.
 5. Folded rows, each with a count: **Low findings**, **Follow-ups**
-   (improvement ideas), **Refuted or rejected**, **Claims**, **Tripwires to
-   confirm**, **Other files by theme**, and **Checks and scores**, which has the
+   (improvement ideas), **Refuted or rejected**, **Claim ledger**, **Not in the
+   description**, **Tripwires to confirm**, **Other files by theme**, and **Checks and scores**, which has the
    checklist, the run controls and the scores. That last one is open until a
    check has run.
 6. **Approve** and **Request changes**, on a bar that stays at the bottom.
@@ -344,7 +344,8 @@ The verdict is a summary, not a gate. Both buttons work whatever it says:
 - **Request changes** drafts the review from the report: unmet claims,
   outlier questions, high and medium findings, unfinished work, risk concerns
   (with their suggested fix) and failing CI. The ones a reviewer almost
-  always raises start ticked, high risk concerns among them. Tick or untick
+  always raises start ticked, high risk concerns among them. A contradicted
+  claim starts unticked when the line given for it isn't there. Tick or untick
   each one, and edit its text. The comment and summary boxes grow to show all
   of their text. Those with a line in a result for the
   current commit are posted on that line. The rest go into the review's
@@ -378,7 +379,10 @@ set in **Settings → PR review**. On an OpenCode or Pi harness the model picker
 picks a tier, which runs on the model Settings gives it, and the
 effort picker doesn't apply. The second opinion ignores all three pickers and
 keeps its own settings.
-Nothing asks about cost first: you choose which checks run.
+Nothing asks about cost first: you choose which checks run. The claim ledger
+costs more than a check like it, since it runs at least two more agents. When
+the assistant asks before a large report, its estimate says how much of the
+cost that is.
 
 Beside the checks are rows for what other tools already reported on the PR,
 read from GitHub or Azure DevOps. They need no run, so they have no box to
@@ -446,12 +450,34 @@ diff there. What some of the checks say:
   theme whose proof leaves something uncovered can be posted too, saying
   what to add. Changed files no theme names are listed under **In no
   theme**.
-- **Claims** lists what the PR's title, description and linked tickets say it
-  does. Each claim is marked **Verified**, **Partial**, **Missing**,
-  **Contradicted** or **Can't tell**, with the code behind the verdict. A
-  claim the code doesn't meet can be posted to the PR, and it shows on its
-  line in the diff. A verdict about the code has to name where in the code;
-  one that doesn't is shown as **Can't tell**. Unfinished work no claim covers, such as a TODO on the
+- **Claim ledger** (it replaced **Claims**) matches what the PR says it does
+  against what its code does. One agent lists the claims in the title,
+  description and linked tickets. Others read the code without seeing any of
+  that: they get a copy with the comments blanked out and no Markdown, change
+  notes or other text files. Python docstrings stay, and so do Rust doc
+  comments in a file that uses clap or schemars, since programs read those. A
+  last agent matches the two lists. The copy is there to avoid bias and isn't a
+  security boundary: a determined author can still hide code from it. The
+  malicious-intent check reads the real files.
+  - Each claim is marked **Tested** (a test checks it), **Argued** (only the
+    code shows it) or **Unverified** (the code can't show it, the line given for
+    it isn't there, or it wasn't checked). No tests are run for this, so nothing is marked as
+    proved. Yarvis looks up every quoted line itself. Under each claim are the
+    things the code does that it covers.
+  - A claim marked **Partial**, **Missing** or **Contradicted** goes under
+    **Needs an answer**, marked unverified too when the line given for a partial
+    or contradicted one isn't there. It can be posted to the PR, and it shows on
+    its line in the diff.
+  - **Not in the description** lists what the code does that no claim covers.
+    It says where to look deeper and never affects the verdict. At most 12
+    claims are checked. When the PR makes more, or one was passed over, the row
+    is called **No listed claim covers this** instead, since one of those claims
+    may cover it.
+  - **Not covered** names changed code whose comments couldn't be blanked, or
+    whose language Yarvis doesn't know, so the agent may have seen them, files it didn't finish, and how many claims
+    were left out.
+
+  Reports from before the ledger still show their **Claims**. Unfinished work no claim covers, such as a TODO on the
   main path or a review comment's request the code still doesn't make, is
   listed as a finding, marked **Unfinished work**. **Checks and scores** names
   the tickets it read, and **Not covered** any it couldn't.
@@ -565,7 +591,7 @@ code doesn't fully meet is a problem of its own.
 When a finding in the same file says the same thing and is at least as
 serious as the claim (medium for a partial claim, high for a missing or
 contradicted one), the claim is shown on that finding instead, stays in the
-**Claims** row marked **see** with the finding's section, and isn't drafted as a comment of its own. An improvement idea never stands in
+**Claim ledger** row marked **see** with the finding's section, and isn't drafted as a comment of its own. An improvement idea never stands in
 for a claim.
 
 The report names at most four must-read files, each with one question to
@@ -595,7 +621,7 @@ finding in that file is struck through.
 
 An item that names a file and line can be sent on once you've read it: a
 risk concern, a change that needs attention, a finding, a **Looks off** flag,
-an outlier's question, an unmet claim, or a simpler approach the report found. **Post to PR** posts it as a line comment on the PR, marked as coming
+an outlier's question, an unmet claim, something no claim covers, or a simpler approach the report found. **Post to PR** posts it as a line comment on the PR, marked as coming
 from the verification report, with its text quoted and any `@` mentions
 broken so nobody is notified and no bot takes it as a command. GitHub only
 takes a line comment on a line inside the diff, so a finding on an unchanged
@@ -620,7 +646,8 @@ the code in the diff.
 
 Beside each item's buttons, **Was this right?** lets you say what you thought
 of it, so the checks can be tuned from your answers. Every item has it: each
-must-read and its flags, change map themes, claims, risk changes
+must-read and its flags, change map themes, claims, what the description
+leaves out, risk changes
 and concerns, findings and the simpler-approach rating. So do the verdict, once
 a check has run on the PR's current commit, the impact score, the overall risk
 level when it says something the score doesn't, and a mutation testing result
@@ -724,8 +751,10 @@ repeat a run, also after changing uncommitted code.
 
 For each PR, and for all of them together, the comparison shows the verdict,
 problems by severity, how many you had agreed with it found, how many you had
-rejected it raised again, how many you haven't judged, the words in view and
-folded away, agent time and cost. It is counted in code, with no model. What you
+rejected it raised again, how many you haven't judged, how many things the code
+does that no claim covers, the words in view and folded away, agent time and
+cost. What no claim covers isn't counted as a problem, and shows as `-` for
+reports from before the claim ledger. It is counted in code, with no model. What you
 agreed with and rejected comes from [your answers](#telling-the-report-what-it-got-wrong)
 and the draft comments you accepted or dropped at that commit. A problem counts
 as the same one when its title is alike and it is in the same place, so a check

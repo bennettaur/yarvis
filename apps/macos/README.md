@@ -102,9 +102,9 @@ the app signed in, and Window › Yarvis or any Go menu item brings it
 back. The sidebar lists the pages in the web UI's order, with Dashboard
 and Settings in their own group at the bottom; arrow keys move through
 all of them. Under the pages, a Keep awake switch keeps the server's Mac
-from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review takes no
+from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review and Factory take no
 digit, as on the web, and only the first nine pages that do get one, so
-Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none; the
+Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none either; the
 Go menu lists them without a shortcut. These are the web UI's digits
 too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
 every page. Cmd-K (Go › Quick Switcher) opens the web's quick switcher over
@@ -431,6 +431,26 @@ Native:
   sheets ignore clicks and Escape for a moment, and again when what they
   show changes, and Return answers neither. The page's question and work
   stream buttons wait a moment after a change too.
+- **Factory.** The factory's Pause and time limit, how many runs are
+  building on each line, the form that queues a GitHub issue or a
+  description, the requests waiting on you, the board of runs by line and
+  stage, and the issues feeders passed over. A run opens its page: its
+  status, criteria, steps, reviews, metrics and timeline, a section per
+  ticket for a run with several, Move up / Move down, Pause / Resume, Cancel,
+  Build it again, and a note for the run. The board's runs and requests, and
+  a run's page, are read again every 10 seconds. Request buttons ignore clicks for a moment after anything the
+  cards show or sit under changes. A repo that needs a security key signature to approve its
+  PR says so here, with Open in Browser, since the key works only in the web UI.
+  Shape an idea starts a shaping run and lists them. Its page has the
+  session's terminal beside the requirements doc (Copy markdown, Edit),
+  and Finish, which ends the session and deletes its workspace but keeps
+  the doc. Its builds link to their runs. Build it opens the plan to edit
+  before Accept and build: its title, its line, each repo's criteria, Drop
+  to leave a repo out, and for a repo new to Yarvis its clone URL and how to
+  build and test it. The review shows the plan and the doc as raw text, with
+  a warning for invisible characters, HTML comments, collapsed sections and
+  links whose text names another site than the one they open. Accept and build ignores clicks for a moment after
+  anything it depends on or sits under changes.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Start automatically with its notice, Use for voice, the models with Download, and the server output,
     read again every 2 seconds while it starts, a model downloads, or it
@@ -478,7 +498,7 @@ Native:
     summarize threshold, reset to the built-in list) and custom
     providers with their API key and header values.
   - Tools & MCP: the decision model, its features, what it decided beside what
-    happened, and its playground; MCP
+    happened, its playground, and the test of its approvals; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
@@ -542,7 +562,7 @@ Native:
   which stay until answered. Answer an `ask_user` question, approve or deny a
   Claude Code permission prompt (AskUserQuestion prompts get a question
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
-  workspace or terminal pane it names, a PR, an issue, or the web UI. New
+  workspace or terminal pane it names, a PR, an issue, a factory run, or the web UI. New
   items and approvals post a macOS notification from the wrapped app, one
   thread per workspace, except items the decision model kept quiet. Clicking one opens its item, waiting for the list
   when the click launched the app; an approval's has Approve (which needs
@@ -566,7 +586,9 @@ page there.
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
 Stack tab, Link work, the Run pane, the inline repo creator and grouping by
-factory run; voice in chat.
+factory run; on Factory, working through requests one at a time,
+the slower-than-usual notes and stage times, Report a problem, and the
+warnings about hidden text in requests; voice in chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 

@@ -17,6 +17,11 @@ final class ToolsTabModel {
     private(set) var decisionError: String?
     var playgroundOpen = false
     var recordsOpen = false
+    var evalsOpen = false
+    private(set) var evals: [DecisionEval] = []
+    private(set) var evalReport = DecisionEvalReport()
+    private(set) var evalsRunning = false
+    private(set) var evalsError: String?
     var recordedDecision = RecordedDecision.attentionTriage
     private(set) var decisionReport: DecisionReport?
     private(set) var decisionReportError: String?
@@ -177,6 +182,33 @@ final class ToolsTabModel {
             trialResult = try await client.tryDecision(trial)
         } catch {
             trialError = error.localizedDescription
+        }
+    }
+
+    func loadEvals() async {
+        evalReport = DecisionEvalReport()
+        do {
+            evals = try await client.decisionEvals()
+            evalsError = nil
+        } catch {
+            evalsError = error.localizedDescription
+        }
+    }
+
+    /// One at a time: a local model answers no faster when asked in parallel.
+    func runEvals() async {
+        evalsRunning = true
+        evalReport = DecisionEvalReport()
+        evalsError = nil
+        defer { evalsRunning = false }
+        do {
+            for eval in evals {
+                let result = try await client.runDecisionEval(id: eval.id)
+                if Task.isCancelled { return }
+                evalReport.add(eval, result)
+            }
+        } catch {
+            if !Task.isCancelled { evalsError = error.localizedDescription }
         }
     }
 

@@ -723,10 +723,14 @@ pub async fn run_pass(
                 run.clone(),
                 changed.clone(),
                 PassHookOptions {
-                    // With nothing the user said this run, no call can be shown to fit it.
-                    review: user_said_something.then(|| PassReviewContext {
+                    review: Some(PassReviewContext {
                         db: db.clone(),
-                        user_request: user_request.clone(),
+                        // With nothing the user said this run, no call can be shown to fit it.
+                        user_request: if user_said_something {
+                            user_request.clone()
+                        } else {
+                            String::new()
+                        },
                         any_pass_had_comments,
                         cancel: stop.cancel.clone(),
                         deps: review_deps.clone(),

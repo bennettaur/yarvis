@@ -399,6 +399,7 @@ async fn send(
                     name,
                     server,
                     args: approval_args(&request.id, &request.args),
+                    decision_review: request.decision_review,
                 };
                 let frames = frames.clone();
                 Box::pin(async move {
@@ -421,6 +422,7 @@ async fn send(
         context: message.tab.as_ref().map(describe_tab),
         server_names,
         approval,
+        provider_ctx: Some(Arc::new(ctx)),
         cancel: cancel.clone(),
     };
     let mut events = chat_runtime::start_turn(&state, turn);

@@ -84,6 +84,8 @@ export interface SideFacts {
   agreed: [number, number];
   rejected: [number, number];
   unjudged: number;
+  /** What the code does that no claim covers; null for a report from before the claim ledger. */
+  unclaimed: number | null;
   wordsInView: number;
   wordsFolded: number;
   runSeconds: number;
@@ -145,6 +147,7 @@ export function factsOf(side: ReplaySide, pr: ReplayedPr): SideFacts {
     agreed: known(true),
     rejected: known(false),
     unjudged: side.unjudged,
+    unclaimed: report?.claims?.unclaimed?.length ?? null,
     wordsInView:
       words(page.intent, ...page.notCovered.map((n) => n.text)) +
       sum(page.needsAnswer.map(itemWords)) +
@@ -152,7 +155,8 @@ export function factsOf(side: ReplaySide, pr: ReplayedPr): SideFacts {
     wordsFolded:
       sum(folded.map(itemWords)) +
       sum(page.moreReads.map((m) => readWords(m.entry))) +
-      words(...page.claims.flatMap((c) => [c.claim, c.evidence])),
+      words(...page.claims.flatMap((c) => [c.claim, c.evidence])) +
+      words(...page.unclaimed.map((u) => u.behaviour)),
     runSeconds: side.runSeconds,
     costUsd: side.costUsd,
   };
@@ -173,6 +177,8 @@ function add(a: SideFacts, b: SideFacts): SideFacts {
     agreed: [a.agreed[0] + b.agreed[0], a.agreed[1] + b.agreed[1]],
     rejected: [a.rejected[0] + b.rejected[0], a.rejected[1] + b.rejected[1]],
     unjudged: a.unjudged + b.unjudged,
+    unclaimed:
+      a.unclaimed === null && b.unclaimed === null ? null : (a.unclaimed ?? 0) + (b.unclaimed ?? 0),
     wordsInView: a.wordsInView + b.wordsInView,
     wordsFolded: a.wordsFolded + b.wordsFolded,
     runSeconds: a.runSeconds + b.runSeconds,
@@ -194,6 +200,7 @@ const ROWS: [string, (f: SideFacts) => string][] = [
   ["You agreed, found", (f) => `${f.agreed[0]} of ${f.agreed[1]}`],
   ["You rejected, raised", (f) => `${f.rejected[0]} of ${f.rejected[1]}`],
   ["Not judged yet", (f) => String(f.unjudged)],
+  ["Not covered by a claim", (f) => String(f.unclaimed ?? "-")],
   ["Words in view", (f) => `${f.wordsInView} (+${f.wordsFolded} folded)`],
   ["Agent time", (f) => `${Math.round(f.runSeconds / 60)} min`],
   ["Cost", (f) => `$${f.costUsd.toFixed(2)}`],

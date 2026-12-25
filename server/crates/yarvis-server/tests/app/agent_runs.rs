@@ -29,9 +29,9 @@ use yarvis_agent_cli::plugins::PluginName;
 use yarvis_agent_cli::{AgentRunEvent, AgentRunFinalStatus};
 use yarvis_server::app;
 use yarvis_server::features::agent_runs::service::{
-    ClaudeRunOptions, Combine, FanOutBackend, FanOutRunOptions, OutputSpec, Recheck, RunActivity,
-    RunDeps, RunPart, fail_interrupted_agent_runs, get_agent_run_events, prune_agent_run_events_at,
-    start_claude_fan_out_run, start_claude_run,
+    ClaudeRunOptions, Combine, FanOutBackend, FanOutRunOptions, OutputSpec, PartOwn, Recheck,
+    RunActivity, RunDeps, RunPart, fail_interrupted_agent_runs, get_agent_run_events,
+    prune_agent_run_events_at, start_claude_fan_out_run, start_claude_run,
 };
 
 use crate::common::features::Api;
@@ -678,6 +678,7 @@ fn fan_out_options(cwd: &Path, parts: Vec<RunPart>) -> FanOutRunOptions {
         part_schema: OutputSpec::of::<Count>(),
         recheck: None,
         follow_up: None,
+        last_part: None,
         combine: counts_combine(),
         output: OutputSpec::of::<Counts>(),
         finish_output: None,
@@ -695,6 +696,7 @@ fn part(word: &str) -> RunPart {
         agent: format!("test:{word}-agent"),
         prompt: format!("count the {word} files"),
         fallback: Some(json!({ "count": -1 })),
+        own: None,
     }
 }
 
@@ -891,6 +893,128 @@ mod a_fan_out_run {
             processes(api.db(), id).await.is_empty()
         })
         .await;
+    }
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    struct Named {
+        name: String,
+    }
+
+    /// Fakes for parts "one" and "two" and a last one, each recording its working folder and argv.
+    fn recording_parts(dir: &Path) -> String {
+        let answer = |word: &str, structured: Value| {
+            let file = dir.join(format!("last-{word}.jsonl"));
+            std::fs::write(
+                &file,
+                lines(&[result_line(json!({ "structured_output": structured }))]),
+            )
+            .unwrap();
+            let record = dir.join(format!("last-{word}.args"));
+            let run = format!(
+                "{{ pwd -P; printf '%s\\n' \"$@\"; }} > \"{}\"; cat \"{}\"",
+                record.display(),
+                file.display()
+            );
+            (word.to_string(), run)
+        };
+        let cases = [
+            answer("one", json!({ "name": "a" })),
+            answer("two", json!({ "count": 2 })),
+            answer("final", json!({ "count": 3 })),
+        ];
+        let cases: Vec<(&str, String)> =
+            cases.iter().map(|(w, r)| (w.as_str(), r.clone())).collect();
+        parts_fake(dir, "fan-last", &cases)
+    }
+
+    #[tokio::test]
+    async fn runs_a_last_part_on_the_others_answers_and_holds_a_part_to_its_own_folder_and_schema()
+    {
+        let api = Api::new().await;
+        let (_d, dir) = temp_dir("yarvis-agent-runs-");
+        let (_o, own_dir) = temp_dir("yarvis-agent-runs-own-");
+        let (_e, extra) = temp_dir("yarvis-agent-runs-extra-");
+        let program = recording_parts(&dir);
+        let mut own = part("one");
+        own.own = Some(PartOwn {
+            cwd: text(&own_dir),
+            add_dirs: vec![text(&extra)],
+            answer: OutputSpec::of::<Named>(),
+        });
+        let mut options = fan_out_options(&dir, vec![own, part("two")]);
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let given = seen.clone();
+        options.last_part = Some(Box::new(move |answers, fell_back| {
+            assert_eq!(fell_back, [false, false]);
+            *given.lock().unwrap() = answers.to_vec();
+            Ok(part("final"))
+        }));
+        options.combine =
+            Box::new(|answers, _| Ok(json!({ "counts": [answers.len(), answers[2]["count"]] })));
+        let handle = start_claude_fan_out_run(&api.state, options, deps(&program))
+            .await
+            .unwrap();
+        let outcome = handle.done.await.unwrap();
+        assert_eq!(
+            outcome.output,
+            Some(json!({ "counts": [3, 3] })),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [json!({ "name": "a" }), json!({ "count": 2 })]
+        );
+
+        let record = |word: &str| -> Vec<String> {
+            let text = std::fs::read_to_string(dir.join(format!("last-{word}.args"))).unwrap();
+            text.lines().map(str::to_string).collect()
+        };
+        let real = |dir: &Path| text(&std::fs::canonicalize(dir).unwrap());
+        let one = record("one");
+        assert_eq!(one[0], real(&own_dir));
+        assert!(one.contains(&"--restricted".to_string()));
+        assert!(one.contains(&text(&extra)));
+        assert!(
+            one.iter()
+                .any(|a| a == OutputSpec::of::<Named>().json_schema())
+        );
+        for word in ["two", "final"] {
+            let shared = record(word);
+            assert_eq!(shared[0], real(&dir));
+            assert!(!shared.contains(&"--restricted".to_string()));
+            assert!(
+                shared
+                    .iter()
+                    .any(|a| a == OutputSpec::of::<Count>().json_schema())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fails_when_the_last_part_cant_be_made_and_never_makes_it_once_a_part_has_failed() {
+        let api = Api::new().await;
+        let (_d, dir) = temp_dir("yarvis-agent-runs-");
+        let program = recording_parts(&dir);
+        let mut options = fan_out_options(&dir, vec![part("two")]);
+        options.last_part = Some(Box::new(|_, _| Err("nowhere to write".into())));
+        let handle = start_claude_fan_out_run(&api.state, options, deps(&program))
+            .await
+            .unwrap();
+        let outcome = handle.done.await.unwrap();
+        assert_eq!(outcome.status, AgentRunFinalStatus::Failed);
+        assert!(outcome.error.unwrap().contains("nowhere to write"));
+
+        // "one" answers with a name where the run wants a count.
+        let mut needed = part("one");
+        needed.fallback = None;
+        let mut options = fan_out_options(&dir, vec![needed, part("two")]);
+        options.last_part = Some(Box::new(|_, _| Ok(part("final"))));
+        let handle = start_claude_fan_out_run(&api.state, options, deps(&program))
+            .await
+            .unwrap();
+        let outcome = handle.done.await.unwrap();
+        assert_eq!(outcome.status, AgentRunFinalStatus::Failed);
+        assert!(!dir.join("last-final.args").exists());
     }
 
     /// What [`followed_up`] saw.
@@ -1663,6 +1787,7 @@ fn review_part(agent: &str, word: &str) -> RunPart {
         agent: format!("yarvis-review:{agent}"),
         prompt: format!("count the {word} files"),
         fallback: Some(json!({ "count": -1 })),
+        own: None,
     }
 }
 

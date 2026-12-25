@@ -299,7 +299,7 @@ private val SHIP_STAGES = linkedMapOf(
     "test_production" to "Production test",
 )
 
-private fun shipStageLabel(stage: String): String = if (stage == "done") "Done" else SHIP_STAGES[stage] ?: stage
+fun shipStageLabel(stage: String): String = if (stage == "done") "Done" else SHIP_STAGES[stage] ?: stage
 
 enum class ShipTone { Failed, Current, Done, Skipped, Pending }
 

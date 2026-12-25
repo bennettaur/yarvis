@@ -640,6 +640,7 @@ mod tests {
             answered_at: Some(Timestamp(Utc::now())),
             used_at: None,
             answered_by: Some(Answerer::User),
+            decision_review: None,
             shown_at: None,
         }
     }

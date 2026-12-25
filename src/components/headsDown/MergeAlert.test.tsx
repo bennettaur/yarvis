@@ -65,6 +65,7 @@ const HELD: AttentionItem = {
     headsDownMergeReview: {
       questionId: "q9",
       unchecked: null,
+      decisionReview: { decision: "ask", reason: "merging can't be undone" },
       prs: [
         {
           repo: "acme/billing",
@@ -439,6 +440,9 @@ describe("MergeAlert with a merge held for review feedback", () => {
   it("denies it and opens the PR to review, leaving the item settled by the answer", async () => {
     pending = [HELD];
     const host = await mount();
+    expect(host.textContent).toContain(
+      "The decision model would leave this to you: merging can't be undone",
+    );
     button(host, "Review, don't merge")?.click();
     await waitFor(() => navigated.length === 1, "the PR to open");
 

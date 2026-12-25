@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use yarvis_llm::error::redact_secrets;
 
 use super::ReportSection;
+use super::answer::Place;
 use super::report::{findings_key, list, severity_rank, similar_titles};
 use super::second_opinion::cited_file;
 use crate::features::agent_runs::service::spotlight;
@@ -278,6 +279,22 @@ impl Citations {
         }
     }
 
+    /// Where `item`'s quoted line is, or `None` when it isn't where it says.
+    pub fn found(&self, item: &Value) -> Option<Place> {
+        match self.look_up(item) {
+            Lookup::Found { path, line, .. } => Some(Place { path, line }),
+            _ => None,
+        }
+    }
+
+    /// The file `item` cites, when the change or the checkout has it.
+    pub fn file(&self, item: &Value) -> Option<String> {
+        let path = self.path(item);
+        let exists =
+            self.changed.contains_key(&path) || cited_file(&self.worktree, &path).is_some();
+        exists.then_some(path)
+    }
+
     /// What is wrong with a finding, for its agent to put right.
     fn problem(&self, item: &Value) -> Option<&'static str> {
         match self.look_up(item) {
@@ -394,7 +411,7 @@ impl Citations {
         items.truncate(MAX_LOOKED_UP);
         for item in items {
             let found = self.look_up(item);
-            let path = self.path(item);
+            let file = self.file(item);
             let Some(item) = item.as_object_mut() else {
                 continue;
             };
@@ -409,11 +426,10 @@ impl Citations {
             item.insert("noLine".into(), true.into());
             item.remove("line");
             item.remove("quote");
-            if self.changed.contains_key(&path) || cited_file(&self.worktree, &path).is_some() {
-                item.insert("path".into(), path.into());
-            } else {
-                item.remove("path");
-            }
+            match file {
+                Some(path) => item.insert("path".into(), path.into()),
+                None => item.remove("path"),
+            };
             let title = item.get("title").and_then(Value::as_str);
             marked.push(clip(title.unwrap_or_default(), super::answer::TITLE_CHARS));
         }

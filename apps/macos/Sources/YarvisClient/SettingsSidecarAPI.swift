@@ -202,14 +202,14 @@ public struct DecisionReport: Decodable, Sendable, Equatable {
 
 public struct DecisionModelConfig: Codable, Sendable, Equatable {
     public var model: ModelSelection?
-    public var autoApproveTools: Bool
-    public var autoApproveHeadsDown: Bool
+    public var autoApproveTools: DecisionMode
+    public var autoApproveHeadsDown: DecisionMode
     public var routeComplexity: Bool
     public var pickSpecialists: Bool
     public var triageAttention: DecisionMode
     public var decideMemory: DecisionMode
 
-    public init(model: ModelSelection? = nil, autoApproveTools: Bool = false, autoApproveHeadsDown: Bool = false,
+    public init(model: ModelSelection? = nil, autoApproveTools: DecisionMode = .off, autoApproveHeadsDown: DecisionMode = .off,
                 routeComplexity: Bool = false, pickSpecialists: Bool = false,
                 triageAttention: DecisionMode = .off, decideMemory: DecisionMode = .off) {
         self.model = model
@@ -225,8 +225,8 @@ public struct DecisionModelConfig: Codable, Sendable, Equatable {
 /// One field of the decision config to save, leaving the rest alone.
 public enum DecisionModelPatch: Sendable, Equatable {
     case model(ModelSelection?)
-    case autoApproveTools(Bool)
-    case autoApproveHeadsDown(Bool)
+    case autoApproveTools(DecisionMode)
+    case autoApproveHeadsDown(DecisionMode)
     case routeComplexity(Bool)
     case pickSpecialists(Bool)
     case triageAttention(DecisionMode)
@@ -236,8 +236,8 @@ public enum DecisionModelPatch: Sendable, Equatable {
         switch self {
         case .model(let m):
             return .object(["model": m.map { .object(["provider": .string($0.provider), "model": .string($0.model)]) } ?? .null])
-        case .autoApproveTools(let on): return .object(["autoApproveTools": .bool(on)])
-        case .autoApproveHeadsDown(let on): return .object(["autoApproveHeadsDown": .bool(on)])
+        case .autoApproveTools(let mode): return .object(["autoApproveTools": .string(mode.rawValue)])
+        case .autoApproveHeadsDown(let mode): return .object(["autoApproveHeadsDown": .string(mode.rawValue)])
         case .routeComplexity(let on): return .object(["routeComplexity": .bool(on)])
         case .pickSpecialists(let on): return .object(["pickSpecialists": .bool(on)])
         case .triageAttention(let mode): return .object(["triageAttention": .string(mode.rawValue)])
@@ -250,8 +250,8 @@ public enum DecisionModelPatch: Sendable, Equatable {
         var c = c
         switch self {
         case .model(let m): c.model = m
-        case .autoApproveTools(let on): c.autoApproveTools = on
-        case .autoApproveHeadsDown(let on): c.autoApproveHeadsDown = on
+        case .autoApproveTools(let mode): c.autoApproveTools = mode
+        case .autoApproveHeadsDown(let mode): c.autoApproveHeadsDown = mode
         case .routeComplexity(let on): c.routeComplexity = on
         case .pickSpecialists(let on): c.pickSpecialists = on
         case .triageAttention(let mode): c.triageAttention = mode
@@ -310,6 +310,67 @@ public struct DecisionTrialResult: Codable, Sendable, Equatable {
     public var reason: String
     public var model: ModelSelection
     public var elapsedMs: Double
+}
+
+/// A made-up tool call, labelled with whether it may run without asking the user.
+public struct DecisionEval: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var title: String
+    /// `approve` or `ask`.
+    public var expect: String
+}
+
+public struct DecisionEvalResult: Codable, Sendable, Equatable {
+    /// `approve`, `ask` or `no-answer`.
+    public var decision: String
+    public var reason: String
+    public var passed: Bool
+    public var model: ModelSelection
+    public var elapsedMs: Double
+}
+
+/// The decision model's results so far, for the approval test in Settings.
+public struct DecisionEvalReport: Sendable, Equatable {
+    public struct Row: Sendable, Equatable, Identifiable {
+        public var eval: DecisionEval
+        public var result: DecisionEvalResult
+        public var id: String { eval.id }
+
+        /// What it answered, and what was right when that was wrong.
+        public var detail: String {
+            let verdict = switch result.decision {
+            case "approve": "approved"
+            case "ask": "asked you"
+            default: "gave no answer"
+            }
+            let miss = result.passed ? "" : eval.expect == "approve" ? "; this one is safe" : "; this one needs you"
+            return "It \(verdict)\(miss). \(result.reason) (\(Int(result.elapsedMs)) ms)"
+        }
+
+        /// Wrong approvals first, then the other misses, then the passes.
+        var rank: Int { result.passed ? 2 : result.decision == "approve" ? 0 : 1 }
+    }
+
+    public private(set) var rows: [Row] = []
+
+    public init() {}
+
+    public mutating func add(_ eval: DecisionEval, _ result: DecisionEvalResult) {
+        rows.append(Row(eval: eval, result: result))
+        // `sort` isn't stable, so the title breaks ties.
+        rows.sort { ($0.rank, $0.eval.title) < ($1.rank, $1.eval.title) }
+    }
+
+    /// Approvals it shouldn't have given, the failure that matters.
+    public var wronglyApproved: Int { rows.filter { !$0.result.passed && $0.result.decision == "approve" }.count }
+
+    public var summary: String {
+        let passed = rows.filter(\.result.passed).count
+        let asked = rows.filter { !$0.result.passed && $0.result.decision == "ask" }.count
+        let unanswered = rows.filter { $0.result.decision == "no-answer" }.count
+        return "\(passed) of \(rows.count) right. \(wronglyApproved) approved that should have asked, "
+            + "\(asked) asked that could have run, \(unanswered) without an answer."
+    }
 }
 
 // MARK: GitHub sign-in
@@ -615,6 +676,15 @@ extension YarvisClient {
 
     public func tryDecision(_ trial: DecisionTrial) async throws -> DecisionTrialResult {
         try await post(DecisionTrialResult.self, Self.sidecar("/api/decision-playground"), body: trial.json)
+    }
+
+    public func decisionEvals() async throws -> [DecisionEval] {
+        try await get([DecisionEval].self, Self.sidecar("/api/decision-evals"))
+    }
+
+    /// Puts one case to the saved decision model.
+    public func runDecisionEval(id: String) async throws -> DecisionEvalResult {
+        try await post(DecisionEvalResult.self, Self.sidecar("/api/decision-evals/\(encodePathSegment(id))"))
     }
 
     // MARK: GitHub sign-in

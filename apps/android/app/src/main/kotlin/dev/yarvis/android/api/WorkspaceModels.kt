@@ -16,6 +16,8 @@ data class Repo(
     val repo: String,
     val cloneUrl: String = "",
     val defaultBranch: String? = null,
+    /** Factory PRs are approved only with a security key's signature. */
+    val requireSignedApproval: Boolean = false,
 ) {
     /** `owner/repo`, as the repo checklist shows it. */
     val fullName: String get() = "$owner/$repo"

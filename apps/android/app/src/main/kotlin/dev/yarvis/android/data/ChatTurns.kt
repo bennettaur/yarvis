@@ -3,6 +3,7 @@ package dev.yarvis.android.data
 import dev.yarvis.android.api.ChatApi
 import dev.yarvis.android.api.ChatEvent
 import dev.yarvis.android.api.ChatRequest
+import dev.yarvis.android.api.DecisionReview
 import dev.yarvis.android.api.ToolActivity
 import dev.yarvis.android.api.TurnSource
 import kotlinx.coroutines.CancellationException
@@ -26,6 +27,7 @@ data class PendingApproval(
     val server: String,
     val args: JsonElement?,
     val reason: String?,
+    val decisionReview: DecisionReview? = null,
 )
 
 /**
@@ -190,7 +192,10 @@ class ChatTurns(
             if (callId == null || approvals.any { it.id == callId }) {
                 this
             } else {
-                copy(approvals = approvals + PendingApproval(callId, event.name ?: callId, event.server.orEmpty(), event.args, event.reason))
+                copy(
+                    approvals = approvals +
+                        PendingApproval(callId, event.name ?: callId, event.server.orEmpty(), event.args, event.reason, event.decisionReview),
+                )
             }
         }
         else -> this

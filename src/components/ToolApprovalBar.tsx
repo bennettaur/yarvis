@@ -4,6 +4,7 @@ import type { PendingApproval } from "../lib/chat";
 import { effectiveRisk } from "../lib/mcp";
 import { AUTO_OPEN_ARMING_MS } from "../lib/useArmed";
 import { usePromptTool } from "../lib/usePromptTool";
+import DecisionReviewNote from "./DecisionReviewNote";
 import PromptToolTags from "./PromptToolTags";
 import { Button } from "./ui/button";
 
@@ -221,6 +222,7 @@ export default function ToolApprovalBar({
           {current.reason}
         </p>
       )}
+      <DecisionReviewNote review={current.decisionReview} />
       {showArgs && (
         <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md bg-zinc-950/70 p-2 text-xs text-zinc-400">
           {JSON.stringify(current.args, null, 2)}

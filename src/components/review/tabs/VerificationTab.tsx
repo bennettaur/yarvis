@@ -19,6 +19,7 @@ import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
 import type { MutationRun, MutationTestingState } from "../../../lib/reviewWorkspaces/mutation";
 import { prWebUrl } from "../../../lib/reviewWorkspaces/open";
 import {
+  claimCounts,
   type ItemTarget,
   mutationTarget,
   reviewPage,
@@ -167,14 +168,20 @@ export function resultVerdict(
     case "claims": {
       const { claims } = report;
       if (!claims) return null;
-      const { items, gaps } = claims;
+      const { items, gaps, unclaimed } = claims;
       const verified = items.filter((c) => c.status === "verified").length;
       const anyUnmet = items.some((c) => c.status === "missing" || c.status === "contradicted");
       const needsAttention = items.some((c) => c.status === "partial") || gaps.length > 0;
-      const tone: Tone = anyUnmet ? "bad" : needsAttention ? "warn" : "good";
-      if (items.length > 0) return { text: `${verified} of ${items.length} verified`, tone };
-      if (gaps.length > 0) return { text: plural(gaps.length, "gap", "gaps"), tone };
-      return { text: "No claims", tone: "muted" };
+      // Only a test behind every claim, and nothing else going on, is a clean result.
+      const clean = !unclaimed?.length && items.every((c) => !c.support || c.support === "tested");
+      const tone: Tone = anyUnmet ? "bad" : needsAttention ? "warn" : clean ? "good" : "muted";
+      const uncovered = unclaimed?.length ? `, ${unclaimed.length} not covered by a claim` : "";
+      if (items.length > 0) {
+        const counts = unclaimed ? claimCounts(items) : `${verified} of ${items.length} verified`;
+        return { text: counts + uncovered, tone };
+      }
+      if (gaps.length > 0) return { text: plural(gaps.length, "gap", "gaps") + uncovered, tone };
+      return { text: `No claims${uncovered}`, tone: "muted" };
     }
     case "flow":
       if (!report.flow) return null;

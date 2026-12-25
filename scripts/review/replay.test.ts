@@ -68,6 +68,31 @@ describe("factsOf", () => {
     expect(facts.wordsFolded).toBeGreaterThan(0);
   });
 
+  it("counts old claims and the claim ledger alike, and what no claim covers on its own", () => {
+    const gap = finding("Retry isn't finished", "medium");
+    const claim = { claim: "Retries", source: "title", evidence: "Not on 500" };
+    const claims = (ledger: object, items: object[]) =>
+      side([], {
+        items: [item("claims")],
+        report: { claims: { items, gaps: [gap], ...ledger } } as unknown as VerificationReport,
+      });
+    const old = claims({}, [{ ...claim, status: "contradicted" }]);
+    const ledger = claims({ unclaimed: [{ behaviour: "Logs every retry", path: "src/a.ts" }] }, [
+      { ...claim, status: "contradicted", support: "argued" },
+    ]);
+    const [before, after] = [factsOf(old, pr({})), factsOf(ledger, pr({}))];
+    expect(before.severities).toEqual({ high: 1, medium: 1, low: 0 });
+    expect(after.severities).toEqual(before.severities);
+    expect(after.verdicts).toEqual(before.verdicts);
+    expect([before.unclaimed, after.unclaimed]).toEqual([null, 1]);
+    expect(after.wordsFolded).toBe(before.wordsFolded + 3);
+
+    const both = pr({ sides: [old, ledger] });
+    const text = compareText({ labels: ["before", "after"], prs: [both, both] });
+    expect(text).toMatch(/Not covered by a claim +- +1$/m);
+    expect(text.slice(text.indexOf("All 2 PRs"))).toMatch(/Not covered by a claim +- +2$/m);
+  });
+
   it("splits known problems into those agreed with and those rejected", () => {
     const known = [true, true, false].map((agreed, i) => ({
       title: `Problem ${i}`,

@@ -103,6 +103,7 @@ private fun CardContent(content: QuestionCardContent, links: WorkspaceLinks) {
     }
     content.call?.let { Note(it) }
     content.arguments?.let { ArgumentsBlock(it) }
+    content.decision?.let { Note(it) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

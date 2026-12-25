@@ -2339,6 +2339,23 @@ mod auto_approval {
     }
 
     #[tokio::test]
+    async fn only_shows_the_verdict_when_the_user_said_nothing_this_run() {
+        let api = configured(base_config()).await;
+        let tool = approved_tool(&api).await;
+        let run = run(&api, None).await;
+        let approves = FakeDeps::new(true);
+        assert!(!calls_tool(&api, &run, &tool, &approves).await);
+        assert_eq!(approves.calls(), [tool.as_str()]);
+        let shown: String = sqlx::query_scalar(
+            "SELECT decision_review->>'decision' FROM heads_down_questions WHERE status = 'open'",
+        )
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+        assert_eq!(shown, "approve");
+    }
+
+    #[tokio::test]
     async fn never_leans_on_a_comment_even_once_it_is_cleared() {
         let api = configured(base_config()).await;
         let db = api.db();

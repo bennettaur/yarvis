@@ -86,7 +86,7 @@ class YarvisClient(
     /** For speech calls, which are slow and shouldn't hold up an approval's answer. */
     voiceHttp: OkHttpClient = http,
     private val codePrompt: CodePrompt,
-) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, HeadsDownApi, VoiceApi {
+) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, HeadsDownApi, VoiceApi, FactoryApi, ShapingApi {
     private val rest = Rest(baseUrl, http, token)
     private val speech = Rest(baseUrl, voiceHttp, token)
 
@@ -509,6 +509,82 @@ class YarvisClient(
         rest.post("$SIDECAR/artifacts/delete", ArtifactIds(ids), ArtifactIds.serializer(), Unit.serializer())
     }
 
+    // ---- factory ----
+
+    override suspend fun factoryRuns(): List<FactoryRun> = rest.get("$FACTORY/runs", FactoryRunList.serializer()).runs
+
+    override suspend fun factoryRun(id: String): FactoryRunDetail = rest.get(factoryRunPath(id), FactoryRunDetail.serializer())
+
+    override suspend fun enqueueFactoryRun(new: NewFactoryRun) {
+        rest.post("$FACTORY/runs", new, NewFactoryRun.serializer(), Unit.serializer())
+    }
+
+    override suspend fun cancelFactoryRun(id: String) {
+        rest.postEmpty("${factoryRunPath(id)}/cancel")
+    }
+
+    override suspend fun retryFactoryTicket(runId: String, ticketId: String) {
+        rest.postEmpty("${factoryRunPath(runId)}/tickets/${encode(ticketId)}/retry")
+    }
+
+    override suspend fun moveFactoryRun(id: String, up: Boolean) {
+        rest.post("${factoryRunPath(id)}/move", FactoryMove(if (up) "up" else "down"), FactoryMove.serializer(), Unit.serializer())
+    }
+
+    override suspend fun setFactoryRunPaused(id: String, paused: Boolean) {
+        rest.postEmpty("${factoryRunPath(id)}/${if (paused) "pause" else "resume"}")
+    }
+
+    override suspend fun tellFactoryRun(id: String, text: String): Boolean = rest.post(
+        "${factoryRunPath(id)}/notes",
+        FactoryNoteText(text),
+        FactoryNoteText.serializer(),
+        FactoryNoteSent.serializer(),
+    ).delivered
+
+    override suspend fun factoryRequests(): List<FactoryRequest> =
+        rest.get("$FACTORY/requests", FactoryRequestList.serializer()).requests
+
+    override suspend fun answerFactoryRequest(id: String, answer: FactoryAnswer) {
+        withFreshAuth {
+            rest.post("$FACTORY/requests/${encode(id)}/answer", answer, FactoryAnswer.serializer(), Unit.serializer())
+        }
+    }
+
+    override suspend fun factoryConfig(): FactoryConfig = rest.get("$FACTORY/config", FactoryConfig.serializer())
+
+    override suspend fun saveFactoryConfig(config: FactoryConfig): FactoryConfig =
+        rest.put("$FACTORY/config", config, FactoryConfig.serializer(), FactoryConfig.serializer())
+
+    override suspend fun factorySettings(): FactorySettings = core("get_settings", FactorySettings.serializer())
+
+    override suspend fun factoryFeedSkips(): List<FactoryFeedSkip> =
+        rest.get("$FACTORY/feed-skips", FactoryFeedSkipList.serializer()).skips
+
+    override suspend fun shapingRuns(): List<ShapingRun> = rest.get(SHAPING, ShapingRunList.serializer()).runs
+
+    override suspend fun startShapingRun(new: NewShapingRun): ShapingRun =
+        rest.post(SHAPING, new, NewShapingRun.serializer(), ShapingStarted.serializer()).run
+
+    override suspend fun shapingRun(id: String): ShapingDetail = rest.get(shapingPath(id), ShapingDetail.serializer())
+
+    override suspend fun saveShapingDoc(id: String, content: String, hash: String): String =
+        rest.put("${shapingPath(id)}/doc", ShapingDocSave(content, hash), ShapingDocSave.serializer(), ShapingDocSaved.serializer()).hash
+
+    override suspend fun finishShapingRun(id: String) {
+        rest.postEmpty("${shapingPath(id)}/finish")
+    }
+
+    override suspend fun shapingPlan(id: String): PlanReview = rest.get("${shapingPath(id)}/plan", PlanReview.serializer())
+
+    override suspend fun acceptShapingPlan(id: String, plan: AcceptedPlan) {
+        withFreshAuth { rest.post("${shapingPath(id)}/accept", plan, AcceptedPlan.serializer(), Unit.serializer()) }
+    }
+
+    private fun shapingPath(id: String) = "$SHAPING/${encode(id)}"
+
+    private fun factoryRunPath(id: String) = "$FACTORY/runs/${encode(id)}"
+
     // ---- voice ----
 
     override suspend fun voiceConfig(): VoiceConfig = rest.get("$SIDECAR/voice/config", VoiceConfig.serializer())
@@ -575,6 +651,8 @@ class YarvisClient(
     private companion object {
         const val SIDECAR = "api/sidecar/api"
         const val HEADS_DOWN = "$SIDECAR/heads-down"
+        const val FACTORY = "$SIDECAR/factory"
+        const val SHAPING = "$FACTORY/shaping"
         const val MAX_CODE_ATTEMPTS = 3
         val WAV = "audio/wav".toMediaType()
 

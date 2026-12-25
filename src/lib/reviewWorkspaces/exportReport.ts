@@ -20,6 +20,7 @@ import {
   asMitigation,
   CHECK_LABEL,
   type ChecklistItem,
+  claimsLabel,
   commandsWithoutResult,
   coverageKnown,
   type EvidenceItem,
@@ -28,6 +29,7 @@ import {
   OPINION_LABEL,
   secondOpinionSummary,
   THEME_RISK_LABEL,
+  unclaimedLabel,
   VERIFICATION_CHECKS,
   type VerificationApproach,
   type VerificationChangeMap,
@@ -234,18 +236,31 @@ function claimsSection(claims: VerificationClaims | undefined): string | null {
     const see = findingListLabel(c.coveredBy);
     const seeSuffix = see ? ` (see ${see})` : "";
     return entry(
-      `[${c.status}] ${c.claim}`,
+      `[${c.support ? `${c.status}, ${c.support}` : c.status}] ${c.claim}`,
       ` (from ${oneLine(c.source)})${locationSuffix(c.path, c.line)}${seeSuffix}`,
-      [c.evidence],
+      [
+        c.evidence,
+        c.test ? `Test:${locationSuffix(c.test.path, c.test.line)}` : null,
+        ...(c.behaviours ?? []).map(
+          (b) => `Covers: ${oneLine(b.behaviour)}${locationSuffix(b.path, b.line)}`,
+        ),
+      ],
     );
   });
-  const parts = ["## Claims", items.length > 0 ? items.join("\n") : "No claims."];
+  const parts = [`## ${claimsLabel(claims)}`, items.length > 0 ? items.join("\n") : "No claims."];
   if (claims.gaps.length > 0) parts.push(`### Unfinished work\n\n${findingList(claims.gaps)}`);
+  if (claims.unclaimed?.length) {
+    const unclaimed = claims.unclaimed.map((u) =>
+      entry(`${u.minor ? "[minor] " : ""}${u.behaviour}`, locationSuffix(u.path, u.line), []),
+    );
+    parts.push(`### ${unclaimedLabel(claims)}\n\n${unclaimed.join("\n")}`);
+  }
   if (claims.tickets?.length) {
     const tickets = claims.tickets.map((t) => `${oneLine(t.key)} (${oneLine(t.title)})`);
     parts.push(`Tickets read: ${tickets.join(", ")}`);
   }
-  if (claims.ticketNotes?.length) parts.push(bullets(claims.ticketNotes));
+  const notes = [...(claims.ticketNotes ?? []), ...(claims.blindNotes ?? [])];
+  if (notes.length > 0) parts.push(bullets(notes));
   return parts.join("\n\n");
 }
 

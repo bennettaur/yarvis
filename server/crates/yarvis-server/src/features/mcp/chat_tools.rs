@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -48,6 +48,9 @@ pub struct ApprovalRequest {
     pub content_hash: Option<String>,
     /// The conversation as the step that made the call sent it.
     pub messages: Arc<Vec<Message>>,
+    /// The decision model's verdict, for the surface to show with the prompt.
+    /// `None` when it wasn't asked.
+    pub decision_review: Option<ToolReviewOutcome>,
 }
 
 /// What the surface did with the request. `denied_message`, when set, is
@@ -84,8 +87,7 @@ impl ApprovalHooks {
     }
 }
 
-/// A call for auto mode's decision model. It can only approve: false falls
-/// through to asking the user.
+/// A call for the decision model to judge.
 #[derive(Clone)]
 pub struct ReviewCall {
     pub id: String,
@@ -95,8 +97,68 @@ pub struct ReviewCall {
     pub messages: Arc<Vec<Message>>,
 }
 
-pub type ToolCallReviewer =
-    Arc<dyn Fn(ReviewCall, CancellationToken) -> BoxFuture<'static, bool> + Send + Sync>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewDecision {
+    Approve,
+    /// The user should decide.
+    Ask,
+    /// The review failed, or the call couldn't be shown to the model whole.
+    NoAnswer,
+}
+
+/// A review's outcome, with the model's reason, or why it gave no answer. The
+/// reason is one bounded line, since it is stored and shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolReviewOutcome {
+    pub decision: ReviewDecision,
+    pub reason: String,
+}
+
+impl ToolReviewOutcome {
+    pub fn approves(&self) -> bool {
+        self.decision == ReviewDecision::Approve
+    }
+
+    /// The review couldn't be made.
+    pub fn failed() -> Self {
+        Self {
+            decision: ReviewDecision::NoAnswer,
+            reason: "the review failed".into(),
+        }
+    }
+}
+
+type ReviewFn = Arc<
+    dyn Fn(ReviewCall, CancellationToken) -> BoxFuture<'static, ToolReviewOutcome> + Send + Sync,
+>;
+
+/// Asks the decision model about each call before the user is. Its verdict is
+/// always shown with the prompt; whether an approval also skips the prompt is
+/// `may_approve`'s say. Anything but an approval asks the user.
+#[derive(Clone)]
+pub struct ToolCallReviewer {
+    pub review: ReviewFn,
+    /// Checked once the review is back, since a call running beside it may
+    /// have read something untrusted meanwhile.
+    pub may_approve: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl ToolCallReviewer {
+    /// The same reviewer, whose approval counts only while `condition` holds too.
+    fn only_while(&self, condition: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        let may_approve = self.may_approve.clone();
+        Self {
+            review: self.review.clone(),
+            may_approve: Arc::new(move || may_approve() && condition()),
+        }
+    }
+
+    /// The same reviewer, whose verdict is only shown.
+    fn advisory(&self) -> Self {
+        self.only_while(|| false)
+    }
+}
 
 /// Decides per call whether the user must be asked.
 pub type NeedsApproval = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
@@ -144,21 +206,20 @@ impl ApprovalTool {
             return Ok(json!({ "needsApproval": true, "message": CANT_ASK_MESSAGE }));
         };
         let description = inner_spec.description.clone();
-        let auto_approved = match &self.reviewer {
+        let (decision_review, auto_approved) = match &self.reviewer {
             Some(reviewer) => {
-                reviewer(
-                    ReviewCall {
-                        id: self.id.clone(),
-                        description: description.clone(),
-                        args: args.clone(),
-                        reason: reason.clone(),
-                        messages: context.messages.clone(),
-                    },
-                    context.cancel.clone(),
-                )
-                .await
+                let call = ReviewCall {
+                    id: self.id.clone(),
+                    description: description.clone(),
+                    args: args.clone(),
+                    reason: reason.clone(),
+                    messages: context.messages.clone(),
+                };
+                let outcome = (reviewer.review)(call, context.cancel.clone()).await;
+                let approved = outcome.approves() && (reviewer.may_approve)();
+                (Some(outcome), approved)
             }
-            None => false,
+            None => (None, false),
         };
         // A review takes long enough for the user to stop the turn meanwhile. A
         // stopped turn neither runs the call nor raises a prompt nobody can answer.
@@ -176,6 +237,7 @@ impl ApprovalTool {
             description,
             content_hash: None,
             messages: context.messages.clone(),
+            decision_review,
         })
         .await;
         let approved = self
@@ -212,8 +274,8 @@ impl Tool for ApprovalTool {
 /// timeout or a stopped turn returns a `{ denied: true, message }` result the
 /// model reads, not an error.
 ///
-/// A `reviewer` (auto mode) is asked first and can only approve: anything
-/// short of its yes still asks the user.
+/// A `reviewer` is asked first. It can only approve, and only where its
+/// `may_approve` allows: anything else asks the user, with its verdict shown.
 pub fn wrap_tool_with_approval(
     id: &str,
     tool: Arc<dyn Tool>,
@@ -378,7 +440,7 @@ pub trait McpToolSource: Send + Sync {
 pub enum StandingConsent {
     Honour,
     /// A spoken, scheduled-task or side-panel turn, or a heads-down pass:
-    /// every MCP call asks, and auto mode's reviewer isn't asked either.
+    /// every MCP call asks, whatever auto mode's reviewer says.
     Ignore,
     /// Honoured until the turn reads third-party content, checked per call.
     UntilUntrustedRead,
@@ -545,24 +607,19 @@ fn builtin_gate(name: &str, confirm: &Confirm, options: &ToolsetOptions) -> Buil
     }
 }
 
-/// The reviewer, or none where it must not be asked: while standing consent
-/// is ignored, and from the point a conditional consent stops applying.
-fn reviewer_for_turn(options: &ToolsetOptions) -> Option<ToolCallReviewer> {
-    let reviewer = options.reviewer.clone()?;
-    match options.standing_consent {
-        StandingConsent::Ignore => None,
-        StandingConsent::Honour => Some(reviewer),
+/// The reviewer for MCP tools. It may approve only where standing consent
+/// would count: never while that is ignored, and not once a conditional
+/// consent has stopped applying.
+fn mcp_reviewer(options: &ToolsetOptions) -> Option<ToolCallReviewer> {
+    let reviewer = options.reviewer.as_ref()?;
+    Some(match options.standing_consent {
+        StandingConsent::Ignore => reviewer.advisory(),
+        StandingConsent::Honour => reviewer.clone(),
         StandingConsent::UntilUntrustedRead => {
             let reads = options.reads.clone();
-            Some(Arc::new(move |call, cancel| {
-                if reads.any() {
-                    Box::pin(async { false })
-                } else {
-                    reviewer(call, cancel)
-                }
-            }))
+            reviewer.only_while(move || !reads.any())
         }
-    }
+    })
 }
 
 /// The sync half of assembly, over a registry already read.
@@ -605,8 +662,9 @@ fn build_toolset(
     // only when there is a channel to ask on. With none, it is dropped:
     // silently running it is the one thing that must not happen. A
     // conditionally confirmed one stays, and only its calls that need asking
-    // are refused. Built-ins never get the reviewer: the ones that ask are the
-    // ones whose answer has to come from the user.
+    // are refused. The reviewer's verdict on a built-in is only shown: the ones
+    // that ask are the ones whose answer has to come from the user.
+    let builtin_reviewer = options.reviewer.as_ref().map(ToolCallReviewer::advisory);
     let builtins = options
         .families
         .iter()
@@ -627,9 +685,13 @@ fn build_toolset(
         }
         let wrapped = match builtin_gate(&name, &confirm, &options) {
             BuiltinGate::Always => match &options.approval {
-                Some(hooks) => {
-                    wrap_tool_with_approval(&name, tool, hooks.clone(), None, approvals.clone())
-                }
+                Some(hooks) => wrap_tool_with_approval(
+                    &name,
+                    tool,
+                    hooks.clone(),
+                    builtin_reviewer.clone(),
+                    approvals.clone(),
+                ),
                 None => continue,
             },
             BuiltinGate::When(condition) => wrap_tool_with_conditional_approval(
@@ -637,7 +699,7 @@ fn build_toolset(
                 tool,
                 options.approval.clone(),
                 condition,
-                None,
+                builtin_reviewer.clone(),
                 approvals.clone(),
             ),
             BuiltinGate::Plain => tool,
@@ -654,7 +716,7 @@ fn build_toolset(
     // asked, so the whole block needs an approval channel.
     let mut registry_id_by_key: HashMap<String, String> = HashMap::new();
     if let Some(hooks) = &options.approval {
-        let reviewer = reviewer_for_turn(&options);
+        let reviewer = mcp_reviewer(&options);
         let mut collided: HashSet<String> = HashSet::new();
         let mut mcp_tools: HashMap<String, Arc<dyn Tool>> = HashMap::new();
         let mut order: Vec<String> = Vec::new();

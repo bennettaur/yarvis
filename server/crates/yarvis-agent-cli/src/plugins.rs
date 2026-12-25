@@ -52,10 +52,15 @@ pub fn with_inputs_and_trust(agent: &str, shared: &str, marker: &str) -> Result<
 }
 
 /// The review agents that take the shared section, by file name.
-const REVIEW_AGENTS: [(&str, &str); 19] = [
+const REVIEW_AGENTS: [(&str, &str); 21] = [
     ("change-summary", review_file!("agents/change-summary.md")),
     ("risk-reviewer", review_file!("agents/risk-reviewer.md")),
     ("change-mapper", review_file!("agents/change-mapper.md")),
+    ("claims-lister", review_file!("agents/claims-lister.md")),
+    (
+        "behaviour-reader",
+        review_file!("agents/behaviour-reader.md"),
+    ),
     ("claims-verifier", review_file!("agents/claims-verifier.md")),
     ("intent-reviewer", review_file!("agents/intent-reviewer.md")),
     (
@@ -278,9 +283,11 @@ mod tests {
     use super::*;
 
     /// The review agents whose output becomes a section of the review.
-    const SECTION_AGENTS: [&str; 19] = [
+    const SECTION_AGENTS: [&str; 21] = [
         "yarvis-review:change-summary",
         "yarvis-review:change-mapper",
+        "yarvis-review:claims-lister",
+        "yarvis-review:behaviour-reader",
         "yarvis-review:claims-verifier",
         "yarvis-review:risk-reviewer",
         "yarvis-review:intent-reviewer",
@@ -358,7 +365,7 @@ mod tests {
             .iter()
             .filter(|p| p.starts_with("agents/"))
             .count();
-        assert_eq!(agents, 20);
+        assert_eq!(agents, 22);
         for path in &source_files {
             let shipped = read(&copy.dir.join(path));
             let original = read(&source.join(path));

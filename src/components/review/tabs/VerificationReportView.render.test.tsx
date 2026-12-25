@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import type { FeedbackInput } from "../../../lib/reviewWorkspaces/feedback";
 import type { VerificationReport } from "../../../lib/reviewWorkspaces/verification";
 import { mountForInteraction, renderToHtml, textOf, waitFor } from "../../../test/render";
 import { resetReviewApi, stubReviewApi } from "../../../test/reviewWorkspacesApi";
@@ -1723,6 +1724,91 @@ describe("the change map and claims", () => {
       expect.objectContaining({ title: "Invalidates on write", section: "Claims: missing" }),
     );
     unmount();
+  });
+
+  it("folds the ledger behind counts, with its own row for what the PR doesn't mention", async () => {
+    const saved: FeedbackInput[] = [];
+    const { host, unmount } = await mountForInteraction(
+      reportView({
+        report: {
+          mustRead: [],
+          claims: {
+            items: [
+              {
+                claim: "Caches user lookups",
+                source: "title",
+                status: "verified",
+                support: "tested",
+                evidence: "e",
+                path: "src/cache.ts",
+                line: 12,
+                test: { path: "src/cache.test.ts", line: 7 },
+                behaviours: [{ behaviour: "Keeps users for an hour", path: "src/ttl.ts", line: 4 }],
+              },
+              {
+                claim: "Is fast",
+                source: "title",
+                status: "unverifiable",
+                support: "unverified",
+                evidence: "e",
+              },
+            ],
+            gaps: [],
+            unclaimed: [
+              { behaviour: "Drops the audit log", path: "src/audit.ts", line: 3 },
+              { behaviour: "Renames a log line", path: "src/cache.ts", line: 9, minor: true },
+            ],
+            blindNotes: ["The blind reader didn't finish reading src/big.ts."],
+          },
+        },
+        onOpen: { open: () => {}, canOpen: () => true },
+        actions: {
+          feedback: {
+            runFor: () => "run-1",
+            get: () => undefined,
+            save: async (input) => {
+              saved.push(input);
+            },
+          },
+        },
+      }),
+    );
+    try {
+      const folds = [...host.querySelectorAll("details")];
+      const fold = (name: string) =>
+        folds.find((f) => f.querySelector("summary")?.textContent?.startsWith(name));
+      const summary = (name: string) => fold(name)?.querySelector("summary")?.textContent;
+      expect(summary("Claim ledger")).toBe("Claim ledger (1 tested, 1 unverified)");
+      const ledger = fold("Claim ledger")?.textContent;
+      expect(ledger).toContain("Replaces Claims.");
+      expect(ledger).toContain("Unverified: the code can't show it");
+      expect(ledger).toContain("Covers: Keeps users for an hour");
+      expect(ledger).toContain("src/ttl.ts:4");
+      expect(fold("Claim ledger")?.textContent).toContain("src/cache.test.ts:7");
+      expect(summary("Not in the description")).toBe("Not in the description (2)");
+      expect(summary("Minor")).toBe("Minor (1)");
+      expect(fold("Minor")?.textContent).toContain("Renames a log line");
+      expect(fold("Minor")?.textContent).not.toContain("Drops the audit log");
+      expect(host.textContent?.split("Renames a log line")).toHaveLength(2);
+      const needs = host.querySelector('section[aria-label="Needs an answer"]');
+      expect(needs?.textContent ?? "").not.toContain("Drops the audit log");
+      expect(host.textContent).toContain("didn't finish reading src/big.ts");
+
+      const item = [...host.querySelectorAll("li")].find((li) =>
+        li.textContent?.startsWith("Drops the audit log"),
+      );
+      [...(item?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Agree")?.click();
+      await waitFor(() => saved.length === 1, "the feedback to save");
+      expect(saved[0]).toMatchObject({
+        runId: "run-1",
+        section: "claims",
+        kind: "unclaimed",
+        verdict: "accepted",
+        item: { title: "Drops the audit log", path: "src/audit.ts", line: 3 },
+      });
+    } finally {
+      unmount();
+    }
   });
 
   it("shows each claim's verdict, what it was checked against, and the unfinished work", async () => {

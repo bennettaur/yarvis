@@ -1066,6 +1066,43 @@ describe("resultVerdict", () => {
         },
         { text: "1 of 1 verified", tone: "warn" },
       ],
+      ...(
+        [
+          [["tested", "tested"], [], { text: "2 tested", tone: "good" }],
+          // Nothing was run or tested, so it isn't a clean result.
+          [["tested", "argued"], [], { text: "1 tested, 1 argued", tone: "muted" }],
+          [
+            ["tested"],
+            [{ behaviour: "b", path: "a.ts" }],
+            { text: "1 tested, 1 not covered by a claim", tone: "muted" },
+          ],
+          [
+            [],
+            [{ behaviour: "b", path: "a.ts" }],
+            { text: "No claims, 1 not covered by a claim", tone: "muted" },
+          ],
+        ] as const
+      ).map(
+        ([supports, unclaimed, chip]) =>
+          [
+            "claims",
+            {
+              ...base,
+              claims: {
+                items: supports.map((support) => ({
+                  claim: "a",
+                  source: "title",
+                  status: "verified" as const,
+                  support,
+                  evidence: "",
+                })),
+                gaps: [],
+                unclaimed: [...unclaimed],
+              },
+            },
+            chip,
+          ] as [ReportSection, VerificationReport, typeof chip],
+      ),
       [
         "claims",
         { ...base, claims: { items: [], gaps: [] } },

@@ -15,6 +15,7 @@ export type FeedbackKind =
   | "theme"
   | "claim"
   | "gap"
+  | "unclaimed"
   | "change"
   | "concern"
   | "finding"
