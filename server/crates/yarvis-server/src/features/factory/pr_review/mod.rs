@@ -30,7 +30,7 @@
 //! once; a second failure asks the user.
 
 mod floor;
-mod reviewer;
+pub(super) mod reviewer;
 pub(super) mod snapshot;
 
 use std::path::Path;
@@ -49,9 +49,9 @@ use yarvis_db::Timestamp;
 use self::reviewer::DIFF_FILE;
 pub use self::reviewer::{CriterionResult, Finding, FindingKind, PrVerdict, ReviewerAnswer};
 use self::reviewer::{DiffNote, EXPORT_DIR, answer_schema, fenced_findings, reviewer_prompt};
-use self::snapshot::forge_head;
 use super::app_identity::GithubIdentity;
 use super::engine::tick_soon;
+use super::forge::{forge_head, forge_name, is_azure};
 use super::notes::send_step_message;
 use super::protocol::{pr_fix_message, user_fix_message};
 use super::publish_scan::{HeldSecrets, scan, scan_diff};
@@ -71,6 +71,7 @@ use super::review_run::{
 };
 use super::ship::hand_off;
 use super::steps::{StepKind, StepStatus, start_step};
+use super::store::end_merged_in_review_in;
 use super::store::{
     FactoryRun, Stage, back_to_build, clear_request_bells, fail_ticket_in, get_ticket_run,
     lock_and_get_ticket_run, pass_pr_review_in, record_ticket_event,
@@ -269,15 +270,19 @@ async fn ring_head_unconfirmed(db: &PgPool, run: &FactoryRun, attempt_id: Uuid) 
     let rung = raise_attention(
         db,
         RaiseAttention {
-            body: Some(
-                "The factory couldn't confirm the PR's head with GitHub for an hour. It keeps retrying."
-                    .into(),
-            ),
+            body: Some(format!(
+                "The factory couldn't confirm the PR's head with {} for an hour. It keeps retrying.",
+                forge_name(run)
+            )),
             dedupe_key: Some(key),
             ..RaiseAttention::new(
                 AttentionCategory::Build,
                 RaisableKind::Message,
-                format!("Factory PR review waiting on GitHub: {}", ticket(run)),
+                format!(
+                    "Factory PR review waiting on {}: {}",
+                    forge_name(run),
+                    ticket(run)
+                ),
             )
         },
     )
@@ -493,6 +498,21 @@ async fn claim_attempt(
     claimed.map_err(|e| e.to_string())
 }
 
+/// Ends the ticket as merged, with its PR never reviewed.
+async fn end_merged(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
+    let db = pool(state).map_err(|e| e.to_string())?;
+    let end = async || -> sqlx::Result<Vec<Uuid>> {
+        let mut tx = db.begin().await?;
+        lock_and_get_ticket_run(&mut tx, ticket_id).await?;
+        let cancelled = end_merged_in_review_in(&mut tx, ticket_id).await?;
+        tx.commit().await?;
+        Ok(cancelled.unwrap_or_default())
+    };
+    let cancelled = end().await.map_err(|e| e.to_string())?;
+    clear_request_bells(db, &cancelled).await;
+    Ok(())
+}
+
 /// Starts the reviewer's Claude Code run for attempt `review_id`, and
 /// settles it when the run ends.
 async fn launch(
@@ -507,21 +527,22 @@ async fn launch(
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
     let pr_number = run.ticket.pr_number.ok_or("the run has no PR")?;
-    type Row = (String, String, String, String, bool);
-    let (worktree, clone, target_branch, remote_url, code_in_container): Row = sqlx::query_as(
-        "SELECT wr.worktree_path, r.primary_clone_path, wr.base_branch, r.clone_url,
-                    w.code_in_container
+    type Row = (String, String, String, String, bool, Vec<String>);
+    let (worktree, clone, target_branch, remote_url, code_in_container, protected_paths): Row =
+        sqlx::query_as(
+            "SELECT wr.worktree_path, r.primary_clone_path, wr.base_branch, r.clone_url,
+                    w.code_in_container, r.protected_paths
              FROM workspace_repos wr
              JOIN repos r ON r.id = wr.repo_id
              JOIN workspaces w ON w.id = wr.workspace_id
              WHERE wr.workspace_id = $1 AND wr.repo_id = $2 LIMIT 1",
-    )
-    .bind(workspace)
-    .bind(run.ticket.repo_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| e.to_string())?
-    .ok_or("the build workspace has no checkout")?;
+        )
+        .bind(workspace)
+        .bind(run.ticket.repo_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the build workspace has no checkout")?;
 
     // Kept until the run ends; a crash leaves it for the startup sweep.
     let context = tempfile::Builder::new()
@@ -529,11 +550,18 @@ async fn launch(
         .tempdir()
         .map_err(|e| format!("couldn't make the review's context folder: {e}"))?;
     let head = forge_head(state, &run, pr_number).await?;
+    // Azure DevOps can delete the branch with the merge, and has no other ref
+    // to read the PR's commit from.
+    if head.merged && is_azure(&remote_url) {
+        fail_attempt_row(state, Review::Pr, review_id, "merged before its review").await?;
+        return end_merged(state, ticket_id).await;
+    }
     let repo = snapshot::snapshot_repo(state, run.ticket.repo_id);
     let checkout = snapshot::Checkout {
         repo: &repo,
         remote_url: &remote_url,
         target_branch: &target_branch,
+        protected_paths: &protected_paths,
         clone: Path::new(&clone),
         worktree: Path::new(&worktree),
         code_in_container,
@@ -629,8 +657,8 @@ async fn launch(
 
 /// Why a person must look at a PR the builder pushed itself, when its title,
 /// body or diff carries a credential. On the user's identity the builder
-/// pushes and opens the PR, so this only detects: the credential is on
-/// GitHub already. An app run's PR was scanned before the engine published
+/// pushes and opens the PR, so this only detects: the credential is
+/// pushed already. An app run's PR was scanned before the engine published
 /// it.
 async fn secret_flag(
     state: &AppState,
@@ -650,9 +678,10 @@ async fn secret_flag(
         .or_else(|| scan_diff(&diff, &held));
     let found = finding.map(|f| {
         format!(
-            "The PR carries {}. It is on GitHub already: remove it from the branch's history \
+            "The PR carries {}. It is on {} already: remove it from the branch's history \
              and replace the credential if it's real.",
-            f.located()
+            f.located(),
+            forge_name(run)
         )
     });
     // The diff file stops at the reviewer's cap, so lines past it went

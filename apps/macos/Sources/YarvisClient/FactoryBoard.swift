@@ -28,23 +28,6 @@ public enum FactoryTone: Sendable, Equatable {
     case waiting, working, good, bad, over
 }
 
-/// A ship stream's stage, as the web's `SHIP_STAGE_LABEL`.
-public func shipStageLabel(_ stage: String) -> String {
-    switch stage {
-    case "ci": return "CI"
-    case "reviewer": return "Reviewer"
-    case "feedback": return "Review feedback"
-    case "staging_test": return "Staging test"
-    case "merge": return "Merge"
-    case "deploy": return "Deploy"
-    case "monitor_deploy": return "Watch deploy"
-    case "monitor_production": return "Watch production"
-    case "test_production": return "Production test"
-    case "done": return "Done"
-    default: return stage
-    }
-}
-
 extension FactoryRunStatus {
     public var label: String {
         switch self {

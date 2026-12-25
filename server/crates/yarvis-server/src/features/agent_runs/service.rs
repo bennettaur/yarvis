@@ -63,6 +63,9 @@ const MAX_ERROR_CHARS: usize = 2_000;
 /// Tries per fan-out part: the first, and one more after a failure.
 const PART_ATTEMPTS: usize = 2;
 
+/// Extra passes a [`FollowUp`] can ask of one part, however much is left after them.
+const FOLLOW_UP_PASSES: usize = 2;
+
 /// How long a finished run keeps its text events.
 const EVENT_TEXT_RETENTION_DAYS: i64 = 30;
 
@@ -71,6 +74,9 @@ const EVENT_TEXT_RETENTION_DAYS: i64 = 30;
 pub struct RunActivity {
     /// Every Read call, the run's subagents' included.
     pub reads: Vec<FileRead>,
+    /// The Read calls of a fan-out run's processes whose answers were kept. What
+    /// a process read before it failed says nothing about the answers in hand.
+    pub answered_reads: Vec<FileRead>,
     /// Each delegation's subagent type, by the delegation id a read carries.
     pub subagents: HashMap<String, String>,
 }
@@ -81,9 +87,9 @@ pub struct RunActivity {
 /// an error fails the run.
 pub type FinishOutput = Box<dyn FnOnce(Value, &RunActivity) -> Result<Value, String> + Send>;
 
-/// Puts a fan-out run's answers, in parts order, together into the run's.
-/// The second argument is true where that part failed twice and gave its
-/// fallback.
+/// Puts a fan-out run's answers, in parts order, together into the run's. A
+/// part's [`FollowUp`] answers come right after its own. The second argument
+/// is true where that part failed twice and gave its fallback.
 pub type Combine = Box<dyn FnOnce(Vec<Value>, Vec<bool>) -> Result<Value, String> + Send>;
 
 /// Work the server does on a succeeded fan-out run's answer before the run
@@ -92,6 +98,26 @@ pub type Combine = Box<dyn FnOnce(Vec<Value>, Vec<bool>) -> Result<Value, String
 /// part of the run. An error fails the run.
 pub type AfterAnswer =
     Box<dyn FnOnce(Value, CancellationToken) -> BoxFuture<'static, Result<Value, String>> + Send>;
+
+/// Asked after each of a part's answers, with the part's index, the extra
+/// passes it has had and the Reads behind the answers it has given: what to run next when the
+/// answer left work undone, or `None` when it's complete. The next pass runs
+/// on the same lane, and its answer reaches `combine` beside the part's own.
+pub type FollowUp = Arc<dyn Fn(usize, usize, &[FileRead]) -> Option<RunPart> + Send + Sync>;
+
+type Ask = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
+type Settle = Arc<dyn Fn(Value, Value) -> Value + Send + Sync>;
+
+/// Sends an answer that fits its shape back to its agent, once, when the
+/// caller finds something in it that doesn't hold up. It shares the part's one
+/// retry, so an answer that took a second try to fit isn't sent back again.
+#[derive(Clone)]
+pub struct Recheck {
+    /// What to add to the task for the second try, or `None` when the answer holds up.
+    pub ask: Ask,
+    /// The answer to keep, given the first and the second.
+    pub settle: Settle,
+}
 
 type Validate = Arc<dyn Fn(Value) -> Result<Value, String> + Send + Sync>;
 
@@ -208,6 +234,10 @@ pub struct FanOutRunOptions {
     /// as given, not the parsed one, so a schema that scores or cuts does so
     /// once, on the combined answer.
     pub part_schema: OutputSpec,
+    pub recheck: Option<Recheck>,
+    /// A pass it asks for that fails or runs out of time is dropped, and the
+    /// answers the part already gave stand.
+    pub follow_up: Option<FollowUp>,
     pub combine: Combine,
     /// The combined answer's shape; the run fails unless it fits.
     pub output: OutputSpec,
@@ -764,8 +794,10 @@ pub async fn start_claude_run(
             &emit,
         )
         .await;
+        let reads = parser.file_reads();
         let activity = RunActivity {
-            reads: parser.file_reads(),
+            answered_reads: reads.clone(),
+            reads,
             subagents: parser.subagents(),
         };
         let outcome = match ending_outcome(
@@ -866,10 +898,19 @@ struct FanOut {
     signal: CancellationToken,
     slots: Arc<Semaphore>,
     part_schema: OutputSpec,
+    recheck: Option<Recheck>,
+    follow_up: Option<FollowUp>,
     prepare: Prepare,
     reads: Mutex<Vec<FileRead>>,
+    answered_reads: Mutex<Vec<FileRead>>,
     subagents: Mutex<HashMap<String, String>>,
     costs: Mutex<Vec<f64>>,
+}
+
+/// How one part ended, and the answers its follow-up passes added.
+struct PartRun {
+    result: PartResult,
+    more: Vec<Value>,
 }
 
 impl FanOut {
@@ -881,15 +922,25 @@ impl FanOut {
         mutex.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The run's time left, short of `reserve`.
+    fn remaining(&self, reserve: Duration) -> Duration {
+        self.timeout
+            .saturating_sub(self.started_at.elapsed())
+            .saturating_sub(reserve)
+    }
+
+    /// One process of a part. It stops `reserve` before the run's deadline.
     async fn attempt(
         &self,
         part: &RunPart,
         index: usize,
         lane: &str,
+        reserve: Duration,
     ) -> Result<PartResult, String> {
         let permit = tokio::select! {
             permit = self.slots.clone().acquire_owned() => permit.ok(),
             _ = self.signal.cancelled() => None,
+            _ = tokio::time::sleep(self.remaining(reserve)), if !reserve.is_zero() => None,
         };
         let Some(permit) = permit else {
             return Ok(PartResult::Stopped);
@@ -905,8 +956,7 @@ impl FanOut {
             cleanup,
         } = prepared;
         let remaining = self
-            .timeout
-            .saturating_sub(self.started_at.elapsed())
+            .remaining(reserve)
             // At least a millisecond, so a run at its deadline still ends as timed out.
             .max(Duration::from_millis(1));
         let mut recorded = None;
@@ -944,14 +994,16 @@ impl FanOut {
         for event in parser.close_open_delegations() {
             emit(event);
         }
-        Self::lock(&self.reads).extend(parser.file_reads().into_iter().map(|mut read| {
-            if read.subagent_id.is_none() {
-                read.subagent_id = Some(lane.to_string());
-            }
-            read
-        }));
+        let mut reads = parser.file_reads();
+        for read in &mut reads {
+            read.subagent_id.get_or_insert_with(|| lane.to_string());
+        }
         Self::lock(&self.subagents).extend(parser.subagents());
         let (result, cost) = self.read_part_ending(ending, parser.estimated_cost_usd());
+        if matches!(result, PartResult::Answered(_)) {
+            Self::lock(&self.answered_reads).extend(reads.iter().cloned());
+        }
+        Self::lock(&self.reads).extend(reads);
         if let Some(cost) = cost {
             Self::lock(&self.costs).push(cost);
         }
@@ -995,7 +1047,108 @@ impl FanOut {
         }
     }
 
-    async fn run_part(&self, part: &RunPart, index: usize) -> PartResult {
+    /// The reads behind the answers `lane` has given.
+    fn lane_reads(&self, lane: &str) -> Vec<FileRead> {
+        Self::lock(&self.answered_reads)
+            .iter()
+            .filter(|r| r.subagent_id.as_deref() == Some(lane))
+            .cloned()
+            .collect()
+    }
+
+    fn set_lane_reads(&self, lane: &str, reads: Vec<FileRead>) {
+        let mut answered = Self::lock(&self.answered_reads);
+        answered.retain(|r| r.subagent_id.as_deref() != Some(lane));
+        answered.extend(reads);
+    }
+
+    /// `answer`, put right by its agent when [`Recheck`] asks for that. It
+    /// already fits, so a second try that fails, or that there is no time for,
+    /// leaves it as it was.
+    async fn recheck(&self, part: &RunPart, index: usize, lane: &str, answer: Value) -> Value {
+        let Some(Recheck { ask, settle }) = self.recheck.clone() else {
+            return answer;
+        };
+        // Leaves a follow-up pass its time: reading what was skipped matters more.
+        let reserve = match &self.follow_up {
+            Some(_) => self.timeout * 2 / 5,
+            None => self.timeout / 10,
+        };
+        if self.signal.is_cancelled() || self.remaining(reserve) < self.timeout / 5 {
+            return answer;
+        }
+        // Both read files, so they stay off the async workers.
+        let checked = answer.clone();
+        let Ok(Some(note)) = tokio::task::spawn_blocking(move || ask(&checked)).await else {
+            return answer;
+        };
+        self.emit(AgentRunEvent::status(format!(
+            "Asking again about part of the answer: {}",
+            part.description
+        )));
+        let again = RunPart {
+            prompt: format!("{}\n\n{note}", part.prompt),
+            ..part.clone()
+        };
+        let reads = self.lane_reads(lane);
+        let error = match self.attempt(&again, index, lane, reserve).await {
+            Ok(PartResult::Answered(second)) => {
+                // It was told not to review again, so what it opened doesn't count as reviewed.
+                self.set_lane_reads(lane, reads);
+                let first = answer.clone();
+                return tokio::task::spawn_blocking(move || settle(first, second))
+                    .await
+                    .unwrap_or(answer);
+            }
+            Ok(PartResult::Failed(error)) | Err(error) => error,
+            Ok(PartResult::Stopped) => "it ran out of time".into(),
+        };
+        self.emit(AgentRunEvent::status(format!(
+            "Kept the first answer of {}: {error}",
+            part.description
+        )));
+        answer
+    }
+
+    /// The passes a [`FollowUp`] asks for once a part has answered.
+    async fn follow_up(&self, index: usize, lane: &str) -> Vec<Value> {
+        let mut more = Vec::new();
+        let Some(next) = &self.follow_up else {
+            return more;
+        };
+        // The part's own answer is already in hand, so a pass must end in time
+        // for it to be put together, and isn't worth starting near the deadline.
+        let reserve = self.timeout / 10;
+        for pass in 0..FOLLOW_UP_PASSES {
+            if self.signal.is_cancelled() || self.remaining(reserve) < self.timeout / 5 {
+                break;
+            }
+            let reads = self.lane_reads(lane);
+            let Some(part) = next(index, pass, &reads) else {
+                break;
+            };
+            self.emit(AgentRunEvent::status(format!(
+                "Following up: {}",
+                part.description
+            )));
+            let error = match self.attempt(&part, index, lane, reserve).await {
+                Ok(PartResult::Answered(answer)) => {
+                    more.push(self.recheck(&part, index, lane, answer).await);
+                    continue;
+                }
+                Ok(PartResult::Failed(error)) | Err(error) => error,
+                Ok(PartResult::Stopped) => "it ran out of time".into(),
+            };
+            self.emit(AgentRunEvent::status(format!(
+                "Gave up on {}: {error}",
+                part.description
+            )));
+            break;
+        }
+        more
+    }
+
+    async fn run_part(&self, part: &RunPart, index: usize) -> PartRun {
         let lane = format!("part-{}", index + 1);
         Self::lock(&self.subagents).insert(lane.clone(), part.agent.clone());
         let shown = |phase, failed| AgentRunEvent::Subagent {
@@ -1016,7 +1169,7 @@ impl FanOut {
                     part.description
                 )));
             }
-            result = match self.attempt(part, index, &lane).await {
+            result = match self.attempt(part, index, &lane, Duration::ZERO).await {
                 Ok(result) => result,
                 // Kept to this part, so the run still waits for the others' processes.
                 Err(error) => {
@@ -1024,13 +1177,25 @@ impl FanOut {
                     break;
                 }
             };
+            if let PartResult::Answered(answer) = &mut result
+                && tries < PART_ATTEMPTS
+            {
+                *answer = self
+                    .recheck(part, index, &lane, std::mem::take(answer))
+                    .await;
+            }
             if !matches!(result, PartResult::Failed(_)) {
                 break;
             }
         }
         let failed = !matches!(result, PartResult::Answered(_));
+        let more = if failed {
+            Vec::new()
+        } else {
+            self.follow_up(index, &lane).await
+        };
         self.emit(shown(SubagentPhase::Stop, Some(failed)));
-        result
+        PartRun { result, more }
     }
 }
 
@@ -1158,8 +1323,11 @@ pub async fn start_claude_fan_out_run(
             .clone()
             .unwrap_or_else(|| state.agent_runs.slots.clone()),
         part_schema: options.part_schema,
+        recheck: options.recheck,
+        follow_up: options.follow_up,
         prepare,
         reads: Mutex::default(),
+        answered_reads: Mutex::default(),
         subagents: Mutex::default(),
         costs: Mutex::default(),
     });
@@ -1221,7 +1389,7 @@ pub async fn start_claude_fan_out_run(
 /// What a fan-out run's parts came to, and what it needs to answer from them.
 struct FanOutEnd<'a> {
     parts: &'a [RunPart],
-    results: Vec<PartResult>,
+    results: Vec<PartRun>,
     cancelled: bool,
     timed_out: bool,
     timeout: Duration,
@@ -1242,14 +1410,19 @@ fn finish_fan_out(fan_out: &FanOut, end: FanOutEnd) -> AgentRunOutcome {
     if end.cancelled {
         return base.with(AgentRunFinalStatus::Cancelled, None);
     }
-    if end.timed_out || end.results.iter().any(|r| matches!(r, PartResult::Stopped)) {
+    if end.timed_out
+        || end
+            .results
+            .iter()
+            .any(|r| matches!(r.result, PartResult::Stopped))
+    {
         return failure(&timed_out(end.timeout), base);
     }
     let failed: Vec<(usize, &str)> = end
         .results
         .iter()
         .enumerate()
-        .filter_map(|(i, r)| match r {
+        .filter_map(|(i, r)| match &r.result {
             PartResult::Failed(error) => Some((i, error.as_str())),
             _ => None,
         })
@@ -1271,20 +1444,17 @@ fn finish_fan_out(fan_out: &FanOut, end: FanOutEnd) -> AgentRunOutcome {
             base,
         );
     }
-    let fell_back: Vec<bool> = end
-        .results
-        .iter()
-        .map(|r| !matches!(r, PartResult::Answered(_)))
-        .collect();
-    let answers: Vec<Value> = end
-        .results
-        .into_iter()
-        .zip(end.parts)
-        .map(|(result, part)| match result {
+    let mut fell_back: Vec<bool> = Vec::new();
+    let mut answers: Vec<Value> = Vec::new();
+    for (run, part) in end.results.into_iter().zip(end.parts) {
+        fell_back.push(!matches!(run.result, PartResult::Answered(_)));
+        answers.push(match run.result {
             PartResult::Answered(answer) => answer,
             _ => part.fallback.clone().unwrap_or(Value::Null),
-        })
-        .collect();
+        });
+        fell_back.extend(run.more.iter().map(|_| false));
+        answers.extend(run.more);
+    }
     let combined = match (end.combine)(answers, fell_back) {
         Ok(combined) => combined,
         Err(e) => {
@@ -1296,6 +1466,7 @@ fn finish_fan_out(fan_out: &FanOut, end: FanOutEnd) -> AgentRunOutcome {
     };
     let activity = RunActivity {
         reads: FanOut::lock(&fan_out.reads).clone(),
+        answered_reads: FanOut::lock(&fan_out.answered_reads).clone(),
         subagents: FanOut::lock(&fan_out.subagents).clone(),
     };
     answer_outcome(

@@ -600,7 +600,7 @@ async fn a_plan_that_cant_be_built_registers_and_queues_nothing() {
         (json!([empty]), "acceptance criterion"),
         (json!([repo_plan("ext::sh -c x/y/z")]), "GitHub"),
         (
-            json!([repo_plan("https://dev.azure.com/o/p/_git/r")]),
+            json!([repo_plan("https://user:secret@dev.azure.com/o/p/_git/r")]),
             "GitHub",
         ),
         // Git reads this one's host as evil.test.
@@ -835,4 +835,67 @@ async fn the_review_finds_a_registered_repo_however_its_url_is_written() {
             .contains("repo 2's clone URL"),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn a_plan_can_name_repos_in_azure_devops() {
+    let shaping = shaping("Refunds take days.").await;
+    let web = "https://dev.azure.com/acme/My%20Shop/_git/web";
+    let api = "git@ssh.dev.azure.com:v3/acme/Shop/api";
+    shaping.write_doc("# Problem");
+    // As Azure's own clone button gives it.
+    let (status, body) = shaping
+        .accept_now(json!([
+            repo_plan("https://acme@dev.azure.com/acme/My%20Shop/_git/web"),
+            repo_plan(api)
+        ]))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let urls: Vec<String> = sqlx::query_scalar("SELECT clone_url FROM repos ORDER BY repo")
+        .fetch_all(shaping.api.db())
+        .await
+        .unwrap();
+    assert_eq!(urls, [api, web]);
+
+    // The same repo by its other URL, and one that isn't.
+    shaping.write_plan(&plan(json!([
+        plain_plan("git@ssh.dev.azure.com:v3/Acme/My%20Shop/Web"),
+        plain_plan("https://dev.azure.com/acme/Other/_git/web"),
+    ])));
+    let review = shaping.plan().await;
+    assert_eq!(review["repos"][0]["registered"], "_git/web");
+    assert_eq!(review["repos"][1]["registered"], Value::Null);
+}
+
+#[tokio::test]
+async fn two_azure_repos_that_would_share_a_clone_folder_are_refused() {
+    let shaping = shaping("Refunds take days.").await;
+    shaping.write_doc("# Problem");
+    let (status, body) = shaping
+        .accept_now(json!([
+            repo_plan("https://dev.azure.com/acme/Shop/_git/web"),
+            repo_plan("https://dev.azure.com/acme/Other/_git/web"),
+        ]))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("clone folder"),
+        "{body}"
+    );
+    assert_eq!(shaping.counts().await, (0, 0));
+
+    let web = "https://dev.azure.com/acme/Shop/_git/web";
+    let (status, body) = shaping.accept_now(json!([repo_plan(web)])).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    sqlx::query("UPDATE factory_runs SET status = 'cancelled'")
+        .execute(shaping.api.db())
+        .await
+        .unwrap();
+    // A later plan, with the first repo registered but not cloned.
+    let other = json!([repo_plan("https://dev.azure.com/acme/Other/_git/web")]);
+    let (status, body) = shaping.accept_now(other).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let ssh = json!([repo_plan("git@ssh.dev.azure.com:v3/acme/Other/web")]);
+    let (status, body) = shaping.accept_now(ssh).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
 }

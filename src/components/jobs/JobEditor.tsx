@@ -126,7 +126,7 @@ export default function JobEditor({
 }: JobEditorProps) {
   // A second click on Delete is the confirmation; the prompt and the history go
   // with the job, which is not something to lose to a stray click. The caller
-  // keys this component by job, so switching jobs remounts it and the armed
+  // keys this component by each opening, so switching jobs remounts it and the armed
   // state does not follow the user to a job they did not arm.
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 

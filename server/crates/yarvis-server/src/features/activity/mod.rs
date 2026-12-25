@@ -1,7 +1,8 @@
 //! What agent sessions and chat turns are doing right now, for the Agent
-//! Field page.
+//! Field page and the live session list.
 
 pub mod classify;
+pub mod sessions;
 pub mod state;
 pub mod turn;
 
@@ -48,7 +49,8 @@ pub fn router() -> Router<AppState> {
 
 /// `/ingest/activity`, outside `/api` like the other session hooks, on the
 /// scoped attention token plus the PTY's own session token. All a caller can
-/// do is put an event for its own workspace on the Agent Field page.
+/// do is put an event for its own workspace on the Agent Field page, and
+/// change what the live session list says about its own terminal.
 pub fn ingest_router() -> Router<AppState> {
     Router::new().route("/", post(ingest_route))
 }
@@ -135,10 +137,6 @@ async fn ingest_route(
         return ApiError::bad_request("session key does not belong to that workspace")
             .into_response();
     }
-    // Nobody is watching, so skip the parse and the lookup.
-    if !state.activity.has_subscribers() {
-        return StatusCode::NO_CONTENT.into_response();
-    }
     let body = match read_body(body, MAX_BODY_BYTES, "too large").await {
         Ok(body) => body,
         Err(e) if e.status == StatusCode::PAYLOAD_TOO_LARGE => {
@@ -150,6 +148,11 @@ async fn ingest_route(
         Ok(hook) => hook,
         Err(e) => return ApiError::bad_request(e).into_response(),
     };
+    state.activity.sessions.apply(session_key, &hook);
+    // Nobody is watching the page, so skip the lookup.
+    if !state.activity.has_subscribers() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
     let name = workspace_name(&state, workspace_id).await;
     if let Some(event) = from_claude_hook(&hook, name.as_deref().unwrap_or("claude")) {
         state.activity.publish(event);

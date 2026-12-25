@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { clearResourceCache } from "../../lib/resourceCache";
+import { PromptToolApi, promptTool } from "../../test/promptTool";
 import { mountForInteraction, renderToHtml, textOf, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import type { LivePass } from "./useLivePass";
@@ -42,6 +43,7 @@ const APPROVAL = {
   options: ["approve", "deny"],
   action: "mcp:slack:post_message",
   toolArgs: { channel: "#billing-reviews", text: "Could someone review this?" },
+  toolHash: "tool-v1",
 };
 
 const STREAM = {
@@ -326,6 +328,8 @@ async function* frameStream(signal?: AbortSignal | null): AsyncGenerator<string>
   });
 }
 
+const toolApi = new PromptToolApi(promptTool("mcp:slack:post_message"));
+
 stubSidecarApi({
   // Stubbed directly: the real streamSSE calls the real sidecarFetch, not the
   // stub below.
@@ -355,12 +359,16 @@ stubSidecarApi({
       }
       if (path === "/api/heads-down/config") return json(body);
       if (path.startsWith("/api/heads-down/allowed-tools/")) return json({ ok: true });
+      const ofTool = toolApi.answer(path, init);
+      if (ofTool) return ofTool;
       if (path === "/api/heads-down/messages" && messageError) {
         return json({ error: messageError }, 400);
       }
       return json({ ...QUESTION, status: "answered" });
     }
     reads.push(path);
+    const ofTool = toolApi.answer(path, init);
+    if (ofTool) return ofTool;
     if (path === "/api/heads-down/conversation") return json(conversationAnswer);
     if (path === "/api/heads-down/passes/p1") return json({ pass: PASS, messages: PASS_MESSAGES });
     if (path === "/api/heads-down") {
@@ -663,6 +671,16 @@ describe("HeadsDownPanel", () => {
     expect(host.textContent).toContain("You ·");
   });
 
+  it("shows an approval retired after the user gave it as dismissed", async () => {
+    const question = { ...APPROVAL, status: "dismissed", choice: "approve", answeredBy: "user" };
+    conversationAnswer = { ...CONVERSATION, entries: [{ type: "question", question }] };
+    const host = await mount();
+    await openTab(host, "Conversation");
+    await waitForText(host, "Yarvis asked for approval");
+    expect(host.querySelector('[role="log"]')?.textContent).toContain("Dismissed");
+    expect(host.textContent).not.toContain("You answered");
+  });
+
   it("says a reply waits for the next run while heads-down mode is off", async () => {
     conversationAnswer = { run: null, entries: [], truncated: false };
     const host = await mount();
@@ -939,14 +957,18 @@ describe("HeadsDownPanel", () => {
   it("can allow an MCP tool for heads-down mode from its approval, and approves the call", async () => {
     const host = await mount();
     expect(host.textContent).toContain('"channel": "#billing-reviews"');
+    await waitForText(host, "Untrusted server");
     buttonNamed(host, "Always allow this tool in heads-down mode").click();
     await settle();
 
     expect(writes).toEqual([
       {
         method: "PUT",
-        path: "/api/heads-down/allowed-tools/mcp%3Aslack%3Apost_message",
-        body: { allowed: true },
+        path: "/api/mcp/tools/consent",
+        body: {
+          tools: [{ id: "mcp:slack:post_message", contentHash: "tool-v1" }],
+          headsDown: true,
+        },
       },
       { method: "POST", path: "/api/heads-down/questions/q2/answer", body: { choice: "approve" } },
     ]);

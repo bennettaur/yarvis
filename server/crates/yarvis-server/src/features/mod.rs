@@ -29,6 +29,7 @@ pub mod github;
 pub mod google;
 pub mod heads_down;
 pub mod help;
+pub mod improvements;
 pub mod issues;
 pub mod jira;
 pub mod jobs;
@@ -112,6 +113,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/github", github::router())
         .nest("/github-auth", github::auth_router())
         .nest("/heads-down", heads_down::routes::router())
+        .nest("/improvements", improvements::router())
         .nest("/issues", issues::router())
         .nest("/jira", jira::router())
         .nest("/jobs", jobs::routes::router())

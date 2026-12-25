@@ -33,6 +33,7 @@ const detail = (overrides: Partial<PrDetail> = {}): PrDetail => ({
   autoMergeEnabled: false,
   canEnableAutoMerge: false,
   canDisableAutoMerge: false,
+  canBypassRules: false,
   checks: [],
   reviewThreads: [],
   reviewers: [],
@@ -146,17 +147,28 @@ describe("mergeControlsFor", () => {
       merge: false,
       enableAuto: false,
       disableAuto: false,
+      pastRules: false,
     });
   });
 
   it("offers a merge button once the PR is ready to merge", () => {
     const controls = mergeControlsFor(detail({ canEnableAutoMerge: true }), "ready_to_merge");
-    expect(controls).toEqual({ merge: true, enableAuto: false, disableAuto: false });
+    expect(controls).toEqual({
+      merge: true,
+      enableAuto: false,
+      disableAuto: false,
+      pastRules: false,
+    });
   });
 
   it("offers enable-auto-merge when the PR isn't ready but the viewer may arm it", () => {
     const controls = mergeControlsFor(detail({ canEnableAutoMerge: true }), "awaiting_review");
-    expect(controls).toEqual({ merge: false, enableAuto: true, disableAuto: false });
+    expect(controls).toEqual({
+      merge: false,
+      enableAuto: true,
+      disableAuto: false,
+      pastRules: false,
+    });
   });
 
   it("offers only cancel once auto-merge is already armed", () => {
@@ -164,7 +176,12 @@ describe("mergeControlsFor", () => {
       detail({ autoMergeEnabled: true, canDisableAutoMerge: true, canEnableAutoMerge: false }),
       "awaiting_review",
     );
-    expect(controls).toEqual({ merge: false, enableAuto: false, disableAuto: true });
+    expect(controls).toEqual({
+      merge: false,
+      enableAuto: false,
+      disableAuto: true,
+      pastRules: false,
+    });
   });
 
   it("offers nothing when the repo exposes no merge methods (e.g. Azure)", () => {
@@ -172,7 +189,12 @@ describe("mergeControlsFor", () => {
       detail({ mergeMethods: [], canEnableAutoMerge: true }),
       "ready_to_merge",
     );
-    expect(controls).toEqual({ merge: false, enableAuto: false, disableAuto: false });
+    expect(controls).toEqual({
+      merge: false,
+      enableAuto: false,
+      disableAuto: false,
+      pastRules: false,
+    });
   });
 
   it("offers nothing on a terminal PR even if the detail still says mergeable", () => {
@@ -180,17 +202,24 @@ describe("mergeControlsFor", () => {
       merge: false,
       enableAuto: false,
       disableAuto: false,
+      pastRules: false,
     });
     expect(mergeControlsFor(detail({ canEnableAutoMerge: true }), "closed")).toEqual({
       merge: false,
       enableAuto: false,
       disableAuto: false,
+      pastRules: false,
     });
   });
 
   it("offers nothing when the viewer lacks permission to arm auto-merge", () => {
     const controls = mergeControlsFor(detail({ canEnableAutoMerge: false }), "awaiting_review");
-    expect(controls).toEqual({ merge: false, enableAuto: false, disableAuto: false });
+    expect(controls).toEqual({
+      merge: false,
+      enableAuto: false,
+      disableAuto: false,
+      pastRules: false,
+    });
   });
 
   it("offers nothing when auto-merge is armed but the viewer can't cancel it", () => {
@@ -198,6 +227,23 @@ describe("mergeControlsFor", () => {
       detail({ autoMergeEnabled: true, canDisableAutoMerge: false }),
       "awaiting_review",
     );
-    expect(controls).toEqual({ merge: false, enableAuto: false, disableAuto: false });
+    expect(controls).toEqual({
+      merge: false,
+      enableAuto: false,
+      disableAuto: false,
+      pastRules: false,
+    });
+  });
+
+  it("replaces Merge with merging past the rules when branch rules block the PR", () => {
+    const blocked = detail({ canBypassRules: true, canEnableAutoMerge: true });
+    expect(mergeControlsFor(blocked, "ready_to_merge")).toEqual({
+      merge: false,
+      enableAuto: true,
+      disableAuto: false,
+      pastRules: true,
+    });
+    expect(mergeControlsFor(blocked, "ci_failing").pastRules).toBe(true);
+    expect(mergeControlsFor(blocked, "merged").pastRules).toBe(false);
   });
 });

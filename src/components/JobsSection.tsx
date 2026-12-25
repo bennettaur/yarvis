@@ -68,15 +68,37 @@ function DigestConsent({
           <span className="mt-0.5 block text-xs text-zinc-500">
             Transcripts are read from <code>~/.claude</code> and sent to your configured LLM
             provider. They often contain pasted secrets and other people's data, so this is off
-            until you turn it on and choose which projects it may read.
+            until you turn it on and choose what it may read.
           </span>
         </span>
       </label>
 
       {config.ccDigestEnabled && (
         <div className="mt-3">
+          <label className="mb-3 flex items-start gap-2">
+            <input
+              type="checkbox"
+              checked={config.ccDigestAllWorkspaces}
+              onChange={() =>
+                onSave({ ...config, ccDigestAllWorkspaces: !config.ccDigestAllWorkspaces })
+              }
+              className="mt-1"
+            />
+            <span className="text-sm text-zinc-300">
+              All Yarvis workspaces, including new ones
+              <span className="mt-0.5 block text-xs text-zinc-500">
+                Also reads every workspace you create from now on, without asking again, including
+                ones started from an issue or on someone else's branch. Left out: reviews,
+                workspaces opened from a pull request, factory plans and builds, revert
+                investigations, offloaded tasks and the assistant's Claude Code tasks.
+              </span>
+            </span>
+          </label>
           <p className="mb-1 text-xs uppercase tracking-wide text-zinc-500">
-            Projects it may read {allowed.size === 0 && "— none chosen, so nothing is digested"}
+            {config.ccDigestAllWorkspaces ? "Other projects it may read" : "Projects it may read"}{" "}
+            {allowed.size === 0 &&
+              !config.ccDigestAllWorkspaces &&
+              "— none chosen, so nothing is digested"}
           </p>
           {availableProjectDirs.length === 0 ? (
             <p className="text-sm text-zinc-600">No Claude Code projects found on this machine.</p>

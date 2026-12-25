@@ -31,6 +31,7 @@ use super::control::{
     wake_heads_down,
 };
 use super::conversation::{RunConversation, latest_run_conversation};
+use super::decision_memory::save_due_decisions;
 use super::hub::HeadsDownStreamEvent;
 use super::pass::pass_model_choice;
 use super::routines::{
@@ -48,8 +49,6 @@ use super::service::{
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::chat::service::get_messages;
-use crate::features::memory::embedder::choose_embedder;
-use crate::features::memory::store::MemoryStore;
 use crate::features::work_streams::service::get_stream;
 use crate::features::{Patch, QueryPairs, json_body, parse_uuid};
 
@@ -816,18 +815,18 @@ async fn answer_route(
         return Err(ApiError::bad_request("give a choice or an answer"));
     }
     let db = state.db.pool()?;
-    let embedder = choose_embedder(&state).await.map_err(ApiError::internal)?;
-    let memory = MemoryStore::new(db.clone());
-    let question = answer_question(db, &memory, &embedder, id, &input)
-        .await
-        .map_err(|e| match e {
-            AnswerError::Refused(reason) => ApiError::conflict(reason),
-            AnswerError::Db(e) => e.into(),
-            AnswerError::Memory(e) => ApiError::internal(e),
-        })?;
-    settle_question_attention(db, id).await?;
+    let question = answer_question(db, id, &input).await.map_err(|e| match e {
+        AnswerError::Refused(reason) => ApiError::conflict(reason),
+        AnswerError::Db(e) => e.into(),
+    })?;
+    // The answer is in, so a failure clearing the bell mustn't keep it from the loop.
     changed(&state);
     state.heads_down.wake();
+    let saving = state.clone();
+    tokio::spawn(async move { save_due_decisions(&saving).await });
+    if let Err(e) = settle_question_attention(db, id).await {
+        tracing::error!("[heads-down] clearing an answered question's bell item failed: {e}");
+    }
     Ok(Json(json!(question)))
 }
 

@@ -14,7 +14,7 @@ use yarvis_server::features::digest::dismissals::{
 };
 use yarvis_server::features::digest::service::{
     DanglingItem, DanglingKind, DanglingWork, FindDanglingOptions, find_dangling_work,
-    review_cadence, suggest_next_work,
+    find_waiting_work, review_cadence, suggest_next_work,
 };
 use yarvis_server::features::digest::stalled::{
     StalledResult, StalledWorkConfig, run_stalled_work_reminders,
@@ -29,7 +29,7 @@ use yarvis_server::features::todos::{NewTodo, create_todo};
 
 use crate::common::features::Api;
 
-async fn task(api: &Api, title: &str, due: &str) {
+async fn task(api: &Api, title: &str, due: &str) -> Uuid {
     create_task(
         api.db(),
         NewTask {
@@ -38,7 +38,8 @@ async fn task(api: &Api, title: &str, due: &str) {
         },
     )
     .await
-    .unwrap();
+    .unwrap()
+    .id
 }
 
 async fn todo(api: &Api, title: &str) -> Uuid {
@@ -71,6 +72,8 @@ async fn reports_overdue_tasks_open_todos_and_active_workspaces_and_says_github_
     let api = Api::new().await;
     task(&api, "slipped task", "2026-01-01").await;
     task(&api, "future task", "2099-01-01").await;
+    let finished = task(&api, "finished task", "2026-01-01").await;
+    complete_task(api.db(), finished).await.unwrap();
     todo(&api, "my own follow-up").await;
     workspace(&api, "live workspace", "live-workspace").await;
 
@@ -81,6 +84,7 @@ async fn reports_overdue_tasks_open_todos_and_active_workspaces_and_says_github_
     assert!(titles.contains(&"live workspace"));
     // Today's or tomorrow's work is the plan, not something left hanging.
     assert!(!titles.contains(&"future task"));
+    assert!(!titles.contains(&"finished task"));
     assert!(work.unavailable[0].contains("github"));
 }
 
@@ -194,6 +198,23 @@ async fn lists_a_prepared_review_the_user_hasnt_opened_waiting_since_it_reached_
             "tab": "verification"
         })
     );
+}
+
+#[tokio::test]
+async fn reminders_hear_of_what_can_stall_and_that_github_couldnt_be_read() {
+    let api = Api::new().await;
+    prepared_review(&api, None, at("2026-11-20T10:00:00Z")).await;
+    sqlx::query("INSERT INTO heads_down_questions (kind, question) VALUES ('question', 'Merge?')")
+        .execute(api.db())
+        .await
+        .unwrap();
+    task(&api, "Overdue", "2020-01-01").await;
+    workspace(&api, "Live", "live").await;
+    let work = find_waiting_work(&api.state).await.unwrap();
+    let kinds: Vec<_> = work.items.iter().map(|i| i.kind).collect();
+    assert_eq!(kinds, [DanglingKind::ReviewReady, DanglingKind::Question]);
+    assert!(work.items.iter().all(|i| i.waiting_since.is_some()));
+    assert_eq!(work.unavailable, ["github (no token configured)"]);
 }
 
 #[tokio::test]

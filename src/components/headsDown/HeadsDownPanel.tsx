@@ -30,7 +30,6 @@ import {
   resumeHeadsDown,
   setHeadsDownStopAt,
   setRoutineEnabled,
-  setToolAllowed,
   startHeadsDown,
   stopHeadsDown,
   wakeHeadsDown,
@@ -500,15 +499,6 @@ export default function HeadsDownPanel() {
 
   const openQuestions = questions.data ?? NO_QUESTIONS;
 
-  const refreshAllowedTools = allowedTools.refresh;
-  const allowTool = useCallback(
-    async (toolId: string) => {
-      await setToolAllowed(toolId, true);
-      await refreshAllowedTools();
-    },
-    [refreshAllowedTools],
-  );
-
   const primeRoutines = (data: RoutinesResponse) =>
     primeCache(HEADS_DOWN_CACHE_KEYS.routines, data);
   const routinesOn = routines.data?.routines.filter((r) => r.enabled).length;
@@ -527,7 +517,7 @@ export default function HeadsDownPanel() {
       {openQuestions.length > 0 && (
         <Section title={`Needs you (${openQuestions.length})`}>
           {openQuestions.map((q) => (
-            <QuestionCard key={q.id} question={q} onAnswered={refreshAll} onAllowTool={allowTool} />
+            <QuestionCard key={q.id} question={q} onAnswered={refreshAll} />
           ))}
         </Section>
       )}
@@ -649,7 +639,7 @@ export default function HeadsDownPanel() {
                   allowedTools={allowedTools.data ?? NO_TOOLS}
                   onSaved={() => {
                     void refreshConfig();
-                    void refreshAllowedTools();
+                    void allowedTools.refresh();
                     // The header names the model, and the routine list depends on the per-pass limit.
                     void refreshState();
                     void refreshRoutines();

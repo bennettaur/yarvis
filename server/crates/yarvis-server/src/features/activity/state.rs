@@ -1,7 +1,8 @@
 //! Live agent activity for the Agent Field page: what Claude Code sessions and
 //! Yarvis's own agents are doing, as it happens. Process-local and never
 //! stored, like the attention hub: an event nobody is watching is dropped,
-//! since the page only draws the present.
+//! since the page only draws the present. What each session is doing now is
+//! kept beside it, in [`SessionBoard`].
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -11,12 +12,17 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+use super::sessions::SessionBoard;
+
 /// How many events a stream may fall behind before it skips the oldest, so a
 /// stalled reader costs bounded memory.
 pub const MAX_STREAM_QUEUE: usize = 512;
 
 /// Longest label the page's log shows; anything longer is cut.
 const MAX_LABEL: usize = 64;
+
+/// How much of a text is searched for secrets before it is cut to a label.
+const MAX_LABEL_SOURCE: usize = 4096;
 
 /// How long a workspace's name is reused before it is looked up again, so a
 /// rename shows up.
@@ -60,7 +66,11 @@ pub struct ActivityEvent {
 
 /// One line, secret-shaped values masked, and short enough for the log.
 pub fn clip_label(text: &str) -> String {
-    let redacted = yarvis_llm::error::redact_secrets(text);
+    let end = text
+        .char_indices()
+        .nth(MAX_LABEL_SOURCE)
+        .map_or(text.len(), |(at, _)| at);
+    let redacted = yarvis_llm::error::redact_secrets(&text[..end]);
     let line = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > MAX_LABEL {
         let mut cut: String = line.chars().take(MAX_LABEL - 1).collect();
@@ -79,6 +89,7 @@ pub struct ActivityHub {
     /// Workspace names for the ingest route. A busy session posts several
     /// events a second, and the name only labels a node.
     names: Arc<Mutex<HashMap<Uuid, (String, Instant)>>>,
+    pub sessions: SessionBoard,
 }
 
 impl Default for ActivityHub {
@@ -86,6 +97,7 @@ impl Default for ActivityHub {
         Self {
             tx: broadcast::channel(MAX_STREAM_QUEUE).0,
             names: Arc::default(),
+            sessions: SessionBoard::default(),
         }
     }
 }

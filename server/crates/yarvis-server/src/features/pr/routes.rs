@@ -739,7 +739,7 @@ async fn review_mark_route(
                 };
                 Ok(ProviderComparison { head_sha, since })
             },
-            "could not compare against the last review",
+            "[pr] could not compare against the last review",
         )
         .await;
     let (head_sha, since) = match compared {

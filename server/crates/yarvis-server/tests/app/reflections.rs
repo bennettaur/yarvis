@@ -434,6 +434,31 @@ async fn reads_the_users_report_feedback_from_the_window_even_signed_out_of_gith
 }
 
 #[tokio::test]
+async fn counts_the_verdict_and_mutation_testing_apart_from_the_section_they_are_filed_under() {
+    let api = Api::new().await;
+    for (days_ago, kind) in [(1, "verdict"), (2, "mutation"), (3, "impact")] {
+        let extra = json!({ "section": "risk", "kind": kind, "verdict": "rejected" });
+        feedback_row(&api, kind, days_ago, extra).await;
+    }
+    let deps = deps(github(two_prs("me"), &[]));
+    let data = gather_review_reflection(&api.state, 7, &deps)
+        .await
+        .unwrap();
+    let kinds: Vec<&str> = data
+        .report_feedback
+        .iter()
+        .map(|f| f.kind.as_str())
+        .collect();
+    assert_eq!(kinds, ["verdict", "mutation", "impact"]);
+    let sections: Vec<(&str, u32)> = data
+        .feedback_by_section
+        .iter()
+        .map(|t| (t.section.as_str(), t.rejected))
+        .collect();
+    assert_eq!(sections, [("verdict", 1), ("mutation", 1), ("risk", 1)]);
+}
+
+#[tokio::test]
 async fn says_when_feedback_was_cut_or_couldnt_be_read_and_still_gathers_the_rest() {
     let api = Api::new().await;
     let signed_in = || deps(github(two_prs("me"), &[]));

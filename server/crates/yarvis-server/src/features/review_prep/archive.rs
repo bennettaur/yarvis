@@ -39,7 +39,7 @@ use crate::features::attention::raise::{
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::jobs::schedule::JobSchedule;
-use crate::features::jobs::scheduler::{JobDefinition, JobResult};
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 use crate::features::pr::types::PrRef;
 use crate::features::review_workspaces::agent_context::VERIFICATION_RUN_TIMEOUT;
 use crate::features::review_workspaces::git::ReviewGitOptions;
@@ -514,6 +514,7 @@ pub fn review_prep_job() -> JobDefinition {
         description: "Every 15 minutes, archive review workspaces once their PRs merge or close (or, for ones review prep opened, once you've approved them), pick up a prep a restart interrupted, and start backlogged PRs as slots free up.".into(),
         schedule: JobSchedule::Interval(Duration::from_secs(15 * 60)),
         lease: None,
+        lane: JobLane::Independent,
         run: Arc::new(|ctx| {
             async move {
                 let deps = ReviewPrepDeps::for_state(&ctx.state);

@@ -87,8 +87,11 @@ and can't be a custom header on either kind.
 
 The Tool manager groups tools by where they come from: built-in, then one
 group per MCP server. Each group starts collapsed; click its name to open it. A
-group's header shows how many of its tools are set to auto-approve.
-The Tool manager sets two things per tool.
+group's header shows how many of its tools are allowed in chat and in heads-down
+mode. Search by name or description, or pick one server, to narrow the list.
+Pick a risk to see only the tools rated so, or the ones you haven't confirmed.
+The Tool manager sets how each tool is offered, whether it needs approval, and
+how risky it is.
 
 How the tool is offered:
 
@@ -98,12 +101,17 @@ How the tool is offered:
   do: a built-in's category is its area (`browser`, `jira`, `workspaces`,
   `prReview` and so on), and an MCP tool's is `mcp:` and its server's name. When it mounts
   a tool, it is told the other tools in that category it hasn't mounted yet.
+  A mounted tool goes away after 30 minutes without use. In a heads-down pass
+  it stays until the pass ends.
 - **Disabled.** Hidden from the assistant.
 
-Whether it needs approval:
+Whether it needs approval, set separately for chat and for
+[heads-down mode](heads-down.md):
 
-- **Ask** (the default). Each call raises the approval bar above the chat's
-  message box. It shows the call at the front of the queue and how many are
+- **Ask** (the default). A tool you confirmed as **Read** on a server you trust
+  runs without asking even on this setting. To have it ask, rate it **Write** or
+  stop trusting its server (see [Risk and trust](#risk-and-trust)). For any
+  other tool, each call in chat raises the approval bar above the message box. It shows the call at the front of the queue and how many are
   waiting. **Approve** (`A`) and **Deny** (`D`) answer it, and **Arguments**
   shows what the tool was called with. **Deny** is on the left and the buttons
   that approve are on the right, so one isn't clicked by mistake for the other.
@@ -111,9 +119,74 @@ Whether it needs approval:
   every page until you answer it (with the buttons; the keys only work in the
   chat itself). On Agent Field it's
   [a prompt in the field](agent-field.md#answer-agents-from-the-field) instead.
-- **Auto.** Runs without asking. **Always allow** on the approval bar sets
-  this for that tool. A button at the top of each open MCP server group
-  auto-approves, or asks for, every tool on that server.
+- **Allowed.** Runs without asking. On the approval bar, **Always allow in
+  chat** sets this for that tool in chat only, and **Always allow in chat and
+  heads-down** sets both. The bar that floats over other pages, and the
+  prompt on Agent Field, offer only the first, and so does any prompt for a
+  high-risk tool. Allowing a tool for heads-down mode doesn't answer a call that is
+  already waiting for you, and some calls
+  [always need you](heads-down.md#what-it-does-without-asking), such as any call
+  to a [high-risk tool](#risk-and-trust).
+
+To change several tools at once, tick them (or tick everything a server's group
+shows), then press **Allow in chat**, **Allow in heads-down**, **Allow in both**
+or **Ask everywhere**. Only ticked tools the list is showing change. A tool the
+server changed after you were shown it is skipped and named, so a change
+is never allowed unseen. **Always allow** on a prompt works the same way: if
+the tool changed since the call was made, nothing is saved and the call keeps
+waiting for you.
+
+#### Risk and trust
+
+Each MCP tool has a risk:
+
+- **Read.** Only looks things up in its own service. It runs without asking, in
+  chat and in heads-down mode, once you have confirmed the rating and you trust
+  its server, even if both are set to **Ask**.
+- **Write.** Changes something, fetches any web address or searches the web,
+  either of which could carry your private text out. It asks unless you allow it
+  or auto mode approves the call.
+- **High risk.** Deletes, deploys, merges, runs commands or messages people. It
+  asks in chat unless you allow it there. Heads-down mode always asks, even if
+  you allowed it there.
+
+Yarvis suggests a rating from the tool's name, from whether it takes a web
+address, and from what the server says about it (its MCP `readOnlyHint` and
+`destructiveHint`), and takes the riskiest.
+A server's word that a tool only reads never lowers the rating, and a tool
+whose name says nothing counts as **Write**. If you set up a decision model, it
+also rates every tool you haven't rated, including ones you already had, unless
+it is already suggested as high risk. It can raise the rating, never lower it.
+That sends the tool's name, description, arguments and hints to the model's
+provider. A suggested rating only ever makes a tool ask more. Until you confirm it, or
+pick another, the tool never runs because of it. If the suggestion is riskier
+than the rating you confirmed, it shows beside yours.
+
+Each server is **untrusted** until you trust it with the switch at the top of
+its group. Trust means you believe the server does what its tools say, so trust
+only servers you know. Changing a server's address or command takes the trust
+away.
+
+To set them:
+
+- **In the Tool manager.** Press **Confirm** beside a rating, or pick another.
+  For several at once, tick the tools and press **Confirm suggested ratings**,
+  which leaves the ones you already rated as they are, or use **Rate as…**.
+- **On an approval prompt** in the app, whether in the chat, floating over another page, or for
+  heads-down mode. The prompt shows the tool's risk, whether that is suggested
+  or confirmed, and whether the server is trusted. What you set there is
+  saved as confirmed, and is for later calls: the one waiting still needs
+  **Approve** or **Deny**.
+
+When a server changes a tool's name, description, arguments or hints, your
+rating is dropped and the tool asks again. If a tool changed after you were
+shown it, a rating you give it isn't saved, and Yarvis says so.
+
+A rating doesn't get round the other rules. Spoken turns ask for every MCP
+tool, and once a chat turn has read a web page or your browsing history, MCP
+tools ask for the rest of it. Heads-down mode has no such check: a tool you
+allowed there, or confirmed as **Read** on a trusted server, still runs without
+asking after a pass has read a page.
 
 A denied call is not retried or worked around.
 
@@ -161,13 +234,22 @@ question so you can see how it answers. See
 [Decision specialists](assistant.md#decision-specialists).
 
 Your consent is for the tool as it was described. If a resync finds a tool's
-description or schema changed, its approval resets to **Ask**.
+description, schema or hints changed, it goes back to **Ask** in chat and in heads-down
+mode. The Tool manager then lists the tools that ask again at the top, with what
+their servers now say about them. **Allow again where they were** gives each one
+back what it had, and **Keep asking** clears the list. A tool that drops off its
+server's list and comes back with the same name, description, schema and hints
+keeps your settings; one that comes back changed asks again.
+
+Names and descriptions come from the server, so the Tool manager shows them as
+plain text and writes hidden characters out, such as `⟦U+200B⟧`. Tick a tool to
+read its whole description and the arguments it takes.
 
 Two cases where MCP tools behave differently:
 
-- **Spoken turns.** A turn that came from the microphone ignores Auto and auto
-  mode, and asks for every MCP tool, because a transcript was never proofread. See
-  [Voice](voice.md).
+- **Spoken turns.** A turn that came from the microphone ignores what you
+  allowed and auto mode, and asks for every MCP tool, because a transcript was
+  never proofread. See [Voice](voice.md).
 - **Delegated runs.** Specialists and scheduled Yarvis jobs get no MCP tools at
   all. They have no way to hold an approval prompt open. See
   [The assistant](assistant.md).
@@ -427,7 +509,7 @@ checkout:
 
 The harness runs like your own sessions: your Claude Code or OpenCode
 config, your git credentials and commit signing, and every tool allowed
-without asking. It is told to commit on its branch and push with
+without asking (with one exception, below). It is told to commit on its branch and push with
 `git push --force-with-lease`, unless the task says otherwise. Its answer
 comes back with `work`: the worktree, the branch, the commits it made
 (sha and subject) and whether the remote has them. A task that failed, timed
@@ -435,6 +517,15 @@ out or was cancelled has `work` too, since it may have pushed something. A
 cancelled one lists its commits once its harness has stopped, a few seconds
 later.
 Archiving the workspace stops its tasks.
+
+One thing a task is refused is merging a pull request past its branch rules:
+`gh pr merge --admin`, or a merge through `gh api`. That stays
+[your call](pr-review.md#merge-past-branch-rules). A plain
+`gh pr merge` still works when the rules allow it. The check reads the text
+of each shell command, so a commit message or search that quotes a refused
+command is refused too. It stops a task from doing this on its own
+initiative, but it isn't a security boundary: the task runs with your GitHub
+login.
 
 Only one of the workspace's own terminals can queue a harness task, since it
 adds a worktree as `add_worktree` does. A factory builder's can't on
@@ -490,8 +581,8 @@ to the new branch.
 The agent terminal of a [factory](factory.md#steps-and-reports) step that is
 running or waiting on you also gets `factory_get_context`,
 `factory_complete_step` and `factory_ask_human`. Two kinds of session use
-them: a run's planner, refining the ticket in its planning workspace, and its
-builder. The step comes from the terminal's session token, so no other
+them: a run's planner, refining the ticket or splitting it in its planning
+workspace, and its builders. The step comes from the terminal's session token, so no other
 session can report for it. While the step waits on you, the tools stay listed
 but refuse calls until the session works again or you answer.
 
@@ -502,6 +593,7 @@ shape depends on the step:
 | Step | `data` |
 | --- | --- |
 | Refine (the planner) | `verdict`: `complete`, `gaps`, `vague` or `too_big`; `criteria`: up to 20 acceptance criteria, each one line of at most 500 characters, required unless the verdict is `vague`; `notes`: optional, at most 2000 characters, required for `vague` |
+| Breakdown (the planner) | `tickets`: 1 to 10, each with `title`, `scope`, `expectedPaths` and, as needed, `covers` (numbers of the approved criteria), `dependsOn` (numbers of earlier tickets), `criteria` of its own and `repo`; `checks`: optional, how to check the finished whole; `notes`: optional |
 | Build | `prNumber`: optional, the pull request it opened. In a fix round, after the PR reviewer sent findings back, the report has to be on the run's own PR: naming another one, or reporting while the run's PR is closed or unlinked, is refused |
 
 A refine step can't report `done` while its question is unanswered.

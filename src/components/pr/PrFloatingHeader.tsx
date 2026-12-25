@@ -4,13 +4,16 @@ import {
   closePr,
   disableAutoMerge,
   enableAutoMerge,
+  mergePastRules,
   mergePr,
   type ReviewAction,
 } from "../../lib/pr/api";
 import { invalidate, invalidatePrReview, prDetailKey, prStackKey } from "../../lib/pr/cache";
+import { MERGE_METHOD_LABEL, NO_REVIEWED_COMMIT } from "../../lib/pr/mergeMethods";
 import { refDisplayRepo, refKey, refNumber, refProviderName } from "../../lib/pr/ref";
 import type {
   CheckItem,
+  MergeBypassOffer,
   MergeMethod,
   PrDetail,
   PrRef,
@@ -22,6 +25,7 @@ import { invalidateLastReview } from "../../lib/reviewWorkspaces/sinceReview";
 import { openExternal } from "../../lib/url";
 import CopyLinkButton from "../CopyLinkButton";
 import OpenInReviewWorkspace from "../review/OpenInReviewWorkspace";
+import MergePastRules from "./MergePastRules";
 import PrConflictBanner from "./PrConflictBanner";
 import PrWorkspaceAction from "./PrWorkspaceAction";
 import SignedApproveButton from "./SignedApproveButton";
@@ -207,13 +211,6 @@ function actionsForStatus(status: PrUiStatus): ActionConfig[] {
   return [APPROVE, REQUEST_CHANGES];
 }
 
-/** Human labels for the merge strategies, mirroring GitHub's own wording. */
-const MERGE_METHOD_LABEL: Record<MergeMethod, string> = {
-  MERGE: "Create a merge commit",
-  SQUASH: "Squash and merge",
-  REBASE: "Rebase and merge",
-};
-
 /** Why a header button is greyed out: the only reason is another action in flight. */
 const BUSY_TITLE = "Another action on this PR is still in progress";
 
@@ -233,9 +230,16 @@ export interface MergeControls {
   enableAuto: boolean;
   /** Cancel an already-armed auto-merge. */
   disableAuto: boolean;
+  /** Merge past the branch rules blocking the PR, which GitHub says the viewer may do. */
+  pastRules: boolean;
 }
 
-const NO_MERGE_CONTROLS: MergeControls = { merge: false, enableAuto: false, disableAuto: false };
+const NO_MERGE_CONTROLS: MergeControls = {
+  merge: false,
+  enableAuto: false,
+  disableAuto: false,
+  pastRules: false,
+};
 
 /**
  * Decides which merge buttons are available for a PR. Terminal PRs and any PR
@@ -243,16 +247,29 @@ const NO_MERGE_CONTROLS: MergeControls = { merge: false, enableAuto: false, disa
  * already armed the only control is cancelling it. Otherwise "Merge" shows once
  * the PR is ready to merge, and "Enable auto-merge" shows when it isn't yet but
  * the viewer may arm it — the two are complementary, never both at once.
+ * GitHub merges past branch rules without a word when the viewer may, so a PR
+ * those rules block never gets the plain "Merge", only the one that says so.
  */
 export function mergeControlsFor(detail: PrDetail | null, status: PrUiStatus): MergeControls {
   if (!detail) return NO_MERGE_CONTROLS;
   if (status === "merged" || status === "closed") return NO_MERGE_CONTROLS;
+  const pastRules = detail.canBypassRules;
   if (detail.autoMergeEnabled) {
-    return { merge: false, enableAuto: false, disableAuto: detail.canDisableAutoMerge };
+    return {
+      merge: false,
+      enableAuto: false,
+      disableAuto: detail.canDisableAutoMerge,
+      pastRules,
+    };
   }
   if (detail.mergeMethods.length === 0) return NO_MERGE_CONTROLS;
-  const merge = status === "ready_to_merge";
-  return { merge, enableAuto: !merge && detail.canEnableAutoMerge, disableAuto: false };
+  const merge = status === "ready_to_merge" && !pastRules;
+  return {
+    merge,
+    enableAuto: !merge && detail.canEnableAutoMerge,
+    disableAuto: false,
+    pastRules,
+  };
 }
 
 /**
@@ -355,6 +372,11 @@ export function usePrActions(
   // review in flight don't clobber each other's spinner.
   const [mergeMenu, setMergeMenu] = useState<null | "merge" | "auto_merge">(null);
   const [mergePending, setMergePending] = useState(false);
+  // Keyed by PR: this header stays mounted across a stack's layers, and one's
+  // confirmation mustn't open for another.
+  const [pastRulesFor, setPastRulesFor] = useState<string | null>(null);
+  const pastRulesOpen = pastRulesFor === refKey(prRef);
+  const setPastRulesOpen = (open: boolean) => setPastRulesFor(open ? refKey(prRef) : null);
   const [closeOpen, setCloseOpen] = useState(false);
   const [closePending, setClosePending] = useState(false);
   // The verdict just submitted, keyed by PR, so the buttons reflect it while
@@ -395,7 +417,7 @@ export function usePrActions(
     // loading) it refuses rather than merge unpinned.
     const headSha = mergeHeadSha;
     if (!headSha) {
-      setError(mergeRefusal ?? "There's no reviewed commit to merge yet.");
+      setError(mergeRefusal ?? NO_REVIEWED_COMMIT);
       return;
     }
     setMergePending(true);
@@ -407,6 +429,23 @@ export function usePrActions(
       setMergeMenu(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMergePending(false);
+    }
+  };
+
+  /** Answers whether it merged, so the confirmation can look again when it didn't. */
+  const runMergePastRules = async (method: MergeMethod, offer: MergeBypassOffer) => {
+    setMergePending(true);
+    setError(null);
+    try {
+      await mergePastRules(prRef, method, offer);
+      invalidatePr(prRef);
+      setPastRulesOpen(false);
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       setMergePending(false);
     }
@@ -451,6 +490,9 @@ export function usePrActions(
     mergeMenu,
     setMergeMenu,
     mergePending,
+    mergeHeadSha,
+    pastRulesOpen,
+    setPastRulesOpen,
     submittedReview: submittedReview?.prKey === refKey(prRef) ? submittedReview.state : undefined,
     clearSubmittedReview,
     closeOpen,
@@ -460,6 +502,7 @@ export function usePrActions(
     run,
     approvedWithKey,
     runMerge,
+    runMergePastRules,
     runDisableAutoMerge,
     runClose,
   };
@@ -497,6 +540,7 @@ export function PrActionButtons({
     if (next) {
       state.setMergeMenu(null);
       state.setCloseOpen(false);
+      state.setPastRulesOpen(false);
     }
   };
   const setMergeMenu = (next: null | "merge" | "auto_merge") => {
@@ -504,14 +548,24 @@ export function PrActionButtons({
     if (next) {
       state.setOpen(null);
       state.setCloseOpen(false);
+      state.setPastRulesOpen(false);
     }
   };
   const toggleClose = () => {
     if (!state.closeOpen) {
       state.setOpen(null);
       state.setMergeMenu(null);
+      state.setPastRulesOpen(false);
     }
     state.setCloseOpen(!state.closeOpen);
+  };
+  const togglePastRules = () => {
+    if (!state.pastRulesOpen) {
+      state.setOpen(null);
+      state.setMergeMenu(null);
+      state.setCloseOpen(false);
+    }
+    state.setPastRulesOpen(!state.pastRulesOpen);
   };
   const viewerReview = state.submittedReview ?? detail?.viewerReview;
   // A newly loaded detail is the provider's answer, which outranks the verdict
@@ -621,6 +675,35 @@ export function PrActionButtons({
         >
           {mergePending ? "…" : "Cancel auto-merge"}
         </button>
+      )}
+      {mergeControls.pastRules && (
+        <div className="relative">
+          <button
+            type="button"
+            onClick={togglePastRules}
+            disabled={busy}
+            title={
+              busy ? BUSY_TITLE : "Branch rules block this PR. See which, and merge it without them"
+            }
+            className="rounded-md border border-red-700 px-3 py-1.5 text-xs font-medium text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
+          >
+            Merge past branch rules…
+          </button>
+          {state.pastRulesOpen && (
+            <div className="absolute right-0 top-full z-20 mt-1">
+              <MergePastRules
+                key={refKey(prRef)}
+                prRef={prRef}
+                title={detail?.title || pr.title}
+                headSha={state.mergeHeadSha}
+                refusal={state.mergeRefusal}
+                pending={mergePending}
+                onConfirm={state.runMergePastRules}
+                onCancel={() => state.setPastRulesOpen(false)}
+              />
+            </div>
+          )}
+        </div>
       )}
       {canClosePr(prRef, status) && (
         <div className="relative">

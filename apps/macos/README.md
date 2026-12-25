@@ -107,15 +107,18 @@ digit, as on the web, and only the first nine pages that do get one, so
 Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none; the
 Go menu lists them without a shortcut. These are the web UI's digits
 too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
-every page. Help › Keyboard Shortcuts (Cmd-/) lists every shortcut,
+every page. Cmd-K (Go › Quick Switcher) opens the web's quick switcher over
+the main window: type part of a workspace, review, PR or page name and press
+Return, or press Return right away to go back to the previous workspace or
+review. Help › Keyboard Shortcuts (Cmd-/) lists every shortcut,
 worded as the web's cheat sheet. The Dock icon's badge counts what the
 bell does: attention items plus ringing alarms.
 
-Open chat tabs, the model pick, terminal layouts and the selected
-workspace are saved on this Mac per server, since they hold that
-server's ids; signing in to another server shows that server's own. The
-last page and display choices (the Chats sidebar, Thinking, Show
-archived) are shared.
+Open chat tabs, the model pick, terminal layouts, the selected
+workspace and the quick switcher's recent places are saved on this Mac
+per server, since they hold that server's ids; signing in to another
+server shows that server's own. The last page and display choices (the
+Chats sidebar, Thinking, Show archived) are shared.
 
 Native:
 
@@ -199,21 +202,25 @@ Native:
   rename, repos, linked PRs (link, unlink, detect, with their review state),
   Start session with a harness picker, Link work… (an open task, a GitHub
   issue from a repo with issues on, a JIRA key or URL, or a new ticket drafted
-  from the workspace), and Archive. The
-  header wraps in a narrow window, and its chevron folds away the repos, PRs
-  and linked work. A page, Changes or All files list that fails to load has
+  from the workspace), and Archive. The header sums up each running session in
+  a line that opens into its work, model, context use and subagents. The header
+  wraps in a narrow window, and the chevron beside the name folds away the
+  repos, PRs and linked work. A page, Changes or All files list that fails to load has
   Retry. Its
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.
+  Its tab leads the strip until you drag it, or another tab, elsewhere; the
+  order is saved with the layout.
   It shows the provisioning log, with retry and ignore. The side panel has
   changed files, all files, review comments with Copy for Claude followed by each PR's review threads, PR
   checks (every check, the failing ones on top with Fix with Claude), and
   the Stack (layers, View for a layer in another worktree, and Merge
   stack up to the current layer). A ready repo with a run script has a
-  Run button that opens its run terminal as a tab; files open as a diff in
+  Run button that opens its run terminal as a tab, and one with an env
+  template has Fill, Refill and Remove secrets; files open as a diff in
   the review's code view (syntax colours, wrapping, folding with Whole file,
-  a Split layout and Cmd-F find; click a line's +, then shift-click another,
-  to comment on a range; a markdown file has Diff and Preview) or in an
+  a Split layout and Cmd-F find; press a line's + and drag, or
+  shift-click another line's, to comment on a range; a markdown file has Diff and Preview) or in an
   editor (Cmd-S saves) that won't overwrite
   a change made since it loaded. New workspaces are created with repos and
   branches. Dragging a tab (Terminals, a file, a diff, a setup log or a run)
@@ -237,7 +244,11 @@ Native:
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
   folded repo stays folded), nest stacked PRs under their bottom PR, and
   show stars and, on GitHub, a CI badge ("CI unknown" when it couldn't
-  be read, asked again on the next reload). A filter box narrows every
+  be read, asked again on the next reload). The saved filter whose PRs
+  are listed is highlighted, and a new one runs as soon as you add it.
+  On GitHub, My PRs starts with Ready to merge: the PRs that could merge
+  now, a Merge all button that asks before it merges them in order, and
+  Not ready with what holds up each of the rest. A filter box narrows every
   list by title, repo, author or number; ↑ and ↓ pick a row and Return
   opens it, and a row's context menu opens it, opens it externally,
   copies its link, stars it or opens it in a review workspace. A list
@@ -250,7 +261,7 @@ Native:
   Unified or Split (kept across launches), syntax colours, wrapped
   lines, unchanged code folded behind Show 20 more or Show all, and
   Whole file per file. A click on a line number, or the + beside it,
-  comments there (shift-click for a range); Cmd-F or a file's
+  comments there (drag or shift-click for a range, which is shaded); Cmd-F or a file's
   magnifying glass finds in that file. A markdown file has Diff and
   Preview, which renders it at the PR's head. A file with no text diff links
   to the provider. Keys: J and K for the next or previous file, N for
@@ -270,7 +281,7 @@ Native:
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all
   files, commits, stack layers to add), a PR bar (approve, request
-  changes, merge and auto-merge, close with an optional comment, start or open the PR's workspace,
+  changes, merge, merge past branch rules and auto-merge, close with an optional comment, start or open the PR's workspace,
   update the checkout, remove a PR, conflict and new-commits banners)
   and one or two tab groups you can drag tabs between. A changed file's
   context menu has Copy path, Mark viewed and Open on GitHub (or Azure
@@ -286,8 +297,11 @@ Native:
     highlighting. Lines wrap at the window's width, and unchanged
     stretches fold (Show 20 more, Show all, or Whole file). Hover a line
     number for + (comment) or ? (ask about the lines); drag or
-    shift-click line numbers to cover a range. Cmd-F finds in the file.
-    Copying is by whole line. A markdown file's diff has Diff and Preview,
+    shift-click line numbers, or drag from the +, to cover a range. Cmd-F finds in the file.
+    Copying is by whole line. Draft comments from the verification report
+    sit under their lines in a diff as one closed row, which opens to
+    Accept, Edit and Drop (Undo once accepted); the Draft comments bar
+    above posts the accepted ones. A markdown file's diff has Diff and Preview,
     which renders the head version.
   - Cmd-click or F12 goes to a definition and Shift-F12 finds
     references, using the checkout's text search. There are no
@@ -304,7 +318,8 @@ Native:
   - Not as on the web: images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph has
     no image export. Merge and Enable auto-merge ask first, naming the
-    commit they're pinned to, and while the provider is still working
+    commit they're pinned to (merging past branch rules also names each
+    rule, as on the web), and while the provider is still working
     out mergeability the PR is read again for a few minutes, less often
     each time, rather than once.
 - **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,
@@ -368,12 +383,12 @@ Native:
   ask for nothing. A search box filters the list by name or
   description, and right-clicking a job offers Run now, Edit and Delete
   (with a confirm). Opening another job or New job with unsaved edits
-  asks before dropping them. Not on the web: the search, the menu and
-  the unsaved-edits check.
-- **Sessions.** Claude Code's sessions on the server's machine, by
-  project, with each one's transcript, and its saved plans. Read-only.
+  asks before dropping them.
+- **Sessions.** Live lists the sessions running in the workspaces and what
+  each is doing; clicking one opens its terminal. The rest is Claude
+  Code's sessions on the server's machine, by project, with each one's transcript, and its saved plans. Read-only.
   A search box filters a project's sessions by title, prompt, branch or
-  directory (not on the web).
+  directory.
 - **Heads down.** Start a run with a focus and an optional stop time,
   then wake it for a pass now, pause, resume, stop, change the stop time or clear old work. The
   header says when it looks next (or that today's pass limit is reached),
@@ -383,10 +398,11 @@ Native:
   (approve, deny, or always allow an MCP tool in heads-down mode), above
   five tabs, as on the web:
   - Overview: what was approved on its own, the work streams (pause,
-    done, drop, comment on one), the live pass and the latest three passes (Show N
-    earlier passes opens History), messages to the agent, and the review
-    stream: the PRs review prep holds a slot for, with their state and
-    risk, and the backlog behind them.
+    done, drop, comment on one; a stream shipping a PR also shows its
+    stages, its review gate and Mark safe to ship), the live pass and the
+    latest three passes (Show N earlier passes opens History), messages to
+    the agent, and the review stream: the PRs review prep holds a slot
+    for, with their state and risk, and the backlog behind them.
   - Conversation: what you and Yarvis said across the run's passes, its
     questions and your answers, tool calls folded to a count, and a box
     to reply.
@@ -456,10 +472,12 @@ Native:
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
-  - Repositories: repos (scripts, issues, tracker, playbooks,
-    verification checks), the workspace agent with its harnesses and
-    their secrets, allowed slash commands, channel messaging, and the
-    terminal session limit.
+  - Repositories: repos (scripts, env template, issues, tracker,
+    protected paths, playbooks, verification checks), the workspace agent with its harnesses and
+    their secrets, allowed slash commands, channel messaging, the
+    terminal session limit, and disk space (free space per volume, the
+    warning and pause thresholds, the shared Cargo build folder, and
+    cleaning the build folders of archived or merged workspaces).
   - PR review: the "Needs review" search and its presets, the
     "Reviewing" lookback, the review models (guided review, line
     questions, the verification report's budget, harness, per-tier
@@ -474,8 +492,9 @@ Native:
     API key and header values, Disable, and Re-embed all.
   - Telegram: the bot token, the chat-id allowlist and OTP enrollment.
   - Work in progress: the sources and the GitHub issue labels.
-  - Assistant: the turn budget, complexity tiers, delegation
-    specialists and background jobs (with the session digest's consent).
+  - Assistant: the turn budget, complexity tiers, Yarvis's suggestions
+    (accept or dismiss), delegation specialists and background jobs (with
+    the session digest's consent).
   - Approvals, Account (passphrase, a new authenticator, backup codes,
     sign out other devices) and Devices (revoke, pair a device with a
     token).
@@ -527,8 +546,8 @@ Native:
   it shows a prompt.
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
-Stack tab, Link work, the Run pane and the inline repo creator; voice in
-chat.
+Stack tab, Link work, the Run pane, the inline repo creator and grouping by
+factory run; voice in chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 

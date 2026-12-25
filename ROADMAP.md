@@ -310,7 +310,9 @@ Status of the build against the original vision. The full V1 plan lives at
 ### 1. Claude Code delegation
 Dispatch coding tasks to Claude Code from the app (e.g. "fix all my failing
 PRs" → check out the PR branch and run an agent to fix it).
-- **Partly covered already:** the workspace tools above bulk-operate across
+- **Mostly covered:** the [factory](docs/features/factory.md) queues issues and
+  ideas, builds each in a workspace of its own, reviews the PR and ships it.
+- **Workspace tools:** the workspace tools above bulk-operate across
   branches and can hand follow-up work to a workspace's agent — but through its
   PTY session, which means no structured progress and no confirmation that the
   instruction was carried out. What remains is the in-sidecar SDK run.

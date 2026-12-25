@@ -1026,7 +1026,9 @@ pub mod decision_model {
 }
 
 mod ask_decision {
-    use yarvis_server::features::agents::decide::{AskDecision, DecisionOption, ask_decision};
+    use yarvis_server::features::agents::decide::{
+        AskDecision, AskError, DecisionOption, ask_decision,
+    };
 
     use super::decision_model::{App, cancel};
     use super::*;
@@ -1044,7 +1046,7 @@ mod ask_decision {
         ]
     }
 
-    async fn ask(app: &App, options: &[DecisionOption]) -> Result<(String, String), String> {
+    async fn ask(app: &App, options: &[DecisionOption]) -> Result<(String, String), AskError> {
         ask_decision(
             &app.ctx().await,
             &app.selection,
@@ -1097,16 +1099,27 @@ mod ask_decision {
     async fn throws_on_an_answer_outside_the_options() {
         let app = App::new("ollama").await;
         app.answering(Some(json!({ "reason": "r", "choice": "panic" })));
-        assert!(ask(&app, &options()).await.is_err());
+        let error = ask(&app, &options()).await.unwrap_err();
+        assert!(matches!(error, AskError::NoPick(_)), "{error}");
+
+        app.answering(None);
+        let error = ask(&app, &options()).await.unwrap_err();
+        assert!(matches!(error, AskError::Failed(_)), "{error}");
     }
 
     #[tokio::test]
     async fn refuses_fewer_than_two_options_or_the_same_one_twice() {
         let app = App::new("ollama").await;
         let calm = options()[0].clone();
-        let one = ask(&app, std::slice::from_ref(&calm)).await.unwrap_err();
+        let one = ask(&app, std::slice::from_ref(&calm))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(one.contains("at least two"), "{one}");
-        let twice = ask(&app, &[calm.clone(), calm]).await.unwrap_err();
+        let twice = ask(&app, &[calm.clone(), calm])
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(twice.contains("listed twice"), "{twice}");
     }
 
@@ -1126,9 +1139,11 @@ mod ask_decision {
             let app = App::new("systemone").await;
             app.probabilities(json!({ "calm": 0.5, "urgent": 0.6 }));
             let none = ask(&app, &options()).await.unwrap_err();
+            assert!(matches!(none, AskError::NoPick(_)), "{none}");
+            let none = none.to_string();
             assert!(none.contains("sure of 0 options"), "{none}");
             app.probabilities(json!({ "calm": 0.9, "urgent": 0.9 }));
-            let both = ask(&app, &options()).await.unwrap_err();
+            let both = ask(&app, &options()).await.unwrap_err().to_string();
             assert!(both.contains("sure of 2 options"), "{both}");
         }
     }
