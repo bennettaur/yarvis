@@ -82,6 +82,8 @@ export const SUITES: Record<string, Suite> = {
       "./scripts/approvals/approval.test.ts",
       // Compares the server's speech package versions with uv.lock.
       "./scripts/speechPackages.test.ts",
+      // Checks dependabot.yml against the repo's lockfiles and manifests.
+      "./scripts/dependabot.test.ts",
       // Checks that the docs pages the demo site links to exist.
       "./demo/buildSite.test.ts",
       // Checks the server's features and test modules against the selection.
