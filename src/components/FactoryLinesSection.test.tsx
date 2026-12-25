@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { Repo } from "../lib/repos";
+import type { Repo, UpdateRepoInput } from "../lib/repos";
 import type { FactoryLine, Settings } from "../lib/settings";
 import { resetCore, stubCore } from "../test/coreApi";
 import { mountForInteraction, typeInto, waitFor } from "../test/render";
@@ -11,7 +11,12 @@ import FactoryLinesSection from "./FactoryLinesSection";
 const REPOS = [
   { id: "r1", owner: "acme", repo: "widget" },
   { id: "r2", owner: "acme", repo: "gadget" },
-] as Repo[];
+].map((r) => ({
+  ...r,
+  cloneUrl: `https://github.com/acme/${r.repo}.git`,
+  playbooks: { ci: "Wait for CI." },
+  protectedPaths: ["infra"],
+})) as Repo[];
 
 const SAVED: FactoryLine = {
   id: "main",
@@ -33,14 +38,26 @@ let stored: Partial<Settings>;
 const calls: { command: string; args: unknown }[] = [];
 let rejectWith: string | null = null;
 
-stubReposApi({ listRepos: async () => REPOS });
+const repoPatches: { id: string; patch: UpdateRepoInput }[] = [];
+stubReposApi({
+  listRepos: async () => REPOS,
+  updateRepo: async (id: string, patch: UpdateRepoInput) => {
+    repoPatches.push({ id, patch });
+    return REPOS[0] as Repo;
+  },
+});
 const lookups: string[] = [];
 // Set to hold a lookup's answer until the test releases it.
 let lookupGate: Promise<void> | null = null;
+let scanFound: string | null = null;
 stubSidecarApi({
   sidecarFetch: async (path: string) => {
     lookups.push(path);
     if (lookupGate) await lookupGate;
+    if (path === "/api/factory/config") {
+      return Response.json({ paused: false, buildTimeoutMinutes: 120 });
+    }
+    if (path === "/api/factory/config-file/scan") return Response.json({ found: scanFound });
     const login = new URL(path, "http://x").searchParams.get("login");
     if (login !== "octocat") {
       return new Response(JSON.stringify({ error: "Not Found" }), {
@@ -78,6 +95,8 @@ beforeEach(() => {
   calls.length = 0;
   lookups.length = 0;
   lookupGate = null;
+  scanFound = null;
+  repoPatches.length = 0;
   rejectWith = null;
   stored = {
     agentName: null,
@@ -638,6 +657,91 @@ describe("FactoryLinesSection", () => {
     const select = host.querySelector<HTMLSelectElement>("[aria-label='Harness']");
     expect(select?.value).toBe("unticked");
     expect(select?.selectedOptions[0]?.textContent).toBe("unticked (unavailable)");
+    unmount();
+  });
+});
+
+describe("moving the factory's setup", () => {
+  const CONFIG = "[aria-label='Factory config file']";
+  const TO_IMPORT = "[aria-label='Factory config to import']";
+
+  it("exports the saved lines and the picked repos, and warns about a credential", async () => {
+    scanFound = "a GitHub token on line 9 of the file";
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[data-line]") !== null, "the line");
+    button(host, "Export factory config").click();
+    await waitFor(() => host.textContent?.includes("Make the file") ?? false, "the repos");
+    button(host, "Make the file").click();
+    await waitFor(() => host.querySelector(CONFIG) !== null, "the file");
+    const file = JSON.parse(host.querySelector<HTMLTextAreaElement>(CONFIG)?.value ?? "");
+    expect(file.lines[0].repos).toEqual(["acme/widget"]);
+    expect(file.repos).toEqual([
+      { repo: "acme/widget", playbooks: { ci: "Wait for CI." }, protectedPaths: ["infra"] },
+    ]);
+    expect(host.textContent).toContain("looks like a GitHub token on line 9 of the file");
+    unmount();
+  });
+
+  it("shows what an import changes, and saves it once each loosening is ticked", async () => {
+    let reposChanged = 0;
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryLinesSection, {
+        onReposChanged: () => {
+          reposChanged += 1;
+        },
+      }),
+    );
+    await waitFor(() => host.querySelector("[data-line]") !== null, "the line");
+    button(host, "Import factory config").click();
+    await waitFor(() => host.querySelector(TO_IMPORT) !== null, "the import form");
+    typeInto(
+      host.querySelector<HTMLTextAreaElement>(TO_IMPORT) as HTMLTextAreaElement,
+      JSON.stringify({
+        yarvisFactory: 1,
+        lines: [{ ...SAVED, repos: ["acme/widget"], merge: "auto" }],
+        inFlightWarning: 4,
+        buildTimeoutMinutes: 120,
+        repos: [
+          { repo: "acme/gadget", playbooks: { tooling: "Use mise." }, protectedPaths: ["ci"] },
+        ],
+      }),
+    );
+    await waitFor(() => !button(host, "See what it changes").disabled, "the text to be read");
+    button(host, "See what it changes").click();
+    await waitFor(() => host.textContent?.includes("Changed line: Main") ?? false, "the changes");
+    expect(host.textContent).toContain('merge: "ask" → "auto"');
+    expect(host.textContent).toContain("Use mise.");
+    expect(button(host, "Import").disabled).toBe(true);
+    expect(calls.some((c) => c.command.startsWith("set_factory"))).toBe(false);
+
+    const allow = [...host.querySelectorAll("label")].find((l) =>
+      l.textContent?.includes("Merges its own PRs without asking you"),
+    );
+    allow?.querySelector("input")?.click();
+    await waitFor(() => !button(host, "Import").disabled, "the import to be allowed");
+    button(host, "Import").click();
+    await waitFor(() => host.textContent?.includes("Imported.") ?? false, "the import");
+    expect(stored.factoryLines?.[0]).toMatchObject({ merge: "auto", repos: ["r1"] });
+    expect(stored.factoryInFlightWarning).toBe(4);
+    expect(repoPatches).toEqual([
+      {
+        id: "r2",
+        patch: {
+          playbooks: { ci: "Wait for CI.", tooling: "Use mise." },
+          protectedPaths: ["infra", "ci"],
+        },
+      },
+    ]);
+    expect(reposChanged).toBe(1);
+    unmount();
+  });
+
+  it("won't import over unsaved edits", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[data-line]") !== null, "the line");
+    expect(button(host, "Import factory config").disabled).toBe(false);
+    button(host, "Add line").click();
+    await waitFor(() => button(host, "Import factory config").disabled, "the import to close");
     unmount();
   });
 });

@@ -625,28 +625,31 @@ path is a file or folder from the repo's root, with no wildcards. See
 
 ### Portability
 
-**Export factory config** writes one file with:
+**Export factory config** makes one file with:
 
-- your lines and factory settings;
+- your lines, the in-flight warning and the time limit;
 - the playbooks and protected paths of the repos you pick.
 
-Harnesses and MCP servers are referenced by name. Secrets stored in the secret
-store are left out. Playbook text is scanned for anything shaped like a
-credential, and export shows you the whole file before writing it. Export
-carries what you wrote into another environment, so moving a work setup to a
-personal machine is your call to make.
+Harnesses are referenced by name. Secrets stored in the secret store are left
+out. The file is scanned for credentials, and export shows you all of it before
+you copy it. Export carries what you wrote into another environment, so moving
+a work setup to a personal machine is your call to make.
 
 **Import** writes nothing until you confirm, and it is strict about loosening:
 
 - It shows every playbook in full, and refuses invisible characters, as routine
   proposals do.
-- Each change that loosens something needs its own confirmation:
+- Each change that lets a line do more needs its own confirmation:
   - a line moving from `merge: ask` to `auto`;
-  - a run gate removed or set to `auto`;
-  - a feeder author added;
-  - a protected path removed;
-  - a new harness named.
-- It records on each key that it came from an import.
+  - a run gate set to `auto`, or left out where that means `auto`;
+  - a checker skipped, or fed tickets no longer confirmed;
+  - a feeder author added, or a label it needed dropped;
+  - another harness, or less isolation.
+
+It adds and replaces, and removes nothing, so a protected path can't be lost to
+an import. Settings saves it through the calls it already had, so there is no
+second way to write lines. Import doesn't mark what came from it: nothing would
+read the mark, and the confirmation is where it matters.
 
 ## Lines
 

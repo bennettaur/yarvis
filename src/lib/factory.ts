@@ -602,6 +602,19 @@ export async function saveFactoryConfig(config: FactoryConfig): Promise<FactoryC
   return request<FactoryConfig>("/api/factory/config", "PUT", config);
 }
 
+/** What looks like a credential in a factory config file, and on which line;
+ *  null for nothing. */
+export async function scanFactoryConfigFile(text: string): Promise<string | null> {
+  const { found } = await request<{ found: string | null }>(
+    "/api/factory/config-file/scan",
+    "POST",
+    {
+      text,
+    },
+  );
+  return found;
+}
+
 /** An issue a line's feeder last passed over, and why. */
 export interface FactoryFeedSkip {
   lineId: string;

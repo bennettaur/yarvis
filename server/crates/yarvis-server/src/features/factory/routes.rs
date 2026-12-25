@@ -16,6 +16,7 @@ use super::feeder::feed_skips;
 use super::follow_up::report_problem;
 use super::metrics::get_run_metrics;
 use super::notes::{NoteError, NoteOutcome, add_note, unread_note_ids};
+use super::publish_scan::{HeldSecrets, scan};
 use super::queue::{
     QueueDescription, QueueError, QueueTicket, abandon_run, pause_refusal, pause_run,
     queue_description, queue_ticket, retry_ticket,
@@ -59,6 +60,7 @@ pub fn router() -> Router<AppState> {
         .route("/feed-skips", get(feed_skips_route))
         .route("/github-user-id", get(github_user_id_route))
         .route("/requests/{id}/answer", post(answer_route))
+        .route("/config-file/scan", post(scan_config_file_route))
         .route("/config", get(get_config_route).put(put_config_route))
 }
 
@@ -303,6 +305,22 @@ async fn put_config_route(
     let saved = save_factory_config(&state, input).await?;
     tick_soon(&state);
     Ok(Json(saved))
+}
+
+#[derive(Deserialize)]
+struct ConfigFileBody {
+    text: String,
+}
+
+/// Looks for a credential in the config file the user is about to take
+/// elsewhere, since a playbook can have one pasted into it.
+async fn scan_config_file_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
+    let input: ConfigFileBody = json_body(&body)?;
+    let held = HeldSecrets::read_shared(&state)
+        .await
+        .map_err(ApiError::internal)?;
+    let found = scan("the file", input.text.as_bytes(), &held).map(|f| f.located());
+    Ok(Json(json!({ "found": found })).into_response())
 }
 
 /// The issues each line's feeder last passed over, and why.

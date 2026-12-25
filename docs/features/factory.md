@@ -159,6 +159,28 @@ is incomplete, names a repo that isn't registered or a harness the assistant
 may not start. Only you can change lines: no route or assistant tool writes
 them, so neither the assistant nor a build can change what the factory runs.
 
+### Moving your setup to another machine
+
+Under **Move this setup** in Settings → Repositories → Factory lines:
+
+- **Export factory config** makes one file with your saved lines, the
+  factory-wide warning, the time limit, and the playbooks and protected paths
+  of the repos you tick. Read it before you copy it: playbooks are in it word
+  for word. It warns when something in the file looks like a key or a token.
+  Nothing you saved as a secret is added. Harnesses are in it by name only.
+- **Import factory config** takes that file. **See what it changes** lists every
+  setting that differs and shows each new playbook in full, and nothing is saved
+  until you click **Import**. Anything that lets a line do more than it does
+  here has a box of its own to tick first, such as merging its own PRs, a gate
+  turned off, or a new author it is fed from. A new line is compared with what
+  **Add line** starts with.
+
+An import only adds and replaces. Lines and playbooks the file doesn't name
+stay as they are, and it never removes a protected path. A file holding
+invisible characters is refused. Repos are matched by owner and name, so add
+them under Repositories first: a line with none of its repos here is left out.
+A harness that isn't set up here is replaced with the built-in one.
+
 ## Feeding a line from GitHub issues
 
 A line can keep its own queue topped up. Turn on **Keep this line queued from
