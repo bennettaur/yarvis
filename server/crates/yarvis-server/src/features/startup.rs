@@ -228,7 +228,7 @@ pub async fn run(state: AppState, booted_at: DateTime<Utc>) {
     tokio::spawn(async move {
         log_count(
             "agent-runs",
-            agent_runs::service::fail_interrupted_runs(&s, booted_at).await,
+            agent_runs::service::fail_interrupted_runs(&s, &s.instance.name, booted_at).await,
         );
         log_count(
             "mutation-testing",

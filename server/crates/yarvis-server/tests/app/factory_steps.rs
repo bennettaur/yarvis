@@ -1165,7 +1165,7 @@ impl Build {
 
 /// Whether `text` is fenced under the nonce `warning` names: opened at the
 /// start and closed once, at the end, whatever closing tags the text tried.
-fn fenced(text: &Value, warning: &Value) -> bool {
+pub(crate) fn fenced(text: &Value, warning: &Value) -> bool {
     let warning = warning.as_str().unwrap();
     let tag = warning
         .split('<')

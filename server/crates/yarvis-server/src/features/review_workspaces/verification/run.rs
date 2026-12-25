@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 use yarvis_agent_cli::args::RunPolicy;
 use yarvis_agent_cli::claude_cli::ClaudeEffort as CliEffort;
@@ -31,7 +32,9 @@ use crate::features::pr::types::{PrDetail, PrRef};
 use crate::features::review_workspaces::agent_context::{
     VERIFICATION_CONTEXT_DIR_PREFIX, VERIFICATION_RUN_TIMEOUT,
 };
-use crate::features::review_workspaces::checklist::first_pass_at_head;
+use crate::features::review_workspaces::checklist::{
+    ReplayRuns, first_pass_at_head, first_pass_in_replay,
+};
 use crate::features::review_workspaces::coverage::{
     LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
 };
@@ -66,9 +69,9 @@ use super::report::{
 };
 use super::second_opinion::{self, FINDINGS_FILE, FirstPass, RanOn};
 use super::{
-    REPORT_SECTIONS, RUN_FORMAT, RepoVerificationSettings, ReportSection, VERIFICATION_RUN_KIND,
-    normalize_sections, repo_section_refusal, repo_verification_settings, run_sections,
-    section_parts, section_run_choice, without_story,
+    REPLAY_RUN_KIND, REPORT_SECTIONS, RUN_FORMAT, RepoVerificationSettings, ReportSection,
+    VERIFICATION_RUN_KIND, normalize_sections, repo_section_refusal, repo_verification_settings,
+    run_sections, section_parts, section_run_choice, without_story,
 };
 
 /// Read-only tools: the agents read the checkout and the context, and nothing
@@ -93,11 +96,15 @@ const MAX_TURNS: u32 = 150;
 /// The file the user's `verify` playbook is written to, in a playbook check's context.
 const PLAYBOOK_FILE: &str = "playbook.md";
 
+/// The instance a replay's runs are recorded under. Never an app's name, so an
+/// app starting up doesn't fail the runs of a replay still going.
+pub const REPLAY_INSTANCE: &str = "review-replay";
+
 /// One check-and-start at a time per PR, so two clicks can't start a check twice.
 static PR_LOCK: LazyLock<KeyedLock> = LazyLock::new(KeyedLock::new);
 
 /// The PR at one commit: what a report was made against.
-fn target_key_for(ref_key: &str, head_sha: &str) -> String {
+pub fn target_key_for(ref_key: &str, head_sha: &str) -> String {
     format!("{ref_key}@{head_sha}")
 }
 
@@ -369,7 +376,7 @@ async fn second_opinion_inputs(
 /// thrown: the description is still worth checking without them. Without the
 /// PR's details, whether it comes from a fork is unknown, so it is treated as
 /// one and no keys are taken from its title.
-async fn tickets_for(
+pub async fn tickets_for(
     deps: &dyn VerificationDeps,
     pr: &ReviewWorkspacePr,
     detail: Option<&PrDetail>,
@@ -450,6 +457,18 @@ struct RunInputs<'a> {
     user_asked: bool,
     settings: VerificationRunConfig,
     repo: RepoVerificationSettings,
+    /// Set when this is a replay, which is stored apart from the PR's report.
+    replay: Option<ReplayTag>,
+}
+
+/// What a replay's runs are found by, and what it ran with.
+#[derive(Debug, Clone)]
+pub struct ReplayTag {
+    /// The PR's row in the replay set.
+    pub entry: Uuid,
+    pub label: String,
+    /// What the user can change between two replays besides the checks, for a comparison to name.
+    pub setup: Value,
 }
 
 /// Starts a run for each picked section of a review PR's report, each on its
@@ -583,6 +602,7 @@ pub async fn start_verification(
             user_asked: options.user_asked,
             settings,
             repo,
+            replay: None,
         };
         // The claim ledger first copies the whole checkout, which the others needn't wait for.
         let (ledger, others): (Vec<_>, Vec<_>) = to_start
@@ -590,7 +610,7 @@ pub async fn start_verification(
             .partition(|s| *s == ReportSection::Claims);
         for section in others.into_iter().chain(ledger) {
             match start_section_run(&inputs, section).await {
-                Ok(run_id) => runs.push(StartedCheck {
+                Ok((run_id, _)) => runs.push(StartedCheck {
                     section,
                     run_id,
                     existing: false,
@@ -742,8 +762,12 @@ struct RunRecord {
     volumes: Vec<ReadVolume>,
 }
 
-/// Starts one section's run, with a context folder of its own that goes when the run ends.
-async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> ReviewResult<Uuid> {
+/// Starts one section's run, with a context folder of its own that goes when
+/// the run ends. The task ends once the run's row is complete.
+async fn start_section_run(
+    inputs: &RunInputs<'_>,
+    section: ReportSection,
+) -> ReviewResult<(Uuid, JoinHandle<()>)> {
     let RunInputs {
         state,
         pr,
@@ -819,7 +843,10 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     let material = build_verification_material(
         VerificationInput {
             head_sha,
-            detail: inputs.detail.as_ref().map(PrStory::from),
+            detail: inputs.detail.as_ref().map(|d| PrStory {
+                resolution_known: inputs.replay.is_none(),
+                ..PrStory::from(d)
+            }),
             tickets,
             fallback_title: &pr.title,
             index: &index,
@@ -1041,6 +1068,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         "prId": pr.id,
         "refKey": pr.ref_key,
         "headSha": head_sha,
+        "mergeBaseSha": pr.merge_base_sha,
         "summaryWords": material.limits.summary_words,
         "mustReadMax": material.limits.must_read_max,
         "binaryFiles": index.iter().filter(|e| e.binary).count(),
@@ -1063,6 +1091,18 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     if let Some(Some(instructions)) = followed.as_ref().map(|(_, i)| i) {
         meta["instructionsCommit"] = instructions.get("commit").cloned().unwrap_or_default();
         meta["instructionsBranch"] = instructions.get("branch").cloned().unwrap_or_default();
+    }
+
+    let mut kind = VERIFICATION_RUN_KIND;
+    if let (Some(replay), Some(meta)) = (&inputs.replay, meta.as_object_mut()) {
+        kind = REPLAY_RUN_KIND;
+        meta.insert("replayEntry".into(), json!(replay.entry));
+        meta.insert("replayLabel".into(), json!(replay.label));
+        meta.insert("replaySetup".into(), replay.setup.clone());
+        // A replay belongs to no workspace, and nothing that looks a PR's runs up should find it.
+        for key in ["workspaceId", "prId", "refKey"] {
+            meta.remove(key);
+        }
     }
 
     let combined = record.clone();
@@ -1088,7 +1128,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     let blind_follow_up = ledger.as_deref().map(unread_by_blind_reader);
     let matched = ledger.clone();
     let options = FanOutRunOptions {
-        kind: VERIFICATION_RUN_KIND.into(),
+        kind: kind.into(),
         target_key: target_key_for(&pr.ref_key, head_sha),
         cwd: pr.worktree_path.clone(),
         policy: RunPolicy {
@@ -1154,10 +1194,13 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
 
     let db = state.db.pool()?.clone();
     let run_id = handle.id;
-    tokio::spawn(async move {
-        // The run's folders go when this task ends, whatever the outcome.
-        let _folders = (context, ledger);
+    let recorded = tokio::spawn(async move {
+        // The context folder goes when this task ends, whatever the outcome.
+        let _context = context;
         let outcome = handle.done.await;
+        if let Some(ledger) = ledger {
+            ledger.remove().await;
+        }
         if let Ok(outcome) = &outcome
             && let Some(coverage) = outcome.output.as_ref().and_then(|o| o.get("coverage"))
             && let Ok(StoredCoverage::Counted(c)) = serde_json::from_value(coverage.clone())
@@ -1179,7 +1222,118 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             tracing::error!("[verification] could not record the audit: {e}");
         }
     });
-    Ok(run_id)
+    Ok((run_id, recorded))
+}
+
+/// One past PR to run sections on again, from what was kept about it.
+pub struct ReplayInput {
+    pub tag: ReplayTag,
+    /// The PR at the replayed head, checked out. No row in the database.
+    pub pr: ReviewWorkspacePr,
+    pub head_sha: String,
+    pub detail: PrDetail,
+    pub tickets: LinkedTickets,
+    pub settings: VerificationRunConfig,
+    pub repo: RepoVerificationSettings,
+}
+
+/// Runs `sections` on a past PR and waits for them, the second opinion last
+/// since it judges the others. Returns the sections that couldn't start.
+pub async fn run_replay_sections(
+    state: &AppState,
+    review_deps: &dyn ReviewDeps,
+    deps: &dyn VerificationDeps,
+    input: ReplayInput,
+    sections: &[ReportSection],
+) -> ReviewResult<Vec<FailedCheck>> {
+    // It would run the PR's code, which nobody is there to agree to.
+    if sections.contains(&ReportSection::RepoVerify) {
+        return Err(ReviewWorkspaceError::bad_request(
+            "a replay never runs the repo's own verification",
+        ));
+    }
+    let max_patch_bytes =
+        crate::features::review_workspaces::patch_files::PATCH_LIMITS.max_patch_bytes;
+    let sources = review_patch_sources(state, input.pr.clone(), review_deps, max_patch_bytes)
+        .await?
+        .sources;
+    let harness = replay_harness(deps, input.settings.harness.as_deref()).await?;
+    let mut inputs = RunInputs {
+        state,
+        review_deps,
+        choice: RunChoice::default(),
+        harness,
+        second_opinion: None,
+        pr: input.pr,
+        head_sha: input.head_sha,
+        sources: sources.into_iter().map(read_once).collect(),
+        detail: Some(input.detail),
+        tickets: Some(input.tickets),
+        named_tickets: vec![],
+        user_asked: false,
+        settings: input.settings,
+        repo: input.repo,
+        replay: Some(input.tag.clone()),
+    };
+    let (last, first): (Vec<ReportSection>, Vec<ReportSection>) = sections
+        .iter()
+        .partition(|s| **s == ReportSection::SecondOpinion);
+    let mut failed = Vec::new();
+    run_to_the_end(&inputs, &first, &mut failed).await;
+    if last.is_empty() {
+        return Ok(failed);
+    }
+    let target_key = target_key_for(&inputs.pr.ref_key, &inputs.head_sha);
+    let first_pass = first_pass_in_replay(
+        state.db.pool()?,
+        &ReplayRuns {
+            entry: input.tag.entry,
+            label: &input.tag.label,
+            target_key: &target_key,
+            head_sha: &inputs.head_sha,
+        },
+    )
+    .await?;
+    let Some(first_pass) = first_pass else {
+        failed.push(FailedCheck {
+            section: ReportSection::SecondOpinion,
+            error: "no other check answered, so there was nothing to judge".into(),
+        });
+        return Ok(failed);
+    };
+    inputs.second_opinion = Some(SecondOpinionInputs {
+        harness: replay_harness(deps, second_opinion::harness_id(&inputs.settings)).await?,
+        first_pass,
+    });
+    run_to_the_end(&inputs, &last, &mut failed).await;
+    Ok(failed)
+}
+
+async fn replay_harness(
+    deps: &dyn VerificationDeps,
+    harness: Option<&str>,
+) -> ReviewResult<RunHarness> {
+    let mut run = harness_run(deps, harness).await?;
+    run.deps.instance = Some(REPLAY_INSTANCE.into());
+    Ok(run)
+}
+
+async fn run_to_the_end(
+    inputs: &RunInputs<'_>,
+    sections: &[ReportSection],
+    failed: &mut Vec<FailedCheck>,
+) {
+    let mut running = Vec::new();
+    for section in sections {
+        match start_section_run(inputs, *section).await {
+            Ok((_, recorded)) => running.push(recorded),
+            Err(e) => failed.push(FailedCheck {
+                section: *section,
+                error: safe_message(&e),
+            }),
+        }
+    }
+    futures_util::future::join_all(running).await;
 }
 
 /// Adds how much patch each agent read to the run's meta, so a reader near the

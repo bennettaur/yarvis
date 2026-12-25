@@ -108,6 +108,9 @@ fn prose_is_told_from_text_a_tool_reads() {
         ".changes/unreleased/x.yaml",
         "a/changelog.d/12.fixed",
         "CHANGELOG",
+        "CHANGELOG.org",
+        "a/changes.yaml",
+        "Release-Notes.html",
         "a/notes.txt",
     ] {
         assert!(is_prose(path), "{path}");
@@ -116,6 +119,7 @@ fn prose_is_told_from_text_a_tool_reads() {
         "requirements-dev.txt",
         "CMakeLists.txt",
         "src/history.rs",
+        "src/changes.ts",
         "a.ts",
     ] {
         assert!(!is_prose(path), "{path}");
@@ -214,7 +218,10 @@ async fn sources_leave_prose_out_and_name_what_kept_its_comments() {
             source("gone.ts", "deleted", "@@ -1 +0,0 @@\n-// MARK\n"),
             // Nothing a clean PR should be told about.
             added("ci.yml", "@@ -0,0 +1 @@\n+# a\n"),
-            added("run.zig", "@@ -0,0 +1 @@\n+run();\n"),
+            added("run.ts", "@@ -0,0 +1 @@\n+run();\n"),
+            // Nobody knows what a comment is in these.
+            added("SUMMARY.org", "@@ -0,0 +1 @@\n+run\n"),
+            added("pr-requirements.txt", "@@ -0,0 +1 @@\n+run\n"),
             PatchSource {
                 skim: Some("generated".into()),
                 ..added("made.zig", "@@ -0,0 +1 @@\n+// a\n")
@@ -224,7 +231,15 @@ async fn sources_leave_prose_out_and_name_what_kept_its_comments() {
     let paths: Vec<&str> = blind.sources.iter().map(|s| s.path.as_str()).collect();
     assert_eq!(
         paths,
-        ["build.zig", "gone.ts", "ci.yml", "run.zig", "made.zig"]
+        [
+            "build.zig",
+            "gone.ts",
+            "ci.yml",
+            "run.ts",
+            "SUMMARY.org",
+            "pr-requirements.txt",
+            "made.zig"
+        ]
     );
     let mut patches = Vec::new();
     for source in &blind.sources {
@@ -235,5 +250,5 @@ async fn sources_leave_prose_out_and_name_what_kept_its_comments() {
         ["@@ -0,0 +1 @@\n+// left in\n", "@@ -1 +0,0 @@\n-       \n"]
     );
     let left: Vec<String> = blind.not_blanked.lock().unwrap().iter().cloned().collect();
-    assert_eq!(left, ["build.zig"]);
+    assert_eq!(left, ["SUMMARY.org", "build.zig", "pr-requirements.txt"]);
 }

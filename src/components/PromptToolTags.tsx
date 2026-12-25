@@ -8,16 +8,23 @@ import ServerTrust from "./ServerTrust";
  * The risk and server trust of the tool an approval prompt is about, set right
  * there. They decide about later calls, never the one that is waiting.
  */
-export default function PromptToolTags({ prompt }: { prompt: PromptTool }) {
+export default function PromptToolTags({
+  prompt,
+  armed = true,
+}: {
+  prompt: PromptTool;
+  /** False while a click may have been aimed at something else; the controls wait for it. */
+  armed?: boolean;
+}) {
   const { tool, current, busy, error } = prompt;
   if (tool === undefined && !error) return null;
   return (
     <div className="mt-2 space-y-1 text-xs">
       {tool && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <RiskControl tool={tool} disabled={busy || !current} onSet={prompt.setRisk} />
+          <RiskControl tool={tool} disabled={busy || !armed || !current} onSet={prompt.setRisk} />
           {tool.server && (
-            <ServerTrust server={tool.server} disabled={busy} onSet={prompt.setTrusted} />
+            <ServerTrust server={tool.server} disabled={busy || !armed} onSet={prompt.setTrusted} />
           )}
         </div>
       )}

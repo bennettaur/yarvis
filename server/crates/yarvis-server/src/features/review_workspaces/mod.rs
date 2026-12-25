@@ -26,6 +26,7 @@ pub mod mutation_testing;
 pub mod patch_files;
 pub mod progress;
 pub mod queue;
+pub mod replay;
 pub mod repo_commands;
 pub mod repo_instructions;
 pub mod rereview;

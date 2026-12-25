@@ -258,6 +258,37 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
         #expect(jobDraftIsDirty(ScheduledJobInput(), baseline: nil))
     }
 
+    @Test func aSaveKeepsWhatWasTypedWhileItRan() throws {
+        let before = ScheduledJobInput(try status().job)
+        let saved = ScheduledJobInput(name: "saved", description: "saved", cron: "0 2 * * *", prompt: "saved",
+                                      enabled: before.enabled,
+                                      target: .claudeCode(cwd: "/saved", model: nil, permissionMode: nil))
+        #expect(keepJobEdits(before, before: before, saved: saved) == saved)
+        // `enabled` has only two values, so its save is checked on its own.
+        var toggled = before
+        toggled.enabled.toggle()
+        #expect(keepJobEdits(before, before: before, saved: toggled) == toggled)
+
+        // Each field alone keeps its edit and takes the rest from the save.
+        let edits: [(inout ScheduledJobInput) -> Void] = [
+            { $0.name = "edited" },
+            { $0.description = "edited" },
+            { $0.cron = "0 1 * * *" },
+            { $0.prompt = "edited" },
+            { $0.enabled = !before.enabled },
+            { $0.target = .claudeCode(cwd: "/edited", model: nil, permissionMode: "plan") },
+        ]
+        for edit in edits {
+            var current = before
+            edit(&current)
+            var expected = saved
+            edit(&expected)
+            let kept = keepJobEdits(current, before: before, saved: saved)
+            #expect(kept == expected)
+            #expect(jobDraftIsDirty(kept, baseline: saved))
+        }
+    }
+
     @Test func runNowWaitsForARunAlreadyGoing() throws {
         var idle = try status()
         #expect(!jobIsRunning(idle, startedHere: []))

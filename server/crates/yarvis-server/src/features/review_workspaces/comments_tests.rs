@@ -77,8 +77,8 @@ fn javascript_regular_expressions_and_division() {
     );
     blanks(
         "a.ts",
-        "a = b! / c++ / 2; // it's\n",
-        "a = b! / c++ / 2; ~~~~~~~\n",
+        "a = b! / c / 2; // it's\n",
+        "a = b! / c / 2; ~~~~~~~\n",
     );
     blanks("a.ts", "a.in / 2; // it's\n", "a.in / 2; ~~~~~~~\n");
     // A block or an object before it: telling which needs a parser.
@@ -219,12 +219,31 @@ fn nasty_input_leaves_the_file_alone() {
             "return\u{a0}/\"/.test(a) + \"/* b\"; c(); /* d */\n",
         ),
         ("a.js", "a \u{b} / 2; // b\n"),
+        ("a.ts", "a = b\n/\"/.test(c) + \"/* d\"; e(); /* f */\n"),
+        ("a.ts", "a\n++/\"/.b; c(\"/* d\"); e(); /* f */\n"),
+        ("a.ts", "a = b ! / \"/\" + \"/* c\"; d(); /* e */\n"),
+        ("a.ts", "a = b/**/! / \"/\" + \"/* c\"; d(); /* e */\n"),
+        ("a.js", "#! /* a\nb(); /* c */\n"),
+        // An element or a type parameter.
+        ("a.tsx", "a = < b>/* c */</b> / 2;\n"),
+        ("a.tsx", "a = <b extends>/* c */</b> / 2;\n"),
         // An element's type arguments, and one after a block.
         (
             "a.tsx",
             "a = <p><A<B>>b</A>/* c */</p>;\n// </i>></j></k>\n",
         ),
         ("a.tsx", "function f() {}\n<a>/* b */</a>; c / d;\n"),
+        ("a.py", "# coding: utf-7\na() # b\n"),
+        (
+            "a.py",
+            "#!/usr/bin/python\n# -*- coding=latin-1 -*-\na() # b\n",
+        ),
+        ("a.cpp", "a = R\\\n\"b(\" /* )b\"; c(); // */\n"),
+        ("a.cpp", "a = u8R\\\n\"b(\" /* )b\"; c(); // */\n"),
+        ("a.swift", "a = #\"\"\"#; b(); c = #\"\"\"#\n"),
+        ("a.rs", "a!{'r\"\\\" // \"} b(); {\n}\n"),
+        ("a.rs", "a!{'r#\"\\\"# // \"#} b(); {\n}\n"),
+        ("a.css", "a { b: u\\72l(/*c.d); e: f; /* g */) }\n"),
         // Python takes a backslash before a line end only.
         ("a.py", "a = \\é + 1 # b\n"),
         (
@@ -254,7 +273,6 @@ fn nasty_input_leaves_the_file_alone() {
 fn near_misses_are_still_scanned() {
     let cases = [
         ("a.ts", "if (a)\n!/\"/.test(b); // c\n", "// c"),
-        ("a.ts", "a\n!/\"/.test(b); // c\n", "// c"),
         (
             "a.ts",
             "for await (const a of b) /\"/.test(a); // c\n",
@@ -262,6 +280,10 @@ fn near_misses_are_still_scanned() {
         ),
         ("a.js", "a.\n if (b) / \"/*\"; // c\n", "// c"),
         ("a.js", "break\n/\"/.test(a); // c\n", "// c"),
+        ("a.ts", "a++; b /\nc; // d\n", "// d"),
+        ("a.ts", "if (a !== b) c(); // d\n", "// d"),
+        ("a.py", "# coding: UTF-8\n", "# coding: UTF-8"),
+        ("a.rs", "a::<'b>(\"c\"); // d\n", "// d"),
         ("a.swift", "a = b / c; a /= d // e\n", "// e"),
         ("a.py", "f\"\\{a[\"#\"]}\" # b\n", "# b"),
         ("a.scss", "a { b: \"#{c(\"//d\")}\"; } // e\n", "// e"),

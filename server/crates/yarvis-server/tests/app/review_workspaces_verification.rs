@@ -137,7 +137,7 @@ fn report() -> Value {
     })
 }
 
-fn detail() -> PrDetail {
+pub(crate) fn detail() -> PrDetail {
     serde_json::from_value(json!({
         "number": 1, "title": "Feature work", "body": "Changes a and renames old.",
         "state": "open", "draft": false, "author": "octocat", "baseRef": "main",
@@ -150,12 +150,14 @@ fn detail() -> PrDetail {
 }
 
 /// The provider, tickets, settings and harnesses a test's runs see.
-struct FakeVerification {
+pub(crate) struct FakeVerification {
+    /// The PR as its provider describes it now.
+    pub(crate) detail: Mutex<PrDetail>,
     program: String,
     sandbox_exec: String,
     budget: Mutex<f64>,
     /// What the PR's registered repo says about verifying it.
-    repo: Mutex<RepoVerificationSettings>,
+    pub(crate) repo: Mutex<RepoVerificationSettings>,
     /// The tickets each run that read them was given by name.
     named_tickets: Mutex<Vec<Vec<String>>>,
     tickets_fail: AtomicBool,
@@ -170,7 +172,7 @@ struct FakeVerification {
 #[async_trait]
 impl VerificationDeps for FakeVerification {
     async fn load_detail(&self, _pr_ref: &PrRef) -> Result<PrDetail, String> {
-        Ok(detail())
+        Ok(self.detail.lock().unwrap().clone())
     }
 
     async fn load_tickets(
@@ -273,7 +275,7 @@ fn enabled() -> RepoVerificationSettings {
 }
 
 /// Stands in for the test sandbox the repo check's commands run in.
-struct FakeSandbox {
+pub(crate) struct FakeSandbox {
     /// Every command's argv, in the order they started.
     ran: Mutex<Vec<Vec<String>>>,
     /// Every command's exit code and output.
@@ -317,17 +319,17 @@ impl FakeSandbox {
         })
     }
 
-    fn ran(&self) -> Vec<Vec<String>> {
+    pub(crate) fn ran(&self) -> Vec<Vec<String>> {
         self.ran.lock().unwrap().clone()
     }
 }
 
 /// [`Env`] with verification runs on a fake `claude`.
-struct Verify {
-    env: Env,
+pub(crate) struct Verify {
+    pub(crate) env: Env,
     fake: tempfile::TempDir,
-    deps: Arc<FakeVerification>,
-    sandbox: Arc<FakeSandbox>,
+    pub(crate) deps: Arc<FakeVerification>,
+    pub(crate) sandbox: Arc<FakeSandbox>,
 }
 
 impl Verify {
@@ -384,6 +386,7 @@ fi
         let program = fake_program(fake.path(), "claude", &body);
         let sandbox_exec = fake_program(fake.path(), "sandbox", "shift 2\nexec \"$@\"");
         let deps = Arc::new(FakeVerification {
+            detail: Mutex::new(detail()),
             program,
             sandbox_exec,
             budget: Mutex::new(0.5),
@@ -442,19 +445,19 @@ fi
             .unwrap_or_default()
     }
 
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         std::fs::write(self.fake.path().join("release"), "").unwrap();
     }
 
-    fn fake_file(&self, name: &str) -> PathBuf {
+    pub(crate) fn fake_file(&self, name: &str) -> PathBuf {
         self.fake.path().join(name)
     }
 
-    fn read_fake(&self, name: &str) -> String {
+    pub(crate) fn read_fake(&self, name: &str) -> String {
         std::fs::read_to_string(self.fake_file(name)).unwrap()
     }
 
-    async fn ready(&self) -> (String, String, PathBuf) {
+    pub(crate) async fn ready(&self) -> (String, String, PathBuf) {
         self.env.ready_workspace(github_json(1)).await
     }
 
@@ -469,7 +472,7 @@ fi
             .await
     }
 
-    async fn checklist(&self, ws: &str, pr: &str) -> Value {
+    pub(crate) async fn checklist(&self, ws: &str, pr: &str) -> Value {
         let (status, list) = self
             .env
             .call("GET", &format!("/{ws}/prs/{pr}/verification"), None)
@@ -490,7 +493,7 @@ fi
             .await;
     }
 
-    async fn wait_for_fake(&self, name: &str) {
+    pub(crate) async fn wait_for_fake(&self, name: &str) {
         let path = self.fake_file(name);
         self.env
             .until(&format!("the fake's {name}"), || {
@@ -510,7 +513,7 @@ fi
     }
 
     /// The context folder the fake's run was given, read while the fake still holds it open.
-    async fn held_context(&self) -> (PathBuf, String, String) {
+    pub(crate) async fn held_context(&self) -> (PathBuf, String, String) {
         let args = self.args().await;
         self.wait_for_fake("stdin.txt").await;
         (
@@ -520,14 +523,14 @@ fi
         )
     }
 
-    async fn runs(&self) -> Vec<(Uuid, String, String, Value)> {
+    pub(crate) async fn runs(&self) -> Vec<(Uuid, String, String, Value)> {
         sqlx::query_as("SELECT id, status, target_key, meta FROM agent_runs ORDER BY started_at")
             .fetch_all(self.env.api.db())
             .await
             .unwrap()
     }
 
-    async fn head_sha(&self, pr: &str) -> String {
+    pub(crate) async fn head_sha(&self, pr: &str) -> String {
         self.env.pr_row(pr).await["headSha"]
             .as_str()
             .unwrap()
@@ -632,7 +635,7 @@ fn sections_of(started: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-fn context_dirs(v: &Verify) -> std::collections::BTreeSet<String> {
+pub(crate) fn context_dirs(v: &Verify) -> std::collections::BTreeSet<String> {
     std::fs::read_dir(v.env.api.state.review_workspaces.context_root())
         .unwrap()
         .filter_map(|e| e.ok())
@@ -660,7 +663,7 @@ fn report_with_second_opinion() -> Value {
 
 impl Verify {
     /// With the second opinion on and set to run with `harness`.
-    async fn with_second_opinion(harness: Option<&str>) -> Self {
+    pub(crate) async fn with_second_opinion(harness: Option<&str>) -> Self {
         let v = Self::new().await;
         write_agent_answers(v.fake.path(), &report_with_second_opinion()).unwrap();
         *v.deps.second_opinion.lock().unwrap() = SecondOpinionConfig {
@@ -671,7 +674,7 @@ impl Verify {
     }
 
     /// Holds the next run open again, forgetting what the last one was given.
-    fn hold(&self) {
+    pub(crate) fn hold(&self) {
         for name in ["release", "stdin.txt", "args.txt", "env.txt"] {
             let _ = std::fs::remove_file(self.fake_file(name));
         }
@@ -686,7 +689,7 @@ impl Verify {
     }
 
     /// Runs `sections` to their results.
-    async fn run_to_end(&self, ws: &str, pr: &str, sections: &[&str]) {
+    pub(crate) async fn run_to_end(&self, ws: &str, pr: &str, sections: &[&str]) {
         let (status, started) = self.verify_sections(ws, pr, sections).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{started}");
         self.release();

@@ -4,6 +4,9 @@
 //! numbers. What it can't blank is copied as it is, and named for the report when
 //! the PR changed it.
 //!
+//! It is there to avoid bias and isn't a security boundary. An author set on it
+//! can still hide code from it, and the malicious-code check reads the real files.
+//!
 //! [`comments`]: super::comments
 
 use std::collections::BTreeSet;
@@ -16,7 +19,7 @@ use tempfile::TempDir;
 use yarvis_git::runner::git;
 
 use super::agent_context::{HUNK_HEADER, VERIFICATION_CONTEXT_DIR_PREFIX};
-use super::comments::blank_comments;
+use super::comments::{blank_comments, is_known};
 use super::git::{ReviewGitOptions, review_git};
 use super::patch_files::{PatchRead, PatchSource, PatchText};
 use super::verification::second_opinion::cited_file;
@@ -29,6 +32,11 @@ static PROSE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)((^|/)(\.changes|\.changeset|changelog\.d)/.*|\.(md|markdown|mdx|mdc|txt|rst|adoc|asciidoc)|(^|/)(readme|changelog|changes|history|news|\.cursorrules))$",
     )
     .expect("valid pattern")
+});
+/// Names a change note goes by, whatever its extension.
+static NOTES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(^|/)(readme|changelog|changes|release[-_]?notes)\.[^/]*$")
+        .expect("valid pattern")
 });
 /// Text files a tool reads.
 static NOT_PROSE: LazyLock<Regex> = LazyLock::new(|| {
@@ -49,7 +57,8 @@ static COMMENT_LIKE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub fn is_prose(path: &str) -> bool {
-    PROSE.is_match(path) && !NOT_PROSE.is_match(path)
+    // A `changes.ts` is code, and leaving it out would hide what it does.
+    PROSE.is_match(path) && !NOT_PROSE.is_match(path) || NOTES.is_match(path) && !is_known(path)
 }
 
 /// The folder in what [`copy_checkout`] makes that holds the copy.
@@ -119,7 +128,8 @@ fn text_file(root: &Path, path: &str) -> Option<String> {
 /// The changed files, for a run that works in the blind copy.
 pub struct BlindSources {
     pub sources: Vec<PatchSource>,
-    /// Changed code that still has comments, filled in as the patches are read.
+    /// Changed code that still has comments, or may since its language isn't
+    /// known, filled in as the patches are read.
     pub not_blanked: Arc<Mutex<BTreeSet<String>>>,
 }
 
@@ -133,7 +143,8 @@ pub fn blind_sources(worktree: &Path, sources: Vec<PatchSource>) -> BlindSources
         let path = source.path.clone();
         let base_path = source.old_path.clone().unwrap_or_else(|| path.clone());
         let deleted = source.status == "deleted";
-        let is_code = source.skim.is_none() && !DATA.is_match(&path);
+        let is_code = source.skim.is_none() && !source.binary && !DATA.is_match(&path);
+        let unknown = !is_known(&path);
         let blinded: PatchRead = Arc::new(move || {
             let (read, worktree) = (read.clone(), worktree.clone());
             let (path, base_path) = (path.clone(), base_path.clone());
@@ -149,7 +160,7 @@ pub fn blind_sources(worktree: &Path, sources: Vec<PatchSource>) -> BlindSources
                     };
                     let (patch, some_left) =
                         blank_patch((&base_path, &path), &text, head.as_deref());
-                    if some_left && is_code {
+                    if is_code && (some_left || unknown) {
                         not_blanked.lock().expect("not blanked lock").insert(path);
                     }
                     PatchText { patch, ..text }

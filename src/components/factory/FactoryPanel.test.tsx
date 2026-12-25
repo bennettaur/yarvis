@@ -11,6 +11,7 @@ import {
   type FactoryRunMetrics,
   type FactoryStep,
   type FactoryTicket,
+  type FactoryTiming,
   NOTE_SAVED,
   type PrReview,
 } from "../../lib/factory";
@@ -164,6 +165,7 @@ stubCore({
   }) as never,
 });
 let shapingRuns: ShapingRun[] = [];
+let timing: FactoryTiming = { stages: [], slow: [] };
 
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
@@ -198,6 +200,7 @@ stubSidecarApi({
       return json({ ok: true, run: run({}) });
     }
     if (path === "/api/factory/requests") return json({ requests });
+    if (path === "/api/factory/timing") return json(timing);
     if (path === "/api/factory/feed-skips") {
       feedSkipReads += 1;
       return json({ skips: feedSkips });
@@ -246,6 +249,7 @@ afterAll(() => {
 beforeEach(() => {
   clearResourceCache();
   shapingRuns = [];
+  timing = { stages: [], slow: [] };
   config = { paused: false, buildTimeoutMinutes: 120 };
   configSaves.length = 0;
   configSaveFails = false;
@@ -322,8 +326,9 @@ function planRun(over: Partial<FactoryRun>): FactoryRun {
 const labelled = (host: HTMLElement, label: string) =>
   host.querySelector(`[aria-label="${label}"]`);
 
-async function typeInto(input: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+async function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
+  const setter = Object.getOwnPropertyDescriptor(proto.prototype, "value")?.set;
   setter?.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await waitFor(() => input.value === value, "the typed text");
@@ -1653,6 +1658,60 @@ describe("FactoryPanel", () => {
   });
 });
 
+describe("FactoryPanel timing", () => {
+  it("flags the slow run's card, and shows where each line's time goes", async () => {
+    runs = [
+      run({ id: "f1", status: "building", stage: "build", sourceTitle: "Slow one" }),
+      run({ id: "f2", status: "building", stage: "build", sourceTitle: "Quick one" }),
+    ];
+    timing = {
+      stages: [
+        {
+          lineId: "main",
+          lineName: "Main",
+          stage: "shipping",
+          stays: 6,
+          medianSeconds: 7500,
+          longestSeconds: 90000,
+        },
+        {
+          lineId: "main",
+          lineName: "Main",
+          stage: "build",
+          stays: 7,
+          medianSeconds: 600,
+          longestSeconds: 1800,
+        },
+      ],
+      slow: [
+        {
+          runId: "f1",
+          ticketId: "t1",
+          stage: "build",
+          since: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+          longestSeconds: 1800,
+        },
+      ],
+    };
+    const { host, unmount } = await mountForInteraction(
+      <FactoryPanel onOpenWorkspace={() => {}} onOpenHeadsDown={() => {}} />,
+    );
+    await waitFor(() => host.textContent?.includes("Where time goes") ?? false, "the times");
+    const card = (title: string) =>
+      [...host.querySelectorAll("li")].find((li) => li.textContent?.includes(title))?.textContent;
+    expect(card("Slow one")).toContain(
+      "Slower than usual: Building for 2h 0m, longest before was 30m",
+    );
+    expect(card("Quick one")).not.toContain("Slower than usual");
+    const rows = [...(labelled(host, "Times on Main")?.querySelectorAll("tbody tr") ?? [])];
+    expect(rows.map((r) => [...r.children].map((c) => c.textContent))).toEqual([
+      ["Shipping", "2h 5m", "25h 0m", "6"],
+      ["Building", "10m", "30m", "7"],
+    ]);
+    unmount();
+  });
+});
+
 describe("FactoryRunPage pause and notes", () => {
   const buttonNamed = (host: HTMLElement, name: string) =>
     [...host.querySelectorAll("button")].find((b) => b.textContent === name);
@@ -1727,6 +1786,68 @@ describe("FactoryRunPage pause and notes", () => {
     const { host, unmount } = await mountForInteraction(runPage());
     await waitFor(() => host.textContent?.includes("Tell the run something") ?? false, "the page");
     expect(host.querySelector("[aria-label='Run metrics']")).toBeNull();
+    unmount();
+  });
+
+  it("reports a problem with merged work, and offers it for nothing else", async () => {
+    runs = [run({ status: "building", stage: "build" })];
+    const live = await mountForInteraction(runPage());
+    await waitFor(() => live.host.textContent?.includes("Tell the run") ?? false, "the page");
+    expect(live.host.textContent).not.toContain("Report a problem");
+    live.unmount();
+
+    clearResourceCache();
+    runs = [run({ status: "merged", tickets: [ticket({ id: "t9", status: "merged" })] })];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Report a problem") ?? false, "the form");
+    const title = host.querySelector<HTMLInputElement>('input[aria-label="What\'s wrong"]');
+    const details = host.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Details of the problem"]',
+    );
+    if (!title || !details) throw new Error("no form");
+    expect(buttonNamed(host, "Queue a fix")?.disabled).toBe(true);
+    await typeInto(title, "Saving twice loses text");
+    await typeInto(details, "Press Save quickly.");
+    await waitFor(() => buttonNamed(host, "Queue a fix")?.disabled === false, "the button");
+    buttonNamed(host, "Queue a fix")?.click();
+    await waitFor(() => host.textContent?.includes("Queued a new run") ?? false, "the result");
+    expect(posts).toEqual([
+      {
+        path: "/api/factory/runs/f1/tickets/t9/problem",
+        body: { title: "Saving twice loses text", details: "Press Save quickly." },
+      },
+    ]);
+    expect(title.value).toBe("");
+    unmount();
+  });
+
+  it("reports a problem with the merged ticket that is picked", async () => {
+    runs = [
+      run({
+        status: "building",
+        tickets: [
+          ticket({ id: "t1", number: 1, status: "build" }),
+          ticket({ id: "t2", number: 2, status: "handed_off" }),
+          ticket({ id: "t3", number: 3, status: "merged" }),
+          ticket({ id: "t4", number: 4, status: "merged" }),
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    const picker = () =>
+      host.querySelector<HTMLSelectElement>('select[aria-label="Ticket with the problem"]');
+    await waitFor(() => picker() !== null, "the ticket picker");
+    const select = picker() as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(["t3", "t4"]);
+    select.value = "t4";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    const title = host.querySelector<HTMLInputElement>('input[aria-label="What\'s wrong"]');
+    if (!title) throw new Error("no title field");
+    await typeInto(title, "Broken");
+    await waitFor(() => buttonNamed(host, "Queue a fix")?.disabled === false, "the button");
+    buttonNamed(host, "Queue a fix")?.click();
+    await waitFor(() => host.textContent?.includes("Queued a new run") ?? false, "the result");
+    expect(posts.map((p) => p.path)).toEqual(["/api/factory/runs/f1/tickets/t4/problem"]);
     unmount();
   });
 

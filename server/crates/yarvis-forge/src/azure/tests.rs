@@ -609,6 +609,33 @@ async fn lists_changed_files_without_patches() {
     );
 }
 
+#[tokio::test]
+async fn names_the_commit_of_the_push_it_listed_the_files_of() {
+    let fake = routes(vec![
+        containing("/iterations/3/changes", changes_page("/a.ts", 0)),
+        containing(
+            "/iterations",
+            json!({ "value": [
+                { "id": 1, "sourceRefCommit": { "commitId": "first" } },
+                { "id": 3, "sourceRefCommit": { "commitId": "third" } },
+            ] }),
+        ),
+    ]);
+    let listed = client(fake).pr_files_at_head(&pr_ref(7)).await.unwrap();
+    assert_eq!(listed.head_sha.as_deref(), Some("third"));
+    assert_eq!(listed.files.len(), 1);
+}
+
+#[tokio::test]
+async fn names_no_commit_when_azure_leaves_it_out() {
+    let fake = routes(vec![
+        containing("/changes", changes_page("/a.ts", 0)),
+        containing("/iterations", json!({ "value": [{ "id": 1 }] })),
+    ]);
+    let listed = client(fake).pr_files_at_head(&pr_ref(7)).await.unwrap();
+    assert_eq!(listed.head_sha, None);
+}
+
 fn changes_page(path: &str, next_skip: u64) -> Value {
     json!({
         "changeEntries": [{ "item": { "path": path }, "changeType": "edit" }],
@@ -684,13 +711,67 @@ async fn builds_a_single_files_diff_from_base_and_head_content() {
         ),
     ]);
     let file = client(fake)
-        .pr_file_diff(&pr_ref(7), "/src/app.ts")
+        .pr_file_diff(&pr_ref(7), "/src/app.ts", None)
         .await
         .unwrap();
     assert_eq!(file.filename, "src/app.ts");
     assert_eq!(file.status, "modified");
     assert_eq!((file.additions, file.deletions), (1, 1));
     assert!(file.patch.unwrap().starts_with("@@"));
+}
+
+#[tokio::test]
+async fn builds_a_diff_at_the_commit_the_caller_is_reading_from_its_own_merge_base() {
+    let fake = routes(vec![
+        ending(
+            "/pullRequests/9",
+            json!({ "pullRequestId": 9, "lastMergeSourceCommit": { "commitId": "newest" },
+                "lastMergeTargetCommit": { "commitId": "main-now" } }),
+        ),
+        containing("/iterations", two_pushes()),
+        containing("version=common-1", json!({ "content": "a\n" })),
+        containing("version=read", json!({ "content": "b\n" })),
+        containing(
+            "version=main-now",
+            json!({ "content": "landed since\na\n" }),
+        ),
+        containing("version=newest", json!({ "content": "c\n" })),
+    ]);
+    let client = client(fake);
+    let file = client
+        .pr_file_diff(&pr_ref(9), "a.ts", Some("read"))
+        .await
+        .unwrap();
+    let patch = file.patch.unwrap();
+    assert!(patch.contains("-a") && patch.contains("+b"), "{patch}");
+    assert!(!patch.contains("landed since"), "{patch}");
+
+    let gone = client
+        .pr_file_diff(&pr_ref(9), "a.ts", Some("elsewhere"))
+        .await;
+    assert!(matches!(gone, Err(ClientError::Refused(_))));
+}
+
+#[tokio::test]
+async fn falls_back_to_the_target_branch_when_a_push_names_no_merge_base() {
+    let fake = routes(vec![
+        ending(
+            "/pullRequests/10",
+            json!({ "pullRequestId": 10, "lastMergeSourceCommit": { "commitId": "newest" },
+                "lastMergeTargetCommit": { "commitId": "main-now" } }),
+        ),
+        containing(
+            "/iterations",
+            json!({ "value": [{ "id": 1, "sourceRefCommit": { "commitId": "read" } }] }),
+        ),
+        containing("version=main-now", json!({ "content": "a\n" })),
+        containing("version=read", json!({ "content": "b\n" })),
+    ]);
+    let file = client(fake)
+        .pr_file_diff(&pr_ref(10), "a.ts", Some("read"))
+        .await
+        .unwrap();
+    assert!(file.patch.unwrap().contains("+b"));
 }
 
 #[tokio::test]
@@ -784,7 +865,7 @@ async fn posts_a_right_side_line_comment_thread() {
     let fake = recording();
     let comment = serde_json::from_value(json!({ "path": "src/app.ts", "line": 12, "body": "hi" }));
     client(fake.clone())
-        .post_comment(&pr_ref(7), &comment.unwrap())
+        .post_comment(&pr_ref(7), &comment.unwrap(), None)
         .await
         .unwrap();
     let request = &fake.requests()[0];
@@ -801,6 +882,75 @@ async fn posts_a_right_side_line_comment_thread() {
     );
 }
 
+/// Two pushes, `read` and then `newest`, each with its own merge base.
+fn two_pushes() -> Value {
+    json!({ "value": [
+        { "id": 1, "sourceRefCommit": { "commitId": "read" },
+          "commonRefCommit": { "commitId": "common-1" } },
+        { "id": 2, "sourceRefCommit": { "commitId": "newest" },
+          "commonRefCommit": { "commitId": "common-2" } },
+    ] })
+}
+
+fn line_12(path: &str) -> NewComment {
+    serde_json::from_value(json!({ "path": path, "line": 12, "body": "hi" })).unwrap()
+}
+
+#[tokio::test]
+async fn pins_a_comment_to_the_push_the_reviewer_was_reading() {
+    let fake = routes(vec![
+        containing(
+            "/iterations/1/changes",
+            json!({ "changeEntries": [
+                { "changeTrackingId": 3, "changeType": "edit", "item": { "path": "/other.ts" } },
+                { "changeTrackingId": 4, "changeType": "edit", "item": { "path": "/src/app.ts" } },
+            ] }),
+        ),
+        ending("/iterations", two_pushes()),
+        ending("/threads", json!({})),
+    ]);
+    client(fake.clone())
+        .post_comment(&pr_ref(7), &line_12("src/app.ts"), Some("read"))
+        .await
+        .unwrap();
+    let requests = fake.requests();
+    assert_eq!(
+        requests.last().unwrap().json()["pullRequestThreadContext"],
+        json!({ "changeTrackingId": 4, "iterationContext": {
+            "firstComparingIteration": 1, "secondComparingIteration": 1 } })
+    );
+}
+
+#[tokio::test]
+async fn never_posts_a_comment_it_cant_pin() {
+    let fake = routes(vec![
+        containing(
+            "/iterations/1/changes",
+            json!({ "changeEntries": [
+                { "changeTrackingId": 3, "item": { "path": "/other.ts" } },
+                { "item": { "path": "/untracked.ts" } },
+            ] }),
+        ),
+        ending("/iterations", two_pushes()),
+        ending("/threads", json!({})),
+    ]);
+    let client = client(fake.clone());
+    for (path, head) in [
+        ("other.ts", "forced-away"),
+        ("src/app.ts", "read"),
+        ("untracked.ts", "read"),
+    ] {
+        let refused = client
+            .post_comment(&pr_ref(7), &line_12(path), Some(head))
+            .await;
+        let Err(ClientError::Refused(message)) = refused else {
+            panic!("{path} at {head}: {refused:?}");
+        };
+        assert!(message.contains("Reload"), "{message}");
+    }
+    assert!(fake.requests().iter().all(|r| r.method == Method::GET));
+}
+
 #[tokio::test]
 async fn posts_a_left_side_range() {
     let fake = recording();
@@ -808,7 +958,7 @@ async fn posts_a_left_side_range() {
         json!({ "path": "a.ts", "line": 8, "startLine": 6, "side": "LEFT", "body": "x" }),
     );
     client(fake.clone())
-        .post_comment(&pr_ref(7), &comment.unwrap())
+        .post_comment(&pr_ref(7), &comment.unwrap(), None)
         .await
         .unwrap();
     assert_eq!(

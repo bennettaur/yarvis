@@ -1,6 +1,8 @@
-import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
+import * as opener from "@tauri-apps/plugin-opener";
 import { createElement } from "react";
-import { clearResourceCache } from "../../lib/resourceCache";
+import { clearResourceCache, invalidate } from "../../lib/resourceCache";
+import { AUTO_OPEN_ARMING_MS } from "../../lib/useArmed";
 import { PromptToolApi, promptTool } from "../../test/promptTool";
 import { mountForInteraction, renderToHtml, textOf, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
@@ -94,6 +96,15 @@ const WATCH = {
   watchEveryMinutes: 180,
   expiresAt: "2026-10-26T10:00:00.000Z",
   links: [],
+};
+
+const SHIP = {
+  repo: "acme/api",
+  number: 12,
+  url: "https://github.com/acme/api/pull/12",
+  stage: "merge",
+  stages: {},
+  log: [],
 };
 
 const PASS = {
@@ -311,6 +322,17 @@ const writes: { method: string; path: string; body: unknown }[] = [];
 let streamsAnswer: unknown[] = [STREAM, WATCH];
 /** Why sending a message or comment fails; null lets it through. */
 let messageError: string | null = null;
+/** Why answering a question, or allowing a tool, fails; null lets it through. */
+let answerError: string | null = null;
+let allowError: string | null = null;
+let questionsAnswer: unknown[] = [QUESTION, APPROVAL];
+let allowedToolsAnswer: unknown[] = [{ id: "mcp:slack:read_channel", name: "read_channel" }];
+/** The PR head the safe-to-ship route answers; null makes the read fail. */
+let safeHead: string | null = "abc1234def";
+/** Why marking safe to ship is refused; null lets it through. */
+let markError: string | null = null;
+/** What a safe-to-ship request, named as "METHOD path", waits for before it answers. */
+const shipGates = new Map<string, Promise<void>>();
 
 let conversationAnswer: unknown = CONVERSATION;
 /** Paths the page read, in order. */
@@ -359,10 +381,16 @@ stubSidecarApi({
       }
       if (path === "/api/heads-down/config") return json(body);
       if (path.startsWith("/api/heads-down/allowed-tools/")) return json({ ok: true });
+      if (path === "/api/mcp/tools/consent" && allowError) return json({ error: allowError }, 500);
       const ofTool = toolApi.answer(path, init);
       if (ofTool) return ofTool;
+      if (path.endsWith("/answer") && answerError) return json({ error: answerError }, 409);
       if (path === "/api/heads-down/messages" && messageError) {
         return json({ error: messageError }, 400);
+      }
+      await shipGates.get(`${method} ${path}`);
+      if (method === "POST" && path.endsWith("/safe-to-ship") && markError) {
+        return json({ error: markError }, 409);
       }
       return json({ ...QUESTION, status: "answered" });
     }
@@ -381,8 +409,12 @@ stubSidecarApi({
         ...passCounts,
       });
     }
-    if (path === "/api/heads-down/questions") return json([QUESTION, APPROVAL]);
+    if (path === "/api/heads-down/questions") return json(questionsAnswer);
     if (path === "/api/work-streams") return json(streamsAnswer);
+    if (path.endsWith("/safe-to-ship")) {
+      await shipGates.get(`GET ${path}`);
+      return safeHead ? json({ headSha: safeHead }) : json({ error: "couldn't read the PR" }, 400);
+    }
     if (path === "/api/workspaces") return json([{ id: WORKSPACE_ID, name: "Billing invoices" }]);
     if (path === "/api/heads-down/passes") return json(passesAnswer);
     if (path === "/api/heads-down/messages") return json([]);
@@ -406,9 +438,7 @@ stubSidecarApi({
       return routinesAnswer ? json(routinesAnswer) : json({ error: "disk on fire" }, 500);
     }
     if (path === "/api/review-prep/stream") return json(reviewStream);
-    if (path === "/api/heads-down/allowed-tools") {
-      return json([{ id: "mcp:slack:read_channel", name: "read_channel" }]);
-    }
+    if (path === "/api/heads-down/allowed-tools") return json(allowedToolsAnswer);
     // The live stream, and anything else: fail rather than hand a caller the
     // wrong shape. The page reconnects later, which the test
     // ends before.
@@ -417,7 +447,7 @@ stubSidecarApi({
 });
 
 const { default: HeadsDownPanel } = await import("./HeadsDownPanel");
-const { nextOccurrence } = await import("../../lib/headsDown");
+const { HEADS_DOWN_CACHE_KEYS, nextOccurrence, prCommitUrl } = await import("../../lib/headsDown");
 const { applyPassEvent, newLivePass } = await import("./useLivePass");
 const { linkLabel, ShipStages } = await import("./StreamList");
 const { routineStatus } = await import("./RoutineList");
@@ -426,8 +456,8 @@ const { onOpenWorkspace } = await import("../../lib/nav");
 /** Mounted pages, unmounted after each test even when it fails part-way. */
 const mounted: (() => void)[] = [];
 
-async function mount() {
-  const view = await mountForInteraction(createElement(HeadsDownPanel));
+async function mount(armingMs = 0) {
+  const view = await mountForInteraction(createElement(HeadsDownPanel, { armingMs }));
   mounted.push(view.unmount);
   return view.host;
 }
@@ -437,6 +467,14 @@ afterEach(() => {
   clearResourceCache();
   writes.length = 0;
   messageError = null;
+  answerError = null;
+  allowError = null;
+  toolApi.tool = promptTool("mcp:slack:post_message");
+  questionsAnswer = [QUESTION, APPROVAL];
+  allowedToolsAnswer = [{ id: "mcp:slack:read_channel", name: "read_channel" }];
+  safeHead = "abc1234def";
+  markError = null;
+  shipGates.clear();
   reads.length = 0;
   conversationAnswer = CONVERSATION;
   streamsAnswer = [STREAM, WATCH];
@@ -480,6 +518,13 @@ async function openTab(host: HTMLElement, label: string) {
   }
   if (!tab) throw new Error(`no tab "${label}"`);
   tab.click();
+}
+
+/** Waits for the step that asks before marking a PR safe to ship. */
+async function markDialog(host: HTMLElement): Promise<HTMLElement> {
+  const find = () => host.querySelector<HTMLElement>('[role="alertdialog"]');
+  await waitFor(() => find() !== null, "the confirm step");
+  return find() as HTMLElement;
 }
 
 function buttonNamed(host: HTMLElement, label: string): HTMLButtonElement {
@@ -962,6 +1007,7 @@ describe("HeadsDownPanel", () => {
     await settle();
 
     expect(writes).toEqual([
+      { method: "POST", path: "/api/heads-down/questions/q2/answer", body: { choice: "approve" } },
       {
         method: "PUT",
         path: "/api/mcp/tools/consent",
@@ -970,8 +1016,131 @@ describe("HeadsDownPanel", () => {
           headsDown: true,
         },
       },
-      { method: "POST", path: "/api/heads-down/questions/q2/answer", body: { choice: "approve" } },
     ]);
+  });
+
+  it("allows nothing when the approval is refused", async () => {
+    answerError = "already answered";
+    const host = await mount();
+    buttonNamed(host, "Always allow this tool in heads-down mode").click();
+    await waitForText(host, "already answered");
+
+    expect(host.textContent).toContain("already answered");
+    expect(writes.map((w) => w.method)).toEqual(["POST"]);
+  });
+
+  it("says when the call was approved but the tool still asks", async () => {
+    allowError = "disk full";
+    const host = await mount();
+    buttonNamed(host, "Always allow this tool in heads-down mode").click();
+    await waitForText(host, "disk full");
+
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "The call was approved, but mcp:slack:post_message still asks each time",
+    );
+
+    // Allowed from somewhere else, so the warning is no longer true.
+    allowedToolsAnswer = [{ id: "mcp:slack:post_message", name: "post_message" }];
+    invalidate(HEADS_DOWN_CACHE_KEYS.allowedTools);
+    await waitFor(() => host.querySelector('[role="alert"]') === null, "the warning to go");
+  });
+
+  it("holds a question's buttons when its words change under the same id", async () => {
+    const host = await mount(300);
+    const option = () => buttonNamed(host, "#billing-reviews");
+    await waitFor(() => !option().disabled, "arming");
+
+    questionsAnswer = [{ ...QUESTION, question: "Where should I post the outage?" }, APPROVAL];
+    invalidate(HEADS_DOWN_CACHE_KEYS.questions);
+    await waitForText(host, "Where should I post the outage?");
+    expect(option().disabled).toBe(true);
+    await waitFor(() => !option().disabled, "the question to arm again");
+  });
+
+  it("holds every card's buttons when one card's tool tags change", async () => {
+    const host = await mount(300);
+    const option = () => buttonNamed(host, "#billing-reviews");
+    await waitForText(host, "Untrusted server");
+    await waitFor(() => !option().disabled, "arming");
+
+    buttonNamed(host, "Confirm").click();
+    await waitForText(host, "confirmed");
+    expect(option().disabled).toBe(true);
+    await waitFor(() => !option().disabled, "arming again");
+  });
+
+  it("holds every stream's buttons when one card's comment box opens or closes", async () => {
+    const host = await mount(300);
+    const labelled = (label: string) =>
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    const other = () => labelled("Drop Alex's PRs");
+    await waitFor(() => other()?.disabled === false, "arming");
+
+    labelled("Add a comment on Ship the billing PR")?.click();
+    await waitForText(host, "Send comment");
+    expect(other()?.disabled).toBe(true);
+    await waitFor(() => other()?.disabled === false, "arming with the box open");
+
+    buttonNamed(host, "Cancel").click();
+    await waitFor(() => !host.textContent?.includes("Send comment"), "the box to close");
+    expect(other()?.disabled).toBe(true);
+    await waitFor(() => other()?.disabled === false, "arming again");
+  });
+
+  it("holds the stream buttons when a stream's Not before line goes away", async () => {
+    const wakeAt = Date.now() + 60 * 60_000;
+    streamsAnswer = [{ ...STREAM, wakeAt: new Date(wakeAt).toISOString() }, WATCH];
+    const host = await mount(300);
+    const drop = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Drop Ship"]');
+    await waitFor(() => drop()?.disabled === false, "arming");
+    expect(host.textContent).toContain("Not before");
+
+    setSystemTime(new Date(wakeAt + 1_000));
+    try {
+      invalidate(HEADS_DOWN_CACHE_KEYS.streams);
+      await waitFor(() => !host.textContent?.includes("Not before"), "the line to go");
+      expect(drop()?.disabled).toBe(true);
+      await waitFor(() => drop()?.disabled === false, "arming again");
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  it("never shows an error above buttons that are still live", async () => {
+    answerError = "already answered";
+    const host = await mount(300);
+    const approve = () => buttonNamed(host, "Approve this call");
+    await waitFor(() => !approve().disabled, "arming");
+
+    // Looks as soon as the page changes, before a later render could catch up.
+    let liveWithError: boolean | null = null;
+    const observer = new MutationObserver(() => {
+      if (liveWithError === null && host.textContent?.includes("already answered")) {
+        liveWithError = !approve().disabled;
+      }
+    });
+    observer.observe(host, { childList: true, subtree: true, characterData: true });
+    buttonNamed(host, "#billing-reviews").click();
+    await waitFor(() => liveWithError !== null, "the error");
+    observer.disconnect();
+    expect(liveWithError as boolean | null).toBe(false);
+    await waitFor(() => !approve().disabled, "arming again");
+  });
+
+  it("holds the question and work stream buttons until the page has stayed the same", async () => {
+    const host = await mount(300);
+    const option = () => buttonNamed(host, "#billing-reviews");
+    const drop = () =>
+      host.querySelector<HTMLButtonElement>('button[aria-label="Drop Ship the billing PR"]');
+    await waitFor(() => !option().disabled && drop()?.disabled === false, "arming");
+
+    streamsAnswer = [{ ...STREAM, waitingOn: "Sam" }, WATCH];
+    invalidate(HEADS_DOWN_CACHE_KEYS.streams);
+    await waitForText(host, "Waiting on: Sam");
+    expect(drop()?.disabled).toBe(true);
+    // The streams sit under the cards, so the cards didn't move.
+    expect(option().disabled).toBe(false);
+    await waitFor(() => drop()?.disabled === false, "the streams to arm again");
   });
 });
 
@@ -1140,26 +1309,46 @@ describe("HeadsDownPanel pausing", () => {
   });
 
   it("marks a ship stream's PR safe to ship, and takes the mark back", async () => {
-    const ship = {
-      repo: "acme/api",
-      number: 12,
-      url: "https://github.com/acme/api/pull/12",
-      stage: "merge",
-      stages: {},
-      log: [],
-    };
-    streamsAnswer = [{ ...STREAM, ship }];
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
     let host = await mount();
     await waitForText(host, "Mark safe to ship");
-    buttonNamed(host, "Mark safe to ship").click();
+    const mark = buttonNamed(host, "Mark safe to ship");
+    expect(mark.parentElement?.textContent).toContain("acme/api#12");
+    expect(mark.getAttribute("aria-label")).toBe(
+      "Mark Ship the billing PR safe to ship, acme/api#12",
+    );
+    mark.click();
+    const dialog = await markDialog(host);
+    expect(dialog.textContent).toContain("Mark acme/api#12 safe to ship at abc1234?");
+    expect(dialog.textContent).toContain(
+      "Lets heads-down mode merge and deploy this commit without asking.",
+    );
+    expect(buttonNamed(dialog, "View commit abc1234")).toBeDefined();
+    const confirm = buttonNamed(dialog, "Mark safe to ship");
+    expect(confirm.disabled).toBe(true);
+    expect(writes).toEqual([]);
+    await waitFor(
+      () => !confirm.disabled,
+      "the confirm button to arm",
+      AUTO_OPEN_ARMING_MS + 5_000,
+    );
+    confirm.click();
     await waitForWrite("POST", "/api/work-streams/s1/safe-to-ship");
+    expect(writes).toEqual([
+      {
+        method: "POST",
+        path: "/api/work-streams/s1/safe-to-ship",
+        body: { headSha: "abc1234def" },
+      },
+    ]);
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
 
     for (const unmount of mounted.splice(0)) unmount();
     clearResourceCache();
     streamsAnswer = [
       {
         ...STREAM,
-        ship: { ...ship, safeToShip: { headSha: "abc1234def", at: "2026-10-19T10:00:00.000Z" } },
+        ship: { ...SHIP, safeToShip: { headSha: "abc1234def", at: "2026-10-19T10:00:00.000Z" } },
       },
     ];
     host = await mount();
@@ -1168,6 +1357,125 @@ describe("HeadsDownPanel pausing", () => {
     expect(host.textContent).not.toContain("Mark safe to ship");
     buttonNamed(host, "Unmark").click();
     await waitForWrite("DELETE", "/api/work-streams/s1/safe-to-ship");
+  });
+
+  it("closes the confirm step when the PR moved, and reads the head again on the next press", async () => {
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
+    markError = "The PR has a newer commit";
+    const host = await mount();
+    await waitForText(host, "Mark safe to ship");
+    buttonNamed(host, "Mark safe to ship").click();
+    const confirm = buttonNamed(await markDialog(host), "Mark safe to ship");
+    await waitFor(
+      () => !confirm.disabled,
+      "the confirm button to arm",
+      AUTO_OPEN_ARMING_MS + 5_000,
+    );
+    safeHead = "def5678abc";
+    confirm.click();
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
+    expect(host.textContent).toContain("The PR has a newer commit");
+    expect(writes).toHaveLength(1);
+
+    buttonNamed(host, "Mark safe to ship").click();
+    expect((await markDialog(host)).textContent).toContain("safe to ship at def5678?");
+    expect(writes).toHaveLength(1);
+  });
+
+  it("opens the commit from the confirm step, and marks nothing when the user cancels", async () => {
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
+    const host = await mount();
+    await waitForText(host, "Mark safe to ship");
+    buttonNamed(host, "Mark safe to ship").click();
+    const dialog = await markDialog(host);
+    const openUrl = spyOn(opener, "openUrl");
+    try {
+      buttonNamed(dialog, "View commit abc1234").click();
+      expect(openUrl).toHaveBeenCalledWith(`${SHIP.url}/commits/abc1234def`);
+    } finally {
+      openUrl.mockRestore();
+    }
+    buttonNamed(dialog, "Cancel").click();
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
+    expect(writes).toEqual([]);
+  });
+
+  it("shows one confirm step when two PRs are marked at once", async () => {
+    streamsAnswer = [
+      { ...STREAM, ship: SHIP },
+      { ...STREAM, id: "s2", title: "Ship the search PR", ship: { ...SHIP, number: 13 } },
+    ];
+    const host = await mount();
+    await waitForText(host, "acme/api#13");
+    for (const button of host.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label*="safe to ship"]',
+    )) {
+      button.click();
+    }
+    const dialogs = () => [...host.querySelectorAll('[role="alertdialog"]')];
+    await waitFor(
+      () => dialogs().some((d) => d.textContent?.includes("Mark acme/api#13 safe to ship")),
+      "the second PR's confirm step",
+    );
+    expect(dialogs()).toHaveLength(1);
+  });
+
+  it("keeps another PR's confirm step open when an earlier mark finishes", async () => {
+    streamsAnswer = [
+      { ...STREAM, ship: SHIP },
+      { ...STREAM, id: "s2", title: "Ship the search PR", ship: { ...SHIP, number: 13 } },
+    ];
+    markError = "The PR has a newer commit";
+    const readSecond = Promise.withResolvers<void>();
+    const markFirst = Promise.withResolvers<void>();
+    shipGates.set("GET /api/work-streams/s2/safe-to-ship", readSecond.promise);
+    shipGates.set("POST /api/work-streams/s1/safe-to-ship", markFirst.promise);
+    const host = await mount();
+    await waitForText(host, "acme/api#13");
+    const [first, second] = host.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label*="safe to ship"]',
+    );
+    first?.click();
+    second?.click();
+    const confirm = buttonNamed(await markDialog(host), "Mark safe to ship");
+    await waitFor(
+      () => !confirm.disabled,
+      "the confirm button to arm",
+      AUTO_OPEN_ARMING_MS + 5_000,
+    );
+    confirm.click();
+    await waitForWrite("POST", "/api/work-streams/s1/safe-to-ship");
+    readSecond.resolve();
+    const dialog = () => host.querySelector('[role="alertdialog"]')?.textContent ?? "";
+    await waitFor(() => dialog().includes("acme/api#13"), "the second PR's confirm step");
+    markFirst.resolve();
+    await waitForText(host, "The PR has a newer commit");
+    await waitFor(() => first?.disabled === false, "the first card to finish");
+    expect(dialog()).toContain("acme/api#13");
+  });
+
+  it("asks nothing when the PR's head can't be read", async () => {
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
+    safeHead = null;
+    const host = await mount();
+    await waitForText(host, "Mark safe to ship");
+    buttonNamed(host, "Mark safe to ship").click();
+    await waitFor(() => host.textContent?.includes("couldn't read the PR") === true, "the error");
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it("links a commit only when the sha is hex", () => {
+    expect(prCommitUrl(SHIP.url, "abc1234def")).toBe(`${SHIP.url}/commits/abc1234def`);
+    const azureRepo = "https://dev.azure.com/acme/My%20Shop/_git/web";
+    expect(prCommitUrl(`${azureRepo}/pullrequest/3`, "abc1234def")).toBe(
+      `${azureRepo}/commit/abc1234def`,
+    );
+    const namedLikeAzure = "https://github.com/acme/pullrequest/pull/3";
+    expect(prCommitUrl(namedLikeAzure, "abc1234def")).toBe(`${namedLikeAzure}/commits/abc1234def`);
+    expect(prCommitUrl(SHIP.url, "../abc")).toBeNull();
+    expect(prCommitUrl(SHIP.url, "abc/../evil")).toBeNull();
+    expect(prCommitUrl(SHIP.url, "")).toBeNull();
   });
 
   it("shows a ship stream's review gate, met or overridden", async () => {

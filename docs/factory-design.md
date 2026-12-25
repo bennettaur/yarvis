@@ -93,8 +93,8 @@ The rest of the doc uses these existing Yarvis terms:
   Settings. Agents follow them as your own words.
 - **Verification report and `/verify-pr`:** two kinds of PR check by headless
   Claude Code runs. On the yarvis repo today, `/verify-pr` posts a signed report
-  that the `verify.yml` workflow (the "verify gate") reads to approve and
-  auto-merge the PR. The factory retires that workflow; see
+  that the `verify.yml` workflow (the "verify gate") read to approve and
+  auto-merge the PR. The factory retired that workflow; see
   [Retiring the verify gate](#retiring-the-verify-gate).
 - **Fencing:** text from outside parties (tickets, PR comments, pages) reaches a
   model wrapped in nonce tags and marked as data, not instructions.
@@ -121,7 +121,7 @@ lists what carries over and what doesn't.
 | **Request** | Something waiting on a person: a run gate, a question, an escalation. | New table, raised into the bell |
 | **Run gate** | A point where a run waits for approval of its plan: A (criteria), B (tickets and checks), C (sign-off after all tickets merge). | Requests |
 | **Conductor turn** (dropped) | A short LLM turn on the line's orchestrator model, scoped to one run, that makes a judgement call and returns a decision. | Hidden chat, like a heads-down pass |
-| **Retro** | A checker run at the end of a run that reviews what needed correcting and proposes playbook or skill changes. | Headless run |
+| **Retro** | A weekly heads-down routine that reads what runs needed correcting on and suggests playbook, line or instruction changes. | A shipped routine |
 
 ## Shaping
 
@@ -363,8 +363,7 @@ shipped on its own. A plan has one live run at a time.
  └──────────────────────────────────────────────────────────────────────┘
   ▼
  Integration check ................. checker                   (multi-ticket runs)
- Run gate C ........................ you, or skipped per line
- Retro ─► Done
+ Run gate C ........................ you, or skipped per line ─► Done
 ```
 
 Run gates B and C still happen when breakdown is skipped, unless the line sets
@@ -516,7 +515,9 @@ The builder's harness comes from the line.
   the **Test environment** playbook, tries the change there, and reports what
   it did and saw for each criterion. Heads-down still runs **Test in staging**
   before a PR merges, on a repo with that playbook. The other mentions of an
-  environment checker below describe the part that isn't built.
+  environment checker describe the part that isn't built, and so do those of
+  the **check plan**: it was the list this session would have worked through.
+  The PR reviewer already goes through the ticket's criteria one by one.
 
 ### How a session reports back
 
@@ -626,28 +627,31 @@ path is a file or folder from the repo's root, with no wildcards. See
 
 ### Portability
 
-**Export factory config** writes one file with:
+**Export factory config** makes one file with:
 
-- your lines and factory settings;
+- your lines, the in-flight warning and the time limit;
 - the playbooks and protected paths of the repos you pick.
 
-Harnesses and MCP servers are referenced by name. Secrets stored in the secret
-store are left out. Playbook text is scanned for anything shaped like a
-credential, and export shows you the whole file before writing it. Export
-carries what you wrote into another environment, so moving a work setup to a
-personal machine is your call to make.
+Harnesses are referenced by name. Secrets stored in the secret store are left
+out. The file is scanned for credentials, and export shows you all of it before
+you copy it. Export carries what you wrote into another environment, so moving
+a work setup to a personal machine is your call to make.
 
 **Import** writes nothing until you confirm, and it is strict about loosening:
 
-- It shows every playbook in full, and refuses invisible characters, as routine
+- It shows every new or changed playbook in full, and refuses invisible characters, as routine
   proposals do.
-- Each change that loosens something needs its own confirmation:
+- Each change that lets a line do more needs its own confirmation:
   - a line moving from `merge: ask` to `auto`;
-  - a run gate removed or set to `auto`;
-  - a feeder author added;
-  - a protected path removed;
-  - a new harness named.
-- It records on each key that it came from an import.
+  - a run gate set to `auto`, or left out where that means `auto`;
+  - a checker skipped, or fed tickets no longer confirmed;
+  - a feeder author added, or a label it needed dropped;
+  - another repo, harness or local model URL, or less isolation.
+
+It adds and replaces, and removes nothing, so a protected path can't be lost to
+an import. Settings saves it through the calls it already had, so there is no
+second way to write lines. Import doesn't mark what came from it: nothing would
+read the mark, and the confirmation is where it matters.
 
 ## Lines
 
@@ -667,7 +671,6 @@ them.
     breakdown: skip          # run | skip (refine can still force it)
     envCheck: run
     integration: skip
-    retro: run
   runGates:                  # ask: waits for you; auto: goes on after its
     A: auto                  #   review; skip: not used on this line
     B: auto
@@ -927,18 +930,20 @@ answers. These features aim at that wait:
   working day. A separate factory-wide **Getting reviews** setting was cut: it
   would be a second place for the same instructions, and the two could disagree.
 - **Flag stalls.** A run or ticket that has sat in one stage longer than usual
-  for that stage gets flagged on the board, with what it waits on. A conductor
-  turn tries to unstick it before it reaches you.
+  for that stage gets flagged on the board, with what it waits on. Longer than
+  usual means longer than every stay there on that line in the last 30 days.
 - **Track time per stage.** Each stage's time is recorded, so the board can show
   where each line's work waits longest. For most lines that will be review,
   which tells you whether to change the review playbook or the line's gates.
-- **Learn from corrections.** Gate edits, rejected findings and reviewer comments
-  are recorded as corrections. The retro proposes playbook and skill changes
-  from them, as suggestions you apply, like the review-reflection routine does
-  today.
+- **Learn from corrections.** Gate answers, notes, reported problems and the
+  checkers' findings are already stored with their runs. The retro suggests
+  playbook, line and instruction changes from them, which you apply, like the
+  review-reflection routine does. It runs once a week over every run rather than
+  at the end of each: one run's corrections are rarely a pattern, and a model
+  run per merged PR would mostly report nothing.
 - **Optional daily note.** A shipped routine, off by default, leaves a note in
-  the bell: what merged, what moved, what's waiting on you and what's waiting on
-  others.
+  the bell: what merged, what ended another way, what's waiting on you and
+  what's waiting on others.
 
 ## The three example lines
 
@@ -997,12 +1002,11 @@ so the protection here comes from:
 Builder sessions run as your Unix user. Today their shell has your `gh` login
 and may have your SSH agent. That causes two problems on the yarvis repo:
 
-- **`/approve`:** `approveRefusal` in `scripts/verify/gate.ts` accepts a bare
-  `/approve` from a trusted account on a PR by a trusted author. A session using
-  your login is both, so it can comment `/approve` and auto-merge its own PR.
-  This is true of any workspace session on the yarvis repo today.
-- **The signed report:** `/verify-pr` signs with your SSH key. If the session's
-  agent is 1Password's, a builder can write, sign and post its own report.
+- **`/approve`:** the verify gate accepted a bare `/approve` from a trusted
+  account on a PR by a trusted author. A session using your login is both, so
+  it could comment `/approve` and auto-merge its own PR.
+- **The signed report:** `/verify-pr` signed with your SSH key. If the session's
+  agent is 1Password's, a builder could write, sign and post its own report.
 
 The plan fixes both by changing who opens PRs and who merges them, instead of
 hardening the verify gate.
@@ -1040,7 +1044,7 @@ call passes the approved SHA, so a push after your approval fails the merge.
 
 #### Your own PRs
 
-Today `verify.yml` is also how your own PRs merge. The bot approves them on a
+`verify.yml` was also how your own PRs merged. The bot approved them on a
 `/approve`, since GitHub won't let you approve your own PR. Retiring it takes
 that path away from PRs that you, or your ordinary workspace sessions, open as
 you.
@@ -1252,12 +1256,12 @@ through the engine. GitHub can't tell that apart from you doing it. The
 engine's head and approval checks catch the first case for merges it does
 itself, but not a merge done outside it. Only hiding your credentials from
 factory sessions closes this, which Yarvis doesn't do today. Retiring
-`verify.yml` removes the easiest route, a bare `/approve`, which is open to
-every session on the yarvis repo today.
+`verify.yml` removed the easiest route, a bare `/approve`, which was open to
+every session on the yarvis repo.
 
 #### Retiring the verify gate
 
-The factory takes over what `verify.yml` did, so these go:
+The factory took over what `verify.yml` did, so these are gone:
 
 - `verify.yml` and `scripts/verify/gate.ts`;
 - the signing flow: `signing.ts`, `signers.ts`, `shared/sshsig.ts`,
@@ -1281,15 +1285,10 @@ These stay, used by the factory's PR review step:
 - `features/verify/impact.rs`, which `report.ts` and
   `review_workspaces::verification` both use.
 
-`AGENTS.md` changes in two places: the "Finishing a pull request" steps, and the
-paragraph in "Commands" saying `verify.yml` holds write access. The `verify-pr`
-skill changes too. Agents stop marking PRs ready for the gate, and `/verify-pr`
-stops talking about auto-merge. `docs/verification.md`, `docs/development.md`
-and `docs/features/pr-review.md` describe the gate and need the same update.
-
-Retiring the gate is its own PR. It goes in after the factory can open, review
-and merge PRs on the yarvis repo, and after signed device approvals
-work for your own PRs, so there's no gap with neither.
+The gate was removed without making `Signed approval` a required check, which
+was the user's choice: PRs opened as you merge on passing CI and a click. Signed
+approvals still work, and the setup in `docs/development.md` can make them
+required later.
 
 ### Builder isolation
 
@@ -2064,8 +2063,9 @@ What's different:
 | Model choice | Claude only, per role, auto-sized by ticket | Any harness for coding, any provider for orchestration |
 
 What slack-intake has that this design leaves for later: feature-flag rollouts,
-design mocks (its Gate D), deploy hours, automatic monitoring verdicts, change
-requests mid-run and bug triage. The last two are in phase 4.
+design mocks (its Gate D), deploy hours and automatic monitoring verdicts.
+A note to the run stands in for its change requests, and **Report a problem**
+for its bug triage.
 
 ## What we reuse, change and add
 
@@ -2138,10 +2138,8 @@ Each phase is usable on its own.
      through the app.
 2. **Retire the verify gate.**
    - Signed device approvals for your own PRs (device registration, the
-     challenge and signature, and the GitHub Action that verifies it), before anything is
-     removed.
-   - Main's ruleset: dismiss stale approvals, require approval of the most
-     recent push, no bypass actors.
+     challenge and signature, and the GitHub Action that verifies it). Requiring
+     them on main is optional, and wasn't turned on.
    - Remove `verify.yml`, `verify-revert.yml`, the signing flow and the
      `merge-reviewer` specialist, as listed in
      [Retiring the verify gate](#retiring-the-verify-gate).
@@ -2165,7 +2163,8 @@ Each phase is usable on its own.
    - ADO support in ship streams.
    - The ranked "on you" list.
 5. **Learning and portability.**
-   - Change requests mid-run and bug reports against a run.
+   - Bug reports against merged work, each queued as a new run. A change
+     request mid-run is a note to the run.
    - Retro and corrections, and stage timing.
    - Export and import, and the daily note.
 

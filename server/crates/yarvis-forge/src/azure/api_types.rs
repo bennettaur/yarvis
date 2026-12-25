@@ -191,6 +191,8 @@ pub struct AzureReviewer {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AzureChangeEntry {
+    /// Follows a file through the PR's iterations; a comment thread needs it.
+    pub change_tracking_id: Option<i64>,
     pub change_type: Option<String>,
     pub item: Option<AzureChangeItem>,
 }

@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -60,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -73,6 +76,9 @@ import dev.yarvis.android.lock.LockState
 import dev.yarvis.android.ui.CodePromptDialog
 import dev.yarvis.android.ui.approvals.ApprovalBanner
 import dev.yarvis.android.ui.approvals.ApprovalBannerViewModel
+import dev.yarvis.android.ui.artifacts.ArtifactPane
+import dev.yarvis.android.ui.artifacts.ArtifactsScreen
+import dev.yarvis.android.ui.artifacts.ArtifactsViewModel
 import dev.yarvis.android.ui.attention.AttentionDestination
 import dev.yarvis.android.ui.attention.AttentionScreen
 import dev.yarvis.android.ui.attention.AttentionViewModel
@@ -80,6 +86,9 @@ import dev.yarvis.android.ui.chat.ChatListScreen
 import dev.yarvis.android.ui.chat.ChatListViewModel
 import dev.yarvis.android.ui.chat.ChatThreadScreen
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
+import dev.yarvis.android.ui.headsdown.HeadsDownScreen
+import dev.yarvis.android.ui.headsdown.HeadsDownSettingsViewModel
+import dev.yarvis.android.ui.headsdown.HeadsDownViewModel
 import dev.yarvis.android.ui.more.MoreScreen
 import dev.yarvis.android.ui.signin.SignInScreen
 import dev.yarvis.android.ui.signin.SignInViewModel
@@ -88,6 +97,7 @@ import dev.yarvis.android.ui.tasks.TasksViewModel
 import dev.yarvis.android.ui.tasks.workspaceNameFor
 import dev.yarvis.android.ui.terminal.TerminalScreen
 import dev.yarvis.android.ui.terminal.TerminalSessionsScreen
+import dev.yarvis.android.ui.voice.ChatVoiceViewModel
 import dev.yarvis.android.ui.workspaces.NewWorkspaceScreen
 import dev.yarvis.android.ui.workspaces.NewWorkspaceViewModel
 import dev.yarvis.android.ui.workspaces.TerminalTarget
@@ -156,12 +166,19 @@ class MainActivity : ComponentActivity() {
 }
 
 @Serializable
-internal enum class Tab { Chat, Workspaces, Attention, More }
+internal enum class Tab(val label: String) {
+    Chat("Chat"),
+    Workspaces("Workspaces"),
+    HeadsDown("Heads down"),
+    Attention("Attention"),
+    More("More"),
+}
 
 /** The pages the More tab lists, in order. They open on More's stack, so Back returns to the list. */
 internal enum class MorePage(val route: Route) {
     Terminal(Route.TerminalSessions),
     Tasks(Route.Tasks),
+    Artifacts(Route.Artifacts),
 }
 
 /** A screen within a tab. Each tab keeps a stack of these, and Back pops it. */
@@ -199,10 +216,19 @@ internal sealed interface Route {
     data object Tasks : Route
 
     @Serializable
+    data object Artifacts : Route
+
+    @Serializable
+    data class Artifact(val id: String) : Route
+
+    @Serializable
     data object TerminalSessions : Route
 
     @Serializable
     data class Terminal(val sessionId: String, val title: String, val cwd: String?) : Route
+
+    @Serializable
+    data object HeadsDown : Route
 
     @Serializable
     data object Attention : Route
@@ -211,6 +237,7 @@ internal sealed interface Route {
 internal fun Tab.root(): Route = when (this) {
     Tab.Chat -> Route.ChatList
     Tab.Workspaces -> Route.WorkspaceList
+    Tab.HeadsDown -> Route.HeadsDown
     Tab.Attention -> Route.Attention
     Tab.More -> Route.More
 }
@@ -251,6 +278,9 @@ internal data class NavState(
         is AttentionDestination.Terminal ->
             show(Tab.More, listOf(Route.More, Route.TerminalSessions, Route.Terminal(destination.sessionKey, "Terminal", cwd = null)))
         is AttentionDestination.ChatThread -> show(Tab.Chat, listOf(Route.ChatList, Route.ChatThread(destination.sessionId)))
+        is AttentionDestination.Artifact ->
+            show(Tab.More, listOf(Route.More, Route.Artifacts, Route.Artifact(destination.id)))
+        AttentionDestination.HeadsDown -> show(Tab.HeadsDown, listOf(Route.HeadsDown))
     }
 
     /** Opens the New workspace form over the workspace list, with the task's name and link filled in. */
@@ -364,7 +394,9 @@ private fun SignedInScreens(
                 title = { Text(title(top), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     if (nav.stack.size > 1) {
-                        IconButton(onClick = { nav = nav.pop() }) {
+                        // The same as the system's Back, so it closes an artifact open over a chat before leaving the chat.
+                        val back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                        IconButton(onClick = { back?.onBackPressed() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     }
@@ -387,7 +419,7 @@ private fun SignedInScreens(
                                     TabIcon(tab)
                                 }
                             },
-                            label = { Text(tab.name) },
+                            label = { Text(tab.label, maxLines = 1) },
                         )
                     }
                 }
@@ -435,7 +467,16 @@ private fun RouteContent(
                     threadKey = top.key,
                 )
             }
-            ChatThreadScreen(vm)
+            val voice = viewModel(key = "voice:${session.id}:${top.key}") {
+                ChatVoiceViewModel(
+                    session.client,
+                    container.voiceDevices,
+                    vm,
+                    ProcessLifecycleOwner.get().lifecycle,
+                    session.signingOut,
+                )
+            }
+            ChatThreadScreen(vm, voice.session, session.client)
         }
         Route.WorkspaceList -> {
             val vm = viewModel(key = "workspaces:${session.id}") { WorkspaceListViewModel(session.client) }
@@ -470,6 +511,12 @@ private fun RouteContent(
             val vm = viewModel(key = "tasks:${session.id}") { TasksViewModel(session.client) }
             TasksScreen(vm, onNewWorkspace = { task, startWork -> navigate { it.openNewWorkspace(task, startWork) } })
         }
+        Route.Artifacts -> {
+            val vm = viewModel(key = "artifacts:${session.id}") { ArtifactsViewModel(session.client) }
+            ArtifactsScreen(vm, onOpen = { id -> navigate { it.push(Route.Artifact(id)) } })
+        }
+        is Route.Artifact ->
+            ArtifactPane(session.client, top.id, onOpenArtifact = { id -> navigate { it.push(Route.Artifact(id)) } })
         Route.TerminalSessions -> TerminalSessionsScreen(
             pty = session.client,
             onOpen = { sessionId, title -> openTerminal(TerminalTarget(sessionId, title, null)) },
@@ -483,6 +530,20 @@ private fun RouteContent(
                 cwd = top.cwd,
                 onSignedOut = { container.onSessionRevoked(session) },
                 viewModelKey = session.id,
+            )
+        }
+        Route.HeadsDown -> {
+            val vm = viewModel(key = "heads-down:${session.id}") {
+                HeadsDownViewModel(session.client, session.attention, session.signingOut, workspaces = { session.client.workspaces(badges = false) })
+            }
+            val settings = viewModel(key = "heads-down-settings:${session.id}") {
+                HeadsDownSettingsViewModel(session.client, session.signingOut, session.client::providers, onSaved = vm::refresh)
+            }
+            HeadsDownScreen(
+                vm,
+                settings,
+                onOpenWorkspace = { id, name -> navigate { it.open(AttentionDestination.Workspace(id, name, terminal = null)) } },
+                onOpenArtifact = { id -> navigate { it.open(AttentionDestination.Artifact(id)) } },
             )
         }
         Route.Attention -> {
@@ -501,8 +562,11 @@ internal fun title(route: Route): String = when (route) {
     is Route.NewWorkspace -> "New workspace"
     Route.More -> "More"
     Route.Tasks -> "Tasks"
+    Route.Artifacts -> "Artifacts"
+    is Route.Artifact -> "Artifact"
     Route.TerminalSessions -> "Terminal"
     is Route.Terminal -> route.title
+    Route.HeadsDown -> "Heads down"
     Route.Attention -> "Attention"
 }
 
@@ -541,6 +605,7 @@ private fun TabIcon(tab: Tab) {
     val icon = when (tab) {
         Tab.Chat -> Icons.Filled.Email
         Tab.Workspaces -> Icons.Filled.Build
+        Tab.HeadsDown -> Icons.Filled.PlayArrow
         Tab.Attention -> Icons.Filled.Notifications
         Tab.More -> Icons.Filled.Menu
     }

@@ -33,7 +33,8 @@ pub use lifecycle::{
     rename_review_workspace, require_active_workspace, resume_if_stalled, touch_review_workspace,
 };
 pub use patches::{
-    BulkClass, DiffFacts, PatchSources, classify_bulk, review_diff_facts, review_patch_sources,
+    BulkClass, DiffFacts, PatchSources, classify_bulk, diff_facts_of, review_diff_facts,
+    review_patch_sources,
 };
 pub use paths::{
     assert_worktree_in_workspace, ref_dom_key, review_clone_path, review_session_files_dir,
@@ -49,7 +50,10 @@ pub use setup::{
     review_setup_info,
 };
 pub use symbols::{SymbolRequest, SymbolSearchKind, SymbolSearchRead, review_symbol_search};
-pub use sync::{head_source_for, keep_reviewed_commit};
+pub use sync::{
+    check_out_at, clone_lock, head_source_for, keep_reviewed_commit, remove_pr_worktree,
+    runners_for,
+};
 pub use types::*;
 
 /// A refusal with the HTTP status the route answers with, or a failure the

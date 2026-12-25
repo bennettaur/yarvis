@@ -277,7 +277,9 @@ export function draftComments(
         severity,
         path: c.path,
         line: c.line,
-        pickedByDefault: severity === "high",
+        // The line given for a contradiction may not be there, so the reviewer decides.
+        pickedByDefault:
+          severity === "high" && !(c.status === "contradicted" && c.support === "unverified"),
       });
     }
     for (const t of report.changeMap?.themes ?? []) {

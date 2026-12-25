@@ -159,6 +159,29 @@ is incomplete, names a repo that isn't registered or a harness the assistant
 may not start. Only you can change lines: no route or assistant tool writes
 them, so neither the assistant nor a build can change what the factory runs.
 
+### Moving your setup to another machine
+
+Under **Move this setup** in Settings → Repositories → Factory lines:
+
+- **Export factory config** makes one file with your saved lines, the
+  factory-wide warning, the time limit, and the playbooks and protected paths
+  of the repos you tick. Click **Make the file**, then **Copy**. Read it before you copy it: playbooks are in it word
+  for word. It warns when something in the file looks like a key or a token.
+  Nothing you saved as a secret is added. Harnesses are in it by name only.
+- **Import factory config** takes that file. **See what it changes** lists every
+  setting that differs and shows each new playbook in full, and nothing is saved
+  until you click **Import**. Anything that lets a line do more than it does
+  here without you has a box of its own to tick first: merging its own PRs, a
+  gate or a checker turned off, another repo or harness, less isolation, another
+  local model URL, or a wider feeder. A new line is compared with what
+  **Add line** starts with.
+
+An import only adds and replaces. Lines and playbooks the file doesn't name
+stay as they are, and it never removes a protected path. A file holding
+invisible characters is refused. Repos are matched by owner and name, so add
+them under Repositories first: a line with none of its repos here is left out.
+A harness that isn't set up here is replaced with the built-in one.
+
 ## Feeding a line from GitHub issues
 
 A line can keep its own queue topped up. Turn on **Keep this line queued from
@@ -1490,6 +1513,18 @@ runs of the same priority. A run with several tickets is still one card, in the
 column of its ticket that is least far along. The card lists each ticket with
 its stage and its PR.
 
+A card says **Slower than usual** when the run, or one of its tickets, has been
+in its stage longer than every one that left that stage on the same line in the
+last 30 days. It takes at least five to compare with. Work you paused partway
+through a stage is never flagged, and doesn't count towards the times. It's a note to look, not a failure: nothing is stopped.
+
+**Where time goes**, under the board, lists each line's stages over the last 30
+days, slowest first: the time half of its work took less than, the longest, and
+how many times work went through. **Shipping** runs from the last PR review to
+the merge. **Waiting for your answer** counts every request, from asking to your
+answer, so it overlaps the stages those came from. If it is near the top, the
+line's gates may be asking more than you need.
+
 Click a card to open the run's page. It shows:
 
 - where the run is, with links to the issue, the PR and the ship stream
@@ -1498,6 +1533,8 @@ Click a card to open the run's page. It shows:
   **Cancel**, while the run can still take them;
 - **Tell the run something**, a box for a note to the run (see
   [Pausing a run and leaving it a note](#pausing-a-run-and-leaving-it-a-note));
+- **Report a problem**, once something has merged (see
+  [Reporting a problem](#reporting-a-problem));
 - the requests waiting on you, answered there as on the Factory page;
 - the acceptance criteria, labelled as the planner's unless you accepted them
   with a shaped plan;
@@ -1563,6 +1600,37 @@ If no such step comes, say because the PR passes review and ships, the note
 is never delivered. The run's page marks a note as "not delivered yet" until
 a session has it, or with several builders at work, until they all do. The note box doesn't ask you to confirm, since you typed
 the note yourself.
+
+## Reporting a problem
+
+When work the factory merged turns out to have a bug, open its run's page and
+use **Report a problem**. Say what's wrong in a line, add details if you have
+them, and press **Queue a fix**. With several tickets, pick the one it is about
+from those that have merged. A PR you took over isn't offered, since Yarvis
+can't tell whether it merged: queue a description instead.
+
+That queues a new run in the same repo, on the same line. Its ticket holds your
+report, the earlier PR and the criteria that work had to meet, so the planner
+knows what the fix must keep. The timelines of both runs mention the other. It is
+refused if the run had no line, or its line was deleted or no longer builds in
+that repo.
+
+To change work that is still going, leave the run a note instead.
+
+## Learning from corrections
+
+What you write at a gate or in answer to a question, your notes to runs, the
+problems you report, what the checkers and the PR reviewer send back, and why
+runs failed all stay with their runs.
+Two [heads-down routines](heads-down.md#routines), both off until you turn them
+on, read them:
+
+- **factory-retro**, weekly, looks for what those corrections have in common and
+  suggests changes that would have prevented them: to a repo's playbooks, a
+  line's settings, a repo's `AGENTS.md` or your Claude instructions. You get a
+  report to read. Nothing is changed for you.
+- **factory-note**, daily, leaves a note in the bell: what merged, what ended
+  another way, and what waits on you or on someone else.
 
 ## Asking the assistant
 

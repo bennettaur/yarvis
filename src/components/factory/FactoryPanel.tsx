@@ -5,7 +5,9 @@ import {
   type FactoryConfig,
   type FactoryRequest,
   type FactoryRun,
+  type FactoryTiming,
   getFactoryConfig,
+  getFactoryTiming,
   listFactoryRequests,
   listFactoryRuns,
   moveFactoryRun,
@@ -16,13 +18,14 @@ import { listRepos, type Repo } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
 import { type FactoryLine, getSettings, type Settings } from "../../lib/settings";
 import RefreshingIndicator from "../RefreshingIndicator";
-import { errorText, NO_REQUESTS } from "./board";
+import { errorText, NO_REQUESTS, NO_SLOW } from "./board";
 import FactoryBoard from "./FactoryBoard";
 import FactoryRequests from "./FactoryRequests";
 import FactoryRunPage from "./FactoryRunPage";
 import FeedSkips from "./FeedSkips";
 import ShapingRunPage from "./ShapingRunPage";
 import ShapingSection from "./ShapingSection";
+import StageTimes from "./StageTimes";
 
 /**
  * The Factory page: the form that queues a ticket, the requests waiting on
@@ -109,6 +112,7 @@ export default function FactoryPanel({
     FACTORY_CACHE_KEYS.requests,
     listFactoryRequests,
   );
+  const timingRes = useCachedResource<FactoryTiming>(FACTORY_CACHE_KEYS.timing, getFactoryTiming);
   const configRes = useCachedResource<FactoryConfig>(FACTORY_CACHE_KEYS.config, getFactoryConfig);
   const reposRes = useCachedResource<Repo[]>(FACTORY_CACHE_KEYS.repos, listRepos);
   const settingsRes = useCachedResource<Settings>(FACTORY_CACHE_KEYS.settings, getSettings);
@@ -137,12 +141,16 @@ export default function FactoryPanel({
   const [error, setError] = useState<string | null>(null);
 
   const { refresh } = runsRes;
+  const { refresh: refreshTiming } = timingRes;
   // The run page polls its own run, and refreshes the list after an action.
   useEffect(() => {
     if (openRunId) return;
-    const timer = setInterval(() => void refresh(), POLL_MS);
+    const timer = setInterval(() => {
+      void refresh();
+      void refreshTiming();
+    }, POLL_MS);
     return () => clearInterval(timer);
-  }, [refresh, openRunId]);
+  }, [refresh, refreshTiming, openRunId]);
 
   // Until the user picks, the form queues on the first line, for the first of
   // that line's repos. A line only builds in its own repos, so the repo list
@@ -387,10 +395,13 @@ export default function FactoryPanel({
         runs={runs}
         lines={lines}
         requests={requests}
+        slow={timingRes.data?.slow ?? NO_SLOW}
         busy={busy}
         onOpen={setOpenRunId}
         onMove={(id, direction) => void act(() => moveFactoryRun(id, direction))}
       />
+
+      <StageTimes stages={timingRes.data?.stages ?? []} />
 
       <FeedSkips lines={lines} />
     </div>

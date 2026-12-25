@@ -125,7 +125,14 @@ Native:
   `checkLogRunId`). The open PR
   re-reads `{PR}` and `/api/pr/stack` every minute while the app is
   active (the server sends no event for a provider's checks or
-  reviews), and `{PR}/files` plus the viewed set when the head moves.
+  reviews). A new head doesn't replace what is on screen: `PrDiffCommit`
+  in `PrsLogic.swift` holds the diff's commit, which reviews, comments and
+  merges use, until the user loads the new commits (`loadLatest`). It
+  comes only from the file list (`{PR}/files`, with `?withHead=true` on
+  Azure); without one, reviews and comments are refused. A bare list comes from
+  a server too old to name it, and then the refusal says to update it. An open reply's
+  text is in `ReviewAnnotationStore.replyDrafts`, by thread, since a
+  thread that turns outdated moves to the Comments section.
   The list filter, row order for the arrow keys (`filterPrs`,
   `visiblePrOrder`, `stepSelection`) and N's next unviewed file
   (`nextUnviewedFile`) are in `PrsLogic.swift`, as is the saved filters'
@@ -194,18 +201,21 @@ Native:
   the editor, Run now and each job's run history. Run now answers only
   when the run ends, so its request waits up to 16 minutes, and the 409
   the server sends for a job already running is read as the `busy`
-  outcome and shown as "Already running."; the web treats that 409 as
-  an error and shows it raw. The specialist picker reads `/api/specialists` and offers only
-  enabled task specialists. Run now is off while the job's status says
-  it is running or a Run now from this app is still waiting
-  (`canRunJobNow`), and switching away from an edited draft asks first
-  (`jobDraftIsDirty`, against what the editor opened with). The list's
-  search (`filterJobs`) is client-side.
+  outcome and shown as "Already running.", as on the web. The specialist
+  picker reads `/api/specialists` and offers only enabled task
+  specialists. Run now is off while the job's status says it is running
+  or a Run now from this app is still waiting (`canRunJobNow`), and
+  switching away from an edited draft asks first (`jobDraftIsDirty`,
+  against what the editor opened with). Edits typed while a save runs
+  stay as unsaved edits (`keepJobEdits`). The list's search
+  (`filterJobs`) is client-side.
 - Sessions: Live polls `/api/workspaces/live-sessions` every 5 seconds
   while it is open. The rest is the read-only `/api/cc` routes, projects and their sessions,
   a session's transcript, and the plans. Rows are keyed by session id
   (`ccSessionRows`, which also does the client-side search), so a reload
-  that adds a session doesn't shift the rows below it.
+  that adds a session doesn't shift the rows below it. Projects, sessions
+  and plans each keep their own read error, so a failed one hides only its
+  own empty state.
 - Heads-down mode: the run and the model it uses, questions and
   approvals, then the web's Overview, Conversation, Routines, History and
   Settings tabs, and the merge pop-ups. The Conversation tab reads
@@ -230,10 +240,17 @@ Native:
   `maxPassesPerDay` come from the state. The Overview's review stream
   reads `/api/review-prep/stream` with the lists. A ship stream's stages
   and review gate come from `ship` on its work stream. Mark safe to ship
-  and Unmark are `POST` and `DELETE /api/work-streams/:id/safe-to-ship`,
-  which need the `approve` scope.
-  The app sends no commit: the server reads the PR's head from GitHub, and
-  the card shows the commit it saved.
+  reads the PR's head with `GET /api/work-streams/:id/safe-to-ship`, asks
+  about that commit, then sends it as `headSha` in a `POST`; a 409 means the
+  PR has a newer one. Unmark is a `DELETE`. Marking and unmarking need the
+  `approve` scope. The question cards and work streams
+  disable their buttons for a moment when anything they show or sit under
+  changes (`QuestionCardsShown`, `StreamCardsShown`). A held merge whose
+  feedback couldn't be checked reads its tool and arguments from
+  `/api/heads-down/questions`, since the attention item doesn't carry them.
+  Always allow answers the question first, then sends
+  `PUT /api/mcp/tools/consent` with the hash of the tool as it was asked about
+  (`approveAndAlwaysAllow`).
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
@@ -286,6 +303,11 @@ Native:
   `DiagnosticsAPI.swift`). The Keep awake switch in the sidebar and its
   settings (in Assistant and on the Heads down page) use
   `/api/keep-awake` and `/api/keep-awake/config` through `KeepAwakeAPI.swift`.
+  Security keys (list, export, revoke, and a repo's
+  `PUT …/repos/{id}/signed-approval`) are in `SecurityKeys.swift`, with the
+  rules for which web address a key can be added or used on. The app is
+  signed ad hoc, so it can't have the associated domain native passkeys need:
+  adding a key and signing an approval happen in the default browser.
   Browsing history (in Assistant) uses `/api/browser-history` through
   `BrowserHistoryAPI.swift`.
   The server uses a saved secret from its next call, so a secret change
@@ -405,6 +427,14 @@ It answers as SSE (`delta`, `error`, `done`); the client parses the
 deltas itself. Saved layouts are `GET`, `POST`,
 `GET /:id` and `DELETE /:id` under `/api/omni/layouts`, which answer 503
 without a database, so a failed list leaves the dropdown empty.
+
+**Factory.** `FactoryAPI.swift` covers the runs, requests, config and feed
+skips under `/api/factory`. The lines and the in-flight warning come with the
+core settings (`FactoryLines.swift`). A status, stage, purpose or step kind
+the app doesn't know reads as `unknown`, so a newer server doesn't fail the
+whole list. The board's and a run page's rules are in `FactoryBoard.swift` and
+`FactoryRunLogic.swift`, after the web's `board.ts`, `FactoryRequests.tsx` and
+`FactoryRunPage.tsx`. No page shows them yet.
 
 ## What in the API gets in the way
 

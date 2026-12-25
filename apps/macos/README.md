@@ -267,16 +267,25 @@ Native:
   to the provider. Keys: J and K for the next or previous file, N for
   the next unviewed one, V to mark the picked file viewed, Esc or ⌘[
   to go back. While the app is in front the open PR is read again every
-  minute, so checks and reviews update, and a new push reloads the
-  diff. A failed read has a Retry, and a view that couldn't be recorded
-  in Activity says so. The provider, list and open PR come back after a
-  relaunch.
+  minute, so checks and reviews update. After a push the diff, and what
+  you approve or merge, stays on the commit you are reading; a line under
+  the header says so and Load new commits (or the refresh button) brings
+  the rest in, though not over a comment you are writing. An Azure vote
+  covers the whole PR, and the line says so. When the diff's commit isn't
+  known, Approve and comments wait for Reload the diff. A failed read has
+  a Retry, and a view that couldn't be recorded in Activity says so. The
+  provider, list and open PR come back after a relaunch.
+  - Approve with key, here and on the Review page's PR bar, shows the PR
+    and commit and opens the web UI in your browser, at an address one of
+    your keys was added on, to sign there. The web UI has no address for
+    one PR, so you paste the PR's link into its PRs page. The browser
+    opens only if the PR is still at that commit. The sheet
+    stays open so you can compare the commit, and the PR is read again each
+    time you come back to the app, until you press Done. The button shows once a key that
+    works from this Mac is registered, on a device with the `admin` scope.
   - Not as on the web: no "?" questions about lines, and no guided
     review or flow diagram. Those are in a review workspace (Open in
     review workspace).
-  - Mac only for now: the list filter, the arrow keys and row context
-    menu, the J/K/N/V keys, the "CI unknown" badge and the minute poll
-    of the open PR.
 - **Review.** Review workspaces, as on the web's Review page. The list
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all
@@ -419,8 +428,9 @@ Native:
   and keeps what it showed across a drop unless the pass finished
   meanwhile. A held merge, a merge it made, and a heads-down question
   from the bell pop up as a sheet over whatever page is open. The merge
-  sheets ignore clicks and Escape for a moment, and Return answers
-  neither.
+  sheets ignore clicks and Escape for a moment, and again when what they
+  show changes, and Return answers neither. The page's question and work
+  stream buttons wait a moment after a change too.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Start automatically with its notice, Use for voice, the models with Download, and the server output,
     read again every 2 seconds while it starts, a model downloads, or it
@@ -473,7 +483,9 @@ Native:
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
   - Repositories: repos (scripts, env template, issues, tracker,
-    protected paths, playbooks, verification checks), the workspace agent with its harnesses and
+    protected paths, playbooks, verification checks, and Require a signed
+    approval on a repo that builds as the yarvis GitHub App), the workspace
+    agent with its harnesses and
     their secrets, allowed slash commands, channel messaging, the
     terminal session limit, and disk space (free space per volume, the
     warning and pause thresholds, the shared Cargo build folder, and
@@ -497,7 +509,10 @@ Native:
     the session digest's consent).
   - Approvals, Account (passphrase, a new authenticator, backup codes,
     sign out other devices) and Devices (revoke, pair a device with a
-    token).
+    token, and list and revoke security keys or copy their public halves).
+    A security key signs only for the web address it was added on, so Add
+    key in browser opens the web UI, where you add it under Settings →
+    Devices.
   - Appearance: the colour theme and the attention animation, shared
     with the web UI. Here the theme colours the terminals only, since the
     rest of the app follows macOS's appearance, and the animation bounces
@@ -544,6 +559,10 @@ Native:
   Send answers only once every question is answered, warns against typing
   secrets, has Go to session, and ignores clicks and keys for a second after
   it shows a prompt.
+
+A factory PR on a repo that requires a signed approval can't be approved in
+the app or its web view. Use Open in Browser and approve it on the Factory
+page there.
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
 Stack tab, Link work, the Run pane, the inline repo creator and grouping by

@@ -35,6 +35,9 @@ use crate::features::pr::types::CheckItem;
 use crate::features::review_workspaces::patch_files::{PATCH_LIMITS, SKIM_LINES};
 
 pub const VERIFICATION_RUN_KIND: &str = "verification-report";
+/// A section run again on a past PR to compare two versions of the checks (`replay.rs`).
+/// A kind of its own, so nothing that reads a PR's report ever finds one.
+pub const REPLAY_RUN_KIND: &str = "verification-replay";
 
 /// One part of a verification report, each run on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

@@ -24,7 +24,7 @@ import {
   mutationTarget,
   reviewPage,
 } from "../../../lib/reviewWorkspaces/reviewPage";
-import { invalidateLastReview } from "../../../lib/reviewWorkspaces/sinceReview";
+import { invalidateLastReview, requireCommit } from "../../../lib/reviewWorkspaces/sinceReview";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
@@ -80,6 +80,7 @@ export function findingPoster(
 ): FindingPoster {
   return {
     toPr: async (f, section) => {
+      requireCommit(seen);
       const { placement } = await postPrComment(
         prRef,
         { path: f.path, line: f.line, body: findingCommentBody(f, section) },
@@ -609,13 +610,19 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
       poster,
       feedback: controller,
       ask: async (target, question) => {
-        const insight = await askAboutLines(ctx.prRef, { ...target, selection: "", question });
+        const insight = await askAboutLines(ctx.prRef, {
+          ...target,
+          selection: "",
+          question,
+          // Only a current result's items can be asked about, so their lines are at this head.
+          headSha: ctx.pr.headSha ?? undefined,
+        });
         // So the diff tabs show it beside the code.
         invalidate(reviewInsightsKey(ctx.prRef));
         return insight.answer;
       },
     };
-  }, [poster, items, feedback, saveFeedback, ctx.prRef]);
+  }, [poster, items, feedback, saveFeedback, ctx.prRef, ctx.pr.headSha]);
   // An older head's line numbers may point at different code now, so only a
   // section whose result is for the current head can post.
   const currentSections = useMemo(

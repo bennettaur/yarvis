@@ -439,3 +439,12 @@ async fn the_report_says_what_wasnt_read_blind() {
         "a, b, c and 2 more"
     );
 }
+
+#[tokio::test]
+async fn removing_the_folders_waits_until_they_are_gone() {
+    let (_dir, ledger) = ledger().await;
+    let folder = ledger.root.clone();
+    assert!(folder.exists());
+    ledger.remove().await;
+    assert!(!folder.exists());
+}

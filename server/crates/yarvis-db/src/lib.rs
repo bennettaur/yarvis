@@ -205,6 +205,34 @@ impl Db {
         Ok(())
     }
 
+    /// Uses the schema as it is, for a command that may run from a branch,
+    /// whose own migrations must not reach the user's database. Refuses one
+    /// that hasn't had the migration `needed`.
+    pub async fn open_without_migrating(&self, needed: i64) -> Result<(), DbError> {
+        let applied: Result<bool, sqlx::Error> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM \"{}\"._sqlx_migrations WHERE version = $1 AND success)",
+            self.schema()
+        )))
+        .bind(needed)
+        .fetch_one(&self.pool)
+        .await;
+        match applied {
+            Ok(true) => {
+                self.ready.store(true, Ordering::Release);
+                Ok(())
+            }
+            // No migrations table at all: a database Yarvis never set up.
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() != Some("42P01") => {
+                Err(sqlx::Error::Database(e).into())
+            }
+            Ok(false) | Err(sqlx::Error::Database(_)) => Err(DbError::Config(
+                "this database is from an older Yarvis; start this version of the app once first"
+                    .into(),
+            )),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     pub fn is_ready(&self) -> bool {
         self.ready.load(Ordering::Acquire)
     }
@@ -385,6 +413,24 @@ mod tests {
             .unwrap_err();
         assert!(error.is_unavailable(), "{error:?}");
         assert!(!db.is_ready());
+    }
+
+    #[tokio::test]
+    async fn opening_without_migrating_needs_the_migration_and_applies_none() {
+        let migrated = testing::db_migrated_through(168).await;
+        let open = |schema: &str| Db::connect_lazy_in(&testing::test_database_url(), Some(schema));
+        let older = open(migrated.schema()).unwrap();
+        for db in [&older, &open(&testing::new_schema().await).unwrap()] {
+            let refused = db.open_without_migrating(169).await.unwrap_err();
+            assert!(refused.to_string().contains("older Yarvis"), "{refused}");
+            assert!(!db.is_ready());
+        }
+        older.open_without_migrating(168).await.unwrap();
+        let newest: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+            .fetch_one(older.pool().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(newest, 168);
     }
 
     #[test]

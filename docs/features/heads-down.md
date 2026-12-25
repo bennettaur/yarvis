@@ -298,14 +298,24 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   the newest five [revert investigations](workspaces.md#revert-investigations)
   that finished that week, as long as their workspaces aren't archived.
 
-Both end the same way. The pass stores a report, which is a document you can
-open from the attention stream's **General** item ("Review reflection is
-ready" or "Generation reflection is ready"). It lists the suggested changes,
+- **factory-retro**, off by default, weekly in working hours: reads what the
+  [factory's](factory.md#learning-from-corrections) runs needed correcting on
+  that week (your answers and notes, problems you reported, what its checkers
+  sent back, failed runs) and suggests changes to playbooks, lines, `AGENTS.md`
+  or your Claude instructions.
+- **factory-note**, off by default, daily in working hours: a note in the
+  attention stream on what the factory merged, what ended another way, and what
+  is waiting on whom. A day with nothing to say leaves none.
+
+The two reflections and factory-retro end the same way. The pass stores a
+report, which is a document you can open from the attention stream's
+**General** item ("Review reflection is ready", "Generation reflection is
+ready" or "Factory retro is ready"). It lists the suggested changes,
 each with the PRs that show it. They change nothing: no repo, skill or
 instruction file is edited. To apply them, ask Yarvis in a chat to open a
 workspace on the repo and make the edits, then review the diff as usual. The
-comments they read are other people's words and reach the pass as data. A
-reflection reads GitHub, so it needs you signed in there. Turn one on the way
+comments they read are other people's words and reach the pass as data. The
+two reflections read GitHub, so they need you signed in there. Turn one on the way
 review-prep is turned on, below.
 
 Anything one of these does that reaches other people asks you first: posting,
@@ -737,9 +747,11 @@ What it ran and saw at each stage is logged on the stream, up to the latest
 ### Mark a PR safe to ship
 
 When you already know a PR is fine to go out, press **Mark safe to ship** on
-its ship stream on the Heads down page. Yarvis reads the PR's head commit from
-GitHub and pins the mark to it, and from then on heads-down mode ships that
-commit without asking you:
+its ship stream on the Heads down page. Yarvis reads the PR's latest commit from
+GitHub or Azure DevOps and asks you to confirm it, with a link to look at it. If a newer commit
+lands before you confirm, nothing is marked and you're told to look again. The
+mark is pinned to the commit you confirmed, and from then on heads-down mode
+ships that commit without asking you:
 
 - It doesn't ask about the merge's risk, and the stream moves into the merge
   stage without the **Review before merge** check.
@@ -851,7 +863,8 @@ buttons read **Approve sending it** and **Review, don't send**.
   for you. A modal pops up over whatever page you have open, with the PR and
   each open thread: who left it, where, and what it says. Its buttons wake up
   a moment after it appears, and Escape waits too, so a click or keypress
-  meant for the page underneath can't answer it. Press **Approve merge** to let a later pass merge it, or
+  meant for the page underneath can't answer it. They wait again whenever what
+  the modal shows changes. Press **Approve merge** to let a later pass merge it, or
   **Review, don't merge** to stop the merge and open the PR. Anything you
   type in the box first goes to the next pass as your directions, such as
   "ask the session to fix the null check, then try again". Escape puts the
@@ -860,7 +873,9 @@ buttons read **Approve sending it** and **Review, don't send**.
 If it can't check the PR, the merge waits for you the same way, and the modal
 says why. That happens when no GitHub or Azure DevOps token is set, when the
 merge call doesn't name the PR's repo, or when no workspace has the PR and the
-merge tool isn't GitHub's.
+merge tool isn't GitHub's. With no feedback to name the PR by, the modal shows
+the approval's question, the tool it would call and the exact arguments, and
+**Approve merge** waits until those have loaded.
 
 ### Merge alerts
 
@@ -869,7 +884,8 @@ the PR's title, how risky heads-down mode judged it and why it is merging.
 The merge doesn't wait on the alert. Press **Got it** (or Escape) to put it
 away, or **Open PR** to look at the PR. Like a window that opens on its own,
 it ignores clicks and Escape for about a second, and no button has keyboard
-focus, so a click or keypress meant for the page under it can't answer it. The alert is also in the attention
+focus, so a click or keypress meant for the page under it can't answer it. It
+waits again whenever what it shows changes. The alert is also in the attention
 bell. If it merges through an MCP tool, or tells a workspace's session to
 merge, without announcing the merge first, you still get the alert, marked
 **Risk not assessed**.
@@ -879,6 +895,10 @@ merge, without announcing the merge first, you still get the alert, marked
 Questions and approvals show under **Needs you** on the Heads down page and in
 the attention bell. Nothing waits on them: the stream they belong to waits,
 and the rest carry on. Your answer reaches the next pass.
+
+The buttons on these cards, and on the work streams, ignore clicks for a moment
+whenever what the cards say or where they sit changes, so a click can't land on
+something that just took another's place. What you are typing is left alone.
 
 In the bell they're filed under the category of the stream they belong to
 (review, build, slack or general), which the assistant sets when it tracks the
@@ -898,6 +918,12 @@ rather than taking you to the Heads down page. The window then shows the next
 open question or approval, until none are left. **Open Heads down** goes to the
 page instead.
 
+In the Android app nothing opens on its own. Questions, approvals, held merges
+and merge alerts are cards at the top of its **Heads down** tab, and opening one
+from the bell goes there. An approval there can allow a tool in heads-down mode,
+but not in chat, and doesn't show the tool's risk or whether you trust its
+server.
+
 - **A question** offers choices, plus a box for your own words. Your answer is
   saved as a decision, so the next time the same question comes up in the same
   situation, it goes with what you said. If your embeddings provider is down,
@@ -911,14 +937,16 @@ page instead.
   Before you deny, you can write what it should do instead in the box under
   the call; the next pass reads that as your directions. For an MCP tool you
   can also press **Always allow this tool in heads-down mode**, or **Always
-  allow in heads-down mode and chat**. To change several tools at once, use the
-  [Tool manager](mcp.md#use-it). Allowing a tool covers its other calls: one
-  that is already waiting here still needs your answer. The card also shows the
-  tool's risk and whether you trust its server, and you can
+  allow in heads-down mode and chat**. Either approves the call first and then
+  allows the tool. If only the second step fails, Yarvis says the call was
+  approved but the tool still asks each time. To change several tools at once,
+  use the [Tool manager](mcp.md#use-it). Allowing a tool covers its other calls:
+  one that is already waiting here still needs your answer. The card also shows
+  the tool's risk and whether you trust its server, and you can
   [change both there](mcp.md#risk-and-trust), which doesn't answer the call
   either. A high-risk tool has no **Always allow** button, since it always asks.
-  If the tool changed on its server since the approval was raised, nothing is
-  saved.
+  If the tool changed on its server since the approval was raised, the tool
+  isn't allowed, and Yarvis asks again before making the call.
 
 With **Auto mode for heads-down mode** turned on (Settings → Tools & MCP →
 Decision model), some approvals settle themselves. When it wants to call an MCP

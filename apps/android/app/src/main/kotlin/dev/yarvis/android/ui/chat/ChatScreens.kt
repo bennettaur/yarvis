@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -47,7 +48,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -63,18 +63,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikepenz.markdown.m3.Markdown
+import dev.yarvis.android.api.ArtifactsApi
 import dev.yarvis.android.api.ChatSession
 import dev.yarvis.android.api.ToolActivity
+import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.PendingApproval
+import dev.yarvis.android.ui.artifacts.ArtifactPane
+import dev.yarvis.android.ui.artifacts.ModelLinks
+import dev.yarvis.android.ui.artifacts.artifactOf
+import dev.yarvis.android.ui.voice.VoiceControls
+import dev.yarvis.android.ui.voice.VoiceSession
+import dev.yarvis.android.ui.voice.VoiceStatus
 import java.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
@@ -187,7 +194,12 @@ private fun DeleteChatDialog(deletion: ChatDeletion, onDelete: () -> Unit, onDis
 }
 
 @Composable
-fun ChatThreadScreen(viewModel: ChatThreadViewModel, modifier: Modifier = Modifier) {
+fun ChatThreadScreen(
+    viewModel: ChatThreadViewModel,
+    voice: VoiceSession,
+    artifacts: ArtifactsApi,
+    modifier: Modifier = Modifier,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val turn = state.turn
@@ -199,38 +211,54 @@ fun ChatThreadScreen(viewModel: ChatThreadViewModel, modifier: Modifier = Modifi
     Column(modifier.fillMaxSize().imePadding()) {
         ModelChip(state, viewModel::chooseModel)
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (itemCount == 0 && !state.loading) {
-                Text(
-                    "Ask Yarvis anything: your PRs, your calendar, what's in a workspace.",
-                    modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(state.messages) { message -> MessageBubble(message.role, message.content, message.toolCalls) }
-                if (pending != null) item { MessageBubble("user", pending, emptyList()) }
-                if (turn != null) {
-                    item {
-                        if (turn.running) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (turn.reply.isNotEmpty() || turn.activity.isNotEmpty()) {
-                                    MessageBubble("assistant", turn.reply, turn.activity)
+        // Grouped so the approval bar gets its height first and the status takes its own from the messages.
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (itemCount == 0 && !state.loading) {
+                    Text(
+                        "Ask Yarvis anything: your PRs, your calendar, what's in a workspace.",
+                        modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                LazyColumn(
+                    state = listState,
+                    // Covered by an open artifact, so a screen reader shouldn't read it.
+                    modifier = Modifier.fillMaxSize().then(if (state.openArtifact != null) Modifier.clearAndSetSemantics {} else Modifier),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(state.messages) { message ->
+                        MessageBubble(message.role, message.content, message.toolCalls, message.spoken, viewModel::openArtifact)
+                    }
+                    if (pending != null) {
+                        item { MessageBubble("user", pending, emptyList(), turn?.source == TurnSource.Voice, viewModel::openArtifact) }
+                    }
+                    if (turn != null) {
+                        item {
+                            if (turn.running) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (turn.reply.isNotEmpty() || turn.activity.isNotEmpty()) {
+                                        MessageBubble("assistant", turn.reply, turn.activity, spoken = false, viewModel::openArtifact)
+                                    }
+                                    WaitingLine(turn)
                                 }
-                                WaitingLine(turn)
+                            } else {
+                                FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
                             }
-                        } else {
-                            FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
                         }
                     }
                 }
+                // Over the messages only, so the user can keep talking and answer approvals while reading.
+                state.openArtifact?.let { id ->
+                    BackHandler(onBack = viewModel::closeArtifact)
+                    Surface(Modifier.fillMaxSize()) {
+                        ArtifactPane(artifacts, id, onOpenArtifact = viewModel::openArtifact, onClose = viewModel::closeArtifact)
+                    }
+                }
             }
+            VoiceStatus(voice)
         }
         (state.error ?: state.notice)?.let { text ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -250,7 +278,16 @@ fun ChatThreadScreen(viewModel: ChatThreadViewModel, modifier: Modifier = Modifi
                 onAnswer = { approved -> viewModel.answerApproval(approval, approved) },
             )
         }
-        Composer(running = state.running, onSend = viewModel::send, onStop = viewModel::stop)
+        Composer(
+            running = state.running,
+            onSend = { viewModel.send(it) },
+            onStop = {
+                // Otherwise the rest of a reply the user stopped would still be read out.
+                voice.silenceReply()
+                viewModel.stop()
+            },
+        )
+        VoiceControls(voice)
     }
 }
 
@@ -356,9 +393,15 @@ private fun ModelChip(state: ThreadState, onChoose: (String, String) -> Unit) {
 
 /** The user's messages are bubbles on the right; replies take the full width, without a card. */
 @Composable
-private fun MessageBubble(role: String, content: String, toolCalls: List<ToolActivity>) {
+private fun MessageBubble(
+    role: String,
+    content: String,
+    toolCalls: List<ToolActivity>,
+    spoken: Boolean,
+    onOpenArtifact: (String) -> Unit,
+) {
     if (role == "user") {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -366,18 +409,21 @@ private fun MessageBubble(role: String, content: String, toolCalls: List<ToolAct
             ) {
                 Text(content, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
             }
+            if (spoken) {
+                Text("spoken", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     } else {
         Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (toolCalls.isNotEmpty()) ToolActivityList(toolCalls)
-            if (content.isNotEmpty()) WebLinksOnly { Markdown(content = content) }
+            if (toolCalls.isNotEmpty()) ToolActivityList(toolCalls, onOpenArtifact)
+            if (content.isNotEmpty()) ModelLinks(onOpenArtifact) { Markdown(content = content) }
         }
     }
 }
 
 /** One compact line per tool call; tapping it shows the result. */
 @Composable
-private fun ToolActivityList(calls: List<ToolActivity>) {
+internal fun ToolActivityList(calls: List<ToolActivity>, onOpenArtifact: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         for (call in calls) {
             var expanded by rememberSaveable(call.id) { mutableStateOf(false) }
@@ -395,6 +441,9 @@ private fun ToolActivityList(calls: List<ToolActivity>) {
             )
             if (expanded && call.result != null) {
                 Text(call.result, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+            }
+            if (expanded) {
+                artifactOf(call)?.let { id -> TextButton(onClick = { onOpenArtifact(id) }) { Text("Open artifact") } }
             }
         }
     }
@@ -438,25 +487,6 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
 }
 
 private const val ARGS_PREVIEW_CHARS = 600
-
-/**
- * Replies are model-written, so their links may open only as web pages, never
- * as another app's deep link or an intent: URI.
- */
-@Composable
-private fun WebLinksOnly(content: @Composable () -> Unit) {
-    val system = LocalUriHandler.current
-    val handler = remember(system) {
-        object : UriHandler {
-            override fun openUri(uri: String) {
-                val scheme = uri.substringBefore(':', "").lowercase()
-                if (scheme == "https" || scheme == "http") system.openUri(uri)
-            }
-        }
-    }
-    CompositionLocalProvider(LocalUriHandler provides handler, content = content)
-}
-
 
 @Composable
 private fun Composer(running: Boolean, onSend: (String) -> Unit, onStop: () -> Unit) {

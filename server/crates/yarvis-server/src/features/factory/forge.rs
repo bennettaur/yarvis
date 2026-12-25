@@ -83,7 +83,7 @@ pub(super) fn pr_link(run: &FactoryRun, number: i32) -> WorkStreamLinkRef {
 }
 
 /// The user's Azure DevOps client, when it is set up for `org`.
-async fn azure_for(state: &AppState, org: &str) -> Result<AzureDevOpsClient, String> {
+pub(crate) async fn azure_for(state: &AppState, org: &str) -> Result<AzureDevOpsClient, String> {
     let client = azure_client(state)
         .await?
         .map_err(|_| "Azure DevOps isn't set up in Settings")?;

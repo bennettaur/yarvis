@@ -62,10 +62,9 @@ struct Listed {
 }
 
 /// One ledger run's folders and what its agents are checked against. The
-/// folders go when it is dropped.
+/// folders go when it is dropped, if [`Ledger::remove`] hasn't removed them.
 pub struct Ledger {
-    /// Only [`Drop`] takes it.
-    dir: Option<TempDir>,
+    dir: Mutex<Option<TempDir>>,
     root: PathBuf,
     /// The blind readers' patches and reading groups.
     pub index: Vec<PatchIndexEntry>,
@@ -121,13 +120,21 @@ impl Ledger {
         Ok(Self {
             blind: Citations::new(&dir.join(COPY), &context, &index),
             root: dir.to_path_buf(),
-            dir: Some(copied),
+            dir: Mutex::new(Some(copied)),
             index,
             groups: material.groups,
             task: material.task,
             not_blanked: blind.not_blanked,
             real,
         })
+    }
+
+    /// Removes the folders and waits for it: a stopped replay exits right after
+    /// its runs end, which would cut short a removal in the background.
+    pub async fn remove(&self) {
+        let dir = self.dir.lock().expect("ledger folder lock").take();
+        // They can hold a copy of a large repo, so this stays off the async workers.
+        let _ = tokio::task::spawn_blocking(move || drop(dir)).await;
     }
 
     fn folder(&self, name: &str) -> String {
@@ -410,10 +417,12 @@ fn named(paths: &[String]) -> String {
 }
 
 impl Drop for Ledger {
-    /// It can hold a copy of a large repo, so it is removed off the async workers.
+    /// Off the async workers, as in [`Ledger::remove`].
     fn drop(&mut self) {
-        let dir = self.dir.take();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        let dir = self.dir.lock().expect("ledger folder lock").take();
+        if let Some(dir) = dir
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
             runtime.spawn_blocking(move || drop(dir));
         }
     }

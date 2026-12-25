@@ -5,7 +5,9 @@
 //! comments, strings and (for JavaScript) regular expressions and JSX start and
 //! end. A mistake has to leave a comment in, never take code out, so anything it
 //! can't place with certainty (an unclosed string, brackets that don't match)
-//! makes it give up on the whole file.
+//! makes it give up on the whole file. An author set on it can still find code it
+//! blanks. The blind copy is there to avoid bias and isn't a security boundary:
+//! the malicious-code check reads the real files.
 
 use std::ops::Range;
 use std::panic::catch_unwind;
@@ -50,6 +52,11 @@ fn lang_of(path: &str) -> Option<Lang> {
         "swift" => Lang::Swift,
         _ => return None,
     })
+}
+
+/// Whether `path` is in a language this can blank.
+pub fn is_known(path: &str) -> bool {
+    lang_of(path).is_some()
 }
 
 /// `text` with its comments as spaces, or `None` when `path` is in a language
@@ -98,20 +105,35 @@ fn hides_code(lang: Lang, text: &str) -> bool {
         LazyLock::new(|| Regex::new(r"\r([^\n]|$)|\x{2028}|\x{2029}").expect("valid pattern"));
     // A line joined to the next in the middle of a comment's mark, a trigraph
     // for the backslash that does it, and a header's name with a mark in it.
+    // Joined after an R, the next line can open a raw string.
     static C: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"[/*]\\[ \t]*\r?\n|\?\?/|include[^\n]*<[^>\n]*/[/*]").expect("valid pattern")
+        Regex::new(r"[/*R]\\[ \t]*\r?\n|\?\?/|include[^\n]*<[^>\n]*/[/*]").expect("valid pattern")
     });
     // cgo's C source, and the output a test compares an example's with.
     static GO: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"["`]C["`]|(?i)//\s*(unordered )?output:"#).expect("valid pattern")
     });
+    // Python reads the file in the encoding a comment on its first two lines names.
+    static CODING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"coding[:=][ \t]*([-\w.]+)").expect("valid pattern"));
+    let other_encoding = |line: &str| {
+        CODING
+            .captures(line)
+            .is_some_and(|c| !matches!(&*c[1].to_ascii_lowercase(), "utf-8" | "utf8" | "utf_8"))
+    };
     LINE_END.is_match(text)
         || match lang {
             Lang::C => C.is_match(text),
             Lang::Go => GO.is_match(text),
             Lang::Java => text.contains("\\u"),
-            // Comments to a browser's script, but not to a module.
-            Lang::JavaScript | Lang::Jsx => text.contains("<!--") || text.contains("-->"),
+            Lang::Python => text.lines().take(2).any(other_encoding),
+            Lang::JavaScript | Lang::Jsx => {
+                let first = text.trim_start_matches('\u{feff}');
+                // Comments to a browser's script, but not to a module.
+                text.contains("<!--")
+                    || text.contains("-->")
+                    || first.starts_with("#!") && !first.starts_with("#!/")
+            }
             _ => false,
         }
 }
@@ -416,8 +438,11 @@ impl<'a> Scanner<'a> {
             // Past the first character, which can be a quote.
             self.at += if first == '\\' { 2 } else { first.len_utf8() };
             self.string(&Text::plain("'"))?;
+            return Some(true);
         }
-        Some(true)
+        let name = self.bytes[self.at..].iter().take_while(|b| is_word(**b));
+        // Its last letters would be read as a raw string's prefix.
+        (!matches!(self.peek(name.count()), Some(b'"' | b'#'))).then_some(true)
     }
 
     fn swift_string(&mut self) -> Option<bool> {
@@ -440,6 +465,11 @@ impl<'a> Scanner<'a> {
         let triple = rest[hashes..].starts_with(b"\"\"\"");
         let quote = if triple { "\"\"\"" } else { "\"" };
         let mark = "#".repeat(hashes);
+        // One line, so it is a short string that opens with quotes.
+        let line = &self.text[self.at + hashes + 1..self.line_end(self.at)];
+        if hashes > 0 && triple && line.contains(&format!("\"{mark}")) {
+            return None;
+        }
         self.at += hashes + quote.len();
         self.string(&Text {
             close: &format!("{quote}{mark}"),
@@ -544,14 +574,24 @@ impl<'a> Scanner<'a> {
         let mut unsure = false;
         let mut before_condition = false;
         let mut before_member = false;
+        // Whether a space or a comment, and a line break, came before this.
+        let mut gap = false;
+        let mut new_line = false;
         while let Some(byte) = self.peek(0) {
+            let start = self.at;
             if self.comment()? {
+                gap = true;
+                new_line |= self.text[start..self.at].contains('\n');
                 continue;
             }
             if byte.is_ascii_whitespace() {
                 self.at += 1;
+                gap = true;
+                new_line |= byte == b'\n';
                 continue;
             }
+            let after_gap = std::mem::take(&mut gap);
+            let on_new_line = std::mem::take(&mut new_line);
             let was_unsure = std::mem::take(&mut unsure);
             let is_condition = std::mem::take(&mut before_condition);
             let is_member = std::mem::take(&mut before_member);
@@ -600,7 +640,7 @@ impl<'a> Scanner<'a> {
                     value = !held_condition;
                     unsure = byte == b'}';
                 }
-                b'/' if self.is_js() && was_unsure => return None,
+                b'/' if self.is_js() && (was_unsure || value && on_new_line) => return None,
                 b'/' if self.is_js() && !value => {
                     self.js_regex()?;
                     value = true;
@@ -618,6 +658,12 @@ impl<'a> Scanner<'a> {
                 }
                 b'<' if self.lang == Lang::Jsx
                     && (!value || was_unsure)
+                    && self.may_open_element() =>
+                {
+                    return None;
+                }
+                b'<' if self.lang == Lang::Jsx
+                    && (!value || was_unsure)
                     && self.opens_element() =>
                 {
                     if was_unsure {
@@ -629,12 +675,12 @@ impl<'a> Scanner<'a> {
                 }
                 b'+' | b'-' if self.peek(1) == Some(byte) => {
                     self.at += 1;
-                    unsure = was_unsure;
+                    unsure = true;
                 }
                 // Right after a value it is TypeScript's, and the value goes on.
                 b'!' => {
-                    value &= !spaced && self.bytes[self.at - 1] != b'/';
-                    unsure = was_unsure;
+                    unsure = was_unsure || value && after_gap;
+                    value &= !after_gap;
                 }
                 b'.' if self.is_js() && self.sees("...") => {
                     self.at += 2;
@@ -649,6 +695,8 @@ impl<'a> Scanner<'a> {
                         return None;
                     }
                 }
+                // It can spell a name another way, such as `url`.
+                b'\\' if matches!(self.lang, Lang::Css | Lang::Scss) => return None,
                 b'\\' if self.peek(1).is_some_and(|b| b"\"'`/*#".contains(&b)) => {
                     return None;
                 }
@@ -715,11 +763,18 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    /// Whether the `<` here could open an element or a type parameter.
+    fn may_open_element(&self) -> bool {
+        static EXTENDS: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^<[^>]*\bextends\b").expect("valid pattern"));
+        self.peek(1).is_some_and(|b| b.is_ascii_whitespace())
+            || EXTENDS.is_match(&self.text[self.at..])
+    }
+
     /// Whether the `<` here opens an element, not a type parameter.
     fn opens_element(&self) -> bool {
         static TYPE_PARAMETER: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^<\s*(const\s+)?[A-Za-z_$][\w$]*\s*(,|=|extends\s)")
-                .expect("valid pattern")
+            Regex::new(r"^<\s*(const\s+)?[A-Za-z_$][\w$]*\s*(,|=)").expect("valid pattern")
         });
         let next = self.peek(1);
         next.is_some_and(|b| b == b'>' || b.is_ascii_alphabetic() || matches!(b, b'_' | b'$'))

@@ -13,8 +13,10 @@ use uuid::Uuid;
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
 use super::feeder::feed_skips;
+use super::follow_up::report_problem;
 use super::metrics::get_run_metrics;
 use super::notes::{NoteError, NoteOutcome, add_note, unread_note_ids};
+use super::publish_scan::{HeldSecrets, scan};
 use super::queue::{
     QueueDescription, QueueError, QueueTicket, abandon_run, pause_refusal, pause_run,
     queue_description, queue_ticket, retry_ticket,
@@ -24,6 +26,7 @@ use super::requests::{
     open_requests, run_requests,
 };
 use super::store::{Direction, get_run_detail, get_ticket_run, list_events, list_runs, move_run};
+use super::timing::{slow_stays, stage_times};
 use crate::AppState;
 use crate::auth::DeviceContext;
 use crate::error::{ApiError, ApiResult};
@@ -45,13 +48,19 @@ pub fn router() -> Router<AppState> {
             "/runs/{id}/tickets/{ticket}/retry",
             post(retry_ticket_route),
         )
+        .route(
+            "/runs/{id}/tickets/{ticket}/problem",
+            post(report_problem_route),
+        )
         .route("/runs/{id}/pause", post(pause_route))
         .route("/runs/{id}/resume", post(resume_route))
         .route("/runs/{id}/notes", post(note_route))
+        .route("/timing", get(timing_route))
         .route("/requests", get(requests_route))
         .route("/feed-skips", get(feed_skips_route))
         .route("/github-user-id", get(github_user_id_route))
         .route("/requests/{id}/answer", post(answer_route))
+        .route("/config-file/scan", post(scan_config_file_route))
         .route("/config", get(get_config_route).put(put_config_route))
 }
 
@@ -62,6 +71,13 @@ fn run_id(raw: &str) -> ApiResult<Uuid> {
 async fn list_route(State(state): State<AppState>) -> ApiResult<Response> {
     let runs = list_runs(state.db.pool()?, FINISHED_SHOWN).await?;
     Ok(Json(json!({ "runs": runs })).into_response())
+}
+
+/// How long each line's work takes in each stage, and what is slower now.
+async fn timing_route(State(state): State<AppState>) -> ApiResult<Response> {
+    let db = state.db.pool()?;
+    let (stages, slow) = tokio::try_join!(stage_times(db), slow_stays(db))?;
+    Ok(Json(json!({ "stages": stages, "slow": slow })).into_response())
 }
 
 #[derive(Deserialize)]
@@ -186,6 +202,27 @@ async fn retry_ticket_route(
 }
 
 #[derive(Deserialize)]
+struct ProblemBody {
+    title: String,
+    #[serde(default)]
+    details: String,
+}
+
+/// Queues a run to fix a problem with what a ticket delivered.
+async fn report_problem_route(
+    State(state): State<AppState>,
+    Path((id, ticket)): Path<(String, String)>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let (id, ticket) = (run_id(&id)?, run_id(&ticket)?);
+    let input: ProblemBody = json_body(&body)?;
+    let run = report_problem(&state, id, ticket, &input.title, &input.details)
+        .await
+        .map_err(queue_error)?;
+    Ok(Json(json!({ "run": run })).into_response())
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum MoveDirection {
     Up,
@@ -268,6 +305,33 @@ async fn put_config_route(
     let saved = save_factory_config(&state, input).await?;
     tick_soon(&state);
     Ok(Json(saved))
+}
+
+#[derive(Deserialize)]
+struct ConfigFileBody {
+    texts: Vec<TextToScan>,
+}
+
+#[derive(Deserialize)]
+struct TextToScan {
+    /// Named in the answer.
+    place: String,
+    text: String,
+}
+
+/// Looks for a credential in the config file the user is about to take
+/// elsewhere, since a playbook can have one pasted into it.
+async fn scan_config_file_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
+    let input: ConfigFileBody = json_body(&body)?;
+    let held = HeldSecrets::read_shared(&state)
+        .await
+        .map_err(ApiError::internal)?;
+    let found = input
+        .texts
+        .iter()
+        .find_map(|t| scan(&t.place, t.text.as_bytes(), &held))
+        .map(|f| f.located());
+    Ok(Json(json!({ "found": found })).into_response())
 }
 
 /// The issues each line's feeder last passed over, and why.
