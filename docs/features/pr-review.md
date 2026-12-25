@@ -147,6 +147,9 @@ added on and on a device with the `admin` scope.
 - A PR the factory's app opened is approved from its request on the Factory
   page instead. One the factory opened as you can't be approved while its run
   is still building or in review, or once it changed after its review.
+- In the native Mac app, **Approve with key** opens Yarvis in your browser,
+  since a key signs only for a web address. Paste the PR's link into the PRs
+  page there and approve it the same way.
 
 ### Keep an open PR current
 
