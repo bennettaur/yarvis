@@ -1,6 +1,7 @@
 package dev.yarvis.android.api
 
 import dev.yarvis.android.ui.headsdown.config
+import dev.yarvis.android.ui.headsdown.describeFailedCall
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonNull
@@ -119,22 +120,24 @@ class HeadsDownClientTest {
     fun `a tool's rating is read by id, and one that is gone reads as null`() = runTest {
         server.enqueue(json(200, """{"id":"mcp:slack:send","contentHash":"h1","suggestedRisk":"write","confirmedRisk":"high","server":null}"""))
         server.enqueue(json(404, """{"error":"not found"}"""))
+        server.enqueue(json(500, "{}"))
 
         assertEquals("high", client.mcpTool("mcp:slack:send")!!.risk)
         assertNull(client.mcpTool("mcp:slack:gone"))
+        assertEquals(500, (runCatching { client.mcpTool("mcp:slack:send") }.exceptionOrNull() as ApiException).status)
         assertEquals("GET /api/sidecar/api/mcp/tools/mcp%3Aslack%3Asend", server.next().line)
     }
 
     @Test
     fun `the page's other lists decode from their routes`() = runTest {
         server.enqueue(json(200, """[{"id":"h1","kind":"approval","question":"Send it?","options":[],"action":"mcp:slack:send","status":"answered","createdAt":""}]"""))
-        server.enqueue(json(200, """[{"id":"p1","startedAt":"","finishedAt":null}]"""))
+        server.enqueue(json(200, """[{"id":"p1","startedAt":"","finishedAt":null,"failedCalls":[{"name":null,"server":null,"error":"403","noResult":false}]}]"""))
         server.enqueue(json(200, """[{"id":"m1","body":"Hi","createdAt":"","seenAt":null}]"""))
         server.enqueue(json(200, """[{"id":"mcp:slack:send","name":"send"}]"""))
         server.enqueue(json(200, """{"keepDisplayOn":true,"duringHeadsDown":false}"""))
 
         assertEquals("h1", client.headsDownAutoApprovals().single().id)
-        assertEquals("p1", client.headsDownPasses().single().id)
+        assertEquals("tool: 403", describeFailedCall(client.headsDownPasses().single().failedCalls.single()))
         assertEquals("Hi", client.headsDownMessages().single().body)
         assertEquals("send", client.headsDownAllowedTools().single().name)
         assertTrue(client.keepAwakeConfig().keepDisplayOn)

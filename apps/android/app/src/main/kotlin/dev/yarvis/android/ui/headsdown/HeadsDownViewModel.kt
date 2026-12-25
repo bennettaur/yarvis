@@ -188,6 +188,7 @@ class HeadsDownViewModel(
     }
 
     private suspend fun loadAll() = coroutineScope {
+        val scope = this
         val passAtStart = _live.value?.passId
         val routinesAtStart = routinesVersion
         _state.update { it.copy(refreshing = true) }
@@ -208,7 +209,8 @@ class HeadsDownViewModel(
             passesRead,
             async {
                 load(api::headsDownQuestions) { list -> copy(questions = list.filter { it.id !in settled }) }
-                    .also { launch { loadToolRatings() } }
+                    // Apart from this read, so a slow rating doesn't hold up the page.
+                    .also { scope.launch { loadToolRatings() } }
             },
             async { load(api::workStreams) { copy(streams = it) } },
             async { load(api::headsDownMessages) { copy(messages = it) } },

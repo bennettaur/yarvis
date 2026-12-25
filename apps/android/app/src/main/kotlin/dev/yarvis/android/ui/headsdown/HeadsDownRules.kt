@@ -160,7 +160,12 @@ fun allowableTool(question: HeadsDownQuestion): SeenTool? {
 }
 
 private val PrettyJson = Json { prettyPrint = true }
-private val INVISIBLE = Regex("\\p{Cf}")
+
+/** What the web's hiddenText.ts lists, and the line separators, which would look like a line break of our own. */
+private val INVISIBLE = Regex(
+    "[\\p{Cf}\\x{7f}-\\x{9f}\\x{34f}\\x{115f}\\x{1160}\\x{17b4}\\x{17b5}\\x{180b}-\\x{180f}\\x{2028}\\x{2029}\\x{2800}" +
+        "\\x{3164}\\x{fe00}-\\x{fe0e}\\x{ffa0}\\x{e0000}-\\x{e0fff}]",
+)
 
 /**
  * A call's arguments as indented JSON. Invisible characters, such as ones that
@@ -170,6 +175,10 @@ fun argumentsText(args: JsonElement): String =
     PrettyJson.encodeToString(JsonElement.serializer(), args).replace(INVISIBLE) { match ->
         match.value.map { "\\u%04x".format(it.code) }.joinToString("")
     }
+
+/** Whether the card offers to allow its tool. [alwaysAsking] holds the tools that can't be. */
+fun canAlwaysAllow(question: HeadsDownQuestion, alwaysAsking: Set<SeenTool>): Boolean =
+    allowableTool(question).let { it != null && it !in alwaysAsking }
 
 /** A denial, with the user's directions for the next pass when they gave any. */
 fun denial(directions: String): HeadsDownAnswer = HeadsDownAnswer(choice = "deny", answer = directions.trim().ifEmpty { null })
@@ -325,15 +334,16 @@ fun isShipping(stream: WorkStream): Boolean =
 
 /**
  * A link's one-line label: what it is and what was last seen of it. A pass
- * writes the title, so a workspace the user has goes by its real name instead.
+ * writes the title, so a workspace goes by its real name or none.
  */
 fun linkLabel(link: WorkStreamLink, workspaceNames: Map<String, String>, time: (String) -> String = ::dateAndTime): String {
     val ref = link.ref
     val kind = if (ref.kind == "review-request" && ref.sentAt != null) "review request, sent ${time(ref.sentAt)}" else ref.kind
-    val workspaceName = if (ref.kind == "workspace") workspaceNames[ref.workspaceId?.lowercase()] else null
-    val name = workspaceName ?: link.title?.ifEmpty { null } ?: when (ref.kind) {
-        "ticket" -> ref.key
-        "pr" -> ref.url
+    val name = when {
+        ref.kind == "workspace" -> workspaceNames[ref.workspaceId?.lowercase()]
+        !link.title.isNullOrEmpty() -> link.title
+        ref.kind == "ticket" -> ref.key
+        ref.kind == "pr" -> ref.url
         else -> ref.conversation
     }
     return (if (name.isNullOrEmpty()) kind else "$kind: $name") + (link.state?.ifEmpty { null }?.let { " · $it" } ?: "")

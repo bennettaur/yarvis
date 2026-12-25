@@ -180,7 +180,7 @@ private fun PaceFields(draft: HeadsDownConfig, viewModel: HeadsDownSettingsViewM
 /** Keeps the last number in [range]. Anything else shows as an error, holds Save back, and goes back to it when the field loses focus. */
 @Composable
 private fun NumberField(label: String, value: Int, range: IntRange, viewModel: HeadsDownSettingsViewModel, onChange: (Int) -> Unit) {
-    var text by rememberSaveable(value) { mutableStateOf("$value") }
+    var text by remember(value) { mutableStateOf("$value") }
     val invalid = parseInRange(text, range) == null
     DisposableEffect(invalid) {
         viewModel.setFieldInvalid(label, invalid)

@@ -96,7 +96,8 @@ fun HeadsDownScreen(
     val showsMerge = alerts.isNotEmpty() || questions.any { it.id in reviews }
     val armingMs = if (showsMerge) MERGE_ARMING_MS else QUESTION_ARMING_MS
     val cards = remember(page, questions, reviews, alerts, working) { cardsShown(page, questions, reviews, alerts, working) }
-    // An approval banner above the page moves every card when it comes or goes.
+    // An approval banner above the page moves every card when it comes or goes. Measured in
+    // layout, so the buttons stop one frame after the move.
     var pageTop by remember { mutableFloatStateOf(0f) }
     val armed = rememberArmed(cards to pageTop, armingMs)
     val streamsArmed = rememberArmed(remember(cards, page) { streamsShown(cards, page) } to pageTop, armingMs)

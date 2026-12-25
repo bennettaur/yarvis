@@ -248,7 +248,7 @@ class HeadsDownViewModelTest {
     }
 
     @Test
-    fun `a high-risk tool can't be allowed, even once a later read fails`() = runTest {
+    fun `a high-risk tool is known to always ask until a later read says otherwise`() = runTest {
         api.questions = listOf(toolApproval("q1"))
         val vm = loaded()
         assertTrue(vm.state.value.alwaysAsking.isEmpty())
@@ -260,6 +260,11 @@ class HeadsDownViewModelTest {
         api.sideError = IOException("timeout")
         loaded(vm)
         assertEquals(setOf(SeenTool("mcp:slack:send", "h1")), vm.state.value.alwaysAsking)
+
+        api.sideError = null
+        api.ratedTools = mapOf("mcp:slack:send" to RatedTool("h1", suggestedRisk = "high", confirmedRisk = "write"))
+        loaded(vm)
+        assertTrue(vm.state.value.alwaysAsking.isEmpty())
     }
 
     @Test

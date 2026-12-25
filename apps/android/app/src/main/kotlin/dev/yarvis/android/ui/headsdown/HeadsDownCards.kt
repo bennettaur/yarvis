@@ -50,7 +50,7 @@ internal fun QuestionCard(
             CardContent(content, links)
             when {
                 review != null -> MergeReviewActions(question, review, draft, onDraft, enabled, content.canApprove, viewModel)
-                question.kind == "approval" -> ApprovalActions(question, allowableTool(question).let { it != null && it !in page.alwaysAsking }, draft, onDraft, enabled, viewModel)
+                question.kind == "approval" -> ApprovalActions(question, canAlwaysAllow(question, page.alwaysAsking), draft, onDraft, enabled, viewModel)
                 else -> QuestionActions(question, draft, onDraft, enabled, viewModel)
             }
             ErrorText(page.actionErrors[key])

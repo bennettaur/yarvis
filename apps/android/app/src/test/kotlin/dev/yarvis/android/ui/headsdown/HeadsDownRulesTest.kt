@@ -117,13 +117,16 @@ class HeadsDownRulesTest {
         assertTrue(alwaysAsks(tool, RatedTool("h1", suggestedRisk = "read", confirmedRisk = "high")))
         assertTrue(alwaysAsks(tool, RatedTool("h2")))
         assertTrue(alwaysAsks(tool, null))
+
+        assertTrue(canAlwaysAllow(toolApproval("q"), emptySet()))
+        assertFalse(canAlwaysAllow(toolApproval("q"), setOf(tool)))
+        assertFalse(canAlwaysAllow(question("q", kind = "approval", action = "merge_pr"), emptySet()))
     }
 
     @Test
     fun `a call's arguments show their invisible characters as escapes`() {
-        val shown = argumentsText(JsonObject(mapOf("to" to JsonPrimitive("a\u202eb"))))
-        assertTrue(shown, "a\\u202eb" in shown)
-        assertFalse('\u202e' in shown)
+        val shown = argumentsText(JsonObject(mapOf("to" to JsonPrimitive("a\u202eb\u3164c\u2028d\udb40\udd00é"))))
+        assertEquals("{\n    \"to\": \"a\\u202eb\\u3164c\\u2028d\\udb40\\udd00é\"\n}", shown)
     }
 
     @Test
@@ -220,7 +223,7 @@ class HeadsDownRulesTest {
         assertEquals("pr: Fix it", label(WorkStreamLinkRef("pr", url = "https://x"), title = "Fix it"))
         assertEquals("workspace: api", label(WorkStreamLinkRef("workspace", workspaceId = "W1")))
         assertEquals("workspace: api", label(WorkStreamLinkRef("workspace", workspaceId = "W1"), title = "billing"))
-        assertEquals("workspace: billing", label(WorkStreamLinkRef("workspace", workspaceId = "w2"), title = "billing"))
+        assertEquals("workspace", label(WorkStreamLinkRef("workspace", workspaceId = "w2"), title = "billing"))
         assertEquals("workspace", label(WorkStreamLinkRef("workspace", workspaceId = "w2")))
         assertEquals("review request, sent 14:00: #dev", label(WorkStreamLinkRef("review-request", conversation = "#dev", sentAt = "14:00")))
     }
