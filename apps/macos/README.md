@@ -211,7 +211,8 @@ Native:
   checks (every check, the failing ones on top with Fix with Claude), and
   the Stack (layers, View for a layer in another worktree, and Merge
   stack up to the current layer). A ready repo with a run script has a
-  Run button that opens its run terminal as a tab; files open as a diff in
+  Run button that opens its run terminal as a tab, and one with an env
+  template has Fill, Refill and Remove secrets; files open as a diff in
   the review's code view (syntax colours, wrapping, folding with Whole file,
   a Split layout and Cmd-F find; click a line's +, then shift-click another,
   to comment on a range; a markdown file has Diff and Preview) or in an
@@ -459,8 +460,8 @@ Native:
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
-  - Repositories: repos (scripts, issues, tracker, playbooks,
-    verification checks), the workspace agent with its harnesses and
+  - Repositories: repos (scripts, env template, issues, tracker,
+    playbooks, verification checks), the workspace agent with its harnesses and
     their secrets, allowed slash commands, channel messaging, and the
     terminal session limit.
   - PR review: the "Needs review" search and its presets, the

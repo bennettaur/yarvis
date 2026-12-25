@@ -958,8 +958,8 @@ Features:
   MCP endpoint and token for outside clients. Answers to tool
   approvals, permission prompts and agent questions need `approve`, and so
   does merging a PR past its branch rules (`POST .../merge-bypass`).
-  Saving a file into a worktree needs `terminal`; every other workspace
-  route, starting a workspace or an agent run included, is `chat`. Rules are
+  Saving a file into a worktree, or filling or removing its env file, needs
+  `terminal`; every other workspace route, starting a workspace or an agent run included, is `chat`. Rules are
   matched on the percent-decoded path, as the router decodes it before
   routing (`SCOPE_RULES` in `features/scopes.rs`, applied by
   `native_guard`). A path with `..`, an encoded slash or backslash, or an

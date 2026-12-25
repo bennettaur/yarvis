@@ -489,6 +489,10 @@ public enum ReposRules {
         public var playbooks: [String: String] = [:]
         /// Nil keeps Yarvis's default checks, which change with the app.
         public var verificationChecks: [String]?
+        public var envTemplate = ""
+        public var envPath = ""
+        /// As typed; "" keeps the file until archive.
+        public var envTtlMinutes = ""
 
         public init() {}
 
@@ -505,6 +509,9 @@ public enum ReposRules {
             jiraProjectKey = r.tracker?.provider == "jira" ? r.tracker?.projectKey ?? "" : ""
             playbooks = r.playbooks ?? [:]
             verificationChecks = r.verificationChecks
+            envTemplate = r.envTemplate ?? ""
+            envPath = r.envPath ?? ""
+            envTtlMinutes = r.envTtlMinutes.map(String.init) ?? ""
         }
     }
 
@@ -531,6 +538,11 @@ public enum ReposRules {
         if d.verificationChecks?.isEmpty == true {
             return .failure(SettingsFormError("Pick at least one verification check, or use Yarvis's defaults"))
         }
+        let ttl = trim(d.envTtlMinutes)
+        let minutes = Int(ttl).flatMap { $0 > 0 ? $0 : nil }
+        if !ttl.isEmpty && minutes == nil {
+            return .failure(SettingsFormError("The env file's time limit must be a whole number of minutes, or blank."))
+        }
         // Every field is sent, blank included, as the web does: the server
         // stores only playbooks with text.
         let playbooks = Dictionary(uniqueKeysWithValues: playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") })
@@ -542,7 +554,10 @@ public enum ReposRules {
             pullIssues: d.pullIssues,
             tracker: tracker,
             playbooks: playbooks,
-            verificationChecks: d.verificationChecks))
+            verificationChecks: d.verificationChecks,
+            envTemplate: trim(d.envTemplate).isEmpty ? nil : trim(d.envTemplate),
+            envPath: trim(d.envPath).isEmpty ? nil : trim(d.envPath),
+            envTtlMinutes: minutes))
     }
 
     // MARK: Terminals
