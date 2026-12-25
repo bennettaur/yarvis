@@ -159,12 +159,11 @@ private let head = String(repeating: "a", count: 40)
         #expect(button(nil) == .disabled("There's no reviewed commit to sign yet"))
     }
 
-    @Test func warnsOnlyWhenThePrHasANewerCommit() {
-        let newer = String(repeating: "b", count: 40)
-        #expect(SecurityKeyRules.movedWarning(signing: head, latest: newer)?.contains("moved past") == true)
+    @Test func warnsUnlessThePrIsStillAtTheCommit() {
         #expect(SecurityKeyRules.movedWarning(signing: head, latest: head) == nil)
-        #expect(SecurityKeyRules.movedWarning(signing: head, latest: nil) == nil)
-        #expect(SecurityKeyRules.movedWarning(signing: head, latest: "") == nil)
+        for latest in [String(repeating: "b", count: 40), ""] {
+            #expect(SecurityKeyRules.movedWarning(signing: head, latest: latest)?.contains("moved past") == true)
+        }
     }
 }
 

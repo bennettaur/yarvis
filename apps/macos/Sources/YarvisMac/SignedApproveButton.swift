@@ -31,19 +31,14 @@ struct SignedApproveButton: View {
             case .disabled(let reason):
                 Button("Approve with key") {}.disabled(true).help(reason)
             case .ready(let page, let head):
-                Button("Approve with key") {
-                    signing = Signing(page: page, head: head)
-                    // The page may have been read a while ago, and the sheet
-                    // warns when the PR has a newer commit.
-                    pr.loadDetail(force: true)
-                }
+                Button("Approve with key") { signing = Signing(page: page, head: head) }
                     .disabled(bar.busy)
                     .help("Sign an approval of this commit with your security key, and set it to squash-merge if "
                         + "the base branch's rules allow")
             }
         }
         .sheet(item: $signing, onDismiss: { openedBrowser = false }) { signing in
-            BrowserSigningSheet(ref: pr.ref, page: signing.page, head: signing.head, detail: pr.detail.value,
+            BrowserSigningSheet(client: pr.client, ref: pr.ref, page: signing.page, head: signing.head,
                                 opened: $openedBrowser)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -56,16 +51,46 @@ struct SignedApproveButton: View {
 }
 
 private struct BrowserSigningSheet: View {
+    let client: YarvisClient
     let ref: PrRef
     let page: URL
     let head: String
-    /// The PR as last read, which can be newer than `head`.
-    let detail: PrDetail?
     @Binding var opened: Bool
+    /// The PR read for this sheet. The page's own copy can stay at an older
+    /// commit on purpose, so it can't say whether the PR has moved.
+    @State private var latest: PrDetail?
+    @State private var readError: String?
+    @State private var checking = false
+    @State private var opening: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
 
+    private var moved: String? {
+        latest.flatMap { SecurityKeyRules.movedWarning(signing: head, latest: $0.headSha) }
+    }
+
+    private func check() async {
+        checking = true
+        defer { checking = false }
+        do {
+            latest = try await client.prDetail(ref)
+            readError = nil
+        } catch {
+            readError = error.localizedDescription
+        }
+    }
+
+    /// Reads the PR once more first, since it can be pushed to while the
+    /// user compares the commit.
+    private func openBrowser() {
+        opening = Task {
+            await check()
+            guard !Task.isCancelled, readError == nil, moved == nil else { return }
+            opened = true
+            openWebLink(page)
+        }
+    }
+
     var body: some View {
-        let moved = SecurityKeyRules.movedWarning(signing: head, latest: detail?.headSha)
         VStack(alignment: .leading, spacing: 12) {
             Text("Approve with a security key").font(.headline)
             Text("A key signs only for the web address it was added on, so you sign in your browser, at "
@@ -83,7 +108,7 @@ private struct BrowserSigningSheet: View {
                     CopyButton(text: head, help: "Copy the commit's SHA")
                 }
             }
-            if let base = detail?.baseRef, !base.isEmpty {
+            if let base = latest?.baseRef, !base.isEmpty {
                 LabeledContent("Merges into") { Text(base).textSelection(.enabled) }
             }
             if let moved {
@@ -95,18 +120,18 @@ private struct BrowserSigningSheet: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            ErrorLine(text: readError)
             HStack {
                 Spacer()
                 if moved == nil {
-                    Button("Open in browser") {
-                        opened = true
-                        openWebLink(page)
-                    }
+                    Button(checking ? "Checking…" : "Open in browser") { openBrowser() }.disabled(checking)
                 }
                 Button(opened ? "Done" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
         .padding(20)
         .frame(width: 500)
+        .task { await check() }
+        .onDisappear { opening?.cancel() }
     }
 }

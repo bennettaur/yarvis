@@ -278,7 +278,8 @@ Native:
   - Approve with key, here and on the Review page's PR bar, shows the PR
     and commit and opens the web UI in your browser, at an address one of
     your keys was added on, to sign there. The web UI has no address for
-    one PR, so you paste the PR's link into its PRs page. The sheet
+    one PR, so you paste the PR's link into its PRs page. The browser
+    opens only if the PR is still at that commit. The sheet
     stays open so you can compare the commit, and the PR is read again each
     time you come back to the app, until you press Done. The button shows once a key that
     works from this Mac is registered, on a device with the `admin` scope.

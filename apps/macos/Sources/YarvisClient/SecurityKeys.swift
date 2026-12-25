@@ -82,10 +82,10 @@ public enum SecurityKeyRules {
     public static let signingEffect = "The yarvis bot takes the PR out of draft, approves this commit and "
         + "squash-merges it once its checks pass. The signature is posted on the PR as a comment."
 
-    /// Shown in place of the way to the browser when the PR has a newer commit
-    /// than the one being signed.
-    public static func movedWarning(signing head: String, latest: String?) -> String? {
-        guard let latest, isFullSha(latest), latest != head else { return nil }
+    /// Shown in place of the way to the browser when the PR is no longer at
+    /// the commit being signed.
+    public static func movedWarning(signing head: String, latest: String) -> String? {
+        guard latest != head else { return nil }
         return "The PR has moved past the commit you're looking at. Close this, reload the PR and read the new "
             + "commits first."
     }
