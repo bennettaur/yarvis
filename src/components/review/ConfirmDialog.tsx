@@ -4,8 +4,9 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
  * Asks before something that can't be taken back from here, in the shape the
  * workspace archive dialog uses: what will happen, then Cancel and the action.
  * The action's failure is shown in the dialog, which stays open for a retry.
- * A dialog that opens after a wait passes `armed` false until it has been on
- * screen a moment, so a click already on its way can't confirm it.
+ * When the dialog appears after a delay, such as a fetch, pass `armed` as false
+ * until it has been on screen a moment, so a click already on its way can't
+ * confirm it.
  */
 export default function ConfirmDialog({
   title,

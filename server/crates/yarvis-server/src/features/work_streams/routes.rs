@@ -205,7 +205,7 @@ fn ship_error(e: ShipUpdateError) -> ApiError {
 /// mark it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SafeHead {
+struct PrHead {
     head_sha: String,
 }
 
@@ -213,13 +213,13 @@ struct SafeHead {
 async fn safe_head_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> ApiResult<Json<SafeHead>> {
+) -> ApiResult<Json<PrHead>> {
     let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
     let check_pr = github_pr_state_check(state.clone());
     safe_to_ship_head(state.db.pool()?, id, &check_pr)
         .await
         .map_err(ship_error)?
-        .map(|head_sha| Json(SafeHead { head_sha }))
+        .map(|head_sha| Json(PrHead { head_sha }))
         .ok_or_else(ApiError::not_found)
 }
 
@@ -231,7 +231,7 @@ async fn mark_safe_route(
     body: Bytes,
 ) -> ApiResult<Json<WorkStream>> {
     let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
-    let SafeHead { head_sha } = json_body(&body)?;
+    let PrHead { head_sha } = json_body(&body)?;
     if head_sha.is_empty() {
         return Err(ApiError::bad_request("headSha is required"));
     }

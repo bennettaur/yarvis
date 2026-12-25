@@ -175,18 +175,21 @@ function linkAction(link: WorkStreamLink): (() => void) | null {
 function StreamCard({
   stream,
   armed,
+  headToMark,
+  onHeadToMark,
   onChanged,
   onError,
 }: {
   stream: ListedWorkStream;
   armed: boolean;
+  /** The PR's head the user is being asked to mark safe to ship. */
+  headToMark: string | null;
+  onHeadToMark: (id: string, headSha: string | null) => void;
   onChanged: () => void;
   onError: (id: string, error: string | null) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** The PR's head the user is being asked to mark safe to ship. */
-  const [headToMark, setHeadToMark] = useState<string | null>(null);
   const workspaceNames = useWorkspaceNames();
 
   const paused = stream.pausedAt !== null;
@@ -214,7 +217,7 @@ function StreamCard({
   const askToMark = () =>
     run(async () => {
       const { headSha } = await getSafeToShipHead(stream.id);
-      setHeadToMark(headSha);
+      onHeadToMark(stream.id, headSha);
     });
   const applyPatch = (patch: WorkStreamPatch) => runWrite(() => updateWorkStream(stream.id, patch));
   const shipping =
@@ -324,9 +327,9 @@ function StreamCard({
           onConfirm={async () => {
             await runWrite(() => markSafeToShip(stream.id, headToMark));
             // Closed on a refusal too: the card says why, and the next press reads the head afresh.
-            setHeadToMark(null);
+            onHeadToMark(stream.id, null);
           }}
-          onClose={() => setHeadToMark(null)}
+          onClose={() => onHeadToMark(stream.id, null)}
         />
       )}
       {stream.waitingOn && (
@@ -385,6 +388,14 @@ export default function StreamList({
   /** Told the error a card shows, or null for none, since showing one moves the cards below. */
   onError: (id: string, error: string | null) => void;
 }) {
+  /** One for the whole list, so a confirm step can't arm while hidden behind another card's. */
+  const [asking, setAsking] = useState<{ id: string; headSha: string } | null>(null);
+  const onHeadToMark = (id: string, headSha: string | null) =>
+    setAsking((current) => {
+      if (headSha !== null) return { id, headSha };
+      return current?.id === id ? null : current;
+    });
+
   if (streams.length === 0) {
     if (loading) return <p className="text-sm text-zinc-500">Loading…</p>;
     return (
@@ -400,6 +411,8 @@ export default function StreamList({
           key={stream.id}
           stream={stream}
           armed={armed}
+          headToMark={asking?.id === stream.id ? asking.headSha : null}
+          onHeadToMark={onHeadToMark}
           onChanged={onChanged}
           onError={onError}
         />

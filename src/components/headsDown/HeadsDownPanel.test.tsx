@@ -408,7 +408,7 @@ stubSidecarApi({
     }
     if (path === "/api/heads-down/questions") return json(questionsAnswer);
     if (path === "/api/work-streams") return json(streamsAnswer);
-    if (path === "/api/work-streams/s1/safe-to-ship") {
+    if (path.endsWith("/safe-to-ship")) {
       return safeHead ? json({ headSha: safeHead }) : json({ error: "couldn't read the PR" }, 400);
     }
     if (path === "/api/workspaces") return json([{ id: WORKSPACE_ID, name: "Billing invoices" }]);
@@ -1322,6 +1322,26 @@ describe("HeadsDownPanel pausing", () => {
     buttonNamed(dialog, "Cancel").click();
     await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
     expect(writes).toEqual([]);
+  });
+
+  it("shows one confirm step when two PRs are marked at once", async () => {
+    streamsAnswer = [
+      { ...STREAM, ship: SHIP },
+      { ...STREAM, id: "s2", title: "Ship the search PR", ship: { ...SHIP, number: 13 } },
+    ];
+    const host = await mount();
+    await waitForText(host, "acme/api#13");
+    for (const button of host.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label^="Mark Ship"]',
+    )) {
+      button.click();
+    }
+    const dialogs = () => [...host.querySelectorAll('[role="alertdialog"]')];
+    await waitFor(
+      () => dialogs().some((d) => d.textContent?.includes("Mark acme/api#13 safe to ship")),
+      "the second PR's confirm step",
+    );
+    expect(dialogs()).toHaveLength(1);
   });
 
   it("asks nothing when the PR's head can't be read", async () => {
