@@ -235,7 +235,7 @@ pages, or to the API one of them reads, updates the Mac app in the
 same PR, so the two never drift: the same features, the same labels and the
 same rules. If the Mac side can't be done in that PR, say so in the PR's
 description and file an issue for it. `apps/android` is deliberately
-smaller (chat, the attention bell, workspaces and terminals); a change to
+smaller (chat, the attention bell, workspaces, terminals and tasks); a change to
 those follows the same rule there. A response change on a `/api/sidecar/api/` route that removes or
 renames a field is a change to every client that decodes it, so check `apps/` before making one.
 Each app folder's `AGENTS.md` repeats this for agents working only there.
@@ -1345,7 +1345,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   text quoted). The verification report is synced when the drafts list is
   read. Only `post_accepted_drafts`, from the reviewer's click, sends anything,
   and a sync puts an accepted draft whose text or line changed back to
-  undecided, so what posts is always what the reviewer saw.
+  undecided. A client must send the drafts it showed as `shown`, and an accept
+  or a post is refused when they changed. Without `shown`, the server acts on
+  the drafts as they are now.
 - Delegation is files, not rows. A specialist (`features/agents/`) is a
   markdown file: frontmatter for its tools, model (or complexity tier — see
   `yarvis-llm`'s `complexity.rs`), optional effort and step budget, body as its system prompt.

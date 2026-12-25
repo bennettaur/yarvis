@@ -25,6 +25,8 @@ export default function VoiceControls({
   const { config, updateConfig, ready, recording, phase } = voice;
   const status = listeningStatus(voice) ?? PHASE_LABEL[phase];
   const level = useLevel(voice.level);
+  const canStop =
+    voice.opening || recording || voice.starting || phase !== "idle" || voice.queued > 0;
 
   if (!ready.stt && !ready.tts) {
     return (
@@ -90,16 +92,19 @@ export default function VoiceControls({
       </label>
 
       {voice.queued > 0 && (
-        <span className="text-xs text-zinc-400" title="Sent when the current reply finishes.">
+        <span
+          className="text-xs text-zinc-400"
+          title="Sent after the current reply and any typed messages."
+        >
           {voice.queued} queued
         </span>
       )}
 
-      {(recording || voice.starting || phase !== "idle") && (
+      {canStop && (
         <button
           type="button"
           onClick={voice.cancel}
-          title="Stop listening or speaking and discard any recording in progress."
+          title="Stop listening or speaking, and discard any recording in progress and queued turns."
           className="rounded-md border border-zinc-700 px-2 py-1 text-xs hover:bg-zinc-800"
         >
           Stop

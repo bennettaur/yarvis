@@ -144,9 +144,13 @@ markdown, the same way comments do.
 
 For each draft:
 
-- **Accept** keeps it to post as written.
+- **Accept** keeps it to post as written. If the draft changed since it was
+  shown, it isn't accepted, and you are asked to read it again.
 - **Edit** opens its text, in a box that grows to fit it. **Save and accept**
-  keeps your version.
+  keeps your version. While an accepted draft is being edited, posting waits
+  until you save or cancel. If the draft changes while you edit, its new line
+  and text show above yours, and **Keep my edit** lets you save. If the draft
+  goes away while you edit, the bar above the diff keeps your text to copy.
 - **Drop** removes it from the diff.
 - **Undo** on an accepted draft puts it back to undecided.
 
@@ -158,12 +162,13 @@ request changes. GitHub only takes a line comment on a line inside the diff,
 so a draft on an unchanged line goes into the review's summary under the file
 and line it is about. On Azure DevOps, which has no review summary, each draft
 posts as a thread of its own. If one fails there, the ones before it stay
-posted and a retry sends the rest.
+posted and a retry sends the rest. If the accepted drafts aren't the ones you
+were shown, nothing posts and you are asked to check them.
 
 When verification runs again, the drafts follow it. A finding it still
 reports moves to its new line and text. If you had accepted it and its line
-or text changed, it goes back to undecided, so you never post words you
-didn't see. A finding it no longer reports is removed if you hadn't touched
+or text changed, it goes back to undecided, so you can read it again before
+it posts. A finding it no longer reports is removed if you hadn't touched
 it. If you had edited or accepted it, it stays in the bar as **Stale**, with
 your text, and can only be dropped, since its line may point at different
 code now. Click its title to read the whole comment. After a push, every

@@ -247,7 +247,8 @@ Native:
   are typed in `CoreSettingsAPI.swift`, and the feature routes the
   Credentials, LLM Providers, Tools & MCP and
   Repositories tabs read (model catalogue, custom providers, decision
-  model and its records, GitHub device flow, MCP servers and tools, repos) in
+  model and its records, GitHub device flow, MCP servers and tools, repos,
+  and disk space under `/api/workspaces/disk`) in
   `SettingsSidecarAPI.swift`, with the web's wording and form checks in
   `SettingsTabRules.swift`. The PR review, Voice, Embeddings, Telegram,
   Work in progress, Assistant, Appearance and Diagnostics tabs read and

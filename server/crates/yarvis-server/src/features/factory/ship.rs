@@ -57,6 +57,7 @@ use super::store::{
     lock_and_get_ticket_run, lock_ticket, record_ticket_event, reopen_shipping, shipping_runs,
 };
 use crate::AppState;
+use crate::error::ApiError;
 use crate::features::attention::nav_target::pr_nav_target;
 use crate::features::attention::raise::{RaisableKind, RaiseAttention, raise_attention};
 use crate::features::attention::service::AttentionCategory;
@@ -596,6 +597,12 @@ pub struct FactoryMerge {
 /// request is open, or the head isn't the one the run ships), and, for a PR
 /// the app opened, unless that head is the published one and the user
 /// approved it from Yarvis. The user can still merge on GitHub.
+///
+/// A ticket has no PR number until its first build reports done, though the
+/// builder has opened the PR and linked it to the workspace by then. So a
+/// ticket without a number is matched by its workspace's linked PRs, which also
+/// covers a first build that was cancelled or failed. A PR the builder hasn't
+/// linked yet, or that was unlinked, isn't recognised.
 pub async fn factory_merge(
     db: &PgPool,
     owner: &str,
@@ -603,17 +610,25 @@ pub async fn factory_merge(
     number: i64,
     head_sha: &str,
 ) -> sqlx::Result<FactoryMerge> {
+    // `github_identity` can be null, and `=` would then give a null that doesn't
+    // decode into a bool.
     let tickets: Vec<(String, bool, bool)> = sqlx::query_as(
         "SELECT t.status,
                 (t.shipped_head_sha IS NOT NULL AND t.shipped_head_sha <> $4)
                   OR EXISTS (SELECT 1 FROM factory_requests q
                              WHERE q.ticket_id = t.id AND q.status = 'open' AND q.purpose = $5),
-                t.github_identity = 'app'
+                t.github_identity IS NOT DISTINCT FROM 'app'
                   AND (t.published_head_sha IS DISTINCT FROM $4
                        OR t.approval_sha IS DISTINCT FROM $4)
          FROM factory_tickets t JOIN repos p ON p.id = t.repo_id
          WHERE lower(p.owner) = lower($1) AND lower(p.repo) = lower($2)
-           AND t.pr_number = $3",
+           AND (t.pr_number = $3
+                OR (t.pr_number IS NULL
+                    AND EXISTS (SELECT 1 FROM workspace_repo_pr l
+                                JOIN workspace_repos wr ON wr.id = l.workspace_repo_id
+                                WHERE wr.workspace_id = t.workspace_id
+                                  AND wr.repo_id = t.repo_id
+                                  AND l.pr_number = $3 AND NOT l.dismissed)))",
     )
     .bind(owner)
     .bind(repo)
@@ -634,6 +649,14 @@ pub async fn factory_merge(
         belongs: !tickets.is_empty(),
         refusal,
     })
+}
+
+/// Why a merge is refused when [`factory_merge`] itself failed.
+pub fn check_failed(e: &ApiError) -> String {
+    format!(
+        "couldn't check whether the factory is done with it: {}",
+        e.detail.as_deref().unwrap_or(&e.error)
+    )
 }
 
 /// Ends a shipping run as merged, under its lock. A merge settles whatever

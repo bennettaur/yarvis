@@ -462,8 +462,10 @@ Native:
     until shown; and the tool manager.
   - Repositories: repos (scripts, env template, issues, tracker,
     playbooks, verification checks), the workspace agent with its harnesses and
-    their secrets, allowed slash commands, channel messaging, and the
-    terminal session limit.
+    their secrets, allowed slash commands, channel messaging, the
+    terminal session limit, and disk space (free space per volume, the
+    warning and pause thresholds, the shared Cargo build folder, and
+    cleaning the build folders of archived or merged workspaces).
   - PR review: the "Needs review" search and its presets, the
     "Reviewing" lookback, the review models (guided review, line
     questions, the verification report's budget, harness, per-tier
