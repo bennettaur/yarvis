@@ -11,6 +11,7 @@ use uuid::Uuid;
 use yarvis_llm::error::redact_secrets;
 
 use crate::features::chat::tool_family::ScheduledTaskOrigin;
+use crate::features::heads_down::control::PASS_LEASE_NAME;
 use crate::features::web::extract::has_invisible_chars;
 
 /// How many times a chain may re-schedule itself. A CI run checked every ten
@@ -208,6 +209,64 @@ pub async fn cancel_scheduled_task(db: &PgPool, session_id: Uuid, id: Uuid) -> s
     .execute(db)
     .await?;
     Ok(done.rows_affected() > 0)
+}
+
+/// Every chat's pending tasks and heads-down wake-ups, earliest due first, for
+/// the user's own list. A wake-up whose pass didn't finish is still waiting for
+/// the next one, until [`claim_due_wakes`] would no longer give it out.
+pub async fn list_all_pending_scheduled_tasks(db: &PgPool) -> sqlx::Result<Vec<ChatScheduledTask>> {
+    sqlx::query_as(
+        "SELECT * FROM chat_scheduled_tasks
+         WHERE status = 'pending'
+            OR (wakes_pass AND status = 'fired' AND delivered_at IS NULL AND wake_deliveries < $1)
+         ORDER BY due_at",
+    )
+    .bind(MAX_WAKE_DELIVERIES)
+    .fetch_all(db)
+    .await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CancelOutcome {
+    Cancelled,
+    /// A heads-down pass was given this wake-up and is still running.
+    InPass,
+    /// Already run, delivered or cancelled, or never there.
+    Gone,
+}
+
+/// Cancels a task from any chat that is still waiting, for the user's own
+/// route. Never for an agent tool, which goes through [`cancel_scheduled_task`].
+/// While a pass holds the lease a fired wake-up is already in its prompt, so
+/// only one a pass left unfinished can be cancelled.
+pub async fn cancel_any_scheduled_task(db: &PgPool, id: Uuid) -> sqlx::Result<CancelOutcome> {
+    let done = sqlx::query(
+        "UPDATE chat_scheduled_tasks SET status = 'cancelled'
+         WHERE id = $1
+           AND (status = 'pending'
+                OR (wakes_pass AND status = 'fired' AND delivered_at IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM job_runs
+                                    WHERE name = $2 AND lease_until > now())))",
+    )
+    .bind(id)
+    .bind(PASS_LEASE_NAME)
+    .execute(db)
+    .await?;
+    if done.rows_affected() > 0 {
+        return Ok(CancelOutcome::Cancelled);
+    }
+    let in_pass: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM chat_scheduled_tasks
+         WHERE id = $1 AND wakes_pass AND status = 'fired' AND delivered_at IS NULL)",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    Ok(if in_pass {
+        CancelOutcome::InPass
+    } else {
+        CancelOutcome::Gone
+    })
 }
 
 /// Marks the due tasks fired and returns them, earliest due first.

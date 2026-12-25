@@ -49,7 +49,8 @@ private struct FactoryRequestCard: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(request.title).fontWeight(.medium)
-                Text(request.sourceTitle).font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: showInvisible(request.sourceTitle)).font(.caption).foregroundStyle(.secondary)
+                HiddenWarning(subject: "The ticket's title", text: request.sourceTitle)
                 if let holdsUp = request.holdsUpText { Text(holdsUp).font(.caption).foregroundStyle(.orange) }
             }
             words(request.body, label: request.bodyLabel)
@@ -57,10 +58,12 @@ private struct FactoryRequestCard: View {
             if request.endsOneTicket {
                 Text(FactoryRequest.endsOneTicketText).font(.caption).foregroundStyle(.secondary)
             }
+            HiddenWarning(subject: "The text on the buttons below",
+                          text: request.options.map(\.label).joined(separator: "\n"))
             if !request.options.isEmpty {
                 FlowLayout(spacing: 8) {
                     ForEach(request.options, id: \.label) { option in
-                        Button(option.label + (option.recommended ? " (recommended)" : "")) { send(option.label) }
+                        Button(showInvisible(option.label) + (option.recommended ? " (recommended)" : "")) { send(option.label) }
                             .tint(option.recommended ? .accentColor : nil)
                             .disabled(waiting || (request.needsText(option.label) && answer == nil))
                     }
@@ -96,7 +99,8 @@ private struct FactoryRequestCard: View {
         if let text, !text.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
                 if let label { Text(label).font(.caption).foregroundStyle(.secondary) }
-                Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                HiddenWarning(text: text)
+                Text(verbatim: showInvisible(text)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

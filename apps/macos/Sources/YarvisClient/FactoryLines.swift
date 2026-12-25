@@ -84,16 +84,50 @@ public struct FactoryLine: Codable, Sendable, Equatable, Identifiable {
     public var containerCredential: String?
     /// The model server a `local` credential sends to, on loopback.
     public var localModelUrl: String?
+
+    /// The line as the server takes it. `stored` is what the server last sent
+    /// for it, whose fields this app doesn't know are kept.
+    func json(over stored: JSONValue?) throws -> JSONValue {
+        let edited = try Self.known(self)
+        guard let stored else { return edited }
+        let decoded = try JSONDecoder().decode(FactoryLine.self, from: JSONEncoder().encode(stored))
+        return Self.merge(edited, over: stored, known: try Self.known(decoded))
+    }
+
+    /// The fields this app knows, without those that are nil.
+    private static func known(_ line: FactoryLine) throws -> JSONValue {
+        try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(line))
+    }
+
+    /// `known` is the part of `stored` this app can read, so a field in it and
+    /// not in `edited` was cleared, and one only in `stored` is left alone.
+    private static func merge(_ edited: JSONValue, over stored: JSONValue, known: JSONValue) -> JSONValue {
+        guard case .object(let edited) = edited, case .object(let stored) = stored, case .object(let known) = known
+        else { return edited }
+        // A tracker or feeder of another kind has none of the old one's fields.
+        guard edited["kind"] == known["kind"] else { return .object(edited) }
+        var merged = stored.filter { known[$0.key] == nil || edited[$0.key] != nil }
+        for (key, value) in edited {
+            if let was = stored[key], let wasKnown = known[key] {
+                merged[key] = merge(value, over: was, known: wasKnown)
+            } else {
+                merged[key] = value
+            }
+        }
+        return .object(merged)
+    }
 }
 
 /// The factory's lines as the settings store them. A line this app can't read
 /// is set aside, so it doesn't fail the read of every other setting.
 public struct FactoryLineList: Codable, Sendable, Equatable {
-    public var lines: [FactoryLine]
+    public private(set) var lines: [FactoryLine] = []
+    /// Each of `lines` as the server sent it, with any field this app doesn't know.
+    private(set) var stored: [JSONValue] = []
     /// The lines this app can't read, as the server sent them. The
     /// `set_factory_lines` command replaces the whole list, so a save that
     /// leaves these out deletes them. Don't save while there are any.
-    public var unreadable: [JSONValue]
+    public private(set) var unreadable: [JSONValue] = []
 
     private struct Entry: Decodable {
         var line: FactoryLine?
@@ -105,20 +139,17 @@ public struct FactoryLineList: Codable, Sendable, Equatable {
         }
     }
 
-    public init(lines: [FactoryLine] = [], unreadable: [JSONValue] = []) {
-        self.lines = lines
-        self.unreadable = unreadable
-    }
+    public init() {}
 
     public init(from decoder: Decoder) throws {
         let entries = try [Entry](from: decoder)
         lines = entries.compactMap(\.line)
+        stored = entries.filter { $0.line != nil }.map(\.raw)
         unreadable = entries.filter { $0.line == nil }.map(\.raw)
     }
 
     public func encode(to encoder: Encoder) throws {
         var list = encoder.unkeyedContainer()
-        for line in lines { try list.encode(line) }
-        for raw in unreadable { try list.encode(raw) }
+        for raw in stored + unreadable { try list.encode(raw) }
     }
 }

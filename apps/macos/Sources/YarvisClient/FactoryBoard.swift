@@ -90,6 +90,7 @@ extension FactoryRequestPurpose {
         case .gateC: return "Gate C"
         case .vagueRefine: return "Vague ticket"
         case .reviewFailed: return "Plan check failed"
+        case .publishFailed: return "Publish failed"
         case .prReviewUnresolved: return "PR review"
         case .prReviewFailed: return "PR review failed"
         case .shipStalled: return "Ship stream stalled"

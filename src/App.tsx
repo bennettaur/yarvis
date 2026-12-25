@@ -25,6 +25,7 @@ import AppShell from "./components/shell/AppShell";
 import {
   AgentFieldPanel,
   AlarmsPanel,
+  AutomationsPanel,
   CalendarView,
   Dashboard,
   FactoryPanel,
@@ -32,7 +33,6 @@ import {
   MemoryPanel,
   OmniView,
   preloadPagesWhenIdle,
-  ScheduledJobsPanel,
   SessionsPanel,
   SettingsPanel,
   VoicePanel,
@@ -624,7 +624,7 @@ export default function App() {
               {tab === "memory" && <MemoryPanel />}
               {tab === "calendar" && <CalendarView />}
               {tab === "alarms" && <AlarmsPanel />}
-              {tab === "jobs" && <ScheduledJobsPanel />}
+              {tab === "jobs" && <AutomationsPanel />}
               {tab === "sessions" && <SessionsPanel />}
               {tab === "heads-down" && <HeadsDownPanel />}
               {tab === "factory" && (

@@ -49,6 +49,13 @@ public enum CredentialsRules {
                    help: "OAuth client secret paired with the Google client id, set below under Settings."),
         SecretMeta(key: "parallel_api_key", label: "Parallel API key", placeholder: "Parallel API key",
                    help: "Lets the assistant and the deep-researcher specialist search the web through parallel.ai. Create one at platform.parallel.ai. Searches are billed to that account."),
+        SecretMeta(key: "factory_github_app_private_key", label: "Factory GitHub App private key",
+                   placeholder: "-----BEGIN RSA PRIVATE KEY-----...",
+                   help: "The private key (.pem) of the GitHub App the factory builds as, on repos set to use it. Paste the whole file. The app's client ID goes in Settings → Credentials → Factory GitHub App client ID. Stored as factory_github_app_private_key."),
+        SecretMeta(key: "factory_anthropic_api_key", label: "Factory container API key", placeholder: "sk-ant-...",
+                   help: "The Anthropic API key container builders' model calls are sent with, on lines whose container credential is the API key. Yarvis adds it on the way out, so the container never holds it. Use a key of its own, with a spend limit. Stored as factory_anthropic_api_key."),
+        SecretMeta(key: "factory_claude_oauth_token", label: "Factory container Claude token", placeholder: "sk-ant-oat01-...",
+                   help: "A token from `claude setup-token`, for lines whose container credential is the Claude subscription. Yarvis adds it on the way out, so the container never holds it. Not yet checked against the API: if calls fail, use an API key. Stored as factory_claude_oauth_token."),
     ]
 
     public static let integrationSettings: [IntegrationSettingMeta] = [
@@ -64,6 +71,9 @@ public enum CredentialsRules {
         IntegrationSettingMeta(key: \.googleClientId, command: "set_google_client_id", label: "Google client id",
                                placeholder: "...apps.googleusercontent.com",
                                help: "Google Cloud OAuth client (Desktop app) id for the calendar integration."),
+        IntegrationSettingMeta(key: \.factoryGithubAppClientId, command: "set_factory_github_app_client_id",
+                               label: "Factory GitHub App client ID", placeholder: "Iv23li...",
+                               help: "Client ID of the GitHub App the factory builds as, on repos set to use it. Its private key goes with the secrets above."),
     ]
 
     /// The stores a user can pick; the server's own vault is set only in server.toml.
@@ -394,6 +404,8 @@ public struct PlaybookField: Sendable, Equatable, Identifiable {
     public var key: String
     public var label: String
     public var hint: String
+    /// Shown only for a repo that builds on Linux.
+    public var containerOnly = false
     public var id: String { key }
 }
 
@@ -409,6 +421,9 @@ public enum ReposRules {
         PlaybookField(key: "testEnvironment", label: "Test environment",
                       hint: "What to test a change against and how: a URL, how to get a test user, how to seed data. "
                         + "Factory builders try each acceptance criterion there before they report done."),
+        PlaybookField(key: "containerSetup", label: "Container setup",
+                      hint: "A shell script run as root, with the network on, when this repo's container image is built: system packages, toolchain versions, services its tests need. Package install scripts run only if this script runs them. Don't put secrets here: what it installs stays in an image every builder for this repo runs.",
+                      containerOnly: true),
         PlaybookField(key: "ci", label: "CI", hint: "How to handle failing or flaky checks."),
         PlaybookField(key: "pickReviewer", label: "Pick a reviewer", hint: "Who should review a PR here, and how to choose."),
         PlaybookField(key: "feedback", label: "Review feedback", hint: "How to handle review comments and change requests."),
@@ -423,6 +438,15 @@ public enum ReposRules {
         PlaybookField(key: "revert", label: "Revert", hint: "How to back a change out when it goes wrong."),
         PlaybookField(key: "verify", label: "Verify a PR",
                       hint: "What to check on a PR here. Runs as the Playbook verification check."),
+    ]
+
+    public static func playbookFields(for d: Draft?) -> [PlaybookField] {
+        playbookFields.filter { d?.containerBuilds == true || !$0.containerOnly }
+    }
+
+    public static let githubIdentityChoices: [(value: String, label: String)] = [
+        ("user", "Your GitHub login"),
+        ("app", "The yarvis GitHub App"),
     ]
 
     /// The report sections a repo can pick, in report order, with their
@@ -494,16 +518,31 @@ public enum ReposRules {
         public var playbooks: [String: String] = [:]
         /// Nil keeps Yarvis's default checks, which change with the app.
         public var verificationChecks: [String]?
+        /// `user` or `app`.
+        public var githubIdentity = "user"
+        /// "" for no floor.
+        public var minBuilderIsolation = ""
+        public var containerBuilds = false
+        /// The repo as it was when the form opened; nil for a new one.
+        fileprivate private(set) var opened: Repo?
+        /// What a save has already sent. The server may have it even when the
+        /// save failed, so the next save sends these again, put back or not.
+        fileprivate private(set) var sentFields: Set<String> = []
+        fileprivate private(set) var sentPlaybooks: Set<String> = []
+
+        public mutating func recordSent(_ update: RepoInput) {
+            sentFields.formUnion(Set(update.allFields.keys).subtracting(update.unchanged))
+            sentPlaybooks.formUnion(update.editedPlaybooks)
+        }
+
         /// Only a repo that builds as the yarvis GitHub App can require signatures.
-        public var buildsAsApp = false
+        public var buildsAsApp: Bool { githubIdentity == "app" }
         public var requireSignedApproval = false
         /// The server's value the user's choice started from. Another device
         /// can change it while the form is open, so only a difference from
         /// this counts as the user's edit. Nil when a change was sent and the
         /// server may or may not have made it, so the next save sends it again.
-        private var openedRequireSignedApproval: Bool? = false
-
-        var signingEdited: Bool { requireSignedApproval != openedRequireSignedApproval }
+        fileprivate private(set) var openedRequireSignedApproval: Bool? = false
 
         /// Records what the server now has, or nil when that isn't known.
         public mutating func signingStored(_ required: Bool?) {
@@ -520,6 +559,7 @@ public enum ReposRules {
         public init() {}
 
         public init(_ r: Repo) {
+            opened = r
             id = r.id
             name = r.name
             cloneUrl = r.cloneUrl
@@ -532,7 +572,9 @@ public enum ReposRules {
             jiraProjectKey = r.tracker?.provider == "jira" ? r.tracker?.projectKey ?? "" : ""
             playbooks = r.playbooks ?? [:]
             verificationChecks = r.verificationChecks
-            buildsAsApp = r.githubIdentity == "app"
+            githubIdentity = r.githubIdentity ?? "user"
+            minBuilderIsolation = r.minBuilderIsolation ?? ""
+            containerBuilds = r.containerBuilds ?? false
             requireSignedApproval = r.requireSignedApproval ?? false
             openedRequireSignedApproval = requireSignedApproval
             protectedPaths = (r.protectedPaths ?? []).joined(separator: "\n")
@@ -550,48 +592,82 @@ public enum ReposRules {
     }
 
     /// What Save does to the requirement, or nil when the user left it alone.
-    /// It changes last, so a failed save keeps it, except that the server
-    /// refuses a clone URL for another repo while signatures are required, so
-    /// turning it off along with any new URL goes first.
+    /// Taking the repo off the app turns it off. It changes last, so a failed
+    /// save keeps it, except that while signatures are required the server
+    /// refuses a clone URL for another repo and a move off the app, so turning
+    /// it off along with either goes first.
     public static func signingChange(_ d: Draft, saved: Repo?, cloneUrl: String) -> SigningChange? {
-        guard d.buildsAsApp, d.signingEdited else { return nil }
-        return SigningChange(required: d.requireSignedApproval,
-                             beforeRepoUpdate: !d.requireSignedApproval && cloneUrl != saved?.cloneUrl)
+        // A repo another device moved onto the app isn't this form's to turn off.
+        let leavesApp = saved?.githubIdentity == "app"
+            && (d.opened?.githubIdentity == "app" || d.sentFields.contains("githubIdentity"))
+        guard d.buildsAsApp || leavesApp else { return nil }
+        let required = d.buildsAsApp && d.requireSignedApproval
+        guard required != d.openedRequireSignedApproval else { return nil }
+        return SigningChange(required: required,
+                             beforeRepoUpdate: !required && (!d.buildsAsApp || cloneUrl != saved?.cloneUrl))
     }
 
-    /// What Save sends, or the web's refusal.
+    /// What saving an open repo sends: only what the user changed, so an old
+    /// form can't undo a change made elsewhere. `latest` is the repo as the
+    /// server has it now. A save replaces every playbook, so the ones the
+    /// user left alone come from there.
+    public static func update(_ d: Draft, latest: Repo) -> Result<RepoInput, SettingsFormError> {
+        input(d).map { edited in
+            guard let opened = d.opened else { return edited }
+            let before = fields(Draft(opened)), beforeFields = before.allFields
+            var changes = edited
+            changes.unchanged = Set(edited.allFields.filter { beforeFields[$0.key] == $0.value }.keys)
+                .subtracting(d.sentFields)
+            let playbooks = edited.playbooks.filter {
+                before.playbooks[$0.key] != $0.value || d.sentPlaybooks.contains($0.key)
+            }
+            changes.editedPlaybooks = Set(playbooks.keys)
+            changes.playbooks = (latest.playbooks ?? [:]).merging(playbooks) { $1 }
+            return changes
+        }
+    }
+
+    /// The whole form as the server takes it, or the web's refusal. A new repo
+    /// sends this, and an open one sends `update`.
     public static func input(_ d: Draft) -> Result<RepoInput, SettingsFormError> {
+        let input = fields(d)
+        if input.cloneUrl.isEmpty { return .failure(SettingsFormError("A clone URL is required.")) }
+        if input.tracker?.provider == "azure-boards", input.tracker?.project?.isEmpty != false {
+            return .failure(SettingsFormError("An Azure Boards project is required."))
+        }
+        if input.tracker?.provider == "jira", input.tracker?.projectKey?.isEmpty != false {
+            return .failure(SettingsFormError("A JIRA project key is required."))
+        }
+        if d.verificationChecks?.isEmpty == true {
+            return .failure(SettingsFormError("Pick at least one verification check, or use Yarvis's defaults"))
+        }
+        if input.envTtlMinutes == nil, !d.envTtlMinutes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .failure(SettingsFormError("The env file's time limit must be a whole number of minutes, or blank."))
+        }
+        return .success(input)
+    }
+
+    /// The form's fields, without checking them.
+    private static func fields(_ d: Draft) -> RepoInput {
         let trim = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if trim(d.cloneUrl).isEmpty { return .failure(SettingsFormError("A clone URL is required.")) }
         let tracker: RepoTracker?
         switch d.trackerProvider {
         case "github":
             tracker = RepoTracker(provider: "github")
         case "azure-boards":
-            let project = trim(d.azureProject)
-            if project.isEmpty { return .failure(SettingsFormError("An Azure Boards project is required.")) }
             let area = trim(d.azureAreaPath)
-            tracker = RepoTracker(provider: "azure-boards", project: project, areaPath: area.isEmpty ? nil : area)
+            tracker = RepoTracker(provider: "azure-boards", project: trim(d.azureProject),
+                                  areaPath: area.isEmpty ? nil : area)
         case "jira":
-            let key = trim(d.jiraProjectKey)
-            if key.isEmpty { return .failure(SettingsFormError("A JIRA project key is required.")) }
-            tracker = RepoTracker(provider: "jira", projectKey: key)
+            tracker = RepoTracker(provider: "jira", projectKey: trim(d.jiraProjectKey))
         default:
             tracker = nil
-        }
-        if d.verificationChecks?.isEmpty == true {
-            return .failure(SettingsFormError("Pick at least one verification check, or use Yarvis's defaults"))
-        }
-        let ttl = trim(d.envTtlMinutes)
-        let minutes = Int(ttl).flatMap { $0 > 0 ? $0 : nil }
-        if !ttl.isEmpty && minutes == nil {
-            return .failure(SettingsFormError("The env file's time limit must be a whole number of minutes, or blank."))
         }
         // Every field is sent, blank included, as the web does: the server
         // stores only playbooks with text.
         // A save replaces every playbook, so one this form doesn't show is sent back as it was.
         let playbooks = d.playbooks.merging(playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") }) { $1 }
-        return .success(RepoInput(
+        return RepoInput(
             cloneUrl: trim(d.cloneUrl),
             name: trim(d.name).isEmpty ? nil : trim(d.name),
             setupScript: trim(d.setupScript).isEmpty ? nil : trim(d.setupScript),
@@ -603,7 +679,11 @@ public enum ReposRules {
             protectedPaths: d.id == nil ? nil : d.protectedPaths.split(whereSeparator: \.isNewline).map(String.init),
             envTemplate: trim(d.envTemplate).isEmpty ? nil : trim(d.envTemplate),
             envPath: trim(d.envPath).isEmpty ? nil : trim(d.envPath),
-            envTtlMinutes: minutes))
+            envTtlMinutes: Int(trim(d.envTtlMinutes)).flatMap { $0 > 0 ? $0 : nil },
+            factory: d.id == nil ? nil : RepoFactoryInput(
+                githubIdentity: d.githubIdentity,
+                minBuilderIsolation: d.minBuilderIsolation.isEmpty ? nil : d.minBuilderIsolation,
+                containerBuilds: d.containerBuilds))
     }
 
     // MARK: Terminals

@@ -17,6 +17,7 @@ use yarvis_server::features::chat::service::{Role, get_messages, list_sessions};
 use yarvis_server::features::chat::tool_family::ScheduledTaskOrigin;
 use yarvis_server::features::heads_down::config::{HeadsDownConfig, save_heads_down_config};
 use yarvis_server::features::heads_down::control::set_heads_down_stop_time;
+use yarvis_server::features::heads_down::hub::HeadsDownStreamEvent;
 use yarvis_server::features::heads_down::merge_feedback::{
     MergeFeedbackLoader, MergeFeedbackResult, MergeSubject,
 };
@@ -1884,6 +1885,35 @@ mod an_always_on_pass {
             .map(|w| w.title)
             .collect();
         assert_eq!(pending, ["PR 43"]);
+    }
+
+    #[tokio::test]
+    async fn says_the_next_pass_comes_sooner_when_a_wake_up_is_due_before_its_sleep_ends() {
+        let api = configured(always_on(true)).await;
+        let run = run(&api, None).await;
+        let due = wake(&api, "PR 42").await;
+        let at: Timestamp = sqlx::query_scalar(
+            "UPDATE chat_scheduled_tasks SET due_at = now() + interval '7 minutes'
+             WHERE id = $1 RETURNING due_at",
+        )
+        .bind(due)
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+        let mut events = api.state.heads_down.hub.subscribe();
+
+        // It asks to sleep 10 minutes.
+        pass(&api, &run, &done()).await;
+
+        let next = loop {
+            if let HeadsDownStreamEvent::PassFinished { next_pass_at, .. } =
+                &*events.try_recv().unwrap()
+            {
+                break next_pass_at.clone();
+            }
+        };
+        let next = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
+        assert_eq!(next.timestamp_millis(), at.0.timestamp_millis());
     }
 
     #[tokio::test]

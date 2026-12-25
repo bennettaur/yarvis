@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { dailyLimitReached } from "../../lib/automations";
 import {
   type AllowedTool,
   clearHeadsDown,
-  createRoutine,
-  deleteRoutine,
   describeUsage,
   getHeadsDownConfig,
   getHeadsDownConversation,
@@ -27,22 +26,16 @@ import {
   nextOccurrence,
   pauseHeadsDown,
   type RoutinesResponse,
-  reloadRoutines,
   resumeHeadsDown,
   setHeadsDownStopAt,
-  setRoutineEnabled,
   startHeadsDown,
   stopHeadsDown,
   usageDetail,
   wakeHeadsDown,
 } from "../../lib/headsDown";
 import { CARD_ARMING_MS, questionCardsKey, streamCardsKey } from "../../lib/headsDownArming";
-import {
-  combineResources,
-  invalidate,
-  primeCache,
-  useCachedResource,
-} from "../../lib/resourceCache";
+import { requestOpenPlace } from "../../lib/nav";
+import { combineResources, invalidate, useCachedResource } from "../../lib/resourceCache";
 import {
   getReviewStream,
   REVIEW_STREAM_CACHE_KEY,
@@ -60,7 +53,6 @@ import MessageBox from "./MessageBox";
 import PassList from "./PassList";
 import QuestionCard, { type AllowError } from "./QuestionCard";
 import ReviewStream from "./ReviewStream";
-import RoutineList from "./RoutineList";
 import StreamList from "./StreamList";
 import { useLivePass } from "./useLivePass";
 import WeeklyScorecard from "./WeeklyScorecard";
@@ -170,10 +162,6 @@ function StopTime({
       )}
     </div>
   );
-}
-
-function dailyLimitReached(state: HeadsDownState): boolean {
-  return state.maxPassesPerDay !== null && state.passesToday >= state.maxPassesPerDay;
 }
 
 function describePassesToday(state: HeadsDownState): string {
@@ -387,7 +375,6 @@ function RunHeader({
 const TABS = [
   { id: "overview", label: "Overview" },
   { id: "conversation", label: "Conversation" },
-  { id: "routines", label: "Routines" },
   { id: "history", label: "History" },
   { id: "settings", label: "Settings" },
 ] as const;
@@ -401,7 +388,7 @@ function TabBar({
 }: {
   active: TabId;
   onSelect: (tab: TabId) => void;
-  /** A number shown beside a tab's label, such as how many routines are on. */
+  /** A number shown beside a tab's label, such as how many passes it has made. */
   counts: Partial<Record<TabId, number>>;
 }) {
   return (
@@ -428,6 +415,36 @@ function TabBar({
         </button>
       ))}
     </div>
+  );
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** What passes do beside the work streams, which the Automations page lists. */
+function AlsoRuns({
+  routines,
+  error,
+  watches,
+}: {
+  routines: RoutinesResponse | null;
+  error: string | null;
+  watches: number;
+}) {
+  const on = routines?.routines.filter((r) => r.enabled) ?? [];
+  const next = on.filter((r) => r.nextPass).map((r) => r.name);
+  return (
+    <p className="text-xs text-zinc-500">
+      {routines
+        ? `Also on: ${count(on.length, "routine")} and ${count(watches, "watch", "watches")}.${next.length > 0 ? ` Next pass runs ${next.join(", ")}.` : ""}`
+        : error && `Couldn't load the routines: ${error}`}{" "}
+      <button
+        type="button"
+        onClick={() => requestOpenPlace({ kind: "tab", tab: "jobs" })}
+        className="text-zinc-400 underline hover:text-zinc-200"
+      >
+        See them in Automations
+      </button>
+    </p>
   );
 }
 
@@ -542,15 +559,14 @@ export default function HeadsDownPanel({
     cardDetails,
     workspaceNames: useWorkspaceNames(),
   });
+  const allStreams = streams.data ?? NO_STREAMS;
+  const work = allStreams.filter((stream) => stream.kind !== "watch");
   const armed = useArmed(questionCards, armingMs);
   const streamsArmed = useArmed(
-    streamCardsKey(questionCards, autoApprovals.data ?? NO_QUESTIONS, streams.data ?? NO_STREAMS),
+    streamCardsKey(questionCards, autoApprovals.data ?? NO_QUESTIONS, work),
     armingMs,
   );
 
-  const primeRoutines = (data: RoutinesResponse) =>
-    primeCache(HEADS_DOWN_CACHE_KEYS.routines, data);
-  const routinesOn = routines.data?.routines.filter((r) => r.enabled).length;
   const finishedPasses = passes.data?.filter((p) => p.finishedAt !== null).length;
 
   return (
@@ -591,11 +607,7 @@ export default function HeadsDownPanel({
         </Section>
       )}
 
-      <TabBar
-        active={tab}
-        onSelect={setTab}
-        counts={{ routines: routinesOn, history: finishedPasses }}
-      />
+      <TabBar active={tab} onSelect={setTab} counts={{ history: finishedPasses }} />
 
       {tab === "overview" && (
         <div
@@ -613,11 +625,16 @@ export default function HeadsDownPanel({
 
               <Section title="Work streams">
                 <StreamList
-                  streams={streams.data ?? NO_STREAMS}
+                  streams={work}
                   loading={streams.loading}
                   armed={streamsArmed}
                   onChanged={refreshAll}
                   onDetail={noteCardDetail}
+                />
+                <AlsoRuns
+                  routines={routines.data}
+                  error={routines.error}
+                  watches={allStreams.filter((s) => s.kind === "watch" && !s.pausedAt).length}
                 />
               </Section>
 
@@ -665,29 +682,6 @@ export default function HeadsDownPanel({
         </div>
       )}
 
-      {tab === "routines" && (
-        <div
-          role="tabpanel"
-          id="heads-down-panel-routines"
-          aria-labelledby="heads-down-tab-routines"
-        >
-          <Section title="Routines">
-            <RoutineList
-              data={routines.data}
-              loadError={routines.error}
-              // Until the state loads, assume a run rather than flash the "it's off" warning.
-              running={state.data ? state.data.run !== null : true}
-              onReload={async () => primeRoutines(await reloadRoutines())}
-              onCreate={async (routine) => primeRoutines(await createRoutine(routine))}
-              onToggle={async (name, enabled) =>
-                primeRoutines(await setRoutineEnabled(name, enabled))
-              }
-              onDelete={async (name) => primeRoutines(await deleteRoutine(name))}
-            />
-          </Section>
-        </div>
-      )}
-
       {tab === "history" && (
         <div role="tabpanel" id="heads-down-panel-history" aria-labelledby="heads-down-tab-history">
           <Section title="What it has been doing">
@@ -712,7 +706,7 @@ export default function HeadsDownPanel({
                   onSaved={() => {
                     void refreshConfig();
                     void allowedTools.refresh();
-                    // The header names the model, and the routine list depends on the per-pass limit.
+                    // The header names the model, and what the next pass runs depends on the per-pass limit.
                     void refreshState();
                     void refreshRoutines();
                   }}

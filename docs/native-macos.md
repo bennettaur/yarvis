@@ -229,8 +229,8 @@ Native:
   route (`GET`, `POST /routines`, `POST /routines/reload`,
   `PUT /routines/:name/enabled`, `DELETE /routines/:name`) answers with
   the whole list, which replaces the one shown. A routine's status
-  label (`routineStatus`), cadence and the summary line follow
-  `RoutineList.tsx` in `YarvisClient`. Turning one on or off is a
+  label (`routineStatus`), cadence and the summary line are in
+  `YarvisClient`; the web shows routines on its Automations page instead. Turning one on or off is a
   switch in the heads-down settings, not a file write, and the settings
   form doesn't send those switches. The form does send night shift
   and the pass limit as `null` to clear them, and `alwaysOn` only
@@ -261,8 +261,8 @@ Native:
   changes (`FactoryCardsShown`). A shaping run
   (`ShapingRunModel`) attaches to its workspace's agent session only while
   `pty_exists` says it runs. Its plan is edited as a `PlanDraft`, sent with
-  the hash of the version loaded, and `HiddenText.swift` finds what a
-  rendered page would hide in it.
+  the hash of the version loaded. `HiddenText.swift` finds what a rendered
+  page would hide in it, and in a request.
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
@@ -303,7 +303,13 @@ Native:
   model and its records, GitHub device flow, MCP servers and tools, repos,
   and disk space under `/api/workspaces/disk`) in
   `SettingsSidecarAPI.swift`, with the web's wording and form checks in
-  `SettingsTabRules.swift`. The PR review, Voice, Embeddings, Telegram,
+  `SettingsTabRules.swift`. Saving an open repo sends only what the user
+  changed (`ReposRules.update`). The Repositories tab's factory lines are in
+  `FactoryLines.swift` and `FactoryLineRules.swift`, and the container
+  builders in `FactoryContainers.swift`. `set_factory_lines` replaces every
+  line, so a save keeps the fields this app doesn't know, and is refused
+  while there is a line it can't read or the server's list isn't the one the
+  form opened. The PR review, Voice, Embeddings, Telegram,
   Work in progress, Assistant, Appearance and Diagnostics tabs read and
   save the same feature routes and core commands as their web sections,
   with the rules (number limits, the `provider/model` check for OpenCode

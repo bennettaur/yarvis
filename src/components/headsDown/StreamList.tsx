@@ -120,13 +120,6 @@ export function linkLabel(link: LinkLabelInput, workspaceNames: WorkspaceNames):
   return `${name ? `${kind}: ${name}` : kind}${link.state ? ` · ${link.state}` : ""}`;
 }
 
-/** A watch's cadence the way the user wrote it: 30m, 3h, 1d. */
-export function everyLabel(minutes: number): string {
-  if (minutes % (24 * 60) === 0) return `${minutes / (24 * 60)}d`;
-  if (minutes % 60 === 0) return `${minutes / 60}h`;
-  return `${minutes}m`;
-}
-
 /** Asks before marking the PR safe to ship, naming the commit the mark is for. */
 function SafeToShipDialog({
   ship,
@@ -170,6 +163,31 @@ function linkAction(link: WorkStreamLink): (() => void) | null {
   if (ref.kind === "workspace") return () => requestOpenWorkspace({ id: ref.workspaceId });
   const url = ref.kind === "pr" || ref.kind === "ticket" ? ref.url : undefined;
   return url ? () => openExternal(url) : null;
+}
+
+/** What a stream is about, each opening where it can. */
+export function StreamLinks({ links }: { links: WorkStreamLink[] }) {
+  const workspaceNames = useWorkspaceNames();
+  if (links.length === 0) return null;
+  return (
+    <ul className="mt-2 space-y-0.5">
+      {links.map((link) => {
+        const action = linkAction(link);
+        const label = linkLabel(link, workspaceNames);
+        return (
+          <li key={link.id} className="truncate text-xs text-zinc-400">
+            {action ? (
+              <button type="button" onClick={action} className="text-left hover:text-zinc-200">
+                {label}
+              </button>
+            ) : (
+              label
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 function StreamCard({
@@ -241,11 +259,6 @@ function StreamCard({
                 Paused
               </span>
             )}
-            {stream.kind === "watch" && (
-              <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] text-violet-300">
-                Watch
-              </span>
-            )}
             <span className="text-[11px] uppercase text-zinc-500">{stream.priority}</span>
           </div>
           <div className="mt-1 text-sm font-medium text-zinc-100">{stream.title}</div>
@@ -281,15 +294,6 @@ function StreamCard({
         </div>
       </div>
       {error && <p className="mt-1 text-xs text-red-400">{error}</p>}
-      {stream.kind === "watch" && stream.watchCondition && (
-        <p className="mt-1 text-xs text-violet-200/80">
-          Watching for: {stream.watchCondition}
-          {stream.watchEveryMinutes
-            ? ` · checks every ${everyLabel(stream.watchEveryMinutes)}`
-            : ""}
-          {stream.expiresAt ? ` · until ${new Date(stream.expiresAt).toLocaleString()}` : ""}
-        </p>
-      )}
       {stream.ship && <ShipStages ship={stream.ship} />}
       {shipping && (
         <div className="mt-1 flex items-center gap-2 text-xs">
@@ -350,25 +354,7 @@ function StreamCard({
           Not before {new Date(stream.wakeAt).toLocaleString()}
         </p>
       )}
-      {stream.links.length > 0 && (
-        <ul className="mt-2 space-y-0.5">
-          {stream.links.map((link) => {
-            const action = linkAction(link);
-            const label = linkLabel(link, workspaceNames);
-            return (
-              <li key={link.id} className="truncate text-xs text-zinc-400">
-                {action ? (
-                  <button type="button" onClick={action} className="text-left hover:text-zinc-200">
-                    {label}
-                  </button>
-                ) : (
-                  label
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      <StreamLinks links={stream.links} />
       <StreamComments stream={stream} armed={armed} onChanged={onChanged} onDetail={onDetail} />
     </li>
   );

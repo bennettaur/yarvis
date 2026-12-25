@@ -99,6 +99,15 @@ const WATCH = {
   links: [],
 };
 
+const OTHER_STREAM = {
+  ...STREAM,
+  id: "s3",
+  title: "Alex's tickets",
+  status: "waiting-on-others",
+  nextAction: null,
+  links: [],
+};
+
 const SHIP = {
   repo: "acme/api",
   number: 12,
@@ -334,16 +343,12 @@ const ROUTINES = {
   maxRoutinesPerPass: 1,
 };
 
-/** What the routines list and its reload answer; null makes that call fail, "hang" never answers. */
+/** What the routines list answers; null makes it fail. */
 let routinesAnswer: unknown = ROUTINES;
-let reloadAnswer: unknown = ROUTINES;
 const DEFAULT_MODEL = { provider: "anthropic", model: "claude-haiku-5-5", source: "default" };
 /** The model the page state names; null for none available. */
 let stateModel: unknown = DEFAULT_MODEL;
 let passesAnswer: unknown[] = [PASS, FAILED_PASS];
-
-/** What adding, turning on or off, or deleting a routine answers; null makes it fail. */
-let routineWriteAnswer: unknown = ROUTINES;
 
 const PROVIDERS = [
   {
@@ -429,13 +434,6 @@ stubSidecarApi({
     if (method !== "GET") {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
       writes.push({ method, path, body });
-      if (path === "/api/heads-down/routines/reload") {
-        if (reloadAnswer === "hang") return new Promise<Response>(() => {});
-        return reloadAnswer ? json(reloadAnswer) : json({ error: "disk on fire" }, 500);
-      }
-      if (path === "/api/heads-down/routines" || path.startsWith("/api/heads-down/routines/")) {
-        return routineWriteAnswer ? json(routineWriteAnswer) : json({ error: "name taken" }, 400);
-      }
       if (path === "/api/heads-down/config") return json(body);
       if (path.startsWith("/api/heads-down/allowed-tools/")) return json({ ok: true });
       if (path === "/api/mcp/tools/consent" && allowError) return json({ error: allowError }, 500);
@@ -492,7 +490,6 @@ stubSidecarApi({
       ]);
     }
     if (path === "/api/heads-down/routines") {
-      if (routinesAnswer === "hang") return new Promise<Response>(() => {});
       return routinesAnswer ? json(routinesAnswer) : json({ error: "disk on fire" }, 500);
     }
     if (path === "/api/review-prep/stream") return json(reviewStream);
@@ -508,8 +505,7 @@ const { default: HeadsDownPanel } = await import("./HeadsDownPanel");
 const { HEADS_DOWN_CACHE_KEYS, nextOccurrence, prCommitUrl } = await import("../../lib/headsDown");
 const { applyPassEvent, newLivePass } = await import("./useLivePass");
 const { linkLabel, ShipStages } = await import("./StreamList");
-const { routineStatus } = await import("./RoutineList");
-const { onOpenWorkspace } = await import("../../lib/nav");
+const { onOpenPlace, onOpenWorkspace } = await import("../../lib/nav");
 
 /** Mounted pages, unmounted after each test even when it fails part-way. */
 const mounted: (() => void)[] = [];
@@ -541,8 +537,6 @@ afterEach(() => {
   currentRun = RUN;
   passCounts = { passesToday: 4, maxPassesPerDay: null, usageToday: null };
   routinesAnswer = ROUTINES;
-  reloadAnswer = ROUTINES;
-  routineWriteAnswer = ROUTINES;
   stateModel = DEFAULT_MODEL;
   passesAnswer = [PASS, FAILED_PASS];
   reviewStream = { maxReady: 5, slots: [], backlog: [] };
@@ -601,8 +595,9 @@ describe("HeadsDownPanel", () => {
     expect(text).toContain("Where should I ask for review?");
     expect(text).toContain("Waiting on you");
     expect(text).toContain("pr: Add invoices · CI passing");
-    expect(text).toContain("Watching for: Alex merged acme/billing#41 · checks every 3h · until");
-    expect(text).not.toContain("Watching for: null");
+    // Automations lists the watches and routines; here they are only counted.
+    expect(text).not.toContain(WATCH.title);
+    expect(text).toContain("Also on: 3 routines and 1 watch. Next pass runs meeting-alarms.");
     expect(text).toContain("Asked where to request review.");
     expect(text).toContain("Approved on its own");
     expect(text).toContain("Posts the review request the user asked for");
@@ -673,8 +668,8 @@ describe("HeadsDownPanel", () => {
 
   it("leaves the review stream out until review prep has a PR", async () => {
     const host = await mount();
-    // The routine count on its tab comes from the same load as everything else.
-    await waitForText(host, "Routines3");
+    // The routine count comes from the same load as everything else.
+    await waitForText(host, "3 routines");
     expect(host.textContent).not.toContain("Review stream");
   });
 
@@ -848,209 +843,28 @@ describe("HeadsDownPanel", () => {
     expect(host.textContent).toContain("Heads-down mode is off, so this waits for the next run.");
   });
 
-  it("puts the routines, history and settings on their own tabs", async () => {
+  it("puts the history and settings on their own tabs", async () => {
     const host = await mount();
     await waitForText(host, "Work streams");
-    expect(host.textContent).not.toContain("meeting-alarms");
     expect(host.textContent).not.toContain("Always on");
-    // Routines that are on are counted on the tab.
     const tabs = [...host.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
-    expect(tabs).toEqual(["Overview", "Conversation", "Routines3", "History2", "Settings"]);
-    await openTab(host, "Routines");
-    expect(host.textContent).toContain("meeting-alarms");
+    expect(tabs).toEqual(["Overview", "Conversation", "History2", "Settings"]);
+    await openTab(host, "Settings");
     expect(host.textContent).not.toContain("Work streams");
   });
 
-  it("lists the routines with where each stands, and a file that failed to load", async () => {
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "meeting-alarms");
-    const row = (name: string) =>
-      [...host.querySelectorAll("li")].find((li) =>
-        li.querySelector(".font-mono")?.textContent?.startsWith(name),
-      );
-    const text = (name: string) => row(name)?.textContent ?? "";
-
-    expect(host.textContent).toContain("Next pass runs: meeting-alarms.");
-    expect(host.textContent).toContain("Up to 1 per pass");
-    expect(text("meeting-alarms")).toContain("every 3h");
-    expect(text("meeting-alarms")).toContain("Runs on the next pass");
-    expect(text("meeting-alarms")).not.toContain("yours");
-    expect(text("standup")).toContain("yoursevery 1d, working hours");
-    expect(text("standup")).toContain("Due in 22 hours");
-    expect(text("triage")).toContain("every 45m, skip at night");
-    expect(text("triage")).toContain("Due, waiting for a free slot");
-    expect(text("meeting-notes")).toContain("Off: ships turned off");
-    expect(host.textContent).toContain("Off (1)");
-    expect(host.textContent).toContain("On (3)");
-    expect(host.textContent).toContain("x.md: 'every' is required");
-    expect(host.textContent).toContain("/home/me/.yarvis/routines");
-    // Details stay folded until opened.
-    expect(text("triage")).not.toContain("Read the channels.");
-
-    row("triage")?.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click();
-    await waitForText(host, "Read the channels.");
-    expect(text("triage")).toContain("Tools: slack_read_channel, post_message");
-    expect(text("triage")).toContain("channels: #eng, #ops");
-    expect(text("triage")).toContain("handle: @sam");
-    expect(text("triage")).toContain("Not done in the last 30 days");
-    expect(text("triage")).toContain("/home/me/.yarvis/routines/triage.md");
-  });
-
-  it("says when heads-down mode is off, since no routine runs then", async () => {
-    currentRun = null as never;
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "meeting-alarms");
-    expect(host.textContent).toContain("Heads-down mode is off, so no routine runs");
-  });
-
-  it("turns a routine on and off, and deletes the user's own file once confirmed", async () => {
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "meeting-notes");
-    const row = (name: string) =>
-      [...host.querySelectorAll("li")].find((li) =>
-        li.querySelector(".font-mono")?.textContent?.startsWith(name),
-      ) as HTMLElement;
-
-    buttonNamed(row("meeting-notes"), "Turn on").click();
-    await waitForWrite("PUT", "/api/heads-down/routines/meeting-notes/enabled");
-    expect(writes).toContainEqual({
-      method: "PUT",
-      path: "/api/heads-down/routines/meeting-notes/enabled",
-      body: { enabled: true },
-    });
-    // One change at a time: the buttons wait for the one in flight.
-    await waitFor(() => !buttonNamed(row("standup"), "Turn off").disabled, "buttons free");
-    buttonNamed(row("standup"), "Turn off").click();
-    await waitForWrite("PUT", "/api/heads-down/routines/standup/enabled");
-    expect(writes).toContainEqual({
-      method: "PUT",
-      path: "/api/heads-down/routines/standup/enabled",
-      body: { enabled: false },
-    });
-
-    await waitFor(() => !buttonNamed(row("standup"), "Turn off").disabled, "buttons free");
-    row("standup").querySelector<HTMLButtonElement>("button[aria-expanded]")?.click();
-    await waitForText(host, "Delete file");
-    buttonNamed(row("standup"), "Delete file").click();
-    await waitForText(host, "Yes, delete");
-    expect(writes.some((w) => w.method === "DELETE")).toBe(false);
-    buttonNamed(row("standup"), "Yes, delete").click();
-    await waitForWrite("DELETE", "/api/heads-down/routines/standup");
-    expect(writes).toContainEqual({
-      method: "DELETE",
-      path: "/api/heads-down/routines/standup",
-      body: null,
-    });
-  });
-
-  it("adds a one-off routine, and shows why one was refused", async () => {
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "meeting-alarms");
-    buttonNamed(host, "Add routine").click();
-    await waitFor(() => host.querySelector('[aria-label="Routine name"]') !== null, "the form");
-
-    const field = <T extends HTMLElement>(label: string) => {
-      const el = host.querySelector<T>(`[aria-label="${label}"]`);
-      if (!el) throw new Error(`no field ${label}`);
-      return el;
-    };
-    const type = (label: string, value: string) => {
-      const el = field<HTMLInputElement | HTMLTextAreaElement>(label);
-      const proto = Object.getPrototypeOf(el);
-      Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    };
-    type("Routine name", "check-release");
-    type("Routine description", "Checks the release channel");
-    type("Routine tools", "slack_read_channel, ");
-    type("Routine instructions", "Tell me what shipped.");
-    const once = [...host.querySelectorAll<HTMLInputElement>('input[type="radio"]')][1];
-    once?.click();
-    await waitFor(() => once?.checked === true, "once picked");
-
-    routineWriteAnswer = null;
-    buttonNamed(host, "Save routine").click();
-    await waitForText(host, "name taken");
-    expect(writes).toContainEqual({
-      method: "POST",
-      path: "/api/heads-down/routines",
-      body: {
-        name: "check-release",
-        description: "Checks the release channel",
-        once: true,
-        tools: ["slack_read_channel"],
-        body: "Tell me what shipped.",
-      },
-    });
-
-    routineWriteAnswer = ROUTINES;
-    buttonNamed(host, "Save routine").click();
-    await waitFor(() => host.querySelector('[aria-label="Routine name"]') === null, "form closed");
-  });
-
-  it("reloads the routine files, and says when that fails", async () => {
-    reloadAnswer = {
-      ...ROUTINES,
-      routines: [...ROUTINES.routines, { ...ROUTINES.routines[1], name: "focus-time" }],
-    };
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "meeting-alarms");
-
-    buttonNamed(host, "Reload files").click();
-    await waitForText(host, "focus-time");
-    expect(host.textContent).toContain("focus-time");
-    expect(writes).toContainEqual({
-      method: "POST",
-      path: "/api/heads-down/routines/reload",
-      body: null,
-    });
-
-    reloadAnswer = null;
-    buttonNamed(host, "Reload files").click();
-    await waitForText(host, "disk on fire");
-    expect(host.textContent).toContain("disk on fire");
-
-    // A reload that works clears the last one's error.
-    reloadAnswer = ROUTINES;
-    buttonNamed(host, "Reload files").click();
-    await settle(20);
-    expect(host.textContent).not.toContain("disk on fire");
-
-    // One reload at a time: the button waits for the one running.
-    reloadAnswer = "hang";
-    buttonNamed(host, "Reload files").click();
-    await settle(20);
-    expect(buttonNamed(host, "Reload files").disabled).toBe(true);
-  });
-
-  it("says the routines are loading until they arrive", async () => {
-    routinesAnswer = "hang";
-    const host = await mount();
-    await waitForText(host, "Heads down since");
-    await openTab(host, "Routines");
-    const section = [...host.querySelectorAll("section")].find((s) =>
-      s.textContent?.startsWith("Routines"),
-    );
-    expect(section?.textContent).toContain("Loading…");
-    expect(section?.textContent).not.toContain("Couldn't load");
-  });
-
-  it("says when the routines couldn't load, and retries from the reload button", async () => {
+  it("links to Automations for the routines and watches, and says when they couldn't load", async () => {
     routinesAnswer = null;
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "Couldn't load the routines");
-    expect(host.textContent).toContain("Couldn't load the routines");
-    expect(host.textContent).not.toContain("Loading…");
-
-    buttonNamed(host, "Reload files").click();
-    await waitForText(host, "meeting-alarms");
-    expect(host.textContent).not.toContain("Couldn't load the routines");
+    const places: unknown[] = [];
+    const stop = onOpenPlace((place) => places.push(place));
+    try {
+      const host = await mount();
+      await waitForText(host, "Couldn't load the routines");
+      buttonNamed(host, "See them in Automations").click();
+      expect(places).toEqual([{ kind: "tab", tab: "jobs" }]);
+    } finally {
+      stop();
+    }
   });
 
   it("names the workspaces it mentions by id and opens them on click", async () => {
@@ -1184,10 +998,11 @@ describe("HeadsDownPanel", () => {
   });
 
   it("holds every stream's buttons when one card's comment box opens or closes", async () => {
+    streamsAnswer = [STREAM, OTHER_STREAM];
     const host = await mount(300);
     const labelled = (label: string) =>
       host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-    const other = () => labelled("Drop Alex's PRs");
+    const other = () => labelled("Drop Alex's tickets");
     await waitFor(() => other()?.disabled === false, "arming");
 
     labelled("Add a comment on Ship the billing PR")?.click();
@@ -1382,7 +1197,11 @@ describe("HeadsDownPanel pausing", () => {
     const read = { ...comment, id: "m2", body: "Not Alex", seenAt: "2026-10-19T10:01:00.000Z" };
     streamsAnswer = [
       { ...STREAM, comments: [comment, read] },
-      { ...WATCH, pausedAt: "2026-10-19T09:00:00.000Z", comments: [{ ...comment, id: "m3" }] },
+      {
+        ...OTHER_STREAM,
+        pausedAt: "2026-10-19T09:00:00.000Z",
+        comments: [{ ...comment, id: "m3" }],
+      },
     ];
     const host = await mount();
     await waitForText(host, "Not Alex");
@@ -2011,27 +1830,3 @@ describe("ShipStages", () => {
 });
 
 afterAll(resetSidecarApi);
-
-describe("routineStatus", () => {
-  const base = {
-    ...ROUTINE_BASE,
-    name: "x",
-    description: "x",
-    everyMinutes: 60,
-    body: "x",
-  } as never;
-  const status = (over: Record<string, unknown>) =>
-    routineStatus({ ...(base as object), ...over } as never).label;
-
-  it("says why a routine waits, or that it's done", () => {
-    expect(status({ heldBy: "working-hours" })).toBe("Waits for working hours");
-    expect(status({ heldBy: "night-shift" })).toBe("Skipped during night shift");
-    expect(
-      status({ heldBy: "retry", dueAt: new Date(Date.now() + 30 * 60_000).toISOString() }),
-    ).toBe("Didn't finish last time; tries again in 30 minutes");
-    expect(status({ enabled: false, source: "user" })).toBe("Off in your file");
-    expect(status({ enabled: false, source: "builtin", switchedTo: false })).toBe("Turned off");
-    expect(status({ enabled: false, source: "builtin" })).toBe("Off: ships turned off");
-    expect(status({ once: true, dueAt: null })).toBe("Done");
-  });
-});

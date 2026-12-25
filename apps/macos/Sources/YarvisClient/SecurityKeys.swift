@@ -159,14 +159,42 @@ extension YarvisClient {
                        body: .object(["required": .bool(required)]))
     }
 
+    /// Saves an open repo's form on top of the repo as the server has it now.
+    /// `code`, `sent` and `stored` are `updateRepo`'s.
+    public func saveRepo(id: String, _ d: ReposRules.Draft,
+                         code: @Sendable (_ refusal: String?) async -> String?,
+                         sent: @MainActor @Sendable (_ update: RepoInput) -> Void,
+                         stored: @MainActor @Sendable (_ required: Bool?) -> Void) async throws {
+        guard let latest = try await repos().first(where: { $0.id == id }) else {
+            throw SettingsFormError("This repo was removed somewhere else.")
+        }
+        let update = try ReposRules.update(d, latest: latest).get()
+        try await updateRepo(id: id, update,
+                             signing: ReposRules.signingChange(d, saved: latest, cloneUrl: update.cloneUrl),
+                             code: code, sent: sent, stored: stored)
+    }
+
     /// Saves a repo and any change to its signed-approval requirement, in the
     /// order the change asks for. `code` answers the server's request for a
     /// fresh code, as in `withFreshCode`. `stored` hears nil just before the
     /// requirement is sent and its value once the server has it, so an error in
-    /// between leaves it unknown.
-    public func updateRepo(id: String, _ input: RepoInput, signing: ReposRules.SigningChange?,
-                           code: @Sendable (_ refusal: String?) async -> String?,
-                           stored: @MainActor @Sendable (_ required: Bool?) -> Void) async throws {
+    /// between leaves it unknown. `sent` hears the repo's fields once the
+    /// server has them or may have them, so not after it refused them.
+    func updateRepo(id: String, _ input: RepoInput, signing: ReposRules.SigningChange?,
+                    code: @Sendable (_ refusal: String?) async -> String?,
+                    sent: @MainActor @Sendable (_ update: RepoInput) -> Void,
+                    stored: @MainActor @Sendable (_ required: Bool?) -> Void) async throws {
+        func sendFields() async throws {
+            do {
+                try await updateRepo(id: id, input)
+            } catch YarvisError.http(let status, let error, let detail) where (400..<500).contains(status) {
+                throw YarvisError.http(status: status, error: error, detail: detail)
+            } catch {
+                await sent(input)
+                throw error
+            }
+            await sent(input)
+        }
         func changeSigning(_ required: Bool) async throws {
             await stored(nil)
             try await withFreshCode(code) {
@@ -177,13 +205,13 @@ extension YarvisClient {
         if let signing, signing.beforeRepoUpdate {
             try await changeSigning(signing.required)
             do {
-                try await updateRepo(id: id, input)
+                try await sendFields()
             } catch {
                 throw SigningTurnedOffError(cause: error)
             }
             return
         }
-        try await updateRepo(id: id, input)
+        try await sendFields()
         if let signing { try await changeSigning(signing.required) }
     }
 }
