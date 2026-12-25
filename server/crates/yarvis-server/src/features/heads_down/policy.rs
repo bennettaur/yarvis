@@ -799,6 +799,85 @@ static CHANGES_CODE: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"(?i)\b(commit|push|amend|rebase|cherry[- ]?pick|force[- ]?push|reset)\b")
 });
 
+/// What merge tools call the commit a PR's head must still be at: GitHub's MCP
+/// server (in either case style), and GitLab ones, which use the REST API's name.
+const EXPECTED_HEAD_ARGS: [&str; 3] = ["expectedHeadSha", "expected_head_sha", "sha"];
+
+/// Merge tools that merge later rather than now, like `enable_auto_merge`.
+static MERGES_LATER_TOOL: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)auto|queue|when|schedul"));
+
+/// Arguments that make a merge tool merge later, like GitLab's
+/// `merge_when_pipeline_succeeds`.
+static MERGES_LATER_ARG: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)^auto$|auto_?(merge|complete)|merge_?when|queue"));
+
+/// Any wording that could have a session merge, wider than
+/// [`is_merge_instruction`]: it needs no PR named, and reads API names such as
+/// `mergePullRequest`. "Merged" and "mergeable" only ask about a merge.
+static MAY_MERGE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"(?i)merge([^da]|$)|merging|\bsquash|\bland(s|ing)?\b|\bship(s|ping)?\b|enqueue")
+});
+
+/// Wording that has a session merge later: auto-merge, `gh pr merge --auto` or a queue.
+static MAY_MERGE_LATER: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)auto[-_ ]?merg|\bauto\b|automatic|queue"));
+
+/// The `gh pr merge` flag that refuses the merge once the PR's head has moved.
+static MATCH_HEAD_COMMIT: LazyLock<Regex> =
+    LazyLock::new(|| regex(r#"(?i)--match-head-commit(?:=|\s+)["'`]?([0-9a-z]+)"#));
+
+/// Whether an instruction changes the PR's code. `--match-head-commit <sha>`
+/// doesn't count as asking for a commit.
+fn changes_code(readable_text: &str, sha: &str) -> bool {
+    let text = MATCH_HEAD_COMMIT.replace_all(readable_text, |caps: &regex::Captures| {
+        if &caps[1] == sha {
+            String::new()
+        } else {
+            caps[0].to_string()
+        }
+    });
+    CHANGES_CODE.is_match(&text)
+}
+
+/// Whether text names `sha` in full, and no other full commit hash.
+fn names_only_commit(readable_text: &str, sha: &str) -> bool {
+    let is_full_hash = |word: &str| word.len() >= 40 && word.chars().all(|c| c.is_ascii_hexdigit());
+    let mut words = readable_text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| *word == sha || is_full_hash(word))
+        .peekable();
+    words.peek().is_some() && words.all(|word| word == sha)
+}
+
+/// Whether an MCP merge call merges right away and only at `sha`. The tool has
+/// to declare the argument that names the commit, since a server may ignore
+/// one it doesn't know and merge whatever the head is.
+fn merges_now_at(tool: &str, schema: Option<&Value>, args: &Value, sha: &str) -> bool {
+    let Some(map) = args.as_object() else {
+        return false;
+    };
+    let is_off = |value: &Value| match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::String(s) => s.is_empty() || s.eq_ignore_ascii_case("false"),
+        _ => false,
+    };
+    let later = MERGES_LATER_TOOL.is_match(tool_name(tool))
+        || map
+            .iter()
+            .any(|(key, value)| MERGES_LATER_ARG.is_match(key) && !is_off(value));
+    let declared = |key: &str| {
+        schema
+            .and_then(|s| s.get("properties"))
+            .is_some_and(|p| p.get(key).is_some())
+    };
+    let mut heads = EXPECTED_HEAD_ARGS
+        .iter()
+        .filter(|key| declared(key))
+        .filter_map(|key| map.get(*key))
+        .peekable();
+    !later && heads.peek().is_some() && heads.all(|head| head.as_str() == Some(sha))
+}
+
 /// Whether a call ships a PR the user marked safe to ship. All of these hold:
 ///
 /// - The PR's ship stream is open, not paused and not done.
@@ -808,6 +887,8 @@ static CHANGES_CODE: LazyLock<Regex> = LazyLock::new(|| {
 ///   instruction counts only from the merge stage on, may merge only at the
 ///   merge stage and deploy only after the merge, names no other PR, and
 ///   doesn't ask for a commit or push.
+/// - A merge happens now, not through auto-merge or a merge queue, and names
+///   the marked commit in full, so a push after the check below can't ship.
 /// - The PR's head, read live, is still the commit the user marked. A push
 ///   since clears the mark; a head that can't be read leaves the call out.
 ///
@@ -816,6 +897,7 @@ pub async fn is_safe_to_ship_call(
     db: &PgPool,
     check_pr: &PrStateCheck,
     tool: &str,
+    content_hash: Option<&str>,
     args: &Value,
 ) -> sqlx::Result<bool> {
     let workspace_id = if WORKSPACE_TOOLS.contains(&tool) {
@@ -841,7 +923,13 @@ pub async fn is_safe_to_ship_call(
     let merges = is_merge_call(tool, args);
     let deploys = reverts_or_deploys(tool, args);
     let told = session_text(tool, args).flatten().unwrap_or_default();
-    let changes_code = CHANGES_CODE.is_match(&readable(&told));
+    let told_readable = readable(&told);
+    let may_merge = merges || MAY_MERGE.is_match(&told_readable);
+    let listed = match merge_target {
+        Some(_) => listed_as_called(db, tool, content_hash).await?,
+        None => None,
+    };
+    let schema = listed.as_ref().and_then(|t| t.tool.input_schema.as_ref());
     let refs = pr_refs_in(&told);
     let own_prs = match workspace_id {
         Some(id) => own_pr_urls(db, id).await?,
@@ -857,12 +945,20 @@ pub async fn is_safe_to_ship_call(
         };
         let for_this_pr = match merge_target {
             Some(ref target) => {
-                ship.stage == ShipStage::Merge && is_this_pr(&target.repo, target.number)
+                ship.stage == ShipStage::Merge
+                    && is_this_pr(&target.repo, target.number)
+                    && merges_now_at(tool, schema, args, &marked.head_sha)
             }
             None => {
                 let url = canonical_pr_url(&ship.url);
-                let stage_allows = if merges {
-                    ship.stage == ShipStage::Merge
+                let stage_allows = if ship.stage == ShipStage::Merge && may_merge {
+                    // `merges` too: working hours and open feedback only hold
+                    // back what reads as a merge.
+                    merges
+                        && !MAY_MERGE_LATER.is_match(&told_readable)
+                        && names_only_commit(&told_readable, &marked.head_sha)
+                } else if merges {
+                    false
                 } else if deploys {
                     after_merge
                 } else {
@@ -871,7 +967,7 @@ pub async fn is_safe_to_ship_call(
                 // A session with another PR of its own could merge or deploy
                 // that one too, so this one has to be its only one.
                 stage_allows
-                    && !changes_code
+                    && !changes_code(&told_readable, &marked.head_sha)
                     && own_prs.contains(&url)
                     && own_prs.iter().all(|own| *own == url)
                     && refs.named.iter().all(|pr| is_this_pr(&pr.repo, pr.number))
@@ -1729,7 +1825,9 @@ impl PassHooks {
         };
         let held = holds_merge(feedback.as_ref());
         let safe_to_ship = match &self.opts.check_pr {
-            Some(check) if !is_refused(tool) => is_safe_to_ship_call(db, check, tool, args).await?,
+            Some(check) if !is_refused(tool) => {
+                is_safe_to_ship_call(db, check, tool, content_hash, args).await?
+            }
             _ => false,
         };
         let decision = decide_call(

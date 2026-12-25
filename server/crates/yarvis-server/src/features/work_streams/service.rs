@@ -446,6 +446,10 @@ pub async fn list_streams(
 /// Applies a patch to a stream. `None` when there is no such stream, or with
 /// `unless_paused` when the user has paused it, even between the read and the
 /// write.
+///
+/// Closing a stream clears its safe-to-ship mark, since the go-ahead was for
+/// the work as it stood. Reopening clears it too, for a stream closed with its
+/// mark still on.
 pub async fn update_stream(
     db: &PgPool,
     id: Uuid,
@@ -493,8 +497,21 @@ pub async fn update_stream(
         let paused_at = paused.then(|| existing.paused_at.unwrap_or(now));
         q.push(", paused_at = ").push_bind(paused_at);
     }
-    if let Some(ship) = patch.ship {
+    if let Some(mut ship) = patch.ship {
+        if (closing || reopening)
+            && let Some(ship) = &mut ship
+        {
+            ship.safe_to_ship = None;
+        }
         q.push(", ship = ").push_bind(ship.map(Json));
+    } else if closing {
+        q.push(", ship = ship - 'safeToShip'");
+    } else if patch.status.is_some() {
+        // Reads the row's status in the write, so a stream closed since the
+        // read above counts as reopened.
+        q.push(
+            ", ship = CASE WHEN status IN ('done', 'dropped') THEN ship - 'safeToShip' ELSE ship END",
+        );
     }
     if let Some(note) = patch.note.as_deref().filter(|n| !n.is_empty()) {
         let mut notes = existing.notes.clone();
@@ -534,10 +551,11 @@ pub async fn update_stream(
 /// Drops every open stream, so heads-down mode starts the next run with none.
 /// Dropped rather than deleted, so each still reaches the activity log as
 /// closed. Watches stay: each is something the user asked to hear about, not
-/// work a run took on.
+/// work a run took on. Clears safe-to-ship marks, as [`update_stream`] does.
 pub async fn drop_open_streams(db: &PgPool) -> sqlx::Result<Vec<WorkStream>> {
     let rows: Vec<WorkStream> = sqlx::query_as(
-        "UPDATE work_streams SET status = 'dropped', closed_at = now(), updated_at = now()
+        "UPDATE work_streams SET status = 'dropped', closed_at = now(), updated_at = now(),
+             ship = ship - 'safeToShip'
          WHERE status = ANY($1) AND kind = 'work' RETURNING *",
     )
     .bind(OPEN_STREAM_STATUSES.to_vec())

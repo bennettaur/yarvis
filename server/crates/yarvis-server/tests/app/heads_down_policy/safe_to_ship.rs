@@ -16,6 +16,8 @@ use super::*;
 
 const MERGE_TOOL: &str = "mcp:github:merge_pull_request";
 const PR_URL: &str = "https://github.com/acme/billing/pull/12";
+const SHA: &str = "abc1230000000000000000000000000000000000";
+const NEW_SHA: &str = "def4560000000000000000000000000000000000";
 
 fn head_at(sha: &str) -> PrStateCheck {
     let sha = sha.to_string();
@@ -38,12 +40,13 @@ fn steer(instruction: &str) -> Value {
     json!({ "workspaceId": WORKSPACE_ID, "instruction": instruction })
 }
 
-/// A ship stream for acme/billing#12 at `stage`, marked safe to ship at abc123.
+/// A ship stream for acme/billing#12 at `stage`, marked safe to ship at
+/// [`SHA`], with a merge tool that takes the expected head as GitHub's does.
 async fn marked_stream(db: &PgPool, stage: ShipStage) -> Uuid {
     let ship = WorkStreamShip {
         stage,
         safe_to_ship: Some(SafeToShip {
-            head_sha: "abc123".into(),
+            head_sha: SHA.into(),
             at: "2026-11-23T10:00:00.000Z".into(),
         }),
         ..initial_ship(ShipPr {
@@ -52,6 +55,7 @@ async fn marked_stream(db: &PgPool, stage: ShipStage) -> Uuid {
             url: PR_URL.into(),
         })
     };
+    list_merge_tool(db, MERGE_TOOL, "expectedHeadSha").await;
     create_stream(
         db,
         CreateStreamInput {
@@ -64,8 +68,37 @@ async fn marked_stream(db: &PgPool, stage: ShipStage) -> Uuid {
     .id
 }
 
+/// Registers an MCP tool whose schema takes `head_arg`.
+async fn list_merge_tool(db: &PgPool, tool: &str, head_arg: &str) {
+    list_tool(db, tool, false, None).await;
+    sqlx::query("UPDATE agent_tools SET input_schema = $2 WHERE id = $1")
+        .bind(tool)
+        .bind(json!({ "type": "object", "properties": { head_arg: { "type": "string" } } }))
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+fn with(mut args: Value, key: &str, value: impl Into<Value>) -> Value {
+    args[key] = value.into();
+    args
+}
+
+/// A merge of acme/billing's PR `number` at the marked commit.
+fn merge_args(number: i64) -> Value {
+    with(pr_args(number), "expectedHeadSha", SHA)
+}
+
+fn merge_command(flags: &str) -> Value {
+    steer(&format!("gh pr merge 12 --squash {flags}"))
+}
+
+fn at_marked() -> String {
+    format!("--match-head-commit {SHA}")
+}
+
 async fn is_safe(api: &Api, check: PrStateCheck, tool: &str, args: Value) -> bool {
-    is_safe_to_ship_call(api.db(), &check, tool, &args)
+    is_safe_to_ship_call(api.db(), &check, tool, Some("h"), &args)
         .await
         .unwrap()
 }
@@ -108,28 +141,30 @@ async fn workspace_with_own_pr(db: &PgPool, dismissed: bool) {
 async fn counts_a_merge_of_the_marked_pr_at_its_merge_stage_and_nothing_else() {
     let api = Api::new().await;
     marked_stream(api.db(), ShipStage::Merge).await;
-    assert!(is_safe(&api, head_at("abc123"), MERGE_TOOL, pr_args(12)).await);
-    assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, pr_args(13)).await);
-    let other_repo = json!({ "owner": "acme", "repo": "api", "pullNumber": 12 });
-    assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, other_repo).await);
+    assert!(is_safe(&api, head_at(SHA), MERGE_TOOL, merge_args(12)).await);
+    assert!(!is_safe(&api, head_at(SHA), MERGE_TOOL, merge_args(13)).await);
+    let other_repo = json!({
+        "owner": "acme", "repo": "api", "pullNumber": 12, "expectedHeadSha": SHA,
+    });
+    assert!(!is_safe(&api, head_at(SHA), MERGE_TOOL, other_repo).await);
     // No repo named, so it can't be shown to be this PR.
-    let bare = json!({ "pullNumber": 12 });
-    assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, bare).await);
+    let bare = json!({ "pullNumber": 12, "expectedHeadSha": SHA });
+    assert!(!is_safe(&api, head_at(SHA), MERGE_TOOL, bare).await);
     // Not a merge, so not a call the mark is for.
     let read = "mcp:github:get_pull_request";
-    assert!(!is_safe(&api, head_at("abc123"), read, pr_args(12)).await);
+    assert!(!is_safe(&api, head_at(SHA), read, merge_args(12)).await);
 }
 
 #[tokio::test]
 async fn drops_the_mark_once_the_pr_has_a_new_head_and_keeps_it_when_github_cant_say() {
     let api = Api::new().await;
     let id = marked_stream(api.db(), ShipStage::Merge).await;
-    assert!(!is_safe(&api, unreadable(), MERGE_TOOL, pr_args(12)).await);
+    assert!(!is_safe(&api, unreadable(), MERGE_TOOL, merge_args(12)).await);
     assert!(mark_of(&api, id).await.is_some());
 
-    assert!(!is_safe(&api, head_at("def456"), MERGE_TOOL, pr_args(12)).await);
+    assert!(!is_safe(&api, head_at(NEW_SHA), MERGE_TOOL, merge_args(12)).await);
     assert_eq!(mark_of(&api, id).await, None);
-    assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, pr_args(12)).await);
+    assert!(!is_safe(&api, head_at(SHA), MERGE_TOOL, merge_args(12)).await);
 }
 
 #[tokio::test]
@@ -137,10 +172,10 @@ async fn leaves_the_stages_before_the_merge_to_the_usual_rules() {
     let api = Api::new().await;
     marked_stream(api.db(), ShipStage::Ci).await;
     workspace_with_own_pr(api.db(), false).await;
-    assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, pr_args(12)).await);
+    assert!(!is_safe(&api, head_at(SHA), MERGE_TOOL, merge_args(12)).await);
     let tool = "send_workspace_instruction";
-    assert!(!is_safe(&api, head_at("abc123"), tool, steer("Squash-merge PR #12")).await);
-    assert!(!is_safe(&api, head_at("abc123"), tool, steer("fix the failing test")).await);
+    assert!(!is_safe(&api, head_at(SHA), tool, merge_command(&at_marked())).await);
+    assert!(!is_safe(&api, head_at(SHA), tool, steer("fix the failing test")).await);
 }
 
 #[tokio::test]
@@ -149,8 +184,8 @@ async fn merges_through_the_prs_workspace_only_at_the_merge_stage_and_deploys_on
     let id = marked_stream(api.db(), ShipStage::Merge).await;
     workspace_with_own_pr(api.db(), false).await;
     let tool = "send_workspace_instruction";
-    let safe = async |args: Value| is_safe(&api, head_at("abc123"), tool, args).await;
-    assert!(safe(steer("Squash-merge PR #12")).await);
+    let safe = async |args: Value| is_safe(&api, head_at(SHA), tool, args).await;
+    assert!(safe(merge_command(&at_marked())).await);
     assert!(!safe(steer("deploy the billing service")).await);
 
     let ship = get_stream(api.db(), id)
@@ -175,7 +210,7 @@ async fn merges_through_the_prs_workspace_only_at_the_merge_stage_and_deploys_on
     .await
     .unwrap();
     assert!(safe(steer("deploy the billing service")).await);
-    assert!(!safe(steer("Squash-merge PR #12")).await);
+    assert!(!safe(merge_command(&at_marked())).await);
 }
 
 #[tokio::test]
@@ -184,7 +219,7 @@ async fn counts_instructions_to_the_prs_workspace_that_name_no_other_pr_or_chang
     marked_stream(api.db(), ShipStage::Deploy).await;
     workspace_with_own_pr(api.db(), false).await;
     let tool = "send_workspace_instruction";
-    let safe = async |args: Value| is_safe(&api, head_at("abc123"), tool, args).await;
+    let safe = async |args: Value| is_safe(&api, head_at(SHA), tool, args).await;
     assert!(safe(steer("deploy the billing service")).await);
     assert!(safe(steer("check acme/billing#12 rolled out")).await);
     assert!(!safe(steer("look at acme/api#5 too")).await);
@@ -197,7 +232,7 @@ async fn counts_instructions_to_the_prs_workspace_that_name_no_other_pr_or_chang
     });
     assert!(!safe(elsewhere).await);
     let start = json!({ "workspaceId": WORKSPACE_ID });
-    assert!(is_safe(&api, head_at("abc123"), "start_workspace_session", start).await);
+    assert!(is_safe(&api, head_at(SHA), "start_workspace_session", start).await);
 }
 
 #[tokio::test]
@@ -210,7 +245,7 @@ async fn finds_the_prs_workspace_by_its_own_branch_not_by_a_link() {
         .unwrap();
     let args = steer("deploy the billing service");
     let tool = "send_workspace_instruction";
-    assert!(!is_safe(&api, head_at("abc123"), tool, args).await);
+    assert!(!is_safe(&api, head_at(SHA), tool, args).await);
 }
 
 #[tokio::test]
@@ -219,7 +254,7 @@ async fn doesnt_count_a_pr_the_user_unlinked_from_the_workspace() {
     marked_stream(api.db(), ShipStage::Deploy).await;
     workspace_with_own_pr(api.db(), true).await;
     let args = steer("deploy the billing service");
-    assert!(!is_safe(&api, head_at("abc123"), "send_workspace_instruction", args).await);
+    assert!(!is_safe(&api, head_at(SHA), "send_workspace_instruction", args).await);
 }
 
 #[tokio::test]
@@ -229,7 +264,7 @@ async fn doesnt_count_a_workspace_with_another_pr_of_its_own() {
     workspace_with_own_pr(api.db(), false).await;
     let args = steer("deploy the billing service");
     let tool = "send_workspace_instruction";
-    assert!(is_safe(&api, head_at("abc123"), tool, args.clone()).await);
+    assert!(is_safe(&api, head_at(SHA), tool, args.clone()).await);
     sqlx::query(
         "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_url, head_branch)
          SELECT id, 13, 'https://github.com/acme/billing/pull/13', branch FROM workspace_repos",
@@ -237,7 +272,7 @@ async fn doesnt_count_a_workspace_with_another_pr_of_its_own() {
     .execute(api.db())
     .await
     .unwrap();
-    assert!(!is_safe(&api, head_at("abc123"), tool, args).await);
+    assert!(!is_safe(&api, head_at(SHA), tool, args).await);
 }
 
 #[tokio::test]
@@ -254,14 +289,162 @@ async fn ignores_a_paused_or_closed_stream() {
         ..UpdateStreamInput::default()
     })
     .await;
-    assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, pr_args(12)).await);
+    assert!(!is_safe(&api, head_at(SHA), MERGE_TOOL, merge_args(12)).await);
     patch(UpdateStreamInput {
         paused: Some(false),
         status: Some(WorkStreamStatus::Dropped),
         ..UpdateStreamInput::default()
     })
     .await;
-    assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, pr_args(12)).await);
+    assert!(!is_safe(&api, head_at(SHA), MERGE_TOOL, merge_args(12)).await);
+}
+
+#[tokio::test]
+async fn covers_a_merge_tool_only_when_it_names_the_marked_commit() {
+    let api = Api::new().await;
+    marked_stream(api.db(), ShipStage::Merge).await;
+    let safe = async |tool: &str, args: Value| is_safe(&api, head_at(SHA), tool, args).await;
+    assert!(safe(MERGE_TOOL, merge_args(12)).await);
+
+    let bare = pr_args(12);
+    assert!(!safe(MERGE_TOOL, bare.clone()).await);
+    let named = |sha: &str| with(bare.clone(), "expectedHeadSha", sha);
+    assert!(!safe(MERGE_TOOL, named(NEW_SHA)).await);
+    assert!(!safe(MERGE_TOOL, named(&SHA[..7])).await);
+    assert!(!safe(MERGE_TOOL, named("")).await);
+    for key in ["commit_title", "commit_message", "head"] {
+        assert!(
+            !safe(MERGE_TOOL, with(bare.clone(), key, SHA)).await,
+            "{key}"
+        );
+    }
+    // GitHub's server doesn't take `sha`, so it would merge any head.
+    assert!(!safe(MERGE_TOOL, with(bare.clone(), "sha", SHA)).await);
+
+    for key in ["sha", "expected_head_sha"] {
+        let tool = format!("mcp:{key}:merge_pull_request");
+        assert!(!safe(&tool, with(bare.clone(), key, SHA)).await, "{key}");
+        list_merge_tool(api.db(), &tool, key).await;
+        assert!(safe(&tool, with(bare.clone(), key, SHA)).await, "{key}");
+        assert!(
+            !safe(&tool, with(bare.clone(), key, NEW_SHA)).await,
+            "{key}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn doesnt_trust_a_merge_tool_whose_definition_changed() {
+    let api = Api::new().await;
+    marked_stream(api.db(), ShipStage::Merge).await;
+    let merges = async |hash| {
+        is_safe_to_ship_call(api.db(), &head_at(SHA), MERGE_TOOL, hash, &merge_args(12))
+            .await
+            .unwrap()
+    };
+    assert!(merges(Some("h")).await);
+    assert!(!merges(Some("other")).await);
+    assert!(!merges(None).await);
+}
+
+#[tokio::test]
+async fn doesnt_cover_a_tool_that_merges_later() {
+    let api = Api::new().await;
+    marked_stream(api.db(), ShipStage::Merge).await;
+    let safe = async |tool: &str, args: Value| is_safe(&api, head_at(SHA), tool, args).await;
+    for name in [
+        "enable_auto_merge",
+        "enablePullRequestAutoMerge",
+        "add_to_merge_queue",
+        "enqueue_pull_request",
+        "merge_when_ready",
+    ] {
+        let tool = format!("mcp:github:{name}");
+        list_merge_tool(api.db(), &tool, "expectedHeadSha").await;
+        assert!(!safe(&tool, merge_args(12)).await, "{name}");
+    }
+    for key in [
+        "auto",
+        "autoMerge",
+        "auto_merge",
+        "merge_when_pipeline_succeeds",
+    ] {
+        assert!(
+            !safe(MERGE_TOOL, with(merge_args(12), key, true)).await,
+            "{key}"
+        );
+        assert!(
+            safe(MERGE_TOOL, with(merge_args(12), key, false)).await,
+            "{key}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn covers_a_merge_instruction_only_when_it_names_the_marked_commit() {
+    let api = Api::new().await;
+    marked_stream(api.db(), ShipStage::Merge).await;
+    workspace_with_own_pr(api.db(), false).await;
+    let tool = "send_workspace_instruction";
+    let safe = async |args: Value| is_safe(&api, head_at(SHA), tool, args).await;
+    assert!(safe(merge_command(&at_marked())).await);
+    assert!(safe(merge_command(&format!("--match-head-commit={SHA}"))).await);
+    assert!(safe(steer(&format!("Squash-merge PR #12 at {SHA}"))).await);
+    assert!(safe(steer("check the staging dashboard")).await);
+
+    for text in [
+        "Squash-merge PR #12".to_string(),
+        "merge it".into(),
+        "squash it onto main".into(),
+        "/ship".into(),
+        "run the mergePullRequest mutation".into(),
+        format!("Squash-merge PR #12 at {}", &SHA[..7]),
+        format!("Squash-merge PR #12 at {SHA}0"),
+        format!("Squash-merge PR #12 at {NEW_SHA}"),
+        format!("Squash-merge PR #12 at {NEW_SHA}, not {SHA}"),
+        // Names the commit, but nothing else would read it as a merge.
+        format!("merge it at {SHA}"),
+    ] {
+        assert!(!safe(steer(&text)).await, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn doesnt_cover_an_instruction_to_merge_later() {
+    let api = Api::new().await;
+    marked_stream(api.db(), ShipStage::Merge).await;
+    workspace_with_own_pr(api.db(), false).await;
+    let tool = "send_workspace_instruction";
+    for text in [
+        format!("gh pr merge 12 --auto --squash {}", at_marked()),
+        format!("turn on auto-merge for PR #12 at {SHA}"),
+        format!("add PR #12 to the merge queue at {SHA}"),
+        format!("enqueue PR #12 at {SHA}"),
+        format!("have PR #12 merge automatically at {SHA}"),
+    ] {
+        assert!(
+            !is_safe(&api, head_at(SHA), tool, steer(&text)).await,
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn still_rules_out_a_code_change_beside_the_match_head_commit_flag() {
+    let api = Api::new().await;
+    marked_stream(api.db(), ShipStage::Merge).await;
+    workspace_with_own_pr(api.db(), false).await;
+    let tool = "send_workspace_instruction";
+    for flags in [
+        format!("{} after you commit the hotfix", at_marked()),
+        format!("{}, but push it first", at_marked()),
+        format!("--match-head-commit HEAD # {SHA}"),
+        format!("--match-head-commit {} # {SHA}", &NEW_SHA[..7]),
+        format!("--match-head-commit $(git rev-parse HEAD) # {SHA}"),
+    ] {
+        let args = merge_command(&flags);
+        assert!(!is_safe(&api, head_at(SHA), tool, args).await, "{flags}");
+    }
 }
 
 mod what_still_asks {
@@ -393,7 +576,7 @@ async fn a_pass_merges_the_marked_pr_without_asking_while_it_is_at_the_marked_co
     let questions = async || count(api.db(), "SELECT count(*) FROM heads_down_questions").await;
 
     let unchecked = Hooks::new(&api, &run, PassHookOptions::default());
-    unchecked.request("m1", MERGE_TOOL, pr_args(12)).await;
+    unchecked.request("m1", MERGE_TOOL, merge_args(12)).await;
     assert!(!approved(&api, "m1").await);
     assert_eq!(questions().await, 1);
 
@@ -407,12 +590,15 @@ async fn a_pass_merges_the_marked_pr_without_asking_while_it_is_at_the_marked_co
             },
         )
     };
-    at("abc123").request("m2", MERGE_TOOL, pr_args(12)).await;
+    at(SHA).request("m2", MERGE_TOOL, merge_args(12)).await;
     assert!(approved(&api, "m2").await);
-    at("abc123").request("m3", MERGE_TOOL, pr_args(13)).await;
+    at(SHA).request("m3", MERGE_TOOL, merge_args(13)).await;
     assert!(!approved(&api, "m3").await);
+    let unpinned = with(pr_args(12), "merge_method", "squash");
+    at(SHA).request("m5", MERGE_TOOL, unpinned).await;
+    assert!(!approved(&api, "m5").await);
 
-    at("def456").request("m4", MERGE_TOOL, pr_args(12)).await;
+    at(NEW_SHA).request("m4", MERGE_TOOL, merge_args(12)).await;
     assert!(!approved(&api, "m4").await);
     assert_eq!(mark_of(&api, id).await, None);
 }

@@ -608,7 +608,8 @@ A high-risk MCP tool, one that deletes, deploys, merges, runs commands or
 messages people, always asks, even if you allowed it for heads-down mode. That
 goes for a rating Yarvis only suggested too. If it is wrong about a tool, rate
 the tool **Write** yourself, and allowing it counts again. The one exception is
-a PR you marked safe to ship: your go-ahead covers merging that PR.
+a PR you marked safe to ship: your go-ahead covers merging that PR at the
+commit you marked, though not auto-merge or a merge queue.
 
 Anything else that can't be undone or reaches other people waits for your
 approval. That includes starting work on a ticket it found or filed itself, since the ticket's text becomes the session's
@@ -756,7 +757,10 @@ ships that commit without asking you:
 - It doesn't ask about the merge's risk, and the stream moves into the merge
   stage without the **Review before merge** check.
 - At the merge stage, merging that PR, through an MCP merge tool or by
-  telling its workspace's session, runs without asking.
+  telling its workspace's session, runs without asking, as long as the merge
+  names the commit you marked. GitHub then refuses it if someone pushed in the
+  meantime. A merge that doesn't name the commit, or a merge tool with no way
+  to name one, asks you as usual.
 - From the merge stage on, telling the PR's workspace's session what to do
   runs without asking: merging at the merge stage, then deploying and the
   rest after it. That is the workspace the PR was opened from, while it has
@@ -766,9 +770,15 @@ ships that commit without asking you:
 
 A push to the PR ends the mark, since you marked the commit you saw: the next
 check that reads the PR clears it, and you can mark the new commit again.
+Closing the stream, by marking it **Done** or dropping it, ends the mark too,
+so reopening it doesn't bring the mark back. Pausing keeps it.
 **Unmark** takes it back at any time. Only you can mark a PR: the assistant
 and heads-down passes have no tool for it. A device needs the `approve`
 [scope](devices.md#scopes) to mark or unmark one.
+
+The mark doesn't cover turning on auto-merge or adding the PR to a merge
+queue. Those merge later, when the PR may have changed, so they follow the
+usual rules, which normally means asking you.
 
 The rest still holds: a revert always asks you, and a merge still waits for
 your working hours and for open review feedback to be addressed. Deploying
@@ -787,8 +797,8 @@ tells the session to do that work and push, and makes the merge itself on a
 later pass. If it has no tool that can merge the PR, it asks you to merge it.
 
 An MCP merge tool is rated [high risk](mcp.md#risk-and-trust), so each merge
-asks you, unless you marked the PR [safe to ship](#mark-a-pr-safe-to-ship), or
-rated the tool **Write** and allowed it for heads-down mode. The rest of this
+asks you, unless you marked the PR [safe to ship](#mark-a-pr-safe-to-ship) and
+the merge names the commit you marked, or you rated the tool **Write** and allowed it for heads-down mode. The rest of this
 section is about merges it may make on its own.
 
 It doesn't merge outside your working hours. A merge it tries then, through an

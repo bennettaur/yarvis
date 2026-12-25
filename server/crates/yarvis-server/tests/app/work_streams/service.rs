@@ -778,3 +778,120 @@ async fn refuses_to_link_to_a_stream_that_doesnt_exist() {
     .await;
     assert_eq!(result, json!({ "error": "no work stream with that id" }));
 }
+
+mod safe_to_ship_mark {
+    use yarvis_server::features::work_streams::ship::{ShipPr, initial_ship};
+
+    use super::*;
+
+    fn marked_ship() -> WorkStreamShip {
+        WorkStreamShip {
+            safe_to_ship: Some(SafeToShip {
+                head_sha: "abc123".into(),
+                at: "2026-11-23T10:00:00.000Z".into(),
+            }),
+            ..unmarked_ship()
+        }
+    }
+
+    fn unmarked_ship() -> WorkStreamShip {
+        initial_ship(ShipPr {
+            repo: "acme/api".into(),
+            number: 12,
+            url: "https://github.com/acme/api/pull/12".into(),
+        })
+    }
+
+    async fn marked_stream(api: &Api) -> Uuid {
+        let input = CreateStreamInput {
+            ship: Some(marked_ship()),
+            ..stream("Ship acme/api#12")
+        };
+        create_stream(api.db(), input).await.unwrap().id
+    }
+
+    fn to(status: WorkStreamStatus) -> UpdateStreamInput {
+        UpdateStreamInput {
+            status: Some(status),
+            ..patch()
+        }
+    }
+
+    #[tokio::test]
+    async fn is_cleared_by_closing_the_stream_and_kept_by_anything_else() {
+        let api = Api::new().await;
+        for closed in [WorkStreamStatus::Done, WorkStreamStatus::Dropped] {
+            let id = marked_stream(&api).await;
+            for paused in [true, false] {
+                let pause = UpdateStreamInput {
+                    paused: Some(paused),
+                    ..patch()
+                };
+                let row = update(&api, id, pause).await.unwrap();
+                assert_eq!(row.ship, Some(marked_ship()));
+            }
+            let waiting = update(&api, id, to(WorkStreamStatus::WaitingOnUser)).await;
+            assert_eq!(waiting.unwrap().ship, Some(marked_ship()));
+
+            let row = update(&api, id, to(closed)).await.unwrap();
+            assert_eq!(row.ship, Some(unmarked_ship()));
+            let row = update(&api, id, to(WorkStreamStatus::Active))
+                .await
+                .unwrap();
+            assert_eq!(row.ship, Some(unmarked_ship()));
+        }
+    }
+
+    #[tokio::test]
+    async fn is_cleared_when_the_closing_write_carries_the_ship_and_expects_the_marked_one() {
+        let api = Api::new().await;
+        let id = marked_stream(&api).await;
+        let close = || UpdateStreamInput {
+            ship: Some(Some(marked_ship())),
+            ..to(WorkStreamStatus::Done)
+        };
+        let expecting = |ship| UpdateOptions {
+            expected_ship: Some(Some(ship)),
+            ..UpdateOptions::default()
+        };
+        let stale = update_stream(api.db(), id, close(), expecting(unmarked_ship())).await;
+        assert_eq!(stale.unwrap(), None);
+        assert_eq!(get(&api, id).await.ship, Some(marked_ship()));
+
+        let row = update_stream(api.db(), id, close(), expecting(marked_ship())).await;
+        assert_eq!(row.unwrap().unwrap().ship, Some(unmarked_ship()));
+        // The next compare has to match what is stored.
+        let reopen = to(WorkStreamStatus::Active);
+        let row = update_stream(api.db(), id, reopen, expecting(unmarked_ship())).await;
+        assert!(row.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn is_cleared_by_reopening_a_stream_that_was_closed_with_it() {
+        let api = Api::new().await;
+        for with_ship in [false, true] {
+            let id = marked_stream(&api).await;
+            sqlx::query("UPDATE work_streams SET status = 'done', closed_at = now() WHERE id = $1")
+                .bind(id)
+                .execute(api.db())
+                .await
+                .unwrap();
+            let reopen = UpdateStreamInput {
+                ship: with_ship.then(|| Some(marked_ship())),
+                ..to(WorkStreamStatus::Active)
+            };
+            let row = update(&api, id, reopen).await.unwrap();
+            assert_eq!(row.ship, Some(unmarked_ship()));
+        }
+    }
+
+    #[tokio::test]
+    async fn is_cleared_when_every_open_stream_is_dropped() {
+        let api = Api::new().await;
+        let id = marked_stream(&api).await;
+        let plain = create_stream(api.db(), stream("No PR")).await.unwrap().id;
+        drop_open_streams(api.db()).await.unwrap();
+        assert_eq!(get(&api, id).await.ship, Some(unmarked_ship()));
+        assert_eq!(get(&api, plain).await.ship, None);
+    }
+}

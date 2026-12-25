@@ -946,7 +946,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   edit servers a way to do either. Trust is void once the server's address or
   command changes. A tool rated `high`, suggested or confirmed, always asks in
   heads-down mode, and auto mode there never reviews one; the exception is the
-  merge of a PR the user marked safe to ship.
+  merge of a PR the user marked safe to ship, when the call names the marked
+  commit and isn't auto-merge or a merge queue.
   A spoken turn ignores standing consent and ratings alike and asks for every MCP
   tool. A resync that finds a tool's description, schema or annotations changed
   drops its confirmed rating and resets its consent to
