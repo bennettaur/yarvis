@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_server::features::review_workspaces::feedback::{
-    FeedbackInput, MAX_FEEDBACK_READ, feedback_since, save_feedback,
+    FeedbackInput, MAX_FEEDBACK_READ, feedback_since, mark_viewed, save_feedback,
 };
 
 use super::call;
@@ -437,4 +437,78 @@ async fn gives_a_reflection_rows_with_only_an_action_and_says_when_it_cut_the_li
     assert!(cut.truncated);
     let titles: Vec<&Value> = cut.feedback.iter().map(|f| &f.item["title"]).collect();
     assert_eq!(titles, [&json!("Newer")]);
+}
+
+async fn run_meta(api: &Api, run: Uuid) -> Value {
+    sqlx::query_scalar("SELECT meta FROM agent_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn keeps_when_a_runs_results_were_first_seen_and_the_rest_of_the_run() {
+    let api = Api::new().await;
+    let s = seed(&api, REF_KEY, &["risk"]).await;
+    let first = minutes(-5);
+    for at in [first, Timestamp::now()] {
+        mark_viewed(api.db(), s.ws, s.pr, &[s.run], at)
+            .await
+            .unwrap();
+    }
+    let meta = run_meta(&api, s.run).await;
+    assert_eq!(meta["viewedAt"], first.to_js_string());
+    assert_eq!(meta["refKey"], REF_KEY);
+    assert_eq!(meta["sections"], json!(["risk"]));
+}
+
+#[tokio::test]
+async fn marks_only_the_prs_own_runs_as_seen() {
+    let api = Api::new().await;
+    let s = seed(&api, REF_KEY, &["risk"]).await;
+    let other = seed(&api, "gh:o/r/2", &["risk"]).await;
+    let path = s.path().replace("/feedback", "/viewed");
+    let body = json!({ "runIds": [s.run, other.run] });
+    let (status, _) = call(&api, "POST", &path, Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(run_meta(&api, s.run).await["viewedAt"].is_string());
+    assert!(run_meta(&api, other.run).await.get("viewedAt").is_none());
+
+    let malformed = json!({ "runIds": ["not-a-uuid"] });
+    let (status, _) = call(&api, "POST", &path, Some(malformed)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn leaves_another_kind_of_run_on_the_pr_unmarked() {
+    let api = Api::new().await;
+    let s = seed(&api, REF_KEY, &["risk"]).await;
+    let replay: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_runs (kind, target_key, status, instance, meta) \
+         VALUES ('verification-replay', 'replay', 'succeeded', 'test', $1) RETURNING id",
+    )
+    .bind(json!({ "refKey": REF_KEY }))
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    mark_viewed(api.db(), s.ws, s.pr, &[replay], Timestamp::now())
+        .await
+        .unwrap();
+    assert_eq!(run_meta(&api, replay).await, json!({ "refKey": REF_KEY }));
+}
+
+#[tokio::test]
+async fn marks_nothing_for_a_pr_named_under_another_workspace() {
+    let api = Api::new().await;
+    let s = seed(&api, REF_KEY, &["risk"]).await;
+    let other = seed(&api, "gh:o/r/2", &["risk"]).await;
+    let path = format!(
+        "/api/review-workspaces/{}/prs/{}/verification/viewed",
+        other.ws, s.pr
+    );
+    let body = json!({ "runIds": [s.run] });
+    let (status, _) = call(&api, "POST", &path, Some(body)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(run_meta(&api, s.run).await.get("viewedAt").is_none());
 }

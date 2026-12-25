@@ -4,6 +4,7 @@ import LoadingIndicator from "../../LoadingIndicator";
 import FlowDiagram from "./FlowDiagram";
 import { useVerificationChecklist } from "./reviewData";
 import type { TabContext } from "./types";
+import { useMarkViewed } from "./useMarkViewed";
 import { shortSha, usd } from "./VerificationTab";
 
 /** How often the checklist is re-read while the diagram's check runs. */
@@ -27,6 +28,8 @@ export default function DiagramTab({ ctx }: { ctx: TabContext }) {
   // A run can succeed without a usable diagram, and then isn't the result.
   const unanswered = latest?.status === "succeeded" && latest.id !== result?.id;
 
+  const viewRef = useMarkViewed(workspaceId, pr.id, diagram && result ? [result.id] : []);
+
   const { refresh } = checklist;
   useEffect(() => {
     if (!running) return;
@@ -47,7 +50,7 @@ export default function DiagramTab({ ctx }: { ctx: TabContext }) {
     diagram && result ? `Below is the last diagram, from ${shortSha(result.headSha)}.` : null;
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div ref={viewRef} className="h-full overflow-y-auto">
       <div className="mx-auto max-w-3xl space-y-4 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-semibold text-zinc-200">Flow diagram</h2>

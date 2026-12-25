@@ -8,10 +8,12 @@ import {
   draftComments,
   reviewSummary,
 } from "../../../lib/reviewWorkspaces/decision";
+import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
 import type { ReviewPage } from "../../../lib/reviewWorkspaces/reviewPage";
 import { invalidateLastReview, requireCommit } from "../../../lib/reviewWorkspaces/sinceReview";
 import type { EvidenceItem, VerificationReport } from "../../../lib/reviewWorkspaces/verification";
 import GrowingTextarea from "./GrowingTextarea";
+import type { FeedbackController } from "./ReportItemActions";
 
 type Mode = "approve" | "request_changes";
 
@@ -181,6 +183,7 @@ export default function DecisionPanel({
   evidence,
   currentSections,
   changedPaths,
+  feedback,
 }: {
   prRef: PrRef;
   /** The head the review is of, recorded with each comment and the verdict. */
@@ -194,6 +197,8 @@ export default function DecisionPanel({
   currentSections: ReadonlySet<string>;
   /** The files the PR changes, the only ones a comment can go on; absent until loaded. */
   changedPaths?: ReadonlySet<string>;
+  /** Keeps which report items were posted, like the report's own buttons do. */
+  feedback?: FeedbackController;
 }) {
   const drafts = useMemo(
     () => draftComments(report, evidence, currentSections, changedPaths),
@@ -216,6 +221,16 @@ export default function DecisionPanel({
     invalidate(prDetailKey(prRef));
     invalidate(prStackKey(prRef));
     invalidateLastReview(prRef);
+  };
+
+  // Failing to keep what was posted mustn't look like the post failed.
+  const recordPosted = ({ about }: DraftComment) => {
+    const runId = about && feedback?.runFor(about.section);
+    if (!feedback || !about || !runId) return;
+    const itemKey = feedbackItemKey(about.kind, about.item);
+    void feedback
+      .save({ ...about, runId, itemKey, action: "posted-pr" })
+      .catch((e) => console.warn("[verification] could not record a posted item:", e));
   };
 
   const approve = async (body: string) => {
@@ -247,8 +262,14 @@ export default function DecisionPanel({
         if (!d.path || !d.line || nowPosted.has(d.id)) continue;
         await postPrComment(prRef, { path: d.path, line: d.line, body: d.body }, seen);
         nowPosted.add(d.id);
+        recordPosted(d);
       }
       await applyReviewAction(prRef, "request_changes", summary, seen);
+      // The reviewer may have written a ticked comment out of the summary.
+      for (const d of chosen) {
+        const text = d.body.trim();
+        if (!(d.path && d.line) && text && summary.includes(text)) recordPosted(d);
+      }
       setDoneMessage("Changes requested.");
       setMode(null);
       nowPosted.clear();

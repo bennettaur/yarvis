@@ -7,6 +7,7 @@
  * behind a suggestion in view (`reviewPage.ts`), so the reviewer can disagree.
  */
 
+import type { FeedbackItem, FeedbackKind } from "./feedback";
 import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
   CHECK_LABEL,
@@ -213,10 +214,15 @@ export interface DraftComment {
   line?: number;
   /** Ticked at first: the ones a reviewer would almost always raise. */
   pickedByDefault: boolean;
+  /** The report item it came from, so posting it is kept as feedback on that item. Absent for CI. */
+  about?: { section: ReportSection; kind: FeedbackKind; item: FeedbackItem };
 }
 
 interface DraftInput {
-  section: string;
+  section: ReportSection | "evidence";
+  /** What the report item is; with `rating`, as its own buttons on the report save it. */
+  kind?: FeedbackKind;
+  rating?: string;
   source: string;
   title: string;
   detail: string;
@@ -246,7 +252,16 @@ export function draftComments(
 ): DraftComment[] {
   const drafts: DraftComment[] = [];
   const ids = new Set<string>();
-  const add = ({ section, source, path, line, pickedByDefault, ...f }: DraftInput) => {
+  const add = ({
+    section,
+    kind,
+    rating,
+    source,
+    path,
+    line,
+    pickedByDefault,
+    ...f
+  }: DraftInput) => {
     const located =
       currentSections.has(section) && path && line && (!changedPaths || changedPaths.has(path));
     let id = `${section}:${path ?? ""}:${line ?? ""}:${f.title}`;
@@ -261,6 +276,10 @@ export function draftComments(
       severity: f.severity,
       ...(located && { path, line }),
       pickedByDefault,
+      ...(kind &&
+        section !== "evidence" && {
+          about: { section, kind, item: { title: f.title, detail: f.detail, rating, path, line } },
+        }),
     });
   };
 
@@ -271,6 +290,8 @@ export function draftComments(
       const severity: Severity = c.status === "partial" ? "medium" : "high";
       add({
         section: "claims",
+        kind: "claim",
+        rating: c.status,
         source: `${claimsLabel(c)}: ${c.status}`,
         title: c.claim,
         detail: c.evidence,
@@ -287,6 +308,8 @@ export function draftComments(
       if (t.cohesion !== "outlier" || !t.question || !first) continue;
       add({
         section: "changeMap",
+        kind: "theme",
+        rating: t.risk,
         source: "Change map",
         title: t.title,
         detail: t.question,
@@ -302,6 +325,8 @@ export function draftComments(
         ...g,
         detail: withFix(g),
         section: "claims",
+        kind: "gap",
+        rating: g.severity,
         source: "Unfinished work",
         pickedByDefault: g.severity === "high",
       });
@@ -313,6 +338,8 @@ export function draftComments(
           ...f,
           detail: withFix(f),
           section: key,
+          kind: "finding",
+          rating: f.severity,
           source: CHECK_LABEL[key],
           pickedByDefault: f.severity === "high" && !FOLLOW_UP_CHECKS.has(key),
         });
@@ -326,6 +353,8 @@ export function draftComments(
         ...c,
         detail: withFix(c),
         section: "risk",
+        kind: "concern",
+        rating: c.severity,
         source: "Risk",
         severity,
         pickedByDefault: severity === "high",

@@ -65,6 +65,7 @@ import {
 } from "./reviewData";
 import { FileNotices, fileNotices } from "./SizeNotices";
 import type { TabContext } from "./types";
+import { useMarkViewed } from "./useMarkViewed";
 import { reviewInsightsKey } from "./useReviewInsights";
 import VerificationReportView, { Location, type OpenLocation } from "./VerificationReportView";
 
@@ -586,6 +587,12 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
     return () => clearInterval(timer);
   }, [mutationRunning, refreshMutation]);
   const report = reportOf(checklist.data);
+  // The flow diagram shows on its own tab, which records it.
+  const pageRef = useMarkViewed(
+    workspaceId,
+    pr.id,
+    items.flatMap((i) => (i.section !== "flow" && i.result ? [i.result.id] : [])),
+  );
   const size = checklist.data?.size ?? null;
   const viewed = useReviewViewed(ctx.prRef);
   const linked = useLinkedWorkspace(ctx.prRef);
@@ -920,7 +927,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   );
 
   return (
-    <div className="flex h-full flex-col">
+    <div ref={pageRef} className="flex h-full flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* 80% so diagrams grow with the window; never narrower than 48rem unless the pane is. */}
         <div className="mx-auto w-4/5 min-w-[min(100%,48rem)] space-y-4 p-4">
@@ -959,6 +966,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
           evidence={currentEvidence}
           currentSections={currentSections}
           changedPaths={changedPaths}
+          feedback={reportActions.feedback}
         />
       </div>
     </div>

@@ -89,6 +89,7 @@ mock.module("../lib/reviewWorkspaces/feedback", () => ({
   ...feedback,
   verificationFeedback: through(feedback, "verificationFeedback"),
   saveVerificationFeedback: through(feedback, "saveVerificationFeedback"),
+  markResultsViewed: through(feedback, "markResultsViewed"),
 }));
 
 mock.module("../lib/agentRuns", () => ({
