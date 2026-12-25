@@ -85,6 +85,18 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var alsoIn: [String]?
     /// Nil when no second opinion judged it.
     public var secondOpinion: FindingOpinion?
+    /// What would put it right. Nil on older reports, which say it in `detail`.
+    public var fix: String?
+    /// The text of the line it cites, as the server found it there.
+    public var quote: String?
+    /// The server found no line for what it quotes, so it has none to open or post on.
+    public var noLine: Bool?
+
+    /// `detail` with the fix, for a comment. Mirrors the server's review drafts.
+    public var commentDetail: String {
+        guard let fix, !fix.isEmpty else { return detail }
+        return detail.isEmpty ? "Suggested fix: \(fix)" : "\(detail)\n\nSuggested fix: \(fix)"
+    }
 }
 
 /// One check's verdict and what it found.
@@ -172,6 +184,12 @@ public struct VerificationConcern: Codable, Sendable, Equatable, Hashable {
     public var alsoIn: [String]?
     /// Nil when no second opinion judged it.
     public var secondOpinion: FindingOpinion?
+    /// The change that would resolve or contain it; may be empty.
+    public var fix: String?
+    /// The text of the line it cites, as the server found it there.
+    public var quote: String?
+    /// The server found no line for what it quotes, so it has none to open or post on.
+    public var noLine: Bool?
 }
 
 /// A scored change from the server's `verify/impact.rs`. `band` is 1–5.

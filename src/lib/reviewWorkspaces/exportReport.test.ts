@@ -621,6 +621,40 @@ describe("verificationReportMarkdown", () => {
     );
   });
 
+  it("gives a finding's fix and says when it cites no line", () => {
+    const md = verificationReportMarkdown(
+      input({
+        report: {
+          ...report,
+          bugs: {
+            status: "issues",
+            findings: [
+              {
+                title: "Leak",
+                detail: "d",
+                severity: "high",
+                fix: "Close it.",
+                path: "a.ts",
+                line: 3,
+                quote: "open()",
+              },
+              { title: "Race", detail: "d", severity: "high", path: "a.ts", noLine: true },
+            ],
+          },
+          risk: {
+            level: "low",
+            clientImpact: "",
+            mitigations: [],
+            concerns: [{ title: "Load", detail: "d", noLine: true }],
+          },
+        },
+      }),
+    );
+    expect(md).toContain("- **[high] Leak** (`a.ts:3`)\n  > d\n  > Suggested fix: Close it.");
+    expect(md).toContain("- **[high] Race** (`a.ts`) (No line given)\n  > d");
+    expect(md).toContain("- **Load** (No line given)\n  > d");
+  });
+
   it("says when the report can't tell which files its checks read", () => {
     expect(verificationReportMarkdown(input())).toContain(
       "## Coverage\n\nThis report doesn't record which files its checks read.",

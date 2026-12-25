@@ -12,6 +12,7 @@
 //! shown once.
 
 pub mod answer;
+mod citations;
 pub mod material;
 pub mod report;
 #[cfg(test)]
@@ -820,7 +821,7 @@ mod tests {
     fn caps_scale_the_must_read_list_with_the_file_count_within_bounds() {
         assert_eq!(must_read_cap(1), 1);
         assert_eq!(must_read_cap(9), 3);
-        assert_eq!(must_read_cap(500), answer::MAX_MUST_READ);
+        assert_eq!(must_read_cap(500), 4);
     }
 
     fn config(max_budget_usd: f64, sections: BTreeMap<String, RunChoice>) -> VerificationRunConfig {

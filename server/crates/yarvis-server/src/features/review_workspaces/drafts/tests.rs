@@ -80,6 +80,30 @@ fn drafts_a_problem_several_sections_reported_once() {
 }
 
 #[test]
+fn posts_a_findings_fix_under_what_goes_wrong_and_drafts_nothing_for_one_with_no_line() {
+    let mut fixed = finding("Leak", 10);
+    fixed["fix"] = json!("Close it.\nAsk @team.");
+    let mut unplaced = finding("Unplaced", 0);
+    unplaced["noLine"] = json!(true);
+    unplaced.as_object_mut().unwrap().remove("line");
+    let mut concern = finding("Slow start", 4);
+    concern["fix"] = json!("Load it later.");
+    let made = verification_drafts(&report(json!({
+        "bugs": check_with(vec![fixed, unplaced]),
+        "risk": { "concerns": [concern] },
+    })));
+    let bodies: Vec<&str> = made.iter().map(|d| d.body.as_str()).collect();
+    assert_eq!(
+        bodies,
+        [
+            "**Slow start** (verification report: Risk, medium)\n\n> Why Slow start matters",
+            "**Leak** (verification report: Bugs, medium)\n\n> Why Leak matters\n> \n\
+             > Suggested fix: Close it.\n> Ask @\u{200b}team.",
+        ]
+    );
+}
+
+#[test]
 fn keys_a_draft_without_its_line_so_it_survives_the_line_moving() {
     let before = verification_drafts(&report(
         json!({ "tests": check_with(vec![finding("Leak", 10)]) }),
