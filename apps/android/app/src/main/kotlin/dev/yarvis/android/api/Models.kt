@@ -164,7 +164,10 @@ sealed interface AttentionNavTarget {
 
     data class Artifact(val id: String) : AttentionNavTarget
 
-    /** A PR, issue, task, heads-down or review target, which only the web opens. */
+    /** The Heads down page. */
+    data object HeadsDown : AttentionNavTarget
+
+    /** A PR, issue, task or review target, which only the web opens. */
     data class Other(val type: String?) : AttentionNavTarget
 
     companion object {
@@ -178,6 +181,7 @@ sealed interface AttentionNavTarget {
                 "terminal" -> field("sessionKey")?.let { Terminal(it, field("workspaceId")) }
                 "chat" -> Chat(field("sessionId"))
                 "artifact" -> field("id")?.let(::Artifact)
+                "heads-down" -> HeadsDown
                 else -> null
             } ?: Other(type)
         }
@@ -216,10 +220,9 @@ data class AttentionItem(
 
     /**
      * Answered in a sheet over the list rather than by going to it: a coding
-     * agent's question, a heads-down item, or a Claude Code permission prompt
-     * for a known session.
+     * agent's question, or a Claude Code permission prompt for a known session.
      */
-    val hasAnswerDialog: Boolean get() = kind == "question" || headsDownQuestionId != null || isClaudePermission
+    val hasAnswerDialog: Boolean get() = kind == "question" || isClaudePermission
 
     /**
      * The heads-down question this item stands for. A coding agent's `ask_user`
@@ -331,9 +334,14 @@ data class HeadsDownQuestion(
     val options: List<String> = emptyList(),
     val action: String? = null,
     val toolArgs: JsonElement? = null,
+    /** The MCP tool's content hash when the approval was raised, sent back to allow only that definition. */
+    val toolHash: String? = null,
     /** "open", "answered" or "dismissed". */
     val status: String,
+    val choice: String? = null,
+    val answer: String? = null,
     val createdAt: String,
+    val answeredAt: String? = null,
 )
 
 @Serializable

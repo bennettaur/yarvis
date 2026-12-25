@@ -80,6 +80,12 @@ class AttentionRepository(
     /** Drops an item the user just answered, ahead of the stream saying so. */
     fun forgetItem(id: String) = _state.update { s -> s.copy(items = s.items.filterNot { it.id == id }) }
 
+    /** Takes an item off the list, on the server too. */
+    suspend fun dismissItem(id: String) {
+        api.setAttentionStatus(id, "dismissed")
+        forgetItem(id)
+    }
+
     fun forgetApproval(id: String) = _state.update { s -> s.copy(approvals = s.approvals.filterNot { it.id == id }) }
 
     /**

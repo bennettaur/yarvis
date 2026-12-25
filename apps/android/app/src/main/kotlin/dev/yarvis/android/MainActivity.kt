@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -85,6 +86,9 @@ import dev.yarvis.android.ui.chat.ChatListScreen
 import dev.yarvis.android.ui.chat.ChatListViewModel
 import dev.yarvis.android.ui.chat.ChatThreadScreen
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
+import dev.yarvis.android.ui.headsdown.HeadsDownScreen
+import dev.yarvis.android.ui.headsdown.HeadsDownSettingsViewModel
+import dev.yarvis.android.ui.headsdown.HeadsDownViewModel
 import dev.yarvis.android.ui.more.MoreScreen
 import dev.yarvis.android.ui.signin.SignInScreen
 import dev.yarvis.android.ui.signin.SignInViewModel
@@ -162,7 +166,13 @@ class MainActivity : ComponentActivity() {
 }
 
 @Serializable
-internal enum class Tab { Chat, Workspaces, Attention, More }
+internal enum class Tab(val label: String) {
+    Chat("Chat"),
+    Workspaces("Workspaces"),
+    HeadsDown("Heads down"),
+    Attention("Attention"),
+    More("More"),
+}
 
 /** The pages the More tab lists, in order. They open on More's stack, so Back returns to the list. */
 internal enum class MorePage(val route: Route) {
@@ -218,12 +228,16 @@ internal sealed interface Route {
     data class Terminal(val sessionId: String, val title: String, val cwd: String?) : Route
 
     @Serializable
+    data object HeadsDown : Route
+
+    @Serializable
     data object Attention : Route
 }
 
 internal fun Tab.root(): Route = when (this) {
     Tab.Chat -> Route.ChatList
     Tab.Workspaces -> Route.WorkspaceList
+    Tab.HeadsDown -> Route.HeadsDown
     Tab.Attention -> Route.Attention
     Tab.More -> Route.More
 }
@@ -266,6 +280,7 @@ internal data class NavState(
         is AttentionDestination.ChatThread -> show(Tab.Chat, listOf(Route.ChatList, Route.ChatThread(destination.sessionId)))
         is AttentionDestination.Artifact ->
             show(Tab.More, listOf(Route.More, Route.Artifacts, Route.Artifact(destination.id)))
+        AttentionDestination.HeadsDown -> show(Tab.HeadsDown, listOf(Route.HeadsDown))
     }
 
     /** Opens the New workspace form over the workspace list, with the task's name and link filled in. */
@@ -404,7 +419,7 @@ private fun SignedInScreens(
                                     TabIcon(tab)
                                 }
                             },
-                            label = { Text(tab.name) },
+                            label = { Text(tab.label, maxLines = 1) },
                         )
                     }
                 }
@@ -517,6 +532,20 @@ private fun RouteContent(
                 viewModelKey = session.id,
             )
         }
+        Route.HeadsDown -> {
+            val vm = viewModel(key = "heads-down:${session.id}") {
+                HeadsDownViewModel(session.client, session.attention, session.signingOut, workspaces = { session.client.workspaces(badges = false) })
+            }
+            val settings = viewModel(key = "heads-down-settings:${session.id}") {
+                HeadsDownSettingsViewModel(session.client, session.signingOut, session.client::providers, onSaved = vm::refresh)
+            }
+            HeadsDownScreen(
+                vm,
+                settings,
+                onOpenWorkspace = { id, name -> navigate { it.open(AttentionDestination.Workspace(id, name, terminal = null)) } },
+                onOpenArtifact = { id -> navigate { it.open(AttentionDestination.Artifact(id)) } },
+            )
+        }
         Route.Attention -> {
             val vm = viewModel(key = "attention:${session.id}") {
                 AttentionViewModel(session.client, session.attention)
@@ -537,6 +566,7 @@ internal fun title(route: Route): String = when (route) {
     is Route.Artifact -> "Artifact"
     Route.TerminalSessions -> "Terminal"
     is Route.Terminal -> route.title
+    Route.HeadsDown -> "Heads down"
     Route.Attention -> "Attention"
 }
 
@@ -575,6 +605,7 @@ private fun TabIcon(tab: Tab) {
     val icon = when (tab) {
         Tab.Chat -> Icons.Filled.Email
         Tab.Workspaces -> Icons.Filled.Build
+        Tab.HeadsDown -> Icons.Filled.PlayArrow
         Tab.Attention -> Icons.Filled.Notifications
         Tab.More -> Icons.Filled.Menu
     }

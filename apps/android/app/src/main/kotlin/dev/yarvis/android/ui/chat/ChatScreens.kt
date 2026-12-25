@@ -423,7 +423,7 @@ private fun MessageBubble(
 
 /** One compact line per tool call; tapping it shows the result. */
 @Composable
-private fun ToolActivityList(calls: List<ToolActivity>, onOpenArtifact: (String) -> Unit) {
+internal fun ToolActivityList(calls: List<ToolActivity>, onOpenArtifact: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         for (call in calls) {
             var expanded by rememberSaveable(call.id) { mutableStateOf(false) }
