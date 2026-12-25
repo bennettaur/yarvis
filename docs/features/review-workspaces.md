@@ -343,7 +343,7 @@ set in **Settings → PR review**. On an OpenCode or Pi harness the model picker
 picks a tier, which runs on the model Settings gives it, and the
 effort picker doesn't apply. The second opinion ignores all three pickers and
 keeps its own settings.
-Nothing asks about cost first: which checks you run is the budget.
+Nothing asks about cost first: you choose which checks run.
 
 Beside the checks are rows for what other tools already reported on the PR,
 read from GitHub or Azure DevOps. They need no run, so they have no box to
@@ -792,8 +792,8 @@ It runs the PR's code, so it waits for that to be allowed:
   tests without one first.
 
 Before a pass starts, the tab says how many mutants it may try, the budget for
-planning and explaining (set under **Settings → PR review**; nothing stops a
-pass that goes over it), and what the test
+planning and explaining if you set one (under **Settings → PR review**; nothing
+stops a pass that goes over it), and what the test
 sandbox does: no network beyond your machine, writes only to the scratch copy
 and a temp folder, and no reading your home folder beyond your toolchains. The
 sandbox is a second line of defence, not a guarantee, and setup itself is not
@@ -1009,8 +1009,9 @@ Yarvis checks the agent's answer rather than taking it on trust:
 - One agent writes the summary, so it has a limit: when the changes since
   your review are more than it can read at once (about 512 KB of interdiffs),
   **What's changed** won't run, and says so. Before a run the section names
-  the files it can't read whole, and asks first when the estimated cost is
-  over its budget. Auto-start never starts a run like that.
+  the files it can't read whole and about what it would cost. If you set a
+  budget, it asks first when the estimate is over it, and auto-start never
+  starts a run like that.
 - When it changed anything, the verdict's reason is Yarvis's own count, and a
   line under the summary says what it couldn't take as given.
 - **Ready to approve** never stands beside anything outstanding.
@@ -1023,12 +1024,13 @@ the PR has moved on since, the last summary stays in view with a note and
 **Re-run**. By default the agent waits for the button. To have it start when the
 tab opens on changes it hasn't summarised, turn on auto-start under
 **Settings → PR review → What's changed**, where its model and budget
-are set too ($1 by default). Like the verification report's, the budget only
-warns; a run you start finishes even if it goes over.
+are set too. There is no budget unless you set one; empty the field to go back
+to none. Like the verification report's, it only warns; a run you start finishes
+even if it goes over.
 
 When someone pushes to a PR you reviewed, Yarvis also runs it for you, with
-the same model and budget, whatever auto-start says. A run estimated over the
-budget isn't started that way: the alert asks for your go-ahead instead (see
+the same model and budget, whatever auto-start says. A run estimated over a
+budget you set isn't started that way: the alert asks for your go-ahead instead (see
 [PR updated since your review](#pr-updated-since-your-review)).
 
 ### New commits pushed
@@ -1061,7 +1063,7 @@ last push. Then it:
 3. Runs [What's changed](#whats-changed) over the new commits, whether or not
    its auto-start is on, and waits for its answer. It doesn't re-run the
    verification checks. A run that already covers the new commits is reused,
-   and at most two of these runs go at once. One over its budget isn't
+   and at most two of these runs go at once. One over a budget you set isn't
    started, and the item says it needs your go-ahead. When the changes are
    more than its agent can read, the item says so. When the new commits
    couldn't be fetched or the checkout isn't ready, nothing runs and the item
@@ -1225,7 +1227,7 @@ PR, it:
 
 If a check fails or the checkout doesn't finish, the item still comes, as
 **Review prep failed**, with the reason. A PR that would need your go-ahead
-for a report (a large PR, or one over your report budget) is checked out but
+for a report (a large PR, or one over a report budget you set) is checked out but
 not verified, and the item says **Review prep needs your go-ahead**; run the
 checks from the workspace. A PR in a repo you haven't registered gets no
 workspace and no item: whoever asked for it is told, and it is left to you. Review prep never runs the repo's setup script, since that

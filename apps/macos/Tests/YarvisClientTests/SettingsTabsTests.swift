@@ -600,9 +600,22 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
             == .failure(.init(message: "Most mutants per run must be from 1 to 30.")))
         #expect(PrSettingsRules.commit("2.5", .maxMutants, saved: saved)
             == .failure(.init(message: "Most mutants per run must be from 1 to 30.")))
-        #expect(PrSettingsRules.commit("", .planningBudgetUsd, saved: saved)
+        #expect(PrSettingsRules.commit("0.05", .planningBudgetUsd, saved: saved)
             == .failure(.init(message: "Planning budget (USD) must be at least 0.1.")))
         #expect(PrSettingsRules.commit("0.75", .planningBudgetUsd, saved: saved) == .success(0.75))
+    }
+
+    @Test func anEmptyBudgetIsNone() {
+        var saved = MutationTestingConfig.defaults
+        #expect(PrSettingsRules.text(.planningBudgetUsd, in: saved) == "")
+        #expect(PrSettingsRules.commit("", .planningBudgetUsd, saved: saved) == nil)
+        saved.planningBudgetUsd = 1
+        #expect(PrSettingsRules.text(.planningBudgetUsd, in: saved) == "1")
+        #expect(PrSettingsRules.commit("", .planningBudgetUsd, saved: saved) == .success(0))
+        #expect(PrSettingsRules.budgetText(0) == "")
+        #expect(PrSettingsRules.commitBudget("", saved: 0) == nil)
+        #expect(PrSettingsRules.commitBudget("", saved: 3) == .success(0))
+        #expect(PrSettingsRules.commitBudget("0", saved: 3) == .success(0))
     }
 
     @Test func budgetsBelowTheMinimumAreRefused() {

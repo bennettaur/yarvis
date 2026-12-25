@@ -31,9 +31,8 @@ export async function getPrModelConfig(): Promise<PrModelConfig> {
  * Each verification section takes a Claude Code model alias and effort rather
  * than a provider/model pair. On an OpenCode or Pi harness the alias is a tier
  * that `harnessModels` maps to one of that CLI's models, and effort doesn't
- * apply. The budget
- * only warns: a run estimated over it asks first, and nothing stops it once
- * agreed.
+ * apply. The budget, when the user sets one, only warns: a run estimated over
+ * it asks first, and nothing stops it once agreed.
  */
 export const VERIFICATION_MODELS = ["sonnet", "opus", "haiku"] as const;
 
@@ -56,7 +55,11 @@ export interface RunChoice {
   effort?: VerificationEffort;
 }
 
+/** A budget as its settings field shows it: 0, no budget, is empty. */
+export const budgetText = (budget: number) => (budget ? String(budget) : "");
+
 export interface VerificationRunConfig {
+  /** 0 is no budget. */
   maxBudgetUsd: number;
   /** The user's overrides, by section name. */
   sections: Partial<Record<ReportSection, RunChoice>>;
@@ -87,6 +90,7 @@ export interface VerificationRunConfig {
 }
 
 export interface VerificationRunConfigPatch {
+  /** 0 clears it. */
   maxBudgetUsd?: number;
   /** Replaces each named section's override; an empty one puts it back on its default. */
   sections?: Partial<Record<ReportSection, RunChoice>>;
@@ -148,6 +152,7 @@ export async function saveVerificationRunConfig(
  */
 export interface RereviewRunConfig {
   model: VerificationModel;
+  /** 0 is no budget. */
   maxBudgetUsd: number;
   autoStart: boolean;
 }

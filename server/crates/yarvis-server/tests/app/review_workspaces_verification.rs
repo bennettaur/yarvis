@@ -190,7 +190,7 @@ impl VerificationDeps for FakeVerification {
         };
         let tier = |model: &str| BTreeMap::from([(VerificationModel::Haiku, model.to_string())]);
         Ok(VerificationRunConfig {
-            max_budget_usd: *self.budget.lock().unwrap(),
+            max_budget_usd: Some(*self.budget.lock().unwrap()),
             sections: REPORT_SECTIONS
                 .iter()
                 .map(|s| (section_name(*s), haiku))

@@ -24,8 +24,9 @@ A PR's header here has **Open in review workspace** to move it there.
    gets an effort level there. The same section sets the
    Claude Code, OpenCode or Pi harness the verification report runs with
    (and, for an OpenCode or Pi one, its model for each tier), the
-   Claude model and effort for each of its checks, and
-   the most one report may spend ($2 by default). Each check starts on a model
+   Claude model and effort for each of its checks, and an optional
+   budget: with one set, the assistant asks before starting a report estimated
+   over it. Each check starts on a model
    matched to its job: Opus at high effort for risk and malicious intent,
    which feed the merge gate, and for the optional
    [second opinion](review-workspaces.md#second-opinion); Haiku at low effort for comment quality and
@@ -345,7 +346,7 @@ the background, and the attention bell tells you when they're done.
   the queue.
 
 The assistant asks before it starts a report in four cases: the PR is large,
-its estimate is over your budget, its size couldn't be worked out, or its repo
+its estimate is over a budget you set, its size couldn't be worked out, or its repo
 isn't one you registered under **Settings → Repositories** (the name may have
 come from text someone else wrote). It tells you why, and when you agree, an
 approval prompt confirms it. Agreeing to an unregistered repo doesn't cover
