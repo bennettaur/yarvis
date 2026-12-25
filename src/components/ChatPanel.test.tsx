@@ -1286,6 +1286,7 @@ describe("useChatThread", () => {
     sessionGate = Promise.reject(new Error("server unreachable"));
     await openChat("chat-a");
     sessionGate = null;
+    await waitFor(() => thread?.error !== null, "the failed read");
     // A read that fails leaves the chat as it was.
     expect(thread?.messages.map((m) => m.content)).toEqual(["in chat a"]);
     late.resolve("for chat a");
