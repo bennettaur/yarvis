@@ -48,6 +48,7 @@ use yarvis_server::features::review_workspaces::verification::{
 };
 use yarvis_server::harness::HarnessKind;
 
+use super::review_workspaces_core::fixture::sh;
 use super::review_workspaces_core::kickoff::fake_claude as fake_program;
 use super::review_workspaces_core::{Env, Gate, github, github_json};
 
@@ -102,6 +103,7 @@ fn report() -> Value {
         "risk": { "level": "low", "clientImpact": "None: internal only.", "mitigations": [], "concerns": [] },
         "malice": pass(),
         "security": pass(),
+        "rollout": pass(),
         // The same problem from two checks: the server keeps the first section's (tests).
         "tests": { "status": "issues", "findings": [at("b is never read, and untested", 2)] },
         "complexity": pass(),
@@ -147,6 +149,8 @@ struct FakeVerification {
     /// The tickets each run that read them was given by name.
     named_tickets: Mutex<Vec<Vec<String>>>,
     tickets_fail: AtomicBool,
+    /// Whether the PR comes from a fork; `None` fails the read that says so.
+    from_fork: Mutex<Option<bool>>,
     /// The harness Settings names, and every harness the core was asked for.
     saved_harness: Mutex<Option<String>>,
     harnesses_asked: Mutex<Vec<String>>,
@@ -158,7 +162,11 @@ struct FakeVerification {
 #[async_trait]
 impl VerificationDeps for FakeVerification {
     async fn load_detail(&self, _pr_ref: &PrRef) -> Result<PrDetail, String> {
-        Ok(detail())
+        let from_fork = self.from_fork.lock().unwrap().ok_or("GitHub is down")?;
+        Ok(PrDetail {
+            from_fork,
+            ..detail()
+        })
     }
 
     async fn load_tickets(
@@ -371,6 +379,7 @@ fi
             repo: Mutex::new(repo_verification_settings_of(None)),
             named_tickets: Mutex::default(),
             tickets_fail: AtomicBool::new(false),
+            from_fork: Mutex::new(Some(false)),
             saved_harness: Mutex::default(),
             harnesses_asked: Mutex::default(),
             second_opinion: Mutex::default(),
@@ -420,6 +429,26 @@ fi
             .as_array()
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Pushes a commit to the PR and has the workspace pick it up.
+    async fn push(&self, ws: &str, pr: &str, path: &str, content: &str) {
+        self.env.remote.push_to_pr(path, content);
+        self.refresh(ws, pr).await;
+    }
+
+    async fn refresh(&self, ws: &str, pr: &str) {
+        self.env
+            .call("POST", &format!("/{ws}/prs/{pr}/refresh"), None)
+            .await;
+        self.env.progress(ws, pr).await;
+    }
+
+    /// Why the newest result says its check wasn't needed.
+    async fn not_needed(&self, ws: &str, pr: &str, section: &str) -> Option<String> {
+        self.checklist(ws, pr).await["report"][section]["notNeeded"]
+            .as_str()
+            .map(str::to_string)
     }
 
     fn release(&self) {
@@ -1845,6 +1874,104 @@ async fn gives_the_malicious_intent_check_the_diffs_tripwires_and_keeps_them_on_
 }
 
 #[tokio::test]
+async fn skips_a_rollout_check_with_nothing_to_judge_until_it_is_run_again() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    let (status, _) = v.verify_sections(&ws, &pr, &["rollout"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    // The fake agent is never released, so this result can only come from the rules.
+    v.wait_for_result(&ws, &pr, "rollout").await;
+    let rollout = v.checklist(&ws, &pr).await["report"]["rollout"].clone();
+    assert_eq!(rollout["status"], "pass");
+    let reason = rollout["notNeeded"].as_str().unwrap();
+    assert!(reason.starts_with("Not needed:"), "{reason}");
+
+    let (status, _) = v.verify_sections(&ws, &pr, &["rollout"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    v.args().await;
+    v.release();
+    v.env
+        .until("the agent's own answer", || async {
+            v.checklist(&ws, &pr).await["report"]["rollout"] == pass()
+        })
+        .await;
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn applies_the_rollout_rules_again_on_a_new_commit() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.verify_sections(&ws, &pr, &["rollout"]).await;
+    v.wait_for_result(&ws, &pr, "rollout").await;
+    assert!(v.not_needed(&ws, &pr, "rollout").await.is_some());
+
+    v.push(&ws, &pr, "src/a.ts", "export const a = 9;\n").await;
+    v.verify_sections(&ws, &pr, &["rollout"]).await;
+    v.env
+        .until("a skipped result for the new commit", || async {
+            item(&v.checklist(&ws, &pr).await, "rollout")["result"]["current"] == true
+        })
+        .await;
+    assert!(v.not_needed(&ws, &pr, "rollout").await.is_some());
+
+    v.push(&ws, &pr, "db/migrate/1_drop.sql", "select 1;\n")
+        .await;
+    v.verify_sections(&ws, &pr, &["rollout"]).await;
+    v.args().await;
+    v.release();
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn never_skips_a_check_whose_rules_saw_only_part_of_a_patch() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    let over_the_cap = format!("{}\n", "z".repeat(99)).repeat(30_000);
+    v.push(&ws, &pr, "notes.txt", &over_the_cap).await;
+    v.verify_sections(&ws, &pr, &["rollout"]).await;
+    v.args().await;
+    v.release();
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn skips_the_malicious_intent_check_only_for_a_quiet_change_from_the_repo_itself() {
+    // (from a fork, whether an agent runs)
+    for (from_fork, runs) in [(Some(false), false), (Some(true), true), (None, true)] {
+        let v = Verify::new().await;
+        *v.deps.from_fork.lock().unwrap() = from_fork;
+        let (ws, pr, _) = v.ready().await;
+        // The test PR's binary file is a tripwire, so the PR drops it.
+        let work = &v.env.remote.work;
+        let bare = v.env.remote.bare.to_string_lossy().into_owned();
+        sh(work, &["checkout", "-q", "feature"]);
+        sh(work, &["rm", "-q", "image.bin"]);
+        sh(work, &["commit", "-q", "-m", "no binary"]);
+        sh(
+            work,
+            &["push", "-q", &bare, "feature:refs/pull/1/head", "--force"],
+        );
+        sh(work, &["checkout", "-q", "main"]);
+        v.refresh(&ws, &pr).await;
+
+        let (status, _) = v.verify_sections(&ws, &pr, &["malice"]).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        if runs {
+            v.args().await;
+            v.release();
+        }
+        v.wait_for_result(&ws, &pr, "malice").await;
+        assert_eq!(
+            v.not_needed(&ws, &pr, "malice").await.is_some(),
+            !runs,
+            "from a fork: {from_fork:?}"
+        );
+        v.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn joins_a_section_already_running_and_starts_the_rest() {
     let v = Verify::new().await;
     let (ws, pr, _) = v.ready().await;
@@ -2027,7 +2154,7 @@ async fn removes_the_context_folder_and_records_nothing_when_the_run_cant_start(
     let (ws, pr, worktree) = v.ready().await;
     std::fs::remove_dir_all(&worktree).unwrap();
     let before = context_dirs(&v);
-    let (status, res) = v.verify(&ws, &pr, None).await;
+    let (status, res) = v.verify_sections(&ws, &pr, &["summary", "tests"]).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
     assert_eq!(context_dirs(&v), before);
     assert!(v.runs().await.is_empty());

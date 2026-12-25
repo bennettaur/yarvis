@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::answer::{MAX_MERMAID_CHARS, MAX_MUST_READ, MAX_MUST_READ_FLAGS};
+use super::answer::{MAX_FINDINGS, MAX_MERMAID_CHARS, MAX_MUST_READ, MAX_MUST_READ_FLAGS};
 use super::report::*;
 use super::{REPORT_SECTIONS, ReportSection, default_sections, section_parts};
 
@@ -46,6 +46,7 @@ fn report_with(overrides: Value) -> Value {
         "risk": { "level": "low", "clientImpact": "None: internal only.", "mitigations": [], "concerns": [] },
         "malice": pass(),
         "security": pass(),
+        "rollout": pass(),
         "tests": pass(),
         "complexity": pass(),
         "performance": pass(),
@@ -182,7 +183,7 @@ fn derives_a_checks_status_from_its_findings_most_severe_first_capped() {
             finding("f2", json!({ "severity": "high" })),
         ]},
         "complexity": { "status": "issues", "findings": [] },
-        "performance": { "status": "issues", "findings": (1..=7).map(|n| finding(&format!("p{n}"), json!({}))).collect::<Vec<_>>() },
+        "performance": { "status": "issues", "findings": (1..=10).map(|n| finding(&format!("p{n}"), json!({}))).collect::<Vec<_>>() },
     })));
     assert_eq!(parsed["tests"]["status"], "issues");
     assert_eq!(titles(&parsed, "tests"), ["f2", "f1"]);
@@ -191,7 +192,7 @@ fn derives_a_checks_status_from_its_findings_most_severe_first_capped() {
     assert_eq!(parsed["complexity"], pass());
     assert_eq!(
         parsed["performance"]["findings"].as_array().unwrap().len(),
-        5
+        MAX_FINDINGS
     );
 }
 
@@ -1551,18 +1552,18 @@ fn all_limits() -> ReportLimits {
 }
 
 #[test]
-fn keeps_a_checks_five_most_severe_findings_across_groups_in_group_order_within_a_severity() {
+fn keeps_a_checks_eight_most_severe_findings_across_groups_in_group_order_within_a_severity() {
     let combined = combine_section_answers(
         ReportSection::Tests,
         &[
             json!({ "status": "issues", "findings": [sev("a-low", "low"), sev("a-high", "high")] }),
             json!({ "status": "pass", "findings": [] }),
-            json!({ "status": "issues", "findings": (["b1", "b2", "b3", "b4"].map(|t| sev(t, "medium"))) }),
+            json!({ "status": "issues", "findings": (["b1", "b2", "b3", "b4", "b5", "b6", "b7"].map(|t| sev(t, "medium"))) }),
         ],
         &[],
     );
     let mut expected = vec![sev("a-high", "high")];
-    expected.extend(["b1", "b2", "b3", "b4"].map(|t| sev(t, "medium")));
+    expected.extend(["b1", "b2", "b3", "b4", "b5", "b6", "b7"].map(|t| sev(t, "medium")));
     assert_eq!(
         combined,
         json!({ "tests": { "status": "issues", "findings": expected } })
@@ -1583,7 +1584,7 @@ fn raw_risk(level: &str, concerns: Value) -> Value {
 
 #[test]
 fn keeps_a_lower_groups_high_concern_over_the_top_groups_medium_ones() {
-    let mediums: Vec<Value> = ["m1", "m2", "m3", "m4", "m5"]
+    let mediums: Vec<Value> = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"]
         .map(|t| json!({ "title": t, "detail": "d", "severity": "medium" }))
         .into();
     let combined = combine_section_answers(
@@ -1608,7 +1609,10 @@ fn keeps_a_lower_groups_high_concern_over_the_top_groups_medium_ones() {
         .iter()
         .map(|c| c["title"].as_str().unwrap())
         .collect();
-    assert_eq!(concerns, ["Mic stays live", "m1", "m2", "m3", "m4"]);
+    assert_eq!(
+        concerns,
+        ["Mic stays live", "m1", "m2", "m3", "m4", "m5", "m6", "m7"]
+    );
 }
 
 #[test]
@@ -1702,7 +1706,7 @@ fn keeps_a_groups_did_not_complete_finding_however_many_findings_the_others_have
         .fallback
         .clone()
         .unwrap();
-    let busy = json!({ "status": "issues", "findings": (["a", "b", "c", "d", "e", "f"].map(|t| sev(t, "high"))) });
+    let busy = json!({ "status": "issues", "findings": (["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(|t| sev(t, "high"))) });
     let combined = combine_section_answers(ReportSection::Malice, &[busy, failed], &[false, true]);
     let got: Vec<&str> = combined["malice"]["findings"]
         .as_array()
@@ -1710,7 +1714,10 @@ fn keeps_a_groups_did_not_complete_finding_however_many_findings_the_others_have
         .iter()
         .map(|f| f["title"].as_str().unwrap())
         .collect();
-    assert_eq!(got, ["a", "b", "c", "d", "Check did not complete"]);
+    assert_eq!(
+        got,
+        ["a", "b", "c", "d", "e", "f", "g", "Check did not complete"]
+    );
 }
 
 #[test]
@@ -1724,7 +1731,7 @@ fn raises_risk_to_medium_for_a_group_that_fell_back_keeping_the_answered_groups_
         "level": "low",
         "clientImpact": "None.",
         "mitigations": ["m"],
-        "concerns": (0..6).map(|i| json!({ "title": format!("c{i}"), "detail": "d" })).collect::<Vec<_>>(),
+        "concerns": (0..9).map(|i| json!({ "title": format!("c{i}"), "detail": "d" })).collect::<Vec<_>>(),
         "changes": [{ "title": "change", "kind": "logic", "reach": "local", "evidence": "partial" }],
     });
     let combined =
@@ -1738,7 +1745,19 @@ fn raises_risk_to_medium_for_a_group_that_fell_back_keeping_the_answered_groups_
         .iter()
         .map(|c| c["title"].as_str().unwrap())
         .collect();
-    assert_eq!(concerns, ["c0", "c1", "c2", "c3", "Check did not complete"]);
+    assert_eq!(
+        concerns,
+        [
+            "c0",
+            "c1",
+            "c2",
+            "c3",
+            "c4",
+            "c5",
+            "c6",
+            "Check did not complete"
+        ]
+    );
     assert_eq!(risk["changes"].as_array().unwrap().len(), 1);
 }
 

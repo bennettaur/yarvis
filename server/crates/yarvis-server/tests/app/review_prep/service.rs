@@ -99,7 +99,7 @@ async fn waits_for_the_checks_to_end_then_raises_the_verdict_must_reads_and_revi
     assert_eq!(items[0]["risk"], "low");
     let body = items[0]["body"].as_str().unwrap();
     assert!(
-        body.starts_with("r#1: Feature work\nVerdict: Review deeper first (1 medium finding)."),
+        body.starts_with("r#1: Feature work\nVerdict: Review deeper first (1 medium finding, "),
         "{body}"
     );
     assert!(body.contains("Must read: src/a.ts."), "{body}");
@@ -120,7 +120,8 @@ async fn raises_a_failed_item_with_the_reason_when_the_checks_fail() {
     env.settled().await;
 
     let total = default_sections().len();
-    let note = format!("{total} of {total} checks didn't finish.");
+    // The rollout check found nothing to judge, so no agent ran to fail.
+    let note = format!("{} of {total} checks didn't finish.", total - 1);
     let row = env.prep_of(&github(1)).await.unwrap();
     assert_eq!(row.state, "failed");
     assert_eq!(row.note.as_deref(), Some(note.as_str()));
@@ -253,6 +254,7 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
         ReportSection::Risk,
         ReportSection::Malice,
         ReportSection::Security,
+        ReportSection::Rollout,
     ]))
     .await;
     prep(&env, &github(1)).await;
@@ -263,7 +265,7 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
     assert_eq!(env.state_of(&github(1)).await.as_deref(), Some("ready"));
     assert_eq!(
         run_sections(&env).await,
-        ["malice", "risk", "security", "summary"]
+        ["malice", "risk", "rollout", "security", "summary"]
     );
     let items = env.prep_items().await;
     let body = items[0]["body"].as_str().unwrap();
@@ -274,7 +276,7 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
     // The checks it skipped on purpose aren't counted against the verdict.
     assert!(
         body.contains(
-            "only the summary, risk, malicious-intent, security and the repo's own checks ran"
+            "only the summary, risk, malicious-intent, security, rollout and the repo's own checks ran"
         ),
         "{body}"
     );

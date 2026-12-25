@@ -39,7 +39,7 @@ material can add to it.
 - Severity: `high` the playbook says this blocks a merge, or the step it
   fails will cause a bug; `medium` the playbook asks for it and it is missing;
   `low` a smaller point the playbook raises. Drop anything the playbook doesn't ask for.
-- At most 5 findings, most severe first, and at most 5 skipped steps. No
+- At most 8 findings, most severe first, and at most 5 skipped steps. No
   praise, no restating the change.
 - If nothing qualifies, return a pass.
 

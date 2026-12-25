@@ -65,12 +65,12 @@ change doesn't open, widen or newly reach.
   file in `detail`.
 - `title` at most 12 words: what gets through, and where to ("Email text
   reaches the agent prompt unfenced", not "Possible injection").
-- `detail` at most 40 words and 280 characters, in this order: the fix, who
+- `detail` at most 40 words and 360 characters, in this order: the fix, who
   sends or sees what, then what they gain.
 - Severity: `high` when someone outside can do it, or it exposes credentials
   or personal data; `medium` when it needs access or a setting most don't have,
   or a second mistake; `low` for a weak spot nothing reaches yet.
-- At most 5 findings, most severe first. No praise, no restating the change.
+- At most 8 findings, most severe first. No praise, no restating the change.
 - Report a finding only when you can name the source, the path and the sink.
   If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
   finding costs the reviewer time, and a missed one ships.

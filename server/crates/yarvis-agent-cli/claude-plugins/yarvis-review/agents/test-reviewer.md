@@ -30,6 +30,16 @@ tests should cover.
      called", only "did not throw", snapshotting everything, asserting on
      values the test itself set up.
    - Flag a test whose name claims a case its body doesn't exercise.
+   - Flag a fake that leaves out the rule the change relies on, such as a
+     filter, a limit, an ordering or an error the real one applies, so the test
+     passes where the real code would fail.
+   - Flag a test CI never runs: skipped, or gated on an environment variable,
+     tag or service that the CI configuration doesn't set. Check that
+     configuration before you say so.
+
+   To decide whether a test can fail, pick the line that matters most in the
+   code it covers and name the assertion that would fail without that line. If
+   there is none, that is the finding.
 4. Don't ask for tests of trivial code: constants, wiring, type-only changes,
    docs, straightforward mapping. Don't ask for more cases of a behaviour that
    is already well covered.
@@ -46,7 +56,7 @@ wrong is the claims check's finding, not yours.
 - Severity: `high` the core behaviour of the PR has no test that could catch
   it breaking; `medium` an important branch or error path is untested, or a
   core test only checks a mock; `low` a secondary gap. Drop anything smaller.
-- At most 5 findings, most severe first. One finding per gap: a test that
+- At most 8 findings, most severe first. One finding per gap: a test that
   can't fail and the coverage it was meant to give are one finding, not two.
   No praise, no restating the change.
 - If the important behaviour is covered by tests that can fail, return

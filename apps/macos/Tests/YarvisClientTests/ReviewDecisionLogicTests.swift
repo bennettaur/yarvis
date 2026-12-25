@@ -80,9 +80,18 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(a.suggestion == .reviewDeeper)
         #expect(a.concerns == [
             "Security bots commented: 1 comment", "1 claim only partly met", "1 medium finding",
-            "High risk: Logins break.", "1 change doesn't seem to belong to the PR's goal: Logo",
+            "1 change doesn't seem to belong to the PR's goal: Logo",
             "A much simpler way exists",
         ])
+        #expect(a.attention == ["High risk: Logins break."])
+    }
+
+    @Test func saysARiskyChangeWithNothingWrongHasNoIssues() {
+        var report = clean
+        report.risk = VerificationRisk(level: "high", clientImpact: "Logins break.", mitigations: [], concerns: [])
+        let a = assessReview(report: report, evidence: green, items: items())
+        #expect(a == ReviewAssessment(suggestion: .readFirst, blockers: [], concerns: [],
+                                      attention: ["High risk: Logins break."], notRun: []))
     }
 
     @Test func wontSuggestApprovingWhileChecksHaventRun() {
@@ -101,7 +110,7 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(a.blockers == ["1 high finding"])
     }
 
-    @Test(arguments: ["bugs", "repoVerify", "playbookVerify"]) func holdsThePROnAHighFindingFrom(_ section: String) throws {
+    @Test(arguments: ["rollout", "bugs", "repoVerify", "playbookVerify"]) func holdsThePROnAHighFindingFrom(_ section: String) throws {
         let json = #"{"\#(section)":{"status":"issues","findings":[{"title":"t","detail":"d","severity":"high"}]}}"#
         let report = try JSONDecoder().decode(VerificationReport.self, from: Data(json.utf8))
         #expect(assessReview(report: report, evidence: green, items: items()).blockers == ["1 high finding"])

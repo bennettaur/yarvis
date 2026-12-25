@@ -18,7 +18,7 @@ use yarvis_agent_cli::plugins::PluginName;
 use crate::AppState;
 use crate::features::agent_runs::service::{
     AfterAnswer, FanOutBackend, FanOutRunOptions, FollowUp, OutputSpec, RunActivity, RunDeps,
-    RunPart, start_claude_fan_out_run,
+    RunPart, record_finished_run, start_claude_fan_out_run,
 };
 use crate::features::core::{Core, HarnessRunEnv};
 use crate::features::lib::keyed_lock::KeyedLock;
@@ -34,6 +34,9 @@ use crate::features::review_workspaces::agent_context::{
 use crate::features::review_workspaces::checklist::first_pass_at_head;
 use crate::features::review_workspaces::coverage::{
     LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
+};
+use crate::features::review_workspaces::not_needed::{
+    RolloutSigns, malice_not_needed, rollout_not_needed,
 };
 use crate::features::review_workspaces::patch_files::{
     GroupItem, PatchIndexEntry, PatchRead, PatchSource, PatchText, ReadingGroup, WriteOptions,
@@ -711,6 +714,59 @@ struct RunRecord {
     volumes: Vec<ReadVolume>,
 }
 
+/// Whether the rules already answered for this check at this commit, so
+/// running it again means the reviewer wants the agent.
+async fn was_not_needed(
+    db: &PgPool,
+    pr: &ReviewWorkspacePr,
+    head_sha: &str,
+    section: ReportSection,
+) -> ReviewResult<bool> {
+    let found: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agent_runs
+         WHERE kind = $1 AND meta->>'refKey' = $2 AND meta->>'headSha' = $3
+           AND meta->>'notNeeded' = $4)",
+    )
+    .bind(VERIFICATION_RUN_KIND)
+    .bind(&pr.ref_key)
+    .bind(head_sha)
+    .bind(section.as_str())
+    .fetch_one(db)
+    .await?;
+    Ok(found)
+}
+
+/// Records a check that has nothing to look at as a finished run, with the reason.
+async fn record_not_needed(
+    state: &AppState,
+    pr: &ReviewWorkspacePr,
+    head_sha: &str,
+    section: ReportSection,
+    reason: &str,
+) -> ReviewResult<Uuid> {
+    let meta = json!({
+        "workspaceId": pr.workspace_id,
+        "prId": pr.id,
+        "refKey": pr.ref_key,
+        "headSha": head_sha,
+        "sections": [section],
+        "notNeeded": section,
+        "format": RUN_FORMAT,
+    });
+    let result = json!({
+        section.as_str(): { "status": "pass", "findings": [], "notNeeded": reason },
+    });
+    record_finished_run(
+        state,
+        VERIFICATION_RUN_KIND,
+        &target_key_for(&pr.ref_key, head_sha),
+        &meta,
+        &result,
+    )
+    .await
+    .map_err(ReviewWorkspaceError::internal)
+}
+
 /// Starts one section's run, with a context folder of its own that goes when the run ends.
 async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> ReviewResult<Uuid> {
     let RunInputs {
@@ -742,15 +798,32 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             inputs.sources.iter().map(changed_file),
         )))
     });
+    let rollout = (section == ReportSection::Rollout).then(|| {
+        Arc::new(Mutex::new(RolloutSigns::new(
+            // A migration moved away stops running, and only its old path says so.
+            inputs
+                .sources
+                .iter()
+                .flat_map(|s| [Some(s.path.as_str()), s.old_path.as_deref()])
+                .flatten(),
+        )))
+    });
     // The patch hook must be 'static, so it keeps its own copy of what the rules read.
-    let mut on_patch = collector.clone().map(|collector| {
+    let scanned = collector.is_some() || rollout.is_some();
+    let mut on_patch = scanned.then(|| {
+        let (collector, rollout) = (collector.clone(), rollout.clone());
         let files: HashMap<String, (String, bool)> = inputs
             .sources
             .iter()
             .map(|s| (s.path.clone(), (s.status.clone(), s.skim.is_some())))
             .collect();
         move |path: &str, patch: &str| {
-            if let Some((status, skim)) = files.get(path) {
+            if let Some(rollout) = &rollout {
+                rollout.lock().expect("rollout lock").on_patch(patch);
+            }
+            if let Some(collector) = &collector
+                && let Some((status, skim)) = files.get(path)
+            {
                 let file = ChangedFile {
                     path,
                     old_path: None,
@@ -774,6 +847,21 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             .await
             .map_err(|e| ReviewWorkspaceError::internal(e.to_string()))?;
     let tripped = collector.map(|c| c.lock().expect("tripwire lock").result());
+    // The rules saw only part of a cut-off patch, so they can't rule anything out.
+    let not_needed = if index.iter().any(|e| e.truncated) {
+        None
+    } else if let Some(tripped) = &tripped {
+        malice_not_needed(tripped, inputs.detail.as_ref().is_none_or(|d| d.from_fork))
+    } else if let Some(rollout) = &rollout {
+        rollout_not_needed(&rollout.lock().expect("rollout lock"))
+    } else {
+        None
+    };
+    if let Some(reason) = not_needed
+        && !was_not_needed(state.db.pool()?, pr, head_sha, section).await?
+    {
+        return record_not_needed(state, pr, head_sha, section, reason).await;
+    }
     let write_file = |name: &str, text: &str| {
         std::fs::write(context_dir.join(name), text).map_err(ReviewWorkspaceError::internal)
     };

@@ -56,7 +56,7 @@ the PR didn't touch.
   or hides an outage; `medium` a failure nobody would see, or logging noisy
   enough to bury real errors; `low` a wrong level or a metric worth adding.
   Drop anything smaller.
-- At most 5 findings, most severe first. No praise, no restating the change.
+- At most 8 findings, most severe first. No praise, no restating the change.
 - If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
   finding costs the reviewer time, and a missed one ships.
 

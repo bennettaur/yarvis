@@ -137,6 +137,7 @@ const ENTRY: Record<ReportSection, { theme: ChecklistThemeId; label: string }> =
   risk: { theme: "risk", label: "Risk" },
   malice: { theme: "risk", label: "Malicious intent" },
   security: { theme: "risk", label: "Security" },
+  rollout: { theme: "risk", label: "Rollout" },
   complexity: { theme: "maintainability", label: "Complexity" },
   quality: { theme: "maintainability", label: "Code quality" },
   comments: { theme: "maintainability", label: "Comment quality" },
@@ -251,6 +252,16 @@ describe("VerificationTab", () => {
     expect(button(row(host, "Test quality"), "Re-run")).toBeDefined();
     expect(text).toContain("Adds a cache in front of the user lookup.");
     expect(text).toContain("No test for eviction");
+  });
+
+  it("says why a check wasn't needed instead of saying it passed", async () => {
+    const report: VerificationReport = {
+      ...goodReport,
+      rollout: { status: "pass", findings: [], notNeeded: "Not needed: no migration." },
+    };
+    const host = await mount(checklist({ items: answered(report), report }));
+    expect(textOf(row(host, "Rollout").innerHTML)).toContain("Not needed");
+    expect(textOf(host.innerHTML)).toContain("Not needed: no migration.");
   });
 
   it("copies the whole report as Markdown", async () => {
@@ -866,6 +877,11 @@ describe("resultVerdict", () => {
         { text: "Not drawn", tone: "muted" },
       ],
       ["tests", { ...base, tests: check }, { text: "Pass", tone: "good" }],
+      [
+        "rollout",
+        { ...base, rollout: { ...check, notNeeded: "Not needed: no migration." } },
+        { text: "Not needed", tone: "muted" },
+      ],
       [
         "tests",
         { ...base, tests: { status: "issues", findings: [finding("low"), finding("high")] } },

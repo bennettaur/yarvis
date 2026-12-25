@@ -70,6 +70,7 @@ fn report() -> Value {
         "comments": pass,
         "malice": pass,
         "security": pass,
+        "rollout": pass,
         "observability": pass,
         "bugs": pass,
         "improvements": pass,
@@ -418,8 +419,16 @@ async fn starts_once_confirmed_joins_the_running_checks_and_rings_the_bell_when_
         "{joined:?}"
     );
     let joined = ran(&joined);
-    assert_eq!(joined.run_ids, first.run_ids);
-    assert_eq!(joined.sections.running, defaults);
+    // The rollout check found nothing to judge, so it had already ended and is
+    // listed after the running ones.
+    let (ended, running): (Vec<_>, Vec<_>) =
+        std::iter::zip(defaults.clone(), first.run_ids.clone())
+            .partition(|(section, _)| *section == ReportSection::Rollout);
+    let ids: Vec<_> = running.iter().chain(&ended).map(|(_, id)| *id).collect();
+    let sections: Vec<_> = running.iter().map(|(section, _)| *section).collect();
+    assert_eq!(joined.run_ids, ids);
+    assert_eq!(joined.sections.running, sections);
+    assert_eq!(joined.sections.current, [ReportSection::Rollout]);
     assert!(joined.sections.started.is_empty());
 
     k.release();

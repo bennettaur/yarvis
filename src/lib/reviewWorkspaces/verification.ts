@@ -58,6 +58,8 @@ export interface VerificationFinding {
 export interface VerificationCheck {
   status: "pass" | "issues";
   findings: VerificationFinding[];
+  /** Why no agent ran, when the change gave the check nothing to look at. */
+  notNeeded?: string;
 }
 
 /** A step a repo or playbook check's instructions gave that a read-only run couldn't take. */
@@ -338,6 +340,7 @@ export interface VerificationReport {
     tripwiresOmitted?: number;
   };
   security?: VerificationCheck;
+  rollout?: VerificationCheck;
   tests?: VerificationCheck;
   complexity?: VerificationCheck;
   performance?: VerificationCheck;
@@ -380,6 +383,7 @@ export interface VerificationTripwire {
 export const VERIFICATION_CHECKS = [
   "malice",
   "security",
+  "rollout",
   "bugs",
   "tests",
   "complexity",
@@ -398,6 +402,7 @@ export type VerificationCheckKey = (typeof VERIFICATION_CHECKS)[number];
 export const CHECK_LABEL: Record<VerificationCheckKey, string> = {
   malice: "Malicious intent",
   security: "Security",
+  rollout: "Rollout",
   tests: "Test quality",
   complexity: "Complexity",
   performance: "Performance",
@@ -488,11 +493,12 @@ export const REPO_SECTIONS: readonly ReportSection[] = ["repoVerify", "playbookV
 
 /**
  * What runs when no sections are picked, for a repo with no checks of its own
- * picked: everything but the diagram, the second opinion, which judges the
- * others once they have finished, and the repo's own checks.
+ * picked: everything but the diagram, the simpler-approach rating, whose question
+ * the complexity check also asks, the second opinion, which judges the others
+ * once they have finished, and the repo's own checks.
  */
 export const DEFAULT_SECTIONS: readonly ReportSection[] = REPORT_SECTIONS.filter(
-  (s) => s !== "flow" && s !== "secondOpinion" && !REPO_SECTIONS.includes(s),
+  (s) => s !== "flow" && s !== "approach" && s !== "secondOpinion" && !REPO_SECTIONS.includes(s),
 );
 
 /**

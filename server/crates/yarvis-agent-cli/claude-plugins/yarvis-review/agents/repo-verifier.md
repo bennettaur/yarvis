@@ -72,7 +72,7 @@ many instruction files weren't read, so the check may be partial.
   rule it breaks will cause a bug; `medium` the instructions ask for it and it
   is missing; `low` a convention they describe that the PR doesn't follow.
   Drop anything smaller, and anything the instructions don't ask for.
-- At most 5 findings, most severe first, and at most 5 skipped steps. A
+- At most 8 findings, most severe first, and at most 5 skipped steps. A
   finding is about what you read; a command's result is Yarvis's to report,
   so don't predict it as a finding. No praise, no restating the change.
 - If nothing qualifies, return a pass. An invented finding costs the

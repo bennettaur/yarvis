@@ -61,6 +61,7 @@ struct ReviewDecisionPanel: View {
     private var suggestionColor: Color {
         switch assessment.suggestion {
         case .approve: return .green
+        case .readFirst: return .blue
         case .requestChanges: return .red
         case .reviewDeeper: return .orange
         case .runChecks: return .secondary
@@ -68,13 +69,15 @@ struct ReviewDecisionPanel: View {
     }
 
     @ViewBuilder private var reasons: some View {
-        if assessment.blockers.isEmpty && assessment.concerns.isEmpty && assessment.notRun.isEmpty {
+        if assessment.blockers.isEmpty && assessment.concerns.isEmpty && assessment.attention.isEmpty
+            && assessment.notRun.isEmpty {
             Text("CI passed, and the claims and checks found nothing that blocks this PR.").font(.caption)
                 .foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(assessment.blockers.enumerated()), id: \.offset) { Text("• \($1)").foregroundStyle(.red) }
                 ForEach(Array(assessment.concerns.enumerated()), id: \.offset) { Text("• \($1)").foregroundStyle(.orange) }
+                ForEach(Array(assessment.attention.enumerated()), id: \.offset) { Text("• \($1)").foregroundStyle(.blue) }
                 if !assessment.notRun.isEmpty {
                     Text("• Not run on this commit: \(assessment.notRun.joined(separator: ", "))").foregroundStyle(.secondary)
                 }

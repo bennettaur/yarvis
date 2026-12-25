@@ -211,17 +211,18 @@ impl FindingList {
 
 /// The first list here to report a problem keeps it. Malicious intent comes
 /// first, so a planted backdoor is never filed as a plain bug. Then security,
-/// so a hole keeps the account of who can use it. Then bugs, whose text
-/// carries the trigger and the fix, then unfinished work, then the
+/// so a hole keeps the account of who can use it. Then rollout, which says
+/// when it breaks. Then bugs, whose text carries the trigger and the fix, then unfinished work, then the
 /// remaining checks in report order. The second opinion comes after them, so
 /// what it repeats shows beside the original, but before improvements, which
 /// never hold the PR. It keeps nobody else's copy (see [`dedupe_findings`]).
 /// Risk concerns come last: the verdict
 /// counts findings and unfinished work by severity but not concerns, so a
 /// finding folded into a concern would stop holding the PR.
-const KEEP_ORDER: [FindingList; 15] = [
+const KEEP_ORDER: [FindingList; 16] = [
     FindingList::Check(ReportSection::Malice),
     FindingList::Check(ReportSection::Security),
+    FindingList::Check(ReportSection::Rollout),
     FindingList::Check(ReportSection::Bugs),
     FindingList::Gaps,
     FindingList::Check(ReportSection::Tests),
@@ -814,6 +815,7 @@ fn section_fields(
         S::Flow => to_value(parse::<Flow>(name, value)?),
         S::Malice
         | S::Security
+        | S::Rollout
         | S::Bugs
         | S::Tests
         | S::Performance
@@ -930,6 +932,7 @@ pub fn check_section_answer(section: ReportSection, answer: &Value) -> Result<()
         S::Flow => parse::<Flow>(name, answer).map(drop),
         S::Malice
         | S::Security
+        | S::Rollout
         | S::Bugs
         | S::Tests
         | S::Performance

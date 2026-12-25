@@ -42,7 +42,7 @@ touch and didn't invalidate, and documentation files (only code comments).
 - Severity: `high` a comment that would lead a reader to break something;
   `medium` wrong, stale or misleading; `low` verbose, rot-prone or a missing
   why. Drop anything smaller.
-- At most 5 findings, most severe first. No praise, no restating the change.
+- At most 8 findings, most severe first. No praise, no restating the change.
 - If the comments are accurate and brief (or there are none and none are
   needed), return `{"status":"pass","findings":[]}`. An invented finding costs
   the reviewer time.

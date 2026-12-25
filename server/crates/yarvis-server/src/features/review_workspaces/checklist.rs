@@ -115,10 +115,15 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
             "Security",
             "Holes the change opens without meaning to: missing access checks, injection, untrusted text reaching a model, and sensitive data in logs or traces.",
         ),
+        S::Rollout => (
+            T::Risk,
+            "Rollout",
+            "What breaks while it is deployed, rolled back or switched on: migrations, work already queued, callers on the old version, flags and settings.",
+        ),
         S::Complexity => (
             T::Maintainability,
             "Complexity",
-            "Code more complex than the problem needs.",
+            "Code more complex than the problem needs, logic that already exists elsewhere, and a simpler way to the same goal.",
         ),
         S::Quality => (
             T::Maintainability,
@@ -143,7 +148,7 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
         S::Approach => (
             T::Maintainability,
             "Simpler approach",
-            "Whether there is a simpler way to do what the PR does.",
+            "Rates whether there is a simpler way to do what the PR does. Off by default, since the complexity check looks for one too.",
         ),
         S::RepoVerify => (
             T::Repo,

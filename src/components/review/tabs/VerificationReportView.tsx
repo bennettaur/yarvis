@@ -418,6 +418,7 @@ type Question = keyof typeof QUESTIONS;
 const CHECK_QUESTION: Record<VerificationCheckKey, Question> = {
   malice: "unrelated",
   security: "safety",
+  rollout: "safety",
   tests: "safety",
   bugs: "safety",
   performance: "safety",
@@ -435,10 +436,13 @@ const CHECK_PURPOSE: Record<VerificationCheckKey, string> = {
   malice: "Hidden behaviour: backdoors, data sent out, weakened checks, tampered tests.",
   security:
     "Holes the change opens without meaning to: missing access checks, injection, untrusted text reaching a model, and sensitive data in logs or traces.",
+  rollout:
+    "What breaks while it is deployed, rolled back or switched on: migrations, work already queued, callers on the old version, flags and settings.",
   tests: "Whether the tests would catch a mistake in this change.",
   performance: "Slow paths, repeated work, or growth with no bound.",
   observability: "Whether a failure here would show up in logs or metrics.",
-  complexity: "Code harder to follow than the problem needs.",
+  complexity:
+    "Code harder to follow than the problem needs, logic that already exists elsewhere, and a simpler way to the same goal.",
   comments: "Comments that are wrong, stale, or missing where the code can't explain itself.",
   quality: "Naming, duplication and structure that make the code harder to change.",
   bugs: "Inputs or timing that make the changed code do the wrong thing, traps it sets for the next likely change, and existing bugs it now reaches.",
@@ -532,8 +536,10 @@ function CheckRow({
           ✓
         </span>
         <span className="text-zinc-300">{label}</span>
-        <span className="text-zinc-500">passes</span>
-        {purpose && <span className="text-[11px] text-zinc-600">· {purpose}</span>}
+        <span className="text-zinc-500">{check.notNeeded ? "not needed" : "passes"}</span>
+        {(check.notNeeded || purpose) && (
+          <span className="text-[11px] text-zinc-600">· {check.notNeeded ?? purpose}</span>
+        )}
       </div>
     );
   }

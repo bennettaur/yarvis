@@ -26,12 +26,13 @@ import { Location, type OpenLocation } from "./VerificationReportView";
 
 const SUGGESTION_CLASS: Record<Suggestion, string> = {
   approve: "border-emerald-800 text-emerald-300",
+  read_first: "border-sky-800 text-sky-300",
   request_changes: "border-red-800 text-red-300",
   review_deeper: "border-amber-800 text-amber-300",
   run_checks: "border-zinc-700 text-zinc-400",
 };
 
-type Mode = Exclude<Suggestion, "run_checks">;
+type Mode = Exclude<Suggestion, "run_checks" | "read_first">;
 
 const MODE_LABEL: Record<Mode, string> = {
   approve: "Approve",
@@ -43,8 +44,8 @@ const BUTTON =
   "rounded border border-zinc-700 px-2.5 py-1 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50";
 
 function Reasons({ assessment }: { assessment: Assessment }) {
-  const { blockers, concerns, notRun } = assessment;
-  if (blockers.length + concerns.length + notRun.length === 0) {
+  const { blockers, concerns, attention, notRun } = assessment;
+  if (blockers.length + concerns.length + attention.length + notRun.length === 0) {
     return (
       <p className="text-xs text-zinc-400">
         CI passed, and the claims and checks found nothing that blocks this PR.
@@ -63,6 +64,12 @@ function Reasons({ assessment }: { assessment: Assessment }) {
         // biome-ignore lint/suspicious/noArrayIndexKey: as above
         <li key={`c:${i}`} className="text-amber-300">
           {c}
+        </li>
+      ))}
+      {attention.map((a, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: as above
+        <li key={`a:${i}`} className="text-sky-300">
+          {a}
         </li>
       ))}
       {notRun.length > 0 && (

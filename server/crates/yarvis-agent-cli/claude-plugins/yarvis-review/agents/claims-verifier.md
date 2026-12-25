@@ -38,7 +38,9 @@ themselves, so each verdict has to name the evidence.
      of four endpoints, a new field written but never read, or a new enum
      value not handled in every switch. Grep for the siblings to prove it.
    - `missing`: nothing in the change does it.
-   - `contradicted`: the code does something different, or the opposite.
+   - `contradicted`: the code does something different, or the opposite. A
+     number, name, default or list in the description that no longer matches
+     the code counts, as when it was written for an earlier version.
    - `unverifiable`: the code can't show it either way, as with a claim about
      production data, a manual test or another service.
    - `evidence`: at most 35 words naming the code, as in "`retryUpload` in
@@ -47,7 +49,7 @@ themselves, so each verdict has to name the evidence.
    - `path` and head `line`: where the claim is (or should be) delivered.
      `verified`, `partial` and `contradicted` need one: a verdict about the
      code without a place in it is shown as `unverifiable`.
-3. `gaps`: unfinished work no claim covers, at most 5, most severe first.
+3. `gaps`: unfinished work no claim covers, at most 8, most severe first.
    A problem you already marked a claim `partial`, `missing` or
    `contradicted` for is not a gap: that claim's evidence says what is
    missing. Listing it again shows the reviewer the same problem twice.
@@ -55,6 +57,12 @@ themselves, so each verdict has to name the evidence.
      main path.
    - A review comment in `pr.md` asking for a change in what the code does that
      the code still doesn't make.
+   - Documentation this change made wrong: a README, a doc page, an example, a
+     sample config or a tool description that still gives the old behaviour,
+     name, default or limit. Grep the docs for what the PR renamed, removed or
+     changed. Cite the changed line, and name the doc and its wrong sentence in
+     `detail`. Docs that were already wrong, or only say less than they could,
+     are not gaps.
 
    Each gap is a finding with `title` (at most 12 words), `detail` (at most 35
    words), `severity` and `path` and head `line`. Use `high` for a broken main

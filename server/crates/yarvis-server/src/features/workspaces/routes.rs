@@ -35,13 +35,14 @@ use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
 mod views;
 
 /// The verification report's sections, in report order.
-const REPORT_SECTIONS: [&str; 18] = [
+const REPORT_SECTIONS: [&str; 19] = [
     "summary",
     "changeMap",
     "claims",
     "risk",
     "malice",
     "security",
+    "rollout",
     "bugs",
     "tests",
     "performance",

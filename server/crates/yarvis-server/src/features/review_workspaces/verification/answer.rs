@@ -17,12 +17,12 @@ use crate::features::verify::impact::{ChangeKind, Evidence, Reach};
 
 /// Titles and details: the agents are asked for at most 12 and 40 words.
 pub const TITLE_CHARS: usize = 100;
-pub const DETAIL_CHARS: usize = 280;
+pub const DETAIL_CHARS: usize = 360;
 /// A fix is posted on the PR as written, so it gets room for the 40 words asked rather than being cut.
 pub const FIX_CHARS: usize = 360;
 
 /// Most findings a check reports, and most must-read files a report lists.
-pub const MAX_FINDINGS: usize = 5;
+pub const MAX_FINDINGS: usize = 8;
 pub const MAX_MUST_READ: usize = 8;
 /// Most things a must-read flags as already looking off or unclear.
 pub const MAX_MUST_READ_FLAGS: usize = 3;
@@ -46,7 +46,7 @@ pub const MAX_CLAIMS: usize = 12;
 /// Most commands one repo verification asks to run.
 pub const MAX_REPO_COMMANDS: usize = 5;
 /// Most first-pass findings a second opinion judges: above what every list can hold together.
-pub const MAX_JUDGED_FINDINGS: usize = 80;
+pub const MAX_JUDGED_FINDINGS: usize = 128;
 
 // ---------------------------------------------------------------------------
 // Deserializers that hold a value to its limit

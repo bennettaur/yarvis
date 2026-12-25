@@ -91,12 +91,15 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
 public struct VerificationCheck: Codable, Sendable, Equatable {
     public var status: String
     public var findings: [VerificationFinding]
+    /// Why no agent ran, when the change gave the check nothing to look at.
+    public var notNeeded: String?
 }
 
 /// The malicious-intent check, plus what the server's fixed rules found.
 public struct MaliceCheck: Codable, Sendable, Equatable {
     public var status: String
     public var findings: [VerificationFinding]
+    public var notNeeded: String?
     public var tripwires: [VerificationTripwire]?
     public var tripwiresOmitted: Int?
 }
@@ -283,6 +286,7 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public var risk: VerificationRisk?
     public var malice: MaliceCheck?
     public var security: VerificationCheck?
+    public var rollout: VerificationCheck?
     public var bugs: VerificationCheck?
     public var tests: VerificationCheck?
     public var complexity: VerificationCheck?
@@ -302,8 +306,9 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     /// come from `malice`, and the second opinion's from `secondOpinion`.
     public func check(_ key: String) -> VerificationCheck? {
         switch key {
-        case "malice": return malice.map { VerificationCheck(status: $0.status, findings: $0.findings) }
+        case "malice": return malice.map { VerificationCheck(status: $0.status, findings: $0.findings, notNeeded: $0.notNeeded) }
         case "security": return security
+        case "rollout": return rollout
         case "bugs": return bugs
         case "tests": return tests
         case "complexity": return complexity
@@ -378,15 +383,15 @@ public struct VerificationChecklist: Codable, Sendable, Equatable {
 /// The report's sections, in report order, as the server lists them.
 public enum VerificationSections {
     public static let checks = [
-        "malice", "security", "bugs", "tests", "complexity", "performance", "comments", "observability", "quality",
+        "malice", "security", "rollout", "bugs", "tests", "complexity", "performance", "comments", "observability", "quality",
         "repoVerify", "playbookVerify", "improvements", "secondOpinion",
     ]
     public static let all = ["summary", "changeMap", "claims", "risk"] + checks + ["approach", "flow"]
-    /// What runs when none are picked: everything but the diagram, the second
-    /// opinion, which judges the others once they have finished, and the
+    /// What runs when none are picked: everything but the diagram, the
+    /// simpler-approach rating, the second opinion, which judges the others once they have finished, and the
     /// repo's own checks.
     public static let defaults = all.filter {
-        $0 != "flow" && $0 != "secondOpinion" && !ReposRules.repoSections.contains($0)
+        $0 != "flow" && $0 != "approach" && $0 != "secondOpinion" && !ReposRules.repoSections.contains($0)
     }
     /// The one check whose findings are follow-ups: they never hold the PR,
     /// and a run of it that hasn't happened isn't waited on.
@@ -669,6 +674,7 @@ public enum MutationProgressEvent: Sendable, Equatable {
 public let verificationCheckLabels: [String: String] = [
     "malice": "Malicious intent",
     "security": "Security",
+    "rollout": "Rollout",
     "bugs": "Bugs",
     "tests": "Test quality",
     "complexity": "Complexity",

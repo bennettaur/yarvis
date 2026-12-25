@@ -20,6 +20,7 @@ pub mod mutation_prompts;
 pub mod mutation_report;
 pub mod mutation_routes;
 pub mod mutation_testing;
+pub mod not_needed;
 pub mod patch_files;
 pub mod progress;
 pub mod queue;

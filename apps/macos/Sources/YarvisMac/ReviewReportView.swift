@@ -310,7 +310,9 @@ struct ReviewReportView: View {
                 ForEach(present, id: \.self) { key in
                     let check = report.check(key)!
                     let label = title(verificationCheckLabels[key] ?? key, key)
-                    if check.findings.isEmpty {
+                    if let notNeeded = check.notNeeded {
+                        Text("\(label): \(notNeeded)").font(.callout).foregroundStyle(.secondary)
+                    } else if check.findings.isEmpty {
                         Text("✓ \(label) passes").font(.callout).foregroundStyle(.green)
                     } else {
                         ReviewFold(title: "\(label) (\(check.findings.count))", initiallyOpen: true) {
