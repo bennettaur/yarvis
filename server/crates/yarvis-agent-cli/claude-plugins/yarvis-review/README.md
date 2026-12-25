@@ -20,7 +20,11 @@ run may read, marks bulk to skim, and splits the rest into reading groups no
 bigger than one agent can hold. Each section's agent then runs as the main
 thread of its own process (`--agent yarvis-review:<agent>`), once per reading
 group for risk and the checks (the repo and playbook checks and the second
-opinion run once over the whole PR). The server checks each answer, asks a failed
+opinion run once over the whole PR). The claims section is a ledger:
+`claims-lister` sees only the PR's text, `behaviour-reader` runs once per group
+on a copy of the checkout and patches with the comments blanked and no `pr.md`,
+and `claims-verifier` then matches the two lists in the real checkout
+(`review_workspaces/verification/ledger.rs`). The server checks each answer, asks a failed
 one again once, and puts the answers together in code
 (`combine_section_answers`). It also looks up the line each finding quotes
 (`review_workspaces/verification/citations.rs`): an answer quoting a line that

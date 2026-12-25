@@ -48,6 +48,8 @@ pub const MAX_THEME_FILES: usize = 40;
 pub const MAX_THEME_PROOFS: usize = 4;
 /// Most claims checked; a description that makes more is read on the PR.
 pub const MAX_CLAIMS: usize = 12;
+/// Most things one reading group's blind reader says its code does.
+pub const MAX_BEHAVIOURS: usize = 12;
 /// Most commands one repo verification asks to run.
 pub const MAX_REPO_COMMANDS: usize = 5;
 /// Most first-pass findings a second opinion judges: above what every list can hold together.
@@ -1046,6 +1048,25 @@ pub enum ClaimStatus {
     Unverifiable,
 }
 
+/// How well a claim is supported, worked out from the lines cited for it. A test
+/// run on both the base and the head would prove one, and nothing does that yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Support {
+    /// A test in the checkout checks it.
+    Tested,
+    /// Only the code shows it.
+    Argued,
+    /// Nothing cited for it is there.
+    Unverified,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Place {
+    pub path: String,
+    pub line: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Claim {
     #[serde(deserialize_with = "bounded_text::<_, 200>")]
@@ -1073,13 +1094,128 @@ pub struct Claim {
     )]
     #[schemars(schema_with = "optional_number_schema")]
     pub line: Option<u64>,
+    /// Absent on a report from before the ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support: Option<Support>,
+    /// The test behind a `tested` claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<Place>,
+    /// What the code does that this accounts for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub behaviours: Vec<SeenBehaviour>,
 }
 
+/// Something the code does, as the blind reader put it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SeenBehaviour {
+    pub behaviour: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub minor: bool,
+}
+
+/// The claim ledger, as the server puts it together from its three agents' answers.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 pub struct ClaimsInput {
     #[serde(deserialize_with = "bounded_list::<_, _, MAX_CLAIMS>")]
     #[schemars(schema_with = "list_schema::<Claim, MAX_CLAIMS>")]
     pub items: Vec<Claim>,
+    #[serde(deserialize_with = "bounded_list::<_, _, MAX_FINDINGS_READ>")]
+    #[schemars(schema_with = "list_schema::<Finding, MAX_FINDINGS>")]
+    pub gaps: Vec<Finding>,
+    #[serde(default)]
+    pub unclaimed: Vec<SeenBehaviour>,
+    /// Claims past the most checked, or passed over, which could cover something in `unclaimed`.
+    #[serde(rename = "claimsNotMatched", default)]
+    pub claims_not_matched: usize,
+    /// What the blind reader couldn't read blind, or at all, and what there was no room for.
+    #[serde(rename = "blindNotes", default)]
+    pub blind_notes: Vec<String>,
+}
+
+/// A claim as the lister gives it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListedClaim {
+    #[serde(deserialize_with = "bounded_text::<_, 200>")]
+    #[schemars(schema_with = "text_schema::<200>")]
+    pub claim: String,
+    #[serde(deserialize_with = "bounded_text::<_, 80>")]
+    #[schemars(schema_with = "text_schema::<80>")]
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListerAnswer {
+    /// Every one: the ledger applies [`MAX_CLAIMS`], and says how many it left out.
+    pub claims: Vec<ListedClaim>,
+}
+
+/// Something the code does, from an agent that hasn't seen what the PR says.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Behaviour {
+    #[serde(deserialize_with = "bounded_text::<_, 200>")]
+    #[schemars(schema_with = "text_schema::<200>")]
+    pub behaviour: String,
+    #[serde(default, deserialize_with = "optional_path")]
+    #[schemars(schema_with = "optional_string_schema")]
+    pub path: Option<String>,
+    #[serde(default, deserialize_with = "optional_line")]
+    #[schemars(schema_with = "optional_number_schema")]
+    pub line: Option<u64>,
+    #[serde(default, deserialize_with = "optional_text::<_, QUOTE_CHARS>")]
+    #[schemars(schema_with = "quote_schema")]
+    pub quote: String,
+    #[serde(default, deserialize_with = "false_if_null")]
+    #[schemars(schema_with = "optional_bool_schema")]
+    pub minor: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReaderAnswer {
+    /// The ledger applies the limit, and says how many it left out.
+    #[schemars(schema_with = "list_schema::<Behaviour, MAX_BEHAVIOURS>")]
+    pub behaviours: Vec<Behaviour>,
+}
+
+/// The matcher's word on one listed claim, by the id it was given.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchedClaim {
+    pub id: String,
+    pub status: ClaimStatus,
+    #[serde(deserialize_with = "bounded_text::<_, DETAIL_CHARS>")]
+    #[schemars(schema_with = "text_schema::<DETAIL_CHARS>")]
+    pub evidence: String,
+    #[serde(default, deserialize_with = "optional_path")]
+    #[schemars(schema_with = "optional_string_schema")]
+    pub path: Option<String>,
+    #[serde(default, deserialize_with = "optional_line")]
+    #[schemars(schema_with = "optional_number_schema")]
+    pub line: Option<u64>,
+    #[serde(default, deserialize_with = "optional_text::<_, QUOTE_CHARS>")]
+    #[schemars(schema_with = "quote_schema")]
+    pub quote: String,
+    #[serde(default, deserialize_with = "optional_path")]
+    #[schemars(schema_with = "optional_string_schema")]
+    pub test_path: Option<String>,
+    #[serde(default, deserialize_with = "optional_line")]
+    #[schemars(schema_with = "optional_number_schema")]
+    pub test_line: Option<u64>,
+    #[serde(default, deserialize_with = "optional_text::<_, QUOTE_CHARS>")]
+    #[schemars(schema_with = "quote_schema")]
+    pub test_quote: String,
+    /// The ids of the behaviours it accounts for.
+    #[serde(default)]
+    pub behaviours: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct MatcherAnswer {
+    #[serde(deserialize_with = "bounded_list::<_, _, MAX_CLAIMS>")]
+    #[schemars(schema_with = "list_schema::<MatchedClaim, MAX_CLAIMS>")]
+    pub claims: Vec<MatchedClaim>,
     #[serde(deserialize_with = "bounded_list::<_, _, MAX_FINDINGS_READ>")]
     #[schemars(schema_with = "list_schema::<Finding, MAX_FINDINGS>")]
     pub gaps: Vec<Finding>,

@@ -211,6 +211,11 @@ pub fn before_migrations() {
 /// a crashed process left from one this process started.
 pub async fn run(state: AppState, booted_at: DateTime<Utc>) {
     // Every instance.
+    tokio::spawn(async {
+        use review_workspaces::agent_context::{SECOND_SWEEP_AFTER, sweep_context_dirs};
+        tokio::time::sleep(SECOND_SWEEP_AFTER).await;
+        let _ = tokio::task::spawn_blocking(sweep_context_dirs).await;
+    });
     if let Some(base) = state.settings.path().parent() {
         log_count(
             "factory",

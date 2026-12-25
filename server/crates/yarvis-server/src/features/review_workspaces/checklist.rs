@@ -77,8 +77,8 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
         ),
         S::Claims => (
             T::Correctness,
-            "Claims",
-            "What the title, description and linked tickets say the PR does, each checked against the code, and unfinished work.",
+            "Claim ledger",
+            "Replaces Claims. Matches what the PR and its tickets say against what the code does, read by an agent that isn't shown the PR's text or the code's comments. Also lists unfinished work.",
         ),
         S::Tests => (
             T::Correctness,

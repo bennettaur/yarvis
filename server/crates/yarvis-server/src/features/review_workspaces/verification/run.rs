@@ -17,8 +17,8 @@ use yarvis_agent_cli::plugins::PluginName;
 
 use crate::AppState;
 use crate::features::agent_runs::service::{
-    AfterAnswer, FanOutBackend, FanOutRunOptions, FollowUp, OutputSpec, Recheck, RunActivity,
-    RunDeps, RunPart, start_claude_fan_out_run,
+    AfterAnswer, FanOutBackend, FanOutRunOptions, FollowUp, LastPart, OutputSpec, PartOwn, Recheck,
+    RunActivity, RunDeps, RunPart, start_claude_fan_out_run,
 };
 use crate::features::core::{Core, HarnessRunEnv};
 use crate::features::lib::keyed_lock::KeyedLock;
@@ -57,6 +57,7 @@ use crate::harness::{BUILTIN_HARNESS_ID, HarnessKind};
 
 use super::answer::MAX_REPO_COMMANDS;
 use super::citations::Citations;
+use super::ledger::{LEDGER_FILE, Ledger, READER};
 use super::material::{PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material};
 use super::report::{
     ReportAudit, ReportLimits, UNREAD_KEY, check_section_answer, combine_section_answers,
@@ -583,7 +584,11 @@ pub async fn start_verification(
             settings,
             repo,
         };
-        for section in to_start {
+        // The claim ledger first copies the whole checkout, which the others needn't wait for.
+        let (ledger, others): (Vec<_>, Vec<_>) = to_start
+            .into_iter()
+            .partition(|s| *s == ReportSection::Claims);
+        for section in others.into_iter().chain(ledger) {
             match start_section_run(&inputs, section).await {
                 Ok(run_id) => runs.push(StartedCheck {
                     section,
@@ -675,6 +680,7 @@ fn unread_follow_up(
     index: Vec<PatchIndexEntry>,
     cwd: String,
     context_dir: String,
+    own: Option<PartOwn>,
 ) -> FollowUp {
     let task = task.to_string();
     Arc::new(move |part, pass, reads| {
@@ -709,8 +715,24 @@ fn unread_follow_up(
                 n = part + 1
             ),
             fallback: None,
+            own: own.clone(),
         })
     })
+}
+
+/// The same for the ledger's blind readers. They come after its lister, which
+/// has no patches to read.
+fn unread_by_blind_reader(ledger: &Ledger) -> FollowUp {
+    let next = unread_follow_up(
+        READER,
+        &ledger.task,
+        ledger.groups.clone(),
+        ledger.index.clone(),
+        ledger.checkout(),
+        ledger.context(),
+        Some(ledger.reader_place()),
+    );
+    Arc::new(move |part, pass, reads| next(part.checked_sub(1)?, pass, reads))
 }
 
 /// Shared between the run's callbacks and the task that tidies up once it ends.
@@ -836,6 +858,21 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         &context_dir,
         &index,
     ));
+    let ledger = if section == ReportSection::Claims {
+        let root = state.review_workspaces.context_root();
+        let prepared = Ledger::prepare(
+            &root,
+            Path::new(&pr.worktree_path),
+            inputs.sources.clone(),
+            head_sha,
+            &material.context_file,
+            citations.clone(),
+        );
+        let prepared = prepared.await.map_err(ReviewWorkspaceError::internal)?;
+        Some(Arc::new(prepared))
+    } else {
+        None
+    };
     let part_schema = OutputSpec::new(section_answer_schema(section, &limits), move |answer| {
         check_section_answer(section, &answer).map(|()| answer)
     });
@@ -875,6 +912,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             .unwrap_or_default();
         let notes = tickets.map(|t| t.notes.clone()).unwrap_or_default();
         let tripped = tripped.clone();
+        let ledger = ledger.clone();
         let instructions = followed.as_ref().and_then(|(_, i)| i.clone());
         let judged = second_opinion.map(|s| {
             let ran_on = RanOn {
@@ -927,6 +965,12 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                 }
                 claims.insert("tickets".into(), Value::Array(read));
                 claims.insert("ticketNotes".into(), json!(notes));
+                if let (Some(ledger), Some(Value::Array(notes))) =
+                    (&ledger, claims.get_mut("blindNotes"))
+                {
+                    let unread = ledger.blind_notes(&activity.answered_reads);
+                    notes.extend(unread.into_iter().map(Value::String));
+                }
             }
             if let (Some(Value::Object(malice)), Some(tripped)) =
                 (report.get_mut("malice"), &tripped)
@@ -1022,6 +1066,27 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     }
 
     let combined = record.clone();
+    let last_part = ledger.clone().map(|ledger| {
+        let file = context_dir.join(LEDGER_FILE);
+        let task = task.clone();
+        Box::new(move |answers: &[Value], _: &[bool]| {
+            std::fs::write(&file, ledger.file(answers))
+                .map_err(|e| format!("could not write the claim ledger: {e}"))?;
+            Ok(RunPart {
+                description: "matching the two".into(),
+                agent: section.agent().into(),
+                prompt: task,
+                fallback: None,
+                own: None,
+            })
+        }) as LastPart
+    });
+    let parts = match &ledger {
+        Some(ledger) => ledger.parts(),
+        None => section_parts(section, &task, material.groups.len()),
+    };
+    let blind_follow_up = ledger.as_deref().map(unread_by_blind_reader);
+    let matched = ledger.clone();
     let options = FanOutRunOptions {
         kind: VERIFICATION_RUN_KIND.into(),
         target_key: target_key_for(&pr.ref_key, head_sha),
@@ -1035,7 +1100,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             max_turns: Some(MAX_TURNS),
             ..RunPolicy::default()
         },
-        parts: section_parts(section, &task, material.groups.len()),
+        parts,
         part_schema,
         recheck: findings_key(section).map(|_| Recheck {
             ask: {
@@ -1049,19 +1114,27 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                 })
             },
         }),
-        follow_up: is_grouped(section).then(|| {
-            unread_follow_up(
-                section.agent(),
-                &task,
-                material.groups.clone(),
-                index.clone(),
-                pr.worktree_path.clone(),
-                context_str.clone(),
-            )
+        follow_up: blind_follow_up.or_else(|| {
+            is_grouped(section).then(|| {
+                unread_follow_up(
+                    section.agent(),
+                    &task,
+                    material.groups.clone(),
+                    index.clone(),
+                    pr.worktree_path.clone(),
+                    context_str.clone(),
+                    None,
+                )
+            })
         }),
-        combine: Box::new(move |mut answers, fell_back| {
-            let marked = citations.mark_all(section, &mut answers, &fell_back);
+        last_part,
+        combine: Box::new(move |mut answers, mut fell_back| {
             let mut record = combined.lock().expect("run record lock");
+            if let Some(ledger) = matched {
+                answers = vec![ledger.settle(&answers, &mut record.audit)];
+                fell_back = vec![false];
+            }
+            let marked = citations.mark_all(section, &mut answers, &fell_back);
             record.audit.unplaced_findings.extend(marked);
             drop(record);
             Ok(combine_section_answers(section, &answers, &fell_back))
@@ -1082,8 +1155,8 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     let db = state.db.pool()?.clone();
     let run_id = handle.id;
     tokio::spawn(async move {
-        // The context folder goes when this task ends, whatever the outcome.
-        let _context = context;
+        // The run's folders go when this task ends, whatever the outcome.
+        let _folders = (context, ledger);
         let outcome = handle.done.await;
         if let Ok(outcome) = &outcome
             && let Some(coverage) = outcome.output.as_ref().and_then(|o| o.get("coverage"))
@@ -1130,11 +1203,12 @@ async fn record_audit(db: &PgPool, run_id: Uuid, audit: &ReportAudit) -> sqlx::R
     tracing::info!(
         "[verification] run {run_id}: dropped {} duplicate findings, {} must-reads for unchanged \
          paths, {} must-read flags a finding or concern already reported, {} claim verdicts with \
-         no place in the code; {} findings with no line found",
+         no place in the code, {} behaviours in no known file; {} findings with no line found",
         audit.dropped_duplicates.len(),
         audit.dropped_must_reads.len(),
         audit.dropped_flags.len(),
         audit.unplaced_claims.len(),
+        audit.unplaced_behaviours.len(),
         audit.unplaced_findings.len()
     );
     merge_meta(db, run_id, serde_json::to_value(audit).unwrap_or_default()).await

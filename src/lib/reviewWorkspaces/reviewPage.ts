@@ -26,6 +26,8 @@ import {
   type ChangeTheme,
   type ChecklistItem,
   type ClaimStatus,
+  type ClaimSupport,
+  claimsLabel,
   commandsWithoutResult,
   coverageKnown,
   type EvidenceEntry,
@@ -36,7 +38,9 @@ import {
   type RepoCommand,
   type ReportSection,
   SECTION_LABEL,
+  type SeenBehaviour,
   type Severity,
+  unclaimedLabel,
   VERIFICATION_CHECKS,
   type VerificationApproach,
   type VerificationChange,
@@ -83,6 +87,31 @@ export const CLAIM_LABEL: Record<ClaimStatus, string> = {
   contradicted: "Contradicted",
   unverifiable: "Can't tell",
 };
+
+const SUPPORT_LABEL: Record<ClaimSupport, string> = {
+  tested: "Tested",
+  argued: "Argued",
+  unverified: "Unverified",
+};
+
+/** What a claim's badge says: how well it is backed when it holds, else what is wrong with it. */
+export function claimBadge({ status, support }: VerificationClaim): string {
+  if (!support || status === "missing") return CLAIM_LABEL[status];
+  if (status === "partial" || (status === "contradicted" && support === "unverified")) {
+    return `${CLAIM_LABEL[status]}, ${SUPPORT_LABEL[support].toLowerCase()}`;
+  }
+  return status === "contradicted" ? CLAIM_LABEL.contradicted : SUPPORT_LABEL[support];
+}
+
+/** How many claims there are of each kind, as in "2 tested, 1 partial". */
+export function claimCounts(claims: readonly VerificationClaim[]): string {
+  const counts = new Map<string, number>();
+  for (const c of claims) {
+    const label = (isUnmetClaim(c.status) ? CLAIM_LABEL[c.status] : claimBadge(c)).toLowerCase();
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts].map(([label, n]) => `${n} ${label}`).join(", ");
+}
 
 /** Claims a reviewer may want to raise with the author: the code doesn't do what was said. */
 export const isUnmetClaim = (status: ClaimStatus) =>
@@ -191,6 +220,9 @@ export interface ReviewPage {
   settled: PageItem[];
   /** The rest of the claims: verified, can't tell, and unmet ones shown on a problem above. */
   claims: VerificationClaim[];
+  /** What the code does that no claim covers, and what to call it. It never affects the verdict. */
+  unclaimed: SeenBehaviour[];
+  unclaimedLabel: string;
   /** Every theme but the outliers, which are problems above. */
   themes: ChangeTheme[];
 }
@@ -283,10 +315,26 @@ export function themeTarget(theme: ChangeTheme): ItemTarget {
 export function claimTarget(c: VerificationClaim): ItemTarget {
   return {
     section: "claims",
-    sectionLabel: `Claims: ${CLAIM_LABEL[c.status].toLowerCase()}`,
+    sectionLabel: `${claimsLabel(c)}: ${CLAIM_LABEL[c.status].toLowerCase()}`,
     kind: "claim",
     item: { title: c.claim, detail: c.evidence, rating: c.status, path: c.path, line: c.line },
     canPost: isUnmetClaim(c.status),
+  };
+}
+
+/** `label` is what the report calls it ({@link unclaimedLabel}). */
+export function unclaimedTarget(u: SeenBehaviour, label: string): ItemTarget {
+  return {
+    section: "claims",
+    sectionLabel: label,
+    kind: "unclaimed",
+    item: {
+      title: u.behaviour,
+      detail: `${label}.`,
+      path: u.path,
+      line: u.line,
+    },
+    canPost: true,
   };
 }
 
@@ -648,6 +696,7 @@ function notCoveredBy(
     add("Mutation testing: the last pass failed.");
   }
   for (const note of report?.claims?.ticketNotes ?? []) add(note);
+  for (const note of report?.claims?.blindNotes ?? []) add(note);
   if (evidenceNote) add(evidenceNote);
   for (const gap of evidenceGaps(evidence ?? [])) add(gap);
   return gaps;
@@ -882,12 +931,17 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
     }
     place(needs, {
       severity: claim.status === "partial" ? "medium" : "high",
-      badge: `claim ${CLAIM_LABEL[claim.status].toLowerCase()}`,
+      badge: `claim ${claimBadge(claim).toLowerCase()}`,
       title: claim.claim,
-      details: claim.evidence ? [{ text: claim.evidence }] : [],
+      details: [
+        ...(claim.evidence ? [{ text: claim.evidence }] : []),
+        ...(claim.behaviours?.length
+          ? [{ label: "Covers:", text: claim.behaviours.map((b) => b.behaviour).join("; ") }]
+          : []),
+      ],
       path: claim.path,
       line: claim.line,
-      foundBy: [`Claims, from ${claim.source}`],
+      foundBy: [`${claimsLabel(claim)}, from ${claim.source}`],
       current: isCurrent("claims"),
       source: { kind: "claim" },
       target: claimTarget(claim),
@@ -1014,6 +1068,8 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
     followUps: folds.followUps.sort(byRank),
     settled: folds.settled.sort(byRank),
     claims: foldedClaims,
+    unclaimed: report?.claims?.unclaimed ?? [],
+    unclaimedLabel: unclaimedLabel(report?.claims),
     themes: themes.filter((t) => t.cohesion !== "outlier"),
   };
 }

@@ -13,6 +13,7 @@
 
 pub mod answer;
 mod citations;
+pub mod ledger;
 pub mod material;
 pub mod report;
 #[cfg(test)]
@@ -361,6 +362,7 @@ pub fn section_parts(section: ReportSection, task: &str, groups: usize) -> Vec<R
             agent,
             prompt: task.to_string(),
             fallback: None,
+            own: None,
         }];
     }
     let fallback = if section == ReportSection::Risk {
@@ -374,6 +376,7 @@ pub fn section_parts(section: ReportSection, task: &str, groups: usize) -> Vec<R
             agent: agent.clone(),
             prompt: format!("{task}\nGROUP={i}"),
             fallback: Some(fallback.clone()),
+            own: None,
         })
         .collect()
 }
@@ -569,6 +572,9 @@ pub struct VerificationSize {
     pub check_cost_usd: BTreeMap<VerificationModel, f64>,
     /// What the summary's run adds to `check_cost_usd`: the first page of each bulk file.
     pub summary_extra_usd: BTreeMap<VerificationModel, f64>,
+    /// What the claim ledger's run adds to `check_cost_usd`: the agent that lists
+    /// the claims and the ones that read the code without them.
+    pub ledger_extra_usd: BTreeMap<VerificationModel, f64>,
     /// The model each section runs on with the user's settings.
     pub section_models: BTreeMap<ReportSection, VerificationModel>,
     /// The user's budget, if any. It only warns: past it the assistant asks first, and nothing stops the run.
@@ -603,6 +609,8 @@ pub fn verification_size(
     let check_cost_usd = by_model(&|m| estimate_run_cost_usd(m, read.per_reader));
     let summary_extra_usd =
         by_model(&|m| estimate_run_cost_usd(m, read.per_reader + read.bulk) - check_cost_usd[&m]);
+    let ledger_extra_usd =
+        by_model(&|m| estimate_run_cost_usd(m, 0) + estimate_run_cost_usd(m, read.per_reader));
     let section_models: BTreeMap<ReportSection, VerificationModel> = REPORT_SECTIONS
         .into_iter()
         .map(|s| {
@@ -615,6 +623,7 @@ pub fn verification_size(
     let estimated_cost_usd = checks_cost_usd(
         &check_cost_usd,
         &summary_extra_usd,
+        &ledger_extra_usd,
         &section_models,
         &default_sections(),
         None,
@@ -637,6 +646,7 @@ pub fn verification_size(
         estimated_cost_usd,
         check_cost_usd,
         summary_extra_usd,
+        ledger_extra_usd,
         section_models,
         budget_usd: settings.max_budget_usd,
         over_budget: over_budget(estimated_cost_usd, settings.max_budget_usd),
@@ -650,10 +660,24 @@ impl VerificationSize {
         checks_cost_usd(
             &self.check_cost_usd,
             &self.summary_extra_usd,
+            &self.ledger_extra_usd,
             &self.section_models,
             sections,
             model,
         )
+    }
+
+    /// How much of [`Self::cost_of`] is the claim ledger's extra agents, or `None` when it isn't run.
+    pub fn ledger_extra(
+        &self,
+        sections: &[ReportSection],
+        model: Option<VerificationModel>,
+    ) -> Option<f64> {
+        if !sections.contains(&ReportSection::Claims) {
+            return None;
+        }
+        let model = model.or_else(|| self.section_models.get(&ReportSection::Claims).copied())?;
+        self.ledger_extra_usd.get(&model).copied()
     }
 }
 
@@ -661,6 +685,7 @@ impl VerificationSize {
 pub fn checks_cost_usd(
     check_cost_usd: &BTreeMap<VerificationModel, f64>,
     summary_extra_usd: &BTreeMap<VerificationModel, f64>,
+    ledger_extra_usd: &BTreeMap<VerificationModel, f64>,
     section_models: &BTreeMap<ReportSection, VerificationModel>,
     sections: &[ReportSection],
     model: Option<VerificationModel>,
@@ -674,6 +699,9 @@ pub fn checks_cost_usd(
         usd += check_cost_usd.get(&runs_on).copied().unwrap_or_default();
         if *section == ReportSection::Summary {
             usd += summary_extra_usd.get(&runs_on).copied().unwrap_or_default();
+        }
+        if *section == ReportSection::Claims {
+            usd += ledger_extra_usd.get(&runs_on).copied().unwrap_or_default();
         }
     }
     round_to_cents(usd)
@@ -942,6 +970,20 @@ mod tests {
             sized.estimated_cost_usd,
             sized.cost_of(&default_sections(), None)
         );
+    }
+
+    #[test]
+    fn size_prices_the_claim_ledgers_extra_agents_and_says_how_much_they_are() {
+        let files = [f("src/a.ts", 2_000, false)];
+        let sized = size(&files, &[], &[], &config(None, BTreeMap::new()));
+        let sonnet = VerificationModel::Sonnet;
+        let extra = sized.ledger_extra(&[S::Claims, S::Tests], None).unwrap();
+        assert!(extra > sized.check_cost_usd[&sonnet]);
+        assert!(close(
+            sized.cost_of(&[S::Claims], None),
+            sized.check_cost_usd[&sonnet] + extra
+        ));
+        assert_eq!(sized.ledger_extra(&[S::Tests], None), None);
     }
 
     #[test]

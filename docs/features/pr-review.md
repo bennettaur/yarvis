@@ -335,7 +335,7 @@ the background, and the attention bell tells you when they're done.
   in"; GitHub only), up to ten at a time. It queues them and verifies one PR
   after another, starting the next only when the last one's checks have
   ended, so a dozen agent runs per PR don't all start at once. You can name a
-  preset: **quick** (summary, change map and risk), **security** (claims,
+  preset: **quick** (summary, change map and risk), **security** (claim ledger,
   risk, malicious intent, security and tests), **standard** (the default: every check
   but the flow diagram, the second opinion and the repo's own checks) or
   **full** (every check but the second opinion, which needs the others

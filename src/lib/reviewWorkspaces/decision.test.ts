@@ -596,6 +596,27 @@ describe("drafting a request for changes", () => {
       ["Risk", "Nit", "low", false, "src/chat.tsx", 5],
       ["CI", "tests: failed", "high", true, undefined, undefined],
     ]);
+    const [ledger] = draftComments(
+      {
+        mustRead: [],
+        claims: {
+          items: [
+            {
+              claim: "Logs misses",
+              source: "title",
+              status: "partial",
+              support: "argued",
+              evidence: "e",
+            },
+          ],
+          gaps: [],
+          unclaimed: [],
+        },
+      },
+      [],
+      all,
+    );
+    expect(ledger?.source).toBe("Claim ledger: partial");
     // No fix, no "Suggested fix" line.
     expect(drafts[5]?.body).not.toContain("Suggested fix");
     expect(drafts[2]?.body).toContain("> Why the timeout?");
