@@ -206,6 +206,7 @@ final class ReviewPrBarModel {
 
     /// A failed read keeps the last answer.
     func loadSigningPage() async {
+        await app.loadDevice()
         guard case .github = source?.ref, canReadKeys else {
             signingPage = nil
             return

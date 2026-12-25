@@ -42,6 +42,7 @@ private struct ReposCard: View {
                 if model.draft?.id != r.id { RepoCard(model: model, repo: r) }
             }
         }
+        .disabled(model.savingRepo)
         .confirmationDialog("Remove this repo from the registry? Existing clones on disk are left alone.",
                             isPresented: Binding(get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }),
                             presenting: model.deleting) { r in

@@ -54,7 +54,8 @@ public enum SecurityKeyRules {
     }
 
     /// The page to add a key on: this server's, by a name WebAuthn takes.
-    /// Nil when the server is only known by an IP address.
+    /// Nil when the server is only known by an IP address other than this
+    /// Mac's own loopback one, which `localhost` stands in for.
     public static func registrationPage(server: URL) -> URL? {
         let host = bareHost(server)
         if host == "127.0.0.1" || host == "::1" {
@@ -75,6 +76,18 @@ public enum SecurityKeyRules {
         }
         let own = registrationPage(server: server).map(address)
         return pages.first { address($0) == own } ?? pages.first { $0.scheme == "https" } ?? pages.first
+    }
+
+    /// What signing does, in the web's words.
+    public static let signingEffect = "The yarvis bot takes the PR out of draft, approves this commit and "
+        + "squash-merges it once its checks pass. The signature is posted on the PR as a comment."
+
+    /// Shown in place of the way to the browser when the PR has a newer commit
+    /// than the one being signed.
+    public static func movedWarning(signing head: String, latest: String?) -> String? {
+        guard let latest, isFullSha(latest), latest != head else { return nil }
+        return "The PR has moved past the commit you're looking at. Close this, reload the PR and read the new "
+            + "commits first."
     }
 
     private static func address(_ url: URL) -> String {
@@ -148,13 +161,21 @@ extension YarvisClient {
 
     /// Saves a repo and any change to its signed-approval requirement, in the
     /// order the change asks for. `code` answers the server's request for a
-    /// fresh code, as in `withFreshCode`.
+    /// fresh code, as in `withFreshCode`. `stored` hears nil just before the
+    /// requirement is sent and its value once the server has it, so an error in
+    /// between leaves it unknown.
     public func updateRepo(id: String, _ input: RepoInput, signing: ReposRules.SigningChange?,
-                           code: @Sendable (_ refusal: String?) async -> String?) async throws {
-        if let signing, signing.beforeRepoUpdate {
+                           code: @Sendable (_ refusal: String?) async -> String?,
+                           stored: @MainActor @Sendable (_ required: Bool?) -> Void) async throws {
+        func changeSigning(_ required: Bool) async throws {
+            await stored(nil)
             try await withFreshCode(code) {
-                try await self.setRequireSignedApproval(repoId: id, required: signing.required)
+                try await self.setRequireSignedApproval(repoId: id, required: required)
             }
+            await stored(required)
+        }
+        if let signing, signing.beforeRepoUpdate {
+            try await changeSigning(signing.required)
             do {
                 try await updateRepo(id: id, input)
             } catch {
@@ -163,10 +184,6 @@ extension YarvisClient {
             return
         }
         try await updateRepo(id: id, input)
-        if let signing {
-            try await withFreshCode(code) {
-                try await self.setRequireSignedApproval(repoId: id, required: signing.required)
-            }
-        }
+        if let signing { try await changeSigning(signing.required) }
     }
 }

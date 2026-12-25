@@ -3,8 +3,8 @@ import SwiftUI
 import YarvisClient
 
 /// Approves a PR with a security key, in the browser. It never marks the PR
-/// approved itself: each return to the app reads the PR from the server again,
-/// until the sheet is closed.
+/// approved itself: once the browser was opened, each return to the app reads
+/// the PR from the server again, until the sheet is closed.
 struct SignedApproveButton: View {
     let pr: any PrProviderSource
     let bar: ReviewPrBarModel
@@ -38,7 +38,8 @@ struct SignedApproveButton: View {
             }
         }
         .sheet(item: $signing, onDismiss: { openedBrowser = false }) { signing in
-            SignInBrowserSheet(ref: pr.ref, page: signing.page, head: signing.head, opened: $openedBrowser)
+            BrowserSigningSheet(ref: pr.ref, page: signing.page, head: signing.head, detail: pr.detail.value,
+                                opened: $openedBrowser)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard openedBrowser else { return }
@@ -49,14 +50,17 @@ struct SignedApproveButton: View {
     }
 }
 
-private struct SignInBrowserSheet: View {
+private struct BrowserSigningSheet: View {
     let ref: PrRef
     let page: URL
     let head: String
+    /// The PR as last read, which can be newer than `head`.
+    let detail: PrDetail?
     @Binding var opened: Bool
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let moved = SecurityKeyRules.movedWarning(signing: head, latest: detail?.headSha)
         VStack(alignment: .leading, spacing: 12) {
             Text("Approve with a security key").font(.headline)
             Text("A key signs only for the web address it was added on, so you sign in your browser, at "
@@ -74,15 +78,25 @@ private struct SignInBrowserSheet: View {
                     CopyButton(text: head, help: "Copy the commit's SHA")
                 }
             }
-            Text("There, paste the PR's link into the box on the PRs page, check the commit is this one, and click "
-                + "Approve with key.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let base = detail?.baseRef, !base.isEmpty {
+                LabeledContent("Merges into") { Text(base).textSelection(.enabled) }
+            }
+            if let moved {
+                Text(moved).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(SecurityKeyRules.signingEffect).fixedSize(horizontal: false, vertical: true)
+                Text("There, paste the PR's link into the box on the PRs page, check the commit is this one, and "
+                    + "click Approve with key.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
-                Button("Open in browser") {
-                    opened = true
-                    openWebLink(page)
+                if moved == nil {
+                    Button("Open in browser") {
+                        opened = true
+                        openWebLink(page)
+                    }
                 }
                 Button(opened ? "Done" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             }

@@ -17,6 +17,9 @@ final class ReposTabModel {
     var draft: ReposRules.Draft?
     private(set) var reposError: String?
     var deleting: Repo?
+    /// One save at a time: a second would compare against a signed-approval
+    /// setting the first is still changing. The card is disabled meanwhile.
+    private(set) var savingRepo = false
 
     // MARK: Core settings
 
@@ -88,7 +91,9 @@ final class ReposTabModel {
     func cancelEdit() { draft = nil }
 
     func saveDraft() async {
-        guard let d = draft else { return }
+        guard !savingRepo, let d = draft else { return }
+        savingRepo = true
+        defer { savingRepo = false }
         switch ReposRules.input(d) {
         case .failure(let refusal):
             reposError = refusal.message
@@ -97,9 +102,10 @@ final class ReposTabModel {
                 if let id = d.id {
                     let signing = ReposRules.signingChange(d, saved: repos.first { $0.id == id },
                                                            cloneUrl: input.cloneUrl)
-                    try await client.updateRepo(id: id, input, signing: signing) { [app = settings.app] in
-                        await app.askForCode(refusal: $0)
-                    }
+                    try await client.updateRepo(
+                        id: id, input, signing: signing,
+                        code: { [app = settings.app] in await app.askForCode(refusal: $0) },
+                        stored: { self.draft?.signingStored($0) })
                 } else {
                     try await client.createRepo(input)
                 }
@@ -107,11 +113,8 @@ final class ReposTabModel {
                 draft = nil
             } catch {
                 // Part of the save may have gone through, and the next one
-                // starts from what the server has.
+                // compares its clone URL against this list.
                 await refreshRepos()
-                if let id = d.id, draft?.id == id, let saved = repos.first(where: { $0.id == id }) {
-                    draft?.rebaseSigning(on: saved)
-                }
                 reposError = error.localizedDescription
             }
         }

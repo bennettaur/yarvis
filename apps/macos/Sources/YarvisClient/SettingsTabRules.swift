@@ -493,17 +493,15 @@ public enum ReposRules {
         public var requireSignedApproval = false
         /// The server's value the user's choice started from. Another device
         /// can change it while the form is open, so only a difference from
-        /// this counts as the user's edit.
-        private var openedRequireSignedApproval = false
+        /// this counts as the user's edit. Nil when a change was sent and the
+        /// server may or may not have made it, so the next save sends it again.
+        private var openedRequireSignedApproval: Bool? = false
 
         var signingEdited: Bool { requireSignedApproval != openedRequireSignedApproval }
 
-        /// Starts the choice from the repo as just read, after a save that
-        /// may have partly gone through. The user's own edit is kept.
-        public mutating func rebaseSigning(on r: Repo) {
-            let current = r.requireSignedApproval ?? false
-            if !signingEdited { requireSignedApproval = current }
-            openedRequireSignedApproval = current
+        /// Records what the server now has, or nil when that isn't known.
+        public mutating func signingStored(_ required: Bool?) {
+            openedRequireSignedApproval = required
         }
 
         public init() {}
@@ -536,8 +534,8 @@ public enum ReposRules {
 
     /// What Save does to the requirement, or nil when the user left it alone.
     /// It changes last, so a failed save keeps it, except that the server
-    /// refuses a new clone URL while signatures are required, so turning it
-    /// off then goes first.
+    /// refuses a clone URL for another repo while signatures are required, so
+    /// turning it off along with any new URL goes first.
     public static func signingChange(_ d: Draft, saved: Repo?, cloneUrl: String) -> SigningChange? {
         guard d.buildsAsApp, d.signingEdited else { return nil }
         return SigningChange(required: d.requireSignedApproval,

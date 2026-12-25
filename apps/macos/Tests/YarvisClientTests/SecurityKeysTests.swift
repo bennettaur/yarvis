@@ -14,16 +14,18 @@ private let head = String(repeating: "a", count: 40)
 @Suite struct SecurityKeysAPITests {
     @Test func listsKeysAndShowsOnlyActiveOnes() async throws {
         let (c, id) = client(200, """
-        [{"id":"k1","name":"Work","vendor":"YubiKey","rpId":"localhost","createdBy":"d1","createdAt":0,
+        [{"id":"k1","name":"Work","vendor":"YubiKey","rpId":"localhost","createdBy":"d1","createdAt":3000,
           "lastUsedAt":null,"revokedAt":null},
-         {"id":"k2","name":"Old","vendor":"Google Titan","rpId":"localhost","createdBy":null,"createdAt":0,
-          "lastUsedAt":5,"revokedAt":9}]
+         {"id":"k2","name":"Old","vendor":"Google Titan","rpId":"localhost","createdBy":null,"createdAt":3000,
+          "lastUsedAt":5000,"revokedAt":9000}]
         """)
         let keys = try await c.securityKeys()
+        let seconds = { (date: Date) in "\(Int(date.timeIntervalSince1970))s" }
         #expect(SecurityKeyRules.active(keys).map(\.id) == ["k1"])
-        #expect(SecurityKeyRules.detail(keys[0]) { _ in "day" }
-            == "YubiKey · works on localhost · added day · never used")
-        #expect(SecurityKeyRules.detail(keys[1]) { _ in "day" }.hasSuffix("last used day"))
+        #expect(SecurityKeyRules.detail(keys[0], formatDate: seconds)
+            == "YubiKey · works on localhost · added 3s · never used")
+        #expect(SecurityKeyRules.detail(keys[1], formatDate: seconds)
+            == "Google Titan · works on localhost · added 3s · last used 5s")
         #expect(StubProtocol.recorded(id).first?.0.url?.path == "/api/security-keys")
     }
 
@@ -33,8 +35,9 @@ private let head = String(repeating: "a", count: 40)
           "publicKey":{"kty":"EC","crv":"P-256","x":"a_b","y":"y"},"rpId":"localhost",
           "origin":"http://localhost:7878"}]}
         """
-        let (c, _) = client(200, body)
+        let (c, id) = client(200, body)
         let export = try await c.exportSecurityKeys()
+        #expect(StubProtocol.recorded(id).first?.0.url?.path == "/api/security-keys/export")
         #expect(export.origins == ["http://localhost:7878"])
         #expect(bodyJSON(json(export.fileText)) == bodyJSON(json(body)))
         #expect(export.fileText.contains("http://localhost:7878"))
@@ -141,6 +144,15 @@ private let head = String(repeating: "a", count: 40)
     @Test func saysWhyThereIsNoCommitToSign() {
         #expect(button(ref, head: nil) == .disabled("There's no reviewed commit to sign yet"))
         #expect(button(ref, head: nil, refusal: "Too big") == .disabled("Too big"))
+        #expect(button(ref, head: "abc1234") == .disabled("There's no reviewed commit to sign yet"))
+    }
+
+    @Test func warnsOnlyWhenThePrHasANewerCommit() {
+        let newer = String(repeating: "b", count: 40)
+        #expect(SecurityKeyRules.movedWarning(signing: head, latest: newer)?.contains("moved past") == true)
+        #expect(SecurityKeyRules.movedWarning(signing: head, latest: head) == nil)
+        #expect(SecurityKeyRules.movedWarning(signing: head, latest: nil) == nil)
+        #expect(SecurityKeyRules.movedWarning(signing: head, latest: "") == nil)
     }
 }
 
@@ -177,36 +189,60 @@ private let head = String(repeating: "a", count: 40)
         #expect(ReposRules.signingChange(d, saved: repo(required: true), cloneUrl: "v") == nil)
     }
 
-    @Test func rebasingKeepsTheUsersEditAndFollowsTheServerOtherwise() {
-        var untouched = ReposRules.Draft(repo(required: false))
-        untouched.rebaseSigning(on: repo(required: true))
-        #expect(untouched.requireSignedApproval && !untouched.signingEdited)
-
-        var edited = ReposRules.Draft(repo(required: true))
-        edited.requireSignedApproval = false
-        edited.rebaseSigning(on: repo(required: true))
-        #expect(!edited.requireSignedApproval && edited.signingEdited)
+    @Test func readsTheRequirementFromTheServersRepo() throws {
+        let read = try JSONDecoder().decode(Repo.self, from: json("""
+        {"id":"r","name":"n","owner":"o","repo":"r","cloneUrl":"u","githubIdentity":"app",
+         "requireSignedApproval":true}
+        """))
+        let d = ReposRules.Draft(read)
+        #expect(d.buildsAsApp && d.requireSignedApproval)
     }
 }
 
-/// Answers a repo save, failing the PATCH while `failing` is set.
+/// Answers a repo save. The PATCH fails while `failing` is set, the signing
+/// PUT while `signingFails` is, and a PUT needs a code while `needsCode` is.
 private final class RepoServer: @unchecked Sendable {
     private let lock = NSLock()
     private var _failing: Bool
+    private var _signingFails = false
+    private var _needsCode: Bool
 
-    init(failing: Bool) { _failing = failing }
+    init(failing: Bool, needsCode: Bool = false) {
+        _failing = failing
+        _needsCode = needsCode
+    }
 
     var failing: Bool {
         get { lock.withLock { _failing } }
         set { lock.withLock { _failing = newValue } }
     }
 
+    var signingFails: Bool {
+        get { lock.withLock { _signingFails } }
+        set { lock.withLock { _signingFails = newValue } }
+    }
+
     func client() -> (YarvisClient, String) {
         let (session, id) = StubProtocol.session { [self] req, _ in
-            req.httpMethod == "PATCH" && failing ? (400, json(#"{"error":"bad clone URL"}"#)) : (200, json("{}"))
+            lock.withLock {
+                switch req.httpMethod {
+                case "PATCH" where _failing: return (400, json(#"{"error":"bad clone URL"}"#))
+                case "PUT" where _needsCode: return (403, json(#"{"error":"reauth_required"}"#))
+                case "PUT" where _signingFails: return (500, json(#"{"error":"signing change failed"}"#))
+                case "POST": _needsCode = false
+                default: break
+                }
+                return (200, json("{}"))
+            }
         }
         return (YarvisClient(baseURL: base, token: "tok", session: session), id)
     }
+}
+
+/// The open form, which hears what the server has stored during a save.
+@MainActor private final class OpenForm {
+    var draft: ReposRules.Draft
+    init(_ draft: ReposRules.Draft) { self.draft = draft }
 }
 
 @Suite struct RepoSaveTests {
@@ -215,10 +251,22 @@ private final class RepoServer: @unchecked Sendable {
 
     private func methods(_ id: String) -> [String] { StubProtocol.recorded(id).map { $0.0.httpMethod ?? "" } }
 
-    private func save(_ c: YarvisClient, _ d: ReposRules.Draft, saved: Repo) async throws {
-        let input = try ReposRules.input(d).get()
-        try await c.updateRepo(id: "r", input,
-                               signing: ReposRules.signingChange(d, saved: saved, cloneUrl: input.cloneUrl)) { _ in nil }
+    /// What each PUT asked the requirement to be.
+    private func required(_ id: String) -> [JSONValue?] {
+        StubProtocol.recorded(id).filter { $0.0.httpMethod == "PUT" }.map { bodyJSON($0.1)?["required"] }
+    }
+
+    private func save(_ c: YarvisClient, _ d: ReposRules.Draft, saved: Repo, code: String? = nil) async throws {
+        try await save(c, OpenForm(d), saved: saved, code: code)
+    }
+
+    @MainActor private func save(_ c: YarvisClient, _ form: OpenForm, saved: Repo, code: String? = nil) async throws {
+        let input = try ReposRules.input(form.draft).get()
+        try await c.updateRepo(
+            id: "r", input,
+            signing: ReposRules.signingChange(form.draft, saved: saved, cloneUrl: input.cloneUrl),
+            code: { _ in code },
+            stored: { form.draft.signingStored($0) })
     }
 
     @Test func sendsTheRequirementLast() async throws {
@@ -227,6 +275,56 @@ private final class RepoServer: @unchecked Sendable {
         d.requireSignedApproval = false
         try await save(c, d, saved: saved)
         #expect(methods(id) == ["PATCH", "PUT"])
+        #expect(required(id) == [.bool(false)])
+    }
+
+    @Test func asksForACodeAndSendsTheRequirementAgain() async throws {
+        let (c, id) = RepoServer(failing: false, needsCode: true).client()
+        var d = ReposRules.Draft(saved)
+        d.requireSignedApproval = false
+        try await save(c, d, saved: saved, code: "123456")
+        #expect(methods(id) == ["PATCH", "PUT", "POST", "PUT"])
+    }
+
+    @Test func asksForACodeBeforeAnOffFirstSaveGoesOn() async throws {
+        let (c, id) = RepoServer(failing: false, needsCode: true).client()
+        var d = ReposRules.Draft(saved)
+        d.requireSignedApproval = false
+        d.cloneUrl = "v"
+        try await save(c, d, saved: saved, code: "123456")
+        #expect(methods(id) == ["PUT", "POST", "PUT", "PATCH"])
+        #expect(required(id) == [.bool(false), .bool(false)])
+    }
+
+    /// The server may have made a change it answered with an error, so ticking
+    /// the box back to where the form started still has to be sent.
+    @Test @MainActor func sendsTheRequirementAgainAfterAChangeThatFailed() async throws {
+        let server = RepoServer(failing: false)
+        server.signingFails = true
+        let (c, id) = server.client()
+        let form = OpenForm(ReposRules.Draft(saved))
+        form.draft.requireSignedApproval = false
+        await #expect(throws: YarvisError.self) { try await save(c, form, saved: saved) }
+
+        server.signingFails = false
+        form.draft.requireSignedApproval = true
+        try await save(c, form, saved: saved)
+        #expect(required(id) == [.bool(false), .bool(true)])
+    }
+
+    /// The repo list can still be the old one when reading it again failed too.
+    @Test @MainActor func turnsTheRequirementBackOnAfterAnOffFirstSaveFailed() async throws {
+        let server = RepoServer(failing: true)
+        let (c, id) = server.client()
+        let form = OpenForm(ReposRules.Draft(saved))
+        form.draft.requireSignedApproval = false
+        form.draft.cloneUrl = "v"
+        await #expect(throws: SigningTurnedOffError.self) { try await save(c, form, saved: saved) }
+
+        server.failing = false
+        form.draft.requireSignedApproval = true
+        try await save(c, form, saved: saved)
+        #expect(required(id) == [.bool(false), .bool(true)])
     }
 
     @Test func sendsOnlyTheRepoWhenTheRequirementIsUntouched() async throws {
@@ -255,14 +353,14 @@ private final class RepoServer: @unchecked Sendable {
         #expect(methods(id) == ["PUT"])
     }
 
-    @Test func aFailedOffFirstSaveSaysSigningIsOffAndRetriesOnlyTheUpdate() async throws {
+    @Test @MainActor func aFailedOffFirstSaveSaysSigningIsOffAndRetriesOnlyTheUpdate() async throws {
         let server = RepoServer(failing: true)
         let (c, id) = server.client()
-        var d = ReposRules.Draft(saved)
-        d.requireSignedApproval = false
-        d.cloneUrl = "v"
+        let form = OpenForm(ReposRules.Draft(saved))
+        form.draft.requireSignedApproval = false
+        form.draft.cloneUrl = "v"
         do {
-            try await save(c, d, saved: saved)
+            try await save(c, form, saved: saved)
             Issue.record("expected the update to fail")
         } catch {
             #expect(error.localizedDescription
@@ -270,11 +368,8 @@ private final class RepoServer: @unchecked Sendable {
         }
         #expect(methods(id) == ["PUT", "PATCH"])
 
-        var refreshed = saved
-        refreshed.requireSignedApproval = false
-        d.rebaseSigning(on: refreshed)
         server.failing = false
-        try await save(c, d, saved: refreshed)
+        try await save(c, form, saved: saved)
         #expect(methods(id) == ["PUT", "PATCH", "PATCH"])
     }
 }
