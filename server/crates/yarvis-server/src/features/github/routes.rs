@@ -878,7 +878,14 @@ async fn merge_queue_merge(
                     refuse_factory_merge(&state, device.as_ref().map(|d| &d.0), &pr, &head_sha)
                         .await
             {
-                outcome = Err(e.error);
+                outcome = Err(if e.status.is_server_error() {
+                    format!(
+                        "couldn't check whether the factory is done with it: {}",
+                        e.error
+                    )
+                } else {
+                    e.error
+                });
             }
             let outcome = match outcome {
                 Ok(strategy) => merge_and_record(&gh, &db, &pr, strategy, &head_sha, false)

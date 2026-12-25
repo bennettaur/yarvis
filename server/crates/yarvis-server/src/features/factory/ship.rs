@@ -596,6 +596,10 @@ pub struct FactoryMerge {
 /// request is open, or the head isn't the one the run ships), and, for a PR
 /// the app opened, unless that head is the published one and the user
 /// approved it from Yarvis. The user can still merge on GitHub.
+///
+/// A ticket has no PR number until its first build reports done, though the
+/// builder has opened the PR and linked it to the workspace by then. So a
+/// building ticket is matched by its workspace's linked PRs too.
 pub async fn factory_merge(
     db: &PgPool,
     owner: &str,
@@ -603,6 +607,8 @@ pub async fn factory_merge(
     number: i64,
     head_sha: &str,
 ) -> sqlx::Result<FactoryMerge> {
+    // `github_identity` can be null, and `=` would then give a null that doesn't
+    // decode into a bool.
     let tickets: Vec<(String, bool, bool)> = sqlx::query_as(
         "SELECT t.status,
                 (t.shipped_head_sha IS NOT NULL AND t.shipped_head_sha <> $4)
@@ -613,7 +619,13 @@ pub async fn factory_merge(
                        OR t.approval_sha IS DISTINCT FROM $4)
          FROM factory_tickets t JOIN repos p ON p.id = t.repo_id
          WHERE lower(p.owner) = lower($1) AND lower(p.repo) = lower($2)
-           AND t.pr_number = $3",
+           AND (t.pr_number = $3
+                OR (t.pr_number IS NULL AND t.status = 'build'
+                    AND EXISTS (SELECT 1 FROM workspace_repo_pr l
+                                JOIN workspace_repos wr ON wr.id = l.workspace_repo_id
+                                WHERE wr.workspace_id = t.workspace_id
+                                  AND wr.repo_id = t.repo_id
+                                  AND l.pr_number = $3 AND NOT l.dismissed)))",
     )
     .bind(owner)
     .bind(repo)

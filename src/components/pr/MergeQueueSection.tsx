@@ -86,6 +86,15 @@ export default function MergeQueueSection({
     }
   }, [ready, onMerged, refresh]);
 
+  // Shown even before the queue loads: a result is dropped once the section is
+  // left, so it has to have been on screen by then.
+  const runResult = (
+    <>
+      {message && <p className="text-sm text-zinc-300">{message}</p>}
+      {mergeError && <p className="text-sm text-red-400">{mergeError}</p>}
+    </>
+  );
+
   if (!queue.data) {
     return (
       <section className="rounded-lg border border-zinc-800 p-4">
@@ -93,6 +102,7 @@ export default function MergeQueueSection({
         <p className="mt-1 text-sm text-zinc-600">
           {queue.error ? queue.error : "Checking which of your PRs can merge…"}
         </p>
+        {runResult}
       </section>
     );
   }
@@ -155,8 +165,7 @@ export default function MergeQueueSection({
         </ul>
       )}
 
-      {message && <p className="text-sm text-zinc-300">{message}</p>}
-      {mergeError && <p className="text-sm text-red-400">{mergeError}</p>}
+      {runResult}
 
       {blocked.length > 0 && (
         <details className="group">

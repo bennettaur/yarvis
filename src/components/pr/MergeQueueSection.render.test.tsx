@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement, StrictMode } from "react";
-import { getMergeRun, resetMergeRun } from "../../lib/pr/mergeRun";
+import { finishMergeRun, getMergeRun, resetMergeRun, startMergeRun } from "../../lib/pr/mergeRun";
 import type { PrSummary } from "../../lib/pr/types";
 import { clearResourceCache } from "../../lib/resourceCache";
 import { mountForInteraction, waitFor } from "../../test/render";
@@ -14,6 +14,9 @@ interface SentRequest {
 
 const sent: SentRequest[] = [];
 let mergeReply: unknown = null;
+/** When set, the server refuses that request with this error. */
+let mergeFails: string | null = null;
+let queueFails: string | null = null;
 let holdMerge: Promise<void> | null = null;
 let releaseMerge = () => {};
 
@@ -72,6 +75,8 @@ stubSidecarApi({
     sent.push({ path, body: init.body ? JSON.parse(String(init.body)) : null });
     const merge = path === "/api/github/merge-queue/merge";
     if (merge && holdMerge) await holdMerge;
+    const error = merge ? mergeFails : queueFails;
+    if (error) return new Response(JSON.stringify({ error }), { status: 500 });
     const body = merge ? mergeReply : queue;
     return new Response(JSON.stringify(body), { status: 200 });
   },
@@ -86,6 +91,8 @@ beforeEach(() => {
   opened.length = 0;
   mergedCalls = 0;
   holdMerge = null;
+  mergeFails = null;
+  queueFails = null;
   clearResourceCache();
 });
 
@@ -100,7 +107,7 @@ afterAll(() => {
   resetSidecarApi();
 });
 
-async function mount({ strict = false } = {}) {
+async function mount({ strict = false, shows = "pr 1" } = {}) {
   const section = createElement(MergeQueueSection, {
     onReview: (pr: PrSummary) => opened.push(pr),
     onMerged: () => {
@@ -111,7 +118,7 @@ async function mount({ strict = false } = {}) {
     strict ? createElement(StrictMode, null, section) : section,
   );
   unmount = mounted.unmount;
-  await waitFor(() => (mounted.host.textContent ?? "").includes("pr 1"), "the queue");
+  await waitFor(() => (mounted.host.textContent ?? "").includes(shows), "the queue");
   return mounted.host;
 }
 
@@ -209,6 +216,32 @@ describe("MergeQueueSection", () => {
     await waitFor(() => !getMergeRun().merging, "the run to end");
 
     expect((await mount({ strict: true })).textContent).toContain("Merged #1.");
+    expect(getMergeRun().message).toBe("Merged #1.");
+  });
+
+  it("shows why a run failed and lets another start", async () => {
+    mergeFails = "GitHub is down";
+    const host = await mount();
+    button(host, "Merge all 2")?.click();
+    await waitFor(() => button(host, "Merge")?.disabled === false, "the confirmation");
+    button(host, "Merge")?.click();
+    await waitFor(() => (host.textContent ?? "").includes("GitHub is down"), "the error");
+    expect(button(host, "Merge all 2")?.disabled).toBe(false);
+  });
+
+  it("shows a finished run's result even when the queue can't load", async () => {
+    startMergeRun();
+    finishMergeRun({ message: "Merged #1." });
+    queueFails = "no queue";
+    expect((await mount({ shows: "no queue" })).textContent).toContain("Merged #1.");
+  });
+
+  it("refuses a second run until the first ends", () => {
+    expect(startMergeRun()).toBe(true);
+    expect(startMergeRun()).toBe(false);
+    finishMergeRun({ message: "Merged #1." });
+    expect(startMergeRun()).toBe(true);
+    finishMergeRun({ message: "Merged #1." });
   });
 
   it("opens a PR from its row", async () => {

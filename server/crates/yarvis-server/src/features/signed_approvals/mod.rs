@@ -97,8 +97,8 @@ async fn bot_login(state: &AppState, owner: &str, repo: &str) -> ApiResult<Strin
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))
 }
 
-/// Starts an approval of the PR's current head. Refuses a factory PR that
-/// [`approve`] would refuse, before the user touches their key.
+/// Starts an approval of the PR's current head. Refuses a PR the factory opened
+/// as the user and still holds back, before the user touches their key.
 async fn start(
     State(state): State<AppState>,
     Extension(device): Extension<DeviceContext>,

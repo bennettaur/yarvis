@@ -54,6 +54,17 @@ fn queue_github_with(
     after_merge: &'static str,
     signed_main: bool,
 ) {
+    queue_github_then(fake, merge_state, after_merge, signed_main, || {});
+}
+
+/// [`queue_github_with`], running `on_merge` before GitHub answers a merge.
+fn queue_github_then(
+    fake: &Fake,
+    merge_state: &'static str,
+    after_merge: &'static str,
+    signed_main: bool,
+    on_merge: impl Fn() + Send + Sync + 'static,
+) {
     let merged = Arc::new(AtomicBool::new(false));
     fake.answer(move |seen: &Seen| {
         let query = seen.body["query"].as_str().unwrap_or("");
@@ -110,6 +121,7 @@ fn queue_github_with(
             data
         } else if query.contains("mergePullRequest") {
             merged.store(true, Ordering::SeqCst);
+            on_merge();
             json!({})
         } else if query.contains("pullRequest(number:$number){ id }") {
             json!({ "repository": { "pullRequest": { "id": "PR_node" } } })
@@ -391,6 +403,40 @@ pub(crate) async fn add_factory_pr(
     .unwrap();
 }
 
+/// Puts the ticket [`add_factory_pr`] made back in its first build: its PR is
+/// linked to its workspace, but the ticket has no PR number yet.
+pub(crate) async fn return_to_first_build(api: &Api) {
+    sqlx::query(
+        "WITH workspace AS (
+            INSERT INTO workspaces (name, slug, root_path)
+            VALUES ('Build', 'build', '/tmp/w') RETURNING id),
+         linked AS (
+            INSERT INTO workspace_repos (workspace_id, repo_id, branch, base_branch, worktree_path)
+            SELECT w.id, t.repo_id, 'b', 'main', '/tmp/w/r'
+            FROM workspace w, factory_tickets t
+            RETURNING id),
+         pr AS (
+            INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number)
+            SELECT l.id, t.pr_number FROM linked l, factory_tickets t)
+         UPDATE factory_tickets
+         SET status = 'build', pr_number = NULL, shipped_head_sha = NULL,
+             workspace_id = (SELECT id FROM workspace)",
+    )
+    .execute(api.db())
+    .await
+    .unwrap();
+}
+
+/// Runs `sql` from inside a fake GitHub's answer, which isn't async. Needs a
+/// multi-threaded test.
+pub(crate) fn run_blocking(db: &sqlx::PgPool, sql: &'static str) {
+    tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current()
+            .block_on(sqlx::raw_sql(sql).execute(db))
+            .unwrap()
+    });
+}
+
 fn both_prs() -> Value {
     json!([
         { "owner": "o", "repo": "r", "number": 1, "headSha": HEAD_1 },
@@ -430,6 +476,47 @@ async fn says_what_merged_before_a_refused_factory_pr() {
     );
     assert_eq!(body["stopped"]["number"], json!(4));
     assert_eq!(merges(&fake).len(), 1);
+}
+
+#[tokio::test]
+async fn stops_at_a_linked_factory_pr_whose_first_build_isnt_done() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "CLEAN", false);
+    add_factory_pr(&api, ("o", "r", 1), "build", HEAD_1).await;
+    return_to_first_build(&api).await;
+    let body = merge_all(&api, both_prs()).await;
+    let reason = body["stopped"]["reason"].as_str().unwrap();
+    assert!(reason.contains("still building or reviewing"), "{reason}");
+    assert!(merges(&fake).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checks_each_factory_pr_right_before_its_merge() {
+    for (during_first_merge, why) in [
+        (
+            "UPDATE factory_tickets SET status = 'pr_review'",
+            "still building or reviewing",
+        ),
+        (
+            "ALTER TABLE factory_tickets RENAME TO unreadable",
+            "couldn't check whether the factory is done with it",
+        ),
+    ] {
+        let (api, fake) = setup(Some("ghp_test")).await;
+        add_factory_pr(&api, ("o", "r", 4), "pr_open", HEAD_4).await;
+        let db = api.db().clone();
+        queue_github_then(&fake, "CLEAN", "CLEAN", false, move || {
+            run_blocking(&db, during_first_merge)
+        });
+        let body = merge_all(&api, both_prs()).await;
+        assert_eq!(
+            body["merged"],
+            json!([{ "owner": "o", "repo": "r", "number": 1 }])
+        );
+        let reason = body["stopped"]["reason"].as_str().unwrap();
+        assert!(reason.contains(why), "{reason}");
+        assert_eq!(merges(&fake).len(), 1);
+    }
 }
 
 #[tokio::test]
