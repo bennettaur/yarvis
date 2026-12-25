@@ -72,7 +72,8 @@ struct ReviewFileAnnotations {
                 return
             }
             store.openAsk(ReviewAsk(path: path, startLine: action.startLine, endLine: action.endLine,
-                                    selection: linesText(headContent, start: action.startLine, end: action.endLine)))
+                                    selection: linesText(headContent, start: action.startLine, end: action.endLine),
+                                    headSha: context.pr.seen.headSha))
         }
     }
 }

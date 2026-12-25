@@ -411,7 +411,7 @@ async fn ask_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Json
     let end_line = required_int(&body, "endLine", 1)?;
     let selection = optional_text(&body, "selection", 0, 60_000)?.unwrap_or_default();
     let question = required_text(&body, "question", 1, 2000)?;
-    let viewed_head = optional_text(&body, "headSha", 1, 40)?;
+    let viewed_head = optional_text(&body, "headSha", 1, 64)?;
     if viewed_head.as_deref().is_some_and(|h| !is_commit_sha(h)) {
         return Err(ApiError::bad_request("headSha must be a full commit sha"));
     }
@@ -447,7 +447,7 @@ async fn ask_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Json
             .map_err(|e| bad_gateway(redact_secrets(&e.to_string())))?;
         if detail.head_sha != viewed_head {
             return Err(ApiError::conflict(
-                "New commits were pushed since these lines were loaded. Copy your question, load the new commits, then ask it.",
+                "New commits were pushed since these lines were loaded. Copy your question, refresh the pull request, then ask it.",
             ));
         }
     }

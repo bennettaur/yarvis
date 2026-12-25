@@ -9,6 +9,9 @@ struct ReviewAsk: Equatable {
     var endLine: Int
     /// The lines as shown, sent with the question.
     var selection: String
+    /// The commit the lines were read at, taken when they were picked: a refresh
+    /// can move the PR on while the question is written.
+    var headSha: String?
 }
 
 /// One PR's writes from its code tabs that the provider hasn't echoed yet,
@@ -152,13 +155,17 @@ final class ReviewAnnotationStore {
     func submitAsk(_ context: ReviewTabContext, question: String) async {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let target = asking, !trimmed.isEmpty else { return }
+        guard let headSha = target.headSha else {
+            insightError = "The commit these lines were read at isn't known. Close the question and ask it again."
+            return
+        }
         askPending = true
         insightError = nil
         defer { askPending = false }
         do {
             let created = try await context.client.askAboutLines(context.pr.ref, AskAboutLines(
                 path: target.path, startLine: target.startLine, endLine: target.endLine,
-                selection: target.selection, question: trimmed, headSha: context.pr.seen.headSha))
+                selection: target.selection, question: trimmed, headSha: headSha))
             context.pr.setInsights([created] + (context.pr.insights.value ?? []))
             if asking == target { asking = nil }
         } catch {

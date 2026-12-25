@@ -99,9 +99,16 @@ stubSidecarApi({
       return json({ ok: true, placement: "line" });
     }
     if (path.startsWith(`${AZURE_BASE}/file?`)) {
-      patchRefs.push(new URLSearchParams(path.split("?")[1]).get("ref"));
+      const query = new URLSearchParams(path.split("?")[1]);
+      patchRefs.push(query.get("ref"));
       if (patchFails) return json({ error: "no push at that commit" }, 502);
-      return json({ filename: "a.ts", status: "modified", additions: 1, deletions: 1, patch });
+      return json({
+        filename: query.get("path"),
+        status: "modified",
+        additions: 1,
+        deletions: 1,
+        patch,
+      });
     }
     if (path === `${BASE}/files` || path === `${AZURE_BASE}/files?withHead=true`) {
       filesReads++;
@@ -421,6 +428,28 @@ describe("PrDetailView after a push", () => {
     mounted = await mountView(azureRef);
     await waitFor(() => text().includes("no push at that commit"), "the reason");
     expect(text()).not.toContain("No textual diff");
+
+    patchFails = false;
+    mounted.host
+      .querySelector<HTMLElement>('button[aria-label="Refresh this pull request"]')
+      ?.click();
+    await waitFor(() => text().includes("first"), "the diff after a refresh");
+  });
+
+  it("asks at the commit the lines were picked on, not one loaded since", async () => {
+    mounted = await mountView(ref);
+    await waitFor(() => text().includes("first"), "the diff");
+    (await openAsk()).blur();
+    head = NEW;
+    await approve();
+    await clickButton("Load new commits");
+    await waitFor(() => !text().includes("New commits were pushed"), "the new commits");
+    const box = mounted.host.querySelector("textarea");
+    if (!box) throw new Error("the question box closed");
+    typeInto(box, "what calls this?");
+    await clickButton("Ask");
+    await waitFor(() => askHeads.length === 1, "the question");
+    expect(askHeads).toEqual([OLD]);
   });
 });
 
@@ -472,6 +501,13 @@ describe("PrDetailView with a diff whose commit isn't known", () => {
     typeInto(await openComposer(), "half a thought");
     await clickButton("Comment");
     await waitFor(() => times() === 3, "the refused comment");
+    await clickButton("Cancel");
+    await waitFor(() => !mounted?.host.querySelector("textarea"), "the composer to close");
+    typeInto(await openAsk(), "what calls this?");
+    await clickButton("Ask");
+    // The refused approval's reason is still up in the header.
+    await waitFor(() => times() === 3, "the refused question");
+    expect(askHeads).toEqual([]);
     expect(text()).not.toContain("eload");
     expect(sent).toEqual([]);
     expect(comments).toBe(0);
@@ -713,7 +749,10 @@ describe("useLivePr", () => {
     releaseSlowPoll();
     await waitFor(() => detailReads > reads, "the next poll");
     expect(text()).not.toContain("New commits were pushed");
+    // Answered before the test ends, so it can't land in the next one's cache.
+    holdDetail = null;
     releaseNextPoll();
+    await morePolls(1);
   });
 
   it("keeps a failed load's reason on screen while later polls succeed", async () => {
