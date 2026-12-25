@@ -32,7 +32,7 @@
 //! requests isn't asked anything else until it is answered.
 
 use chrono::Utc;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yarvis_forge::types::pr::PrRef;
 
@@ -41,7 +41,9 @@ use super::app_identity::approve::{ask_about_unpublished, request_approval};
 use super::engine::tick_soon;
 use super::feeder::requeue_fed;
 use super::pr_review::snapshot::{checked_branch, forge_head};
-use super::queue::{QueueError, QueueTicket, queue_ticket, requeue_description, retry_ticket};
+use super::queue::{
+    QueueError, QueueTicket, lock_for_retry, queue_ticket, requeue_description, retry_ticket_in,
+};
 use super::refine::stop_sessions_of;
 use super::report::ticket;
 use super::requests::{
@@ -234,7 +236,7 @@ async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sq
             body: Some(format!(
                 "The factory built {} ({}). The PR is a draft waiting for your review.",
                 ticket(run),
-                run.source_title
+                run.build_title()
             )),
             nav_target: Some(pr_nav_target(&PrRef::Github {
                 owner: run.ticket.repo_owner.clone(),
@@ -774,7 +776,7 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
             format!(
                 "PR #{number} was closed without merging. {}",
                 if run.has_many_tickets() {
-                    "Accept the close to end this repo's part, or queue it again to build it from scratch in this run."
+                    "Accept the close to end this ticket, or queue it again to build it from scratch in this run."
                 } else {
                     "Accept the close to end the run, or queue the ticket again as a new run on its line."
                 }
@@ -922,18 +924,32 @@ async fn end_from_answer(
 ) -> Result<FactoryRun, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = lock_run_of(&mut tx, request).await?;
-    if !record_answer(&mut tx, request.id, text, Some(choice), via).await? {
-        return Err(AnswerError::Closed);
-    }
-    let error = (how == ShipEnd::Failed).then_some(FAILED_BY_USER);
-    let Some(cancelled) = end_shipping_in(&mut tx, run.ticket.id, how, error).await? else {
-        return Err(AnswerError::Closed);
-    };
+    let (run, cancelled) = end_from_answer_in(&mut tx, request, text, via, choice, how).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     clear_request_bells(db, &cancelled).await;
     Ok(run)
+}
+
+/// [`end_from_answer`] inside the caller's transaction. Also returns the
+/// requests it cancelled, for [`clear_request_bells`] after commit.
+async fn end_from_answer_in(
+    conn: &mut PgConnection,
+    request: &FactoryRequest,
+    text: Option<&str>,
+    via: AnswerVia,
+    choice: &str,
+    how: ShipEnd,
+) -> Result<(FactoryRun, Vec<Uuid>), AnswerError> {
+    let run = lock_run_of(&mut *conn, request).await?;
+    if !record_answer(&mut *conn, request.id, text, Some(choice), via).await? {
+        return Err(AnswerError::Closed);
+    }
+    let error = (how == ShipEnd::Failed).then_some(FAILED_BY_USER);
+    let cancelled = end_shipping_in(conn, run.ticket.id, how, error)
+        .await?
+        .ok_or(AnswerError::Closed)?;
+    Ok((run, cancelled))
 }
 
 /// After the user ended a shipping run: its sessions stop, as on a cancel,
@@ -1090,6 +1106,34 @@ async fn queue_again(
     via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
+    // One of several tickets is built again in the same run, beside the
+    // others. It ends and is replaced at once, or a tick in between would fail
+    // the tickets that wait for it.
+    if let Some(ticket) = request.ticket_id
+        && request.run_tickets > 1
+    {
+        let mut tx = db.begin().await?;
+        lock_for_retry(&mut tx, ticket).await?;
+        let (ended, cancelled) = end_from_answer_in(
+            &mut tx,
+            request,
+            text,
+            via,
+            QUEUE_AGAIN_OPTION,
+            ShipEnd::Closed,
+        )
+        .await?;
+        let retried = retry_ticket_in(&mut tx, ticket).await;
+        if let Err(QueueError::Internal(e)) = retried {
+            return Err(AnswerError::Db(sqlx::Error::Protocol(e)));
+        }
+        tx.commit().await?;
+        clear_request_bells(db, &[request.id]).await;
+        clear_request_bells(db, &cancelled).await;
+        after_ending(state, &ended, true).await;
+        tick_soon(state);
+        return requeued(db, &ended, retried.map(|_| ended.id)).await;
+    }
     let ended = end_from_answer(
         state,
         request,
@@ -1100,12 +1144,6 @@ async fn queue_again(
     )
     .await?;
     after_ending(state, &ended, true).await;
-    // One repo's part of a plan is built again in the same run, beside the
-    // others.
-    if ended.has_many_tickets() {
-        let retried = retry_ticket(state, ended.ticket.id).await;
-        return requeued(db, &ended, retried.map(|_| ended.id)).await;
-    }
     let Some(line) = ended.line() else {
         return Ok(Answered::RequeueRefused {
             reason: "the run has no line to queue the ticket on".into(),

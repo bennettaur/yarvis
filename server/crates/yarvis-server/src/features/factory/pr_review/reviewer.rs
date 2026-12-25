@@ -327,11 +327,21 @@ pub fn reviewer_prompt(run: &FactoryRun, pr_number: i32, diff: &DiffNote<'_>) ->
          anything outside this repository. Set it whatever your verdict is. Otherwise set \
          needsHuman to false and needsHumanReason to null.\n\n\
          The ticket is {ticket}. {warning}\n\n\
-         Title: {title}\n\n{body}\n\n{criteria}",
+         Title: {title}\n\n{body}\n\n{part}{criteria}",
         dir = diff.context_dir,
         changes = CHANGES_FILE,
         diff_file = DIFF_FILE,
         ticket = run.ticket_name(),
+        part = match &run.ticket.scope {
+            Some(scope) if run.is_split() => format!(
+                "What the planner said this ticket covers:\n\n{}\n\n",
+                spotlight(
+                    "ticket-scope",
+                    &sanitize_issue_text(&format!("{}\n\n{scope}", run.build_title()))
+                )
+            ),
+            _ => String::new(),
+        },
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),

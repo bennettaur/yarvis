@@ -660,11 +660,17 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   one run with `criteria_accepted` set and a ticket per repo. Refine and the checker still run on it,
   but can't change its criteria, and gate A opens only when the checker objects
   or wants a person to look.
-  A run (`factory_runs`) holds one ticket (`factory_tickets`) per repo. The
-  run owns the planning, gate A, pausing and cancelling. Everything about one
-  PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
+  A run (`factory_runs`) holds one ticket (`factory_tickets`) per repo. When
+  the work is too big for one PR, breakdown (`factory/breakdown.rs`) replaces
+  those at gate B with numbered tickets, which may share a repo, so never find
+  a ticket by its repo. The planner names the approved criteria each ticket
+  covers by number, so a split can't reword them, and a brief says the user
+  approved every criterion only when they passed both gates. A ticket waits in
+  `claim_build_start` for one it depends on to merge, and while one that may
+  change the same files is under way. The run owns the planning, gates A and
+  B, pausing and cancelling. Everything about one PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
   and merge, and the steps, requests and events that name it. `FactoryRun` is
-  a run seen from one of its tickets, so code past gate A takes a ticket id
+  a run seen from one of its tickets, so code past the planning takes a ticket id
   (`get_ticket_run`) and never writes `WHERE run_id = $1` to a ticket's
   columns. A build session is bound to its ticket's repo, and an approval to
   its ticket's published commit. A planner reads every repo of its run, so its

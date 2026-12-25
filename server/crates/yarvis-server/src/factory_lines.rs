@@ -176,7 +176,17 @@ pub enum GateMode {
     Ask,
 }
 
-/// Whether the criteria checker reviews refine's criteria.
+/// When the planner splits a run's work into tickets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BreakdownMode {
+    /// When refine finds it too big for one pull request.
+    #[default]
+    WhenTooBig,
+    Always,
+}
+
+/// Whether the criteria checker reviews what the planner wrote.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CriteriaReviewMode {
@@ -269,9 +279,16 @@ pub struct FactoryLine {
     #[serde(default, rename = "gateA")]
     pub gate_a: GateMode,
     #[serde(default)]
+    pub breakdown: BreakdownMode,
+    /// Run gate B, where the user approves the tickets. Follows `gate_a` on a
+    /// line saved without it.
+    #[serde(default, rename = "gateB", skip_serializing_if = "Option::is_none")]
+    pub gate_b: Option<GateMode>,
+    #[serde(default)]
     pub criteria_review: CriteriaReviewMode,
-    /// How many times the checker may send the criteria back to the planner.
-    /// Past that, the user decides at gate A whatever `gate_a` says.
+    /// How many times the checker may send the criteria back to the planner,
+    /// and then the tickets. Past that, the user decides at the gate whatever
+    /// the line says.
     #[serde(default = "default_criteria_review_rounds")]
     pub criteria_review_rounds: u32,
     /// How many times the PR reviewer may send the PR back to the builder.
@@ -296,6 +313,12 @@ pub struct FactoryLine {
     /// TLS HTTP on this Mac's loopback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_model_url: Option<String>,
+}
+
+impl FactoryLine {
+    pub fn gate_b(&self) -> GateMode {
+        self.gate_b.unwrap_or(self.gate_a)
+    }
 }
 
 /// Parses `factoryLines` one entry at a time, dropping any that doesn't fit,
