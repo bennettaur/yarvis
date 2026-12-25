@@ -19,6 +19,7 @@ import { showInvisible } from "../../lib/hiddenText";
 import { listRepos } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
 import type { ApprovalSignature } from "../../lib/securityKeys";
+import { AUTO_OPEN_ARMING_MS, useArmed } from "../../lib/useArmed";
 import SignApprovalDialog from "../SignApprovalDialog";
 import { errorText, NO_REQUESTS } from "./board";
 import HiddenWarning from "./HiddenWarning";
@@ -136,15 +137,18 @@ const POLL_MS = 10_000;
 export function RequestCard({
   request,
   onAnswered,
+  armed = true,
 }: {
   request: FactoryRequest;
   onAnswered: () => Promise<unknown>;
+  /** False while a click meant for whatever was here before could still land. */
+  armed?: boolean;
 }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [signingPr, setSigningPr] = useState<number | null>(null);
-  const waiting = busy || signingPr !== null;
+  const waiting = !armed || busy || signingPr !== null;
   const isQuestion = request.kind === "question";
   const label = bodyLabel(request);
 
@@ -235,7 +239,7 @@ export function RequestCard({
           e.preventDefault();
           // An escalation is answered by picking an option; Enter in its note
           // field would send a note with no choice, which the server refuses.
-          if (isQuestion && text.trim()) void send();
+          if (isQuestion && !waiting && text.trim()) void send();
         }}
       >
         <input
@@ -295,11 +299,15 @@ export default function FactoryRequests({ onAnswered }: { onAnswered: () => Prom
   const [walk, setWalk] = useState<{ id: string | null; skipped: string[] } | null>(null);
   const left = walk ? requests.filter((r) => !walk.skipped.includes(r.id)) : [];
   const current = left.find((r) => r.id === walk?.id) ?? left[0] ?? null;
+  // The next request takes the place of the one just answered, buttons included.
+  const armed = useArmed(current?.id ?? null, AUTO_OPEN_ARMING_MS);
   // Holds on to the request on screen, so a re-read that puts another first
-  // doesn't swap it out while the user is answering.
+  // doesn't swap it out while the user is answering. Once every one has been
+  // answered or skipped, the whole list comes back.
   useEffect(() => {
     if (!loaded || !walk) return;
-    if (walk.id !== (current?.id ?? null)) setWalk(current ? { ...walk, id: current.id } : null);
+    if (!current) setWalk(null);
+    else if (walk.id !== current.id) setWalk({ ...walk, id: current.id });
   }, [loaded, walk, current]);
   if (requests.length === 0) {
     return res.error ? <p className="text-sm text-red-400">{res.error}</p> : null;
@@ -336,7 +344,12 @@ export default function FactoryRequests({ onAnswered }: { onAnswered: () => Prom
       </div>
       <ul className="space-y-2">
         {(current ? [current] : requests).map((request) => (
-          <RequestCard key={request.id} request={request} onAnswered={answered} />
+          <RequestCard
+            key={request.id}
+            request={request}
+            onAnswered={answered}
+            armed={current === null || armed}
+          />
         ))}
       </ul>
     </section>

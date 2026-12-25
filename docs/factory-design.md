@@ -2017,8 +2017,7 @@ Changes to existing tables:
 Settings: `factory.lines`, `factory.orchestratorLimits` (turns per provider)
 and the factory-wide warning threshold are core-owned. So is
 `factory.githubApp`, the app's client ID. Its private key goes in the secret
-store. `factory.reviews` (the factory-wide review instructions) is a normal
-setting.
+store.
 
 The engine is a loop owned by one instance through `instance.rs`, like
 heads-down's. It isn't only a scheduled job, because events wake it too:

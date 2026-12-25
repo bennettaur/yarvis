@@ -383,16 +383,20 @@ macro_rules! select_request {
                      WHERE a.run_id = f.id AND a.replaced_at IS NULL) AS run_repos,
                     (SELECT count(*) FROM factory_tickets a
                      WHERE a.run_id = f.id AND a.replaced_at IS NULL) AS run_tickets,
-                    (WITH RECURSIVE held(number, status) AS (
-                         SELECT a.number, a.status FROM factory_tickets a
+                    -- At gate B the tickets are still only proposed.
+                    CASE WHEN q.purpose = 'gate_b' AND f.breakdown IS NOT NULL
+                    THEN jsonb_array_length(f.breakdown->'tickets')::bigint ELSE
+                    (WITH RECURSIVE held(id, number, status) AS (
+                         SELECT a.id, a.number, a.status FROM factory_tickets a
                          WHERE a.run_id = f.id AND a.replaced_at IS NULL
                            AND (q.ticket_id IS NULL OR a.id = q.ticket_id)
                          UNION
-                         SELECT a.number, a.status
+                         SELECT a.id, a.number, a.status
                          FROM factory_tickets a JOIN held h ON h.number = ANY(a.depends_on)
                          WHERE a.run_id = f.id AND a.replaced_at IS NULL)
                      SELECT count(*) FROM held WHERE status NOT IN
-                         ('merged', 'closed', 'handed_off', 'failed', 'cancelled')) AS holds_up
+                         ('merged', 'closed', 'handed_off', 'failed', 'cancelled'))
+                    END AS holds_up
              FROM factory_requests q
              JOIN factory_runs f ON f.id = q.run_id
              LEFT JOIN factory_tickets t ON t.id = q.ticket_id

@@ -431,6 +431,8 @@ async fn the_user_sends_the_tickets_back_then_approves_them_at_gate_b() {
     assert_eq!(refine.run().await.stage.as_deref(), Some("gate_b"));
     let gate = refine.only_request().await;
     assert_eq!(gate["purpose"], "gate_b");
+    // The tickets it proposes, though none exists yet.
+    assert_eq!(gate["holdsUp"], 3);
     assert_eq!(gate["bodySource"], "planner");
     assert!(gate["body"].as_str().unwrap().contains("Page"), "{gate}");
 
@@ -634,4 +636,12 @@ async fn requests_are_listed_by_how_many_tickets_they_hold_up() {
             row("page", 0)
         ]
     );
+
+    // The export builds on the page, which builds on the store.
+    sqlx::query("UPDATE factory_tickets SET depends_on = '{2}' WHERE run_id = $1 AND number = 3")
+        .bind(refine.run_id)
+        .execute(refine.api().db())
+        .await
+        .unwrap();
+    assert!(listed().await.contains(&row("store", 2)));
 }

@@ -298,7 +298,7 @@ async fn github_user_id_route(
     Ok(Json(json!({ "id": id })).into_response())
 }
 
-/// The requests waiting on the user, oldest first.
+/// The requests waiting on the user, the one holding up the most first.
 async fn requests_route(State(state): State<AppState>) -> ApiResult<Response> {
     let requests = open_requests(state.db.pool()?).await?;
     Ok(Json(json!({ "requests": requests })).into_response())
