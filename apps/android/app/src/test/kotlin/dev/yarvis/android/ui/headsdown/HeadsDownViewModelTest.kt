@@ -306,14 +306,64 @@ class HeadsDownViewModelTest {
         val s1 = stream("s1")
         vm.setStreamPaused(s1, true)
         vm.setStreamStatus(s1, "done")
-        vm.setSafeToShip(s1, true)
+        vm.unmarkSafe(s1)
         vm.setDraft(ActionKey.comment("s1"), " Ask Sam ")
         vm.send(ActionKey.comment("s1"), s1)
         vm.send(ActionKey.MESSAGE)
         advanceUntilIdle()
 
-        assertEquals(listOf("stream:s1:paused=true", "stream:s1:done", "stream:s1:safe=true", "send:Ask Sam:s1"), api.calls)
+        assertEquals(listOf("stream:s1:paused=true", "stream:s1:done", "stream:s1:unmark", "send:Ask Sam:s1"), api.calls)
         assertFalse(ActionKey.comment("s1") in vm.state.value.drafts)
+    }
+
+    @Test
+    fun `marking safe to ship asks about the head commit first, then marks exactly that one`() = runTest {
+        val vm = loaded()
+        vm.askToMarkSafe(stream("s1").copy(ship = shipOf("acme/api", 12)))
+        advanceUntilIdle()
+
+        val asked = vm.state.value.headToMark!!
+        assertEquals("abc1234def", asked.sha)
+        assertEquals(listOf("stream:s1:head"), api.calls)
+
+        api.head = "def5678abc"
+        vm.markSafe(asked)
+        advanceUntilIdle()
+
+        assertNull(vm.state.value.headToMark)
+        assertEquals(listOf("stream:s1:head", "stream:s1:safe=abc1234def"), api.calls)
+    }
+
+    @Test
+    fun `a refused mark closes the question and says why, and the next press reads the head again`() = runTest {
+        val vm = loaded()
+        val s1 = stream("s1").copy(ship = shipOf("acme/api", 12))
+        vm.askToMarkSafe(s1)
+        advanceUntilIdle()
+        api.head = "def5678abc"
+        api.actionError = IOException("The PR has a newer commit")
+        vm.markSafe(vm.state.value.headToMark!!)
+        advanceUntilIdle()
+
+        assertNull(vm.state.value.headToMark)
+        assertEquals("The PR has a newer commit", vm.state.value.actionErrors[ActionKey.stream("s1")])
+
+        api.actionError = null
+        vm.askToMarkSafe(s1)
+        advanceUntilIdle()
+        assertEquals("def5678abc", vm.state.value.headToMark!!.sha)
+        assertEquals(listOf("stream:s1:head", "stream:s1:head"), api.calls)
+    }
+
+    @Test
+    fun `a head commit that can't be read asks nothing`() = runTest {
+        val vm = loaded()
+        api.actionError = IOException("timeout")
+        vm.askToMarkSafe(stream("s1").copy(ship = shipOf("acme/api", 12)))
+        advanceUntilIdle()
+
+        assertNull(vm.state.value.headToMark)
+        assertEquals("timeout", vm.state.value.actionErrors[ActionKey.stream("s1")])
     }
 
     @Test

@@ -107,27 +107,32 @@ class HeadsDownClientTest {
                 200,
                 """[{"id":"s1","title":"Billing","status":"active","priority":"p1","kind":"work","nextAction":"Merge",
                    "links":[{"id":"l1","ref":{"kind":"pr","url":"https://github.com/a/b/pull/1"},"title":null,"state":"open"}],
-                   "ship":{"stage":"ci","stages":{"ci":{"status":"done","note":"","at":""}},"monitorUntil":null,"log":[]},
+                   "ship":{"repo":"a/b","number":1,"url":"https://github.com/a/b/pull/1","stage":"ci","stages":{"ci":{"status":"done","note":"","at":""}},"monitorUntil":null,"log":[]},
                    "comments":[{"id":"c1","body":"Hi","createdAt":"","seenAt":null}]}]""",
             ),
         )
-        repeat(6) { server.enqueue(json(200, "{}")) }
+        repeat(2) { server.enqueue(json(200, "{}")) }
+        server.enqueue(json(200, """{"headSha":"abc1234def"}"""))
+        repeat(4) { server.enqueue(json(200, "{}")) }
 
         val stream = client.workStreams().single()
         client.setWorkStreamPaused("s1", true)
         client.setWorkStreamStatus("s1", "done")
-        client.setSafeToShip("s1", true)
-        client.setSafeToShip("s1", false)
+        assertEquals("abc1234def", client.safeToShipHead("s1"))
+        client.markSafeToShip("s1", "abc1234def")
+        client.unmarkSafeToShip("s1")
         client.sendHeadsDownMessage("Ask Sam", "s1")
         client.deleteHeadsDownMessage("c1")
 
         assertEquals("pr", stream.links.single().ref.kind)
         assertEquals("ci", stream.ship!!.stage)
+        assertEquals("https://github.com/a/b/pull/1", stream.ship?.url)
         val base = "/api/sidecar/api/work-streams"
         assertEquals("GET $base", server.next().line)
         assertEquals("""{"paused":true}""", server.next().also { assertEquals("PATCH $base/s1", it.line) }.text)
         assertEquals("""{"status":"done"}""", server.next().text)
-        assertEquals("POST $base/s1/safe-to-ship", server.next().line)
+        assertEquals("GET $base/s1/safe-to-ship", server.next().line)
+        assertEquals("""{"headSha":"abc1234def"}""", server.next().also { assertEquals("POST $base/s1/safe-to-ship", it.line) }.text)
         assertEquals("DELETE $base/s1/safe-to-ship", server.next().line)
         assertEquals("""{"body":"Ask Sam","streamId":"s1"}""", server.next().text)
         assertEquals("DELETE $root/messages/c1", server.next().line)

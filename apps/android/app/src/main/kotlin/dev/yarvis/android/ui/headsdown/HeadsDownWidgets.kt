@@ -141,17 +141,31 @@ internal fun Foldable(label: String, key: String, onOpen: () -> Unit = {}, conte
     }
 }
 
-/** Asks once more before something that can't be undone. */
+internal class DialogLink(val label: String, val open: () -> Unit)
+
+/** Asks once more before something that can't be undone. The confirm button waits for [armed]. */
 @Composable
-internal fun ConfirmDialog(question: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun ConfirmDialog(
+    question: String,
+    confirm: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    armed: Boolean = true,
+    link: DialogLink? = null,
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        text = { Text(question) },
+        text = {
+            Column {
+                Text(question)
+                if (link != null) TextButton(onClick = link.open) { Text(link.label) }
+            }
+        },
         confirmButton = {
-            TextButton(onClick = {
+            TextButton(enabled = armed, onClick = {
                 onDismiss()
                 onConfirm()
-            }) { Text(confirm, color = MaterialTheme.colorScheme.error) }
+            }) { Text(confirm, color = if (armed) MaterialTheme.colorScheme.error else Color.Unspecified) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

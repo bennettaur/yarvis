@@ -6,6 +6,7 @@ import dev.yarvis.android.api.HeadsDownPassModel
 import dev.yarvis.android.api.HeadsDownQuestion
 import dev.yarvis.android.api.HeadsDownRun
 import dev.yarvis.android.api.WorkStream
+import dev.yarvis.android.api.WorkStreamShip
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -80,6 +81,11 @@ data class StreamsShown(val cards: CardsShown, val approvedIds: List<String>, va
 fun streamsShown(cards: CardsShown, page: HeadsDownPage) =
     StreamsShown(cards, page.autoApprovals.map { it.id }, page.streams.orEmpty())
 
-/** Asked before marking a stream's PR safe to ship. */
-fun safeToShipQuestion(stream: WorkStream): String =
-    "${stream.title}\n\nLets heads-down mode merge and deploy the PR's current commit without asking."
+/** Asked before marking a PR safe to ship at [sha]. */
+fun safeToShipQuestion(ship: WorkStreamShip, sha: String): String =
+    "Mark ${ship.repo}#${ship.number} safe to ship at ${sha.take(7)}?\n\nLets heads-down mode merge and deploy this commit without asking."
+
+private val CommitHash = Regex("[0-9a-fA-F]+")
+
+/** The commit's page on the PR. Null when [sha] isn't a commit's hash. */
+fun prCommitUrl(ship: WorkStreamShip, sha: String): String? = if (CommitHash.matches(sha)) "${ship.url}/commits/$sha" else null

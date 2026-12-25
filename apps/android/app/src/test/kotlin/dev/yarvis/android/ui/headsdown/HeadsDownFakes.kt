@@ -19,6 +19,7 @@ import dev.yarvis.android.api.NewHeadsDownRoutine
 import dev.yarvis.android.api.PassMessage
 import dev.yarvis.android.api.ReviewStream
 import dev.yarvis.android.api.WorkStream
+import dev.yarvis.android.api.WorkStreamShip
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -33,6 +34,8 @@ fun question(id: String, kind: String = "question", action: String? = null, stat
 fun pass(id: String, finishedAt: String? = "2026-12-20T11:00:00.000Z") = HeadsDownPass(id, "2026-12-20T10:30:00.000Z", finishedAt)
 
 fun stream(id: String) = WorkStream(id, title = "Stream $id", status = "active", priority = "p1")
+
+fun shipOf(repo: String, number: Int) = WorkStreamShip(repo, number, "https://github.com/$repo/pull/$number", stage = "ci")
 
 fun routine(name: String, enabled: Boolean = true) =
     HeadsDownRoutine(name, "Does $name", everyMinutes = 180, enabled = enabled, source = "builtin")
@@ -65,6 +68,9 @@ class FakeHeadsDownApi : HeadsDownApi {
     var status = HeadsDownStatus(run = run())
     var questions = listOf<HeadsDownQuestion>()
     var streams = listOf<WorkStream>()
+
+    /** The head commit of every stream's PR. */
+    var head = "abc1234def"
     var passes = listOf<HeadsDownPass>()
     var sent = listOf<HeadsDownMessage>()
     var routines = HeadsDownRoutines(emptyList(), maxRoutinesPerPass = 2)
@@ -116,7 +122,12 @@ class FakeHeadsDownApi : HeadsDownApi {
     override suspend fun workStreams() = read(streams)
     override suspend fun setWorkStreamStatus(id: String, status: String) = change("stream:$id:$status")
     override suspend fun setWorkStreamPaused(id: String, paused: Boolean) = change("stream:$id:paused=$paused")
-    override suspend fun setSafeToShip(id: String, safe: Boolean) = change("stream:$id:safe=$safe")
+    override suspend fun safeToShipHead(id: String): String {
+        change("stream:$id:head")
+        return head
+    }
+    override suspend fun markSafeToShip(id: String, headSha: String) = change("stream:$id:safe=$headSha")
+    override suspend fun unmarkSafeToShip(id: String) = change("stream:$id:unmark")
     override suspend fun headsDownPasses() = read(passes)
     override suspend fun headsDownPassMessages(passId: String): List<PassMessage> {
         transcriptError?.let { throw it }

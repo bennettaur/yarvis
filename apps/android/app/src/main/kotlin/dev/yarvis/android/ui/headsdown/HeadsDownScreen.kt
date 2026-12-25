@@ -102,6 +102,8 @@ fun HeadsDownScreen(
         if (conversationLoaded) listState.scrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
     }
 
+    page.headToMark?.let { SafeToShipDialog(it, viewModel) }
+
     Column(modifier.fillMaxSize().imePadding()) {
         ErrorText(page.loadError, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         page.actionErrors[ActionKey.ALLOW_TOOL]?.let { error ->

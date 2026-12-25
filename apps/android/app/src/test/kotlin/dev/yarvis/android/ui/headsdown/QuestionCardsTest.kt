@@ -82,10 +82,14 @@ class QuestionCardsTest {
     }
 
     @Test
-    fun `marking a PR safe to ship says which stream and what it allows`() {
+    fun `marking a PR safe to ship names the PR and the commit, and links to it`() {
+        val ship = shipOf("acme/api", 12)
         assertEquals(
-            "Stream s1\n\nLets heads-down mode merge and deploy the PR's current commit without asking.",
-            safeToShipQuestion(stream("s1")),
+            "Mark acme/api#12 safe to ship at abc1234?\n\nLets heads-down mode merge and deploy this commit without asking.",
+            safeToShipQuestion(ship, "abc1234def"),
         )
+        assertEquals("https://github.com/acme/api/pull/12/commits/abc1234def", prCommitUrl(ship, "abc1234def"))
+        assertNull(prCommitUrl(ship, "../../evil"))
+        assertNull(prCommitUrl(ship, ""))
     }
 }

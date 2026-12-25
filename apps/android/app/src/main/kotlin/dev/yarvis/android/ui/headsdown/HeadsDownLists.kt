@@ -20,10 +20,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -116,24 +112,30 @@ private fun ShipStages(ship: WorkStreamShip) {
 
 @Composable
 private fun SafeToShipRow(stream: WorkStream, enabled: Boolean, viewModel: HeadsDownViewModel) {
-    var confirming by remember { mutableStateOf(false) }
     val safe = stream.ship?.safeToShip
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (safe != null) {
             Chip("Safe to ship at ${safe.headSha.take(7)}", Emerald)
-            TextButton(enabled = enabled, onClick = { viewModel.setSafeToShip(stream, false) }) { Text("Unmark") }
+            TextButton(enabled = enabled, onClick = { viewModel.unmarkSafe(stream) }) { Text("Unmark") }
         } else {
-            TextButton(enabled = enabled, onClick = { confirming = true }) { Text("Mark safe to ship") }
+            TextButton(enabled = enabled, onClick = { viewModel.askToMarkSafe(stream) }) { Text("Mark safe to ship") }
         }
     }
-    if (confirming) {
-        ConfirmDialog(
-            safeToShipQuestion(stream),
-            "Mark safe to ship",
-            onConfirm = { viewModel.setSafeToShip(stream, true) },
-            onDismiss = { confirming = false },
-        )
-    }
+}
+
+/** Asks before marking the PR safe to ship, naming the commit the mark is for. */
+@Composable
+internal fun SafeToShipDialog(head: HeadToMark, viewModel: HeadsDownViewModel) {
+    val context = LocalContext.current
+    ConfirmDialog(
+        safeToShipQuestion(head.ship, head.sha),
+        "Mark safe to ship",
+        onConfirm = { viewModel.markSafe(head) },
+        onDismiss = viewModel::dropHeadToMark,
+        // It opens after a read, so a tap already on its way mustn't confirm it.
+        armed = rememberArmed(head, MERGE_ARMING_MS),
+        link = prCommitUrl(head.ship, head.sha)?.let { DialogLink("View commit ${head.sha.take(7)}") { openUrl(context, it) } },
+    )
 }
 
 /** A PR or ticket opens in the browser, and a workspace on its tab. The rest are only named. */

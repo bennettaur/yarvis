@@ -388,10 +388,17 @@ class YarvisClient(
         rest.patch("$SIDECAR/work-streams/${encode(id)}", buildJsonObject { put("paused", paused) }, JsonObject.serializer())
     }
 
-    override suspend fun setSafeToShip(id: String, safe: Boolean) {
-        val path = "$SIDECAR/work-streams/${encode(id)}/safe-to-ship"
-        withFreshAuth { if (safe) rest.postEmpty(path) else rest.delete(path) }
+    override suspend fun safeToShipHead(id: String): String = rest.get(safeToShipPath(id), SafeToShip.serializer()).headSha
+
+    override suspend fun markSafeToShip(id: String, headSha: String) {
+        withFreshAuth { rest.post(safeToShipPath(id), SafeToShip(headSha), SafeToShip.serializer(), Unit.serializer()) }
     }
+
+    override suspend fun unmarkSafeToShip(id: String) {
+        withFreshAuth { rest.delete(safeToShipPath(id)) }
+    }
+
+    private fun safeToShipPath(id: String) = "$SIDECAR/work-streams/${encode(id)}/safe-to-ship"
 
     override suspend fun headsDownPasses(): List<HeadsDownPass> =
         rest.get("$HEADS_DOWN/passes", ListSerializer(HeadsDownPass.serializer()))

@@ -44,8 +44,12 @@ interface HeadsDownApi {
     suspend fun setWorkStreamStatus(id: String, status: String)
     suspend fun setWorkStreamPaused(id: String, paused: Boolean)
 
-    /** Marks a ship stream's PR safe to ship at the head commit GitHub shows now, or takes that back. */
-    suspend fun setSafeToShip(id: String, safe: Boolean)
+    /** The head commit GitHub shows for a ship stream's PR now, to show before marking it. */
+    suspend fun safeToShipHead(id: String): String
+
+    /** Marks a ship stream's PR safe to ship at [headSha]. The server refuses it when the PR has a newer commit. */
+    suspend fun markSafeToShip(id: String, headSha: String)
+    suspend fun unmarkSafeToShip(id: String)
 
     suspend fun headsDownPasses(): List<HeadsDownPass>
     suspend fun headsDownPassMessages(passId: String): List<PassMessage>
@@ -226,6 +230,9 @@ data class SafeToShip(val headSha: String)
 
 @Serializable
 data class WorkStreamShip(
+    val repo: String,
+    val number: Int,
+    val url: String,
     val stage: String,
     val stages: Map<String, ShipStageResult> = emptyMap(),
     val monitorUntil: String? = null,

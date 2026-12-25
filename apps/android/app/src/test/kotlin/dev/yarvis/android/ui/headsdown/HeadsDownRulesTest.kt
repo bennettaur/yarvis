@@ -19,7 +19,6 @@ import dev.yarvis.android.api.ShipReviewGate
 import dev.yarvis.android.api.ShipStageResult
 import dev.yarvis.android.api.WorkStreamLink
 import dev.yarvis.android.api.WorkStreamLinkRef
-import dev.yarvis.android.api.WorkStreamShip
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZonedDateTime
@@ -164,7 +163,7 @@ class HeadsDownRulesTest {
 
     @Test
     fun `a ship stream shows where each stage stands`() {
-        val ship = WorkStreamShip(
+        val ship = shipOf("acme/api", 12).copy(
             stage = "monitor_production",
             stages = mapOf("ci" to ShipStageResult("done"), "staging_test" to ShipStageResult("skipped"), "deploy" to ShipStageResult("failed")),
             monitorUntil = "14:00",

@@ -18,6 +18,7 @@ import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.api.ReviewStream
 import dev.yarvis.android.api.UnauthorizedException
 import dev.yarvis.android.api.WorkStream
+import dev.yarvis.android.api.WorkStreamShip
 import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.data.AttentionRepository
 import java.time.LocalTime
@@ -81,9 +82,14 @@ data class HeadsDownPage(
     val drafts: Map<String, String> = emptyMap(),
     /** The stop time picked for the next start. */
     val startStopTime: LocalTime? = null,
+    /** The commit the user is being asked to mark safe to ship. */
+    val headToMark: HeadToMark? = null,
     /** The Add routine form while it is open. */
     val routineForm: RoutineForm? = null,
 )
+
+/** [stream]'s PR's head commit, read when the user asked to mark it safe to ship. */
+data class HeadToMark(val stream: WorkStream, val ship: WorkStreamShip, val sha: String)
 
 /** Names one control on the page, so its spinner, error and typed text stay its own. */
 object ActionKey {
@@ -335,8 +341,24 @@ class HeadsDownViewModel(
     fun setStreamStatus(stream: WorkStream, status: String) =
         act(ActionKey.stream(stream.id)) { api.setWorkStreamStatus(stream.id, status) }
 
-    fun setSafeToShip(stream: WorkStream, safe: Boolean) =
-        act(ActionKey.stream(stream.id)) { api.setSafeToShip(stream.id, safe) }
+    /** Reads the PR's head commit, then asks the user about that commit. */
+    fun askToMarkSafe(stream: WorkStream) {
+        val ship = stream.ship ?: return
+        act(ActionKey.stream(stream.id)) {
+            val sha = api.safeToShipHead(stream.id)
+            _state.update { it.copy(headToMark = HeadToMark(stream, ship, sha)) }
+        }
+    }
+
+    fun dropHeadToMark() = _state.update { it.copy(headToMark = null) }
+
+    /** Marks the commit the user was shown. A refusal shows on the card, and the next press reads the head afresh. */
+    fun markSafe(head: HeadToMark) {
+        dropHeadToMark()
+        act(ActionKey.stream(head.stream.id)) { api.markSafeToShip(head.stream.id, head.sha) }
+    }
+
+    fun unmarkSafe(stream: WorkStream) = act(ActionKey.stream(stream.id)) { api.unmarkSafeToShip(stream.id) }
 
     /** Sends what is typed under [key]: a message for the run, or a comment on [stream]. */
     fun send(key: String, stream: WorkStream? = null) {
