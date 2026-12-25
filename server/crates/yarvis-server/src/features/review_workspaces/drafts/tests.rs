@@ -80,6 +80,30 @@ fn drafts_a_problem_several_sections_reported_once() {
 }
 
 #[test]
+fn posts_a_findings_fix_under_what_goes_wrong_and_drafts_nothing_for_one_with_no_line() {
+    let mut fixed = finding("Leak", 10);
+    fixed["fix"] = json!("Close it.\nAsk @team.");
+    let mut unplaced = finding("Unplaced", 0);
+    unplaced["noLine"] = json!(true);
+    unplaced.as_object_mut().unwrap().remove("line");
+    let mut concern = finding("Slow start", 4);
+    concern["fix"] = json!("Load it later.");
+    let made = verification_drafts(&report(json!({
+        "bugs": check_with(vec![fixed, unplaced]),
+        "risk": { "concerns": [concern] },
+    })));
+    let bodies: Vec<&str> = made.iter().map(|d| d.body.as_str()).collect();
+    assert_eq!(
+        bodies,
+        [
+            "**Slow start** (verification report: Risk, medium)\n\n> Why Slow start matters",
+            "**Leak** (verification report: Bugs, medium)\n\n> Why Leak matters\n> \n\
+             > Suggested fix: Close it.\n> Ask @\u{200b}team.",
+        ]
+    );
+}
+
+#[test]
 fn keys_a_draft_without_its_line_so_it_survives_the_line_moving() {
     let before = verification_drafts(&report(
         json!({ "tests": check_with(vec![finding("Leak", 10)]) }),
@@ -206,4 +230,39 @@ fn puts_drafts_outside_the_diff_in_the_review_body_with_their_path_made_inert() 
         body,
         "Overall fine\n\n---\n\n**`evil??@\u{200b}team/approve.ts`, line 9**\n\nbody b"
     );
+}
+
+#[test]
+fn knows_a_draft_that_moved_or_was_reworded_from_the_one_shown() {
+    let current = row(Uuid::nil(), "src/a.ts", 3, None);
+    let shown = ShownDraft::of(&current);
+    assert_eq!(shown, ShownDraft::of(&current));
+
+    let mut reworded = current.clone();
+    reworded.body = "other".into();
+    let mut pushed = current;
+    pushed.head_sha = "b".repeat(40);
+    for changed in [
+        reworded,
+        pushed,
+        row(Uuid::nil(), "src/a.ts", 3, Some("mine")),
+        row(Uuid::nil(), "src/a.ts", 4, None),
+        row(Uuid::nil(), "src/b.ts", 3, None),
+        row(Uuid::from_u128(1), "src/a.ts", 3, None),
+    ] {
+        assert_ne!(shown, ShownDraft::of(&changed));
+    }
+}
+
+#[test]
+fn posts_only_the_accepted_drafts_shown_in_any_order() {
+    let a = row(Uuid::from_u128(1), "src/a.ts", 3, None);
+    let b = row(Uuid::from_u128(2), "src/b.ts", 9, Some("mine"));
+    let shown = [ShownDraft::of(&b), ShownDraft::of(&a)];
+    assert!(posts_as_shown(&shown, &[a.clone(), b.clone()]));
+    assert!(!posts_as_shown(&shown, std::slice::from_ref(&a)));
+    assert!(!posts_as_shown(&shown[..1], &[a.clone(), b.clone()]));
+    let mut reworded = a;
+    reworded.body = "other".into();
+    assert!(!posts_as_shown(&shown, &[reworded, b]));
 }

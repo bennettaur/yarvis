@@ -7,7 +7,7 @@ use yarvis_server::features::heads_down::attention::{
 };
 use yarvis_server::features::heads_down::policy::AnnouncedMerges;
 use yarvis_server::features::heads_down::service::{
-    answered_since, last_user_activity_at, unspent_approvals,
+    last_user_activity_at, undelivered_replies, unspent_approvals,
 };
 
 use super::*;
@@ -123,8 +123,8 @@ async fn an_approval_of_an_older_definition_is_retired_once_the_call_comes_up_ag
         hooks.request("ask", tool, args.clone()).await;
         assert!(!approved(&api, "ask").await);
         assert_eq!(unspent().await, 0);
-        let answers = answered_since(api.db(), since).await.unwrap();
-        assert!(answers.iter().all(|q| q.used_at.is_some()));
+        let replies = undelivered_replies(api.db(), since).await.unwrap();
+        assert!(replies.iter().all(|q| q.used_at.is_some()));
         // The user was still here to give it.
         assert!(last_user_activity_at(api.db(), &run).await.unwrap() > since);
 

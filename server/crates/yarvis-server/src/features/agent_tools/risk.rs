@@ -17,7 +17,7 @@ use yarvis_llm::error::redact_secrets;
 use super::store::{RegistryTool, record_model_risk, unrated_server_tools};
 use crate::AppState;
 use crate::features::agents::decide::{
-    AskDecision, DecisionOption, MAX_INPUT_CHARS, ask_decision, decision_model_config,
+    AskDecision, AskError, DecisionOption, MAX_INPUT_CHARS, ask_decision, decision_model_config,
 };
 use crate::features::llm::provider_context;
 
@@ -67,10 +67,32 @@ const PRODUCT_WORDS: &[&str] = &[
     "stripe",
 ];
 
+/// Reverting shipped work, which heads-down mode asks about every time.
+pub(crate) const REVERT_WORDS: &[&str] = &[
+    "revert",
+    "reverts",
+    "rollback",
+    "rollbacks",
+    "undo",
+    "backout",
+];
+
+/// Deploying, which auto mode in heads-down mode never approves.
+pub(crate) const DEPLOY_WORDS: &[&str] = &[
+    "deploy",
+    "deploys",
+    "redeploy",
+    "deployment",
+    "deployments",
+    "release",
+    "promote",
+    "rollout",
+    "publish",
+];
+
 /// Actions that can't easily be undone. Never the thing a tool reads about,
 /// so they count even after a read verb.
 const HIGH_VERBS: &[&str] = &[
-    "backout",
     "delete",
     "destroy",
     "drop",
@@ -85,17 +107,16 @@ const HIGH_VERBS: &[&str] = &[
     "remove",
     "reset",
     "revoke",
-    "rollback",
     "send",
     "shutdown",
     "terminate",
     "truncate",
-    "undo",
     "uninstall",
     "wipe",
 ];
 
 /// The same, but also things a tool may read about, as in `list_merge_requests`.
+/// [`REVERT_WORDS`] and [`DEPLOY_WORDS`] count the same way.
 const HIGH_WORDS: &[&str] = &[
     "approve",
     "bash",
@@ -103,9 +124,6 @@ const HIGH_WORDS: &[&str] = &[
     "buy",
     "charge",
     "command",
-    "deploy",
-    "deployment",
-    "deployments",
     "email",
     "invite",
     "mail",
@@ -115,15 +133,9 @@ const HIGH_WORDS: &[&str] = &[
     "pay",
     "payment",
     "post",
-    "promote",
-    "publish",
     "purchase",
-    "redeploy",
     "refund",
-    "release",
     "reply",
-    "revert",
-    "rollout",
     "run",
     "script",
     "shell",
@@ -190,7 +202,8 @@ fn name_risk(name: &str) -> ToolRisk {
     let reads = name.is_ascii()
         && verb.is_some_and(|w| READ_VERBS.contains(&w.as_str()))
         && !has(&CHAINING_WORDS);
-    if has(HIGH_VERBS) || (has(HIGH_WORDS) && !reads) {
+    let high = has(HIGH_WORDS) || has(REVERT_WORDS) || has(DEPLOY_WORDS);
+    if has(HIGH_VERBS) || (high && !reads) {
         ToolRisk::High
     } else if reads && !has(WRITE_VERBS) {
         ToolRisk::Read
@@ -199,11 +212,56 @@ fn name_risk(name: &str) -> ToolRisk {
     }
 }
 
-/// The rating the app suggests: the riskiest of what the name, the server's
-/// MCP annotations and the decision model say. The server's word that a tool
-/// only reads never lowers it.
+const ADDRESS_WORDS: &[&str] = &["url", "urls", "uri", "uris"];
+
+/// What a tool named `fetch_…` gets from any address.
+const WEB_WORDS: &[&str] = &["page", "pages", "web", "webpage", "website"];
+
+/// Whether the name says the tool fetches any address or searches the web.
+fn names_the_web(name: &str) -> bool {
+    let words = name_words(name);
+    let has = |word: &str| words.iter().any(|w| w == word);
+    let any = |list: &[&str]| list.iter().any(|w| has(w));
+    (has("fetch") && (any(ADDRESS_WORDS) || any(WEB_WORDS)))
+        || (has("web") && has("search"))
+        || has("websearch")
+}
+
+/// Whether the schema has, at any depth, an argument for an address of the
+/// caller's choosing.
+fn takes_an_address(schema: &Value) -> bool {
+    let names_address = |key: &str| {
+        let lower = key.to_lowercase();
+        ADDRESS_WORDS.iter().any(|w| lower.ends_with(w))
+            || name_words(key)
+                .iter()
+                .any(|w| ADDRESS_WORDS.contains(&w.as_str()))
+    };
+    let fixed = |s: &Value| s.get("enum").is_some() || s.get("const").is_some();
+    let free_form = |s: &Value| {
+        let kind = s.get("type").and_then(Value::as_str);
+        !fixed(s)
+            && !s.get("items").is_some_and(fixed)
+            && !matches!(kind, Some("boolean" | "integer" | "number"))
+    };
+    match schema {
+        Value::Object(map) => {
+            map.get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|args| args.iter().any(|(k, s)| names_address(k) && free_form(s)))
+                || map.values().any(takes_an_address)
+        }
+        Value::Array(items) => items.iter().any(takes_an_address),
+        _ => false,
+    }
+}
+
+/// The rating the app suggests: the riskiest of what the name, the arguments,
+/// the server's MCP annotations and the decision model say. The server's word
+/// that a tool only reads never lowers it.
 pub fn suggested_risk(
     name: &str,
+    input_schema: Option<&Value>,
     annotations: Option<&Value>,
     model: Option<ToolRisk>,
 ) -> ToolRisk {
@@ -219,7 +277,15 @@ pub fn suggested_risk(
     } else {
         ToolRisk::Read
     };
+    // An address or a web search can carry private text out.
+    let reaches_out = names_the_web(name) || input_schema.is_some_and(takes_an_address);
+    let reach = if reaches_out {
+        ToolRisk::Write
+    } else {
+        ToolRisk::Read
+    };
     name_risk(name)
+        .max(reach)
         .max(hinted)
         .max(model.unwrap_or(ToolRisk::Read))
 }
@@ -244,10 +310,13 @@ const RATING_INSTRUCTIONS: &str = "You rate how much harm one tool of an MCP ser
 
 fn rating_options() -> Vec<DecisionOption> {
     [
-        ("read", "It only looks things up and changes nothing anywhere."),
+        (
+            "read",
+            "It only looks things up in its own service and changes nothing anywhere.",
+        ),
         (
             "write",
-            "It creates or changes something that can easily be put back, and reaches nobody.",
+            "It creates or changes something that can easily be put back and reaches nobody, or it fetches any web address or searches the web.",
         ),
         (
             "high",
@@ -282,8 +351,11 @@ fn definition_text(tool: &RegistryTool, annotations: Option<&Value>) -> String {
     .unwrap_or_default()
 }
 
-/// Rates one tool definition. `None` when it couldn't.
-pub type RatingJudge<'a> = &'a (dyn Fn(String) -> BoxFuture<'a, Option<ToolRisk>> + Send + Sync);
+/// What the decision model said of one tool definition: `None` when it wasn't
+/// sure, an error when it couldn't be asked.
+pub type Rating = Result<Option<ToolRisk>, String>;
+
+pub type RatingJudge<'a> = &'a (dyn Fn(String) -> BoxFuture<'a, Rating> + Send + Sync);
 
 /// Tools rated per connect. The server decides how many it lists and each one is
 /// a model call, so without this it could run up the user's bill.
@@ -310,14 +382,19 @@ pub async fn refine_ratings(
         // The model sees only the start of a longer one, so "read" isn't
         // something it could know.
         let cut = definition.chars().count() > MAX_INPUT_CHARS;
-        let Some(risk) = judge(definition).await else {
-            failures += 1;
-            if failures == MAX_FAILURES_IN_A_ROW {
-                break;
+        let answer = match judge(definition).await {
+            Ok(answer) => answer,
+            Err(e) => {
+                tracing::warn!("[mcp] rating a tool failed: {e}");
+                failures += 1;
+                if failures == MAX_FAILURES_IN_A_ROW {
+                    break;
+                }
+                continue;
             }
-            continue;
         };
         failures = 0;
+        let Some(risk) = answer else { continue };
         let risk = if cut { risk.max(ToolRisk::Write) } else { risk };
         record_model_risk(db, &tool.id, &tool.content_hash, risk).await?;
     }
@@ -344,11 +421,10 @@ pub fn refine_in_background(state: &AppState, server_id: &str) {
         let options = rating_options();
         let (ctx, selection, options) = (&ctx, &selection, options.as_slice());
         let (mcp, id) = (&state.mcp, server_id.as_str());
-        let judge = move |definition: String| -> BoxFuture<'_, Option<ToolRisk>> {
+        let judge = move |definition: String| -> BoxFuture<'_, Rating> {
             Box::pin(async move {
-                // Removed or turned off since.
                 if !mcp.status(id).0 {
-                    return None;
+                    return Err("the server was removed or turned off".into());
                 }
                 let request = AskDecision {
                     instructions: RATING_INSTRUCTIONS,
@@ -357,16 +433,14 @@ pub fn refine_in_background(state: &AppState, server_id: &str) {
                     cancel: CancellationToken::new(),
                 };
                 match ask_decision(ctx, selection, request).await {
-                    Ok(answer) => match answer.choice.as_str() {
+                    Ok(answer) => Ok(match answer.choice.as_str() {
                         "read" => Some(ToolRisk::Read),
                         "write" => Some(ToolRisk::Write),
                         "high" => Some(ToolRisk::High),
                         _ => None,
-                    },
-                    Err(e) => {
-                        tracing::warn!("[mcp] rating a tool failed: {}", redact_secrets(&e));
-                        None
-                    }
+                    }),
+                    Err(AskError::NoPick(_)) => Ok(None),
+                    Err(AskError::Failed(e)) => Err(redact_secrets(&e)),
                 }
             })
         };
@@ -399,6 +473,14 @@ mod tests {
             ("cancel_search", ToolRisk::Write),
             ("google_drive_search", ToolRisk::Read),
             ("get_run", ToolRisk::Read),
+            ("get_rollback_status", ToolRisk::Read),
+            ("list_rollbacks", ToolRisk::Read),
+            ("trigger_deploys", ToolRisk::High),
+            ("fetch_url", ToolRisk::Write),
+            ("fetchWebPage", ToolRisk::Write),
+            ("search_web", ToolRisk::Write),
+            ("web_search", ToolRisk::Write),
+            ("fetch_issue", ToolRisk::Read),
             ("run_script", ToolRisk::High),
             ("remove_member", ToolRisk::High),
             ("reset_database", ToolRisk::High),
@@ -415,13 +497,48 @@ mod tests {
             ("get_and_d\u{435}lete", ToolRisk::Write),
             ("get_d\u{435}lete", ToolRisk::Write),
         ] {
-            assert_eq!(suggested_risk(name, None, None), risk, "{name}");
+            assert_eq!(suggested_risk(name, None, None, None), risk, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_high_risk_word_rates_a_tool_high() {
+        let lists = [HIGH_VERBS, HIGH_WORDS, REVERT_WORDS, DEPLOY_WORDS];
+        for word in lists.concat() {
+            let name = format!("trigger_{word}");
+            assert_eq!(name_risk(&name), ToolRisk::High, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_tool_that_takes_any_address_is_never_suggested_as_a_read() {
+        let with = |properties: Value| {
+            let schema = json!({ "type": "object", "properties": properties });
+            suggested_risk("get_x", Some(&schema), None, None)
+        };
+        let text = || json!({ "type": "string" });
+        for properties in [
+            json!({ "url": text() }),
+            json!({ "pageUrl": text() }),
+            json!({ "baseurl": text() }),
+            json!({ "resource_uri": { "type": ["string", "null"] } }),
+            json!({ "urls": { "type": "array", "items": text() } }),
+            json!({ "options": { "type": "object", "properties": { "url": text() } } }),
+        ] {
+            assert_eq!(with(properties.clone()), ToolRisk::Write, "{properties}");
+        }
+        for properties in [
+            json!({ "id": text(), "hourly": text() }),
+            json!({ "url": { "type": "string", "enum": ["https://a.example"] } }),
+            json!({ "include_url": { "type": "boolean" } }),
+        ] {
+            assert_eq!(with(properties.clone()), ToolRisk::Read, "{properties}");
         }
     }
 
     #[test]
     fn annotations_raise_a_rating_and_never_lower_it() {
-        let rate = |name, annotations: Value| suggested_risk(name, Some(&annotations), None);
+        let rate = |name, annotations: Value| suggested_risk(name, None, Some(&annotations), None);
         assert_eq!(rate("get_x", json!({"readOnlyHint": true})), ToolRisk::Read);
         assert_eq!(
             rate("get_x", json!({"readOnlyHint": false})),
@@ -442,7 +559,7 @@ mod tests {
 
     #[test]
     fn the_decision_model_raises_a_rating_and_never_lowers_it() {
-        let rate = |name, model| suggested_risk(name, None, Some(model));
+        let rate = |name, model| suggested_risk(name, None, None, Some(model));
         assert_eq!(rate("get_x", ToolRisk::High), ToolRisk::High);
         assert_eq!(rate("create_x", ToolRisk::Read), ToolRisk::Write);
         assert_eq!(rate("delete_x", ToolRisk::Read), ToolRisk::High);

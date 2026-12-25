@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { getPass, type HeadsDownPass, type PassMessage } from "../../lib/headsDown";
+import { useThrottledText } from "../../lib/useThrottledText";
 import { useWorkspaceNames, type WorkspaceNames } from "../../lib/workspaceMentions";
 import Markdown from "../Markdown";
 import TurnActivity from "../TurnActivity";
@@ -149,6 +150,9 @@ function LatestThought({ text, isThinking }: { text: string; isThinking: boolean
   );
 }
 
+/** Memoized so the card's other updates don't parse the reply again. */
+const LiveReply = memo(Markdown);
+
 /** The pass in flight: its calls, its latest thought and what it has written so far. */
 export function LivePassCard({
   live,
@@ -157,6 +161,7 @@ export function LivePassCard({
   live: LivePass;
   workspaceNames: WorkspaceNames;
 }) {
+  const text = useThrottledText(live.text);
   return (
     <div className="rounded-lg border border-indigo-500/40 bg-indigo-500/5 p-3">
       <div className="mb-2 flex items-center gap-2 text-xs font-medium text-indigo-300">
@@ -175,10 +180,10 @@ export function LivePassCard({
       )}
       {live.thought && <LatestThought text={live.thought} isThinking={live.isThinking} />}
       <TurnActivity activity={live.activity} running />
-      {live.text && (
-        <Markdown className="text-sm text-zinc-200" workspaceNames={workspaceNames}>
-          {live.text}
-        </Markdown>
+      {text && (
+        <LiveReply className="text-sm text-zinc-200" workspaceNames={workspaceNames}>
+          {text}
+        </LiveReply>
       )}
     </div>
   );

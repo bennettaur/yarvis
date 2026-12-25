@@ -41,7 +41,8 @@ use super::service::{
 };
 use crate::AppState;
 use crate::features::agent_tools::risk::{
-    self, CHAINING_WORDS, READ_VERBS, ToolRisk, effective_risk, runs_by_rating,
+    self, CHAINING_WORDS, DEPLOY_WORDS, READ_VERBS, REVERT_WORDS, ToolRisk, effective_risk,
+    runs_by_rating,
 };
 use crate::features::agent_tools::store::{ManagedTool, get_managed_tool};
 use crate::features::agents::find_specialist;
@@ -147,8 +148,9 @@ fn string_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 /// name any PR. The review-scout specialist only reads, so it runs without
 /// asking unless the user's own definition of it grants tools that act
 /// unattended. Preparing a review clones and verifies a PR without running
-/// its code, only in a repo the user registered and within their verification
-/// budget, and at most [`MAX_PREPS_PER_PASS`] per pass: anything past that asks.
+/// its code, only in a repo the user registered and within any verification
+/// budget they set, and at most [`MAX_PREPS_PER_PASS`] per pass: anything past
+/// that asks.
 async fn is_review_prep_call(
     state: &AppState,
     db: &PgPool,
@@ -644,27 +646,6 @@ fn session_text(tool: &str, args: &Value) -> Option<Option<String>> {
     }
 }
 
-const REVERT_WORDS: [&str; 6] = [
-    "revert",
-    "reverts",
-    "rollback",
-    "rollbacks",
-    "undo",
-    "backout",
-];
-
-const DEPLOY_WORDS: [&str; 9] = [
-    "deploy",
-    "deploys",
-    "redeploy",
-    "deployment",
-    "deployments",
-    "release",
-    "promote",
-    "rollout",
-    "publish",
-];
-
 /// The words in the name of an MCP tool given by its id.
 fn name_words(tool: &str) -> Vec<String> {
     risk::name_words(tool_name(tool))
@@ -688,12 +669,12 @@ fn names_action(tool: &str, action_words: &[&str]) -> bool {
 
 /// An MCP tool named like a revert or rollback that isn't only reading about one.
 fn is_revert_tool(tool: &str) -> bool {
-    names_action(tool, &REVERT_WORDS)
+    names_action(tool, REVERT_WORDS)
 }
 
 /// An MCP tool named like a deploy or release that isn't only reading about one.
 fn is_deploy_tool(tool: &str) -> bool {
-    names_action(tool, &DEPLOY_WORDS)
+    names_action(tool, DEPLOY_WORDS)
 }
 
 static REVERT_VERB: LazyLock<Regex> = LazyLock::new(|| {
@@ -755,8 +736,8 @@ fn is_revert_call(tool: &str, args: &Value) -> bool {
 /// A call that reverts shipped work or deploys: an MCP revert or rollback
 /// tool, or telling a workspace's session to revert, roll back or deploy.
 /// These wait for the user every time, even on a workspace the loop may steer
-/// or with a tool allowed for heads-down mode. An MCP deploy tool the user
-/// allowed for heads-down mode isn't one: allowing it was their go-ahead.
+/// or with a tool allowed for heads-down mode. An MCP deploy tool isn't one: its
+/// high rating makes it ask, until the user rates it a write and allows it.
 pub fn reverts_or_deploys(tool: &str, args: &Value) -> bool {
     match session_text(tool, args) {
         Some(told) => is_revert_or_deploy_instruction(told.as_deref()),

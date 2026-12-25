@@ -12,6 +12,7 @@ ALTER TABLE agent_tools
 
 ALTER TABLE dropped_agent_tools
     ADD COLUMN annotations jsonb,
+    ADD COLUMN risk_model tool_risk,
     ADD COLUMN risk_confirmed tool_risk;
 
 -- MCP servers the user trusts, as they were reached when the user said so.

@@ -210,8 +210,14 @@ pub(crate) fn parse_policy(raw: &str) -> ToolPolicy {
 impl From<Row> for RegistryTool {
     fn from(row: Row) -> Self {
         let source = parse_source(&row.source);
-        let suggested_risk = (source == ToolSource::Mcp)
-            .then(|| suggested_risk(&row.name, row.annotations.as_ref(), row.risk_model));
+        let suggested_risk = (source == ToolSource::Mcp).then(|| {
+            suggested_risk(
+                &row.name,
+                row.input_schema.as_ref(),
+                row.annotations.as_ref(),
+                row.risk_model,
+            )
+        });
         Self {
             id: row.id,
             source,
@@ -389,9 +395,10 @@ pub async fn sync_tool_set(
             sqlx::query(
                 "INSERT INTO agent_tools \
                  (id, source, server_id, name, description, input_schema, policy, content_hash, embedding, \
-                  approval, unattended, reset_chat, reset_heads_down, annotations, risk_confirmed) \
+                  approval, unattended, reset_chat, reset_heads_down, annotations, risk_model, \
+                  risk_confirmed) \
                  VALUES ($1, $2::tool_source, $3, $4, $5, $6, $7::tool_policy, $8, $9::vector, \
-                  $10::tool_approval, $11, $12, $13, $14, $15)",
+                  $10::tool_approval, $11, $12, $13, $14, $15, $16)",
             )
             .bind(&d.id)
             .bind(d.source.as_str())
@@ -407,6 +414,7 @@ pub async fn sync_tool_set(
             .bind(settings.reset_chat)
             .bind(settings.reset_heads_down)
             .bind(recorded_annotations(d))
+            .bind(settings.model_risk)
             .bind(settings.confirmed_risk)
             .execute(&mut *tx)
             .await?;
@@ -437,17 +445,19 @@ pub async fn sync_tool_set(
             "WITH dropped AS (DELETE FROM agent_tools WHERE id = ANY($1) RETURNING *) \
              INSERT INTO dropped_agent_tools \
              (tool_id, server_id, name, description, input_schema, policy, approval, unattended, \
-              reset_chat, reset_heads_down, annotations, risk_confirmed) \
+              reset_chat, reset_heads_down, annotations, risk_model, risk_confirmed) \
              SELECT id, server_id, name, description, input_schema, policy, approval, unattended, \
-              reset_chat, reset_heads_down, annotations, risk_confirmed FROM dropped \
+              reset_chat, reset_heads_down, annotations, risk_model, risk_confirmed FROM dropped \
              WHERE source = 'mcp' AND (approval = 'auto' OR unattended OR reset_chat \
-              OR reset_heads_down OR risk_confirmed IS NOT NULL OR policy <> $2::tool_policy) \
+              OR reset_heads_down OR risk_model IS NOT NULL OR risk_confirmed IS NOT NULL \
+              OR policy <> $2::tool_policy) \
              ON CONFLICT (tool_id) DO UPDATE SET server_id = EXCLUDED.server_id, \
               name = EXCLUDED.name, description = EXCLUDED.description, \
               input_schema = EXCLUDED.input_schema, policy = EXCLUDED.policy, \
               approval = EXCLUDED.approval, unattended = EXCLUDED.unattended, \
               reset_chat = EXCLUDED.reset_chat, reset_heads_down = EXCLUDED.reset_heads_down, \
-              annotations = EXCLUDED.annotations, risk_confirmed = EXCLUDED.risk_confirmed",
+              annotations = EXCLUDED.annotations, risk_model = EXCLUDED.risk_model, \
+              risk_confirmed = EXCLUDED.risk_confirmed",
         )
         .bind(&to_delete)
         .bind(policy_str(scope.default_policy))
@@ -467,6 +477,7 @@ struct StartingSettings {
     unattended: bool,
     reset_chat: bool,
     reset_heads_down: bool,
+    model_risk: Option<ToolRisk>,
     confirmed_risk: Option<ToolRisk>,
 }
 
@@ -481,11 +492,12 @@ struct Dropped {
     reset_chat: bool,
     reset_heads_down: bool,
     annotations: Option<Value>,
+    risk_model: Option<ToolRisk>,
     risk_confirmed: Option<ToolRisk>,
 }
 
 /// Returns the settings `d` starts with, using up any kept from before its
-/// server dropped it. Consent and the rating come back only with the same
+/// server dropped it. Consent and the ratings come back only with the same
 /// definition; otherwise they count as reset, like a change to a listed tool.
 async fn take_starting_settings(
     tx: &mut sqlx::PgConnection,
@@ -495,7 +507,7 @@ async fn take_starting_settings(
         "DELETE FROM dropped_agent_tools WHERE tool_id = $1 \
          RETURNING name, description, input_schema, policy::text AS policy, \
          approval::text AS approval, unattended, reset_chat, reset_heads_down, \
-         annotations, risk_confirmed",
+         annotations, risk_model, risk_confirmed",
     )
     .bind(&d.id)
     .fetch_optional(tx)
@@ -507,6 +519,7 @@ async fn take_starting_settings(
             unattended: false,
             reset_chat: false,
             reset_heads_down: false,
+            model_risk: None,
             confirmed_risk: None,
         });
     };
@@ -528,7 +541,8 @@ async fn take_starting_settings(
         unattended: dropped.unattended && unchanged,
         reset_chat: dropped.reset_chat || (auto && !unchanged),
         reset_heads_down: dropped.reset_heads_down || (dropped.unattended && !unchanged),
-        // Nor one confirmed before the hints it comes back with were recorded.
+        model_risk: dropped.risk_model.filter(|_| unchanged),
+        // Not one confirmed before the hints it comes back with were recorded.
         confirmed_risk: dropped
             .risk_confirmed
             .filter(|_| unchanged && (dropped.annotations.is_some() || d.annotations.is_none())),
@@ -766,43 +780,53 @@ pub async fn set_tools_risk(db: &PgPool, tools: &[RatedTool]) -> sqlx::Result<Co
         .map(|row| (row.id.clone(), row.into()))
         .collect();
     let mut outcome = ConsentOutcome::default();
+    let (mut confirmed, mut unlisted) = (HashMap::new(), HashMap::new());
     for RatedTool {
         seen,
         suggested_risk,
         risk,
     } in tools
     {
-        let id = seen.id.clone();
-        match listed.get(&id) {
+        let (outcome_ids, ratings) = match listed.get(&seen.id) {
             Some(tool)
                 if tool.content_hash == seen.content_hash
                     && tool.suggested_risk == Some(*suggested_risk) =>
             {
-                sqlx::query(
-                    "UPDATE agent_tools SET risk_confirmed = $2, updated_at = now() WHERE id = $1",
-                )
-                .bind(&id)
-                .bind(risk)
-                .execute(&mut *tx)
-                .await?;
-                outcome.updated.push(id);
+                (&mut outcome.updated, &mut confirmed)
             }
-            Some(_) => outcome.changed.push(id),
-            None => {
-                // A tool its server dropped meanwhile must not come back with a
-                // lower rating than this one.
-                sqlx::query(
-                    "UPDATE dropped_agent_tools SET risk_confirmed = $2 \
-                     WHERE tool_id = $1 AND risk_confirmed < $2",
-                )
-                .bind(&id)
-                .bind(risk)
-                .execute(&mut *tx)
-                .await?;
-                outcome.missing.push(id);
+            Some(_) => {
+                outcome.changed.push(seen.id.clone());
+                continue;
             }
-        }
+            None => (&mut outcome.missing, &mut unlisted),
+        };
+        outcome_ids.push(seen.id.clone());
+        // One named twice keeps the riskier rating.
+        let kept = ratings.entry(seen.id.clone()).or_insert(*risk);
+        *kept = (*kept).max(*risk);
     }
+    let (ids, risks): (Vec<String>, Vec<ToolRisk>) = confirmed.into_iter().unzip();
+    // The rows are still locked, so what was checked is what is written.
+    sqlx::query(
+        "UPDATE agent_tools AS t SET risk_confirmed = rated.risk, updated_at = now() \
+         FROM unnest($1::text[], $2::tool_risk[]) AS rated(id, risk) WHERE t.id = rated.id",
+    )
+    .bind(&ids)
+    .bind(&risks)
+    .execute(&mut *tx)
+    .await?;
+    let (ids, risks): (Vec<String>, Vec<ToolRisk>) = unlisted.into_iter().unzip();
+    // A tool its server dropped meanwhile must not come back with a lower
+    // rating than this one.
+    sqlx::query(
+        "UPDATE dropped_agent_tools AS t SET risk_confirmed = rated.risk \
+         FROM unnest($1::text[], $2::tool_risk[]) AS rated(id, risk) \
+         WHERE t.tool_id = rated.id AND t.risk_confirmed < rated.risk",
+    )
+    .bind(&ids)
+    .bind(&risks)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(outcome)
 }

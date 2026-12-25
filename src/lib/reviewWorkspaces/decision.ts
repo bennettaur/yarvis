@@ -223,6 +223,9 @@ interface DraftInput {
   pickedByDefault: boolean;
 }
 
+const withFix = (f: { detail: string; fix?: string }) =>
+  f.fix ? `${f.detail}\nSuggested fix: ${f.fix}` : f.detail;
+
 /**
  * Comments for a "request changes" review: unmet claims, outlier questions,
  * unfinished work, high and medium findings, risk concerns, and failing CI.
@@ -291,6 +294,7 @@ export function draftComments(
       if (g.severity === "low") continue;
       add({
         ...g,
+        detail: withFix(g),
         section: "claims",
         source: "Unfinished work",
         pickedByDefault: g.severity === "high",
@@ -301,6 +305,7 @@ export function draftComments(
         if (f.severity === "low") continue;
         add({
           ...f,
+          detail: withFix(f),
           section: key,
           source: CHECK_LABEL[key],
           pickedByDefault: f.severity === "high" && !FOLLOW_UP_CHECKS.has(key),
@@ -313,7 +318,7 @@ export function draftComments(
       const severity = c.severity ?? "medium";
       add({
         ...c,
-        detail: c.fix ? `${c.detail}\nSuggested fix: ${c.fix}` : c.detail,
+        detail: withFix(c),
         section: "risk",
         source: "Risk",
         severity,

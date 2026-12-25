@@ -93,6 +93,12 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ["App", "W"], description: "Close the tab" },
       { keys: ["Mod", "\\"], description: "Move the tab to the other side" },
       { keys: ["Alt", "J"], description: "Next changed file (⌥K for the previous one)" },
+      { keys: ["Alt", "N"], description: "Next finding or draft (⌥P for the previous one)" },
+      { keys: ["Alt", "A"], description: "Accept the draft, or agree with the finding" },
+      { keys: ["Alt", "X"], description: "Drop the draft, or reject the finding" },
+      { keys: ["Alt", "R"], description: "Reword the draft, or change the finding's rating" },
+      { keys: ["Alt", "V"], description: "Mark the file viewed and open the next one" },
+      { keys: ["Alt", "O"], description: "Open the Decision" },
     ],
   },
   {

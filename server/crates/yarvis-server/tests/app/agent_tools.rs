@@ -10,7 +10,7 @@ use yarvis_server::features::agent_tools::registry::{
     SyncCounts, always_on_names, builtin_descriptors, categories_for, name_for_builtin_id,
     sync_families,
 };
-use yarvis_server::features::agent_tools::risk::{ToolRisk, refine_ratings};
+use yarvis_server::features::agent_tools::risk::{Rating, ToolRisk, refine_ratings};
 use yarvis_server::features::agent_tools::store::{
     ConsentChange, ManagedTool, RatedTool, RegistryTool, SeenTool, SyncScope, ToolApproval,
     ToolDescriptor, ToolSettings, ToolSource, delete_server_tools, list_managed_tools,
@@ -337,11 +337,17 @@ mod mcp_consent {
             (tool.suggested_risk, tool.confirmed_risk)
         }
 
-        /// The decision model says this of every tool nobody has rated.
-        async fn model_says(&self, answer: Option<ToolRisk>) -> Vec<String> {
+        /// The decision model rates every tool nobody has rated as this.
+        async fn model_says(&self, risk: ToolRisk) -> Vec<String> {
+            self.model_answers(Ok(Some(risk))).await
+        }
+
+        /// Returns the definitions the decision model was asked about.
+        async fn model_answers(&self, answer: Rating) -> Vec<String> {
             let asked: Mutex<Vec<String>> = Mutex::default();
-            let judge = |definition: String| -> BoxFuture<'_, Option<ToolRisk>> {
+            let judge = |definition: String| -> BoxFuture<'_, Rating> {
                 asked.lock().unwrap().push(definition);
+                let answer = answer.clone();
                 Box::pin(async move { answer })
             };
             refine_ratings(self.api.db(), &self.id, &judge)
@@ -409,7 +415,7 @@ mod mcp_consent {
         let server = Server::new().await;
         server.lists(&[("get_a", "a")]).await;
         let seen = server.rated("get_a", ToolRisk::Read).await;
-        server.model_says(Some(ToolRisk::High)).await;
+        server.model_says(ToolRisk::High).await;
         let outcome = set_tools_risk(server.api.db(), &[seen]).await.unwrap();
         assert_eq!(outcome.changed, [server.tool_id("get_a")]);
         assert_eq!(server.risk("get_a").await, (Some(ToolRisk::High), None));
@@ -502,10 +508,10 @@ mod mcp_consent {
     async fn an_answer_about_a_definition_that_changed_meanwhile_is_dropped() {
         let server = Server::new().await;
         server.lists(&[("get_a", "a")]).await;
-        let judge = |_: String| -> BoxFuture<'_, Option<ToolRisk>> {
+        let judge = |_: String| -> BoxFuture<'_, Rating> {
             Box::pin(async {
                 server.lists(&[("get_a", "changed")]).await;
-                Some(ToolRisk::High)
+                Ok(Some(ToolRisk::High))
             })
         };
         refine_ratings(server.api.db(), &server.id, &judge)
@@ -526,9 +532,30 @@ mod mcp_consent {
                 ("get_d", "d"),
             ])
             .await;
-        assert_eq!(server.model_says(None).await.len(), 3);
-        server.model_says(Some(ToolRisk::Read)).await;
+        assert_eq!(server.model_answers(Err("down".into())).await.len(), 3);
+        server.model_says(ToolRisk::Read).await;
         assert_eq!(server.risk("get_a").await, (Some(ToolRisk::Write), None));
+        assert_eq!(server.risk("get_b").await, (Some(ToolRisk::Read), None));
+    }
+
+    #[tokio::test]
+    async fn an_unsure_answer_is_no_outage_and_leaves_the_tool_unrated() {
+        let server = Server::new().await;
+        let tools = ["get_a", "get_b", "get_c", "get_d", "get_e"].map(|name| (name, name));
+        server.lists(&tools).await;
+        assert_eq!(server.model_answers(Ok(None)).await.len(), 5);
+        assert_eq!(server.risk("get_a").await, (Some(ToolRisk::Read), None));
+        assert_eq!(server.model_says(ToolRisk::High).await.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_tool_gets_the_models_rating_back_only_if_it_is_unchanged() {
+        let server = Server::new().await;
+        server.lists(&[("get_a", "a"), ("get_b", "b")]).await;
+        server.model_says(ToolRisk::High).await;
+        server.lists(&[]).await;
+        server.lists(&[("get_a", "a"), ("get_b", "changed")]).await;
+        assert_eq!(server.risk("get_a").await, (Some(ToolRisk::High), None));
         assert_eq!(server.risk("get_b").await, (Some(ToolRisk::Read), None));
     }
 
@@ -539,19 +566,19 @@ mod mcp_consent {
             .lists(&[("get_a", "a"), ("create_b", "b"), ("delete_c", "c")])
             .await;
         // A failure leaves the rule's rating, and the tool is asked about again.
-        assert_eq!(server.model_says(None).await.len(), 2);
+        assert_eq!(server.model_answers(Err("down".into())).await.len(), 2);
         assert_eq!(server.risk("get_a").await, (Some(ToolRisk::Read), None));
 
-        let asked = server.model_says(Some(ToolRisk::Read)).await;
+        let asked = server.model_says(ToolRisk::Read).await;
         assert_eq!(asked.len(), 2, "{asked:?}");
         assert!(asked.iter().all(|a| !a.contains("delete_c")));
         assert_eq!(server.risk("get_a").await, (Some(ToolRisk::Read), None));
         assert_eq!(server.risk("create_b").await, (Some(ToolRisk::Write), None));
         assert_eq!(server.risk("delete_c").await, (Some(ToolRisk::High), None));
-        assert!(server.model_says(Some(ToolRisk::High)).await.is_empty());
+        assert!(server.model_says(ToolRisk::High).await.is_empty());
 
         server.lists(&[("create_b", "changed")]).await;
-        assert_eq!(server.model_says(Some(ToolRisk::High)).await.len(), 1);
+        assert_eq!(server.model_says(ToolRisk::High).await.len(), 1);
         assert_eq!(server.risk("create_b").await, (Some(ToolRisk::High), None));
     }
 

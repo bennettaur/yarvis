@@ -211,6 +211,35 @@ export async function setServerTrust(
 export const effectiveRisk = (tool: Pick<RegistryTool, "confirmedRisk" | "suggestedRisk">) =>
   tool.confirmedRisk ?? tool.suggestedRisk;
 
+/** Every risk as the app shows it, least harm first. */
+export const TOOL_RISKS: { value: ToolRisk; label: string; hint: string }[] = [
+  {
+    value: "read",
+    label: "Read",
+    hint: "It only looks things up in its own service. Once you confirm this and trust its server, it runs without asking.",
+  },
+  {
+    value: "write",
+    label: "Write",
+    hint: "It changes something, fetches any web address, searches the web, or nothing says what it does. It asks unless you allow it.",
+  },
+  {
+    value: "high",
+    label: "High risk",
+    hint: "It deletes, deploys, merges, runs commands or messages people. Heads-down mode always asks, even if you allowed it there.",
+  },
+];
+
+/** The suggested rating when it is riskier than the one the user confirmed. */
+export function riskierSuggestion(
+  tool: Pick<RegistryTool, "confirmedRisk" | "suggestedRisk">,
+): (typeof TOOL_RISKS)[number] | null {
+  const rank = (risk: ToolRisk) => TOOL_RISKS.findIndex((r) => r.value === risk);
+  const { confirmedRisk, suggestedRisk } = tool;
+  if (!confirmedRisk || !suggestedRisk || rank(suggestedRisk) <= rank(confirmedRisk)) return null;
+  return TOOL_RISKS[rank(suggestedRisk)] ?? null;
+}
+
 /** Whether the tool runs without asking because of its rating. */
 export const runsByRating = (
   tool: Pick<RegistryTool, "confirmedRisk">,

@@ -3,6 +3,7 @@
 //! `docs/features/factory.md` describes it for users.
 
 pub mod app_identity;
+pub mod breakdown;
 pub mod config;
 pub mod containers;
 pub mod created_issues;
@@ -38,7 +39,7 @@ use futures_util::FutureExt;
 
 use crate::AppState;
 use crate::features::jobs::schedule::JobSchedule;
-use crate::features::jobs::scheduler::{JobDefinition, JobResult};
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 
 /// `/api/sidecar/api/factory`.
 pub fn router() -> Router<AppState> {
@@ -68,6 +69,7 @@ pub fn instance_jobs(state: &AppState) -> Vec<JobDefinition> {
             .boxed()
         }),
         lease: None,
+        lane: JobLane::Independent,
     }]
 }
 
@@ -97,6 +99,7 @@ pub fn jobs() -> Vec<JobDefinition> {
             .boxed()
         }),
         lease: None,
+        lane: JobLane::Independent,
     },
     JobDefinition {
         name: "factory-feeder".into(),
@@ -117,5 +120,6 @@ pub fn jobs() -> Vec<JobDefinition> {
             .boxed()
         }),
         lease: None,
+        lane: JobLane::Independent,
     }]
 }

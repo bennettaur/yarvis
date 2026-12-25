@@ -869,6 +869,11 @@ async fn start_core(state: &AppState, booted_at: chrono::DateTime<chrono::Utc>) 
             &state.settings,
         )
         .await;
+        if let Err(e) =
+            yarvis_server::features::settings::clear_default_budgets(&state.settings).await
+        {
+            tracing::error!("[settings] clearing the old default budgets failed: {e}");
+        }
     }
     // After the structural config is copied, since the feature modules read it.
     yarvis_server::features::startup::run(state.clone(), booted_at).await;

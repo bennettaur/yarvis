@@ -298,6 +298,20 @@ mod what_still_asks {
     }
 
     #[tokio::test]
+    async fn merges_with_a_tool_rated_high_which_otherwise_always_asks() {
+        let api = Api::new().await;
+        list_tool(api.db(), MERGE_TOOL, true, Some(ToolRisk::High)).await;
+        assert_eq!(
+            decide(&api, MERGE_TOOL, pr_args(12), DecideOptions::default()).await,
+            CallDecision::Ask
+        );
+        assert_eq!(
+            decide(&api, MERGE_TOOL, pr_args(12), safe()).await,
+            CallDecision::Run
+        );
+    }
+
+    #[tokio::test]
     async fn asks_before_a_revert_by_instruction_or_tool() {
         let api = Api::new().await;
         let revert = steer("revert PR #12 on main");

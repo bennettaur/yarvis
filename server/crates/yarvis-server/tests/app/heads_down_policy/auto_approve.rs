@@ -6,8 +6,8 @@ use yarvis_server::features::heads_down::auto_approve::{
     AutoApproveCall, LlmReviewDeps, auto_approve_reason, user_approved_before,
 };
 use yarvis_server::features::heads_down::service::{
-    Answerer, add_stream_comment, answered_since, claim_stream_comments, last_user_activity_at,
-    list_auto_approvals,
+    Answerer, add_stream_comment, claim_stream_comments, last_user_activity_at,
+    list_auto_approvals, undelivered_replies,
 };
 
 use yarvis_server::features::work_streams::service::{
@@ -104,6 +104,19 @@ mod user_approved_before {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn doesnt_count_approvals_from_before_the_definition_was_recorded() {
+        let api = Api::new().await;
+        user_answers(api.db(), "approve", TOOL, args()).await;
+        user_approves_others(api.db()).await;
+        sqlx::query("UPDATE heads_down_questions SET tool_hash = NULL")
+            .execute(api.db())
+            .await
+            .unwrap();
+        let approved = user_approved_before(api.db(), TOOL, HASH, &args()).await;
+        assert!(!approved.unwrap());
     }
 
     /// A denial still counts, so changing the tool can't shake off a no.
@@ -592,7 +605,7 @@ mod in_a_pass {
         let deps = FakeDeps::new(true);
         let hooks = Hooks::new(&api, &run, with_review(&api, deps.clone()));
 
-        // Not in the registry, so its name decides.
+        // Not in the registry, so nothing says it isn't high risk.
         hooks.request("high-1", TOOL, args()).await;
         assert!(!approved(&api, "high-1").await);
         // Only suggested, then confirmed by the user.
@@ -767,7 +780,7 @@ mod in_a_pass {
         rate_write(api.db(), TOOL).await;
         user_approves_others(api.db()).await;
         let epoch = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
-        let user_answer_at = answered_since(api.db(), epoch)
+        let user_answer_at = undelivered_replies(api.db(), epoch)
             .await
             .unwrap()
             .last()
@@ -778,7 +791,7 @@ mod in_a_pass {
         hooks.request("auto-2", TOOL, args()).await;
         approved(&api, "auto-2").await;
 
-        let answerers: Vec<Option<Answerer>> = answered_since(api.db(), epoch)
+        let answerers: Vec<Option<Answerer>> = undelivered_replies(api.db(), epoch)
             .await
             .unwrap()
             .into_iter()

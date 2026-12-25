@@ -618,6 +618,10 @@ fn gives_claude_code_its_limits_as_descriptions_never_as_bounds_it_would_enforce
             .unwrap()
             .contains(&json!("comments"))
     );
+    // The fields only older reports have, and the server's own mark, aren't asked for.
+    for gone in ["\"purpose\"", "\"why\"", "\"noLine\""] {
+        assert!(!sent.contains(gone), "{gone}");
+    }
     // Every section's part schema is one a run can be handed.
     for section in REPORT_SECTIONS {
         let part = section_answer_schema(section, &limits()).to_string();
@@ -1698,13 +1702,13 @@ fn gives_each_group_of_a_grouped_section_a_fallback_its_schemas_take_and_none_to
 
 #[test]
 fn keeps_a_groups_did_not_complete_finding_however_many_findings_the_others_have() {
-    let failed = section_parts(ReportSection::Malice, "", 2)[1]
+    let failed = section_parts(ReportSection::Bugs, "", 2)[1]
         .fallback
         .clone()
         .unwrap();
-    let busy = json!({ "status": "issues", "findings": (["a", "b", "c", "d", "e", "f"].map(|t| sev(t, "high"))) });
-    let combined = combine_section_answers(ReportSection::Malice, &[busy, failed], &[false, true]);
-    let got: Vec<&str> = combined["malice"]["findings"]
+    let busy = json!({ "status": "issues", "findings": (["a", "b", "c", "d", "e", "f"].map(|t| sev(t, "medium"))) });
+    let combined = combine_section_answers(ReportSection::Bugs, &[busy, failed], &[false, true]);
+    let got: Vec<&str> = combined["bugs"]["findings"]
         .as_array()
         .unwrap()
         .iter()
@@ -1898,4 +1902,138 @@ fn keeps_one_copy_of_what_a_follow_up_pass_reports_again() {
     ];
     let combined = combine_section_answers(ReportSection::Risk, &answers, &[false, false]);
     assert_eq!(combined["risk"]["changes"].as_array().unwrap().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Findings that cite no line
+// ---------------------------------------------------------------------------
+
+#[test]
+fn asks_every_finding_gap_and_concern_for_its_place_quote_and_fix() {
+    let required = |section, list: &str| -> Vec<String> {
+        let schema = section_answer_schema(section, &limits());
+        serde_json::from_value(schema["properties"][list]["items"]["required"].clone()).unwrap()
+    };
+    for (section, list) in [
+        (ReportSection::Bugs, "findings"),
+        (ReportSection::RepoVerify, "findings"),
+        (ReportSection::PlaybookVerify, "findings"),
+        (ReportSection::SecondOpinion, "findings"),
+        (ReportSection::Claims, "gaps"),
+        (ReportSection::Risk, "concerns"),
+    ] {
+        let required = required(section, list);
+        for key in ["title", "detail", "fix", "path", "line", "quote"] {
+            let times = required.iter().filter(|r| *r == key).count();
+            assert_eq!(times, 1, "{section:?} {key}: {required:?}");
+        }
+    }
+}
+
+fn no_line(title: &str, severity: &str) -> Value {
+    json!({ "title": title, "detail": "d", "severity": severity, "noLine": true })
+}
+
+/// Six findings that cite a line, then a high and a low one that don't.
+fn crowded() -> Value {
+    let mut findings: Vec<Value> = ["c1", "c2", "c3", "c4", "c5", "c6"]
+        .map(|t| sev(t, "medium"))
+        .into();
+    findings.insert(0, no_line("low, no line", "low"));
+    findings.insert(0, no_line("high, no line", "high"));
+    Value::Array(findings)
+}
+
+#[test]
+fn ranks_findings_with_no_line_last_and_never_cuts_a_severe_security_or_malicious_one() {
+    let kept = |section: ReportSection, key: &str, list: &str| -> Vec<String> {
+        let mut answer = base_risk();
+        answer["status"] = "issues".into();
+        answer["items"] = json!([]);
+        answer[list] = crowded();
+        let combined = combine_section_answers(section, &[answer], &[false]);
+        let picked = ReportLimits {
+            sections: vec![section],
+            ..all_limits()
+        };
+        parse_with(&picked, combined).0[key][list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["title"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let severe = ["c1", "c2", "c3", "c4", "c5", "high, no line"];
+    assert_eq!(kept(ReportSection::Bugs, "bugs", "findings"), severe);
+    assert_eq!(kept(ReportSection::Claims, "claims", "gaps"), severe);
+    assert_eq!(kept(ReportSection::Risk, "risk", "concerns"), severe);
+    let all = [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "high, no line",
+        "low, no line",
+    ];
+    assert_eq!(kept(ReportSection::Security, "security", "findings"), all);
+    assert_eq!(kept(ReportSection::Malice, "malice", "findings"), all);
+}
+
+#[test]
+fn never_cuts_a_high_finding_for_room() {
+    let findings: Vec<Value> = (1..=7).map(|n| sev(&format!("h{n}"), "high")).collect();
+    let combined = combine_section_answers(ReportSection::Bugs, &[issues(findings)], &[false]);
+    let picked = limits_for(vec![ReportSection::Bugs]);
+    let parsed = parse_with(&picked, combined).0;
+    assert_eq!(titles(&parsed, "bugs").len(), 7);
+}
+
+#[test]
+fn keeps_the_quote_fix_and_mark_and_leaves_them_off_a_finding_without_them() {
+    let cited = json!({
+        "title": "t", "detail": "d", "severity": "high", "fix": "Await it.",
+        "path": "src/a.ts", "line": 3, "quote": "save();",
+    });
+    let parsed = parse(report_with(json!({
+        "bugs": issues(vec![cited.clone(), no_line("n", "high")]),
+        "tests": issues(vec![finding("old", json!({}))]),
+    })));
+    assert_eq!(parsed["bugs"]["findings"][0], cited);
+    assert_eq!(parsed["bugs"]["findings"][1], no_line("n", "high"));
+    assert_eq!(parsed["tests"]["findings"][0], finding("old", json!({})));
+}
+
+#[test]
+fn reads_a_severe_finding_listed_after_the_first_five() {
+    let mut findings: Vec<Value> = (1..=6).map(|n| sev(&format!("low {n}"), "low")).collect();
+    findings.push(sev("late", "high"));
+    let parsed = parse(report_with(json!({ "bugs": issues(findings) })));
+    assert_eq!(titles(&parsed, "bugs")[0], "late");
+    assert_eq!(titles(&parsed, "bugs").len(), 5);
+}
+
+#[test]
+fn keeps_only_a_must_reads_first_question() {
+    let reason = |text: &str| {
+        parse(report_with(
+            json!({ "mustRead": [{ "path": "src/a.ts", "reason": text }] }),
+        ))["mustRead"][0]["reason"]
+            .clone()
+    };
+    assert_eq!(
+        reason("Does a retry bill twice? Is the key reused?"),
+        "Does a retry bill twice?"
+    );
+    // Not the end of a question.
+    assert_eq!(
+        reason("Is `user?.id` set before `save`?"),
+        "Is `user?.id` set before `save`?"
+    );
+    assert_eq!(
+        reason("Does `ok ? a : b` pick b on a timeout? Always?"),
+        "Does `ok ? a : b` pick b on a timeout?"
+    );
+    assert_eq!(reason("The core of the change."), "The core of the change.");
 }

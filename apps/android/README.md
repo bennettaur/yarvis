@@ -1,6 +1,7 @@
 # Yarvis for Android
 
-A small native client for a Yarvis server. It does four things:
+A small native client for a Yarvis server. The bottom bar has Chat, Workspaces,
+Attention and More, and More lists Terminal and Tasks. It does five things:
 
 - **Chat** with the assistant: the thread list (chats idle for two weeks fold
   under Older, and each can be deleted after a confirmation), a thread's
@@ -27,14 +28,20 @@ A small native client for a Yarvis server. It does four things:
   the oldest waiting server approval shows in a banner above the page, with
   the same answers.
 - **Workspaces**: the list with each PR's state and checks, a workspace's
-  repos, branches, PRs, tasks and issues, creating one (repos, an existing
-  branch per repo, a linked task) with its provisioning log streamed in, and
-  archiving. From a workspace you start, open or stop its agent session and
-  open its shells.
+  repos, branches, PRs, tasks and issues, creating one (repos, a
+  picked or typed existing branch per repo, a linked task) with its
+  provisioning log streamed in, and archiving. From a workspace you start,
+  open or stop its agent session and open its shells.
 - **Terminals**: every PTY session on the server, the agent sessions and
   shells, opened full screen. New shells open on the Terminal page's surface
   or the workspace's, with ids in the web's shape, so the other clients see
   them in the right place.
+- **Tasks**: the shared task list, as on the web. **Mine**, **Yarvis** and
+  **All** choose whose tasks show, in the same sections. Add a task for Today
+  or This week, and tap a task's check to complete or reopen it. Its menu has
+  **Create workspace** and **Start work**, which open the New workspace form
+  for that task, and **Delete task**, which asks first for one of Yarvis's
+  tasks.
 
 - **App lock**: the app asks for your fingerprint, face or screen lock when it
   opens, and again after a minute in the background. It's on by default
@@ -122,6 +129,9 @@ devices list, so you can revoke it there.
   starts with the core's `pty_start_claude`, as on the web. The app doesn't
   start an agent just because a workspace was opened, so looking at one on a
   phone launches nothing.
+- Tasks go through the server's `/api/tasks` routes. The list reloads when the
+  page comes on screen, after each change, and on a pull to refresh. "Today" is
+  the UTC day, as on the web, so every client groups a task the same way.
 - Terminals attach over `/api/pty/{id}` with OkHttp (`api/PtyConnection.kt`).
   The token goes in the first message, a reconnect resumes from the last byte
   received, and an agent session's id is checked with `pty_exists` before each

@@ -62,20 +62,20 @@ pass with one `skipped` entry saying the repo gives no PR verification. When
 REPO_INSTRUCTIONS_OMITTED is more than 0, add a `skipped` entry saying that
 many instruction files weren't read, so the check may be partial.
 
+<!-- yarvis-review:findings -->
+
 ## Output rules
 
 - A finding is a place where the PR breaks one of the repo's own rules, or
-  fails a check its instructions describe. Cite `path` and head `line`.
-  `detail` at most 40 words: which instruction (by its file under
-  REPO_INSTRUCTIONS) and what the PR does against it.
-- `title` at most 12 words.
+  fails a check its instructions describe. `detail` names the instruction (by
+  its file under REPO_INSTRUCTIONS) and what the PR does against it.
 - Severity: `high` the repo's instructions say this blocks a merge, or the
   rule it breaks will cause a bug; `medium` the instructions ask for it and it
   is missing; `low` a convention they describe that the PR doesn't follow.
   Drop anything smaller, and anything the instructions don't ask for.
 - At most 5 findings, most severe first, and at most 5 skipped steps. A
   finding is about what you read; a command's result is Yarvis's to report,
-  so don't predict it as a finding. No praise, no restating the change.
+  so don't predict it as a finding.
 - If nothing qualifies, return a pass. An invented finding costs the
   reviewer time, and a missed one ships.
 
@@ -85,7 +85,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "low", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "low", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }
   ],
   "commands": [{ "argv": ["bun", "test"], "why": "AGENTS.md: the tests must pass before merging." }],
   "skipped": [{ "step": "Run make verify", "reason": "Not a command Yarvis can run." }]

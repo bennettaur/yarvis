@@ -2,7 +2,7 @@ import { afterAll, afterEach, describe, expect, it, mock } from "bun:test";
 import { createElement } from "react";
 import type { McpServer, ServerStatus } from "../lib/mcp";
 import { resetCore, stubCore } from "../test/coreApi";
-import { mountForInteraction, renderToHtml } from "../test/render";
+import { mountForInteraction, renderToHtml, typeInto, waitFor } from "../test/render";
 import { realSidecarApi, resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import McpServerSection from "./McpServerSection";
 
@@ -52,6 +52,13 @@ const json = (body: unknown) =>
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
     if (path === "/api/mcp/servers") return json(servers);
+    if (path === "/api/mcp/servers/srv-1" && init?.method === "PATCH") {
+      const patch = JSON.parse(String(init.body));
+      const [before] = servers;
+      const endpointHash = patch.url === before?.url ? "endpoint-v1" : "endpoint-v2";
+      servers = [server({ ...before, ...patch, endpointHash })];
+      return json(servers[0]);
+    }
     if (path.startsWith("/api/mcp/servers/") && path.endsWith("/status")) return json(status);
     if (path.endsWith("/authorize") && init?.method === "POST") {
       authorizeCalls.push(path);
@@ -60,7 +67,7 @@ stubSidecarApi({
     if (path.endsWith("/refresh") && init?.method === "POST") {
       refreshCalls.push(path);
       return refreshStatus === 200
-        ? json({})
+        ? json({ connected: true, toolCount: 3 })
         : new Response("upstream down", { status: refreshStatus });
     }
     return realSidecarApi.sidecarFetch(path, init);
@@ -148,6 +155,36 @@ describe("McpServerSection OAuth", () => {
   });
 });
 
+describe("McpServerSection connection badge", () => {
+  it("goes once the address is edited, and stays when only the name is", async () => {
+    servers = [server({ oauth: false })];
+    stubCore({ core: async () => [] });
+    const { host, unmount: end } = await mountForInteraction(createElement(McpServerSection));
+    unmount = end;
+    const press = (name: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === name)?.click();
+    const shows = (text: string) => () => host.textContent?.includes(text) ?? false;
+    const edit = async (placeholder: string, value: string) => {
+      press("Edit");
+      const field = () =>
+        host.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`);
+      await waitFor(() => field() !== null, "the editor");
+      typeInto(field() as HTMLInputElement, value);
+      await waitFor(() => field()?.value === value, "the new value");
+      press("Save");
+      await waitFor(() => field() === null && shows(value)(), "the saved server");
+    };
+
+    await waitFor(shows("locker"), "the server");
+    press("Connect");
+    await waitFor(shows("Connected · 3 tools"), "the badge");
+    await edit("filesystem", "renamed");
+    expect(host.textContent).toContain("Connected · 3 tools");
+    await edit("https://mcp.example.com/sse", "https://other.example.com/mcp");
+    expect(host.textContent).not.toContain("3 tools");
+  });
+});
+
 describe("McpServerSection secrets", () => {
   async function mountWithHeaderSecret(present: boolean) {
     servers = [server({ oauth: false, headerNames: ["Authorization"] })];
@@ -169,12 +206,6 @@ describe("McpServerSection secrets", () => {
     [...host.querySelectorAll("button")].find((b) => b.textContent === name);
 
   const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
-
-  function typeInto(input: HTMLInputElement, value: string) {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    setter?.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  }
 
   it("refreshes that server's connection after saving a secret", async () => {
     const host = await mountWithHeaderSecret(false);

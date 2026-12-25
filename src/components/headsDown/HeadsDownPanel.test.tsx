@@ -671,6 +671,16 @@ describe("HeadsDownPanel", () => {
     expect(host.textContent).toContain("You ·");
   });
 
+  it("shows an approval retired after the user gave it as dismissed", async () => {
+    const question = { ...APPROVAL, status: "dismissed", choice: "approve", answeredBy: "user" };
+    conversationAnswer = { ...CONVERSATION, entries: [{ type: "question", question }] };
+    const host = await mount();
+    await openTab(host, "Conversation");
+    await waitForText(host, "Yarvis asked for approval");
+    expect(host.querySelector('[role="log"]')?.textContent).toContain("Dismissed");
+    expect(host.textContent).not.toContain("You answered");
+  });
+
   it("says a reply waits for the next run while heads-down mode is off", async () => {
     conversationAnswer = { run: null, entries: [], truncated: false };
     const host = await mount();

@@ -1070,6 +1070,21 @@ mod server_trust {
         }
     }
 
+    #[tokio::test]
+    async fn removing_a_server_deletes_the_trust_in_it() {
+        let env = env().await;
+        let id = env.create_plain_server().await;
+        trust(&env, &id).await;
+        let path = format!("/api/mcp/servers/{id}");
+        let (status, _) = env.api.call("DELETE", &path, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM trusted_mcp_servers")
+            .fetch_one(env.api.db())
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
     /// Another instance, or a hand edit, can change settings.json without
     /// going through the route.
     #[tokio::test]

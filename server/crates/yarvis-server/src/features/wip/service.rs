@@ -496,6 +496,7 @@ mod tests {
             main_pr_number: None,
             last_active_at: None,
             code_in_container: false,
+            factory_run: None,
         }
     }
 

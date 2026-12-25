@@ -11,6 +11,7 @@ import {
   setToolSettings,
   setToolsConsent,
   setToolsRisk,
+  TOOL_RISKS,
   type ToolApproval,
   type ToolConsent,
   type ToolConsentOutcome,
@@ -40,14 +41,16 @@ const RATING_HINT =
 const chatHint = (approval: ToolApproval, byRating: boolean) =>
   byRating && approval === "ask" ? RATING_HINT : CHAT_HINTS[approval];
 
-const headsDownHint = (allowed: boolean, risk: ToolRisk | null, byRating: boolean) =>
-  byRating && !allowed
-    ? RATING_HINT
-    : risk === "high"
-      ? "Heads-down mode always asks before a high-risk tool, even when it is allowed here."
-      : allowed
-        ? "Heads-down mode calls it without asking, except for calls that always need you, such as a merge outside working hours."
-        : "Heads-down mode asks you before every call to this tool.";
+function headsDownHint(allowed: boolean, risk: ToolRisk | null, byRating: boolean): string {
+  if (byRating && !allowed) return RATING_HINT;
+  if (risk === "high") {
+    return "Heads-down mode always asks before a high-risk tool, even when it is allowed here.";
+  }
+  if (allowed) {
+    return "Heads-down mode calls it without asking, except for calls that always need you, such as a merge outside working hours.";
+  }
+  return "Heads-down mode asks you before every call to this tool.";
+}
 
 const BUTTON =
   "rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50";
@@ -66,9 +69,7 @@ type RiskFilter = "" | ToolRisk | "unconfirmed";
 
 const RISK_FILTERS: { value: RiskFilter; label: string }[] = [
   { value: "", label: "Any risk" },
-  { value: "read", label: "Read" },
-  { value: "write", label: "Write" },
-  { value: "high", label: "High risk" },
+  ...TOOL_RISKS,
   { value: "unconfirmed", label: "Not confirmed" },
 ];
 
@@ -355,9 +356,11 @@ export default function ToolManagerSection() {
             <option value="" disabled>
               Rate as…
             </option>
-            <option value="read">Read</option>
-            <option value="write">Write</option>
-            <option value="high">High risk</option>
+            {TOOL_RISKS.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
           </select>
           <p className="w-full text-xs text-zinc-500">
             Heads-down calls already waiting for you still need their own answer. Heads-down mode

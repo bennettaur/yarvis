@@ -386,6 +386,14 @@ describe("ToolManagerSection risk", () => {
     const byRating = [...(chat?.querySelectorAll<HTMLSelectElement>("select") ?? [])].filter((s) =>
       s.title.includes("Runs without asking whatever is set here"),
     );
-    expect(byRating.length).toBeGreaterThan(0);
+    // The chat and the heads-down setting of the one tool.
+    expect(byRating).toHaveLength(2);
+  });
+
+  it("shows a suggestion riskier than the rating the user confirmed", async () => {
+    const host = await mount();
+    const beside = (name: string) => labelled(host, `Risk of ${name}`).parentElement?.textContent;
+    expect(beside("edit")).toContain("suggested: High risk");
+    expect(beside("get")).not.toContain("suggested");
   });
 });

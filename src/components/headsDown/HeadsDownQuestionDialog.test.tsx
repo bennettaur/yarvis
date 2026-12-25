@@ -257,6 +257,19 @@ describe("HeadsDownQuestionDialog", () => {
     expect(button(host, "Approve this call").disabled).toBe(false);
   });
 
+  it("doesn't offer to always allow a tool that may not be the one asked about", async () => {
+    for (const toolHash of [null, "tool-v0"]) {
+      open = [{ ...CLICKED, toolHash }];
+      const host = await mount();
+      const note = "may have changed since the call was made";
+      await waitFor(() => host.textContent?.includes(note) ?? false, "the note");
+      expect(host.textContent).not.toContain("Always allow");
+      expect(button(host, "Approve this call").disabled).toBe(false);
+      unmount?.();
+      unmount = null;
+    }
+  });
+
   it("allows the tool in chat too when asked, then approves the call", async () => {
     open = [CLICKED];
     const host = await mount();

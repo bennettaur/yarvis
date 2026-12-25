@@ -46,17 +46,17 @@ check has that; yours is that nobody can see it failed), log wording and
 formatting, a codebase without a metrics client (don't ask for one), and code
 the PR didn't touch.
 
+<!-- yarvis-review:findings -->
+
 ## Output rules
 
-- Every finding cites `path` and head `line`. `detail` at most 40 words: what
-  happens in production, and the fix (the level, the line to add or drop, what
-  to redact).
-- `title` at most 12 words.
+- `detail` says what happens in production; `fix` names the level, the line to
+  add or drop, or what to redact.
 - Severity: `high` leaks sensitive data, or swallows a failure that loses data
   or hides an outage; `medium` a failure nobody would see, or logging noisy
   enough to bury real errors; `low` a wrong level or a metric worth adding.
   Drop anything smaller.
-- At most 5 findings, most severe first. No praise, no restating the change.
+- At most 5 findings, most severe first.
 - If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
   finding costs the reviewer time, and a missed one ships.
 
@@ -66,7 +66,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "medium", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }
   ]
 }
 ```
