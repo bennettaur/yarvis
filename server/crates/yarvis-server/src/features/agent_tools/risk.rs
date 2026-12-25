@@ -194,7 +194,7 @@ pub(crate) fn name_words(name: &str) -> Vec<String> {
 }
 
 /// What the name alone says. A name that says nothing is a write.
-fn name_risk(name: &str) -> ToolRisk {
+pub(crate) fn name_risk(name: &str) -> ToolRisk {
     let words = name_words(name);
     let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
     let verb = words.iter().find(|w| !PRODUCT_WORDS.contains(&w.as_str()));

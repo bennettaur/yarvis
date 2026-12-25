@@ -465,6 +465,7 @@ export const HEADS_DOWN_CACHE_KEYS = {
   allowedTools: `${HEADS_DOWN_CACHE_PREFIX}allowed-tools`,
   autoApprovals: `${HEADS_DOWN_CACHE_PREFIX}auto-approvals`,
   routines: `${HEADS_DOWN_CACHE_PREFIX}routines`,
+  scorecard: `${HEADS_DOWN_CACHE_PREFIX}scorecard`,
 };
 
 export const getHeadsDownState = () => request<HeadsDownState>("/api/heads-down");
@@ -611,6 +612,40 @@ export const setToolAllowed = (id: string, allowed: boolean) =>
 /** Calls the decision model approved on the user's behalf, newest first. */
 export const listAutoApprovals = () =>
   request<HeadsDownQuestion[]>("/api/heads-down/auto-approvals");
+
+/** One week of heads-down mode; mirrors the server's `heads_down/scorecard.rs`. */
+export interface WeekScore {
+  /** The week's Monday where the server is, as YYYY-MM-DD. */
+  start: string;
+  passes: number;
+  failedPasses: number;
+  /** Passes that ran to their end and changed nothing. */
+  idlePasses: number;
+  calls: number;
+  invalidCalls: number;
+  questions: number;
+  repeatQuestions: number;
+  answers: number;
+  medianAnswerSeconds: number | null;
+  /** The decision model's verdicts on calls that asked the user: approve, or leave it to them. */
+  modelApproved: number;
+  modelAsked: number;
+  /** Of the calls it approved, those the user has answered, and those they denied. */
+  modelApprovedAnswered: number;
+  modelApprovedDenied: number;
+  streamsClosed: number;
+  /** Null when it isn't known for every pass of the week. */
+  tokens: number | null;
+}
+
+export interface Scorecard {
+  /** Oldest first; the last is the week so far. */
+  weeks: WeekScore[];
+  /** The user's answers to each tool's approvals, one per week. Most denied first. */
+  tools: { tool: string; weeks: { answered: number; denied: number }[] }[];
+}
+
+export const getScorecard = () => request<Scorecard>("/api/heads-down/scorecard");
 
 export const listPasses = () => request<HeadsDownPass[]>("/api/heads-down/passes");
 

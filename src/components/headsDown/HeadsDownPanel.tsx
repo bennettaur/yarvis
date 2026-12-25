@@ -63,6 +63,7 @@ import ReviewStream from "./ReviewStream";
 import RoutineList from "./RoutineList";
 import StreamList from "./StreamList";
 import { useLivePass } from "./useLivePass";
+import WeeklyScorecard from "./WeeklyScorecard";
 
 const NO_QUESTIONS: HeadsDownQuestion[] = [];
 const NO_STREAMS: ListedWorkStream[] = [];
@@ -690,6 +691,7 @@ export default function HeadsDownPanel({
       {tab === "history" && (
         <div role="tabpanel" id="heads-down-panel-history" aria-labelledby="heads-down-tab-history">
           <Section title="What it has been doing">
+            <WeeklyScorecard />
             <PassList passes={passes.data ?? NO_PASSES} live={live} loading={passes.loading} />
           </Section>
         </div>

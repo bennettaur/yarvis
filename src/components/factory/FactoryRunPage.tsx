@@ -32,16 +32,9 @@ import {
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import { useCachedResource } from "../../lib/resourceCache";
 import type { BuilderIsolation } from "../../lib/settings";
-import { formatRelativeTime } from "../../lib/time";
+import { formatDuration, formatRelativeTime } from "../../lib/time";
 import RefreshingIndicator from "../RefreshingIndicator";
-import {
-  errorText,
-  formatDuration,
-  STATUS_CLASS,
-  statusLabel,
-  ticketClass,
-  ticketLabel,
-} from "./board";
+import { errorText, STATUS_CLASS, statusLabel, ticketClass, ticketLabel } from "./board";
 import { RequestCard } from "./FactoryRequests";
 
 /** Steps finish on the server's minute tick, so the page re-reads on its own. */

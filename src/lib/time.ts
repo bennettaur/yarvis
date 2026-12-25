@@ -30,3 +30,11 @@ export function formatRelativeTime(iso: string | null | undefined): string {
   }
   return "";
 }
+
+/** A duration in short: "42s", "7m", "2h 5m". */
+export function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}

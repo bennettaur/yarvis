@@ -15,6 +15,7 @@ use yarvis_server::features::heads_down::service::{
     may_run_passes, pause_run, resume_run, set_stop_at, spend_approval, start_run, stop_run,
     undelivered_replies, unseen_messages,
 };
+use yarvis_server::features::mcp::chat_tools::{ReviewDecision, ToolReviewOutcome};
 use yarvis_server::features::memory::MemoryKind;
 use yarvis_server::features::memory::decisions::read_decision;
 use yarvis_server::features::memory::store::{MemoryListOptions, MemoryRecord, MemoryStore};
@@ -1082,7 +1083,9 @@ mod routes {
     use yarvis_server::features::chat::service::create_session;
     use yarvis_server::features::heads_down::attention::ask_user;
     use yarvis_server::features::heads_down::control::PASS_LEASE_NAME;
-    use yarvis_server::features::heads_down::service::start_pass;
+    use yarvis_server::features::heads_down::service::{
+        AutoApprovalInput, record_auto_approval, start_pass,
+    };
     use yarvis_server::features::jobs::store::{DEFAULT_LEASE, claim_job};
     use yarvis_server::features::llm::provider_context;
     use yarvis_server::features::memory::embeddings_config::{
@@ -1191,6 +1194,361 @@ mod routes {
         let today = get(&api, "").await["usageToday"].clone();
         assert_eq!(today["inputTokens"], 2_000_000);
         assert_eq!(today["costUsd"], Value::Null);
+    }
+
+    /// A finished pass that made these calls, given as (tool, status, result).
+    async fn seed_pass_with_calls(
+        db: &PgPool,
+        run: uuid::Uuid,
+        calls: &[(&str, &str, &str)],
+        error: Option<&str>,
+    ) -> uuid::Uuid {
+        let session = create_session(db, None, true).await.unwrap().id;
+        let pass = start_pass(db, run, session, &[]).await.unwrap();
+        sqlx::query("UPDATE heads_down_passes SET finished_at = now(), error = $2 WHERE id = $1")
+            .bind(pass.id)
+            .bind(error)
+            .execute(db)
+            .await
+            .unwrap();
+        // Cut off, as long arguments are.
+        let calls: Vec<Value> = calls
+            .iter()
+            .enumerate()
+            .map(|(i, (name, status, result))| {
+                json!({ "id": i.to_string(), "name": name, "status": status, "result": result,
+                        "args": "{\"id\":\"1\",\"note\":\"Shipped…" })
+            })
+            .collect();
+        // A pass whose model never answered leaves no transcript.
+        if calls.is_empty() {
+            return session;
+        }
+        sqlx::query(
+            "INSERT INTO chat_messages (session_id, role, content, tool_calls)
+             VALUES ($1, 'assistant', 'Done.', $2)",
+        )
+        .bind(session)
+        .bind(json!(calls))
+        .execute(db)
+        .await
+        .unwrap();
+        session
+    }
+
+    async fn record_use(db: &PgPool, session: uuid::Uuid, tokens: i64) {
+        sqlx::query(
+            "INSERT INTO chat_turn_usage
+                 (session_id, model, steps, input_tokens, output_tokens, cache_read_tokens,
+                  cache_write_tokens, tools_offered)
+             VALUES ($1, 'qwen3:32b', 1, $2, 0, 0, 0, 5)",
+        )
+        .bind(session)
+        .bind(tokens)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_scorecard_tells_what_passes_did_from_their_transcripts() {
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap().id;
+        let held = json!({
+            "ok": false,
+            "message": "Not announced: the PR has open review feedback, so the merge won't run yet. If the merging rules let the merge go ahead, make the merge call: it is checked then, and goes to the PR's workspace or the user.",
+        });
+        // Cut off, as long results are.
+        let held = format!("{}…", &held.to_string()[..100]);
+        let refused = json!({ "ok": false, "error": "That name is taken." }).to_string();
+        let looked = seed_pass_with_calls(
+            db,
+            run,
+            &[
+                ("list_tasks", "ok", "[]"),
+                ("recall", "ok", "[]"),
+                (
+                    "create_task",
+                    "error",
+                    "Invalid input for tool: missing title",
+                ),
+                // Refused, or a question the user already has.
+                ("mcp:slack:post_message", "denied", "Not run"),
+                ("ask_user", "ok", "{}"),
+                ("announce_merge", "ok", &held),
+                ("create_routine", "ok", &refused),
+                ("finish_pass", "ok", "{}"),
+            ],
+            None,
+        )
+        .await;
+        let asked = seed_pass_with_calls(
+            db,
+            run,
+            &[("mcp:slack:post_message", "denied", "Not run")],
+            None,
+        )
+        .await;
+        ask_question(
+            db,
+            &approval("mcp:slack:post_message", json!({ "text": "hi" })),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE heads_down_passes SET finished_at = now() WHERE chat_session_id = $1")
+            .bind(asked)
+            .execute(db)
+            .await
+            .unwrap();
+        let closed = r#"{"id":"1","priority":"normal","status":"done"}"#;
+        let closing =
+            seed_pass_with_calls(db, run, &[("update_work_stream", "ok", closed)], None).await;
+        let overloaded =
+            seed_pass_with_calls(db, run, &[("list_tasks", "ok", "[]")], Some("Overloaded")).await;
+        seed_pass_with_calls(db, run, &[], Some("No such model")).await;
+        let stopped = seed_pass_with_calls(db, run, &[], None).await;
+        sqlx::query(
+            "UPDATE heads_down_passes SET sleep_reason = 'stopped by you' WHERE chat_session_id = $1",
+        )
+        .bind(stopped)
+        .execute(db)
+        .await
+        .unwrap();
+        let old = seed_pass_with_calls(db, run, &[], None).await;
+        sqlx::query(
+            "UPDATE heads_down_passes SET started_at = now() - interval '60 days'
+             WHERE chat_session_id = $1",
+        )
+        .bind(old)
+        .execute(db)
+        .await
+        .unwrap();
+        for status in [WorkStreamStatus::Done, WorkStreamStatus::Dropped] {
+            let stream = create_stream(db, CreateStreamInput::new("ship billing"))
+                .await
+                .unwrap();
+            let patch = UpdateStreamInput {
+                status: Some(status),
+                ..Default::default()
+            };
+            update_stream(db, stream.id, patch, UpdateOptions::default())
+                .await
+                .unwrap();
+        }
+
+        record_use(db, looked, 1000).await;
+        let card = get(&api, "/scorecard").await;
+        let weeks = card["weeks"].as_array().unwrap();
+        assert_eq!(weeks.len(), 4);
+        assert_eq!(weeks[0]["passes"], 0);
+        let week = &weeks[3];
+        assert_eq!(week["passes"], 6);
+        assert_eq!(week["failedPasses"], 2);
+        assert_eq!(week["idlePasses"], 1);
+        assert_eq!(week["calls"], 11);
+        assert_eq!(week["invalidCalls"], 1);
+        assert_eq!(week["streamsClosed"], 1);
+        // Nothing says what the pass that asked used, so the week has no total.
+        assert_eq!(week["tokens"], Value::Null);
+        record_use(db, asked, 500).await;
+        record_use(db, closing, 0).await;
+        // The failed pass called a tool, so its model used something. The one
+        // that failed before its model answered used nothing.
+        let tokens = async || get(&api, "/scorecard").await["weeks"][3]["tokens"].clone();
+        assert_eq!(tokens().await, Value::Null);
+        record_use(db, overloaded, 200).await;
+        assert_eq!(tokens().await, 1700);
+    }
+
+    #[tokio::test]
+    async fn the_scorecard_puts_old_rows_in_their_week_and_leaves_out_older_ones() {
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap().id;
+        for (days, action) in [
+            (7, "mcp:slack:post_message"),
+            (60, "mcp:slack:add_reaction"),
+        ] {
+            let session = seed_pass_with_calls(db, run, &[("list_tasks", "ok", "[]")], None).await;
+            let input = QuestionInput {
+                decision_review: Some(ToolReviewOutcome {
+                    decision: ReviewDecision::Approve,
+                    reason: "fits".into(),
+                }),
+                ..approval(action, json!({ "text": "hi" }))
+            };
+            let question = ask_question(db, &input).await.unwrap().id;
+            answer(db, question, choice("deny")).await.unwrap();
+            let stream = create_stream(db, CreateStreamInput::new("ship billing"))
+                .await
+                .unwrap()
+                .id;
+            let patch = UpdateStreamInput {
+                status: Some(WorkStreamStatus::Done),
+                ..Default::default()
+            };
+            update_stream(db, stream, patch, UpdateOptions::default())
+                .await
+                .unwrap();
+            for (sql, id) in [
+                (
+                    "UPDATE heads_down_passes SET started_at = started_at - make_interval(days => $2),
+                         finished_at = finished_at - make_interval(days => $2)
+                     WHERE chat_session_id = $1",
+                    session,
+                ),
+                (
+                    "UPDATE heads_down_questions SET created_at = created_at - make_interval(days => $2),
+                         answered_at = answered_at - make_interval(days => $2)
+                     WHERE id = $1",
+                    question,
+                ),
+                (
+                    "UPDATE work_streams SET closed_at = closed_at - make_interval(days => $2)
+                     WHERE id = $1",
+                    stream,
+                ),
+            ] {
+                let moved = sqlx::query(sql).bind(id).bind(days).execute(db).await;
+                assert_eq!(moved.unwrap().rows_affected(), 1);
+            }
+        }
+
+        let card = get(&api, "/scorecard").await;
+        for (i, week) in card["weeks"].as_array().unwrap().iter().enumerate() {
+            let expected = i32::from(i == 2);
+            for count in [
+                "passes",
+                "calls",
+                "questions",
+                "answers",
+                "modelApproved",
+                "modelApprovedAnswered",
+                "modelApprovedDenied",
+                "streamsClosed",
+            ] {
+                assert_eq!(week[count], expected, "{count} in week {i}");
+            }
+        }
+        let none = json!({ "answered": 0, "denied": 0 });
+        assert_eq!(
+            card["tools"],
+            json!([{
+                "tool": "mcp:slack:post_message",
+                "weeks": [none, none, { "answered": 1, "denied": 1 }, none],
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_scorecard_counts_a_pass_cut_off_by_a_crash_as_failed() {
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap().id;
+        let unfinished = async || {
+            let session = create_session(db, None, true).await.unwrap().id;
+            start_pass(db, run, session, &[]).await.unwrap();
+        };
+        let counts = async || {
+            let week = get(&api, "/scorecard").await["weeks"][3].clone();
+            (week["passes"].clone(), week["failedPasses"].clone())
+        };
+        claim_job(db, PASS_LEASE_NAME, DEFAULT_LEASE).await.unwrap();
+        unfinished().await;
+        assert_eq!(counts().await, (json!(0), json!(0)), "still running");
+        unfinished().await;
+        assert_eq!(counts().await, (json!(1), json!(1)), "another has started");
+        sqlx::query("UPDATE job_runs SET lease_until = now() - interval '1 minute'")
+            .execute(db)
+            .await
+            .unwrap();
+        assert_eq!(counts().await, (json!(2), json!(2)), "its lease ran out");
+    }
+
+    #[tokio::test]
+    async fn the_scorecard_sets_the_decision_models_approvals_beside_the_users_answers() {
+        let api = Api::new().await;
+        let db = api.db();
+        let calls = [
+            (Some(ReviewDecision::Approve), Some("deny")),
+            (Some(ReviewDecision::Approve), Some("approve")),
+            (Some(ReviewDecision::Approve), None),
+            (Some(ReviewDecision::Ask), Some("deny")),
+            (Some(ReviewDecision::NoAnswer), Some("deny")),
+            (None, Some("deny")),
+        ];
+        for (i, (verdict, reply)) in calls.into_iter().enumerate() {
+            let input = QuestionInput {
+                decision_review: verdict.map(|decision| ToolReviewOutcome {
+                    decision,
+                    reason: "fits".into(),
+                }),
+                ..approval("mcp:slack:post_message", json!({ "text": i }))
+            };
+            let question = ask_question(db, &input).await.unwrap();
+            if let Some(reply) = reply {
+                answer(db, question.id, choice(reply)).await.unwrap();
+            }
+        }
+        let week = get(&api, "/scorecard").await["weeks"][3].clone();
+        assert_eq!(week["modelApproved"], 3);
+        assert_eq!(week["modelAsked"], 1);
+        assert_eq!(week["modelApprovedAnswered"], 2);
+        assert_eq!(week["modelApprovedDenied"], 1);
+    }
+
+    #[tokio::test]
+    async fn the_scorecard_counts_only_the_users_own_answers() {
+        let api = Api::new().await;
+        let db = api.db();
+        let post = || approval("mcp:slack:post_message", json!({ "text": "hi" }));
+        for reply in ["deny", "approve"] {
+            let question = ask_question(db, &post()).await.unwrap();
+            sqlx::query(
+                "UPDATE heads_down_questions SET created_at = created_at - interval '10 seconds'
+                 WHERE id = $1",
+            )
+            .bind(question.id)
+            .execute(db)
+            .await
+            .unwrap();
+            answer(db, question.id, choice(reply)).await.unwrap();
+        }
+        ask_question(
+            db,
+            &approval("mcp:slack:post_message", json!({ "text": "bye" })),
+        )
+        .await
+        .unwrap();
+        record_auto_approval(
+            db,
+            &AutoApprovalInput {
+                action: "mcp:slack:post_message".into(),
+                args: json!({ "text": "hi" }),
+                question: "Heads-down mode wants to run it.".into(),
+                situation: String::new(),
+                reason: "fits".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let card = get(&api, "/scorecard").await;
+        let week = &card["weeks"][3];
+        assert_eq!(week["questions"], 3);
+        assert_eq!(week["repeatQuestions"], 1);
+        assert_eq!(week["answers"], 2);
+        let median = week["medianAnswerSeconds"].as_f64().unwrap();
+        assert!((10.0..60.0).contains(&median), "{median}");
+        let none = json!({ "answered": 0, "denied": 0 });
+        assert_eq!(
+            card["tools"],
+            json!([{
+                "tool": "mcp:slack:post_message",
+                "weeks": [none, none, none, { "answered": 2, "denied": 1 }],
+            }])
+        );
     }
 
     #[tokio::test]
@@ -2366,15 +2724,19 @@ mod routes {
 }
 
 mod pass_tools {
-    use std::collections::HashSet;
+    use std::collections::{BTreeSet, HashSet};
     use std::sync::{Arc, Mutex};
 
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
     use yarvis_llm::generate::{Tool, ToolContext};
+    use yarvis_server::features::chat::builtin_tools::builtin_tool_families;
+    use yarvis_server::features::chat::tool_family::ToolDeps;
     use yarvis_server::features::heads_down::pass_tools::{
         PassOutcome, PassToolDeps, build_pass_tools,
     };
+    use yarvis_server::features::heads_down::scorecard::{IDLE_TOOLS, changes_nothing};
+    use yarvis_server::features::mcp::chat_tools::meta_tools;
     use yarvis_server::features::work_streams::service::{
         CreateStreamInput, UpdateOptions, UpdateStreamInput, create_stream, update_stream,
     };
@@ -2409,6 +2771,125 @@ mod pass_tools {
             cancel: CancellationToken::new(),
         };
         tool.execute(input, context).await.unwrap()
+    }
+
+    /// A tool added later must be put on one side or the other, or the
+    /// scorecard would miscount the passes that use it.
+    #[tokio::test]
+    async fn the_scorecard_knows_which_tools_change_nothing() {
+        const ACTS: &[&str] = &[
+            "add_repo_to_workspace",
+            "announce_merge",
+            "archive_workspace",
+            "azure_boards_assign_work_item",
+            "azure_boards_comment_on_work_item",
+            "azure_boards_create_work_item",
+            "azure_boards_update_work_item",
+            "cancel_alarm",
+            "cancel_pr_verification_queue",
+            "cancel_scheduled_task",
+            "click_browser_element",
+            "comment_on_repo_issue",
+            "complete_task",
+            "complete_tasks",
+            "confirm_memory",
+            "correct_memory",
+            "create_artifact",
+            "create_calendar_event",
+            "create_diagram",
+            "create_repo_issue",
+            "create_routine",
+            "create_scratch_workspace_session",
+            "create_specialist",
+            "create_task",
+            "create_todo",
+            "create_work_stream",
+            "create_workspace_session",
+            "delegate",
+            "delete_artifact",
+            "delete_task",
+            "delete_todo",
+            "dismiss_revert_investigation",
+            "dismiss_suggestion",
+            "factory_abandon_run",
+            "factory_answer",
+            "factory_enqueue",
+            "factory_pause_run",
+            "factory_reorder",
+            "factory_tell_run",
+            "file_yarvis_issue",
+            "forget_memory",
+            "jira_assign_issue",
+            "jira_comment_on_issue",
+            "jira_create_issue",
+            "jira_start_work_on_issue",
+            "jira_transition_issue",
+            "jira_update_issue",
+            "navigate_browser_tab",
+            "pause_heads_down",
+            "prep_pr_review",
+            "raise_attention",
+            "record_decision",
+            "register_repo",
+            "remember",
+            "request_attention",
+            "restore_suggestion",
+            "resume_heads_down",
+            "rollover_tasks",
+            "save_heads_down_routine",
+            "save_reflection_report",
+            "schedule_task",
+            "send_workspace_instruction",
+            "send_workspace_slash_command",
+            "set_alarm",
+            "set_heads_down_routine_enabled",
+            "set_heads_down_stop_time",
+            "set_meeting_alarm",
+            "start_claude_code_task",
+            "start_heads_down",
+            "start_pr_guided_review",
+            "start_pr_verification_queue",
+            "start_pr_verification_report",
+            "start_revert_investigation",
+            "start_work_on_issue",
+            "start_workspace_session",
+            "stop_heads_down",
+            "suggest_improvement",
+            "sync_workspaces_with_base",
+            "take_note",
+            "track_project_item",
+            "untrack_project_item",
+            "update_artifact",
+            "update_diagram",
+            "update_project",
+            "update_project_item",
+            "update_repo_issue",
+            "update_ship_stage",
+            "update_task",
+            "update_todo",
+            "upsert_project",
+        ];
+        let api = Api::without_db().await;
+        let names: BTreeSet<String> = builtin_tool_families(&ToolDeps::for_metadata(&api.state))
+            .iter()
+            .flat_map(|f| &f.tools)
+            .map(|t| t.tool.spec().name.clone())
+            .chain(
+                build_pass_tools(&deps(&api, &[], vec![]))
+                    .iter()
+                    .chain(&meta_tools(&api.state, "test"))
+                    .map(|t| t.spec().name.clone()),
+            )
+            .collect();
+        let acting: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !changes_nothing(name))
+            .collect();
+        assert_eq!(acting, ACTS);
+        for name in IDLE_TOOLS {
+            assert!(names.contains(*name), "{name} is no longer a tool");
+        }
     }
 
     #[tokio::test]

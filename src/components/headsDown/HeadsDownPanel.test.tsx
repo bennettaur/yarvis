@@ -174,6 +174,58 @@ const CONVERSATION = {
   ],
 };
 
+const QUIET_WEEK = {
+  start: "2026-10-12",
+  passes: 0,
+  failedPasses: 0,
+  idlePasses: 0,
+  calls: 0,
+  invalidCalls: 0,
+  questions: 0,
+  repeatQuestions: 0,
+  answers: 0,
+  medianAnswerSeconds: null as number | null,
+  modelApproved: 0,
+  modelAsked: 0,
+  modelApprovedAnswered: 0,
+  modelApprovedDenied: 0,
+  streamsClosed: 0,
+  tokens: 0 as number | null,
+};
+const SCORECARD = {
+  weeks: [
+    { ...QUIET_WEEK, streamsClosed: 2, passes: 1, tokens: null },
+    {
+      ...QUIET_WEEK,
+      start: "2026-10-19",
+      passes: 40,
+      failedPasses: 2,
+      idlePasses: 10,
+      calls: 300,
+      invalidCalls: 3,
+      questions: 12,
+      repeatQuestions: 3,
+      answers: 8,
+      medianAnswerSeconds: 5400,
+      modelApproved: 5,
+      modelAsked: 3,
+      modelApprovedAnswered: 4,
+      modelApprovedDenied: 1,
+      streamsClosed: 6,
+      tokens: 4_000_000,
+    },
+  ],
+  tools: [
+    {
+      tool: "mcp:slack:post_message",
+      weeks: [
+        { answered: 0, denied: 0 },
+        { answered: 4, denied: 1 },
+      ],
+    },
+  ],
+};
+
 /** The transcript of pass `p1`, as the pass route answers it. */
 const PASS_MESSAGES = [
   { id: "r0", role: "user", content: "It is Monday.", toolCalls: null },
@@ -422,6 +474,7 @@ stubSidecarApi({
     }
     if (path === "/api/workspaces") return json([{ id: WORKSPACE_ID, name: "Billing invoices" }]);
     if (path === "/api/heads-down/passes") return json(passesAnswer);
+    if (path === "/api/heads-down/scorecard") return json(SCORECARD);
     if (path === "/api/heads-down/messages") return json([]);
     if (path === "/api/heads-down/config") return json(savedConfig);
     if (path.startsWith("/api/chat/providers")) return json(PROVIDERS);
@@ -660,6 +713,33 @@ describe("HeadsDownPanel", () => {
     await waitForText(host, "Pass number 5.");
     const selected = host.querySelector('[role="tab"][aria-selected="true"]');
     expect(selected?.textContent).toStartWith("History");
+  });
+
+  it("shows the weekly scorecard on History once asked, with counts beside rates", async () => {
+    const host = await mount();
+    await openTab(host, "History");
+    await waitForText(host, "Show week by week");
+    expect(reads).not.toContain("/api/heads-down/scorecard");
+    buttonNamed(host, "Show week by week").click();
+    await waitForText(host, "Work streams done");
+    const headings = [...host.querySelectorAll('[aria-label="Weekly scorecard"] th')];
+    expect(headings.map((h) => h.textContent)).toEqual(["Week of", "Oct 12", "This week"]);
+    const rows = [...host.querySelectorAll("tbody tr")].map((r) =>
+      [...r.children].map((c) => c.textContent),
+    );
+    expect(rows).toEqual([
+      ["Passes", "1", "40"],
+      ["Failed", "0 of 1 (0%)", "2 of 40 (5%)"],
+      ["Changed nothing", "0 of 1 (0%)", "10 of 40 (25%)"],
+      ["Invalid tool calls", "–", "3 of 300 (1%)"],
+      ["Asked you again", "–", "3 of 12 (25%)"],
+      ["Your usual time to answer", "–", "1h 30m (8 answered)"],
+      ["Decision model approved", "–", "5 of 8 (63%)"],
+      ["You denied those", "–", "1 of 4 (25%)"],
+      // The first week's tokens aren't all known, so it gets no rate.
+      ["Work streams done", "2", "6 (1.5 per 1M tokens)"],
+      ["post_message", "–", "1 of 4 (25%)"],
+    ]);
   });
 
   it("shows what the user and Yarvis said in order, with tool calls folded until opened", async () => {
