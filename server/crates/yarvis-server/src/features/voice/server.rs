@@ -1596,6 +1596,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn keeps_only_the_newest_lines_of_the_log() {
+        let env = env();
+        let (server, spawned) = env.manager(|_| {});
+        server.start().await.unwrap();
+        let sink = spawned.lock().unwrap()[0].sink.clone();
+        for i in 1..=LOG_TAIL_LINES + 50 {
+            sink(ChildEvent::Stderr(format!("line {i}\n").into_bytes()));
+        }
+        let log = server.status().await.unwrap().log;
+        assert_eq!(log.len(), LOG_TAIL_LINES);
+        assert_eq!(log[0], "line 51");
+    }
+
+    #[tokio::test]
     async fn keeps_stdout_and_stderr_lines_apart_when_they_arrive_in_pieces() {
         let env = env();
         let (server, spawned) = env.manager(|_| {});
