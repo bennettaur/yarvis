@@ -426,7 +426,7 @@ impl Env {
             .await
     }
 
-    fn set_setup_script(&self, script: Option<&str>) {
+    pub(crate) fn set_setup_script(&self, script: Option<&str>) {
         *self.knobs.setup_script.lock().unwrap() = script.map(str::to_string);
     }
 

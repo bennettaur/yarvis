@@ -36,7 +36,7 @@ use yarvis_server::features::review_workspaces::mutation_testing::{
 };
 use yarvis_server::features::review_workspaces::service::{PrMeta, ReviewDeps, ReviewResult};
 use yarvis_server::features::review_workspaces::test_sandbox::{
-    SandboxRunner, SandboxedCommand, SandboxedRun,
+    SandboxError, SandboxRunner, SandboxedCommand, SandboxedRun,
 };
 use yarvis_server::features::workspaces::State as WorkspacesState;
 
@@ -310,6 +310,7 @@ impl Env {
                     check_sandbox: Some(Arc::new(|_, _, _| Box::pin(async { Ok(()) }))),
                     kill_strays: Some(Arc::new(|_, _| Box::pin(async { Vec::new() }))),
                     make_temp_dir: None,
+                    preflight: Some(Arc::new(|| Ok(Vec::new()))),
                 },
                 config: Some(settings()),
                 ..MutationTestingDeps::default()
@@ -854,6 +855,21 @@ mod a_pass {
     }
 
     #[tokio::test]
+    async fn wont_run_a_build_or_a_linter() {
+        let env = Env::new().await;
+        let mut building = plan();
+        building["testCommands"][0]["argv"] = json!(["cargo", "build"]);
+        env.write_answers(&building, &findings());
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        let row = env.finished(&run_id(&body)).await;
+        let problem = row["execution"]["baselines"][0]["problem"].to_string();
+        assert!(problem.contains("is not an allowed test runner"), "{row}");
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    #[tokio::test]
     async fn skips_the_explanation_when_nothing_survives() {
         let env = Env::new().await;
         let mut only_m2 = plan();
@@ -1359,6 +1375,7 @@ mod repo_commands {
             workspace_id: p.ws.clone(),
             pr_id: p.pr.clone(),
             head_sha: head_sha.into(),
+            user_asked: true,
         }
     }
 
@@ -1439,5 +1456,237 @@ mod repo_commands {
             "{results:?}"
         );
         assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    async fn run_commands(env: &Env, p: &ReadyPr, argvs: &[&[&str]]) -> Vec<Value> {
+        let requested: Vec<CommandRequest> = argvs
+            .iter()
+            .map(|argv| CommandRequest {
+                argv: argv.iter().map(|a| a.to_string()).collect(),
+                why: "AGENTS.md".into(),
+            })
+            .collect();
+        let results = run_repo_commands(
+            &env.api.state,
+            &commands_run(p, &p.head_sha),
+            &requested,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        results.iter().map(|r| json!(r)).collect()
+    }
+
+    /// A runner answering every command with this exit code and output.
+    fn answering(exit_code: i32, output: &'static str) -> SandboxRunner {
+        Arc::new(move |_| {
+            Box::pin(async move {
+                Ok(SandboxedRun {
+                    exit_code: Some(exit_code),
+                    output: output.into(),
+                    duration_ms: 10,
+                    ..SandboxedRun::default()
+                })
+            })
+        })
+    }
+
+    async fn without_setup_script() -> (Env, ReadyPr) {
+        let env = Env::new().await;
+        env.set_setup_script(None);
+        let p = env.ready_pr().await;
+        (env, p)
+    }
+
+    #[tokio::test]
+    async fn runs_tests_and_checks_unasked_in_the_copy_when_there_is_no_setup_script() {
+        let (env, p) = without_setup_script().await;
+        let argvs: &[&[&str]] = &[&["bun", "test"], &["bun", "run", "lint"]];
+        run_commands(&env, &p, argvs).await;
+        let calls = env.runner.lock().unwrap().calls.clone();
+        let ran: Vec<&[String]> = calls.iter().map(|c| c.argv.as_slice()).collect();
+        assert_eq!(ran, argvs);
+        assert!(
+            calls
+                .iter()
+                .all(|c| c.cwd.to_string_lossy().contains("-mutants-")),
+            "{calls:?}",
+            calls = calls.iter().map(|c| &c.cwd).collect::<Vec<_>>()
+        );
+        assert!(env.copies_in(&p.ws).is_empty());
+    }
+
+    #[tokio::test]
+    async fn keeps_the_session_listener_out_of_reach() {
+        let (env, p) = without_setup_script().await;
+        env.api.state.session_port.set(50123);
+        run_commands(&env, &p, &[&["bun", "test"]]).await;
+        let calls = env.runner.lock().unwrap().calls.clone();
+        assert!(calls[0].sandbox.extra_blocked_ports.contains(&50123));
+    }
+
+    #[tokio::test]
+    async fn runs_nothing_when_the_sandbox_check_fails() {
+        let (mut env, p) = without_setup_script().await;
+        env.mutation_deps().exec.check_sandbox = Some(Arc::new(|_, _, _| {
+            Box::pin(async { Err(SandboxError::Unavailable("a write got out".into())) })
+        }));
+        let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+        assert_eq!(results[0]["status"], "not-run", "{results:?}");
+        assert!(
+            results[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("a write got out")
+        );
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn runs_nothing_without_the_sandbox_and_blocks_the_ports_in_use() {
+        let (mut env, p) = without_setup_script().await;
+        env.mutation_deps().exec.preflight = Some(Arc::new(|| {
+            Err(SandboxError::Unavailable("sandbox-exec not found".into()))
+        }));
+        let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+        assert_eq!(results[0]["status"], "not-run", "{results:?}");
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+
+        env.mutation_deps().exec.preflight = Some(Arc::new(|| Ok(vec![51234])));
+        run_commands(&env, &p, &[&["bun", "test"]]).await;
+        let calls = env.runner.lock().unwrap().calls.clone();
+        assert!(calls[0].sandbox.extra_blocked_ports.contains(&51234));
+    }
+
+    #[tokio::test]
+    async fn runs_nothing_for_a_run_review_prep_started() {
+        let (env, p) = without_setup_script().await;
+        let run = CommandsRun {
+            user_asked: false,
+            ..commands_run(&p, &p.head_sha)
+        };
+        let results = run_repo_commands(
+            &env.api.state,
+            &run,
+            &[CommandRequest {
+                argv: vec!["bun".into(), "test".into()],
+                why: "AGENTS.md".into(),
+            }],
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        let result = json!(results[0]);
+        assert_eq!(result["status"], "not-run", "{result}");
+        assert!(result["reason"].as_str().unwrap().contains("review prep"));
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn runs_nothing_once_the_user_declined_the_prs_code() {
+        let (env, p) = without_setup_script().await;
+        sqlx::query(
+            "UPDATE review_workspace_prs SET setup_consent = 'declined' WHERE id = $1::uuid",
+        )
+        .bind(&p.pr)
+        .execute(env.api.db())
+        .await
+        .unwrap();
+        let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+        assert_eq!(results[0]["status"], "not-run", "{results:?}");
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_isnt_installed_couldnt_run() {
+        let (mut env, p) = without_setup_script().await;
+        env.mutation_deps().exec.runner = Some(answering(
+            127,
+            "$ eslint .\nsh: eslint: command not found\n",
+        ));
+        let argvs: &[&[&str]] = &[
+            &["bun", "run", "lint"],
+            &["npx", "prettier", "--check", "."],
+        ];
+        let results = run_commands(&env, &p, argvs).await;
+        assert_eq!(results[0]["status"], "couldnt-run");
+        assert_eq!(results[0]["reason"], "`eslint` isn't installed");
+        assert_eq!(results[1]["status"], "couldnt-run");
+        assert!(
+            results[1]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("prettier isn't installed")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failing_pr_that_prints_a_missing_module_message_never_passes() {
+        let (mut env, p) = without_setup_script().await;
+        let printed = "sh: bun: command not found\n";
+        env.mutation_deps().exec.runner = Some(answering(1, printed));
+        let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+        assert_eq!(results[0]["status"], "couldnt-run");
+        assert!(
+            results[0]["output"]
+                .as_str()
+                .unwrap()
+                .contains(printed.trim())
+        );
+        // With tests that passed beside it, the message explains nothing.
+        env.mutation_deps().exec.runner = Some(answering(
+            1,
+            "sh: bun: command not found\n 2 pass\n 1 fail\nRan 3 tests across 1 file.",
+        ));
+        let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+        assert_eq!(results[0]["status"], "failed");
+    }
+
+    #[tokio::test]
+    async fn a_command_stopped_by_its_limits_fails_even_if_it_exits_zero() {
+        let (mut env, p) = without_setup_script().await;
+        for stopped in [
+            SandboxedRun {
+                timed_out: true,
+                ..SandboxedRun::default()
+            },
+            SandboxedRun {
+                over_limit: Some("it was stopped for using too much memory".into()),
+                ..SandboxedRun::default()
+            },
+        ] {
+            env.mutation_deps().exec.runner = Some(Arc::new(move |_| {
+                let run = SandboxedRun {
+                    exit_code: Some(0),
+                    duration_ms: 10,
+                    output: " 3 pass\nRan 3 tests across 1 file.".into(),
+                    ..stopped.clone()
+                };
+                Box::pin(async move { Ok(run) })
+            }));
+            let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+            assert_eq!(results[0]["status"], "failed", "{results:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_that_breaks_the_sandbox_session_doesnt_hide_an_earlier_failure() {
+        let (mut env, p) = without_setup_script().await;
+        env.mutation_deps().exec.runner = Some(Arc::new(|command: SandboxedCommand| {
+            Box::pin(async move {
+                if command.argv.contains(&"build".to_string()) {
+                    return Err(SandboxError::Unavailable("the helper stopped".into()));
+                }
+                Ok(SandboxedRun {
+                    exit_code: Some(1),
+                    duration_ms: 10,
+                    ..SandboxedRun::default()
+                })
+            })
+        }));
+        let argvs: &[&[&str]] = &[&["bun", "test"], &["bun", "run", "build"], &["go", "vet"]];
+        let results = run_commands(&env, &p, argvs).await;
+        assert_eq!(results[0]["status"], "failed", "{results:?}");
+        // The one that ended the session isn't excused as never started.
+        assert_eq!(results[1]["status"], "failed", "{results:?}");
+        assert_eq!(results[2]["status"], "not-run", "{results:?}");
     }
 }

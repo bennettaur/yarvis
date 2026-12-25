@@ -191,6 +191,7 @@ export function resultVerdict(
     default: {
       const check = report[section];
       if (!check) return null;
+      if (check.status === "incomplete") return { text: "Incomplete", tone: "warn" };
       if (check.findings.length === 0) return { text: "Pass", tone: "good" };
       const high = check.findings.some((f) => f.severity === "high");
       return {

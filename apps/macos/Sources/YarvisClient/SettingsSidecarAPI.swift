@@ -417,6 +417,9 @@ public struct RepoInput: Sendable, Equatable {
     public var playbooks: [String: String]
     /// Nil keeps Yarvis's default checks.
     public var verificationChecks: [String]?
+    public var envTemplate: String?
+    public var envPath: String?
+    public var envTtlMinutes: Int?
 
     var json: JSONValue {
         var o: [String: JSONValue] = [
@@ -427,13 +430,33 @@ public struct RepoInput: Sendable, Equatable {
             "tracker": tracker?.json ?? .null,
             "playbooks": .object(playbooks.mapValues(JSONValue.string)),
             "verificationChecks": verificationChecks.map { .array($0.map(JSONValue.string)) } ?? .null,
+            "envTemplate": optionalString(envTemplate),
+            "envPath": optionalString(envPath),
+            "envTtlMinutes": envTtlMinutes.map { .number(Double($0)) } ?? .null,
         ]
         if let name { o["name"] = .string(name) }
         return .object(o)
     }
 }
 
+/// Something to point out about an env template, such as a plain value that
+/// looks like a secret.
+public struct EnvTemplateWarning: Decodable, Sendable, Equatable, Identifiable {
+    /// Counted from 1.
+    public var line: Int
+    public var message: String
+    public var id: Int { line }
+}
+
 extension YarvisClient {
+    // MARK: Repos
+
+    public func checkEnvTemplate(_ template: String) async throws -> [EnvTemplateWarning] {
+        struct Checked: Decodable { var warnings: [EnvTemplateWarning] }
+        return try await post(Checked.self, Self.sidecar("/api/repos/env-template/check"),
+                              body: .object(["template": .string(template)])).warnings
+    }
+
     // MARK: Model catalogue
 
     public func providers(capability: String) async throws -> [ProviderInfo] {

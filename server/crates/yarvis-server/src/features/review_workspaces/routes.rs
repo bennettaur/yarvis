@@ -591,6 +591,7 @@ fn start_options(body: &Bytes) -> ApiResult<StartVerificationOptions> {
         named_tickets,
         choice: body.choice.unwrap_or_default(),
         harness: body.harness,
+        user_asked: true,
     })
 }
 

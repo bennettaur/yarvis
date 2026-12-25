@@ -169,6 +169,20 @@ fn status_for(findings: &[Value]) -> &'static str {
     }
 }
 
+/// A check's status from its findings and the commands Yarvis ran for it. With
+/// no findings, a command that didn't pass leaves it `incomplete`, since the
+/// PR's code can decide that a command couldn't run.
+fn check_status(check: &Map<String, Value>, findings: &[Value]) -> &'static str {
+    let all_passed = check
+        .get("commands")
+        .and_then(Value::as_array)
+        .is_none_or(|commands| commands.iter().all(|c| c["status"] == "passed"));
+    match status_for(findings) {
+        "pass" if !all_passed => "incomplete",
+        status => status,
+    }
+}
+
 /// A list of findings in the report. A problem is compared across all of
 /// them, since the claims, risk and check agents run apart and often report
 /// the same problem in their own words.
@@ -351,7 +365,8 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
         // Keeps what the server added to a check (the tripwires) when the
         // checklist cross-checks stored answers again.
         let mut check = check.as_object().cloned().unwrap_or_default();
-        check.insert("status".into(), status_for(&findings).into());
+        let status = check_status(&check, &findings);
+        check.insert("status".into(), status.into());
         check.insert("findings".into(), Value::Array(findings));
         result.insert(section.as_str().into(), Value::Object(check));
     }
@@ -1043,7 +1058,7 @@ pub fn risk_fallback() -> Value {
 }
 
 /// The repo check with the commands it asked for: each failed one is a
-/// medium finding of the server's own, and the status follows the findings.
+/// medium finding of the server's own.
 pub fn with_command_results(
     check: &mut Map<String, Value>,
     results: &[crate::features::review_workspaces::repo_commands::RepoCommandResult],
@@ -1056,14 +1071,10 @@ pub fn with_command_results(
             .map(|f| json!({ "title": f.title, "detail": f.detail, "severity": "medium" })),
     );
     findings.sort_by_key(severity_rank);
-    let status = if findings.is_empty() {
-        "pass"
-    } else {
-        "issues"
-    };
-    check.insert("findings".into(), Value::Array(findings));
-    check.insert("status".into(), status.into());
     check.insert("commands".into(), json!(results));
+    let status = check_status(check, &findings);
+    check.insert("status".into(), status.into());
+    check.insert("findings".into(), Value::Array(findings));
 }
 
 /// A finding's or concern's severity rank; one that gives none counts as medium, as the schema reads it.

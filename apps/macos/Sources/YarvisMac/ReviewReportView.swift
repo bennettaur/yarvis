@@ -302,6 +302,31 @@ struct ReviewReportView: View {
 
     // MARK: Checks
 
+    @ViewBuilder private func repoVerifyDetails(_ check: RepoVerifyCheck) -> some View {
+        if let instructions = check.instructions {
+            Text(verbatim: instructions.sentence).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+        ForEach(Array((check.commands ?? []).enumerated()), id: \.offset) { _, c in
+            ReviewFold(title: "\(c.statusLabel) \(c.argv.joined(separator: " "))\(c.reason.map { " (\($0))" } ?? "")") {
+                if let why = c.why { Text(verbatim: why).font(.caption).foregroundStyle(.secondary) }
+                if let output = c.output, !output.isEmpty {
+                    ScrollView {
+                        Text(verbatim: output).font(.caption.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 190)
+                }
+            }
+        }
+        if let skipped = check.skipped, !skipped.isEmpty {
+            ReviewFold(title: "\(skipped.count) \(skipped.count == 1 ? "step" : "steps") left for you") {
+                ForEach(Array(skipped.enumerated()), id: \.offset) { _, s in
+                    Text(verbatim: "\(s.step) \(s.reason)").font(.caption).textSelection(.enabled)
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var checksSection: some View {
         let present = VerificationSections.checks.filter { report.check($0) != nil }
         if !present.isEmpty {
@@ -310,7 +335,9 @@ struct ReviewReportView: View {
                 ForEach(present, id: \.self) { key in
                     let check = report.check(key)!
                     let label = title(verificationCheckLabels[key] ?? key, key)
-                    if check.findings.isEmpty {
+                    if check.status == "incomplete" {
+                        Text("! \(label) incomplete: not every command ran").font(.callout).foregroundStyle(.orange)
+                    } else if check.findings.isEmpty {
                         Text("✓ \(label) passes").font(.callout).foregroundStyle(.green)
                     } else {
                         ReviewFold(title: "\(label) (\(check.findings.count))", initiallyOpen: true) {
@@ -318,6 +345,7 @@ struct ReviewReportView: View {
                                                 findings: check.findings)
                         }
                     }
+                    if key == "repoVerify", let repo = report.repoVerify { repoVerifyDetails(repo) }
                     if key == "secondOpinion", let second = report.secondOpinion {
                         ForEach(second.summary, id: \.self) { text in
                             Text(text).font(.caption)

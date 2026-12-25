@@ -183,6 +183,15 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(DecisionReport.outcomeLabel(report.records[0].outcome) == "read within 5 minutes")
     }
 
+    @Test func checksAnEnvTemplateForWarnings() async throws {
+        let (c, id) = client(200, #"{"warnings":[{"line":2,"message":"looks like a key"}]}"#)
+        let found = try await c.checkEnvTemplate("PORT=3000\nKEY=x")
+        #expect(found == [EnvTemplateWarning(line: 2, message: "looks like a key")])
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/repos/env-template/check")
+        #expect(r.body == .object(["template": .string("PORT=3000\nKEY=x")]))
+    }
+
     @Test func aSpecialistTrialLeavesOutEmptyOptions() async throws {
         let (c, id) = client(200, #"{"choice":"yes","reason":"fits","model":{"provider":"p","model":"m"},"elapsedMs":12}"#)
         let result = try await c.tryDecision(DecisionTrial(specialist: "safe-call", input: "x", options: []))
@@ -468,6 +477,20 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(d.jiraProjectKey == "PROJ" && d.azureProject.isEmpty)
         d.trackerProvider = "github"
         #expect(try ReposRules.input(d).get().tracker == RepoTracker(provider: "github"))
+    }
+
+    @Test func sendsTheEnvTemplateAndRefusesABadTimeLimit() throws {
+        var repo = Repo(id: "r", name: "n", owner: "o", repo: "r", cloneUrl: "u")
+        repo.envTemplate = "A=op://v/i/f"
+        repo.envTtlMinutes = 30
+        var d = ReposRules.Draft(repo)
+        let json = try ReposRules.input(d).get().json
+        #expect(json["envTemplate"] == .string("A=op://v/i/f"))
+        #expect(json["envPath"] == .null && json["envTtlMinutes"] == .number(30))
+        d.envTtlMinutes = "0"
+        #expect(throws: SettingsFormError("The env file's time limit must be a whole number of minutes, or blank.")) {
+            try ReposRules.input(d).get()
+        }
     }
 
     @Test func togglingAVerificationCheckStartsFromTheDefaults() {

@@ -1969,8 +1969,23 @@ mod review_start_tools {
         let (pr, request) = &reports[0];
         assert_eq!(pr.key(), "gh:o/r/1");
         assert_eq!(request.sections, Some(vec![ReportSection::Risk]));
-        assert!(request.confirmed && !request.rerun);
+        assert!(request.confirmed && !request.rerun && request.user_asked);
         assert_eq!(request.run_choice.effort.map(|e| e.as_str()), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_report_a_specialist_starts_isnt_one_the_user_asked_for() {
+        let api = api_with(json!({})).await;
+        let starter = Arc::new(FakeStarter::default());
+        let deps = PrReviewStartDeps {
+            user_asked: false,
+            ..start_deps(&api, starter.clone(), None)
+        };
+        let input = json!({ "pullRequest": github_pr() });
+        call(deps, "start_pr_verification_report", input)
+            .await
+            .unwrap();
+        assert!(!starter.reports.lock().unwrap()[0].1.user_asked);
     }
 
     #[tokio::test]
