@@ -8,7 +8,8 @@ use sqlx::PgPool;
 
 use super::attention::dismiss_open_questions;
 use super::config::{
-    disable_always_on, get_heads_down_config, heads_down_config_or_default, is_hhmm,
+    HeadsDownConfig, disable_always_on, get_heads_down_config, heads_down_config_or_default,
+    is_hhmm,
 };
 use super::hub::HeadsDownStreamEvent;
 use super::service::{
@@ -17,8 +18,26 @@ use super::service::{
 };
 use crate::AppState;
 use crate::features::jobs::store::{FinishJob, FinishStatus, claim_job, finish_job, get_job_run};
-use crate::features::scheduled_tasks::service::cancel_pending_wakes;
+use crate::features::scheduled_tasks::service::{cancel_pending_wakes, list_pending_wakes};
 use crate::features::work_streams::service::drop_open_streams;
+
+/// When the loop starts the pass after one that finished at `finished`: once
+/// its sleep is over, or sooner for a wake-up, but never under the shortest
+/// sleep. The same rule the loop sleeps by.
+pub async fn next_pass_at(
+    db: &PgPool,
+    config: &HeadsDownConfig,
+    finished: DateTime<Utc>,
+    sleep_minutes: i64,
+) -> sqlx::Result<DateTime<Utc>> {
+    let slept = finished + Duration::minutes(sleep_minutes);
+    let soonest = finished + Duration::minutes(config.min_sleep_minutes);
+    let wakes = list_pending_wakes(db).await?;
+    Ok(match wakes.first() {
+        Some(wake) => slept.min(wake.due_at.max(soonest)),
+        None => slept,
+    })
+}
 
 pub const NOT_RUNNING: &str = "heads-down mode isn't on";
 

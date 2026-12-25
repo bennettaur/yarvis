@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import {
   canRunJobNow,
   emptyJobInput,
-  filterJobs,
   jobDraftIsDirty,
   jobInputFrom,
   jobIsRunning,
@@ -159,19 +158,5 @@ describe("Run now", () => {
     expect(canRunJobNow(status(), here)).toBe(false);
     expect(canRunJobNow(status({ running: true }), none)).toBe(false);
     expect(canRunJobNow(undefined, none)).toBe(false);
-  });
-});
-
-describe("searching the jobs", () => {
-  it("matches every word in the name or description", () => {
-    const other = status({
-      job: { ...job, id: "j2", name: "Inbox triage", description: "Reads the morning mail" },
-    });
-    const found = (query: string) => filterJobs([status(), other], query).map((s) => s.job.id);
-    expect(found("")).toEqual(["j1", "j2"]);
-    expect(found("  SWEEP ")).toEqual(["j1"]);
-    expect(found("morning")).toEqual(["j1", "j2"]);
-    expect(found("morning mail")).toEqual(["j2"]);
-    expect(found("nothing")).toEqual([]);
   });
 });

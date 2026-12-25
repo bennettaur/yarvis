@@ -18,6 +18,7 @@ use super::config::{
     HeadsDownConfig, SleepInput, choose_sleep, get_heads_down_config, is_night_shift,
     is_within_working_hours,
 };
+use super::control::next_pass_at;
 use super::conversation::last_said;
 use super::hub::HeadsDownStreamEvent;
 use super::merge_feedback::{MergeFeedbackLoader, provider_loader};
@@ -958,12 +959,16 @@ pub async fn run_pass(
     {
         tracing::error!("[heads-down] removing finished one-off routines failed: {e}");
     }
+    let finished = Utc::now();
+    let next_pass = next_pass_at(db, &config, finished, sleep.minutes)
+        .await
+        .unwrap_or(finished + ChronoDuration::minutes(sleep.minutes));
     publish(
         state,
         HeadsDownStreamEvent::PassFinished {
             pass_id: pass.id.to_string(),
             sleep_minutes: sleep.minutes,
-            next_pass_at: iso(Utc::now() + ChronoDuration::minutes(sleep.minutes)),
+            next_pass_at: iso(next_pass),
         },
     );
     Ok(PassResult {

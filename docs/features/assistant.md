@@ -235,6 +235,8 @@ bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
   A chain of tasks watching the same thing re-checks at most every 5 minutes
   and stops after 24 runs. Ask "what
   have you scheduled?" to list them, or "cancel the CI check" to cancel one.
+  The [Automations](scheduled-jobs.md) tab lists every chat's, each with a ✕ to
+  cancel it.
 - If a task fails to run (for example, the model is unavailable or it times out
   after 5 minutes), the bell tells you so. It also tells you when a chain stops
   after 24 runs.
@@ -274,11 +276,11 @@ Ask the assistant to write something up, like "put together my morning brief",
 and it saves the result as an artifact rather than only replying in the chat.
 It can read an artifact back later and add to it, so it also uses them as
 scratchpads: notes it builds up over a heads-down run, or a list it keeps
-across conversations. A job on the Jobs tab can write one too, so a
+across conversations. A job on the Automations tab can write one too, so a
 weekday-morning job can leave a fresh brief waiting for you. A task the
 assistant schedules for itself in a chat can only read them.
 
-A heads-down pass or a specialist (which is what a Jobs-tab job runs) can add
+A heads-down pass or a specialist (which is what a scheduled job runs) can add
 to the end of an artifact you asked for in a chat, but can't rewrite, rename or
 delete it, and can't grow it past 50,000 characters, so you always have room to
 add to it. They can rewrite and delete artifacts they created themselves, and
@@ -1091,8 +1093,8 @@ Jobs ship with the app to keep memory and the activity log up to date: a
 sync of the reviews you gave on github.com every hour, a summary of
 recent activity every 4 hours, the transcript digest at 02:00 (if on), and a
 daily rollup at 03:00. Others run the assistant's scheduled tasks and tidy up
-after [review prep](review-workspaces.md#review-prep). Their status and a **Run now** button are under
-**Settings → Assistant**. See [Scheduled jobs](scheduled-jobs.md#background-jobs-that-ship-with-the-app)
+after [review prep](review-workspaces.md#review-prep). Their status and a **Run now** button are at the
+bottom of the **Automations** tab. See [Scheduled jobs](scheduled-jobs.md#background-jobs-that-ship-with-the-app)
 for the details, and for scheduling your own prompts.
 
 ## Reporting an error
