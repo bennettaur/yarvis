@@ -419,8 +419,9 @@ Native:
   and keeps what it showed across a drop unless the pass finished
   meanwhile. A held merge, a merge it made, and a heads-down question
   from the bell pop up as a sheet over whatever page is open. The merge
-  sheets ignore clicks and Escape for a moment, and Return answers
-  neither.
+  sheets ignore clicks and Escape for a moment, and again when what they
+  show changes, and Return answers neither. The page's question and work
+  stream buttons wait a moment after a change too.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Start automatically with its notice, Use for voice, the models with Download, and the server output,
     read again every 2 seconds while it starts, a model downloads, or it

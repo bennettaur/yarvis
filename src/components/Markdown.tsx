@@ -15,6 +15,7 @@ import { parsePrLink } from "../lib/prLink";
 import { openExternal } from "../lib/url";
 import {
   parseWorkspaceLink,
+  rehypeWorkspaceLinkNames,
   remarkWorkspaceMentions,
   type WorkspaceNames,
 } from "../lib/workspaceMentions";
@@ -206,7 +207,7 @@ function keepAppLinks(url: string): string {
   return parseAppPlace(url) || parseArtifactLink(url) ? url : defaultUrlTransform(url);
 }
 
-/** Keeps `yarvis://workspace/` links; `remarkWorkspaceMentions` has already dropped any to an unknown workspace. */
+/** Keeps `yarvis://workspace/` links; `rehypeWorkspaceLinkNames` has already dropped any to an unknown workspace. */
 function keepWorkspaceLinks(url: string): string {
   return parseWorkspaceLink(url) ? url : defaultUrlTransform(url);
 }
@@ -273,10 +274,12 @@ export default function Markdown({
   let link = allowAppLinks ? appLink : externalLink;
   let urlTransform = allowAppLinks ? keepAppLinks : defaultUrlTransform;
   const remarkPlugins: PluggableList = [remarkGfm, remarkBreaks];
+  const rehypePlugins: PluggableList = [];
   if (workspaceNames) {
     link = allowAppLinks ? workspaceOrAppLink : workspaceOrExternalLink;
     urlTransform = allowAppLinks ? keepAppAndWorkspaceLinks : keepWorkspaceLinks;
     remarkPlugins.push(remarkWorkspaceMentions(workspaceNames));
+    rehypePlugins.push(rehypeWorkspaceLinkNames(workspaceNames));
   }
   return (
     <div className={className}>
@@ -284,6 +287,7 @@ export default function Markdown({
           renders one — chat replies and issue bodies both rely on it. */}
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
         components={{ ...base, a: link }}
         urlTransform={urlTransform}
       >

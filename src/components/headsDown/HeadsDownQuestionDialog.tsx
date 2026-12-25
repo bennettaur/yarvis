@@ -5,14 +5,13 @@ import {
   type HeadsDownQuestion,
   listOpenQuestions,
 } from "../../lib/headsDown";
+import { CARD_ARMING_MS } from "../../lib/headsDownArming";
 import { invalidatePrefix } from "../../lib/resourceCache";
 import { useArmed } from "../../lib/useArmed";
+import { useWorkspaceNames } from "../../lib/workspaceMentions";
 import AnswerDialogFrame from "../attention/AnswerDialogFrame";
 import LoadingIndicator from "../LoadingIndicator";
-import QuestionCard from "./QuestionCard";
-
-/** How long each question ignores clicks after it is shown, so a double click can't approve the next. */
-const ARMING_MS = 400;
+import QuestionCard, { type AllowError } from "./QuestionCard";
 
 /** What a load came back with. `stale` means a newer load, or closing the dialog, replaced it. */
 type LoadResult = { ok: true; questions: HeadsDownQuestion[] } | { ok: false; stale: boolean };
@@ -37,9 +36,9 @@ export default function HeadsDownQuestionDialog({
   /** Opens the Heads down page, for a question that needs more context. */
   onOpenPage: () => void;
   /**
-   * How long each question ignores clicks after it is shown, and the dialog
-   * ignores being closed. Set when it opens without a click on it; otherwise
-   * only the answers wait, briefly, and closing works at once.
+   * How long each question ignores clicks after it is shown or its card
+   * changes. The dialog also ignores being closed for this long after it
+   * opens. Set when it opens without a click on it; otherwise only the answers wait, briefly, and closing works at once.
    */
   armingMs?: number;
   /**
@@ -55,8 +54,12 @@ export default function HeadsDownQuestionDialog({
 }) {
   const [questions, setQuestions] = useState<HeadsDownQuestion[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Why an allowed tool still asks. Its question is gone by then, so the dialog says it.
+  const [allowError, setAllowError] = useState<AllowError | null>(null);
   // While the list reloads after an answer, the answered card is still on screen.
   const [reloading, setReloading] = useState(false);
+  const [cardDetail, setCardDetail] = useState<string | null>(null);
+  const noteCardDetail = useCallback((_id: string, detail: string) => setCardDetail(detail), []);
   const firstId = item ? headsDownQuestionId(item) : null;
   // Only the newest load may land, and none after the dialog closes or moves to another item.
   const loadSeq = useRef(0);
@@ -85,6 +88,7 @@ export default function HeadsDownQuestionDialog({
   useEffect(() => {
     setQuestions(null);
     setError(null);
+    setAllowError(null);
     setReloading(false);
     if (item) void load();
     return () => {
@@ -93,11 +97,20 @@ export default function HeadsDownQuestionDialog({
   }, [item, load]);
 
   const currentId = questions?.[0]?.id ?? null;
-  const questionArmed = useArmed(currentId, armingMs ?? ARMING_MS);
+  const questionArmed = useArmed(currentId, armingMs ?? CARD_ARMING_MS);
+  const workspaceNames = useWorkspaceNames();
+  // Not only its id: a card whose words or place change waits again too. Its
+  // buttons wait on this rather than the whole card, which would drop the
+  // focus from an answer being typed.
+  const contentArmed = useArmed(
+    currentId &&
+      JSON.stringify([questions?.[0], error, allowError, cardDetail, [...workspaceNames]]),
+    armingMs ?? CARD_ARMING_MS,
+  );
   const canDismiss = useArmed(item?.id ?? null, armingMs ?? 0);
 
   // A card with nothing left to answer only takes up room.
-  const nothingWaiting = questions?.length === 0 && !error;
+  const nothingWaiting = questions?.length === 0 && !error && !allowError;
   useEffect(() => {
     if (embedded && nothingWaiting) onClose();
   }, [embedded, nothingWaiting, onClose]);
@@ -107,8 +120,15 @@ export default function HeadsDownQuestionDialog({
   const current = questions?.[0];
   const armed = questionArmed && !reloading;
 
-  const showNextQuestion = async () => {
+  const close = () => {
+    // Held until the user has seen why the tool still asks.
+    if (allowError) onSending?.(false);
+    onClose();
+  };
+
+  const showNextQuestion = async (allowError: AllowError | null) => {
     setReloading(true);
+    setAllowError(allowError);
     invalidatePrefix(HEADS_DOWN_CACHE_PREFIX);
     const result = await load();
     if (!result.ok && result.stale) return;
@@ -118,14 +138,14 @@ export default function HeadsDownQuestionDialog({
       setQuestions((prev) => prev?.slice(1) ?? null);
       return;
     }
-    if (result.questions.length === 0) onClose();
+    if (result.questions.length === 0 && !allowError) onClose();
   };
 
   return (
     <AnswerDialogFrame
       label={item.title}
       closeLabel="Close heads-down question"
-      onClose={onClose}
+      onClose={close}
       canDismiss={canDismiss}
       focusKey={armingMs ? item.id : null}
       embedded={embedded}
@@ -139,7 +159,7 @@ export default function HeadsDownQuestionDialog({
           )}
           <button
             type="button"
-            onClick={onClose}
+            onClick={close}
             disabled={!canDismiss}
             aria-label="Close"
             className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
@@ -155,6 +175,11 @@ export default function HeadsDownQuestionDialog({
             {error}
           </p>
         )}
+        {allowError && (
+          <p role="alert" className="mb-3 text-xs text-red-400">
+            {allowError.message}
+          </p>
+        )}
         {!questions && !error && <LoadingIndicator className="text-xs text-zinc-500" />}
         {questions && !current && (
           <p className="text-xs text-zinc-500">Heads-down mode isn't waiting on you any more.</p>
@@ -166,11 +191,13 @@ export default function HeadsDownQuestionDialog({
               // A fresh card per question, so a typed answer never carries over.
               key={current.id}
               question={current}
+              armed={contentArmed}
               onSending={() => onSending?.(true)}
-              onAnswered={() => {
-                onSending?.(false);
-                void showNextQuestion();
+              onAnswered={(allowError) => {
+                if (!allowError) onSending?.(false);
+                void showNextQuestion(allowError);
               }}
+              onDetail={noteCardDetail}
             />
           </div>
         )}
