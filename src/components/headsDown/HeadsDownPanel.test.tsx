@@ -1,6 +1,8 @@
-import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
+import * as opener from "@tauri-apps/plugin-opener";
 import { createElement } from "react";
 import { clearResourceCache, invalidate } from "../../lib/resourceCache";
+import { AUTO_OPEN_ARMING_MS } from "../../lib/useArmed";
 import { PromptToolApi, promptTool } from "../../test/promptTool";
 import { mountForInteraction, renderToHtml, textOf, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
@@ -1249,7 +1251,11 @@ describe("HeadsDownPanel pausing", () => {
     const confirm = buttonNamed(dialog, "Mark safe to ship");
     expect(confirm.disabled).toBe(true);
     expect(writes).toEqual([]);
-    await waitFor(() => !confirm.disabled, "the confirm button to arm");
+    await waitFor(
+      () => !confirm.disabled,
+      "the confirm button to arm",
+      AUTO_OPEN_ARMING_MS + 5_000,
+    );
     confirm.click();
     await waitForWrite("POST", "/api/work-streams/s1/safe-to-ship");
     expect(writes).toEqual([
@@ -1284,7 +1290,11 @@ describe("HeadsDownPanel pausing", () => {
     await waitForText(host, "Mark safe to ship");
     buttonNamed(host, "Mark safe to ship").click();
     const confirm = buttonNamed(await markDialog(host), "Mark safe to ship");
-    await waitFor(() => !confirm.disabled, "the confirm button to arm");
+    await waitFor(
+      () => !confirm.disabled,
+      "the confirm button to arm",
+      AUTO_OPEN_ARMING_MS + 5_000,
+    );
     safeHead = "def5678abc";
     confirm.click();
     await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
@@ -1294,6 +1304,24 @@ describe("HeadsDownPanel pausing", () => {
     buttonNamed(host, "Mark safe to ship").click();
     expect((await markDialog(host)).textContent).toContain("safe to ship at def5678?");
     expect(writes).toHaveLength(1);
+  });
+
+  it("opens the commit from the confirm step, and marks nothing when the user cancels", async () => {
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
+    const host = await mount();
+    await waitForText(host, "Mark safe to ship");
+    buttonNamed(host, "Mark safe to ship").click();
+    const dialog = await markDialog(host);
+    const openUrl = spyOn(opener, "openUrl");
+    try {
+      buttonNamed(dialog, "View commit abc1234").click();
+      expect(openUrl).toHaveBeenCalledWith(`${SHIP.url}/commits/abc1234def`);
+    } finally {
+      openUrl.mockRestore();
+    }
+    buttonNamed(dialog, "Cancel").click();
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
+    expect(writes).toEqual([]);
   });
 
   it("asks nothing when the PR's head can't be read", async () => {
