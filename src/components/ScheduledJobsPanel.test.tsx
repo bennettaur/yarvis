@@ -58,6 +58,8 @@ let writeFailure: string | null = null;
 let runFailure: string | null = null;
 /** Set by a test that wants Run now to wait until it says so. */
 let runGate: Promise<void> | null = null;
+/** Set by a test that wants the server to hold no jobs. */
+let noJobs = false;
 /** Jobs the server says are running, by id. */
 const running = new Set<string>();
 /** Set by a test that wants the next write to wait until it says so. */
@@ -99,6 +101,7 @@ stubSidecarApi({
       });
     }
     if (path.startsWith("/api/jobs/agent-jobs")) {
+      if (noJobs) return json({ jobs: [] });
       return json({
         jobs: [
           {
@@ -135,6 +138,7 @@ afterEach(() => {
   runGate = null;
   saveGate = null;
   running.clear();
+  noJobs = false;
 });
 
 /** Clicks the first button whose label contains `label`. */
@@ -523,6 +527,32 @@ describe("the job list's search, menu and unsaved edits", () => {
     await waitFor(() => field(host, "What this job is for")?.value === "edited", "saved values");
   });
 
+  it("keeps a new job open as a saved one, so the next save updates it", async () => {
+    button(host, "New job").click();
+    await waitFor(() => host.textContent?.includes("Create job") ?? false, "a new job");
+    type(host, "Morning sweep", "Evening sweep");
+    type(host, "What the agent should do", "Read the mail");
+    await waitFor(() => !button(host, "Create job").disabled, "a complete job");
+    button(host, "Create job").click();
+    await waitFor(
+      () => [...host.querySelectorAll("button")].some((b) => b.textContent === "Save changes"),
+      "the saved job",
+    );
+    expect(host.textContent).toContain("Run history");
+    expect(field(host, "Morning sweep")?.value).toBe("Evening sweep");
+  });
+
+  it("shows a failed save of the open job in the editor", async () => {
+    await editMorningSweep();
+    writeFailure = "database is down";
+    button(host, "Save changes").click();
+    await waitFor(() => host.textContent?.includes("database is down") ?? false, "the failure");
+    const [list, editor] = host.querySelectorAll("section");
+    expect(editor?.textContent).toContain("database is down");
+    expect(list?.textContent).not.toContain("database is down");
+    expect(field(host, "What this job is for")?.value).toBe("edited");
+  });
+
   it("reports a save that fails after the user moved on with the list", async () => {
     await editMorningSweep();
     const release = holdWrites();
@@ -600,6 +630,7 @@ describe("the job list's search, menu and unsaved edits", () => {
     const history = [...host.querySelectorAll("button")].filter((b) => b.textContent === "Run now");
     expect(history.every((b) => b.disabled)).toBe(true);
     expect(history.some((b) => b.title === "Already running.")).toBe(true);
+    expect(host.textContent).not.toContain("Running…");
 
     release();
     await waitFor(
@@ -624,7 +655,13 @@ describe("the job list's search, menu and unsaved edits", () => {
     const runs = `GET /api/jobs/agent-jobs/${JOB.id}/runs`;
     const historyReads = () => requested.filter((r) => r === runs).length;
     const before = historyReads();
+    let release = () => {};
+    runGate = new Promise((resolve) => {
+      release = resolve;
+    });
     button(await openMenu(host, "Morning sweep"), "Run now").click();
+    await waitFor(() => host.textContent?.includes("Running…") ?? false, "the running notice");
+    release();
     await waitFor(() => host.textContent?.includes("Finished.") ?? false, "the notice");
     await waitFor(() => historyReads() > before, "the history");
   });
@@ -730,6 +767,13 @@ describe("the job list's search, menu and unsaved edits", () => {
     row(host, "Morning sweep").dispatchEvent(new Event("pointerdown", { bubbles: true }));
     await waitFor(() => host.querySelector('[role="menu"]') === null, "the menu to close");
   });
+});
+
+it("says only that there are no jobs when the list is empty", async () => {
+  noJobs = true;
+  const html = await renderToHtml(createElement(ScheduledJobsPanel));
+  expect(html).toContain("No scheduled jobs yet.");
+  expect(html).not.toContain("No jobs match your search.");
 });
 
 it("turns Run now back on once a scheduled run ends", async () => {
