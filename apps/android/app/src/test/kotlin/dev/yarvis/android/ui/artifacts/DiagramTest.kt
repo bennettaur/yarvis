@@ -40,7 +40,17 @@ class DiagramTest {
 
     @Test
     fun `values that aren't valid fall back to Excalidraw's defaults`() {
+        val defaults = DiagramStyle(0xFF1E1E1E.toInt(), null, solidFill = true, strokeWidth = 2f, StrokePattern.Solid, opacity = 1f, angle = 0f)
+
+        assertEquals(defaults, shape("").style)
         assertEquals(shape(""), shape(""","strokeColor":"red","opacity":900,"strokeWidth":"9","angle":99,"backgroundColor":"transparent","link":"https://evil.example""""))
+        assertEquals(20f, shape(""","label":{"text":"x","fontSize":9999}""").label?.fontSize)
+    }
+
+    @Test
+    fun `a label takes its shape's stroke colour unless it has its own`() {
+        assertEquals(0xFFFF0000.toInt(), shape(""","strokeColor":"#f00","label":{"text":"x"}""").label?.color)
+        assertEquals(0xFF0000FF.toInt(), shape(""","strokeColor":"#f00","label":{"text":"x","strokeColor":"#00f"}""").label?.color)
     }
 
     @Test
@@ -57,6 +67,8 @@ class DiagramTest {
                 """{"id":"t","type":"text","x":0,"y":0}""",
                 """{"id":"l","type":"line","x":0,"y":0,"points":[[0,0]]}""",
                 """{"id":"far","type":"line","x":0,"y":0,"points":[[0,0],[1e9,0]]}""",
+                """{"id":"wide","type":"rectangle","x":0,"y":0,"width":5001,"height":10}""",
+                """{"id":"many","type":"line","x":0,"y":0,"points":[${List(101) { "[$it,0]" }.joinToString(",")}]}""",
                 "7",
             ).map { it.id },
         )
@@ -116,6 +128,9 @@ class DiagramTest {
 
         assertEquals(DiagramBox(0f, 0f, 100f, 50f), shape.box)
         assertEquals(DiagramBox(30f, 15f, 40f, 20f), shape.label?.box)
+
+        val corner = place(box(extra = ""","label":{"text":"abcd","textAlign":"right","verticalAlign":"bottom"}""")).items.single() as Placed.Shape
+        assertEquals(DiagramBox(55f, 25f, 40f, 20f), corner.label?.box)
     }
 
     @Test
@@ -128,6 +143,66 @@ class DiagramTest {
         // Half the diamond's width leaves 40px, so five lines, in half its height.
         val diamond = place("""{"id":"d","type":"diamond","x":0,"y":0,"width":100,"height":50,"label":{"text":"$long"}}""").items.single() as Placed.Shape
         assertEquals(220f, diamond.box.height)
+        assertEquals(DiagramBox(30f, 60f, 40f, 100f), diamond.label?.box)
+
+        // An ellipse leaves 60px, so four lines, in 70% of its height.
+        val ellipse = place("""{"id":"e","type":"ellipse","x":0,"y":0,"width":100,"height":50,"label":{"text":"$long"}}""").items.single() as Placed.Shape
+        assertEquals(90f / 0.7f, ellipse.box.height, 0.01f)
+    }
+
+    private fun dotted(id: String, points: String, extra: String = "") =
+        """{"id":"$id","type":"line","x":0,"y":0,"points":[$points],"strokeStyle":"dotted"$extra}"""
+
+    private fun patterns(vararg elements: String) = place(*elements).items.map {
+        when (it) {
+            is Placed.Shape -> it.element.style.pattern
+            is Placed.Path -> it.element.style.pattern
+            else -> null
+        }
+    }
+
+    @Test
+    fun `a line that would take a huge number of dashes is drawn solid, and the ones around it keep theirs`() {
+        val huge = List(100) { if (it % 2 == 0) "[-100000,0]" else "[100000,0]" }.joinToString(",")
+
+        assertEquals(
+            listOf(StrokePattern.Dotted, StrokePattern.Solid, StrokePattern.Dotted),
+            patterns(dotted("a", "[0,0],[5000,0]"), dotted("b", huge), dotted("c", "[0,0],[5000,0]")),
+        )
+    }
+
+    @Test
+    fun `many dashed shapes share one limit`() {
+        val drawn = patterns(*Array(40) { """{"id":"r$it","type":"rectangle","x":0,"y":0,"width":4000,"height":4000,"strokeStyle":"dashed"}""" })
+
+        // Each takes 16,000px at 18px a dash, so about 889 dashes, and 22 of them fit in 20,000.
+        assertEquals(List(22) { StrokePattern.Dashed } + List(18) { StrokePattern.Solid }, drawn)
+    }
+
+    @Test
+    fun `a curve counts the length it swings out to`() {
+        val points = "[-85000,0],[0,0],[1,0],[-85000,0]"
+
+        assertEquals(listOf(StrokePattern.Dotted), patterns(dotted("a", points)))
+        assertEquals(listOf(StrokePattern.Solid), patterns(dotted("a", points, ""","roundness":{"type":2}""")))
+    }
+
+    @Test
+    fun `corners round by Excalidraw's roundness types`() {
+        assertEquals(listOf(0f, 100f, 32f, 25f), listOf(cornerRadius(400f, null), cornerRadius(400f, 2), cornerRadius(400f, 3), cornerRadius(100f, 3)))
+
+        val box = DiagramBox(0f, 0f, 100f, 200f)
+        val (right, _, _, top) = diamondCorners(box, 3)
+        assertEquals(DiamondCorner(Point(87.5f, 75f), Point(100f, 100f), Point(87.5f, 125f)), right)
+        assertEquals(DiamondCorner(Point(37.5f, 25f), Point(50f, 0f), Point(62.5f, 25f)), top)
+        val tips = listOf(Point(100f, 100f), Point(50f, 200f), Point(0f, 100f), Point(50f, 0f))
+        assertEquals(tips.map { DiamondCorner(it, it, it) }, diamondCorners(box, null))
+    }
+
+    @Test
+    fun `a curve runs straight through evenly spaced points on a line`() {
+        val points = List(4) { Point(it * 30f, 0f) }
+        assertEquals(Point(40f, 0f) to Point(50f, 0f), curveControls(points, 1))
     }
 
     @Test
@@ -136,6 +211,9 @@ class DiagramTest {
             (place("""{"id":"t","type":"text","x":100,"y":0,"text":"abcd","textAlign":"$align"}""").items.single() as Placed.FreeText).text.box.left
 
         assertEquals(listOf(100f, 80f, 60f), listOf("left", "center", "right").map(::left))
+
+        val middle = place("""{"id":"t","type":"text","x":0,"y":50,"text":"abcd","verticalAlign":"middle"}""").items.single() as Placed.FreeText
+        assertEquals(40f, middle.text.box.top)
     }
 
     @Test
@@ -212,17 +290,41 @@ class DiagramTest {
     }
 
     @Test
+    fun `an arrowhead opens back from its tip`() {
+        val tip = Point(100f, 0f)
+        fun outline(kind: ArrowheadKind) = arrowhead(kind, tip, from = Point(0f, 0f), strokeWidth = 2f) as Arrowhead.Outline
+
+        val (left, middle, right) = outline(ArrowheadKind.Arrow).points
+        assertEquals(tip, middle)
+        assertEquals(listOf(76.51f, 76.51f), listOf(left.x, right.x).map { Math.round(it * 100) / 100f })
+        assertEquals(8.55f, left.y, 0.01f)
+        assertEquals(-8.55f, right.y, 0.01f)
+        assertEquals(false, outline(ArrowheadKind.Arrow).filled)
+
+        val triangle = outline(ArrowheadKind.Triangle)
+        assertTrue(triangle.filled)
+        assertEquals(86.41f, triangle.points[1].x, 0.01f)
+        val diamond = outline(ArrowheadKind.Diamond)
+        assertTrue(diamond.filled)
+        assertEquals(76f, diamond.points[2].x, 0.01f)
+        assertEquals(Arrowhead.Circle(tip, 7.5f), arrowhead(ArrowheadKind.Circle, tip, Point(0f, 0f), 2f))
+    }
+
+    @Test
     fun `the view centres a small diagram at its own size and shrinks a big one to fit`() {
         assertEquals(DiagramViewport(2f, 100f, 150f), fitViewport(DiagramBox(0f, 0f, 100f, 50f), 400f, 400f, padding = 20f, unit = 2f))
         val big = fitViewport(DiagramBox(0f, 0f, 1000f, 100f), 540f, 400f, padding = 20f, unit = 2f)
         assertEquals(0.5f, big.scale)
         assertEquals(20f, big.dx)
+        val tall = fitViewport(DiagramBox(0f, 0f, 100f, 1000f), 400f, 540f, padding = 20f, unit = 2f)
+        assertEquals(0.5f, tall.scale)
+        assertEquals(20f, tall.dy)
     }
 
     @Test
     fun `zooming keeps what's under the fingers there, within limits`() {
-        val zoomed = DiagramViewport(1f, 0f, 0f).transformed(100f, 50f, panX = 5f, panY = 0f, zoom = 2f, fittedScale = 1f)
-        assertEquals(DiagramViewport(2f, -95f, -50f), zoomed)
+        val zoomed = DiagramViewport(1f, 0f, 0f).transformed(100f, 50f, panX = 5f, panY = 7f, zoom = 2f, fittedScale = 1f)
+        assertEquals(DiagramViewport(2f, -95f, -43f), zoomed)
         assertEquals(10f, zoomed.transformed(0f, 0f, 0f, 0f, zoom = 1000f, fittedScale = 1f).scale)
         assertEquals(0.05f, zoomed.transformed(0f, 0f, 0f, 0f, zoom = 0.0001f, fittedScale = 1f).scale)
     }
@@ -236,6 +338,19 @@ class DiagramTest {
         assertEquals(fit.scale, panned.scale)
         assertEquals(fit.dx + 7f, panned.dx, 0.01f)
         assertEquals(fit.scale, panned.transformed(0f, 0f, 0f, 0f, zoom = 0.5f, fittedScale = fit.scale).scale)
+
+        // Zoomed in, the reader can get back out to the fitted size.
+        assertEquals(0.01f, DiagramViewport(1f, 0f, 0f).transformed(0f, 0f, 0f, 0f, zoom = 0.0001f, fittedScale = 0.01f).scale)
+        // An edit that shrinks the diagram doesn't make a pan zoom in.
+        assertEquals(0.01f, DiagramViewport(0.01f, 0f, 0f).transformed(0f, 0f, 0f, 0f, zoom = 1f, fittedScale = 1f).scale)
+    }
+
+    @Test
+    fun `only a line that closes on itself is filled, never an arrow`() {
+        fun loop(type: String) = parse("""{"id":"l","type":"$type","x":0,"y":0,"points":[[0,0],[50,0],[0,5]]}""").single() as DiagramElement.Path
+
+        assertTrue(canFill(loop("line")))
+        assertEquals(false, canFill(loop("arrow")))
     }
 
     @Test
@@ -247,7 +362,9 @@ class DiagramTest {
     }
 
     @Test
-    fun `dark mode turns black light and white dark, and keeps the alpha`() {
+    fun `dark mode turns black light and white dark, and keeps the hue and alpha`() {
+        assertEquals(0xFFFF9090.toInt(), darkened(0xFFFF0000.toInt()))
+        assertEquals(0xFFCECEFF.toInt(), darkened(0xFF0000FF.toInt()))
         assertEquals(0x80EDEDED.toInt(), darkened(0x80000000.toInt()))
         assertEquals(0xFF121212.toInt(), darkened(0xFFFFFFFF.toInt()))
     }

@@ -12,7 +12,8 @@ import kotlin.math.sin
 /*
  * Works out where each element of a diagram goes, by Excalidraw's rules: a
  * shape grows downward to fit its label, and a frame fits its children. The
- * server tells the assistant where things are by the same rules
+ * server tells the assistant where things are by the same rules, but with
+ * estimated text sizes and without moving aligned free text
  * (`features/artifacts/text_metrics.rs` and `scene.rs`).
  */
 
@@ -60,7 +61,58 @@ fun placeDiagram(elements: List<DiagramElement>, measure: MeasureText): PlacedDi
         }
     }
     val items = elements.mapNotNull { e -> if (e is DiagramElement.Frame) placeFrame(e, elements, placed) else placed[e.id] }
-    return PlacedDiagram(items, union(items.map(::extent)))
+    return PlacedDiagram(limitDashes(items), union(items.map(::extent)))
+}
+
+/**
+ * How many dashes one diagram may draw. The content is untrusted, and a few
+ * hundred bytes of long dotted lines can ask for a million of them, redrawn on
+ * every pan, which would freeze the app. A 5,000px dotted line has about 600.
+ */
+internal const val MAX_DASHES = 20_000f
+
+/** The lengths of a dash and the gap after it, or null for a solid line. */
+internal fun dashLengths(style: DiagramStyle): Pair<Float, Float>? = when (style.pattern) {
+    StrokePattern.Solid -> null
+    StrokePattern.Dashed -> 8f to 8f + style.strokeWidth
+    StrokePattern.Dotted -> 1.5f to 6f + style.strokeWidth
+}
+
+/** Draws solid what would take the diagram past [MAX_DASHES]. */
+private fun limitDashes(items: List<Placed>): List<Placed> {
+    var total = 0f
+    fun solid(style: DiagramStyle, length: Float): Boolean {
+        val (dash, gap) = dashLengths(style) ?: return false
+        val dashes = length / (dash + gap)
+        if (total + dashes > MAX_DASHES) return true
+        total += dashes
+        return false
+    }
+    return items.map { item ->
+        when (item) {
+            is Placed.Shape -> {
+                val e = item.element
+                if (solid(e.style, (item.box.width + item.box.height) * 2)) item.copy(element = e.copy(style = e.style.copy(pattern = StrokePattern.Solid))) else item
+            }
+            is Placed.Path -> {
+                val e = item.element
+                if (solid(e.style, lengthOf(e))) item.copy(element = e.copy(style = e.style.copy(pattern = StrokePattern.Solid))) else item
+            }
+            is Placed.FreeText, is Placed.Frame -> item
+        }
+    }
+}
+
+/** At least as long as the line drawn: a curve is never longer than the lines through its control points. */
+private fun lengthOf(e: DiagramElement.Path): Float {
+    fun between(a: Point, b: Point) = hypot(b.x - a.x, b.y - a.y)
+    return (0 until e.points.lastIndex).fold(0f) { sum, i ->
+        val from = e.points[i]
+        val to = e.points[i + 1]
+        if (!e.curved) return@fold sum + between(from, to)
+        val (a, b) = curveControls(e.points, i)
+        sum + between(from, a) + between(a, b) + between(b, to)
+    }
 }
 
 private fun placeShape(e: DiagramElement.Shape, measure: MeasureText): Placed.Shape {
@@ -161,6 +213,23 @@ internal fun cornerRadius(side: Float, roundness: Int?): Float = when (roundness
     else -> side * 0.25f
 }
 
+/** One corner of a rounded diamond: it leaves the straight side at [start], bends towards [tip] and rejoins at [end]. */
+internal data class DiamondCorner(val start: Point, val tip: Point, val end: Point)
+
+/** A diamond's right, bottom, left and top corners, rounded as Excalidraw does. Without [roundness] each is just its tip. */
+internal fun diamondCorners(box: DiagramBox, roundness: Int?): List<DiamondCorner> {
+    val alongX = cornerRadius(box.width / 2, roundness)
+    val alongY = cornerRadius(box.height / 2, roundness)
+    fun corner(x: Float, y: Float, startX: Float, startY: Float, endX: Float, endY: Float) =
+        DiamondCorner(Point(x + startX, y + startY), Point(x, y), Point(x + endX, y + endY))
+    return listOf(
+        corner(box.right, box.centerY, -alongX, -alongY, -alongX, alongY),
+        corner(box.centerX, box.bottom, alongX, -alongY, -alongX, -alongY),
+        corner(box.left, box.centerY, alongX, alongY, alongX, -alongY),
+        corner(box.centerX, box.top, -alongX, alongY, alongX, alongY),
+    )
+}
+
 /** What to draw at an arrow's end: a filled circle, or a run of points. */
 sealed interface Arrowhead {
     data class Circle(val center: Point, val radius: Float) : Arrowhead
@@ -204,6 +273,9 @@ fun arrowhead(kind: ArrowheadKind, tip: Point, from: Point, strokeWidth: Float):
 /** Excalidraw's `LINE_CONFIRM_THRESHOLD`: a line whose ends are this close is a closed shape, and can be filled. */
 private const val LOOP_DISTANCE = 8f
 
+/** Excalidraw fills a line that closes on itself, but never an arrow. */
+internal fun canFill(path: DiagramElement.Path): Boolean = !path.isArrow && isLoop(path.points)
+
 internal fun isLoop(points: List<Point>): Boolean =
     points.size > 2 && hypot(points[0].x - points.last().x, points[0].y - points.last().y) <= LOOP_DISTANCE
 
@@ -224,7 +296,9 @@ data class DiagramViewport(val scale: Float, val dx: Float, val dy: Float) {
     /**
      * Moves by ([panX], [panY]) and zooms, keeping what's under the fingers at
      * ([x], [y]) there. A big diagram's [fittedScale] can be under the usual
-     * minimum, and then it's the minimum, so a pan doesn't zoom in.
+     * minimum, and then it's the minimum, so a pan doesn't zoom in. The current
+     * [scale] counts too, since an edit can make the diagram smaller and its
+     * fitted scale bigger than what the reader is looking at.
      */
     fun transformed(x: Float, y: Float, panX: Float, panY: Float, zoom: Float, fittedScale: Float): DiagramViewport {
         val next = (scale * zoom).coerceIn(minOf(MIN_SCALE, fittedScale, scale), MAX_SCALE)

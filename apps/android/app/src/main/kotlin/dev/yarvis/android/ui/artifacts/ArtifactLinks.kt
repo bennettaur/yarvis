@@ -58,7 +58,7 @@ fun artifactOf(call: ToolActivity): String? {
     if (result.startsWith("{\"error\"")) return null
     if (call.name in LINKING_TOOLS) RESULT_LINK.find(result)?.let { return it.groupValues[1].lowercase() }
     if (call.name !in TOOLS_WITH_ID) return null
-    // The stored result is cut at a length limit, which can lose the link.
+    // `get_artifact`'s result has no link, and a stored result is cut at a length limit, which can lose one.
     val id = ((call.args as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull ?: return null
     return if (ARTIFACT_ID.matches(id)) id.lowercase() else null
 }

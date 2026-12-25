@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -376,7 +377,9 @@ private fun SignedInScreens(
                 title = { Text(title(top), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     if (nav.stack.size > 1) {
-                        IconButton(onClick = { nav = nav.pop() }) {
+                        // The same as the system's Back, so it closes an artifact open over a chat before leaving the chat.
+                        val back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                        IconButton(onClick = { back?.onBackPressed() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     }

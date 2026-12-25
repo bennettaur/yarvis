@@ -50,7 +50,9 @@ things:
   Memory → Artifacts. Open one to read it, delete one, or tick several and
   delete them together. Deleting always asks first. An open artifact follows the
   assistant's changes. Diagrams can be panned and zoomed, but not saved as an
-  image, and are drawn without Excalidraw's sketchy lines and hatching.
+  image, and are drawn without Excalidraw's sketchy lines and hatching. The web
+  cuts off what sticks out of a frame, and the app shows it. A diagram with an
+  extreme number of dashes has some lines drawn solid.
 
 - **App lock**: the app asks for your fingerprint, face or screen lock when it
   opens, and again after a minute in the background. It's on by default

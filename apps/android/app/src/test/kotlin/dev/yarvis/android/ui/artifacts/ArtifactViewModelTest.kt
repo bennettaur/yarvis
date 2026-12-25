@@ -99,6 +99,8 @@ class ArtifactViewModelTest {
         runCurrent()
         assertEquals("one", state.artifact?.content)
         assertNull(state.error)
+        // Waits before trying again, rather than retrying in a tight loop.
+        assertEquals(1, api.calls.count { it == "stream:a1" })
 
         advanceTimeBy(2_001)
         api.artifact = written("two")
@@ -134,6 +136,18 @@ class ArtifactViewModelTest {
             refused.follow()
             runCurrent()
             assertTrue(refused.state.value.deleted)
+        }
+    }
+
+    @Test
+    fun `a stream refused for another reason isn't a delete`() {
+        api.streamFailure = ApiException(503, "busy")
+        follow {
+            assertEquals(ArtifactState(written("one")), state)
+
+            api.streamFailure = null
+            advanceTimeBy(2_001)
+            assertEquals(2, api.calls.count { it == "stream:a1" })
         }
     }
 

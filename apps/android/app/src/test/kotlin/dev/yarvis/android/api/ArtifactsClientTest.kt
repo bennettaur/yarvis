@@ -58,6 +58,18 @@ class ArtifactsClientTest {
     }
 
     @Test
+    fun `a read the server fails is an error, not a missing artifact`() = runTest {
+        server.enqueue(json(500, """{"error":"broken"}"""))
+
+        try {
+            client.artifact("a1")
+            fail("expected an error")
+        } catch (e: ApiException) {
+            assertEquals(500, e.status)
+        }
+    }
+
+    @Test
     fun `the change stream gives each frame's type and skips one it can't read`() = runTest {
         server.enqueue(sse("""{"type":"ping"}""", "nonsense", """{"type":"updated"}""", """{"type":"deleted"}"""))
 

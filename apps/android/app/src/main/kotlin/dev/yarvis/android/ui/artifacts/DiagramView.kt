@@ -227,11 +227,7 @@ private fun strokeOf(style: DiagramStyle): Stroke = Stroke(
     width = style.strokeWidth,
     cap = StrokeCap.Round,
     join = StrokeJoin.Round,
-    pathEffect = when (style.pattern) {
-        StrokePattern.Solid -> null
-        StrokePattern.Dashed -> PathEffect.dashPathEffect(floatArrayOf(8f, 8f + style.strokeWidth))
-        StrokePattern.Dotted -> PathEffect.dashPathEffect(floatArrayOf(1.5f, 6f + style.strokeWidth))
-    },
+    pathEffect = dashLengths(style)?.let { (dash, gap) -> PathEffect.dashPathEffect(floatArrayOf(dash, gap)) },
 )
 
 // Excalidraw's sketched fills leave gaps, so a lighter flat fill stands in for them.
@@ -247,10 +243,10 @@ private fun DrawScope.drawShape(item: Placed.Shape, dark: Boolean) {
             ShapeKind.Rectangle -> addRoundRect(RoundRect(rect, CornerRadius(cornerRadius(minOf(box.width, box.height), item.element.roundness))))
             ShapeKind.Ellipse -> addOval(rect)
             ShapeKind.Diamond -> {
-                moveTo(box.centerX, box.top)
-                lineTo(box.right, box.centerY)
-                lineTo(box.centerX, box.bottom)
-                lineTo(box.left, box.centerY)
+                diamondCorners(box, item.element.roundness).forEachIndexed { i, (start, tip, end) ->
+                    if (i == 0) moveTo(start.x, start.y) else lineTo(start.x, start.y)
+                    cubicTo(tip.x, tip.y, tip.x, tip.y, end.x, end.y)
+                }
                 close()
             }
         }
@@ -275,7 +271,7 @@ private fun DrawScope.drawPathElement(element: DiagramElement.Path, dark: Boolea
             }
         }
     }
-    if (isLoop(points)) fillOf(style, dark)?.let { drawPath(line, it) }
+    if (canFill(element)) fillOf(style, dark)?.let { drawPath(line, it) }
     drawPath(line, color, style = strokeOf(style))
     element.startHead?.let { kind -> arrowhead(kind, points[0], points[1], style.strokeWidth)?.let { drawHead(it, style, color) } }
     element.endHead?.let { kind -> arrowhead(kind, points.last(), points[points.lastIndex - 1], style.strokeWidth)?.let { drawHead(it, style, color) } }

@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.model.State
 import com.mikepenz.markdown.model.rememberMarkdownState
 import dev.yarvis.android.api.Artifact
 import dev.yarvis.android.api.ArtifactsApi
@@ -137,7 +138,13 @@ private fun Content(artifact: Artifact, onOpenArtifact: (String) -> Unit) {
         else -> ModelLinks(linkOpenerFor(artifact, onOpenArtifact)) {
             // The old text stays up while a change is parsed, so the reader keeps their place.
             val markdown = rememberMarkdownState(artifact.content, retainState = true)
-            Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) { Markdown(markdown) }
+            val parsed by markdown.state.collectAsStateWithLifecycle()
+            if (parsed is State.Loading) {
+                Note("Loading the artifact…")
+            } else {
+                // Only once there is text: an empty page would clamp the position restored after a rotation to the top.
+                Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) { Markdown(markdown) }
+            }
         }
     }
 }

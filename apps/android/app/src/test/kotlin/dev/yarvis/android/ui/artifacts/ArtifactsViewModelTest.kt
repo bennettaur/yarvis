@@ -43,10 +43,30 @@ class ArtifactsViewModelTest {
         vm.refresh()
         assertEquals("Couldn't load artifacts: offline", state.loadError)
         assertEquals(listOf("a", "b", "c"), shown)
+        assertFalse(state.refreshing)
 
         api.loadFailure = null
         vm.refresh()
         assertNull(state.loadError)
+    }
+
+    @Test
+    fun `a first load that fails shows its error, not a loading screen`() = runTest {
+        api.loadFailure = IOException("offline")
+        vm.refresh()
+
+        assertFalse(state.loading)
+        assertEquals("Couldn't load artifacts: offline", state.loadError)
+    }
+
+    @Test
+    fun `a deleted artifact leaves the list even when the reload after it fails`() = runTest {
+        vm.refresh()
+        api.loadFailure = IOException("offline")
+        vm.askToDelete(summary("a"))
+        vm.confirmDelete()
+
+        assertEquals(listOf("b", "c"), shown)
     }
 
     @Test
@@ -152,6 +172,7 @@ class ArtifactsViewModelTest {
         vm.askToDelete(summary("a"))
         vm.confirmDelete()
         vm.toggle("b")
+        vm.toggleAll()
         vm.askToDelete(summary("b"))
 
         assertTrue(state.deleting)
