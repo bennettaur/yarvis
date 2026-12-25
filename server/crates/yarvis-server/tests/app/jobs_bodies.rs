@@ -492,12 +492,16 @@ mod claude_code_runner {
 
 // consolidate.ts: the window is claimed only once its summary exists.
 mod consolidate {
-    use chrono::Utc;
+    use chrono::{Local, TimeZone, Utc};
     use yarvis_server::features::events::{EventType, NewEvent, list_events, record_event};
     use yarvis_server::features::jobs::consolidate::jobs;
     use yarvis_server::features::jobs::scheduler::{JobTrigger, RunStatus, run_job};
+    use yarvis_server::features::memory::MemoryKind;
+    use yarvis_server::features::memory::embedder::choose_embedder;
+    use yarvis_server::features::memory::store::{MemoryStore, MemoryWrite};
 
     use crate::common::features::Api;
+    use crate::offload::yarvis_agent::use_fake_model;
 
     async fn log(api: &Api, kind: EventType) {
         record_event(api.db(), &NewEvent::new(kind)).await.unwrap();
@@ -546,6 +550,43 @@ mod consolidate {
         assert_eq!(unprocessed(&api).await.len(), 3);
     }
 
+    /// A session digested in the last few minutes.
+    async fn session_summary(api: &Api, text: &str, last_active: chrono::DateTime<Utc>) {
+        let embedder = choose_embedder(&api.state).await.unwrap();
+        let write = MemoryWrite {
+            kind: Some(MemoryKind::SessionSummary),
+            valid_from: Some(last_active),
+            ..Default::default()
+        };
+        MemoryStore::new(api.db().clone())
+            .add(&embedder, text, write)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn rolls_a_session_into_the_day_it_ran_not_the_day_it_was_digested() {
+        let api = Api::new().await;
+        let now = Utc::now();
+        let bodies = use_fake_model(&api, "medium", "A good day.").await;
+        session_summary(&api, "OLD-WORK", now - chrono::Duration::days(30)).await;
+        let rollup = jobs().remove(1);
+        let run = || run_job(&rollup, &api.state, now, JobTrigger::Manual);
+        assert_eq!(run().await.unwrap().status, RunStatus::Skipped);
+
+        // Local noon yesterday, whatever the clock changes did.
+        let yesterday = now.with_timezone(&Local).date_naive() - chrono::Days::new(1);
+        let noon = yesterday.and_hms_opt(12, 0, 0).unwrap();
+        let noon = Local.from_local_datetime(&noon).unwrap();
+        session_summary(&api, "YESTERDAYS-WORK", noon.with_timezone(&Utc)).await;
+        assert_eq!(run().await.unwrap().status, RunStatus::Ok);
+        let sent = bodies.lock().unwrap()[0].to_string();
+        assert!(sent.contains("YESTERDAYS-WORK") && !sent.contains("OLD-WORK"));
+        // Stamped with when the session ran, not when it was digested.
+        let ran = noon.with_timezone(&Utc).format("%Y-%m-%dT%H:%M");
+        assert!(sent.contains(&format!("[session-summary {ran}")), "{sent}");
+    }
+
     #[tokio::test]
     async fn skips_a_day_with_nothing_recorded() {
         let api = Api::new().await;
@@ -563,12 +604,16 @@ mod cc_sessions {
 
     use chrono::Utc;
     use serde_json::json;
+    use uuid::Uuid;
+    use yarvis_server::features::cc::cc_project_dir_for;
     use yarvis_server::features::jobs::cc_sessions::jobs;
-    use yarvis_server::features::jobs::config::{JobConfig, save_job_config};
+    use yarvis_server::features::jobs::config::{JobConfigUpdate, save_job_config};
     use yarvis_server::features::jobs::scheduler::{JobTrigger, RunOutcome, RunStatus, run_job};
+    use yarvis_server::features::workspaces::State;
     use yarvis_server::settings::SettingsStore;
 
     use crate::common::features::Api;
+    use crate::offload::yarvis_agent::use_fake_model;
 
     const PROJECT_DIR: &str = "-Users-me-dev-app";
 
@@ -594,9 +639,10 @@ mod cc_sessions {
             fs::create_dir_all(dir.path().join("claude/projects").join(PROJECT_DIR)).unwrap();
             save_job_config(
                 &api.state.settings,
-                JobConfig {
+                JobConfigUpdate {
                     cc_digest_enabled: true,
                     cc_digest_project_dirs: vec![PROJECT_DIR.into()],
+                    ..Default::default()
                 },
             )
             .await
@@ -608,6 +654,45 @@ mod cc_sessions {
             let folder = self.dir.path().join("claude/projects").join(project);
             fs::create_dir_all(&folder).unwrap();
             fs::write(folder.join(format!("{session}.jsonl")), body).unwrap();
+        }
+
+        /// Allows every Yarvis workspace and no listed project.
+        async fn all_workspaces(&mut self) {
+            let root = self.dir.path().join("ws");
+            fs::create_dir_all(&root).unwrap();
+            self.api.state.workspaces = State::with_root(root);
+            save_job_config(
+                &self.api.state.settings,
+                JobConfigUpdate {
+                    cc_digest_enabled: true,
+                    cc_digest_all_workspaces: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        async fn workspace(&self, slug: &str) -> Uuid {
+            let root = self.api.state.workspaces.root().join(slug);
+            sqlx::query_scalar(
+                "INSERT INTO workspaces (name, slug, root_path) VALUES ($1, $1, $2) RETURNING id",
+            )
+            .bind(slug)
+            .bind(root.to_str().unwrap())
+            .fetch_one(self.api.db())
+            .await
+            .unwrap()
+        }
+
+        /// A session that ran in `folder` of the workspaces root, named by
+        /// the path as Claude Code names it.
+        fn write_in(&self, folder: &str, session: &str, text: &str) {
+            let root = fs::canonicalize(self.api.state.workspaces.root()).unwrap();
+            let cwd = root.join(folder).to_str().unwrap().to_string();
+            let message = json!({ "role": "user", "content": text });
+            let line = json!({ "type": "user", "cwd": cwd, "message": message });
+            self.write(&cc_project_dir_for(&cwd), session, &format!("{line}\n"));
         }
 
         async fn run(&self) -> RunOutcome {
@@ -687,6 +772,196 @@ mod cc_sessions {
     }
 
     #[tokio::test]
+    async fn all_workspaces_covers_new_ones_and_nothing_outside_them() {
+        let mut sweep = Sweep::new().await;
+        sweep.all_workspaces().await;
+        sweep.workspace("app").await;
+        sweep.write_in("app", "in-root", "hi");
+        sweep.write_in("app/repo", "in-repo", "hi");
+        // Not a workspace, though Claude Code gives it the project name
+        // `app/repo` has.
+        sweep.write_in("app-repo", "same-name", "hi");
+        sweep.write_in(".review/r1/pr", "review", "hi");
+        sweep.write_in(".claude-tasks/t1", "task", "hi");
+        sweep.write(PROJECT_DIR, "elsewhere", &line("user", "hi"));
+        sweep.run().await;
+        assert_eq!(sweep.digested().await, ["in-repo", "in-root"]);
+
+        sweep.workspace("later").await;
+        sweep.write_in("later", "new-workspace", "hi");
+        sweep.run().await;
+        assert_eq!(
+            sweep.digested().await,
+            ["in-repo", "in-root", "new-workspace"]
+        );
+    }
+
+    #[tokio::test]
+    async fn all_workspaces_leaves_out_ones_other_peoples_text_steers() {
+        let mut sweep = Sweep::new().await;
+        sweep.all_workspaces().await;
+        let db = sweep.api.db();
+        let repo: Uuid = sqlx::query_scalar(
+            "INSERT INTO repos (owner, repo, name, clone_url, primary_clone_path)
+             VALUES ('acme', 'app', 'app', 'https://github.com/acme/app.git', '/tmp/app')
+             RETURNING id",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        // Known only by the row that names them.
+        for (slug, insert) in [
+            (
+                "old-build",
+                "WITH run AS (
+                    INSERT INTO factory_runs
+                        (repo_id, source_kind, source_number, source_title, source_body,
+                         source_url, position)
+                    VALUES ($1, 'github_issue', 7, 't', 'b', 'u', 1) RETURNING id)
+                 INSERT INTO factory_steps (run_id, kind, status, workspace_id)
+                 SELECT id, 'refine', 'done', $2 FROM run",
+            ),
+            (
+                "old-revert",
+                "INSERT INTO revert_investigations
+                    (repo_id, original_number, original_title, original_url, revert_kind,
+                     revert_ref, revert_title, revert_url, workspace_id)
+                 VALUES ($1, 1, 't', 'u', 'pr', '2', 't', 'u', $2)",
+            ),
+        ] {
+            let id = sweep.workspace(slug).await;
+            sqlx::query(insert)
+                .bind(repo)
+                .bind(id)
+                .execute(db)
+                .await
+                .unwrap();
+            sweep.write_in(slug, slug, "hi");
+        }
+        for (slug, set) in [
+            ("build", "factory_builder_isolation = 'locked'"),
+            ("app-build", "factory_app_builder = true"),
+            ("container", "code_in_container = true"),
+            ("plan", "denied_tools = '{Bash}'"),
+            // An archived build's folder name, taken again by a new workspace.
+            ("reused", "factory_app_builder = true, status = 'archived'"),
+        ] {
+            let id = sweep.workspace(slug).await;
+            let sql = format!("UPDATE workspaces SET {set} WHERE id = $1");
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(id)
+                .execute(db)
+                .await
+                .unwrap();
+            sweep.write_in(slug, slug, "hi");
+        }
+        sweep.workspace("reused").await;
+
+        for (slug, existing_branch) in [
+            ("pr-42-rename-the-api", true),
+            // Named like one, but on a branch of its own.
+            ("pr-7-notes", false),
+            ("my-stack", true),
+        ] {
+            let id = sweep.workspace(slug).await;
+            sqlx::query(
+                "INSERT INTO workspace_repos
+                   (workspace_id, repo_id, branch, existing_branch, base_branch, worktree_path)
+                 VALUES ($1, $2, $3, $4, 'main', $3)",
+            )
+            .bind(id)
+            .bind(repo)
+            .bind(slug)
+            .bind(existing_branch)
+            .execute(db)
+            .await
+            .unwrap();
+            sweep.write_in(slug, slug, "hi");
+        }
+
+        sweep.run().await;
+        assert_eq!(sweep.digested().await, ["my-stack", "pr-7-notes"]);
+    }
+
+    #[tokio::test]
+    async fn short_sessions_dont_use_up_the_nights_share() {
+        let sweep = Sweep::new().await;
+        for n in 0..30 {
+            sweep.write(PROJECT_DIR, &format!("s{n}"), &line("user", "never mind"));
+        }
+        sweep.run().await;
+        assert_eq!(sweep.digested().await.len(), 30);
+    }
+
+    #[tokio::test]
+    async fn a_backlog_drains_from_both_ends_dated_by_when_each_session_ran() {
+        let sweep = Sweep::new().await;
+        use_fake_model(
+            &sweep.api,
+            "low",
+            "WORK: Fixed it.\nFEEDBACK: Keep it short.",
+        )
+        .await;
+        let first = Utc::now() - chrono::Duration::days(60);
+        for n in 0..30 {
+            let session = format!("s{n:02}");
+            sweep.write(PROJECT_DIR, &session, &line("user", &"work ".repeat(100)));
+            let path = sweep.dir.path().join("claude/projects").join(PROJECT_DIR);
+            fs::File::options()
+                .write(true)
+                .open(path.join(format!("{session}.jsonl")))
+                .unwrap()
+                .set_modified((first + chrono::Duration::days(n)).into())
+                .unwrap();
+        }
+
+        let outcome = sweep.run().await;
+        assert!(outcome.detail.unwrap().contains("6 left for tomorrow"));
+        let digested = sweep.digested().await;
+        assert_eq!(digested.len(), 24);
+        assert!(digested.contains(&"s00".into()) && digested.contains(&"s29".into()));
+        assert!(
+            !digested
+                .iter()
+                .any(|s| ("s12".."s18").contains(&s.as_str()))
+        );
+        for kind in ["session-summary", "agent-feedback"] {
+            let oldest: chrono::DateTime<Utc> =
+                sqlx::query_scalar("SELECT min(valid_from) FROM memories WHERE kind = $1")
+                    .bind(kind)
+                    .fetch_one(sweep.api.db())
+                    .await
+                    .unwrap();
+            assert!((oldest - first).num_seconds().abs() < 5, "{kind} {oldest}");
+        }
+
+        sweep.run().await;
+        assert_eq!(sweep.digested().await.len(), 30);
+    }
+
+    #[tokio::test]
+    async fn an_offloaded_task_isnt_read_as_the_users_words() {
+        let sweep = Sweep::new().await;
+        let bodies = use_fake_model(&sweep.api, "low", "WORK: Fixed it.").await;
+        let task = "A Claude Code session handed you this task through Yarvis, so the work stays \
+                    out of its context.";
+        let text = format!("{task}\n\n{}", "work ".repeat(100));
+        sweep.write(PROJECT_DIR, "s", &line("user", &text));
+        sweep.run().await;
+        assert_eq!(sweep.digested().await, ["s"]);
+        assert!(bodies.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_the_summarizer_had_nothing_to_say_about_isnt_retried() {
+        let sweep = Sweep::new().await;
+        use_fake_model(&sweep.api, "low", " ").await;
+        sweep.write(PROJECT_DIR, "s", &line("user", &"work ".repeat(100)));
+        sweep.run().await;
+        assert_eq!(sweep.digested().await, ["s"]);
+    }
+
+    #[tokio::test]
     async fn reports_no_sessions_when_the_allowed_project_has_none() {
         let sweep = Sweep::new().await;
         let result = sweep.run().await;
@@ -697,7 +972,7 @@ mod cc_sessions {
     #[tokio::test]
     async fn does_nothing_until_the_user_turns_it_on() {
         let sweep = Sweep::new().await;
-        save_job_config(&sweep.api.state.settings, JobConfig::default())
+        save_job_config(&sweep.api.state.settings, JobConfigUpdate::default())
             .await
             .unwrap();
         sweep.write(PROJECT_DIR, "session-a", &line("user", "never mind"));

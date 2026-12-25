@@ -55,7 +55,8 @@
   },
   "jobConfig": {
     "ccDigestEnabled": false,
-    "ccDigestProjectDirs": []
+    "ccDigestProjectDirs": [],
+    "ccDigestAllWorkspaces": false
   },
   "headsDown": {
     "minSleepMinutes": 5,
