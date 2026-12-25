@@ -613,7 +613,7 @@ for you. When both are up it prints:
   run.
 
 Ctrl-C stops the server and Vite, and nothing else. On the next start you
-unlock the vault again with its passphrase. The same name can't run twice at
+unlock the vault in the web app with its passphrase. The same name can't run twice at
 once.
 
 | Option | Effect |
@@ -623,7 +623,9 @@ once.
 | `YARVIS_DEV_POSTGRES_URL` | The Postgres server to use, such as `postgres://me@localhost:5433`. Default `postgres://localhost:5432`. A database name in it is ignored. |
 
 To use the Android app with it, publish the server's port, not Vite's, with
-`tailscale serve`, on an HTTPS port your main server doesn't use:
+`tailscale serve`, on an HTTPS port your main server doesn't use. Start the
+instance once to see its port. If a later start prints a different one, because
+something else was using it, run `tailscale serve` again:
 
 ```bash
 tailscale serve --bg --https=8443 <server port>
@@ -632,11 +634,17 @@ bun run dev:server migration-test --origin https://my-mac.tail1234.ts.net:8443
 
 ### Where it keeps things
 
+The name is lowercased, anything but letters and digits becomes a dash, and it is
+cut at 48 characters, so `Feature/X` becomes `feature-x`. Keep it under 40, or
+locked Factory builders may not start: their socket's path gets too long.
+
 Everything is in `~/.yarvis-dev/<name>/`: `server.toml` (rewritten on every
 start), `data/` with the vault and setup code, `settings/`, `workspaces/`,
 `agents/`, `routines/` and `browser/`. The database is `yarvis_dev_<name>`, with
-underscores for dashes. The command never drops or resets it. Your shell's
-`YARVIS_*` variables are ignored, so nothing points it at your main instance.
+underscores for dashes. The command never drops or resets it, and it won't
+use a database of that name it didn't create. Your shell's other `YARVIS_*`
+variables aren't passed on, so nothing points it at your main instance. That
+includes `YARVIS_DEV_PORT`: the port can't be pinned.
 
 `server.toml` holds the database URL, with its password if it has one, and only
 your user can read it.
@@ -648,7 +656,8 @@ your user can read it.
   token splits that bot's messages between the two servers.
 - **Your logins.** Claude Code sessions use your own `~/.claude`: its login,
   settings and session history. `git`, `gh` and your SSH agent are yours too,
-  except the main server's own ssh-agent, which is left out.
+  except the main server's own ssh-agent, which is left out when its socket is
+  in `~/.yarvis`.
 - **The shell's environment.** Provider keys exported there
   (`ANTHROPIC_API_KEY` and the like) are used when the vault has none.
 - **Its files aren't hidden from agents.** The rules that keep agents out of
@@ -667,13 +676,17 @@ your user can read it.
 
 ### Removing an instance
 
-Stop it first. This deletes its data, secrets and workspaces for good, including
-uncommitted work in those workspaces:
+Stop it first, and use the folder and database names it printed. This deletes its
+data, secrets and workspaces for good, including uncommitted work in those
+workspaces:
 
 ```bash
 rm -rf ~/.yarvis-dev/migration-test
 dropdb yarvis_dev_migration_test
 ```
+
+If you set `YARVIS_DEV_POSTGRES_URL`, give `dropdb` that server with `-h`, `-p`
+and `-U`.
 
 If you published it, also run `tailscale serve --https=8443 off`.
 

@@ -44,9 +44,6 @@ Runs a separate yarvis-server and the web app beside your main one.
 YARVIS_DEV_POSTGRES_URL names the Postgres server to create the instance's
 database on. Default ${DEFAULT_POSTGRES_URL}.`;
 
-/** The primary's database when nothing names another (`database_url.rs`). */
-const DEFAULT_MAIN_DATABASE = "yarvis";
-
 /** URL query keys that connect a Postgres client to another database than the path names. */
 const DATABASE_OVERRIDE_PARAMS = ["database", "dbname", "db"];
 
@@ -75,7 +72,7 @@ export function parseDevServerArgs(argv: string[]): DevServerArgs {
 }
 
 /** Checks that `value` is only a scheme, host and port, and writes it as a browser would. */
-export function parseOrigin(value: string): string {
+function parseOrigin(value: string): string {
   const url = URL.canParse(value) ? new URL(value) : null;
   const isBare =
     url !== null &&
@@ -155,7 +152,7 @@ export function instanceDatabase(
   mainUrl?: string,
 ): InstanceDatabase {
   const name = `yarvis_dev_${slug.replace(/-/g, "_")}`;
-  if ([DEFAULT_MAIN_DATABASE, databaseNameOf(mainUrl)].includes(name)) {
+  if (databaseNameOf(mainUrl) === name) {
     throw new Error(
       `YARVIS_DATABASE_URL already names the database ${name}, so it may be your main one. ` +
         "Pick another instance name, or unset the variable if it isn't.",
@@ -361,9 +358,26 @@ function psql(databaseUrl: string, sql: string): string {
   return result.stdout.trim();
 }
 
+function databaseExists({ name, adminUrl }: InstanceDatabase): boolean {
+  return psql(adminUrl, `SELECT 1 FROM pg_database WHERE datname = '${name}'`) === "1";
+}
+
+/**
+ * Refuses a database this instance didn't create. The main server can take its
+ * database from its own config or secret store, which this script doesn't read.
+ */
+export function checkDatabaseIsOurs(name: string, exists: boolean, configFile: string): void {
+  if (!exists || existsSync(configFile)) return;
+  throw new Error(
+    `the database ${name} already exists, but this instance has never run. ` +
+      "Pick another instance name, or drop the database if it's left over from a removed instance.",
+  );
+}
+
 /** Creates what is missing and never drops anything. */
-function ensureDatabase({ name, url, adminUrl }: InstanceDatabase): void {
-  if (psql(adminUrl, `SELECT 1 FROM pg_database WHERE datname = '${name}'`) !== "1") {
+function ensureDatabase(database: InstanceDatabase, exists: boolean): void {
+  const { name, url, adminUrl } = database;
+  if (!exists) {
     console.log(`[dev-server] creating the database ${name}`);
     psql(adminUrl, `CREATE DATABASE "${name}"`);
   }
@@ -411,10 +425,10 @@ function ended(name: string, child: ChildProcess): Promise<string> {
   });
 }
 
-function stopChild(child: ChildProcess): Promise<void> {
+export function stopChild(child: ChildProcess, graceMs = STOP_GRACE_MS): Promise<void> {
   if (hasExited(child)) return Promise.resolve();
   return new Promise((done) => {
-    const forceKill = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
+    const forceKill = setTimeout(() => child.kill("SIGKILL"), graceMs);
     child.once("exit", () => {
       clearTimeout(forceKill);
       done();
@@ -424,7 +438,7 @@ function stopChild(child: ChildProcess): Promise<void> {
 }
 
 /** Resolves once the server answers with its database ready, or once `child` has gone. */
-async function serverReady(port: number, child: ChildProcess): Promise<void> {
+export async function serverReady(port: number, child: ChildProcess): Promise<void> {
   while (!hasExited(child)) {
     try {
       if ((await fetch(`http://127.0.0.1:${port}/api/health`)).ok) return;
@@ -481,7 +495,7 @@ async function runUntilStopped(options: {
     exitCode = await Promise.race([stopped, server.failure, vite.failure]);
   }
   stopping = true;
-  await Promise.all(children.map(stopChild));
+  await Promise.all(children.map((child) => stopChild(child)));
   return exitCode;
 }
 
@@ -522,7 +536,8 @@ async function main(): Promise<number> {
   claimInstance(paths.pids, process.pid);
   try {
     const binary = buildServer();
-    ensureDatabase(database);
+    const exists = databaseExists(database);
+    checkDatabaseIsOurs(database.name, exists, paths.config);
     const port = await resolveDevPort(devPortFor(slug));
     writeFileSync(
       paths.config,
@@ -536,6 +551,8 @@ async function main(): Promise<number> {
     );
     // `mode` only applies to a new file, and this one can hold a password.
     chmodSync(paths.config, 0o600);
+    // After the config, which marks the database as this instance's on a retry.
+    ensureDatabase(database, exists);
     const env = serverEnv({
       base: process.env,
       home,

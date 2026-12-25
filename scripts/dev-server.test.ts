@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   allowedOrigins,
   builtServer,
+  checkDatabaseIsOurs,
   claimInstance,
   instanceDatabase,
   instancePaths,
@@ -13,6 +17,8 @@ import {
   psqlTarget,
   serverConfig,
   serverEnv,
+  serverReady,
+  stopChild,
   summary,
   viteEnv,
 } from "./dev-server.ts";
@@ -258,9 +264,67 @@ describe("claimInstance", () => {
     expect(readFileSync(file, "utf8")).toBe("10\n11\n");
   });
 
+  it("claims an instance nobody has started", () => {
+    claimInstance(file, 20);
+    expect(readFileSync(file, "utf8")).toBe("20\n");
+  });
+
+  it("sees a live process without being told", () => {
+    writeFileSync(file, `${process.pid}\n`);
+    expect(() => claimInstance(file, 20)).toThrow(`process ${process.pid}`);
+  });
+
   it("takes over from a run that has gone", () => {
     writeFileSync(file, "10\n11\n");
     claimInstance(file, 20, () => false);
     expect(readFileSync(file, "utf8")).toBe("20\n");
+  });
+});
+
+describe("checkDatabaseIsOurs", () => {
+  it("refuses a database that exists before the instance's first run", () => {
+    const missing = join(tmpdir(), "no-such-instance", "server.toml");
+    expect(() => checkDatabaseIsOurs("yarvis_dev_x", true, missing)).toThrow("already exists");
+    expect(() => checkDatabaseIsOurs("yarvis_dev_x", false, missing)).not.toThrow();
+    expect(() => checkDatabaseIsOurs("yarvis_dev_x", true, import.meta.path)).not.toThrow();
+  });
+});
+
+describe("stopChild", () => {
+  const started = (script: string) => {
+    const child = spawn("/bin/sh", ["-c", script], { stdio: ["ignore", "pipe", "ignore"] });
+    return new Promise<typeof child>((done) => child.stdout.once("data", () => done(child)));
+  };
+
+  it("lets a process that stops when asked end on its own", async () => {
+    const child = await started("trap 'exit 3' TERM; echo up; while :; do sleep 0.05; done");
+    await stopChild(child);
+    expect(child.exitCode).toBe(3);
+  });
+
+  it("kills one that ignores the request", async () => {
+    const child = await started("trap '' TERM; echo up; while :; do sleep 0.05; done");
+    await stopChild(child, 50);
+    expect(child.signalCode).toBe("SIGKILL");
+  });
+});
+
+describe("serverReady", () => {
+  it("waits until the health check passes", async () => {
+    const child = spawn("sleep", ["60"]);
+    let asked = 0;
+    const server = createServer((request, response) => {
+      // The test DOM's fetch sends a CORS preflight first.
+      const status = request.method === "OPTIONS" ? 204 : ++asked < 2 ? 503 : 200;
+      response.writeHead(status, { "access-control-allow-origin": "*" }).end();
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    try {
+      await serverReady((server.address() as AddressInfo).port, child);
+      expect(asked).toBe(2);
+    } finally {
+      server.close();
+      await stopChild(child);
+    }
   });
 });
