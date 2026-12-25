@@ -58,7 +58,7 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
 
     @Test func givesAFindingsFixAndSaysWhenItCitesNoLine() throws {
         let json = """
-        {"bugs":{"status":"issues","findings":[
+        {"quality":{"status":"issues","findings":[
            {"title":"Leak","detail":"d","severity":"high","fix":"Close it.","path":"a.ts","line":3,"quote":"open()"},
            {"title":"Race","detail":"d","severity":"high","path":"a.ts","noLine":true},
            {"title":"Old","detail":"d","severity":"low"}]},
@@ -71,7 +71,7 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(md.contains("- **[high] Race** (`a.ts`) (No line given)\n  > d\n"))
         #expect(md.contains("- **[low] Old**\n  > d"))
         #expect(md.contains("- **Load** (No line given)\n  > d\n  > Suggested fix: Cache it."))
-        #expect(report.check("bugs")?.findings.map(\.commentDetail) == ["d\n\nSuggested fix: Close it.", "d", "d"])
+        #expect(report.check("quality")?.findings.map(\.commentDetail) == ["d\n\nSuggested fix: Close it.", "d", "d"])
     }
 
     @Test func wrapsAPathHoldingBackticksInALongerRun() {
