@@ -22,8 +22,8 @@ import {
   updateMcpServer,
 } from "../lib/mcp";
 import { openExternal } from "../lib/url";
-import { StatusDot } from "./Dashboard";
 import { MaskedInput } from "./MaskedInput";
+import { StatusDot } from "./StatusDot";
 
 interface Draft {
   id?: string;

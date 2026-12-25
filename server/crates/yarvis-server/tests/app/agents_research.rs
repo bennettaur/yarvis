@@ -70,6 +70,16 @@ async fn think(AxumState(fake): AxumState<Fake>, Json(body): Json<Value>) -> Jso
     }))
 }
 
+/// An Anthropic-style provider that answers at once.
+async fn think_as_claude(AxumState(fake): AxumState<Fake>, Json(body): Json<Value>) -> Json<Value> {
+    fake.prompts.lock().unwrap().push(body);
+    Json(json!({
+        "content": [{ "type": "text", "text": "# R\n\nDone." }],
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 100, "output_tokens": 10 },
+    }))
+}
+
 async fn search(
     AxumState(fake): AxumState<Fake>,
     headers: HeaderMap,
@@ -118,6 +128,7 @@ impl Lab {
         };
         let router = Router::new()
             .route("/v1/chat/completions", post(think))
+            .route("/messages", post(think_as_claude))
             .route("/v1/search", post(search))
             .route("/{page}", get(page))
             .with_state(fake.clone());
@@ -134,19 +145,26 @@ impl Lab {
                 outbound: LOOPBACK,
             },
         };
+        let lab = Self { api, fake };
+        lab.serve_model_as("ollama").await;
+        agents::reload_catalog(&lab.api.state).await;
+        lab
+    }
+
+    /// Saves the fake as a provider that speaks `api_kind`.
+    async fn serve_model_as(&self, api_kind: &str) {
         let providers = json!({ "p": {
-            "id": "p", "name": "fake", "baseUrl": fake.origin, "apiKind": "ollama",
+            "id": "p", "name": "fake", "baseUrl": self.fake.origin, "apiKind": api_kind,
             "models": [{ "id": "m", "capabilities": ["chat"] }], "headerNames": [],
         }});
-        api.state
+        self.api
+            .state
             .settings
             .with_section_async::<Value, _, _>("customProviders", move |_| {
                 (SectionUpdate::Save(providers), ())
             })
             .await
             .unwrap();
-        agents::reload_catalog(&api.state).await;
-        Self { api, fake }
     }
 
     async fn with_key() -> Self {
@@ -443,6 +461,32 @@ mod the_deep_researcher {
         assert_eq!(research.saved.unwrap().title, "Heat pumps");
         // Nobody allowed the browser, so its tools aren't there to call.
         assert_eq!(lab.offered(0), ["web_search", "read_web_page"]);
+    }
+
+    #[tokio::test]
+    async fn asks_for_prompt_caching() {
+        let lab = Lab::with_key().await;
+        lab.serve_model_as("anthropic").await;
+        lab.research("Look into it", false).await.unwrap();
+        let sent = lab.fake.prompts.lock().unwrap()[0].clone();
+        assert_eq!(sent["system"][0]["cache_control"]["type"], "ephemeral");
+    }
+
+    #[tokio::test]
+    async fn leaves_prompt_caching_off_for_a_specialist_with_no_tools() {
+        let lab = Lab::new().await;
+        lab.serve_model_as("anthropic").await;
+        run_specialist(
+            &lab.api.state,
+            RunSpecialist {
+                model: Some(lab.model()),
+                ..RunSpecialist::new("ticket-drafter", "Draft it")
+            },
+        )
+        .await
+        .unwrap();
+        let sent = lab.fake.prompts.lock().unwrap()[0].to_string();
+        assert!(!sent.contains("cache_control"), "{sent}");
     }
 
     #[tokio::test]

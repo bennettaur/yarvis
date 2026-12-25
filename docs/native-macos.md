@@ -65,7 +65,8 @@ Native:
 - Workspaces: the list, the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
   with review comments, the editor, and each repo's Pull, Merge base and
-  Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`). A diff tab reads the file
+  Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`) and its
+  env file filled in from 1Password (`POST` and `DELETE …/repos/{id}/env`). A diff tab reads the file
   (`GET .../file`) beside its patch (`GET .../diff`) and rebuilds the old
   version by applying the patch in reverse (`reverseApplyPatch`), so it
   shows in the review's `ReviewCodeView`. When the file can't be read as
@@ -246,7 +247,8 @@ Native:
   are typed in `CoreSettingsAPI.swift`, and the feature routes the
   Credentials, LLM Providers, Tools & MCP and
   Repositories tabs read (model catalogue, custom providers, decision
-  model and its records, GitHub device flow, MCP servers and tools, repos) in
+  model and its records, GitHub device flow, MCP servers and tools, repos,
+  and disk space under `/api/workspaces/disk`) in
   `SettingsSidecarAPI.swift`, with the web's wording and form checks in
   `SettingsTabRules.swift`. The PR review, Voice, Embeddings, Telegram,
   Work in progress, Assistant, Appearance and Diagnostics tabs read and

@@ -144,9 +144,13 @@ markdown, the same way comments do.
 
 For each draft:
 
-- **Accept** keeps it to post as written.
+- **Accept** keeps it to post as written. If the draft changed since it was
+  shown, it isn't accepted, and you are asked to read it again.
 - **Edit** opens its text, in a box that grows to fit it. **Save and accept**
-  keeps your version.
+  keeps your version. While an accepted draft is being edited, posting waits
+  until you save or cancel. If the draft changes while you edit, its new line
+  and text show above yours, and **Keep my edit** lets you save. If the draft
+  goes away while you edit, the bar above the diff keeps your text to copy.
 - **Drop** removes it from the diff.
 - **Undo** on an accepted draft puts it back to undecided.
 
@@ -158,12 +162,13 @@ request changes. GitHub only takes a line comment on a line inside the diff,
 so a draft on an unchanged line goes into the review's summary under the file
 and line it is about. On Azure DevOps, which has no review summary, each draft
 posts as a thread of its own. If one fails there, the ones before it stay
-posted and a retry sends the rest.
+posted and a retry sends the rest. If the accepted drafts aren't the ones you
+were shown, nothing posts and you are asked to check them.
 
 When verification runs again, the drafts follow it. A finding it still
 reports moves to its new line and text. If you had accepted it and its line
-or text changed, it goes back to undecided, so you never post words you
-didn't see. A finding it no longer reports is removed if you hadn't touched
+or text changed, it goes back to undecided, so you can read it again before
+it posts. A finding it no longer reports is removed if you hadn't touched
 it. If you had edited or accepted it, it stays in the bar as **Stale**, with
 your text, and can only be dropped, since its line may point at different
 code now. Click its title to read the whole comment. After a push, every
@@ -283,7 +288,8 @@ for, suggests a decision, and lists every reason for it:
   blocks too),
   CI that hasn't passed on the current commit (still running, no checks, or
   not read yet), a check not yet run on that commit, or one that covered only
-  part of the change: it left files unread, or part of it failed.
+  part of the change: it left files unread, or part of it failed. A repo
+  verification command that didn't run or couldn't counts too.
 - **Looks ready to approve** when CI passed, the checks have run on this
   commit, and none of that is there.
 - **Run the checks first** when nothing has run on this commit.
@@ -728,26 +734,94 @@ files are never loaded as Claude Code settings, so its hooks and permissions
 don't apply, and what either agent writes is shown as findings, never acted
 on.
 
-When the repo's instructions ask for its tests to be run, the repo
-verification agent names the commands, and Yarvis runs them itself once the
-agent is done, the way [mutation testing](#mutation-testing) runs tests:
+When the repo's instructions ask for tests, linters or builds to be run, the
+repo verification agent names the commands, and Yarvis runs them itself once
+the agent is done:
 
-- only after you agreed to run the PR's code: its setup ran with your consent
-  on this commit. A repo with no setup script never gets that consent here,
-  so its commands don't run;
-- in a scratch copy of the checkout, inside the same sandbox, with no network;
-- only as one of the test runners mutation testing allows (`bun test`,
-  `npm test`, `pytest`, `go test` and the like).
+- If the repo has a setup script, only after you agreed to run the PR's code:
+  its setup ran with your consent on this commit. Setup isn't sandboxed.
+- If the repo has no setup script, **without asking you first**. Ticking repo
+  verification for such a repo is what allows it. They still don't run on a PR
+  whose code you declined to run, or when [review prep](#review-prep) started
+  the check: re-run it from the **Verification** tab to run them.
+- Always in a scratch copy of the checkout, inside a macOS sandbox. If the
+  sandbox can't start or fails its startup check, nothing runs.
+- Only as one of the commands Yarvis knows: the test runners mutation testing
+  allows, plus `cargo nextest run`, `swift test` and `./gradlew test`; type
+  checks and linters (`tsc --noEmit`, `biome`, `eslint`, `ruff check`,
+  `cargo clippy`, `go vet`); format checks that don't write (`prettier
+  --check`, `ruff format --check`, `cargo fmt --check`); builds (`cargo build`
+  and `check`, `go build`, `swift build`); and package scripts named
+  `typecheck`, `lint`, `check` or `build`. Flags that fix or write files,
+  install or publish, or load code or configuration from elsewhere are
+  refused.
 
 The check counts as running until its commands have finished. Each command
-is listed with whether it passed, failed or didn't run and why, and the end
-of its output. A command passes on exit code 0, unless its output says it ran
-no tests: `npm test` and the like run the PR's own script, which the PR can
-change. A failed command adds a finding of its own. Anything else the
-instructions ask for (another script, anything needing the network or
-credentials, posting a report) isn't done: the check lists it under **steps
-left for you**. Playbook verification only reads, and lists any step that
-needs more the same way.
+is listed with how it went, why, and the end of its output:
+
+- **Passed**: it exited with code 0, unless its output says it ran no tests.
+  `npm test` and the like run the PR's own script, which the PR can change, so
+  a pass is only as good as the PR's code.
+- **Failed**: anything else, including one that was stopped or that ended the
+  run. It adds a finding of its own.
+- **Couldn't run**: a tool or package isn't installed, or it needed the
+  network. Nothing is installed for a repo with no setup script, so expect
+  this for one that needs its packages first. Yarvis reads it from output the
+  PR's code writes, so check the output before you rely on it.
+- **Not run**: Yarvis didn't start it.
+
+A check with a command that couldn't run or didn't run never shows as passing:
+with no findings it is **incomplete**, and the suggested decision says so either
+way.
+
+#### What the sandbox stops
+
+The PR controls everything that runs in the sandbox, build scripts and plugins
+included. The sandbox stops it from:
+
+- reaching the network or looking up names, and reaching Yarvis, its
+  database, or a local service that was listening when Yarvis got ready to run
+  them;
+- writing outside the scratch copy and a temp folder, which are deleted after;
+- reading your home folder, apart from your toolchains' folders (without their
+  known credential files) and folders of yours on `PATH`, or your other review
+  checkouts;
+- using the keychain, opening apps, or starting background jobs;
+- signalling other programs that are running, or reading their environment.
+
+Before it runs anything, Yarvis tries most of these from inside the sandbox,
+and runs nothing if one isn't refused. It doesn't try signalling another
+program or reading another review checkout.
+
+Commands run at low priority. Each ends at a time limit (5 minutes, or
+`testTimeoutCapSeconds` in [settings](../configuration.md)), and all of a
+check's commands together at 30 minutes. They are also stopped when they use
+most of the Mac's memory or its last free disk space. Yarvis then ends what
+they left running, as far as it can find it.
+
+The sandbox doesn't stop a PR from:
+
+- using a lot of CPU until the time limit;
+- leaving a process running, if it tries hard to hide from that cleanup. Such
+  a process stays in the sandbox, but can use CPU and memory until you end it;
+- using shared memory, which is neither counted nor kept apart from other
+  programs', and can stay filled until a restart;
+- reading files outside your home folder that your account can read, and
+  toolchain configuration such as a secret under `[env]` in mise's
+  `config.toml`;
+- reaching a local service that starts on a port from 49152 up after that, or
+  listening on some local ports itself;
+- using a flaw in macOS or its sandbox.
+
+If that is too much for a repo that takes PRs from people you don't trust,
+leave repo verification off for it.
+
+#### Steps left for you
+
+Anything else the instructions ask for (another script, anything needing the
+network or credentials, posting a report) isn't done: the check lists it under
+**steps left for you**. Playbook verification only reads, and lists any step
+that needs more the same way.
 
 ### Flow diagram
 
@@ -1154,7 +1228,9 @@ its colour for as long as it stays in the workspace.
 
 ### Running the setup script
 
-Nothing from a PR runs on your machine until you say so. When the PR's repo
+A PR's setup script runs only when you say so. (Repo verification can run a
+PR's tests and linters in a sandbox without asking; see
+[Repo and playbook verification](#repo-and-playbook-verification).) When the PR's repo
 is registered and has a setup script, the PR's group in the nav says **Setup
 hasn't run · review the script…**. That opens a prompt showing the PR's author,
 its branch (with the fork's owner for a PR from a fork) and commit, and the
@@ -1230,7 +1306,9 @@ not verified, and the item says **Review prep needs your go-ahead**; run the
 checks from the workspace. A PR in a repo you haven't registered gets no
 workspace and no item: whoever asked for it is told, and it is left to you. Review prep never runs the repo's setup script, since that
 runs the PR's code: the item says so when there is one, and you run it from
-the workspace as usual. It posts nothing to the PR.
+the workspace as usual. On a repo with no setup script, it doesn't run repo
+verification's commands either: they are listed as not run, so the PR is marked
+at least **Review deeper first**. It posts nothing to the PR.
 
 The [review-prep routine](heads-down.md#routines) runs it for the PRs the
 `review-scout` specialist picks, and the assistant runs it when you ask it to

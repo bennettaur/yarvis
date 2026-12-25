@@ -468,6 +468,10 @@ to a browser. Cookies are not used for auth (see "Browser tokens and XSS").
 The UI is always served by the server it talks to, in a browser and in the
 Tauri window alike, so every request is same-origin and needs no CORS.
 
+Less-visited pages are separate chunks (`src/components/shell/lazyPages.tsx`),
+fetched once the browser is idle. A page left open across a server update can
+ask for a chunk that no longer exists; that page then offers a reload.
+
 In front of the app are three screens, in this order: sign-in (passphrase
 and code, or first-run setup), the vault unlock screen while the vault is locked, and the boot
 screen while the server's startup work runs (`/api/sidecar/health`). There's also a devices page in Settings and
@@ -488,10 +492,10 @@ bodies (`{ "error": "...", "detail": "..." }`), and WebSocket messages as
 tagged JSON (`{"type": "...", ...}`).
 
 **Android app.** A Kotlin and Jetpack Compose app in `apps/android/`, scoped to
-chat, the attention stream, workspaces and terminals: answering tool approvals,
+chat, the attention stream, workspaces, terminals and tasks: answering tool approvals,
 permission prompts, questions and server approvals from a phone, creating,
-following and archiving workspaces, and attaching to their agent sessions and
-shells over `/api/pty/{id}`. Terminals render with xterm.js in a local WebView.
+following and archiving workspaces, attaching to their agent sessions and
+shells over `/api/pty/{id}`, and working through the task list. Terminals render with xterm.js in a local WebView.
 It signs in with the passphrase and a code, keeps its token encrypted with a
 Keystore key, and needs an HTTPS origin, normally a `tailscale serve` name. It follows the attention
 SSE stream for the bell's items and `/api/events` for server approvals. It has
@@ -611,8 +615,10 @@ Devices and the account (token needed):
     base branch requires a review and dismisses stale ones (or requires
     approval of the last push), since GitHub would otherwise merge a later
     push on this approval. A PR the bot opened is a `400`.
-  - A PR the factory opened is approved by its request instead: send the same
-    three fields as `signature` in the factory request's answer.
+    Both steps answer `409` for a factory PR opened as the user while its run
+    is building or in review, or once it changed after its review.
+  - A PR the factory's app opened is approved by its request instead: send the
+    same three fields as `signature` in the factory request's answer.
   - `PUT /api/sidecar/api/repos/{id}/signed-approval` `{ required }` (admin,
     fresh) → the repo. While it is on, factory PRs on the repo are approved
     only with a signature, and the repo can't be deleted, pointed at another
@@ -958,8 +964,8 @@ Features:
   MCP endpoint and token for outside clients. Answers to tool
   approvals, permission prompts and agent questions need `approve`, and so
   does merging a PR past its branch rules (`POST .../merge-bypass`).
-  Saving a file into a worktree needs `terminal`; every other workspace
-  route, starting a workspace or an agent run included, is `chat`. Rules are
+  Saving a file into a worktree, or filling or removing its env file, needs
+  `terminal`; every other workspace route, starting a workspace or an agent run included, is `chat`. Rules are
   matched on the percent-decoded path, as the router decodes it before
   routing (`SCOPE_RULES` in `features/scopes.rs`, applied by
   `native_guard`). A path with `..`, an encoded slash or backslash, or an

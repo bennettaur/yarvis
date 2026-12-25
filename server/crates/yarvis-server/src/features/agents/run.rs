@@ -458,6 +458,8 @@ pub async fn run_specialist_definition(
         max_steps
     };
     options.stop_when = vec![StopCondition::StepCount(working_steps)];
+    // One with no tools answers in a single call, which wouldn't read the cache.
+    options.prompt_cache = max_steps > 1 && !options.tools.is_empty();
     options.cancel = cancel;
     let reporter = activity.clone();
     let step_source = source.clone();

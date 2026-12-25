@@ -235,7 +235,7 @@ pages, or to the API one of them reads, updates the Mac app in the
 same PR, so the two never drift: the same features, the same labels and the
 same rules. If the Mac side can't be done in that PR, say so in the PR's
 description and file an issue for it. `apps/android` is deliberately
-smaller (chat, the attention bell, workspaces and terminals); a change to
+smaller (chat, the attention bell, workspaces, terminals and tasks); a change to
 those follows the same rule there. A response change on a `/api/sidecar/api/` route that removes or
 renames a field is a change to every client that decodes it, so check `apps/` before making one.
 Each app folder's `AGENTS.md` repeats this for agents working only there.
@@ -1245,13 +1245,20 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   instead: a deny-by-default `sandbox-exec` profile with no network or DNS,
   loopback only to the ephemeral port range, writes only to the scratch copy
   and a temp folder (which holds a fake `HOME`), no reads of the home folder
-  beyond the toolchains or of other checkouts, no setsid, and no launchd,
+  beyond the toolchains or of other checkouts, no `setsid` call, and no launchd,
   LaunchServices or keychain. One helper per pass runs every command, so the
   profile compiles once.
   A probe script checks it holds before any test runs, and where it can't
-  apply (anything but macOS) the tests don't run. The user already agreed to
-  run the PR's code and its setup runs unsandboxed, so this is defence in
-  depth, not the trust boundary; the server's own writes into the copy still
+  apply (anything but macOS) the tests don't run. For mutation testing the
+  user already agreed to run the PR's code and its setup runs unsandboxed, so
+  this is defence in depth. Repo verification's commands
+  (`review_workspaces/repo_commands.rs`) run in it too, and on a repo with no
+  setup script nobody is asked first, so there it is the trust boundary:
+  never run them outside it, and treat a change that loosens it as a security
+  change. A run nobody is watching (review prep, a specialist) passes
+  `user_asked: false`, which keeps those commands from running unasked. Their wider command list (`AllowedCommands::RepoChecks`) isn't
+  mutation testing's, and output that says a tool is missing makes a command
+  "couldn't run", never a pass. The server's own writes into the copy still
   assume the tests may have planted links (`review_workspaces/mutants.rs`).
   The review workspace's **Ask Claude** tab is the interactive counterpart:
   one PTY session per review workspace that the user drives, started through
@@ -1345,7 +1352,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   text quoted). The verification report is synced when the drafts list is
   read. Only `post_accepted_drafts`, from the reviewer's click, sends anything,
   and a sync puts an accepted draft whose text or line changed back to
-  undecided, so what posts is always what the reviewer saw.
+  undecided. A client must send the drafts it showed as `shown`, and an accept
+  or a post is refused when they changed. Without `shown`, the server acts on
+  the drafts as they are now.
 - Delegation is files, not rows. A specialist (`features/agents/`) is a
   markdown file: frontmatter for its tools, model (or complexity tier — see
   `yarvis-llm`'s `complexity.rs`), optional effort and step budget, body as its system prompt.
