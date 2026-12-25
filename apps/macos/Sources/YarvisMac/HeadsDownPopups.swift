@@ -293,6 +293,7 @@ private struct HeadsDownMergeReviewSheet: View {
                     }
                     if review.unchecked != nil, let heldCallError { Text(heldCallError).foregroundStyle(.red) }
                     ForEach(review.prs, id: \.number) { HeadsDownPrFeedbackView(pr: $0) }
+                    if let decision = review.decisionReview { DecisionReviewNote(review: decision) }
                     TextField("If you don't approve, what should heads down do instead? (optional)",
                               text: $directions, axis: .vertical)
                         .lineLimit(2...4)

@@ -37,7 +37,7 @@ pub fn is_judged(section: ReportSection) -> bool {
 const MAX_CITED_FILE_BYTES: u64 = 5 * 1024 * 1024;
 
 /// What the checkout has at `path`, when that is a file small enough to read.
-pub(super) fn cited_file(worktree: &Path, path: &str) -> Option<Vec<u8>> {
+pub(crate) fn cited_file(worktree: &Path, path: &str) -> Option<Vec<u8>> {
     let file = resolve_in_worktree(worktree, path).ok()?;
     let readable =
         std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= MAX_CITED_FILE_BYTES);
@@ -466,7 +466,7 @@ mod tests {
     fn the_findings_file_fences_each_finding_on_a_line_of_its_own() {
         let file = first_pass().findings_file();
         let (outside, fenced) = file.split_once("<findings-").unwrap();
-        assert!(outside.contains("First-pass checks that answered: Claims, Risk, Bugs."));
+        assert!(outside.contains("First-pass checks that answered: Claim ledger, Risk, Bugs."));
         assert!(!outside.contains("Locks the table"));
         let ids: Vec<String> = fenced
             .lines()

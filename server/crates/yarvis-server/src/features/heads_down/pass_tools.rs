@@ -332,6 +332,7 @@ fn ask_user_tool(deps: PassToolDeps) -> Arc<dyn Tool> {
                     action: input.action,
                     tool_args: None,
                     tool_hash: None,
+                    decision_review: None,
                 },
                 None,
             )

@@ -160,7 +160,7 @@ export default function WorkspaceFileEditor({
    *  discards has been named. */
   const overwrite = async () => {
     try {
-      const current = await workspaceRepoFile(workspaceId, repoId, path);
+      const current = await workspaceRepoFile(workspaceId, repoId, path, worktree);
       // Adopted even though the save may still fail: leaving `file` on a hash
       // disk has moved past means every later save is refused for a reason the
       // banner has already been through.

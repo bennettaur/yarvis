@@ -1492,48 +1492,21 @@ fn claims_make_cited_paths_relative_to_the_checkout() {
 }
 
 #[test]
-fn makes_a_verdict_about_the_code_with_no_place_in_it_unverifiable_and_records_it() {
-    let claim = |status: &str, path: Option<&str>| {
-        let mut c = json!({ "claim": format!("{status} claim"), "source": "description", "status": status, "evidence": "e" });
-        if let Some(path) = path {
-            c["path"] = path.into();
-            c["line"] = 3.into();
-        }
-        c
-    };
-    let (parsed, audit) = parse_with(
-        &limits_for(vec![ReportSection::Claims]),
-        json!({ "claims": {
-            "items": [
-                claim("verified", None),
-                claim("contradicted", None),
-                claim("verified", Some("src/a.ts")),
-                claim("missing", None),
-                claim("unverifiable", None),
-            ],
-            "gaps": [],
-        }}),
-    );
-    let statuses: Vec<&str> = parsed["claims"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["status"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        statuses,
-        [
-            "unverifiable",
-            "unverifiable",
-            "verified",
-            "missing",
-            "unverifiable"
-        ]
-    );
-    assert_eq!(
-        audit.unplaced_claims,
-        ["verified claim", "contradicted claim"]
-    );
+fn a_ledger_keeps_what_the_server_settled() {
+    let seen = |text: &str| json!({ "behaviour": text, "path": "src/a.ts", "line": 4 });
+    let claims = json!({
+        "items": [{
+            "claim": "Retries uploads", "source": "title", "status": "contradicted",
+            "evidence": "e", "support": "unverified", "behaviours": [seen("Retries twice")],
+        }],
+        "gaps": [],
+        "unclaimed": [seen("Deletes the draft")],
+        "claimsNotMatched": 2,
+        "blindNotes": ["n"],
+    });
+    let picked = limits_for(vec![ReportSection::Claims]);
+    let (parsed, _) = parse_with(&picked, json!({ "claims": claims }));
+    assert_eq!(parsed["claims"], claims);
 }
 
 // ---------------------------------------------------------------------------

@@ -106,6 +106,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/azure", azure::router())
         .nest("/azure-boards", azure_boards::router())
         .nest("/chat", chat::router())
+        .nest("/decision-evals", chat::tool_review_evals::router())
         .nest("/decision-playground", agents::decision_playground_router())
         .nest("/decision-records", agents::decision_records_router())
         .nest("/factory", factory::router())

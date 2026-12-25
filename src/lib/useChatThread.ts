@@ -527,6 +527,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
                 server: evt.server ?? "",
                 args: evt.args,
                 reason: evt.reason ?? null,
+                decisionReview: evt.decisionReview,
               },
             ]);
           } else if (evt.type === "attention" && evt.reason) {

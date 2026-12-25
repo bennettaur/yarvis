@@ -351,6 +351,42 @@ describe("verificationReportMarkdown", () => {
     );
   });
 
+  it("says how well each claim is backed, and lists what the PR doesn't mention", () => {
+    const claims = {
+      items: [
+        {
+          claim: "Backs off",
+          source: "title",
+          status: "verified" as const,
+          support: "tested" as const,
+          evidence: "It doubles the wait.",
+          path: "src/upload.ts",
+          line: 20,
+          test: { path: "src/upload.test.ts", line: 8 },
+          behaviours: [{ behaviour: "Waits longer each time", path: "src/upload.ts", line: 21 }],
+        },
+      ],
+      gaps: [],
+      unclaimed: [
+        { behaviour: "Deletes the draft", path: "src/upload.ts", line: 30 },
+        { behaviour: "Logs each try", path: "src/upload.ts", minor: true },
+      ],
+      blindNotes: ["Not read: a.ts"],
+    };
+    const md = verificationReportMarkdown(input({ report: { ...report, claims } }));
+    expect(md).toContain(
+      "## Claim ledger\n\n- **[verified, tested] Backs off** (from title) (`src/upload.ts:20`)\n  > It doubles the wait.\n  > Test: (`src/upload.test.ts:8`)\n  > Covers: Waits longer each time (`src/upload.ts:21`)",
+    );
+    expect(md).toContain(
+      "### Not in the description\n\n- **Deletes the draft** (`src/upload.ts:30`)\n- **[minor] Logs each try** (`src/upload.ts`)\n\n- Not read: a.ts",
+    );
+    const partly = { ...claims, claimsNotMatched: 1 };
+    expect(verificationReportMarkdown(input({ report: { ...report, claims: partly } }))).toContain(
+      "### No listed claim covers this\n",
+    );
+    expect(verificationReportMarkdown(input())).toContain("## Claims\n");
+  });
+
   it("fences the flow diagram longer than any backtick run inside it", () => {
     const flow = { title: "F", explanation: "", mermaid: "a[```] --> b" };
     const md = verificationReportMarkdown(input({ report: { ...report, flow } }));

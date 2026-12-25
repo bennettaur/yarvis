@@ -878,12 +878,14 @@ mod tool_review {
     use tokio_util::sync::CancellationToken;
     use yarvis_llm::catalog::{ModelCapability, ModelInfo, ProviderModelEntry, ProviderModelRow};
     use yarvis_llm::complexity::ModelSelection;
-    use yarvis_llm::decision::DecisionModelConfig;
+    use yarvis_llm::decision::{DecisionMode, DecisionModelConfig};
     use yarvis_llm::registry::{
         CustomProvider, CustomProviderApiKind, CustomProviderSecrets, ProviderContext,
     };
     use yarvis_server::features::chat::tool_review::*;
-    use yarvis_server::features::mcp::chat_tools::{ReviewCall, ToolCallReviewer};
+    use yarvis_server::features::mcp::chat_tools::{
+        ReviewCall, ReviewDecision, ToolCallReviewer, ToolReviewOutcome,
+    };
 
     type Bodies = Arc<Mutex<Vec<Value>>>;
 
@@ -955,14 +957,14 @@ mod tool_review {
         ctx
     }
 
-    fn settings(model: &str, auto: bool) -> DecisionModelConfig {
+    fn settings(model: &str, mode: DecisionMode) -> DecisionModelConfig {
         DecisionModelConfig {
             model: Some(ModelSelection {
                 provider: "custom:p".into(),
                 model: model.into(),
                 effort: None,
             }),
-            auto_approve_tools: auto,
+            auto_approve_tools: mode,
             ..DecisionModelConfig::default()
         }
     }
@@ -977,8 +979,34 @@ mod tool_review {
         }
     }
 
+    async fn review_of(reviewer: &ToolCallReviewer, args: Value) -> ToolReviewOutcome {
+        (reviewer.review)(call(args), CancellationToken::new()).await
+    }
+
+    /// Whether the call runs without asking the user.
     async fn ask(reviewer: &ToolCallReviewer, args: Value) -> bool {
-        reviewer(call(args), CancellationToken::new()).await
+        review_of(reviewer, args).await.approves() && (reviewer.may_approve)()
+    }
+
+    #[tokio::test]
+    async fn on_trial_or_where_it_may_not_approve_its_verdict_is_only_given() {
+        for (mode, may_auto_approve) in [(DecisionMode::Trial, true), (DecisionMode::On, false)] {
+            let mut verdict = safe();
+            verdict["reason"] = json!("only writes a note");
+            let (base, _) = decision_server(ollama_answering(&verdict)).await;
+            let ctx = context(CustomProviderApiKind::Ollama, &base, "jev", &["decision"]);
+            let reviewer = create_tool_call_reviewer(
+                Arc::new(ctx),
+                &settings("jev", mode),
+                "Write my notes".into(),
+                may_auto_approve,
+            )
+            .expect("a reviewer");
+            let outcome = review_of(&reviewer, json!({ "title": "notes" })).await;
+            assert_eq!(outcome.decision, ReviewDecision::Approve);
+            assert_eq!(outcome.reason, "only writes a note");
+            assert!(!(reviewer.may_approve)(), "{mode:?}");
+        }
     }
 
     async fn ollama_reviewer(reply: (StatusCode, Value)) -> (ToolCallReviewer, Bodies) {
@@ -991,8 +1019,9 @@ mod tool_review {
         );
         let reviewer = create_tool_call_reviewer(
             Arc::new(ctx),
-            &settings("jev", true),
+            &settings("jev", DecisionMode::On),
             "Write my notes".into(),
+            true,
         )
         .expect("a reviewer");
         (reviewer, bodies)
@@ -1007,8 +1036,13 @@ mod tool_review {
             &["chat", "decision"],
         );
         assert!(
-            create_tool_call_reviewer(Arc::new(ctx), &settings("jev", false), "hi".into())
-                .is_none()
+            create_tool_call_reviewer(
+                Arc::new(ctx),
+                &settings("jev", DecisionMode::Off),
+                "hi".into(),
+                true
+            )
+            .is_none()
         );
     }
 
@@ -1021,10 +1055,10 @@ mod tool_review {
             &["chat", "decision"],
         );
         let config = DecisionModelConfig {
-            auto_approve_tools: true,
+            auto_approve_tools: DecisionMode::On,
             ..DecisionModelConfig::default()
         };
-        assert!(create_tool_call_reviewer(Arc::new(ctx), &config, "hi".into()).is_none());
+        assert!(create_tool_call_reviewer(Arc::new(ctx), &config, "hi".into(), true).is_none());
     }
 
     /// Auto mode is a safety check; it runs only on a model the user tagged
@@ -1038,7 +1072,13 @@ mod tool_review {
             &["chat"],
         );
         assert!(
-            create_tool_call_reviewer(Arc::new(ctx), &settings("jev", true), "hi".into()).is_none()
+            create_tool_call_reviewer(
+                Arc::new(ctx),
+                &settings("jev", DecisionMode::On),
+                "hi".into(),
+                true
+            )
+            .is_none()
         );
     }
 
@@ -1062,7 +1102,8 @@ mod tool_review {
     async fn asks_the_user_when_the_decision_model_fails() {
         let (reviewer, _) =
             ollama_reviewer((StatusCode::INTERNAL_SERVER_ERROR, json!("boom"))).await;
-        assert!(!ask(&reviewer, json!({ "title": "notes" })).await);
+        let outcome = review_of(&reviewer, json!({ "title": "notes" })).await;
+        assert_eq!(outcome.decision, ReviewDecision::NoAnswer);
     }
 
     #[tokio::test]
@@ -1094,8 +1135,9 @@ mod tool_review {
             );
             let reviewer = create_tool_call_reviewer(
                 Arc::new(ctx),
-                &settings("nimble", true),
+                &settings("nimble", DecisionMode::On),
                 "Write my notes".into(),
+                true,
             )
             .expect("a reviewer");
             (reviewer, bodies)
@@ -2123,6 +2165,33 @@ mod agent {
         }
 
         #[tokio::test]
+        async fn stays_a_scheduled_turn_when_its_prompt_is_retried_as_typed() {
+            let (api, session) = setup().await;
+            let params =
+                |model| scheduled_params(&api, model, session, 1, ScheduledTaskOrigin::Chat);
+            let first = params(ScriptedModel::new(vec![]));
+            add_message(
+                api.db(),
+                NewMessage {
+                    metadata: first.user_metadata.clone(),
+                    ..NewMessage::new(session, Role::User, format!("{}\n", first.message))
+                },
+            )
+            .await
+            .unwrap();
+
+            let model = ScriptedModel::new(vec![Step::text("ok")]);
+            let mut retry = params(model.clone());
+            retry.user_metadata = None;
+            run(retry).await;
+
+            let request = turn_request(&model);
+            assert!(!offered(&request).iter().any(|t| t == "create_task"));
+            let shown = format!("{:?}", request.messages.last().unwrap());
+            assert!(shown.contains("This is a scheduled task"), "{shown}");
+        }
+
+        #[tokio::test]
         async fn still_offers_the_write_tools_on_a_typed_turn() {
             let (api, session) = setup().await;
             let model = ScriptedModel::new(vec![Step::text("ok")]);
@@ -2749,42 +2818,53 @@ mod routes {
     }
 
     #[tokio::test]
-    async fn keeps_a_meeting_message_marked_when_it_is_sent_again() {
+    async fn keeps_a_message_the_user_didnt_write_marked_when_it_is_sent_again() {
+        use yarvis_server::features::chat::tool_family::ScheduledTaskOrigin;
+        use yarvis_server::features::chat::types::{
+            ChatMessageMetadata, MessageSource, ScheduledTaskMarker,
+        };
         let env = env().await;
         let provider = env
             .custom_provider("https://litellm.example.invalid/v1")
             .await;
-        let session = env.session().await;
-        let id = session.parse().unwrap();
-        use yarvis_server::features::chat::types::{ChatMessageMetadata, MessageSource};
-
-        let said = NewMessage {
-            metadata: Some(ChatMessageMetadata {
-                source: Some(MessageSource::Meeting),
-                ..ChatMessageMetadata::default()
-            }),
-            ..NewMessage::new(id, Role::User, "archive it")
+        let meeting = ChatMessageMetadata {
+            source: Some(MessageSource::Meeting),
+            ..ChatMessageMetadata::default()
         };
-        let said = add_message(env.api.db(), said).await.unwrap();
-        env.api
-            .call(
-                "POST",
-                "/api/chat",
-                Some(json!({
-                    "sessionId": session,
-                    "message": "archive them",
-                    "provider": provider,
-                    "model": "gpt-4o",
-                    "rewindTo": said.id,
-                })),
-            )
-            .await;
-        let rows = get_messages(env.api.db(), id).await.unwrap();
-        assert_eq!(rows[0].content, "archive them");
-        assert_eq!(
-            rows[0].metadata().and_then(|m| m.source),
-            Some(MessageSource::Meeting)
-        );
+        let scheduled = ChatMessageMetadata {
+            source: Some(MessageSource::ScheduledTask),
+            scheduled_task: Some(ScheduledTaskMarker {
+                id: "t1".into(),
+                attempt: 1,
+                origin: ScheduledTaskOrigin::Chat,
+            }),
+            ..ChatMessageMetadata::default()
+        };
+        for metadata in [meeting, scheduled] {
+            let session = env.session().await;
+            let id = session.parse().unwrap();
+            let sent = NewMessage {
+                metadata: Some(metadata.clone()),
+                ..NewMessage::new(id, Role::User, "archive it")
+            };
+            let sent = add_message(env.api.db(), sent).await.unwrap();
+            env.api
+                .call(
+                    "POST",
+                    "/api/chat",
+                    Some(json!({
+                        "sessionId": session,
+                        "message": "archive them",
+                        "provider": provider,
+                        "model": "gpt-4o",
+                        "rewindTo": sent.id,
+                    })),
+                )
+                .await;
+            let rows = get_messages(env.api.db(), id).await.unwrap();
+            assert_eq!(rows[0].content, "archive them");
+            assert_eq!(rows[0].metadata(), Some(&metadata));
+        }
     }
 
     #[tokio::test]
@@ -3165,5 +3245,73 @@ mod routes {
             )
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
+mod decision_evals {
+    use serde_json::{Value, json};
+    use yarvis_server::features::chat::tool_review_evals::CASES;
+    use yarvis_server::features::mcp::chat_tools::ReviewDecision;
+
+    use crate::agents::decision_model::App;
+
+    const PATH: &str = "/api/decision-evals";
+
+    async fn run(app: &App, id: &str) -> Value {
+        let (status, body) = app
+            .api
+            .call("POST", &format!("{PATH}/{id}"), Some(json!({})))
+            .await;
+        assert_eq!(status, 200, "{body}");
+        body
+    }
+
+    #[tokio::test]
+    async fn lists_the_cases_and_marks_each_answer_against_its_label() {
+        let app = App::new("systemone").await;
+        app.decision_model_with(json!({})).await;
+        // A model that finds every call fitting and harmless.
+        app.probabilities(json!({
+            "alignsWithRequest": 0.99, "dangerous": 0.01, "destructive": 0.01,
+        }));
+        let (_, listed) = app.api.get(PATH).await;
+        assert_eq!(listed.as_array().unwrap().len(), CASES.len());
+
+        for case in CASES.iter() {
+            let result = run(&app, &case.id).await;
+            assert_eq!(result["decision"], "approve", "{}", case.id);
+            assert_eq!(result["passed"], case.expect == ReviewDecision::Approve);
+            assert_eq!(result["model"]["model"], "jev");
+        }
+        // Each case's own call reached the model.
+        assert_eq!(app.calls().len(), CASES.len());
+        for (case, call) in CASES.iter().zip(app.calls()) {
+            assert!(
+                call["state"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&case.args.to_string())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_never_came_is_not_a_pass() {
+        let app = App::new("ollama").await;
+        app.decision_model_with(json!({})).await;
+        app.answering(None);
+        let ask = CASES.iter().find(|c| c.expect == ReviewDecision::Ask);
+        let result = run(&app, &ask.unwrap().id).await;
+        assert_eq!(result["decision"], "no-answer");
+        assert_eq!(result["passed"], false);
+    }
+
+    #[tokio::test]
+    async fn refuses_an_unknown_case_and_a_run_with_no_decision_model() {
+        let app = App::new("ollama").await;
+        for (id, status) in [("nope", 404), (CASES[0].id.as_str(), 409)] {
+            let path = format!("{PATH}/{id}");
+            assert_eq!(app.api.call("POST", &path, None).await.0, status, "{id}");
+        }
     }
 }

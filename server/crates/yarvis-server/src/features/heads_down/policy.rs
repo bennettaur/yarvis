@@ -28,7 +28,8 @@ use super::attention::{
     merge_key, was_announced,
 };
 use super::auto_approve::{
-    AutoApproveCall, PassReviewContext, approval_question, approval_situation, auto_approve_reason,
+    AutoApproveCall, PassReview, PassReviewContext, approval_question, approval_situation,
+    review_pass_call,
 };
 use super::merge_feedback::{
     MergeFeedbackLoader, MergeFeedbackResult, MergeSubject, PrFeedback, feedback_summary,
@@ -36,8 +37,8 @@ use super::merge_feedback::{
 };
 use super::service::{
     AutoApprovalInput, HeadsDownRun, QuestionInput, QuestionKind, denied_approval_exists,
-    may_run_passes, open_approval_exists, record_auto_approval, retire_outdated_approvals,
-    spend_approval,
+    keeps_open_approval, may_run_passes, open_approval_exists, record_auto_approval,
+    retire_outdated_approvals, spend_approval,
 };
 use crate::AppState;
 use crate::features::agent_tools::risk::{
@@ -48,7 +49,9 @@ use crate::features::agent_tools::store::{ManagedTool, get_managed_tool};
 use crate::features::agents::find_specialist;
 use crate::features::chat::destructive_tools::{always_confirm, destructive};
 use crate::features::chat::tool_family::ToolFamily;
-use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequest, ApprovalRequested};
+use crate::features::mcp::chat_tools::{
+    ApprovalHooks, ApprovalRequest, ApprovalRequested, ToolReviewOutcome,
+};
 use crate::features::mcp::trust::trusted_server_ids;
 use crate::features::pr::resolve_conflicts::SendInstruction;
 use crate::features::web::extract::{StrippedText, strip_invisible};
@@ -799,15 +802,87 @@ static CHANGES_CODE: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"(?i)\b(commit|push|amend|rebase|cherry[- ]?pick|force[- ]?push|reset)\b")
 });
 
+/// What merge tools call the commit a PR's head must still be at: GitHub's MCP
+/// server (in either case style), and GitLab ones, which use the REST API's name.
+const EXPECTED_HEAD_ARGS: [&str; 3] = ["expectedHeadSha", "expected_head_sha", "sha"];
+
+/// Merge tools that merge later rather than now, like `enable_auto_merge`.
+static MERGES_LATER_TOOL: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)auto|queue|when|schedul"));
+
+/// Arguments that make a merge tool merge later, like GitLab's
+/// `merge_when_pipeline_succeeds`.
+static MERGES_LATER_ARG: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)^auto$|auto_?(merge|complete)|merge_?when|queue"));
+
+/// Whether an instruction is nothing but the `gh pr merge` command that merges
+/// `ship`'s PR now and only at `sha`. Any other wording could have the session
+/// merge a later commit, another PR, or past the branch rules, and no list of
+/// words would catch every way to say so.
+fn is_pinned_merge_command(instruction: &str, ship: &WorkStreamShip, sha: &str) -> bool {
+    // Split on spaces alone: a line break would end the command early.
+    let mut words = instruction.trim().split(' ').filter(|w| !w.is_empty());
+    if ["gh", "pr", "merge"]
+        .iter()
+        .any(|word| words.next() != Some(word))
+    {
+        return false;
+    }
+    let (mut names_pr, mut pinned) = (false, false);
+    while let Some(word) = words.next() {
+        match word {
+            "--squash" | "--merge" | "--rebase" | "--delete-branch" => {}
+            "--match-head-commit" if !pinned && words.next() == Some(sha) => pinned = true,
+            _ if !pinned && word.strip_prefix("--match-head-commit=") == Some(sha) => pinned = true,
+            _ if !names_pr && (word == ship.number.to_string() || word == ship.url) => {
+                names_pr = true;
+            }
+            _ => return false,
+        }
+    }
+    names_pr && pinned
+}
+
+/// Whether an MCP merge call merges right away and only at `sha`. The tool has
+/// to declare the argument that names the commit, since a server may ignore
+/// one it doesn't know and merge whatever the head is.
+fn merges_now_at(tool: &str, schema: Option<&Value>, args: &Value, sha: &str) -> bool {
+    let Some(map) = args.as_object() else {
+        return false;
+    };
+    let is_off = |value: &Value| match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::String(s) => s.is_empty() || s.eq_ignore_ascii_case("false"),
+        _ => false,
+    };
+    let later = MERGES_LATER_TOOL.is_match(tool_name(tool))
+        || map
+            .iter()
+            .any(|(key, value)| MERGES_LATER_ARG.is_match(key) && !is_off(value));
+    let declared = |key: &str| {
+        schema
+            .and_then(|s| s.get("properties"))
+            .is_some_and(|p| p.get(key).is_some())
+    };
+    let heads: Vec<&Value> = EXPECTED_HEAD_ARGS
+        .iter()
+        .filter(|key| declared(key))
+        .filter_map(|key| map.get(*key))
+        .collect();
+    !later && !heads.is_empty() && heads.iter().all(|head| head.as_str() == Some(sha))
+}
+
 /// Whether a call ships a PR the user marked safe to ship. All of these hold:
 ///
 /// - The PR's ship stream is open, not paused and not done.
 /// - The call is an MCP merge of that PR while the stream is at its merge
-///   stage, or an instruction to the session of the workspace that opened
-///   the PR from its own branch, and has no other PR of its own. An
-///   instruction counts only from the merge stage on, may merge only at the
-///   merge stage and deploy only after the merge, names no other PR, and
-///   doesn't ask for a commit or push.
+///   stage, or it starts or instructs the session of the workspace that opened
+///   the PR from its own branch, and has no other PR of its own.
+/// - An MCP merge happens now, not through auto-merge or a merge queue, and
+///   passes the marked commit as the head it expects, so a push after the check
+///   below can't ship.
+/// - An instruction at the merge stage is exactly the command
+///   [`is_pinned_merge_command`] takes. After the merge it may deploy, but
+///   names no other PR, and doesn't ask for a merge, commit or push.
 /// - The PR's head, read live, is still the commit the user marked. A push
 ///   since clears the mark; a head that can't be read leaves the call out.
 ///
@@ -816,6 +891,7 @@ pub async fn is_safe_to_ship_call(
     db: &PgPool,
     check_pr: &PrStateCheck,
     tool: &str,
+    content_hash: Option<&str>,
     args: &Value,
 ) -> sqlx::Result<bool> {
     let workspace_id = if WORKSPACE_TOOLS.contains(&tool) {
@@ -839,9 +915,15 @@ pub async fn is_safe_to_ship_call(
         return Ok(false);
     }
     let merges = is_merge_call(tool, args);
-    let deploys = reverts_or_deploys(tool, args);
-    let told = session_text(tool, args).flatten().unwrap_or_default();
+    let typed = session_text(tool, args);
+    let types_text = typed.is_some();
+    let told = typed.flatten().unwrap_or_default();
     let changes_code = CHANGES_CODE.is_match(&readable(&told));
+    let listed = match merge_target {
+        Some(_) => listed_as_called(db, tool, content_hash).await?,
+        None => None,
+    };
+    let schema = listed.as_ref().and_then(|t| t.tool.input_schema.as_ref());
     let refs = pr_refs_in(&told);
     let own_prs = match workspace_id {
         Some(id) => own_pr_urls(db, id).await?,
@@ -857,21 +939,22 @@ pub async fn is_safe_to_ship_call(
         };
         let for_this_pr = match merge_target {
             Some(ref target) => {
-                ship.stage == ShipStage::Merge && is_this_pr(&target.repo, target.number)
+                ship.stage == ShipStage::Merge
+                    && is_this_pr(&target.repo, target.number)
+                    && merges_now_at(tool, schema, args, &marked.head_sha)
             }
             None => {
                 let url = canonical_pr_url(&ship.url);
-                let stage_allows = if merges {
-                    ship.stage == ShipStage::Merge
-                } else if deploys {
-                    after_merge
+                let stage_allows = if after_merge {
+                    !merges && !changes_code
                 } else {
-                    ship.stage == ShipStage::Merge || after_merge
+                    // Starting the session types nothing into it.
+                    ship.stage == ShipStage::Merge
+                        && (!types_text || is_pinned_merge_command(&told, &ship, &marked.head_sha))
                 };
                 // A session with another PR of its own could merge or deploy
                 // that one too, so this one has to be its only one.
                 stage_allows
-                    && !changes_code
                     && own_prs.contains(&url)
                     && own_prs.iter().all(|own| *own == url)
                     && refs.named.iter().all(|pr| is_this_pr(&pr.repo, pr.number))
@@ -1633,7 +1716,7 @@ async fn feedback_for(load: &MergeFeedbackLoader, tool: &str, args: &Value) -> M
 /// Everything a pass's approval hooks need; see [`pass_approval_hooks`].
 #[derive(Clone)]
 pub struct PassHookOptions {
-    /// Absent when the user said nothing this run to judge a call against.
+    /// Asks the decision model about a call. Absent, no call is reviewed.
     pub review: Option<PassReviewContext>,
     pub announced_merges: AnnouncedMerges,
     pub within_working_hours: bool,
@@ -1729,7 +1812,9 @@ impl PassHooks {
         };
         let held = holds_merge(feedback.as_ref());
         let safe_to_ship = match &self.opts.check_pr {
-            Some(check) if !is_refused(tool) => is_safe_to_ship_call(db, check, tool, args).await?,
+            Some(check) if !is_refused(tool) => {
+                is_safe_to_ship_call(db, check, tool, content_hash, args).await?
+            }
             _ => false,
         };
         let decision = decide_call(
@@ -1762,36 +1847,20 @@ impl PassHooks {
         }
         let question = call_question(tool, args);
         let situation = with_reason(approval_situation(tool, args), request.reason.as_deref());
-        // A failed review is a no, never a reason to drop the question. A
-        // merge outside working hours, a revert, a deploy, a high-risk tool and
+        // A merge outside working hours, a revert, a deploy, a high-risk tool and
         // anything acting on a factory PR are never the decision model's to allow.
-        let reviewable = self.opts.review.is_some()
-            && (self.opts.within_working_hours || !is_merge_call(tool, args))
+        let may_auto_approve = (self.opts.within_working_hours || !is_merge_call(tool, args))
             && !never_auto_approved(tool, args)
             && listed_as_called(db, tool, content_hash)
                 .await?
                 .is_some_and(|listed| !is_high_risk(&listed))
             && !touches_factory_pr(db, tool, args).await?;
-        let reason = match &self.opts.review {
-            Some(review) if reviewable => {
-                let call = AutoApproveCall {
-                    tool: tool.to_string(),
-                    content_hash: request.content_hash.clone(),
-                    args: args.clone(),
-                    description: request.description.clone(),
-                    messages: request.messages.clone(),
-                };
-                auto_approve_reason(review, &call)
-                    .await
-                    .unwrap_or_else(|e| {
-                        tracing::error!("[heads-down] auto approval failed: {e}");
-                        None
-                    })
-            }
-            _ => None,
-        };
-        let auto_approved = match reason {
-            Some(reason) => {
+        let review = self.review(request, may_auto_approve).await?;
+        if self.stopped().await? {
+            return Ok(denied(STOPPED));
+        }
+        let auto_approved = match review.outcome {
+            Some(ToolReviewOutcome { reason, .. }) if review.approved => {
                 record_auto_approval(
                     db,
                     &AutoApprovalInput {
@@ -1805,8 +1874,9 @@ impl PassHooks {
                 .await?;
                 true
             }
-            None => {
-                ask_user(db, &approval_input(question, situation, request), None).await?;
+            outcome => {
+                let input = approval_input(question, situation, request, outcome);
+                ask_user(db, &input, None).await?;
                 false
             }
         };
@@ -1814,6 +1884,50 @@ impl PassHooks {
         // Set last, so a failure above can't settle the call as approved.
         *approved = auto_approved;
         Ok(ApprovalRequested::default())
+    }
+
+    /// Whether the pass ended while a call was being reviewed. Queued then, the
+    /// question would outlive the run, or keep a verdict the stop cut short.
+    async fn stopped(&self) -> sqlx::Result<bool> {
+        let cancelled = |review: &PassReviewContext| review.cancel.is_cancelled();
+        Ok(self.opts.review.as_ref().is_some_and(cancelled)
+            || !may_run_passes(&self.db, self.run.id).await?)
+    }
+
+    /// The decision model's review of a call about to be queued for the user.
+    /// A failed one is a no with nothing to show, never a reason to drop the
+    /// question. A call already waiting keeps the verdict it was queued with.
+    async fn review(
+        &self,
+        request: &ApprovalRequest,
+        may_auto_approve: bool,
+    ) -> sqlx::Result<PassReview> {
+        let Some(review) = &self.opts.review else {
+            return Ok(PassReview::default());
+        };
+        if keeps_open_approval(
+            &self.db,
+            &request.id,
+            &request.args,
+            request.content_hash.as_deref(),
+        )
+        .await?
+        {
+            return Ok(PassReview::default());
+        }
+        let call = AutoApproveCall {
+            tool: request.id.clone(),
+            content_hash: request.content_hash.clone(),
+            args: request.args.clone(),
+            description: request.description.clone(),
+            messages: request.messages.clone(),
+        };
+        Ok(review_pass_call(review, &call, may_auto_approve)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!("[heads-down] reviewing a call failed: {e}");
+                PassReview::default()
+            }))
     }
 
     /// A merge held for open feedback: hands the feedback to the PR's
@@ -1901,9 +2015,13 @@ impl PassHooks {
             unchecked: feedback.unchecked.clone(),
             instruction: displayed_session_text(tool, args),
         };
+        let outcome = self.review(request, false).await?.outcome;
+        if self.stopped().await? {
+            return Ok(denied(STOPPED));
+        }
         ask_user(
             db,
-            &approval_input(question, situation, request),
+            &approval_input(question, situation, request, outcome),
             Some(review),
         )
         .await?;
@@ -1982,7 +2100,12 @@ pub fn with_reason(situation: String, pass_reason: Option<&str>) -> String {
     }
 }
 
-fn approval_input(question: String, situation: String, request: &ApprovalRequest) -> QuestionInput {
+fn approval_input(
+    question: String,
+    situation: String,
+    request: &ApprovalRequest,
+    decision_review: Option<ToolReviewOutcome>,
+) -> QuestionInput {
     QuestionInput {
         kind: QuestionKind::Approval,
         question,
@@ -1992,6 +2115,7 @@ fn approval_input(question: String, situation: String, request: &ApprovalRequest
         action: Some(request.id.clone()),
         tool_args: Some(request.args.clone()),
         tool_hash: request.content_hash.clone(),
+        decision_review,
     }
 }
 

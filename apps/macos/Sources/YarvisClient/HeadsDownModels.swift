@@ -133,6 +133,8 @@ public struct HeadsDownQuestion: Codable, Sendable, Identifiable, Equatable {
     /// For an approval, the tool's registry id, such as `mcp:<server>:<tool>`.
     public var action: String?
     public var toolArgs: JSONValue?
+    /// The decision model's verdict on an approval's call. Nil when it wasn't asked.
+    public var decisionReview: DecisionReview?
     /// The tool's content hash when the approval was raised, sent back to allow
     /// only that definition. Nil when it isn't known.
     public var toolHash: String?
@@ -829,6 +831,7 @@ public struct MergeReview: Decodable, Sendable, Equatable {
     /// any. An instruction that only mentions merging is held like one that
     /// merges, so the sheet shows it.
     public var instruction: String?
+    public var decisionReview: DecisionReview?
 }
 
 /// Review prep's stream of PRs for the user to review (`/api/review-prep/stream`).

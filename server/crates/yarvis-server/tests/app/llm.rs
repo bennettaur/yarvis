@@ -376,11 +376,11 @@ mod decision_model {
         env.api.call_raw("PATCH", "/api/decision-model", body).await
     }
 
-    fn off(auto_approve_tools: bool) -> Value {
+    fn off(auto_approve_tools: &str) -> Value {
         json!({
             "model": null,
             "autoApproveTools": auto_approve_tools,
-            "autoApproveHeadsDown": false,
+            "autoApproveHeadsDown": "off",
             "routeComplexity": false,
             "pickSpecialists": false,
             "triageAttention": "off",
@@ -401,7 +401,7 @@ mod decision_model {
     #[tokio::test]
     async fn answers_off_with_no_model_before_anything_is_saved() {
         let env = env().await;
-        assert_eq!(env.api.get("/api/decision-model").await.1, off(false));
+        assert_eq!(env.api.get("/api/decision-model").await.1, off("off"));
     }
 
     #[tokio::test]
@@ -409,10 +409,10 @@ mod decision_model {
         let env = env().await;
         patch(
             &env,
-            r#"{"model":{"provider":"custom:a","model":"jev"},"autoApproveTools":true}"#,
+            r#"{"model":{"provider":"custom:a","model":"jev"},"autoApproveTools":"trial"}"#,
         )
         .await;
-        assert_eq!(patch(&env, r#"{"model":null}"#).await.1, off(true));
+        assert_eq!(patch(&env, r#"{"model":null}"#).await.1, off("trial"));
     }
 
     #[tokio::test]

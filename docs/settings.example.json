@@ -20,8 +20,8 @@
   },
   "decisionModel": {
     "model": null,
-    "autoApproveTools": false,
-    "autoApproveHeadsDown": false,
+    "autoApproveTools": "off",
+    "autoApproveHeadsDown": "off",
     "routeComplexity": false,
     "pickSpecialists": false,
     "triageAttention": "off",

@@ -3,8 +3,8 @@ import Observation
 import YarvisClient
 
 /// The Factory page: the board, the requests waiting on the user, the form
-/// that queues a ticket, and which run's page is open. The server runs
-/// everything; this page queues, reorders and shows.
+/// that queues a ticket, and which run's or shaping run's page is open. The
+/// server runs everything; this page queues, reorders and shows.
 @MainActor @Observable
 final class FactoryModel {
     unowned let app: AppModel
@@ -14,6 +14,8 @@ final class FactoryModel {
     static let pollInterval = Duration.seconds(10)
 
     var openRunId: String?
+    /// Stays set under an open run, so Back from a build it started returns here.
+    var openShapingId: String?
 
     /// Nil until the first load answers, so the page says nothing is queued
     /// only once it knows.
@@ -28,6 +30,8 @@ final class FactoryModel {
     var hasNoLines: Bool { lines?.isEmpty == true && unreadableLines == 0 }
     private(set) var warningAt: Int?
     private(set) var skips: [FactoryFeedSkip] = []
+    private(set) var shapingRuns: [ShapingRun] = []
+    private(set) var shapingLoadError: String?
     private(set) var refreshing = false
     private(set) var loadError: String?
     private(set) var surroundingsError: String?
@@ -37,7 +41,12 @@ final class FactoryModel {
     var form = FactoryQueueForm()
     var timeLimit = FactoryTimeLimitField()
 
+    var shapingForm = ShapingForm()
+    private(set) var startingShaping = false
+    private(set) var shapingError: String?
+
     private var generation = 0
+    private var shapingGeneration = 0
     private var surroundingsGeneration = 0
     private var configGeneration = 0
     private var started = false
@@ -49,6 +58,7 @@ final class FactoryModel {
 
     func stop() {
         generation += 1
+        shapingGeneration += 1
         surroundingsGeneration += 1
         refreshing = false
     }
@@ -64,13 +74,21 @@ final class FactoryModel {
         started = true
         // Side by side, so a slow config or repo read doesn't hold up the requests.
         async let board: Void = followBoard()
+        async let shaping: Void = followShaping()
         async let around: Void = followSurroundings()
-        _ = await (board, around)
+        _ = await (board, shaping, around)
     }
 
     private func followBoard() async {
         while !Task.isCancelled {
             await refresh()
+            do { try await Task.sleep(for: Self.pollInterval) } catch { return }
+        }
+    }
+
+    private func followShaping() async {
+        while !Task.isCancelled {
+            await loadShaping()
             do { try await Task.sleep(for: Self.pollInterval) } catch { return }
         }
     }
@@ -87,8 +105,22 @@ final class FactoryModel {
 
     private func load() async {
         async let board: Void = refresh()
+        async let shaping: Void = loadShaping()
         async let around: Void = loadSurroundings()
-        _ = await (board, around)
+        _ = await (board, shaping, around)
+    }
+
+    private func loadShaping() async {
+        shapingGeneration += 1
+        let (generation, client) = (shapingGeneration, client)
+        let runs = await outcome { try await client.shapingRuns() }
+        guard generation == shapingGeneration, !Task.isCancelled else { return }
+        do {
+            shapingRuns = try runs.get()
+            shapingLoadError = nil
+        } catch {
+            shapingLoadError = error.localizedDescription
+        }
     }
 
     /// The runs and the open requests.
@@ -151,11 +183,34 @@ final class FactoryModel {
 
     func cardsShown(_ outcomes: [String: FactoryCardOutcome]) -> FactoryCardsShown {
         FactoryCardsShown(requests: requests, outcomes: outcomes, paused: config?.paused, inFlight: inFlight,
-                          noLines: hasNoLines, unreadableLines: unreadableLines, form: form)
+                          noLines: hasNoLines, unreadableLines: unreadableLines, form: form,
+                          shapingRuns: shapingRuns, shapingForm: shapingForm,
+                          shapingErrors: [shapingError, shapingLoadError])
     }
 
     /// The lines whose feeder may have passed over issues.
     var fedLines: [FactoryLine] { (lines ?? []).filter { $0.feeder != nil } }
+
+    // MARK: Shaping
+
+    var canStartShaping: Bool { !startingShaping && shapingForm.isReady }
+
+    func startShaping() async {
+        guard canStartShaping else { return }
+        startingShaping = true
+        shapingError = nil
+        do {
+            let sent = shapingForm
+            let run = try await client.startShapingRun(sent)
+            // What was typed or opened while it started stays.
+            if shapingForm == sent { shapingForm.clear() }
+            if openRunId == nil, openShapingId == nil { openShapingId = run.id }
+            await loadShaping()
+        } catch {
+            shapingError = error.localizedDescription
+        }
+        startingShaping = false
+    }
 
     // MARK: Actions
 

@@ -229,6 +229,8 @@ bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
   look things up, report and schedule another task. It can't write tasks or
   memories, start sessions, read your browser tabs, or use MCP tools. If you
   want something done when it runs, ask once you've read what it found.
+  Resending its message doesn't make it yours: Yarvis's own tools stay limited to
+  reading, and any MCP tool asks first.
 - A task can be up to two weeks out. A chat can have 5 tasks waiting at once.
   A chain of tasks watching the same thing re-checks at most every 5 minutes
   and stops after 24 runs. Ask "what
@@ -1027,6 +1029,8 @@ only make a tool ask more often.
 
 Two more uses have three settings: **Off**, **Trial** and **On**. On trial, the
 decision model is asked and its answer is recorded, but nothing else changes.
+[Auto mode](mcp.md#trying-auto-mode-first) has the same three settings, and shows
+its answer on the approval prompt instead.
 
 - **Keep unimportant notifications quiet.** `attention-triage` judges a new item
   in the [attention bar](workspaces.md#the-attention-bell). One that can wait

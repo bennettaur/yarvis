@@ -233,6 +233,17 @@ let approvalArmingDelay: Duration = .milliseconds(400)
 /// As long as the web's pop-ups that open on their own ignore clicks.
 let popupArmingDelay: Duration = .milliseconds(1200)
 
+/// The decision model's verdict on a call waiting for the user.
+struct DecisionReviewNote: View {
+    let review: DecisionReview
+
+    var body: some View {
+        // Verbatim, since the reason is the model's own text.
+        Text(verbatim: review.label).font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// The front of the approval queue. A and D answer it from the keyboard while no text field has focus; the bar is
 /// only on screen for the visible tab, so the keys can't answer a hidden one.
 struct ToolApprovalBar: View {
@@ -280,6 +291,7 @@ struct ToolApprovalBar: View {
             if hasReason, let reason = request.reason {
                 Text("The assistant says: \(reason)").font(.callout).foregroundStyle(.secondary)
             }
+            if let review = request.decisionReview { DecisionReviewNote(review: review) }
             // A stated reason is the model's claim, so the arguments it
             // describes stay in view to check it against.
             DisclosureGroup("Arguments", isExpanded: Binding(get: { showArgs || hasReason },

@@ -441,6 +441,16 @@ Native:
   a run's page, are read again every 10 seconds. Request buttons ignore clicks for a moment after anything the
   cards show or sit under changes. A repo that needs a security key signature to approve its
   PR says so here, with Open in Browser, since the key works only in the web UI.
+  Shape an idea starts a shaping run and lists them. Its page has the
+  session's terminal beside the requirements doc (Copy markdown, Edit),
+  and Finish, which ends the session and deletes its workspace but keeps
+  the doc. Its builds link to their runs. Build it opens the plan to edit
+  before Accept and build: its title, its line, each repo's criteria, Drop
+  to leave a repo out, and for a repo new to Yarvis its clone URL and how to
+  build and test it. The review shows the plan and the doc as raw text, with
+  a warning for invisible characters, HTML comments, collapsed sections and
+  links whose text names another site than the one they open. Accept and build ignores clicks for a moment after
+  anything it depends on or sits under changes.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Start automatically with its notice, Use for voice, the models with Download, and the server output,
     read again every 2 seconds while it starts, a model downloads, or it
@@ -488,7 +498,7 @@ Native:
     summarize threshold, reset to the built-in list) and custom
     providers with their API key and header values.
   - Tools & MCP: the decision model, its features, what it decided beside what
-    happened, and its playground; MCP
+    happened, its playground, and the test of its approvals; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
@@ -576,9 +586,9 @@ page there.
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
 Stack tab, Link work, the Run pane, the inline repo creator and grouping by
-factory run; on Factory, shaping, working through requests one at a time,
+factory run; on Factory, working through requests one at a time,
 the slower-than-usual notes and stage times, Report a problem, and the
-warnings about hidden text; voice in chat.
+warnings about hidden text in requests; voice in chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 
