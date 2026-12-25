@@ -255,9 +255,9 @@ struct ReadyPr {
 fn settings() -> MutationTestingConfig {
     MutationTestingConfig {
         planning_model: Some("haiku".into()),
-        planning_budget_usd: 0.5,
+        planning_budget_usd: Some(0.5),
         explanation_model: Some("sonnet".into()),
-        explanation_budget_usd: 0.25,
+        explanation_budget_usd: Some(0.25),
         max_mutants: 5,
         test_timeout_cap_seconds: 60,
     }
@@ -1296,6 +1296,13 @@ mod mutation_testing_settings {
             (&body["planningBudgetUsd"], &body["explanationBudgetUsd"]),
             (&json!(100.0), &json!(50.0))
         );
+        // 0 goes back to no budget.
+        let (status, body) = patch(&api, json!({ "planningBudgetUsd": 0 })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            (&body["planningBudgetUsd"], &body["explanationBudgetUsd"]),
+            (&json!(0.0), &json!(50.0))
+        );
     }
 
     #[tokio::test]
@@ -1326,8 +1333,8 @@ mod mutation_testing_settings {
             json!({ "maxMutants": 0 }),
             json!({ "maxMutants": 31 }),
             json!({ "maxMutants": 2.5 }),
-            json!({ "planningBudgetUsd": 0 }),
-            json!({ "explanationBudgetUsd": 0 }),
+            json!({ "planningBudgetUsd": 0.05 }),
+            json!({ "explanationBudgetUsd": 0.01 }),
             json!({ "testTimeoutCapSeconds": 10 }),
             json!({ "testTimeoutCapSeconds": 7_200 }),
             json!({ "planningModel": "--dangerously-skip-permissions" }),

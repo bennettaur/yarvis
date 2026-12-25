@@ -481,6 +481,7 @@ public struct VerificationRunConfig: Codable, Sendable, Equatable {
         public var effort: String
     }
 
+    /// 0 is no budget.
     public var maxBudgetUsd: Double
     public var harness: String?
     public var harnesses: [Harness]
@@ -655,6 +656,7 @@ public struct StartedMutation: Codable, Sendable, Equatable {
 
 public struct MutationTestingConfig: Codable, Sendable, Equatable {
     public var planningModel: String?
+    /// 0 is no budget, here and for the explanation.
     public var planningBudgetUsd: Double
     public var explanationModel: String?
     public var explanationBudgetUsd: Double
@@ -663,7 +665,7 @@ public struct MutationTestingConfig: Codable, Sendable, Equatable {
 
     /// What the tab shows when the config can't be read.
     public static let defaults = MutationTestingConfig(
-        planningModel: "sonnet", planningBudgetUsd: 1, explanationModel: "sonnet", explanationBudgetUsd: 0.5,
+        planningModel: "sonnet", planningBudgetUsd: 0, explanationModel: "sonnet", explanationBudgetUsd: 0,
         maxMutants: 12, testTimeoutCapSeconds: 300)
 }
 

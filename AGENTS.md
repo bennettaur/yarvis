@@ -1218,8 +1218,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   caller interpolates), and no session is saved, so the transcript never
   reaches the nightly session digest and from there memory.
   `yarvis-agent-cli`'s `tests/canary.rs` checks all of that against the real
-  CLI. A spend cap (`max_budget_usd`) is optional. The review runs leave it out: their budget
-  setting only warns, and a run cut off at a cap ends with nothing to show
+  CLI. A spend cap (`max_budget_usd`) is optional. No caller sets one: the review runs' budget
+  setting, itself optional, only warns, and a run cut off at a cap ends with nothing to show
   for what it spent. The timeout still bounds a runaway; `max_turns` limits
   only the main thread.
   Cancelling kills the process group, since the tools a run starts outlive a
