@@ -49,6 +49,14 @@ private func rank(_ query: String, recent: [RecentPlace] = [], onScreen: RecentP
 @Suite struct SwitchMatchScoreTests {
     private let item = workspaceSwitchItems(workspaces)[1]
 
+    @Test func addsUpTheScoreOfEachWord() {
+        #expect(switchMatchScore(item, tokens: ["calendar", "sync"]) == 7)
+    }
+
+    @Test func ignoresCaseInKeywords() {
+        #expect(switchMatchScore(workspaceSwitchItems([workspace("a", "Fix", repos: ["Infra"])])[0], tokens: ["infra"]) == 1)
+    }
+
     @Test func needsEveryTypedWordToAppearSomewhere() {
         #expect(switchMatchScore(item, tokens: ["calendar", "fix"]) != nil)
         #expect(switchMatchScore(item, tokens: ["calendar", "auth"]) == nil)
@@ -76,7 +84,7 @@ private func rank(_ query: String, recent: [RecentPlace] = [], onScreen: RecentP
     @Test(arguments: ["hubot", "retry-backoff"])
     func findsAReviewPrByAuthorAndBranch(query: String) {
         let pr = ReviewWorkspacePr(id: "p", workspaceId: "r", ref: .github(owner: "acme", repo: "api", number: 7),
-                                   title: "Slow down", author: "hubot", headRef: "hubot/retry-backoff")
+                                   title: "Slow down", author: "hubot", headRef: "retry-backoff")
         let rows = rankSwitchItems(reviewSwitchItems([ReviewWorkspace(id: "r", name: "Friday", prs: [pr])]),
                                    query: query, recent: [], onScreen: nil)
         #expect(rows.map(\.target) == [.review(id: "r", prId: "p")])
@@ -84,6 +92,10 @@ private func rank(_ query: String, recent: [RecentPlace] = [], onScreen: RecentP
 
     @Test func findsAWorkspaceByItsPrNumber() {
         #expect(rank("812").map(\.title) == ["Calendar sync fix"])
+    }
+
+    @Test func findsAReviewWorkspaceAndItsPrByTheRef() {
+        #expect(rank("acme/api#10").map(\.title) == ["Friday reviews", "Speed up the PR poller"])
     }
 
     @Test func matchesViewsByName() {
@@ -110,6 +122,12 @@ private func rank(_ query: String, recent: [RecentPlace] = [], onScreen: RecentP
         #expect(rows.map(\.title) == ["Fix two", "Fix one"])
     }
 
+    @Test func putsABetterMatchAboveAMoreRecentPlace() {
+        let rows = rankSwitchItems(workspaceSwitchItems([workspace("a", "Big fix"), workspace("b", "Fix one")]),
+                                   query: "fix", recent: [RecentPlace(.workspace, id: "a")], onScreen: nil)
+        #expect(rows.map(\.title) == ["Fix one", "Big fix"])
+    }
+
     @Test func skipsARecentPlaceThatNoLongerExists() {
         let rows = rank("", recent: [RecentPlace(.workspace, id: "w3"), RecentPlace(.workspace, id: "w2")])
         #expect(rows.first?.title == "Calendar sync fix")
@@ -131,7 +149,7 @@ private func rank(_ query: String, recent: [RecentPlace] = [], onScreen: RecentP
 
     private func state(recent: [RecentPlace] = [], onScreen: RecentPlace? = nil, loaded: Bool = true) -> QuickSwitchState {
         QuickSwitchState(pages: pages, recent: recent, onScreen: onScreen,
-                         workspaces: loaded ? workspaces : [], reviews: loaded ? reviews : [])
+                         workspaces: loaded ? workspaces : nil, reviews: loaded ? reviews : nil)
     }
 
     @Test func showsRowsAtOnceWhenBothListsAreCached() {
@@ -152,6 +170,19 @@ private func rank(_ query: String, recent: [RecentPlace] = [], onScreen: RecentP
         #expect(!state.loading)
         #expect(state.error == nil)
         #expect(state.activeRow?.target == .review(id: "r1", prId: nil))
+    }
+
+    @Test func waitsForWorkspacesWhenOnlyReviewsAreCached() {
+        let state = QuickSwitchState(pages: pages, recent: [RecentPlace(.workspace, id: "w1")], onScreen: nil,
+                                     reviews: reviews)
+        #expect(state.loading)
+        #expect(state.activeRow == nil)
+    }
+
+    @Test func doesNotWaitForAListAlreadyReadAsEmpty() {
+        let state = QuickSwitchState(pages: pages, recent: [], onScreen: nil, workspaces: workspaces, reviews: [])
+        #expect(!state.loading)
+        #expect(state.rows.first?.title == "Auth token refresh")
     }
 
     @Test func showsTheOtherListWhenOneFails() {
@@ -188,6 +219,8 @@ private func rank(_ query: String, recent: [RecentPlace] = [], onScreen: RecentP
 
     @Test func hasNothingToOpenWhileThePreviousPlaceIsLoading() {
         var state = state(recent: [RecentPlace(.workspace, id: "w1")], loaded: false)
+        #expect(state.activeRow == nil)
+        state.query = "  "
         #expect(state.activeRow == nil)
         state.query = "settings"
         #expect(state.activeRow?.target == .tab("settings"))

@@ -124,6 +124,10 @@ final class AppModel {
     private(set) var voice: VoiceModel?
     /// The open quick switcher; nil while it's closed.
     private(set) var quickSwitch: QuickSwitchModel?
+    /// What the quick switcher last read; nil for a list it hasn't. A page
+    /// holds its list only once it has been shown.
+    @ObservationIgnored private(set) var quickSwitchLists: QuickSwitchLists = (nil, nil)
+    typealias QuickSwitchLists = (workspaces: [WorkspaceSummary]?, reviews: [ReviewWorkspace]?)
     /// Kept per server, since the ids are that server's.
     private(set) var recentPlaces = RecentPlaces()
     private static let recentPlacesKey = "recentPlaces"
@@ -177,6 +181,7 @@ final class AppModel {
         self.client = client
         self.device = device
         quickSwitch = nil
+        quickSwitchLists = (nil, nil)
         recentPlaces = RecentPlaces(data: ServerDefaults(server: server).data(Self.recentPlacesKey))
         chat = ChatModel(app: self, client: client)
         omni = OmniModel(app: self, client: client)
@@ -346,6 +351,7 @@ final class AppModel {
         field = nil
         voice = nil
         quickSwitch = nil
+        quickSwitchLists = (nil, nil)
         self.server = nil
         signOutReason = reason
         codeRequest?.resume(returning: nil)
@@ -432,6 +438,14 @@ final class AppModel {
     /// Closes `model`, unless a later summon has already replaced it.
     func closeQuickSwitch(_ model: QuickSwitchModel) {
         if quickSwitch === model { quickSwitch = nil }
+    }
+
+    /// Keeps the lists a switcher read, so the next one shows them at once. A
+    /// failed read (nil) keeps the older list, and one from a server the app
+    /// has since left is dropped.
+    func keepQuickSwitchLists(workspaces: [WorkspaceSummary]?, reviews: [ReviewWorkspace]?, from client: YarvisClient) {
+        guard client === self.client else { return }
+        quickSwitchLists = (workspaces ?? quickSwitchLists.workspaces, reviews ?? quickSwitchLists.reviews)
     }
 
     /// The workspace or review workspace the page is showing, if any.

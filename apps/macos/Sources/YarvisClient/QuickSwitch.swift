@@ -89,8 +89,7 @@ private func switchKey(_ place: RecentPlace) -> String { "\(place.kind.rawValue)
 
 /// The rows for `query`, best first. Places visited recently win ties, and with
 /// no query they lead the list. The place on screen goes last among them, so
-/// the first row is always somewhere else, which makes Cmd-K then Return a
-/// flip back to the previous workspace.
+/// once another place has been visited, Cmd-K then Return flips back to it.
 ///
 /// A review PR gets its own row only once something is typed: with an empty
 /// query its workspace stands in for it.
@@ -116,7 +115,7 @@ public func rankSwitchItems(_ items: [SwitchItem], query: String, recent: [Recen
 public struct QuickSwitchState: Sendable {
     public private(set) var workspaces: [WorkspaceSummary]
     public private(set) var reviews: [ReviewWorkspace]
-    /// True until every list has rows from its page or its first read is over.
+    /// True until every list has been read once, even if it came back empty.
     public private(set) var loading: Bool
     /// Why a list couldn't be read. The other list's rows still show.
     public private(set) var error: String?
@@ -128,14 +127,13 @@ public struct QuickSwitchState: Sendable {
     private let recent: [RecentPlace]
     private let onScreen: RecentPlace?
 
-    /// Starts from the lists the Workspaces and Review pages hold, which show
-    /// at once while they are read again. An empty one counts as still
-    /// loading, since its page may not have read it yet.
+    /// Starts from the lists already read, which show at once while they are
+    /// read again. Nil means a list that hasn't been read yet.
     public init(pages: [(id: String, title: String)], recent: [RecentPlace], onScreen: RecentPlace?,
-                workspaces: [WorkspaceSummary] = [], reviews: [ReviewWorkspace] = []) {
-        self.workspaces = workspaces
-        self.reviews = reviews
-        loading = workspaces.isEmpty || reviews.isEmpty
+                workspaces: [WorkspaceSummary]? = nil, reviews: [ReviewWorkspace]? = nil) {
+        self.workspaces = workspaces ?? []
+        self.reviews = reviews ?? []
+        loading = workspaces == nil || reviews == nil
         tabs = tabSwitchItems(pages)
         self.recent = recent
         self.onScreen = onScreen
