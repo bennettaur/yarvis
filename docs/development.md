@@ -618,7 +618,7 @@ once.
 
 | Option | Effect |
 | --- | --- |
-| `--workers` | Also run the pollers, jobs, alarms and Telegram bot. They are off otherwise. |
+| `--workers` | Also run the pollers, jobs, alarms and Telegram bot, and resume agent sessions after a restart. They are off otherwise. |
 | `--origin <url>` | Another address the server is reached on. Repeat it for more than one. Pass it on every start. |
 | `YARVIS_DEV_POSTGRES_URL` | The Postgres server to use, such as `postgres://me@localhost:5433`. Default `postgres://localhost:5432`. A database name in it is ignored. |
 
@@ -635,14 +635,16 @@ bun run dev:server migration-test --origin https://my-mac.tail1234.ts.net:8443
 ### Where it keeps things
 
 The name is lowercased, anything but letters and digits becomes a dash, and it is
-cut at 48 characters, so `Feature/X` becomes `feature-x`. Keep it under 40, or
-locked Factory builders may not start: their socket's path gets too long.
+cut at 48 characters, so `Feature/X` becomes `feature-x`. Keep the name and your
+home folder's path under 56 characters together, or locked Factory builders may
+not start: their socket's path gets too long.
 
 Everything is in `~/.yarvis-dev/<name>/`: `server.toml` (rewritten on every
 start), `data/` with the vault and setup code, `settings/`, `workspaces/`,
 `agents/`, `routines/` and `browser/`. The database is `yarvis_dev_<name>`, with
-underscores for dashes. The command never drops or resets it, and it won't
-use a database of that name it didn't create. Your shell's other `YARVIS_*`
+underscores for dashes. The command never drops or resets it. It marks the
+database with a comment holding the id in `database-id`, and won't use one of
+that name without it. Your shell's other `YARVIS_*`
 variables aren't passed on, so nothing points it at your main instance. That
 includes `YARVIS_DEV_PORT`: the port can't be pinned.
 
@@ -656,10 +658,17 @@ your user can read it.
   token splits that bot's messages between the two servers.
 - **Your logins.** Claude Code sessions use your own `~/.claude`: its login,
   settings and session history. `git`, `gh` and your SSH agent are yours too,
-  except the main server's own ssh-agent, which is left out when its socket is
-  in `~/.yarvis`.
+  except a Yarvis server's own ssh-agent, which is left out: a socket named
+  `ssh-agent.sock` or one in `~/.yarvis`.
 - **The shell's environment.** Provider keys exported there
-  (`ANTHROPIC_API_KEY` and the like) are used when the vault has none.
+  (`ANTHROPIC_API_KEY` and the like) are used when the vault has none. So are
+  `GITHUB_TOKEN`, `AZURE_DEVOPS_TOKEN`, `VERIFY_AGENT_SIGNING_KEY` and the `AWS_*`
+  variables. Unset them first if the test server shouldn't act as you.
+- **The Postgres login.** A terminal or agent in the instance can reach your
+  other databases if that login can, as in any shell.
+- **The checkout's build.** This builds `yarvis-server` in the checkout's own
+  target folder. If your main app is `tauri dev` from the same checkout, that
+  replaces the binary it runs, so use a separate worktree.
 - **Its files aren't hidden from agents.** The rules that keep agents out of
   `~/.yarvis` don't cover `~/.yarvis-dev`, so an agent run by either instance
   may be able to read `server.toml`, the setup code and the settings there. Use

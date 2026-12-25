@@ -13,9 +13,10 @@
  */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { constants, homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { DEV_SERVER_PORT_OFFSET, devPortFor, resolveDevPort, slugify } from "./dev-instance.ts";
 
@@ -29,7 +30,8 @@ const USAGE = `usage: bun run dev:server <name> [--workers] [--origin <url>]...
 
 Runs a separate yarvis-server and the web app beside your main one.
 
-  --workers       also run the background workers (pollers, jobs, Telegram bot)
+  --workers       also run the background workers (pollers, jobs, alarms,
+                  Telegram bot)
   --origin <url>  another address the server is reached on, such as a
                   \`tailscale serve\` one. Repeat it for more than one.
 
@@ -83,6 +85,7 @@ function parseOrigin(value: string): string {
 export interface InstancePaths {
   root: string;
   config: string;
+  databaseId: string;
   dataDir: string;
   vault: string;
   setupCode: string;
@@ -93,7 +96,7 @@ export interface InstancePaths {
   routines: string;
   browserInstances: string;
   tmp: string;
-  pids: string;
+  pidFile: string;
 }
 
 export function instancePaths(home: string, slug: string): InstancePaths {
@@ -105,6 +108,7 @@ export function instancePaths(home: string, slug: string): InstancePaths {
   return {
     root,
     config: join(root, "server.toml"),
+    databaseId: join(root, "database-id"),
     dataDir,
     vault: join(dataDir, "vault.json"),
     setupCode: join(dataDir, "setup-code"),
@@ -115,7 +119,7 @@ export function instancePaths(home: string, slug: string): InstancePaths {
     routines: join(root, "routines"),
     browserInstances: join(root, "browser", "instances"),
     tmp: join(root, "tmp"),
-    pids: join(root, "running.pid"),
+    pidFile: join(root, "running.pid"),
   };
 }
 
@@ -150,8 +154,11 @@ export function instanceDatabase(
         "Pick another instance name, or unset the variable if it isn't.",
     );
   }
-  const url = URL.canParse(postgresUrl) ? new URL(postgresUrl) : null;
-  if (!url || !["postgres:", "postgresql:"].includes(url.protocol)) {
+  // Without the slashes, setting the path below does nothing, which would leave
+  // the URL's own database in place.
+  const isPostgres = /^postgres(ql)?:\/\//i.test(postgresUrl) && URL.canParse(postgresUrl);
+  const url = isPostgres ? new URL(postgresUrl) : null;
+  if (!url) {
     throw new Error("YARVIS_DEV_POSTGRES_URL isn't a postgres:// URL");
   }
   const override = DATABASE_OVERRIDE_PARAMS.find((param) => url.searchParams.has(param));
@@ -216,6 +223,15 @@ export function serverConfig(options: {
 }
 
 /**
+ * Whether `socket` is a Yarvis server's own ssh-agent, which signs with that
+ * server's key. The server names it `ssh-agent.sock` wherever its data folder
+ * is; the desktop app's is in `~/Library/Application Support`.
+ */
+function isYarvisAgent(socket: string, home: string): boolean {
+  return basename(socket) === "ssh-agent.sock" || socket.startsWith(join(home, ".yarvis", "/"));
+}
+
+/**
  * The shell's environment without what points at the primary instance. Every
  * `YARVIS_*` variable goes, since a terminal inside Yarvis has several.
  */
@@ -226,8 +242,8 @@ export function isolatedEnv(base: NodeJS.ProcessEnv, home: string): NodeJS.Proce
   }
   // It would put the Vite dev server on the LAN.
   delete env.TAURI_DEV_HOST;
-  // The primary server's ssh-agent, in a terminal inside Yarvis.
-  if (env.SSH_AUTH_SOCK?.startsWith(join(home, ".yarvis", "/"))) delete env.SSH_AUTH_SOCK;
+  // Set in a terminal inside Yarvis.
+  if (env.SSH_AUTH_SOCK && isYarvisAgent(env.SSH_AUTH_SOCK, home)) delete env.SSH_AUTH_SOCK;
   return env;
 }
 
@@ -334,6 +350,7 @@ export function claimInstance(
   pid: number,
   alive: (pid: number) => boolean = isRunning,
 ): void {
+  if (writeClaim(file, pid)) return;
   const holder = readIfPresent(file).split("\n").filter(Boolean).map(Number).find(alive);
   if (holder) {
     throw new Error(
@@ -341,15 +358,40 @@ export function claimInstance(
     );
   }
   rmSync(file, { force: true });
-  writeFileSync(file, `${pid}\n`, { flag: "wx", mode: 0o600 });
+  if (!writeClaim(file, pid)) throw new Error("this instance is being started by another run");
 }
 
-function psql(databaseUrl: string, sql: string): string {
+/** False when the file already exists. */
+function writeClaim(file: string, pid: number): boolean {
+  try {
+    writeFileSync(file, `${pid}\n`, { flag: "wx", mode: 0o600 });
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw e;
+  }
+}
+
+/**
+ * Whether the claim is still `pid`'s. Two runs that both find a stale file can
+ * each replace it, and only the last to write it keeps the instance.
+ */
+export function holdsInstance(file: string, pid: number): boolean {
+  return readIfPresent(file).split("\n")[0] === String(pid);
+}
+
+export function releaseInstance(file: string, pid: number): void {
+  if (holdsInstance(file, pid)) rmSync(file, { force: true });
+}
+
+function psql(databaseUrl: string, ...statements: string[]): string {
   const target = psqlTarget(databaseUrl);
-  const result = spawnSync("psql", ["-X", "-qtA", "-v", "ON_ERROR_STOP=1", "-c", sql, target.url], {
-    encoding: "utf8",
-    env: { ...process.env, ...target.env },
-  });
+  const commands = statements.flatMap((sql) => ["-c", sql]);
+  const result = spawnSync(
+    "psql",
+    ["-X", "-qtA", "-v", "ON_ERROR_STOP=1", ...commands, target.url],
+    { encoding: "utf8", env: { ...process.env, ...target.env } },
+  );
   if (result.error) {
     throw new Error("couldn't run psql. Is Postgres's bin folder on your PATH?");
   }
@@ -357,28 +399,36 @@ function psql(databaseUrl: string, sql: string): string {
   return result.stdout.trim();
 }
 
-function databaseExists({ name, adminUrl }: InstanceDatabase): boolean {
-  return psql(adminUrl, `SELECT 1 FROM pg_database WHERE datname = '${name}'`) === "1";
+/** This instance's id, which marks the database it creates. */
+function databaseId(file: string): string {
+  const saved = readIfPresent(file).trim();
+  if (saved) return saved;
+  const id = randomUUID();
+  writeFileSync(file, `${id}\n`, { mode: 0o600 });
+  return id;
 }
 
 /**
- * Refuses a database this instance didn't create. The main server can take its
- * database from its own config or secret store, which this script doesn't read.
+ * Creates the instance's database, or checks that this instance created the one
+ * there. The main server can take its database from its own config or secret
+ * store, which this script doesn't read, so the name alone proves nothing. The
+ * mark is a comment on the database itself, so it can't vouch for one of the
+ * same name on another Postgres server. Never drops anything.
  */
-export function checkDatabaseIsOurs(name: string, exists: boolean, configFile: string): void {
-  if (!exists || existsSync(configFile)) return;
-  throw new Error(
-    `the database ${name} already exists, but this instance has never run. ` +
-      "Pick another instance name, or drop the database if it's left over from a removed instance.",
+function ensureDatabase({ name, url, adminUrl }: InstanceDatabase, id: string): void {
+  const mark = `yarvis dev:server ${id}`;
+  const found = psql(
+    adminUrl,
+    `SELECT 'found ' || coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = '${name}'`,
   );
-}
-
-/** Creates what is missing and never drops anything. */
-function ensureDatabase(database: InstanceDatabase, exists: boolean): void {
-  const { name, url, adminUrl } = database;
-  if (!exists) {
+  if (!found) {
     console.log(`[dev-server] creating the database ${name}`);
-    psql(adminUrl, `CREATE DATABASE "${name}"`);
+    psql(adminUrl, `CREATE DATABASE "${name}"`, `COMMENT ON DATABASE "${name}" IS '${mark}'`);
+  } else if (found !== `found ${mark}`) {
+    throw new Error(
+      `the database ${name} already exists, but this instance didn't create it. ` +
+        "Pick another instance name, or drop the database if it's left over from a removed instance.",
+    );
   }
   psql(url, "CREATE EXTENSION IF NOT EXISTS vector");
 }
@@ -436,16 +486,17 @@ export function stopChild(child: ChildProcess, graceMs = STOP_GRACE_MS): Promise
   });
 }
 
-/** Resolves once the server answers with its database ready, or once `child` has gone. */
-export async function serverReady(port: number, child: ChildProcess): Promise<void> {
+/** True once the server answers with its database ready, false once `child` has gone. */
+export async function serverReady(port: number, child: ChildProcess): Promise<boolean> {
   while (!hasExited(child)) {
     try {
-      if ((await fetch(`http://127.0.0.1:${port}/api/health`)).ok) return;
+      if ((await fetch(`http://127.0.0.1:${port}/api/health`)).ok) return true;
     } catch {
       // Not listening yet.
     }
     await new Promise((r) => setTimeout(r, 250));
   }
+  return false;
 }
 
 /** Runs the server, then Vite, until a signal or until either one ends. Answers the exit code. */
@@ -471,6 +522,9 @@ async function runUntilStopped(options: {
       cwd: ROOT,
       env: childEnv,
       stdio: ["ignore", "inherit", "inherit"],
+      // Out of the terminal's process group, so closing the terminal doesn't
+      // send the server a SIGHUP, which it doesn't shut down cleanly on.
+      detached: true,
     });
     children.push(child);
     const failure = ended(name, child).then((reason) => {
@@ -480,22 +534,25 @@ async function runUntilStopped(options: {
     return { child, failure };
   };
 
-  const server = start("yarvis-server", binary, ["--config", paths.config], env);
-  if (server.child.pid) writeFileSync(paths.pids, `${process.pid}\n${server.child.pid}\n`);
+  try {
+    const server = start("yarvis-server", binary, ["--config", paths.config], env);
+    if (server.child.pid) writeFileSync(paths.pidFile, `${process.pid}\n${server.child.pid}\n`);
 
-  let exitCode = await Promise.race([
-    stopped,
-    server.failure,
-    serverReady(port + DEV_SERVER_PORT_OFFSET, server.child).then(() => undefined),
-  ]);
-  if (exitCode === undefined) {
+    const ready = serverReady(port + DEV_SERVER_PORT_OFFSET, server.child);
+    const exitCode = await Promise.race([
+      stopped,
+      server.failure,
+      ready.then((up) => (up ? undefined : server.failure)),
+    ]);
+    if (exitCode !== undefined) return exitCode;
+
     const vite = start("vite", VITE_BIN, [], viteEnv(process.env, home, port));
     console.log(`\n${options.summary}\n`);
-    exitCode = await Promise.race([stopped, server.failure, vite.failure]);
+    return await Promise.race([stopped, server.failure, vite.failure]);
+  } finally {
+    stopping = true;
+    await Promise.all(children.map((child) => stopChild(child)));
   }
-  stopping = true;
-  await Promise.all(children.map((child) => stopChild(child)));
-  return exitCode;
 }
 
 async function main(): Promise<number> {
@@ -532,11 +589,10 @@ async function main(): Promise<number> {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
-  claimInstance(paths.pids, process.pid);
+  claimInstance(paths.pidFile, process.pid);
   try {
     const binary = buildServer();
-    const exists = databaseExists(database);
-    checkDatabaseIsOurs(database.name, exists, paths.config);
+    ensureDatabase(database, databaseId(paths.databaseId));
     const port = await resolveDevPort(devPortFor(slug));
     writeFileSync(
       paths.config,
@@ -550,8 +606,6 @@ async function main(): Promise<number> {
     );
     // `mode` only applies to a new file, and this one can hold a password.
     chmodSync(paths.config, 0o600);
-    // After the config, which marks the database as this instance's on a retry.
-    ensureDatabase(database, exists);
     const env = serverEnv({
       base: process.env,
       home,
@@ -562,6 +616,9 @@ async function main(): Promise<number> {
       workers: args.workers,
     });
     if (!existsSync(paths.vault)) initVault(binary, paths.config, env);
+    if (!holdsInstance(paths.pidFile, process.pid)) {
+      throw new Error("another run took this instance while it was starting");
+    }
     return await runUntilStopped({
       binary,
       paths,
@@ -571,7 +628,7 @@ async function main(): Promise<number> {
       summary: summary({ slug, port, paths, database: database.name, workers: args.workers }),
     });
   } finally {
-    rmSync(paths.pids, { force: true });
+    releaseInstance(paths.pidFile, process.pid);
   }
 }
 
