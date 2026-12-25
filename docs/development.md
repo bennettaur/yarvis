@@ -247,6 +247,14 @@ the native macOS and Android app jobs work the same way for `apps/macos/` and
 `apps/android/`. `cargo audit` always runs, since a new advisory doesn't need a
 code change.
 
+The end-to-end job runs on every change, but builds the server only when
+something it is built from changed. Otherwise it reuses the binary a run on
+main saved. `scripts/e2e-server-cache.ts` works out the key: `server/`,
+`.cargo/`, `ci.yml`, the Rust toolchain, the runner image, and the names of the
+files in `docs/`. The text of the docs isn't in it, so an end-to-end test that
+reads a page through the server needs `docs` moved to `BY_CONTENT` there. Only
+main saves a binary, and the nightly run always builds.
+
 Every night the same workflow runs everything on main. It also does when
 started by hand (`gh workflow run ci.yml`), and on every push to main once
 `VERIFY_MODE` is `enforce`, because the automatic revert of a bad auto-merge
