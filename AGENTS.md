@@ -120,6 +120,11 @@ bun run test:affected             # the tests your change can reach, in every
                                   #   TEST_DATABASE_URL and cargo-nextest
 bun run test                      # every frontend test (src/, happy-dom) +
                                   #   the dev-script tests (scripts/)
+bun run review:replay candidates   # run the PR checks again on past PRs, to
+                                    #   compare a change to them; see
+                                    #   docs/features/review-workspaces.md.
+                                    #   `run` costs money: only the user
+                                    #   starts one, at its prompt
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report

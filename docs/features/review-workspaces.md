@@ -696,6 +696,69 @@ of them read it.
 Under the checklist, the tab names the binary files, any diffs that will be
 cut off, and the bulk the agents will only skim.
 
+### Comparing a change to the checks
+
+After changing what the checks do, run them again on PRs you have already
+reviewed and compare the two. This is a command, run from a checkout of Yarvis
+on the machine that holds its database, once the app has been started on a
+version that has it:
+
+```bash
+bun run review:replay candidates             # past PRs, those you gave answers on or that were reverted first
+bun run review:replay add gh:acme/web/12 3f9c2a1   # put one in the set, at that commit
+bun run review:replay run --label before     # shows the estimated cost, and starts only once you say yes
+# change the checks, then
+bun run review:replay run --label after
+bun run review:replay compare before after
+```
+
+`list` and `remove` show and trim the set. A PR you remove and add again starts
+without its old results. Without `--label`, a run is named after the checkout's
+git commit. A label already used is carried on, not run again, so stopping a run
+with Ctrl-C or by closing the terminal loses only the checks under way. A check
+that failed or read only part of the change runs again. Give a new label to
+repeat a run, also after changing uncommitted code.
+
+For each PR, and for all of them together, the comparison shows the verdict,
+problems by severity, how many you had agreed with it found, how many you had
+rejected it raised again, how many you haven't judged, the words in view and
+folded away, agent time and cost. It is counted in code, with no model. What you
+agreed with and rejected comes from [your answers](#telling-the-report-what-it-got-wrong)
+and the draft comments you accepted or dropped at that commit. A problem counts
+as the same one when its title is alike and it is in the same place, so a check
+that words it very differently counts as missing it. When you answered the same
+problem more than once, the newest answer counts. Answers neither run could
+match are left out and counted: those on a check neither ran, and drafts from a
+must-read flag or a claim. The total says how many PRs have a check that gave no
+answer, or only part of one.
+
+A replay runs the repo's default checks at the commit the first report read,
+against the same base. It doesn't run the PR's code, so repo verification is
+left out. The [second opinion](#second-opinion) runs too when it is on. A replay
+never posts, and never shows in the PR's report, your feedback or the weekly
+reflection. The set, its runs and the comparison stay in your Yarvis database.
+
+Models, the repo's default checks, its playbook and the second opinion are read
+from your settings on each run, so leave them alone between the two runs unless
+they are what you are testing. The comparison names any that differ.
+
+The command runs outside the app, so macOS may ask before it reads the Keychain,
+and it can't unlock Yarvis's own [vault](../configuration.md#secrets-on-yarvis-server).
+
+What the checks are told is kept when you add the PR, so both runs get the same:
+
+- Comments made after the first report are left out. So are CI results and comments on tickets,
+  since they don't say when they changed. The checks are told that it isn't known
+  whether a thread was resolved.
+  The verdict is worked out as if CI had passed.
+- The title, description and tickets are as they were when you added the PR,
+  so an edit made between the first report and then is included.
+- For a report from before Yarvis recorded the base commit, the base is worked
+  out from git, and `list` says so. A PR whose diff no longer has the number of
+  files the first report counted is refused.
+- The PR has to still be in a review workspace when you add it. Yarvis knows
+  about reverts it has recorded, not about later fixes, so pick those yourself.
+
 ### Second opinion
 
 An optional check that challenges the others. It reads the findings the other

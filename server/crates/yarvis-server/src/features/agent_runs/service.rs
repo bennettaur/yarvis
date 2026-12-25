@@ -1877,16 +1877,21 @@ pub async fn list_agent_runs(
 /// recorded start time. Answers whether it was ours to kill.
 pub type KillLeftovers = Arc<dyn Fn(i32, Option<String>) -> BoxFuture<'static, bool> + Send + Sync>;
 
-/// Marks runs a crashed process left running as failed, and kills what they
-/// left. Returns how many.
+/// The error of a run whose process went away before it ended. Its
+/// `finished_at` is when the sweep found it, not when it stopped.
+pub const INTERRUPTED_ERROR: &str = "interrupted: Yarvis stopped while this run was in progress";
+
+/// Marks runs a crashed process of `instance` left running as failed, and
+/// kills what they left. Returns how many.
 pub async fn fail_interrupted_runs(
     state: &AppState,
+    instance: &str,
     booted_at: DateTime<Utc>,
 ) -> Result<usize, String> {
     let pool = state.db.pool().map_err(|e| e.to_string())?;
     fail_interrupted_agent_runs(
         pool,
-        &state.instance.name,
+        instance,
         booted_at,
         Arc::new(|pid, started| {
             Box::pin(async move { kill_leftover_group(pid, started.as_deref()).await })
@@ -1909,13 +1914,14 @@ pub async fn fail_interrupted_agent_runs(
     let rows: Vec<(Uuid, Option<i32>, Option<String>, Value)> = sqlx::query_as(
         "UPDATE agent_runs
          SET status = 'failed',
-             error = 'interrupted: Yarvis stopped while this run was in progress',
+             error = $3,
              finished_at = now()
          WHERE status = 'running' AND instance = $1 AND started_at < $2
          RETURNING id, pid, pid_started_at, processes",
     )
     .bind(instance)
     .bind(started_before)
+    .bind(INTERRUPTED_ERROR)
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
