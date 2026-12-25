@@ -100,6 +100,9 @@ bun run tauri dev                # full app: builds server/, starts Vite
 bun run tauri:build              # release bundle, with the server
 bun run dev:instance <name>       # a second app beside the primary one; add
                                   #   YARVIS_DATABASE_URL to give it its own DB
+bun run dev:server <name>         # a second server + web app with its own
+                                  #   database, settings and vault; see
+                                  #   docs/development.md
 bun run e2e                       # yarvis-server + the built UI in Chromium,
                                   #   signing in with computed TOTP codes;
                                   #   needs `bun run build` and the server
