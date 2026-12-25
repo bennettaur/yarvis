@@ -32,8 +32,10 @@ pub struct ReportAudit {
     pub dropped_must_reads: Vec<String>,
     /// Must-read flags a check finding or risk concern already reported.
     pub dropped_flags: Vec<DroppedFlag>,
-    /// Claims given a verdict about the code without saying where, which became `unverifiable`.
+    /// Claims given a verdict about the code whose cited line isn't there.
     pub unplaced_claims: Vec<String>,
+    /// What the blind reader said the code does, citing a file that isn't there.
+    pub unplaced_behaviours: Vec<String>,
     /// Titles of findings no quoted line was found for, whether or not the report had room for them.
     pub unplaced_findings: Vec<String>,
 }
@@ -45,6 +47,7 @@ impl ReportAudit {
             && self.dropped_must_reads.is_empty()
             && self.dropped_flags.is_empty()
             && self.unplaced_claims.is_empty()
+            && self.unplaced_behaviours.is_empty()
             && self.unplaced_findings.is_empty()
     }
 }
@@ -748,28 +751,16 @@ fn change_map_report(input: ChangeMapInput, limits: &ReportLimits) -> Value {
     json!({ "intent": input.intent, "themes": themes, "unmapped": unmapped })
 }
 
-/// The PR's claims, each checked against the code; `gaps` is unfinished work
-/// the claims don't cover. A verdict about the code has to say where in the
-/// code. One that doesn't becomes `unverifiable`, so a description that tells
-/// the agent everything is done can't turn into a list of green ticks with
-/// nothing to check.
-fn claims_report(input: ClaimsInput, audit: &mut ReportAudit) -> Value {
-    let items: Vec<Claim> = input
-        .items
-        .into_iter()
-        .map(|mut c| {
-            let needs_code = matches!(
-                c.status,
-                ClaimStatus::Verified | ClaimStatus::Partial | ClaimStatus::Contradicted
-            );
-            if needs_code && c.path.is_none() {
-                audit.unplaced_claims.push(c.claim.clone());
-                c.status = ClaimStatus::Unverifiable;
-            }
-            c
-        })
-        .collect();
-    json!({ "items": items, "gaps": input.gaps })
+/// The claim ledger, already settled by the server; `gaps` is unfinished work
+/// the claims don't cover.
+fn claims_report(input: ClaimsInput) -> Value {
+    json!({
+        "items": input.items,
+        "gaps": input.gaps,
+        "unclaimed": input.unclaimed,
+        "claimsNotMatched": input.claims_not_matched,
+        "blindNotes": input.blind_notes,
+    })
 }
 
 /// `reason` up to the end of its first question, so a must-read asks one
@@ -835,7 +826,7 @@ fn section_fields(
     let mut field = match section {
         S::Summary => unreachable!("handled above"),
         S::ChangeMap => change_map_report(parse(name, value)?, limits),
-        S::Claims => claims_report(parse(name, value)?, audit),
+        S::Claims => claims_report(parse(name, value)?),
         S::Risk => risk_report(parse(name, value)?),
         S::RepoVerify => to_value(parse::<RepoCheckAnswer>(name, value)?),
         S::PlaybookVerify => to_value(parse::<InstructedCheckAnswer>(name, value)?),
@@ -957,7 +948,7 @@ pub fn check_section_answer(section: ReportSection, answer: &Value) -> Result<()
     match section {
         S::Summary => parse::<SummaryInput>(name, answer).map(drop),
         S::ChangeMap => parse::<ChangeMapInput>(name, answer).map(drop),
-        S::Claims => parse::<ClaimsInput>(name, answer).map(drop),
+        S::Claims => parse::<MatcherAnswer>(name, answer).map(drop),
         S::Risk => parse::<RiskInput>(name, answer).map(drop),
         S::RepoVerify => parse::<RepoCheckAnswer>(name, answer).map(drop),
         S::PlaybookVerify => parse::<InstructedCheckAnswer>(name, answer).map(drop),
@@ -977,7 +968,7 @@ pub fn check_section_answer(section: ReportSection, answer: &Value) -> Result<()
     }
 }
 
-fn schema_of<T: schemars::JsonSchema>() -> Value {
+pub(super) fn schema_of<T: schemars::JsonSchema>() -> Value {
     let mut schema = yarvis_llm::schema::input_schema::<T>();
     if let Some(root) = schema.as_object_mut() {
         root.remove("$schema");
@@ -996,28 +987,38 @@ fn summary_schemas(summary_words: usize) -> [(&'static str, Value); 2] {
     ]
 }
 
-/// Asks for every part of a citation. The answer still parses without one, so
-/// a finding that lacks it is asked for again rather than failing the run.
-fn require_citations(schema: &mut Value) {
-    if let Some(items) = schema.as_array_mut() {
-        items.iter_mut().for_each(require_citations);
-        return;
-    }
-    let Some(object) = schema.as_object_mut() else {
-        return;
-    };
-    if object
-        .get("properties")
-        .is_some_and(|p| p.get("quote").is_some())
-        && let Some(required) = object.get_mut("required").and_then(Value::as_array_mut)
-    {
-        for key in ["fix", "path", "line", "quote"] {
-            if !required.iter().any(|r| r == key) {
-                required.push(key.into());
+/// Asks for the fields `wanted` names, given each object's properties, wherever
+/// in `schema` it is. The answer still parses without them.
+pub(super) fn require(schema: &mut Value, wanted: &dyn Fn(&Map<String, Value>) -> Vec<String>) {
+    match schema {
+        Value::Array(items) => items.iter_mut().for_each(|item| require(item, wanted)),
+        Value::Object(object) => {
+            let properties = object.get("properties").and_then(Value::as_object);
+            let wanted_here = properties.map(wanted).unwrap_or_default();
+            if let Some(required) = object.get_mut("required").and_then(Value::as_array_mut) {
+                for key in wanted_here {
+                    if !required.iter().any(|r| *r == key) {
+                        required.push(key.into());
+                    }
+                }
             }
+            let inside = object.values_mut();
+            inside.for_each(|value| require(value, wanted));
         }
+        _ => {}
     }
-    object.values_mut().for_each(require_citations);
+}
+
+/// Asks for every part of a citation, so a finding that lacks one is asked for
+/// again rather than failing the run.
+fn require_citations(schema: &mut Value) {
+    require(schema, &|properties| {
+        let parts: &[&str] = match properties.get("quote") {
+            Some(_) => &["fix", "path", "line", "quote"],
+            None => &[],
+        };
+        parts.iter().map(|part| part.to_string()).collect()
+    });
 }
 
 /// A section's field schema, for every section but the summary.
@@ -1049,6 +1050,7 @@ pub fn section_answer_schema(section: ReportSection, limits: &ReportLimits) -> V
     match section {
         ReportSection::Summary => object_schema(summary_schemas(limits.summary_words).into()),
         ReportSection::Approach => schema_of::<ApproachAnswer>(),
+        ReportSection::Claims => super::ledger::answer_schema::<MatcherAnswer>(),
         _ => field_schema(section),
     }
 }

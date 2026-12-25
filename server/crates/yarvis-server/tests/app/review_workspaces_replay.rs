@@ -14,7 +14,7 @@ use yarvis_server::features::review_workspaces::verification::{
 };
 
 use super::common::{cli_config, new_schema, server_command};
-use super::review_workspaces_verification::{Verify, detail};
+use super::review_workspaces_verification::{Verify, context_dirs, detail};
 
 const PR: &str = "gh:o/r/1";
 
@@ -270,6 +270,68 @@ async fn a_stopped_replay_cancels_its_checks_and_carries_on_later() {
 
     v.replay_to_end("before").await;
     assert!(v.plan("before").await.prs.is_empty());
+}
+
+#[tokio::test]
+async fn a_replayed_claim_ledger_reads_what_was_kept_and_its_blind_copy_goes_when_it_stops() {
+    let v = Verify::with_second_opinion(None).await;
+    *v.deps.repo.lock().unwrap() = runs_only(&[ReportSection::Claims]);
+    v.reads_everything();
+    let (_, _, head) = v.verified_then_pushed(&["claims"]).await;
+    v.add(&head).await.unwrap();
+    v.deps.detail.lock().unwrap().body = "LATE-BODY".into();
+    v.hold();
+    let given = ["given-claims-lister.txt", "given-behaviour-reader.txt"];
+    for name in given {
+        std::fs::remove_file(v.fake_file(name)).unwrap();
+    }
+    let plan = v.plan("before").await;
+    let look = async {
+        for name in given {
+            v.wait_for_fake(name).await;
+        }
+        let [lister, reader] = given.map(|name| v.read_fake(name));
+        let read = |path: String| std::fs::read_to_string(path).unwrap();
+        let folder = |given: &str| given.lines().next().unwrap().to_string();
+        let story = read(folder(&lister) + "/pr.md");
+        assert!(story.contains("Changes a and renames old."), "{story}");
+        assert!(!story.contains("LATE-BODY"), "{story}");
+
+        let copy = folder(&reader);
+        assert!(copy.ends_with("/checkout"), "{copy}");
+        assert!(read(format!("{copy}/src/a.ts")).contains("export const b = 3;"));
+        let told = reader + &read(format!("{copy}/../context/index.md"));
+        assert!(!told.contains("renames old"), "{told}");
+        assert!(!std::path::Path::new(&format!("{copy}/../context/pr.md")).exists());
+        assert_eq!(v.checkouts(), 1);
+    };
+    let stopped = refusal(v.replay(&plan, look).await);
+    assert!(stopped.starts_with("stopped"), "{stopped}");
+    assert!(context_dirs(&v).is_empty());
+    assert_eq!(v.checkouts(), 0);
+
+    // What no claim covers is neither a problem nor an answer about one.
+    v.feedback(&head, "claims", Some("accepted"), "a is now 2")
+        .await;
+    sqlx::query("UPDATE verification_feedback SET kind = 'unclaimed'")
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+    assert_eq!(
+        replay_candidates(v.env.api.db()).await.unwrap()[0].answers,
+        0
+    );
+    v.replay_to_end("before").await;
+    let compared = v.compare("before", "after").await;
+    let pr = &compared["prs"][0];
+    let side = &pr["sides"][0];
+    assert_eq!(
+        side["report"]["claims"]["unclaimed"][0]["behaviour"],
+        "a is now 2"
+    );
+    assert_eq!((&pr["known"], &pr["leftOut"]), (&json!([]), &json!(0)));
+    // The second opinion's own finding.
+    assert_eq!(side["unjudged"], 1);
 }
 
 #[tokio::test]

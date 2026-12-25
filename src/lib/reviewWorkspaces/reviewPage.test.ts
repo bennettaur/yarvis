@@ -1,11 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import type { MutationRun } from "./mutation";
 import {
+  claimBadge,
   type ItemTarget,
   impactTarget,
   mutationTarget,
   type ReviewPageInput,
   reviewPage,
+  unclaimedTarget,
   verdictTarget,
 } from "./reviewPage";
 import {
@@ -539,6 +541,76 @@ describe("the list", () => {
     expect(shown.claims).toEqual([covered]);
   });
 
+  it("keeps what the PR doesn't mention out of the verdict and its list", () => {
+    const unclaimed = [{ behaviour: "Deletes old rows", path: "a.ts", line: 3 }];
+    const without = page({ claims: { items: [], gaps: [] } });
+    const shown = page({ claims: { items: [], gaps: [], unclaimed } });
+    expect(shown.unclaimed).toEqual(unclaimed);
+    expect([shown.verdict, shown.reasons, shown.needsAnswer]).toEqual([
+      without.verdict,
+      without.reasons,
+      without.needsAnswer,
+    ]);
+    expect(shown.needsAnswer).toEqual([]);
+  });
+
+  it("doesn't say the description leaves something out when a claim wasn't matched", () => {
+    const u = { behaviour: "Deletes old rows", path: "a.ts", line: 3 };
+    const of = (claimsNotMatched?: number) =>
+      page({ claims: { items: [], gaps: [], unclaimed: [u], claimsNotMatched } }).unclaimedLabel;
+    expect([of(), of(0), of(2)]).toEqual([
+      "Not in the description",
+      "Not in the description",
+      "No listed claim covers this",
+    ]);
+    const target = unclaimedTarget(u, of(2));
+    expect([target.sectionLabel, target.item.detail]).toEqual([
+      "No listed claim covers this",
+      "No listed claim covers this.",
+    ]);
+  });
+
+  it("shows what a partial claim accounts for, and which check it came from", () => {
+    const behaviours = [{ behaviour: "Retries twice", path: "a.ts", line: 3 }];
+    const partial = claim({ status: "partial", support: "argued", evidence: "e", behaviours });
+    const [item] = page({ claims: { items: [partial], gaps: [], unclaimed: [] } }).needsAnswer;
+    expect(item?.details).toEqual([{ text: "e" }, { label: "Covers:", text: "Retries twice" }]);
+    expect(item?.foundBy).toEqual([`Claim ledger, from ${partial.source}`]);
+    expect(item?.target?.sectionLabel).toBe("Claim ledger: partial");
+    const old = claim({ status: "partial" });
+    const [before] = page({ claims: { items: [old], gaps: [] } }).needsAnswer;
+    expect(before?.foundBy).toEqual([`Claims, from ${old.source}`]);
+    expect(before?.target?.sectionLabel).toBe("Claims: partial");
+  });
+
+  it("says how well a claim that holds is backed, and what is wrong with one that doesn't", () => {
+    const badges = (
+      [
+        ["verified", "tested"],
+        ["verified", "argued"],
+        ["partial", "argued"],
+        ["unverifiable", "unverified"],
+        ["missing", "unverified"],
+        ["contradicted", "unverified"],
+        ["contradicted", "argued"],
+        // From before the ledger.
+        ["verified", undefined],
+        ["unverifiable", undefined],
+      ] as const
+    ).map(([status, support]) => claimBadge(claim({ status, support })));
+    expect(badges).toEqual([
+      "Tested",
+      "Argued",
+      "Partial, argued",
+      "Unverified",
+      "Missing",
+      "Contradicted, unverified",
+      "Contradicted",
+      "Verified",
+      "Can't tell",
+    ]);
+  });
+
   it("lists a covered claim by itself when its finding is folded or can't be told", () => {
     const covered = claim({ coveredBy: "bugs", path: "a.ts", line: 11 });
     const folded = page({
@@ -809,6 +881,9 @@ describe("what isn't covered", () => {
     expect(texts({ claims: { items: [], gaps: [], ticketNotes: ["No access to X-1"] } })).toEqual([
       "No access to X-1",
     ]);
+    expect(
+      texts({ claims: { items: [], gaps: [], unclaimed: [], blindNotes: ["Not read: a.ts"] } }),
+    ).toEqual(["Not read: a.ts"]);
     const skipped = [{ step: "s", reason: "r" }];
     expect(texts({ playbookVerify: { status: "pass", findings: [], skipped } })).toEqual([
       "Playbook verification: 1 step left for you, listed under Checks and scores.",

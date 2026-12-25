@@ -157,6 +157,9 @@ pub struct SizeSummary {
     pub large: bool,
     pub over_budget: bool,
     pub estimated_cost_usd: f64,
+    /// How much of the estimate is the claim ledger's extra agents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim_ledger_extra_usd: Option<f64>,
     /// Left out when the user set none, so the model has no budget to quote.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_usd: Option<f64>,
@@ -176,6 +179,7 @@ fn summarize(
         large: size.large,
         over_budget: over_budget(estimated_cost_usd, size.budget_usd),
         estimated_cost_usd,
+        claim_ledger_extra_usd: size.ledger_extra(sections, choice.model),
         budget_usd: size.budget_usd,
     }
 }
@@ -652,8 +656,12 @@ fn go_ahead_detail(reason: ConfirmReason, size: Option<&SizeSummary>) -> String 
         .budget_usd
         .map(|b| format!(" against a ${b:.2} budget"))
         .unwrap_or_default();
+    let ledger = size
+        .claim_ledger_extra_usd
+        .map(|usd| format!(", ${usd:.2} of it for the claim ledger's extra agents"))
+        .unwrap_or_default();
     format!(
-        "{why}: {} files, {} changed lines, about ${:.2}{budget}. {ask}",
+        "{why}: {} files, {} changed lines, about ${:.2}{budget}{ledger}. {ask}",
         size.files, size.changed_lines, size.estimated_cost_usd
     )
 }
@@ -766,4 +774,29 @@ async fn notify(
     .await
     .map_err(ReviewWorkspaceError::from)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_go_ahead_says_how_much_of_the_cost_is_the_claim_ledgers() {
+        let size = |claim_ledger_extra_usd| SizeSummary {
+            files: 3,
+            changed_lines: 40,
+            large: true,
+            over_budget: false,
+            estimated_cost_usd: 2.0,
+            claim_ledger_extra_usd,
+            budget_usd: None,
+        };
+        let with = go_ahead_detail(ConfirmReason::Large, Some(&size(Some(0.5))));
+        assert!(
+            with.contains("about $2.00, $0.50 of it for the claim ledger's extra agents."),
+            "{with}"
+        );
+        let without = go_ahead_detail(ConfirmReason::Large, Some(&size(None)));
+        assert!(without.contains("about $2.00. "), "{without}");
+    }
 }

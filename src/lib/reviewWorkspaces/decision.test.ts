@@ -596,6 +596,46 @@ describe("drafting a request for changes", () => {
       ["Risk", "Nit", "low", false, "src/chat.tsx", 5],
       ["CI", "tests: failed", "high", true, undefined, undefined],
     ]);
+    const [ledger] = draftComments(
+      {
+        mustRead: [],
+        claims: {
+          items: [
+            {
+              claim: "Logs misses",
+              source: "title",
+              status: "partial",
+              support: "argued",
+              evidence: "e",
+            },
+          ],
+          gaps: [],
+          unclaimed: [],
+        },
+      },
+      [],
+      all,
+    );
+    expect(ledger?.source).toBe("Claim ledger: partial");
+    const contradicted = (support: "argued" | "unverified") =>
+      draftComments(
+        {
+          mustRead: [],
+          claims: {
+            items: [
+              { claim: "Retries", source: "title", status: "contradicted", support, evidence: "e" },
+              { claim: "Logs", source: "title", status: "partial", support, evidence: "e" },
+              { claim: "Caches", source: "title", status: "missing", support, evidence: "e" },
+            ],
+            gaps: [],
+          },
+        },
+        [],
+        all,
+      ).map((d) => d.pickedByDefault);
+    expect(contradicted("argued")).toEqual([true, false, true]);
+    // Its line wasn't found, so the reviewer picks it. A missing claim never has one.
+    expect(contradicted("unverified")).toEqual([false, false, true]);
     // No fix, no "Suggested fix" line.
     expect(drafts[5]?.body).not.toContain("Suggested fix");
     expect(drafts[2]?.body).toContain("> Why the timeout?");

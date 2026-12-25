@@ -282,6 +282,19 @@ async fn takes_feedback_on_the_verdict_risk_level_and_impact_with_the_pr_and_run
 }
 
 #[tokio::test]
+async fn takes_feedback_on_what_the_description_leaves_out() {
+    let api = Api::new().await;
+    let s = seed(&api, REF_KEY, &["claims"]).await;
+    let body = concern(
+        s.run,
+        json!({ "section": "claims", "kind": "unclaimed", "itemKey": "k", "verdict": "rejected", "reason": "It does." }),
+    );
+    let (status, saved) = put(&api, &s.path(), body).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["kind"], "unclaimed");
+}
+
+#[tokio::test]
 async fn takes_mutation_feedback_only_against_a_finished_mutation_run_of_the_pr() {
     let api = Api::new().await;
     let s = seed(&api, REF_KEY, &["tests"]).await;

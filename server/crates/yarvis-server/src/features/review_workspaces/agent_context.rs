@@ -268,6 +268,10 @@ pub fn sweep_context_dirs_in(
     removed
 }
 
+/// How long after a start the second sweep comes. Any folder a crash left is by
+/// then older than a run can last, even one from just before the restart.
+pub const SECOND_SWEEP_AFTER: Duration = Duration::from_secs(30 * 60);
+
 /// Removes context folders a crashed run left in the temp folder.
 pub fn sweep_context_dirs() {
     let root = std::env::temp_dir();
@@ -415,5 +419,18 @@ mod tests {
         assert_eq!(removed, 2);
         assert!(!old.exists() && !fresh.exists());
         assert!(other.exists());
+    }
+
+    #[test]
+    fn the_second_sweep_is_late_enough_for_a_crash_just_before_the_restart() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("yarvis-verification-a")).unwrap();
+        let removed = sweep_context_dirs_in(
+            root.path(),
+            VERIFICATION_CONTEXT_DIR_PREFIX,
+            VERIFICATION_RUN_TIMEOUT,
+            SystemTime::now() + SECOND_SWEEP_AFTER,
+        );
+        assert_eq!(removed, 1);
     }
 }
