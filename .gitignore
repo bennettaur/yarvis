@@ -52,7 +52,7 @@ __pycache__/
 # TypeScript incremental build state
 *.tsbuildinfo
 
-# Made by verify:agent-key; never commit it
+# A private key some checkouts still hold; never commit it
 merge-reviewer.key
 
 # Playwright output from bun run e2e.

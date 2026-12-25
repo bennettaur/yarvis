@@ -90,7 +90,6 @@ mod tasks;
 mod telegram;
 mod todos;
 mod tool_families;
-mod verify;
 mod voice;
 mod voice_socket;
 mod web;
