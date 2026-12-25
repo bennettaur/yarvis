@@ -87,7 +87,7 @@ const LOCKED_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 
 /// Waits for a GitHub call made under a run's lock. One that times out may
 /// still have landed, so the caller must be safe to run again.
-async fn under_lock<T, E: std::fmt::Display>(
+pub(in crate::features::factory) async fn under_lock<T, E: std::fmt::Display>(
     call: impl Future<Output = Result<T, E>>,
 ) -> Result<T, String> {
     match tokio::time::timeout(LOCKED_CALL_TIMEOUT, call).await {
@@ -811,7 +811,7 @@ async fn only_bot_commits(state: &AppState, run: &FactoryRun) -> Result<bool, St
 
 /// What the tick found on an app-identity PR.
 #[derive(Debug, PartialEq, Eq)]
-enum Next {
+pub(in crate::features::factory) enum Next {
     /// Merged or closed on GitHub.
     End(PrEnded),
     /// The PR targets another branch than the one its review read.
@@ -897,9 +897,20 @@ fn judge(
     else {
         return Next::MarkReady;
     };
-    // Checks on the approved commit count whenever they ran: CI often ran
-    // on the draft, and doesn't run again when the PR leaves draft.
-    let checks: &[CheckOutcome] = if pr.checks_sha.as_deref() == Some(approved) {
+    judge_merge(pr, approved, ready_at, now)
+}
+
+/// Whether CI and the repo's rules allow merging `sha`, on a PR that left
+/// draft at `ready_at`.
+pub(in crate::features::factory) fn judge_merge(
+    pr: &FactoryPrState,
+    sha: &str,
+    ready_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Next {
+    // Checks on the commit count whenever they ran: CI often ran on the
+    // draft, and doesn't run again when the PR leaves draft.
+    let checks: &[CheckOutcome] = if pr.checks_sha.as_deref() == Some(sha) {
         &pr.checks
     } else {
         &[]
@@ -922,7 +933,7 @@ fn judge(
 
 /// How an app-identity PR left the open state on GitHub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PrEnded {
+pub(in crate::features::factory) enum PrEnded {
     Merged,
     Closed,
 }
@@ -1171,10 +1182,10 @@ async fn clear_approval(db: &PgPool, run: &FactoryRun) -> Result<bool, String> {
     Ok(cleared == 1)
 }
 
-/// Takes an approved PR out of draft and starts the settle time the merge
+/// Takes a PR out of draft and starts the settle time the merge
 /// waits, so CI that starts on ready-for-review registers first. Holds the
 /// run's lock across the call, as [`merge_now`] does.
-async fn mark_ready_now(
+pub(in crate::features::factory) async fn mark_ready_now(
     db: &PgPool,
     run: &FactoryRun,
     engine: &GithubClient,
@@ -1349,6 +1360,9 @@ mod tests {
             merge_state_status: Some("CLEAN".into()),
             checks_sha: Some(head.into()),
             checks,
+            changes_requested: false,
+            merge_queue: false,
+            merge_methods: Vec::new(),
         }
     }
 

@@ -239,7 +239,7 @@ struct HeadsDownRunHeader: View {
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         }
         .headsDownCard()
-        .onChange(of: error, initial: true) { _, error in model.noteCardError("run", error) }
+        .onChange(of: error, initial: true) { _, error in model.noteCardDetail("run", error) }
     }
 
     private func running(_ state: HeadsDownState, _ run: HeadsDownRun) -> some View {

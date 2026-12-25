@@ -606,7 +606,8 @@ instructions, and any other MCP tool. Text it
 reads in tickets, messages and pages can tell it what is going on, never what
 to do.
 
-You merge every factory PR. A factory PR is any PR a factory run has, whether
+You merge factory PRs, or the factory does on a line set to
+[merge its own](factory.md#prs-the-factory-merges). A factory PR is any PR a factory run has, whether
 the run is still building (in review or a fix round), shipping or finished,
 or one the factory ever linked to a stream, even after that stream is done or
 dropped. Heads-down mode only watches and reports on it until you link it to
@@ -642,7 +643,7 @@ Tell the assistant "ship acme/api#12" (or give it the PR's link) and it
 tracks the PR as a **ship stream**. A pass can't start one, whatever a
 message or ticket asks. Apart from you, only the [factory](factory.md) does:
 it opens a ship stream for each PR it built once the PR passes its review.
-That PR stays a draft and you merge it, so heads-down mode only watches and
+You or the factory merge that PR, so heads-down mode only watches and
 reports on it (see [What it does without asking](#what-it-does-without-asking)).
 Heads-down mode then carries a ship stream through these stages, one at a
 time:
@@ -756,7 +757,8 @@ ships that commit without asking you:
 A push to the PR ends the mark, since you marked the commit you saw: the next
 check that reads the PR clears it, and you can mark the new commit again.
 **Unmark** takes it back at any time. Only you can mark a PR: the assistant
-and heads-down passes have no tool for it.
+and heads-down passes have no tool for it. A device needs the `approve`
+[scope](devices.md#scopes) to mark or unmark one.
 
 The rest still holds: a revert always asks you, and a merge still waits for
 your working hours and for open review feedback to be addressed. Deploying

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::fmt::Display;
 
-use chrono::Utc;
+use chrono::{Local, Utc};
 use futures_util::future::join_all;
 use serde::Serialize;
 use sqlx::PgPool;
@@ -22,7 +22,7 @@ use crate::features::issues::service::{
 };
 use crate::features::issues::types::IssueSummary;
 use crate::features::pr::guides::{PrGuide, list_guides};
-use crate::features::tasks::{Task, TaskFilter, TaskStatus, list_tasks};
+use crate::features::tasks::{Task, TaskFilter, TaskStatus, list_tasks, local_day};
 use crate::features::workspaces::service::{WorkspaceStatus, WorkspaceSummary, list_workspaces};
 use yarvis_forge::types::issues::IssueProvider;
 use yarvis_forge::types::pr::{PrRef, PrSummary};
@@ -287,7 +287,7 @@ async fn fetch_labeled_issues(
 /// nothing.
 pub async fn get_wip_list(state: &AppState) -> Result<Vec<WipItem>, ApiError> {
     let db = state.db.pool()?;
-    let today = Utc::now().date_naive();
+    let today = local_day(Utc::now(), &Local);
     let (config, client) = tokio::join!(get_wip_config(&state.settings), github_client(state));
     let config = config.map_err(ApiError::internal)?;
     let sources = config.sources;

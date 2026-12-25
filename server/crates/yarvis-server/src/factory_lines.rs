@@ -79,8 +79,9 @@ impl LinePriority {
 pub enum LineMerge {
     /// The user merges every PR the line produces.
     Ask,
-    /// Merge once the repo's gates pass. Refused on save until the factory
-    /// can check those gates.
+    /// The factory merges a PR its reviewer passed once CI does too, on repos
+    /// that build with the user's login. One the review sent to the user stays
+    /// theirs.
     Auto,
 }
 
@@ -452,12 +453,6 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
                 line.id, line.harness
             ));
         }
-        if line.merge == LineMerge::Auto {
-            return Err(format!(
-                "line \"{}\": the factory can't merge on its own yet, so merge must be \"ask\"",
-                line.id
-            ));
-        }
         if line.max_question_rounds > MAX_QUESTION_ROUNDS {
             return Err(format!(
                 "line \"{}\": refine may ask at most {MAX_QUESTION_ROUNDS} question rounds",
@@ -731,7 +726,6 @@ mod tests {
             ("needs a name", Box::new(|l| l.name = "  ".into())),
             ("at least one repo", Box::new(|l| l.repos.clear())),
             ("isn't a harness id", Box::new(|l| l.harness = "a b".into())),
-            ("merge must be", Box::new(|l| l.merge = LineMerge::Auto)),
             ("between 1 and 8", Box::new(|l| l.in_flight.limit = 9)),
             ("between 1 and 8", Box::new(|l| l.in_flight.limit = 0)),
             (

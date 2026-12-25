@@ -4,7 +4,8 @@ import type { WorkspaceNames } from "./workspaceMentions";
 /**
  * Keys for `useArmed`, covering what the Heads down page's cards say and where
  * they sit. A button counts only once its key has stayed the same for a moment.
- * Text the user is typing is left out, since that moves nothing under the pointer.
+ * Text the user is typing is left out, since waiting again on every keystroke
+ * would keep the buttons off.
  */
 
 /** How long cards ignore clicks after they change, so a double click can't answer the next one. */
@@ -16,17 +17,17 @@ export function questionCardsKey(shown: {
   state: HeadsDownState | null;
   loadError: string | null;
   allowError: string | null;
-  /** The errors shown in the header and on the cards, by what they are on. */
-  cardErrors: Record<string, string | null>;
+  /** What the header and the cards show beyond the lists, such as an error or a tool's tags, by what it is on. */
+  cardDetails: Record<string, string | null>;
   workspaceNames: WorkspaceNames;
 }): string {
-  const { questions, state, loadError, allowError, cardErrors, workspaceNames } = shown;
+  const { questions, state, loadError, allowError, cardDetails, workspaceNames } = shown;
   return JSON.stringify([
     questions,
     state && [state.run, state.model],
     loadError,
     allowError,
-    cardErrors,
+    cardDetails,
     [...workspaceNames].sort(([a], [b]) => a.localeCompare(b)),
   ]);
 }

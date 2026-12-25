@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import {
   getSafeToShipHead,
   type ListedWorkStream,
@@ -178,7 +178,7 @@ function StreamCard({
   headToMark,
   onHeadToMark,
   onChanged,
-  onError,
+  onDetail,
 }: {
   stream: ListedWorkStream;
   armed: boolean;
@@ -186,7 +186,7 @@ function StreamCard({
   headToMark: string | null;
   onHeadToMark: (id: string, headSha: string | null) => void;
   onChanged: () => void;
-  onError: (id: string, error: string | null) => void;
+  onDetail: (id: string, detail: string | null) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -195,7 +195,10 @@ function StreamCard({
   const paused = stream.pausedAt !== null;
   const disabled = busy || !armed;
 
-  useEffect(() => onError(stream.id, error), [onError, stream.id, error]);
+  const snoozed = stream.wakeAt !== null && new Date(stream.wakeAt) > new Date();
+  // The "Not before" line goes away as time passes, without the stream changing.
+  const detail = error || snoozed ? JSON.stringify([error, snoozed]) : null;
+  useLayoutEffect(() => onDetail(stream.id, detail), [onDetail, stream.id, detail]);
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -342,7 +345,7 @@ function StreamCard({
           Next: <WorkspaceMentionText text={stream.nextAction} names={workspaceNames} />
         </p>
       )}
-      {stream.wakeAt && new Date(stream.wakeAt) > new Date() && (
+      {snoozed && stream.wakeAt && (
         <p className="mt-1 text-xs text-zinc-500">
           Not before {new Date(stream.wakeAt).toLocaleString()}
         </p>
@@ -366,7 +369,7 @@ function StreamCard({
           })}
         </ul>
       )}
-      <StreamComments stream={stream} armed={armed} onChanged={onChanged} onError={onError} />
+      <StreamComments stream={stream} armed={armed} onChanged={onChanged} onDetail={onDetail} />
     </li>
   );
 }
@@ -377,7 +380,7 @@ export default function StreamList({
   loading,
   armed,
   onChanged,
-  onError,
+  onDetail,
 }: {
   streams: ListedWorkStream[];
   /** Nothing to show yet, so the empty state would be wrong. */
@@ -385,8 +388,11 @@ export default function StreamList({
   /** False while a click may have been aimed at something else; the cards' buttons wait for it. */
   armed: boolean;
   onChanged: () => void;
-  /** Told the error a card shows, or null for none, since showing one moves the cards below. */
-  onError: (id: string, error: string | null) => void;
+  /**
+   * Told what a card shows beyond its stream (an error, the "Not before" line,
+   * an open comment box), or null for nothing. A change moves the cards below.
+   */
+  onDetail: (id: string, detail: string | null) => void;
 }) {
   /** One for the whole list, so a confirm step can't arm while hidden behind another card's. */
   const [asking, setAsking] = useState<{ id: string; headSha: string } | null>(null);
@@ -414,7 +420,7 @@ export default function StreamList({
           headToMark={asking?.id === stream.id ? asking.headSha : null}
           onHeadToMark={onHeadToMark}
           onChanged={onChanged}
-          onError={onError}
+          onDetail={onDetail}
         />
       ))}
     </ul>

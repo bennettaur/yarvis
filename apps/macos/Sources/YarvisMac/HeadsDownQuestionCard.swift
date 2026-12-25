@@ -68,7 +68,7 @@ struct HeadsDownQuestionCard: View {
             }
         }
         .headsDownCard(tint: .orange)
-        .onChange(of: error, initial: true) { _, error in model.noteCardError(question.id, error) }
+        .onChange(of: error, initial: true) { _, error in model.noteCardDetail(question.id, error) }
     }
 
     @ViewBuilder private var buttons: some View {
@@ -80,9 +80,9 @@ struct HeadsDownQuestionCard: View {
                     run { try await $0.answerHeadsDownQuestion(id: id, choice: "deny", answer: denyWith) }
                 }
                 Spacer()
-                if let tool = question.mcpTool {
+                if let tool = question.mcpTool, let hash = question.toolHash {
                     Button("Always allow \(question.mcpToolName ?? tool) in heads-down mode") {
-                        runReporting { try await $0.approveAndAlwaysAllow(tool, questionId: id) }
+                        runReporting { try await $0.approveAndAlwaysAllow(tool, hash: hash, questionId: id) }
                     }
                     .help("Lets heads-down mode call \(tool) without asking, and approves this call")
                 }

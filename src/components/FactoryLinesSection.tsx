@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { FACTORY_CACHE_KEYS, lookupGithubUserId } from "../lib/factory";
 import { listRepos, type Repo } from "../lib/repos";
 import { invalidate } from "../lib/resourceCache";
@@ -420,10 +420,23 @@ function LineEditor({
             planner writes from the ticket, so whoever writes the ticket defines the spec.
           </p>
         ) : null}
-        <div className="text-xs text-zinc-400">
-          <span className="mb-1 block">Merge</span>
-          <span className="block py-1 text-sm text-zinc-300">You merge every PR</span>
-        </div>
+        <Field label="Merge">
+          <select
+            aria-label="Merge"
+            value={line.merge}
+            onChange={(e) => onChange({ ...line, merge: e.target.value as FactoryLine["merge"] })}
+            className={inputClass}
+          >
+            <option value="ask">You merge every PR</option>
+            <option value="auto">When its review and CI pass</option>
+          </select>
+        </Field>
+        {line.merge === "auto" ? (
+          <p className="col-span-full text-xs text-zinc-500">
+            Yarvis marks the PR ready and merges it as you. A PR its review sent to you, or one in a
+            repo that builds as the GitHub App, still waits for you.
+          </p>
+        ) : null}
         <div className="flex items-end justify-end">
           <button
             type="button"
@@ -676,39 +689,70 @@ export default function FactoryLinesSection() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const adopt = useCallback((next: Settings) => {
-    setSettings(next);
-    setDraft(next.factoryLines ?? []);
-    setWarningDraft(next.factoryInFlightWarning?.toString() ?? "");
-  }, []);
-
   useEffect(() => {
     Promise.all([getSettings(), listRepos()])
       .then(([s, r]) => {
-        adopt(s);
+        setSettings(s);
+        setDraft(s.factoryLines ?? []);
+        setWarningDraft(s.factoryInFlightWarning?.toString() ?? "");
         setRepos(r);
       })
       .catch((e) => setError(errorText(e)));
-  }, [adopt]);
+  }, []);
 
-  const save = useCallback(
-    async (action: () => Promise<Settings>, message: string) => {
-      setError(null);
-      setNotice(null);
-      setBusy(true);
-      try {
-        adopt(await action());
-        // The Factory page shows the lines and the threshold from its cache.
-        invalidate(FACTORY_CACHE_KEYS.settings);
-        setNotice(message);
-      } catch (e) {
-        setError(errorText(e));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [adopt],
-  );
+  const latest = useRef({ draft, warningDraft });
+  latest.current = { draft, warningDraft };
+
+  /**
+   * `adopt` takes on only what was saved, so unsaved edits to the rest stay.
+   * It answers false when what was saved has been edited since.
+   */
+  const save = async (
+    action: () => Promise<Settings>,
+    adopt: (next: Settings) => boolean,
+    message: string,
+  ) => {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const next = await action();
+      setSettings(next);
+      const adopted = adopt(next);
+      // The Factory page shows the lines and the threshold from its cache.
+      invalidate(FACTORY_CACHE_KEYS.settings);
+      setNotice(adopted ? message : `${message} Your later edits aren't saved yet.`);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveLines = () =>
+    save(
+      () => setFactoryLines(draft),
+      // Lines edited while the save ran stay as edited.
+      (next) => {
+        if (latest.current.draft !== draft) return false;
+        setDraft(next.factoryLines ?? []);
+        return true;
+      },
+      "Lines saved.",
+    );
+
+  const saveWarning = () => {
+    const typed = warningDraft.trim();
+    return save(
+      () => setFactoryInFlightWarning(typed ? Number(typed) : null),
+      (next) => {
+        if (latest.current.warningDraft !== warningDraft) return false;
+        setWarningDraft(next.factoryInFlightWarning?.toString() ?? "");
+        return true;
+      },
+      "Warning saved.",
+    );
+  };
 
   const edit = (index: number, next: FactoryLine) => {
     setNotice(null);
@@ -724,7 +768,6 @@ export default function FactoryLinesSection() {
     return error ? <p className="text-sm text-red-400">{error}</p> : null;
   }
   const harnesses = harnessChoices(settings);
-  const trimmedWarning = warningDraft.trim();
 
   return (
     <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
@@ -756,7 +799,10 @@ export default function FactoryLinesSection() {
       <div className="mt-3 flex gap-2">
         <button
           type="button"
-          onClick={() => setDraft((lines) => [...lines, newLine(lines)])}
+          onClick={() => {
+            setNotice(null);
+            setDraft((lines) => [...lines, newLine(lines)]);
+          }}
           className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
         >
           Add line
@@ -764,7 +810,7 @@ export default function FactoryLinesSection() {
         <button
           type="button"
           disabled={busy}
-          onClick={() => void save(() => setFactoryLines(draft), "Lines saved.")}
+          onClick={() => void saveLines()}
           className="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
         >
           {busy ? "Saving…" : "Save lines"}
@@ -791,12 +837,7 @@ export default function FactoryLinesSection() {
         <button
           type="button"
           disabled={busy}
-          onClick={() =>
-            void save(
-              () => setFactoryInFlightWarning(trimmedWarning ? Number(trimmedWarning) : null),
-              "Warning saved.",
-            )
-          }
+          onClick={() => void saveWarning()}
           className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
         >
           Save warning

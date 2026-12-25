@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import * as opener from "@tauri-apps/plugin-opener";
 import { createElement } from "react";
 import { clearResourceCache, invalidate } from "../../lib/resourceCache";
@@ -465,6 +465,7 @@ afterEach(() => {
   messageError = null;
   answerError = null;
   allowError = null;
+  toolApi.tool = promptTool("mcp:slack:post_message");
   questionsAnswer = [QUESTION, APPROVAL];
   allowedToolsAnswer = [{ id: "mcp:slack:read_channel", name: "read_channel" }];
   safeHead = "abc1234def";
@@ -1049,6 +1050,76 @@ describe("HeadsDownPanel", () => {
     await waitForText(host, "Where should I post the outage?");
     expect(option().disabled).toBe(true);
     await waitFor(() => !option().disabled, "the question to arm again");
+  });
+
+  it("holds every card's buttons when one card's tool tags change", async () => {
+    const host = await mount(300);
+    const option = () => buttonNamed(host, "#billing-reviews");
+    await waitForText(host, "Untrusted server");
+    await waitFor(() => !option().disabled, "arming");
+
+    buttonNamed(host, "Confirm").click();
+    await waitForText(host, "confirmed");
+    expect(option().disabled).toBe(true);
+    await waitFor(() => !option().disabled, "arming again");
+  });
+
+  it("holds every stream's buttons when one card's comment box opens or closes", async () => {
+    const host = await mount(300);
+    const labelled = (label: string) =>
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    const other = () => labelled("Drop Alex's PRs");
+    await waitFor(() => other()?.disabled === false, "arming");
+
+    labelled("Add a comment on Ship the billing PR")?.click();
+    await waitForText(host, "Send comment");
+    expect(other()?.disabled).toBe(true);
+    await waitFor(() => other()?.disabled === false, "arming with the box open");
+
+    buttonNamed(host, "Cancel").click();
+    await waitFor(() => !host.textContent?.includes("Send comment"), "the box to close");
+    expect(other()?.disabled).toBe(true);
+    await waitFor(() => other()?.disabled === false, "arming again");
+  });
+
+  it("holds the stream buttons when a stream's Not before line goes away", async () => {
+    const wakeAt = Date.now() + 60 * 60_000;
+    streamsAnswer = [{ ...STREAM, wakeAt: new Date(wakeAt).toISOString() }, WATCH];
+    const host = await mount(300);
+    const drop = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Drop Ship"]');
+    await waitFor(() => drop()?.disabled === false, "arming");
+    expect(host.textContent).toContain("Not before");
+
+    setSystemTime(new Date(wakeAt + 1_000));
+    try {
+      invalidate(HEADS_DOWN_CACHE_KEYS.streams);
+      await waitFor(() => !host.textContent?.includes("Not before"), "the line to go");
+      expect(drop()?.disabled).toBe(true);
+      await waitFor(() => drop()?.disabled === false, "arming again");
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  it("never shows an error above buttons that are still live", async () => {
+    answerError = "already answered";
+    const host = await mount(300);
+    const approve = () => buttonNamed(host, "Approve this call");
+    await waitFor(() => !approve().disabled, "arming");
+
+    // Looks as soon as the page changes, before a later render could catch up.
+    let liveWithError: boolean | null = null;
+    const observer = new MutationObserver(() => {
+      if (liveWithError === null && host.textContent?.includes("already answered")) {
+        liveWithError = !approve().disabled;
+      }
+    });
+    observer.observe(host, { childList: true, subtree: true, characterData: true });
+    buttonNamed(host, "#billing-reviews").click();
+    await waitFor(() => liveWithError !== null, "the error");
+    observer.disconnect();
+    expect(liveWithError as boolean | null).toBe(false);
+    await waitFor(() => !approve().disabled, "arming again");
   });
 
   it("holds the question and work stream buttons until the page has stayed the same", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import {
   answerQuestion,
   denialAnswer,
@@ -31,7 +31,7 @@ export default function QuestionCard({
   armed,
   onSending,
   onAnswered,
-  onError,
+  onDetail,
 }: {
   question: HeadsDownQuestion;
   /** False while a click may have been aimed at something else; the buttons wait for it. */
@@ -44,8 +44,12 @@ export default function QuestionCard({
    * then, so the caller shows it.
    */
   onAnswered: (allowError: AllowError | null) => void;
-  /** Told the error the card shows, or null for none, since showing one moves the cards below. */
-  onError?: (questionId: string, error: string | null) => void;
+  /**
+   * Told what the card shows beyond the question itself: its error and its
+   * tool's tags. They load or change later, and move this card's buttons and
+   * the cards below.
+   */
+  onDetail: (questionId: string, detail: string) => void;
 }) {
   const [answerText, setAnswerText] = useState("");
   const [directions, setDirections] = useState("");
@@ -53,8 +57,6 @@ export default function QuestionCard({
   const [error, setError] = useState<string | null>(null);
   const workspaceNames = useWorkspaceNames();
   const disabled = busy || !armed;
-
-  useEffect(() => onError?.(question.id, error), [onError, question.id, error]);
 
   const send = async (input: { choice?: string; answer?: string }) => {
     setBusy(true);
@@ -94,6 +96,11 @@ export default function QuestionCard({
     question.toolHash !== null &&
     (prompt.tool === undefined ||
       (prompt.tool !== null && prompt.current && effectiveRisk(prompt.tool) !== "high"));
+  // JSON writes a tool still loading (undefined) and a missing one (null) the
+  // same, so `canAllow` is what tells them apart.
+  const detail = JSON.stringify([error, prompt.tool, prompt.current, prompt.error, canAllow]);
+  // Before paint, so the buttons never show live in a new place.
+  useLayoutEffect(() => onDetail(question.id, detail), [onDetail, question.id, detail]);
 
   /** Approves this call, then lets heads-down mode call the tool without asking from now on. */
   const allowTool = async (inChatToo = false) => {
@@ -112,7 +119,9 @@ export default function QuestionCard({
           ...(inChatToo && { chat: "auto" }),
         });
         if (updated.length === 0) {
-          throw new Error("it or its suggested risk changed after this prompt was shown.");
+          throw new Error(
+            "it or its suggested risk changed after this prompt was shown, or the server removed it.",
+          );
         }
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);
@@ -143,11 +152,11 @@ export default function QuestionCard({
         </p>
       )}
       {isApproval && question.toolArgs !== null && (
-        <pre className="mt-2 max-h-48 overflow-auto rounded-md bg-zinc-950 p-2 text-xs text-zinc-300">
+        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-zinc-950 p-2 text-xs text-zinc-300">
           {JSON.stringify(question.toolArgs, null, 2)}
         </pre>
       )}
-      <PromptToolTags prompt={prompt} />
+      <PromptToolTags prompt={prompt} armed={armed} />
 
       <div className="mt-3 flex flex-wrap gap-2">
         {isApproval ? (

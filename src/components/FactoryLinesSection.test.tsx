@@ -177,6 +177,74 @@ describe("FactoryLinesSection", () => {
     unmount();
   });
 
+  const requireField = (host: HTMLElement, label: string) => {
+    const found = host.querySelector<HTMLInputElement>(`[aria-label='${label}']`);
+    if (!found) throw new Error(`no ${label}`);
+    return found;
+  };
+
+  it("keeps unsaved lines when the warning is saved, and the other way round", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[aria-label='Line name']") !== null, "the line");
+    type(requireField(host, "Line name"), "Renamed");
+    type(requireField(host, "In-flight warning"), "4");
+    await waitFor(() => requireField(host, "In-flight warning").value === "4", "the typed warning");
+    button(host, "Save warning").click();
+    await waitFor(() => host.textContent?.includes("Warning saved.") ?? false, "the save");
+    expect(stored.factoryInFlightWarning).toBe(4);
+    expect(requireField(host, "Line name").value).toBe("Renamed");
+
+    type(requireField(host, "In-flight warning"), "5");
+    await waitFor(() => requireField(host, "In-flight warning").value === "5", "the new warning");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the lines' save");
+    expect(stored.factoryLines?.[0]?.name).toBe("Renamed");
+    expect(requireField(host, "In-flight warning").value).toBe("5");
+    unmount();
+  });
+
+  it("keeps a line edited while its save is running", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[aria-label='Line name']") !== null, "the line");
+    type(requireField(host, "Line name"), "First");
+    await waitFor(() => requireField(host, "Line name").value === "First", "the typed name");
+    button(host, "Save lines").click();
+    // Typed in the same tick as the click, so before the save can answer.
+    type(requireField(host, "Line name"), "Second");
+    await waitFor(
+      () => host.textContent?.includes("Lines saved. Your later edits aren't saved yet.") ?? false,
+      "the save",
+    );
+    expect(stored.factoryLines?.[0]?.name).toBe("First");
+    expect(requireField(host, "Line name").value).toBe("Second");
+
+    button(host, "Add line").click();
+    await waitFor(
+      () => !(host.textContent?.includes("Lines saved.") ?? true),
+      "the notice to go, as the new line isn't saved",
+    );
+    unmount();
+  });
+
+  it("keeps a warning edited while its save is running", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[aria-label='In-flight warning']") !== null, "the box");
+    const warning = () => requireField(host, "In-flight warning");
+    type(warning(), "4");
+    await waitFor(() => warning().value === "4", "the typed warning");
+    button(host, "Save warning").click();
+    // Typed in the same tick as the click, so before the save can answer.
+    type(warning(), "5");
+    await waitFor(
+      () =>
+        host.textContent?.includes("Warning saved. Your later edits aren't saved yet.") ?? false,
+      "the save",
+    );
+    expect(stored.factoryInFlightWarning).toBe(4);
+    expect(warning().value).toBe("5");
+    unmount();
+  });
+
   it("sends a container builder's model calls to a local server when the line says so", async () => {
     const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
     const credential = () =>
@@ -541,6 +609,25 @@ describe("FactoryLinesSection", () => {
       () => host.textContent?.includes("whoever writes the ticket defines the spec") ?? false,
       "the warning",
     );
+    unmount();
+  });
+
+  it("saves a line that merges its own PRs", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const select = () => host.querySelector<HTMLSelectElement>("[aria-label='Merge']");
+    await waitFor(() => select() !== null, "the line");
+    const merge = select();
+    if (!merge) throw new Error("no merge select");
+    expect(merge.value).toBe("ask");
+    merge.value = "auto";
+    merge.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => host.textContent?.includes("merges it as you") ?? false, "the note");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = [...calls].reverse().find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]?.merge).toBe("auto");
     unmount();
   });
 

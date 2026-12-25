@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import {
   type AllowedTool,
   clearHeadsDown,
@@ -228,7 +228,7 @@ function RunHeader({
   const [error, setError] = useState<string | null>(null);
   const run = state?.run ?? null;
 
-  useEffect(() => onError("run", error), [onError, error]);
+  useLayoutEffect(() => onError("run", error), [onError, error]);
 
   const runAction = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -521,16 +521,16 @@ export default function HeadsDownPanel({
   useEffect(() => {
     if (allowedSince) setAllowError(null);
   }, [allowedSince]);
-  const [cardErrors, setCardErrors] = useState<Record<string, string | null>>({});
-  const noteCardError = useCallback((id: string, error: string | null) => {
-    setCardErrors((prev) => ((prev[id] ?? null) === error ? prev : { ...prev, [id]: error }));
+  const [cardDetails, setCardDetails] = useState<Record<string, string | null>>({});
+  const noteCardDetail = useCallback((id: string, detail: string | null) => {
+    setCardDetails((prev) => ((prev[id] ?? null) === detail ? prev : { ...prev, [id]: detail }));
   }, []);
   const questionCards = questionCardsKey({
     questions: openQuestions,
     state: state.data,
     loadError: combined.error,
     allowError: allowError?.message ?? null,
-    cardErrors,
+    cardDetails,
     workspaceNames: useWorkspaceNames(),
   });
   const armed = useArmed(questionCards, armingMs);
@@ -551,7 +551,7 @@ export default function HeadsDownPanel({
           state={state.data}
           working={live !== null}
           onChanged={refreshAll}
-          onError={noteCardError}
+          onError={noteCardDetail}
         />
         {/* Out of the flow, so a refresh doesn't move the cards under the pointer. */}
         <div className="pointer-events-none absolute bottom-1 right-4">
@@ -576,7 +576,7 @@ export default function HeadsDownPanel({
                 setAllowError(allowError);
                 refreshAll();
               }}
-              onError={noteCardError}
+              onDetail={noteCardDetail}
             />
           ))}
         </Section>
@@ -608,7 +608,7 @@ export default function HeadsDownPanel({
                   loading={streams.loading}
                   armed={streamsArmed}
                   onChanged={refreshAll}
-                  onError={noteCardError}
+                  onDetail={noteCardDetail}
                 />
               </Section>
 

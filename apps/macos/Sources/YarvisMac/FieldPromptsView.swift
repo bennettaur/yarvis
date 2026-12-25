@@ -165,7 +165,8 @@ private struct HeadsDownFieldCard: View {
                     if let error { Text(error).font(.caption).foregroundStyle(.red) }
                     if let question {
                         ArmedWhileUnchanged(
-                            shown: QuestionPromptShown(question: question, error: error, workspaceNames: model.workspaceNames),
+                            shown: QuestionPromptShown(question: question, error: error, cardError: model.cardDetails[question.id],
+                                                       workspaceNames: model.workspaceNames),
                             delay: popupArmingDelay) { armed in
                             HeadsDownQuestionCard(model: model, question: question, armed: armed,
                                                   onSending: { card.sending(true) }) { allowError in

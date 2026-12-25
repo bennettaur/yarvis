@@ -91,6 +91,20 @@ describe("TasksPanel", () => {
     expect(html).not.toContain("Loading tasks…");
   });
 
+  it("keeps today's tasks under today until local midnight", async () => {
+    const noon = new Date();
+    try {
+      // Already June 18th in UTC, still the evening of the 17th in Toronto.
+      setSystemTime(new Date("2026-06-17T23:30:00"));
+      expect(await renderToHtml(createElement(TasksPanel))).not.toContain("Overdue");
+      setSystemTime(new Date("2026-06-18T00:30:00"));
+      clearResourceCache();
+      expect(await renderToHtml(createElement(TasksPanel))).toContain("Overdue");
+    } finally {
+      setSystemTime(noon);
+    }
+  });
+
   it("shows Upcoming only when a task is due on a later day", async () => {
     clearResourceCache();
     expect(await renderToHtml(createElement(TasksPanel))).not.toContain("Upcoming");

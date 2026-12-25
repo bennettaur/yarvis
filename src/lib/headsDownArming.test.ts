@@ -13,7 +13,7 @@ const SHOWN = {
   state: STATE,
   loadError: null,
   allowError: null,
-  cardErrors: {},
+  cardDetails: {},
   workspaceNames: new Map([
     ["a", "Billing"],
     ["b", "Search"],
@@ -43,7 +43,7 @@ describe("questionCardsKey", () => {
       { state: null },
       { loadError: "offline" },
       { allowError: "still asks" },
-      { cardErrors: { q1: "already answered" } },
+      { cardDetails: { q1: "already answered" } },
       { workspaceNames: new Map([["a", "Invoices"]]) },
     ]) {
       expect(questionCardsKey({ ...SHOWN, ...change })).not.toBe(key);

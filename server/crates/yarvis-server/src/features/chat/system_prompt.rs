@@ -3,7 +3,7 @@
 use super::meeting::MEETING_RULES;
 use super::tool_replay::TOOL_RECORD_RULES;
 
-/// The system prompt for a turn on `today` (`YYYY-MM-DD`, UTC).
+/// The system prompt for a turn on `today` (`YYYY-MM-DD`, the user's local day).
 pub fn system_prompt(today: &str) -> String {
     let mut lines = Vec::with_capacity(PROMPT_RULES.len() + 2);
     lines.push(PROMPT_OPENING.to_string());
