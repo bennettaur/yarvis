@@ -408,9 +408,10 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
 
       let activeId = sessionId;
       if (!activeId) {
-        // One at a time, or two first messages would each open a chat.
+        // One at a time, or this message would open a second chat beside the one
+        // that New chat or an earlier first message is creating.
         const sentTo = latestConversation.current;
-        if (openingRef.current === sentTo) return false;
+        if (creatingChat.current || openingRef.current === sentTo) return false;
         openingRef.current = sentTo;
         setOpening(sentTo);
         let session: ChatSession;
@@ -669,6 +670,9 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     [messages, busy, send],
   );
 
+  /** There is a message to run again; a chat that failed to load has none. */
+  const canRetry = messages.some((m) => m.role === "user");
+
   return {
     providers,
     provider,
@@ -699,6 +703,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     removeQueued,
     sendNextQueued,
     retry,
+    canRetry,
     rewind,
     stop,
     newChat,

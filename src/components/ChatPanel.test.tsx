@@ -516,6 +516,28 @@ describe("ChatPanel", () => {
     expect(mounted.host.textContent).toContain("second time lucky");
   });
 
+  it("stays busy while a first message waits, though a second one is refused", async () => {
+    let create: () => void = () => {};
+    sessionGate = new Promise((resolve) => {
+      create = resolve;
+    });
+    const statuses: boolean[] = [];
+    const onStatusChange = (status: { busy: boolean }) => void statuses.push(status.busy);
+    const mounted = await mountForInteraction(createElement(ChatPanel, { onStatusChange }));
+    unmount = mounted.unmount;
+
+    await say(mounted.host, "first");
+    await waitFor(() => sessionRequests === 1, "the chat to be asked for");
+    await say(mounted.host, "second");
+    await waitFor(() => composerOf(mounted.host)?.value === "second", "the text to come back");
+    // A host may put another chat in a panel that says it is free.
+    expect(statuses[statuses.length - 1]).toBe(true);
+    expect(sessionRequests).toBe(1);
+    create();
+    await waitFor(() => sent.length === 1, "the first message to be sent");
+    await waitFor(() => statuses[statuses.length - 1] === false, "the panel to be free");
+  });
+
   it("queues a message typed during a reply and sends it once the reply lands", async () => {
     scripted = [{ type: "wait" }, { type: "delta", text: "a reply" }, { type: "done" }];
     const mounted = await mountForInteraction(createElement(ChatPanel));
@@ -1253,6 +1275,7 @@ describe("useChatThread", () => {
   });
 
   it("keeps speech still being transcribed when the open chat is read again", async () => {
+    storedMessages = { "chat-a": [{ id: "a1", role: "user", content: "in chat a" }] };
     await listen();
     await openChat("chat-a");
     await openChat("chat-a");
@@ -1260,7 +1283,11 @@ describe("useChatThread", () => {
     transcripts = [late.promise];
     finishSpokenTurn();
     await waitFor(() => transcribing === 1, "transcription to start");
+    sessionGate = Promise.reject(new Error("server unreachable"));
     await openChat("chat-a");
+    sessionGate = null;
+    // A read that fails leaves the chat as it was.
+    expect(thread?.messages.map((m) => m.content)).toEqual(["in chat a"]);
     late.resolve("for chat a");
     await waitFor(() => sent.length === 1, "the message to be sent");
     expect(requests()).toEqual([["chat-a", "for chat a"]]);
@@ -1276,6 +1303,7 @@ describe("useChatThread", () => {
     sessionGate = Promise.reject(new Error("server unreachable"));
     await thread?.loadSession("chat-b");
     await waitFor(() => thread?.error !== null && thread?.sessionId === "chat-b", "the error");
+    expect(thread?.canRetry).toBe(false);
     thread?.retry();
     await settle();
     expect(requests()).toEqual([["chat-a", "spoken follow-up"]]);
@@ -1315,6 +1343,48 @@ describe("useChatThread", () => {
       ["new-session-1", "typed first"],
       ["new-session-1", "spoken follow-up"],
     ]);
+  });
+
+  it("takes the next first message after one whose chat couldn't be created", async () => {
+    await listen();
+    sessionGate = Promise.reject(new Error("server unreachable"));
+    expect(await thread?.send("typed first").catch(() => "failed")).toBe("failed");
+    sessionGate = null;
+    await waitFor(() => spokenThread?.holding === false, "voice to stop waiting");
+    finishSpokenTurn();
+    await waitFor(() => sent.length === 1, "the next message to be sent");
+    expect(requests()).toEqual([["new-session-1", "spoken follow-up"]]);
+  });
+
+  it("opens only the new chat when a message is typed after the old one is deleted", async () => {
+    await listen();
+    await openChat("chat-a");
+    const { opened, create } = await startNewChat();
+    await deleteSession("chat-a");
+    await waitFor(() => spokenThread?.sessionId === null, "the old chat to be left");
+    expect(await thread?.send("typed first")).toBe(false);
+
+    create();
+    await opened;
+    expect(created).toBe(1);
+    expect(sent).toEqual([]);
+  });
+
+  it("doesn't bring back a deleted chat when the new one couldn't be created", async () => {
+    await listen();
+    const loading = deferred<void>();
+    sessionGate = loading.promise;
+    void thread?.loadSession("chat-b");
+    await waitFor(() => spokenThread?.sessionId === "chat-b", "chat b to start loading");
+    const { opened, refuse } = await startNewChat();
+    await deleteSession("chat-b");
+    await waitFor(() => spokenThread?.sessionId === null, "chat b to be left");
+
+    refuse();
+    expect(await opened).toBe("failed");
+    loading.resolve();
+    await waitFor(() => spokenThread?.holding === false, "voice to stop waiting");
+    expect(thread?.sessionId).toBeNull();
   });
 
   it("queues a spoken yes behind a waiting approval instead of answering it", async () => {

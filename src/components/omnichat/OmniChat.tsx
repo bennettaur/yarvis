@@ -64,6 +64,7 @@ export default function OmniChat({
     removeQueued,
     sendNextQueued,
     retry,
+    canRetry,
     rewind,
     stop,
     newChat,
@@ -253,14 +254,16 @@ export default function OmniChat({
             <ErrorNotice
               error={error}
               actions={
-                <button
-                  type="button"
-                  onClick={retry}
-                  disabled={busy}
-                  className="rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
-                >
-                  Retry
-                </button>
+                canRetry && (
+                  <button
+                    type="button"
+                    onClick={retry}
+                    disabled={busy}
+                    className="rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+                  >
+                    Retry
+                  </button>
+                )
               }
             />
           )}

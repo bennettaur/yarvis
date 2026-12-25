@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { recordingToSpeechWav } from "./audioEncoding";
 import { playAudioBlob } from "./audioPlayback";
 import { looksLikeEcho, wordCount } from "./echoFilter";
@@ -375,7 +375,9 @@ export function useVoice({
           const accepted = await sendRef.current(text, { source: "voice" });
           if (accepted === false && generation === turnGenerationRef.current) onRefused(text);
         } catch (e) {
-          setError(e instanceof Error ? e.message : String(e));
+          if (generation === turnGenerationRef.current) {
+            setError(e instanceof Error ? e.message : String(e));
+          }
         } finally {
           sendingRef.current = false;
           setSending(false);
@@ -519,10 +521,11 @@ export function useVoice({
     setError(null);
   }, [continuousListening.error]);
 
-  // Before the effect that sends held turns, so none of them reach the new
-  // conversation. Continuous mode's microphone stays open for it.
+  // A layout effect, so the old conversation's turns are dropped before a
+  // transcript can land or held turns are sent. Continuous mode's microphone
+  // stays open for the new one.
   const conversationRef = useRef(conversation);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (conversationRef.current === conversation) return;
     conversationRef.current = conversation;
     staleTurnRef.current = userTalkingRef.current;

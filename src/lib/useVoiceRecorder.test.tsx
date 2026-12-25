@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { waitFor } from "../test/render";
 import { saveMicrophoneId } from "./microphone";
 import { MAX_UTTERANCE_MS, useVoiceRecorder } from "./useVoiceRecorder";
 
@@ -371,9 +372,8 @@ describe("useVoiceRecorder", () => {
     active = await mountRecorder();
     await active.recorder.start();
     currentRecorder?.onerror?.();
-    await settle();
+    await waitFor(() => active?.recorder.error === "recording failed", "the error");
     expect(openStreams).toBe(0);
-    expect(active.recorder.error).toBe("recording failed");
     expect(active.ended).toBe(1);
     expect(active.utterances).toHaveLength(0);
     expect(await active.recorder.start()).toBe(true);

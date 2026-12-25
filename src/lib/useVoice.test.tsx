@@ -595,7 +595,8 @@ describe("useVoice", () => {
       expect(active.voice.recording).toBe(false);
 
       // The user isn't counted as still talking, so the next reply is spoken.
-      await active.rerender({ streaming: REPLY, busy: true });
+      const conversation = leave === "changing chats" ? 1 : 0;
+      await active.rerender({ streaming: REPLY, busy: true, conversation });
       expect(spoken).toEqual([REPLY.trim()]);
     });
   }
@@ -679,6 +680,7 @@ describe("useVoice", () => {
 
     next.resolve("for the new chat");
     await waitFor(() => active?.sent.length === 1, "the new chat's message to be sent");
+    await waitFor(() => active?.voice.phase === "idle", "the new chat's status to clear");
   });
 
   it("doesn't send a transcript that arrives after the surface closed", async () => {
