@@ -374,13 +374,12 @@ Native:
   ask for nothing. A search box filters the list by name or
   description, and right-clicking a job offers Run now, Edit and Delete
   (with a confirm). Opening another job or New job with unsaved edits
-  asks before dropping them. Not on the web: the search, the menu and
-  the unsaved-edits check.
+  asks before dropping them.
 - **Sessions.** Live lists the sessions running in the workspaces and what
   each is doing; clicking one opens its terminal. The rest is Claude
   Code's sessions on the server's machine, by project, with each one's transcript, and its saved plans. Read-only.
   A search box filters a project's sessions by title, prompt, branch or
-  directory (not on the web).
+  directory.
 - **Heads down.** Start a run with a focus and an optional stop time,
   then wake it for a pass now, pause, resume, stop, change the stop time or clear old work. The
   header says when it looks next (or that today's pass limit is reached),
