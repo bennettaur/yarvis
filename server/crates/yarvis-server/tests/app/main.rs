@@ -77,6 +77,7 @@ mod revert_investigation;
 mod review_prep;
 mod review_workspaces_core;
 mod review_workspaces_mutation;
+mod review_workspaces_replay;
 mod review_workspaces_repo;
 mod review_workspaces_rereview;
 mod review_workspaces_verification;
