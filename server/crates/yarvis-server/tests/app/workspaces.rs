@@ -275,14 +275,12 @@ async fn saves_keeps_and_clears_a_repos_protected_paths() {
         .await;
     assert_eq!(kept["protectedPaths"], saved["protectedPaths"]);
 
-    let (status, _) = api
-        .call(
-            "PATCH",
-            &path,
-            Some(json!({ "protectedPaths": ["src/*.rs"] })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for bad in ["src/*.rs", "/", ".", "../x", "src//x"] {
+        let (status, _) = api
+            .call("PATCH", &path, Some(json!({ "protectedPaths": [bad] })))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
 
     let (_, cleared) = api
         .call("PATCH", &path, Some(json!({ "protectedPaths": [] })))

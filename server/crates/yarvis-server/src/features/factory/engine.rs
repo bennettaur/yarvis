@@ -629,11 +629,13 @@ to carry a pull request further. The user reviews every factory PR.
 }
 
 /// What the builder does with the repo's test environment notes. What it
-/// reports is its own claim, which the user weighs on the run's page.
+/// reports is its own claim. The done summary is on the run's page, and in the
+/// PR's description when the engine opens the PR.
 const TEST_ENVIRONMENT_BRIEF: &str = "\
 Once your checks pass, try the change here before you report done. In your done summary, say
 for each acceptance criterion what you did and what you saw. If you can't reach the
-environment, or it doesn't have your change, say that instead of guessing.";
+environment, or it doesn't have your change, say that instead of guessing. Leave out addresses
+and account names: the summary can end up on the pull request.";
 
 /// The repo's playbook text a builder needs, from the user's Settings.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

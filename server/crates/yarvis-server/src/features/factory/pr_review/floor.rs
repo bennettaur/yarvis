@@ -504,13 +504,13 @@ pub fn app_flag(input: &FloorInput<'_>) -> Option<String> {
     let protected: Vec<String> = input
         .changes
         .iter()
-        .filter(|c| {
-            input
-                .protected
-                .iter()
-                .any(|p| protects(p, &c.old) || protects(p, &c.new))
+        .filter_map(|c| {
+            // The old path too, since moving a file out changes the folder.
+            [&c.new, &c.old]
+                .into_iter()
+                .find(|path| input.protected.iter().any(|p| protects(p, path)))
         })
-        .map(|c| one_line(&c.new.escape_debug().to_string(), MAX_PATH_CHARS))
+        .map(|path| one_line(&path.escape_debug().to_string(), MAX_PATH_CHARS))
         .collect();
     if !protected.is_empty() {
         parts.push(format!(
@@ -590,14 +590,17 @@ mod tests {
                 diff_truncated: false,
             })
         };
-        for touched in [
-            "M\tsrc/billing/refund.rs",
-            "M\tSchema.sql",
-            // Moving a file out changes the folder too.
-            "R100\tsrc/billing/refund.rs\tsrc/refund.rs",
+        for (touched, named) in [
+            ("M\tsrc/billing/refund.rs", "(src/billing/refund.rs)"),
+            ("M\tSchema.sql", "(Schema.sql)"),
+            (
+                "R100\tsrc/billing/refund.rs\tsrc/refund.rs",
+                "(src/billing/refund.rs)",
+            ),
         ] {
             let reason = flag(touched).unwrap_or_else(|| panic!("{touched} passed"));
             assert!(reason.contains("paths you protect"), "{reason}");
+            assert!(reason.contains(named), "{reason}");
         }
         for other in ["M\tsrc/billing_page.rs", "M\tdocs/schema.sql"] {
             assert_eq!(flag(other), None, "{other}");

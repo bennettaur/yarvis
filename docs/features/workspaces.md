@@ -147,7 +147,8 @@ Repositories → Playbooks**:
   carry it too.
 - **Test environment**: what to test a change against and how, such as a URL, how
   to get a test user and how to seed data. Factory builders try the change there
-  before they report it done.
+  before they report it done. Builders that are locked down or in a container
+  can't reach a URL.
 - **Container setup**: a shell script run as root when the repo's
   [container image](factory.md#container-builders) is built. It shows only
   for a repo that builds in a container.

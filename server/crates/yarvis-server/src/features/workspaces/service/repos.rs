@@ -65,19 +65,22 @@ pub struct UpdateRepoInput {
 /// leading `./` or `/` and no trailing `/`. Blank lines are dropped.
 pub fn normalize_protected_paths(paths: &[String]) -> Result<Vec<String>, String> {
     let mut kept: Vec<String> = Vec::new();
-    for path in paths {
-        let path = path.trim();
-        let path = path.strip_prefix("./").unwrap_or(path).trim_matches('/');
+    for typed in paths {
+        let typed = typed.trim();
+        if typed.is_empty() {
+            continue;
+        }
+        let path = typed.strip_prefix("./").unwrap_or(typed).trim_matches('/');
         if path.chars().any(char::is_control) {
             return Err("protectedPaths: a path can't hold control characters".into());
         }
-        // A pattern would match nothing, and the user would think it did.
-        if path.contains('*') {
+        // These would match nothing, and the user would think they did.
+        if path.contains('*') || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
             return Err(format!(
-                "protectedPaths: \"{path}\" has a wildcard; name a file or a folder"
+                "protectedPaths: \"{typed}\" isn't a file or folder in the repo; write its path from the repo's root, with no wildcards"
             ));
         }
-        if !path.is_empty() && !kept.iter().any(|k| k == path) {
+        if !kept.iter().any(|k| k == path) {
             kept.push(path.to_string());
         }
     }

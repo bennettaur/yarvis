@@ -557,7 +557,9 @@ told to:
 2. make the change, with tests;
 3. run the repo's checks, then try the change in the test environment if the
    repo has that playbook, and say in its report what it did and saw for each
-   criterion;
+   criterion. A [locked](#locked-builders) or [container](#container-builders)
+   builder can't reach a URL or your MCP servers, so there the playbook only helps
+   with things that run on the builder's own machine;
 4. commit, push and open a **draft** pull request that closes the issue (or says it
    is part of it, when the work was split) and lists each criterion with how the change meets it;
 5. link the PR to the workspace with `link_pull_request`;
@@ -653,7 +655,9 @@ cut short.
   - a submodule bump;
   - a file whose diff git shows as binary, unless it is a known binary type
     (images, fonts, archives, audio and video, compiled objects);
-  - a file or folder under **Protected paths** in the repo's settings;
+  - a file or folder under **Protected paths** in the repo's settings
+    (Settings → Repositories, one per line, from the repo's root, with no
+    wildcards; upper and lower case count as the same);
   - a diff too big for the reviewer to see whole;
   - on a run that builds as you, a credential in the PR's title, description
     or added lines, found by the same check the engine runs before it
