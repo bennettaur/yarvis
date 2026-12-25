@@ -53,6 +53,9 @@ final class HeadsDownModel {
     private(set) var refreshing = false
     /// A reload was asked for while one ran, so one more runs after it.
     @ObservationIgnored private var reloadAgain = false
+    /// Bumped when a safe-to-ship change ends, so a read of the streams that
+    /// started before it can't put the old mark back.
+    @ObservationIgnored private var shipGeneration = 0
     /// True while the page is on screen and following the live stream.
     @ObservationIgnored private var following = false
     /// The stream just reconnected, so the next read checks whether the live
@@ -114,7 +117,10 @@ final class HeadsDownModel {
                 // Dropped while its tab is closed, so opening it later doesn't show an old copy.
                 if tab != .conversation { conversation = nil }
                 let conversationRead = tab == .conversation ? Task { await loadConversation() } : nil
-                apply(await HeadsDownLoad.read(client), reconcilingLive: reconcile)
+                let generation = shipGeneration
+                var load = await HeadsDownLoad.read(client)
+                if generation != shipGeneration { load.streams = nil }
+                apply(load, reconcilingLive: reconcile)
                 await conversationRead?.value
             } while reloadAgain
             refreshing = false
@@ -224,6 +230,19 @@ final class HeadsDownModel {
     func perform(_ action: @Sendable (YarvisClient) async throws -> Void) async throws {
         try await action(client)
         reload()
+    }
+
+    /// Marks or unmarks a stream's PR safe to ship, and shows the answer at
+    /// once: until the lists are read again, the card would offer the button
+    /// just pressed.
+    func changeShip(_ id: String, _ action: @Sendable (YarvisClient) async throws -> WorkStreamShip) async throws {
+        // Also on a failure: the server may have saved the change and only its answer got lost.
+        defer {
+            shipGeneration += 1
+            reload()
+        }
+        let ship = try await action(client)
+        if let index = streams?.firstIndex(where: { $0.id == id }) { streams?[index].ship = ship }
     }
 
     /// A question on the page was answered. Its card may have allowed a tool,

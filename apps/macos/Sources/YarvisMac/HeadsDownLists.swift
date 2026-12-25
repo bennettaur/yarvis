@@ -53,6 +53,8 @@ private struct HeadsDownStreamCard: View {
                 .disabled(busy)
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let ship = stream.ship { HeadsDownShipStages(ship: ship).padding(.top, 4) }
+            if let ship = stream.ship, let control = safeToShipControl(stream) { safeToShip(control, ship) }
             if let waiting = stream.waitingOn {
                 (Text("Waiting on: ") + Text(headsDownMentions(waiting, names: names))).font(.caption).foregroundStyle(.orange)
             }
@@ -73,6 +75,26 @@ private struct HeadsDownStreamCard: View {
             }
         }
         .headsDownCard()
+    }
+
+    private func safeToShip(_ control: SafeToShipControl, _ ship: WorkStreamShip) -> some View {
+        let id = stream.id
+        return HStack(spacing: 8) {
+            Text(ship.prName).foregroundStyle(.secondary)
+            switch control {
+            case .marked(let sha):
+                badge("Safe to ship at \(sha)", .green)
+                Button("Unmark") { run { try await model.changeShip(id) { try await $0.unmarkSafeToShip(id: id) } } }
+                    .accessibilityLabel("Unmark \(stream.title) safe to ship, \(ship.prName)")
+            case .mark:
+                Button("Mark safe to ship") { run { try await model.changeShip(id) { try await $0.markSafeToShip(id: id) } } }
+                    .accessibilityLabel("Mark \(stream.title) safe to ship, \(ship.prName)")
+                    .help(markSafeToShipHelp(ship))
+            }
+        }
+        .buttonStyle(.link)
+        .font(.caption)
+        .disabled(busy)
     }
 
     @ViewBuilder private func link(_ link: WorkStreamLink) -> some View {
@@ -109,16 +131,68 @@ private struct HeadsDownStreamCard: View {
     }
 
     private func patch(status: String? = nil, paused: Bool? = nil) {
+        let id = stream.id
+        run { try await model.perform { try await $0.updateWorkStream(id: id, status: status, paused: paused) } }
+    }
+
+    private func run(_ write: @escaping () async throws -> Void) {
         busy = true
         error = nil
-        let id = stream.id
         Task {
             defer { busy = false }
             do {
-                try await model.perform { try await $0.updateWorkStream(id: id, status: status, paused: paused) }
+                try await write()
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+/// A ship stream's stages, its review gate, and the last thing it logged.
+private struct HeadsDownShipStages: View {
+    let ship: WorkStreamShip
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            WrapLayout(spacing: 4) {
+                ForEach(shipStageChips(ship)) { chip($0) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Ship stages")
+            if let gate = reviewGateLine(ship) {
+                Text(gate).lineLimit(1).help(ship.reviewGate?.note ?? "")
+            }
+            if let end = productionWatchEnd(ship) {
+                Text("Watching production until \(headsDownDateTime(end))")
+            }
+            if let logged = lastShipLogLine(ship) {
+                Text(logged).lineLimit(1)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private func chip(_ chip: ShipStageChip) -> some View {
+        let color = color(chip.style)
+        return Text(chip.label).font(.caption2)
+            .strikethrough(chip.style == .skipped)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
+            .foregroundStyle(color)
+            .help(chip.status)
+            .accessibilityLabel(shipStageLabel(chip.stage))
+            .accessibilityValue(chip.status)
+            .accessibilityAddTraits(chip.isCurrent ? .isSelected : [])
+    }
+
+    private func color(_ style: ShipStageChip.Style) -> Color {
+        switch style {
+        case .failed: return .red
+        case .current: return .blue
+        case .done: return .green
+        case .skipped, .pending: return .secondary
         }
     }
 }
