@@ -771,7 +771,8 @@ ships that commit without asking you:
   opened from, while it has no other PR of its own, and only for instructions
   that name no other PR and don't ask the session to commit or push, since that
   would ship a commit you didn't mark. Until the merge, the usual rules apply
-  to everything but the merge itself.
+  to everything but the merge itself and, at the merge stage, starting that
+  session.
 
 A push to the PR ends the mark, since you marked the commit you saw: the next
 check that reads the PR clears it, and you can mark the new commit again.
