@@ -120,6 +120,16 @@ keep the checks the desktop app's core made. Anything a feature would trigger
 in the window, such as ringing an alarm, becomes an event on `/api/events`.
 Each client decides how to show it.
 
+The server compresses the web UI's files and the feature routes' answers
+(`src/compression.rs`), which helps phones and other remote clients and makes no
+noticeable difference over loopback. Server-sent events, other streams, audio
+and already compressed images are left alone. So are sign-in, devices,
+approvals, the vault and `/api/core`. A feature route that answers with a
+credential sends `Cache-Control: no-store`, which keeps that answer
+uncompressed too; the module doc says why (BREACH). Browsers keep the hashed
+files under `/assets/` for a year and check `index.html` on every load, and a
+missing `/assets/` file is a 404 (`src/web.rs`).
+
 The server also owns the database schema. It migrates the `public` schema
 with sqlx before the features start.
 
