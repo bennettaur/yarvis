@@ -6,6 +6,7 @@ import type {
   FactoryTicket,
   PrReview,
 } from "../../lib/factory";
+import { ticketRef } from "../../lib/factory";
 import type { FactoryLine } from "../../lib/settings";
 import {
   type BoardColumn,
@@ -51,6 +52,14 @@ describe("columnOf and waitingOn", () => {
       "Checker reviewing criteria",
     ],
     ["at gate A", { stage: "gate_a" }, "gate_a", "Gate A"],
+    ["being split", { stage: "breakdown" }, "breakdown", "Planner splitting the work"],
+    [
+      "having its split checked",
+      { stage: "breakdown_review" },
+      "breakdown",
+      "Checker reviewing tickets",
+    ],
+    ["at gate B", { stage: "gate_b" }, "gate_b", "Gate B"],
     ["starting a build", { stage: "build_queued" }, "building", "Starting the build"],
     ["building", { stage: "build" }, "building", "Builder working"],
     ["building with no stage", {}, "building", "Builder working"],
@@ -104,6 +113,32 @@ describe("ticketLabel", () => {
     );
   });
 
+  it("names the tickets a queued one still waits for", () => {
+    const queued = { number: 3, dependsOn: [1, 2], status: "build_queued" } as FactoryTicket;
+    const others = [
+      { number: 1, status: "merged" },
+      { number: 2, status: "failed", replaced: true },
+      { number: 2, status: "build" },
+    ] as FactoryTicket[];
+    expect(ticketLabel(queued, [], others)).toBe("Waiting for ticket 2 to merge");
+    expect(ticketLabel({ ...queued, dependsOn: [1] }, [], others)).toBe("Waiting to build");
+    const waiting = run({ stage: "build_queued", tickets: [others[2], queued] as FactoryTicket[] });
+    expect(waitingOn(waiting, [])).toBe("Tickets waiting for others to merge");
+  });
+
+  it("names a split issue run by its issue, and a plan by its repos, each once", () => {
+    const tickets = [
+      { number: 1, repoName: "widget" },
+      { number: 2, repoName: "widget" },
+      { number: 3, repoName: "gadget" },
+    ] as FactoryTicket[];
+    const split = { id: "1a2b3c4d-x", repoName: "widget", tickets };
+    expect(ticketRef({ ...split, sourceKind: "github_issue", sourceNumber: 7 })).toBe("widget#7");
+    expect(ticketRef({ ...split, sourceKind: "description", sourceNumber: null })).toBe(
+      "widget + gadget description 1a2b3c4d",
+    );
+  });
+
   it("says a replaced ticket was replaced, whatever became of its replacement", () => {
     expect(ticketLabel(app({ status: "failed", replaced: true }))).toBe("Failed, replaced");
     expect(ticketLabel(app({ status: "closed", replaced: true }))).toBe("PR closed, replaced");
@@ -117,7 +152,7 @@ describe("waitingOn", () => {
     ["unreported", "No report"],
     ["gate", "Gate A"],
     ["vague_refine", "Vague ticket"],
-    ["review_failed", "Criteria check failed"],
+    ["review_failed", "Plan check failed"],
     ["pr_review_unresolved", "PR review"],
     ["pr_review_failed", "PR review failed"],
     ["ship_stalled", "Ship stream stalled"],

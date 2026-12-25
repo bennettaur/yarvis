@@ -13,6 +13,7 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -20,8 +21,8 @@ use super::checklist::verification_checklist;
 use super::claude_session::{StartOptions, start_review_claude_session};
 use super::definitions::is_valid_symbol;
 use super::drafts::{
-    DraftAction, MAX_DRAFT_BODY_CHARS, PostDraftsRequest, answer_review_draft, draft_poster,
-    list_review_drafts, post_accepted_drafts, sync_verification_drafts,
+    DraftAction, MAX_DRAFT_BODY_CHARS, PostDraftsRequest, ShownDraft, answer_review_draft,
+    draft_poster, list_review_drafts, post_accepted_drafts, sync_verification_drafts,
 };
 use super::git::assert_safe_repo_path;
 use super::kickoff::KickoffDeps;
@@ -703,7 +704,14 @@ fn parse_draft_action(body: &Value) -> Result<DraftAction, ApiError> {
                 }
                 Some(_) => return Err(invalid()),
             };
-            Ok(DraftAction::Accept { body: text })
+            let shown = match body.get("shown") {
+                None | Some(Value::Null) => None,
+                Some(shown) => Some(
+                    ShownDraft::deserialize(shown)
+                        .map_err(|_| ApiError::bad_request("shown must be the draft as shown"))?,
+                ),
+            };
+            Ok(DraftAction::Accept { body: text, shown })
         }
         Some("drop") => Ok(DraftAction::Drop),
         Some("reopen") => Ok(DraftAction::Reopen),
@@ -747,8 +755,18 @@ async fn post_drafts_route(
                 Some(Value::String(s)) if s.chars().count() <= MAX_DRAFT_BODY_CHARS => s.clone(),
                 Some(_) => return Err(ApiError::bad_request("the summary is too long")),
             };
+            let shown = match value.get("shown") {
+                None | Some(Value::Null) => None,
+                Some(shown) => Some(Vec::<ShownDraft>::deserialize(shown).map_err(|_| {
+                    ApiError::bad_request("shown must list the accepted drafts as shown")
+                })?),
+            };
             let seen = json_body(&Bytes::from(value.to_string()))?;
-            PostDraftsRequest { summary, seen }
+            PostDraftsRequest {
+                summary,
+                seen,
+                shown,
+            }
         }
     };
     request.seen.validate()?;
@@ -808,6 +826,25 @@ mod tests {
                 &json!({"provider": "azure", "org": "O", "project": "a/b", "repo": "R", "prId": 3})
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn reads_the_draft_an_accept_was_shown_and_does_without_it() {
+        let shown = json!({
+            "id": Uuid::nil(), "path": "a.ts", "line": 3, "headSha": "h", "text": "t",
+        });
+        let parsed = parse_draft_action(&json!({ "action": "accept", "shown": shown })).unwrap();
+        assert!(matches!(
+            parsed,
+            DraftAction::Accept { body: None, shown: Some(s) } if s.line == 3 && s.text == "t"
+        ));
+        assert!(matches!(
+            parse_draft_action(&json!({ "action": "accept" })).unwrap(),
+            DraftAction::Accept { shown: None, .. }
+        ));
+        assert!(
+            parse_draft_action(&json!({ "action": "accept", "shown": { "id": "x" } })).is_err()
         );
     }
 }

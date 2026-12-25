@@ -58,8 +58,13 @@ fn pass() -> Value {
     json!({ "status": "pass", "findings": [] })
 }
 
+/// A finding citing line 1 or 2 of src/a.ts as the test remote's PR leaves it.
 fn at(title: &str, line: u32) -> Value {
-    json!({ "title": title, "detail": "d", "severity": "medium", "path": "src/a.ts", "line": line })
+    let quote = ["export const a = 2;", "export const b = 3;"][line as usize - 1];
+    json!({
+        "title": title, "detail": "d", "severity": "medium", "fix": "Fix it.",
+        "path": "src/a.ts", "line": line, "quote": quote,
+    })
 }
 
 /// Every agent's answer, as one report.
@@ -193,7 +198,7 @@ impl VerificationDeps for FakeVerification {
         };
         let tier = |model: &str| BTreeMap::from([(VerificationModel::Haiku, model.to_string())]);
         Ok(VerificationRunConfig {
-            max_budget_usd: *self.budget.lock().unwrap(),
+            max_budget_usd: Some(*self.budget.lock().unwrap()),
             sections: REPORT_SECTIONS
                 .iter()
                 .map(|s| (section_name(*s), haiku))
@@ -352,6 +357,11 @@ ctx=""; prev=""
 for a in "$@"; do [ "$prev" = "--add-dir" ] && ctx="$a"; prev="$a"; done
 while [ -d "{d}" ] && [ ! -f "{d}/release" ]; do sleep 0.02; done
 printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
+# Asked to put its citations right: keep the prompt, and give the test's answer when it has one.
+case "$input" in *"You have already answered this task"*)
+  printf '%s' "$input" > "{d}/again.$$" && mv "{d}/again.$$" "{d}/again.txt"
+  if [ -f "{d}/again.jsonl" ]; then cat "{d}/again.jsonl"; exit 0; fi ;;
+esac
 # A follow-up pass: keep its prompt and group, and read the group once the test says to.
 group=$(printf '%s\n' "$input" | sed -n 's/^GROUP=\(.*-unread-.*\)/\1/p')
 if [ -n "$group" ]; then
@@ -1527,6 +1537,84 @@ async fn counts_a_check_complete_once_a_follow_up_reads_what_it_skipped() {
     let list = v.checklist(&ws, &pr).await;
     assert_eq!(item(&list, "tests")["result"].get("incomplete"), None);
     assert!(!v.fake_file("1-unread-2.txt").exists());
+    v.finish().await;
+}
+
+// Citations
+
+/// A bug finding whose quote is nowhere in the PR.
+fn miscited(title: &str) -> Value {
+    let mut finding = at(title, 2);
+    finding["quote"] = json!("export const c = 4;");
+    finding["severity"] = json!("high");
+    finding
+}
+
+impl Verify {
+    /// The bugs check's findings, from an agent that first answered `findings`.
+    async fn bugs_after(&self, findings: &[Value]) -> Vec<Value> {
+        let mut report = report();
+        report["bugs"] = json!({ "status": "issues", "findings": findings });
+        write_agent_answers(self.fake.path(), &report).unwrap();
+        let (ws, pr, _) = self.ready().await;
+        self.run_to_end(&ws, &pr, &["bugs"]).await;
+        let list = self.checklist(&ws, &pr).await;
+        let findings = list["report"]["bugs"]["findings"].as_array().unwrap();
+        findings.clone()
+    }
+}
+
+#[tokio::test]
+async fn asks_a_check_again_for_a_line_that_isnt_there_and_uses_the_one_it_gives() {
+    let v = Verify::new().await;
+    let mut corrected = at("b shadows the import", 2);
+    // Only its place is taken: a second answer can't play a finding down.
+    corrected["severity"] = json!("low");
+    let line = json!({
+        "type": "result", "subtype": "success", "is_error": false, "result": "done",
+        "total_cost_usd": 0.01, "duration_ms": 1000, "session_id": "session-2",
+        "structured_output": { "status": "issues", "findings": [corrected] },
+    });
+    std::fs::write(v.fake_file("again.jsonl"), format!("{line}\n")).unwrap();
+    let findings = v.bugs_after(&[miscited("b shadows the import")]).await;
+    let mut expected = at("b shadows the import", 2);
+    expected["severity"] = json!("high");
+    assert_eq!(findings, [expected]);
+    let prompt = v.read_fake("again.txt");
+    assert!(
+        prompt.contains("the line it quotes isn't at the line it gives"),
+        "{prompt}"
+    );
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn keeps_a_finding_that_still_cites_nothing_marked_and_ranked_last() {
+    let v = Verify::new().await;
+    // The base's line 1, found through the patch.
+    let mut removed = at("a's old value is lost", 1);
+    removed["quote"] = json!("export const a = 1;");
+    let findings = v
+        .bugs_after(&[
+            miscited("b shadows the import"),
+            at("a is never read", 1),
+            removed.clone(),
+        ])
+        .await;
+    assert_eq!(findings[..2], [at("a is never read", 1), removed]);
+    assert_eq!(
+        findings[2],
+        json!({
+            "title": "b shadows the import", "detail": "d", "severity": "high",
+            "fix": "Fix it.", "path": "src/a.ts", "noLine": true,
+        })
+    );
+    // Recorded on the run, to be audited.
+    v.env
+        .until("the audit", || async {
+            v.runs().await[0].3["unplacedFindings"] == json!(["b shadows the import"])
+        })
+        .await;
     v.finish().await;
 }
 

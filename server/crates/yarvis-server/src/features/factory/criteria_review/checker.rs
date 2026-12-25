@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::super::breakdown::{Breakdown, outline};
 use super::super::review_run::one_line;
 use super::super::store::FactoryRun;
 use crate::features::agent_runs::service::spotlight;
@@ -33,12 +34,14 @@ impl ReviewVerdict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProblemKind {
-    /// Something the ticket asks for that no criterion covers.
+    /// Something the ticket asks for that no criterion covers, or work the
+    /// criteria need that no ticket of a breakdown does.
     Missing,
-    /// A criterion nobody could check against the finished change.
+    /// A criterion nobody could check against the finished change, or a ticket
+    /// that couldn't be built, checked and merged by itself.
     Untestable,
     ContradictsTicket,
-    /// A criterion asking for more than the ticket does.
+    /// A criterion or ticket asking for more than was asked for.
     BeyondTicket,
     Other,
 }
@@ -48,8 +51,8 @@ pub enum ProblemKind {
 #[serde(rename_all = "camelCase")]
 pub struct Problem {
     pub kind: ProblemKind,
-    /// The 1-based criterion it is about; `None` for the criteria as a whole,
-    /// or when the checker named one that doesn't exist.
+    /// The 1-based criterion, or ticket of a breakdown, it is about; `None` for
+    /// them all, or when the checker named one that doesn't exist.
     pub criterion: Option<u32>,
     pub detail: String,
 }
@@ -81,7 +84,8 @@ pub struct CheckerAnswer {
 }
 
 impl CheckerAnswer {
-    /// Checks an answer against the criteria it reviewed. Problems are capped
+    /// Checks an answer against how many criteria, or tickets of a breakdown,
+    /// it reviewed. Problems are capped
     /// and trimmed, and a criterion number that doesn't exist is dropped. The
     /// evidence has to cover each criterion exactly once, a revise has to
     /// name a problem, and a safety flag has to say why.
@@ -136,20 +140,45 @@ impl CheckerAnswer {
 
     /// The checker's words for a gate it opened or passed: why it wants a
     /// person, then the problems it found. `None` when it said nothing.
-    pub fn gate_notes(&self) -> Option<String> {
+    pub fn gate_notes(&self, subject: Subject) -> Option<String> {
         let mut lines = Vec::new();
         if let Some(reason) = &self.needs_human_reason {
             lines.push(format!("Needs a person: {reason}"));
         }
-        lines.extend(self.problems.iter().map(problem_line));
+        lines.extend(self.problems.iter().map(|p| problem_line(p, subject)));
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
 
-fn problem_line(problem: &Problem) -> String {
+/// What a review is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject {
+    Criteria,
+    Breakdown,
+}
+
+impl Subject {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Criteria => "criteria",
+            Self::Breakdown => "breakdown",
+        }
+    }
+
+    /// One of the numbered things reviewed, and all of them.
+    pub fn nouns(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Criteria => ("criterion", "criteria"),
+            Self::Breakdown => ("ticket", "tickets"),
+        }
+    }
+}
+
+fn problem_line(problem: &Problem, subject: Subject) -> String {
+    let (one, all) = subject.nouns();
     let about = problem
         .criterion
-        .map_or_else(|| "the criteria".to_string(), |n| format!("criterion {n}"));
+        .map_or_else(|| format!("the {all}"), |n| format!("{one} {n}"));
     format!("{} ({about}): {}", kind_label(problem.kind), problem.detail)
 }
 
@@ -321,10 +350,72 @@ pub fn checker_prompt(
     )
 }
 
+/// What the checker is asked about a breakdown. The criteria are approved, so
+/// it judges only how the work was split.
+pub fn breakdown_prompt(
+    run: &FactoryRun,
+    breakdown: &Breakdown,
+    checkouts: &[Checkout],
+    checkout_note: Option<&str>,
+) -> String {
+    let fence = TicketTextFence::new();
+    let folders: String = checkouts
+        .iter()
+        .map(|c| format!("- {}: {}\n", c.repo, c.path))
+        .collect();
+    let checkout_note = checkout_note
+        .map(|note| format!("\n\n{note}"))
+        .unwrap_or_default();
+    let body = if run.source_body.trim().is_empty() {
+        "(no description provided)"
+    } else {
+        &run.source_body
+    };
+    format!(
+        "You are Yarvis's criteria checker. A planner read the ticket below, and its \
+         acceptance criteria were approved. It then split the work into smaller tickets, each \
+         built by a session of its own as one pull request. Judge whether the split is right. \
+         You don't build anything, and you don't rewrite the split or the criteria.\n\n\
+         The code is in these folders. Judge against what is committed there.\n{folders}\
+         {checkout_note}\n\n\
+         Tickets that don't depend on each other and share no expected path are built at the \
+         same time. One that depends on others starts from a base branch where those have \
+         merged. Yarvis already checked that every approved criterion is in exactly one \
+         ticket.\n\n\
+         Look for:\n\
+         - missing: work the criteria need that no ticket does;\n\
+         - untestable: a ticket that couldn't be built, pass its checks and merge by itself \
+         once those it depends on have merged;\n\
+         - contradicts_ticket: a split that goes against the ticket or the criteria;\n\
+         - beyond_ticket: a ticket that does more than the criteria need;\n\
+         - other: a dependency that isn't listed, expected paths that leave out a file the \
+         ticket has to change, or anything else that would send the builds the wrong way.\n\n\
+         Answer pass when the split is good enough to build from, even if you would split it \
+         differently. Answer revise with up to {MAX_PROBLEMS} problems. In `criterion`, give \
+         the number of the ticket a problem is about, if it is about one, and say what is \
+         wrong in at most {MAX_DETAIL_CHARS} characters.\n\n\
+         Set needsHuman to true, with a short needsHumanReason, when any ticket would touch \
+         CI or workflow files, secrets or credentials, authentication or permissions, add a \
+         dependency or a network endpoint, delete or weaken a test or a check, or change \
+         anything outside these repos. Set it whatever your verdict is. Otherwise set \
+         needsHuman to false and needsHumanReason to null.\n\n\
+         For evidence, give one entry per ticket, numbered as below: whether it is right (ok), \
+         and in at most {MAX_EVIDENCE_CHARS} characters what in the code it rests on.\n\n\
+         The ticket is {ticket}. {warning}\n\n\
+         Title: {title}\n\n{body}\n\n{criteria}\n\n{tickets}",
+        ticket = run.plan_name(),
+        warning = fence.warning(),
+        title = fence.fence_text(&run.source_title),
+        body = fence.fence_text(body),
+        criteria = spotlight("criteria", numbered_criteria(run).trim_end()),
+        tickets = spotlight("tickets", &sanitize_issue_text(&outline(breakdown))),
+    )
+}
+
 /// The checker's problems for the planner's prompt, fenced and labelled as
 /// the checker's words.
-pub fn fenced_problems(problems: &[Problem]) -> String {
-    let listed: Vec<String> = problems.iter().map(problem_line).collect();
+pub fn fenced_problems(problems: &[Problem], subject: Subject) -> String {
+    let listed: Vec<String> = problems.iter().map(|p| problem_line(p, subject)).collect();
     spotlight("criteria-checker", &listed.join("\n"))
 }
 
@@ -436,7 +527,7 @@ mod tests {
         flagged["needsHumanReason"] = json!("Criterion 1 edits .github/workflows");
         let checked = CheckerAnswer::checked(flagged, 1).unwrap();
         assert_eq!(
-            checked.gate_notes().as_deref(),
+            checked.gate_notes(Subject::Criteria).as_deref(),
             Some("Needs a person: Criterion 1 edits .github/workflows")
         );
     }

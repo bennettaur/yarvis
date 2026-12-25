@@ -350,7 +350,7 @@ private final class ApprovalKeys {
 
     /// True when the key answered the request.
     private func handle(_ event: NSEvent) -> Bool {
-        guard armed, !event.isARepeat, let window, event.window === window,
+        guard armed, !event.isARepeat, let window, event.window === window, !QuickSwitchKeys.areActive(in: window),
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               !(event.window?.firstResponder is NSText) else { return false }
         switch event.charactersIgnoringModifiers?.lowercased() {

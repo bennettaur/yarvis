@@ -35,7 +35,7 @@ use crate::features::attention::service::{
     NewAttention, clear_attention_scope, create_attention,
 };
 use crate::features::lib::keyed_lock::KeyedLock;
-use crate::features::pr::models::RunChoice;
+use crate::features::pr::models::{RunChoice, over_budget};
 use crate::features::pr::types::PrRef;
 use crate::features::workspaces::service::find_repo_for_pr;
 
@@ -157,7 +157,9 @@ pub struct SizeSummary {
     pub large: bool,
     pub over_budget: bool,
     pub estimated_cost_usd: f64,
-    pub budget_usd: f64,
+    /// Left out when the user set none, so the model has no budget to quote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
 }
 
 /// The size facts, with the estimate for the sections about to run, on the
@@ -172,13 +174,13 @@ fn summarize(
         files: size.files,
         changed_lines: size.changed_lines,
         large: size.large,
-        over_budget: estimated_cost_usd > size.budget_usd,
+        over_budget: over_budget(estimated_cost_usd, size.budget_usd),
         estimated_cost_usd,
         budget_usd: size.budget_usd,
     }
 }
 
-/// Why a run waits for the user: a large PR, an estimate over the budget for
+/// Why a run waits for the user: a large PR, an estimate over their budget for
 /// the sections about to run, a PR that couldn't be sized, or a repo the user
 /// never registered, since the name may have come from text someone else
 /// wrote.
@@ -646,9 +648,13 @@ fn go_ahead_detail(reason: ConfirmReason, size: Option<&SizeSummary>) -> String 
     } else {
         "It's over your budget"
     };
+    let budget = size
+        .budget_usd
+        .map(|b| format!(" against a ${b:.2} budget"))
+        .unwrap_or_default();
     format!(
-        "{why}: {} files, {} changed lines, about ${:.2} against a ${:.2} budget. {ask}",
-        size.files, size.changed_lines, size.estimated_cost_usd, size.budget_usd
+        "{why}: {} files, {} changed lines, about ${:.2}{budget}. {ask}",
+        size.files, size.changed_lines, size.estimated_cost_usd
     )
 }
 

@@ -137,7 +137,13 @@ export interface FactoryLine {
   /** Run gate A: `ask` waits for the user to approve the criteria, `auto`
    *  starts the build once they are written. */
   gateA: "auto" | "ask";
-  /** Whether the criteria checker reviews refine's criteria. */
+  /** When the planner splits the work into tickets, one PR each. The server
+   *  treats a missing value as `whenTooBig`. */
+  breakdown?: "whenTooBig" | "always";
+  /** Run gate B: whether the user approves the tickets before the build. A
+   *  missing value follows `gateA`. */
+  gateB?: "auto" | "ask";
+  /** Whether the criteria checker reviews the criteria and the tickets. */
   criteriaReview: "on" | "skip";
   /** How many times the checker may send the criteria back before the
    *  user decides at gate A. */

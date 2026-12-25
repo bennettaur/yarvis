@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import {
   APPROVE_OPTION,
   answerFactoryRequest,
-  ENDS_ONE_REPO,
+  ENDS_ONE_TICKET,
   FACTORY_CACHE_KEYS,
   FAIL_OPTION,
   type FactoryRequest,
@@ -21,11 +21,16 @@ import type { ApprovalSignature } from "../../lib/securityKeys";
 import SignApprovalDialog from "../SignApprovalDialog";
 import { errorText, NO_REQUESTS } from "./board";
 
+/** Run gates A and B, where the user approves what the planner wrote. */
+function isPlanGate(request: FactoryRequest): boolean {
+  return request.purpose === "gate" || request.purpose === "gate_b";
+}
+
 /** The option the server refuses without the user's own words, by the app's
  *  purpose for the request. A label alone never counts: a session's question
  *  may offer a button called "Send back". */
 function needsText(request: FactoryRequest, label: string): boolean {
-  if (request.purpose === "gate") return label === SEND_BACK_OPTION;
+  if (isPlanGate(request)) return label === SEND_BACK_OPTION;
   if (request.purpose === "vague_refine") return label === REFINE_AGAIN_OPTION;
   if (request.purpose === "pr_review_unresolved") return label === FIX_AGAIN_OPTION;
   return false;
@@ -38,6 +43,7 @@ const NOTES_SPEAKER: Record<FactoryRequestPurpose, string | null> = {
   blocked: null,
   unreported: null,
   gate: "The criteria checker says:",
+  gate_b: "The criteria checker says:",
   vague_refine: "The criteria checker says:",
   review_failed: "The criteria checker says:",
   pr_review_unresolved: "The PR reviewer says:",
@@ -65,7 +71,7 @@ function bodyLabel(request: FactoryRequest): string | null {
         : null;
   if (!speaker) return null;
   if (request.kind === "question") return `${speaker} asks:`;
-  if (request.purpose === "gate") return `${speaker} wrote:`;
+  if (isPlanGate(request)) return `${speaker} wrote:`;
   return `${speaker} says:`;
 }
 
@@ -74,6 +80,7 @@ function notePlaceholder(request: FactoryRequest): string {
     case "question":
       return "Write your own answer";
     case "gate":
+    case "gate_b":
       return "What the planner should change (needed to send back)";
     case "vague_refine":
       return "What the ticket is missing (needed to refine again)";
@@ -105,11 +112,11 @@ async function prToSign(request: FactoryRequest): Promise<number | null> {
   return prNumber;
 }
 
-/** The options that end a ticket. They speak of the run, so with several repos
- *  the card says what else they leave alone. */
+/** The options that end a ticket. They speak of the run, so with several
+ *  tickets the card says what else they leave alone. */
 const ENDING_OPTIONS = [FAIL_OPTION, STOP_RUN_OPTION, LEAVE_PR_OPTION];
 
-function endsOneRepo(request: FactoryRequest): boolean {
+function endsOneTicket(request: FactoryRequest): boolean {
   return (
     Boolean(request.ticketId) &&
     (request.runTickets ?? 1) > 1 &&
@@ -183,7 +190,7 @@ export function RequestCard({
           <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.checkerNotes}</p>
         </div>
       ) : null}
-      {endsOneRepo(request) ? <p className="text-xs text-zinc-400">{ENDS_ONE_REPO}</p> : null}
+      {endsOneTicket(request) ? <p className="text-xs text-zinc-400">{ENDS_ONE_TICKET}</p> : null}
       {request.options.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {request.options.map((option) => (

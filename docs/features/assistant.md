@@ -32,8 +32,9 @@ The assistant works as soon as you have a database and an LLM provider (see
    find old memories by meaning. See
    [Configuration](../configuration.md#embeddings).
 6. **The transcript digest** (Settings → Assistant). It is off by default.
-   Turn it on and pick which Claude Code project directories it may read, so
-   the assistant learns what happened in your coding sessions. See
+   Turn it on and pick which Claude Code project directories it may read, or
+   all Yarvis workspaces, so the assistant learns what happened in your coding
+   sessions. See
    [What it can see](#what-it-can-see).
 
 ## A week with the assistant
@@ -497,15 +498,18 @@ Two ways to close the gap during the day:
   `take_note`. Ask the session to "note in Yarvis what you did and what's
   left", and the assistant can recall it immediately. See [MCP](mcp.md).
 - **Turn on the transcript digest.** Each night it summarizes new and grown
-  sessions from the project directories you allowed into `session-summary`
-  memories: what was worked on, the decisions made, and any feedback about
+  sessions from what you allowed (project directories you pick, or all Yarvis
+  workspaces) into `session-summary` memories: what was worked on, the decisions made, and any feedback about
   how an agent should behave.
 
 The digest is off by default for a reason. Transcripts often hold pasted
 secrets and other people's data, and summarizing them sends them to your LLM
 provider. The summaries are then stored as memories, which Claude Code
 sessions (over MCP) and the Telegram bot can read back. Only allow
-directories you're comfortable with.
+directories you're comfortable with. **All Yarvis workspaces, including new
+ones** also covers every workspace you create later, without asking again. See
+[Scheduled jobs](scheduled-jobs.md#the-transcript-digest) for what it leaves
+out.
 
 Asking about a workspace's activity is separate from the digest and doesn't
 need it turned on. When you ask, the assistant sends that workspace's latest
@@ -785,8 +789,7 @@ Each run is locked down more tightly than the review agents' runs:
   fetch anything. It builds with plain files: HTML, CSS, JavaScript, Markdown.
 - It reads none of your Claude Code settings, hooks, plugins or MCP servers,
   and it can't publish or push anything.
-- It stops after 30 minutes or US$5 of usage, whichever comes first, and at
-  most 3 tasks run at once.
+- It stops after 30 minutes, and at most 3 tasks run at once.
 
 Task folders are kept until you delete them.
 

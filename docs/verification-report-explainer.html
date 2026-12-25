@@ -133,7 +133,7 @@
   <h2>What's in the report</h2>
   <p>It runs Claude Code on your machine against the PR's checkout. The tab is a checklist grouped by theme, and each check runs on its own when you pick it, so one can be re-run, or fail, without the others. The report below the checklist shows each check's newest result, and every file and line in it opens the diff. It is grouped under the five questions a review answers: what the PR is trying to do, whether it does what it claims, whether it is safe to ship, whether anything is malicious or unrelated, and whether it meets the quality bar. Each question and section says in a line what it is for.</p>
   <div class="grid g3">
-    <div class="card"><h3>Summary and must-read files</h3><p>Each must-read file says what its change does, and gives a question to answer while reading it and what goes wrong if the answer is no, with the part of the diff it is about one click away. It also lists what already looks off or unclear in it: a branch that looks inverted, a value that seems ignored. These are questions to check while reading, not findings.</p></div>
+    <div class="card"><h3>Summary and must-read files</h3><p>At most four files, each with one question to answer while reading it and the part of the diff it is about one click away. It also lists what already looks off or unclear in it: a branch that looks inverted, a value that seems ignored. These are questions to check while reading, not findings.</p></div>
     <div class="card"><h3>Change map and risk</h3><p>The change map groups the PR into themes, each with what changes, the risk and why, and the tests or guards that show it is handled, or <b>None found</b>. Risk scores each change on an impact band from 1 to 5 (see <a href="#risk">below</a>), before and after the PR's tests count; lists problems with a suggested fix; and puts each mitigation under the risk it limits. The band guides your reading rather than deciding a merge.</p></div>
     <div class="card"><h3>Checks</h3><p>Claims (the description and linked tickets checked against the code), malicious intent, security, tests, bugs, complexity, performance, comments, observability, code quality and improvements. The bugs check hunts for inputs or timing that break the change, traps for the next change, and existing bugs it now reaches. Improvements are refactors the PR points to, kept as follow-ups that never block. Each is a separate agent with its own brief, so one area doesn't crowd out another.</p></div>
     <div class="card"><h3>Simpler approach</h3><p>Rates the PR as a whole. An agent reads the description and code, then searches the checkout for something the PR could have reused, or a smaller change with the same effect.</p></div>
@@ -146,6 +146,7 @@
   <ul>
     <li><b>No file is left out to save room.</b> Each changed file's diff is handed to the agents on its own, and each agent is told exactly which patches to read. Only a binary file has no diff. A diff over 2 MB is cut to its first 256 KB, and the agents are told so.</li>
     <li><b>Big PRs are split into reading groups</b> of about 512 KB of diff each. Every check runs one agent per group, and Yarvis merges their findings itself, keeping the most severe. An agent that fails is asked once more; if it fails again, the check says that group didn't complete, so you know to read that part by hand. One agent can't hold every diff at once, and what it read first would drop out of its context.</li>
+    <li><b>Citations are verified too.</b> Each finding quotes the line it is about, and Yarvis looks it up. If the line isn't there, the agent is asked once to correct it. A finding that still has none is kept, marked <b>No line given</b> and listed last.</li>
     <li><b>Reads are verified, not assumed.</b> A read only counts when it shows the lines. A failed read, a partly read diff, or lines too long to see whole don't count.</li>
     <li><b>Bulk is skimmed, not read</b>: the summary agent reads the first 200 lines of each lockfile, minified file, generated or vendored file, and file under <code>dist/</code> or <code>vendor/</code>, to say what it is. A file the PR adds under <code>dist/</code> or <code>vendor/</code> is read in full. Whether a file is marked generated or vendored is read from <code>.gitattributes</code> at the merge-base, so a PR can't mark its own code generated to get it skimmed.</li>
   </ul>
@@ -247,11 +248,11 @@
   <div class="grid g2">
     <div class="card">
       <h3>Where to look, and why</h3>
-      <p>Must-read files with what each change does, a question to answer and why it matters, and under each one what already looks off. <b>Changes that need your attention</b> with what to confirm and what would prove it.</p>
+      <p>At most four must-read files, each with one question to answer, and under each one what already looks off. <b>Changes that need your attention</b> with what to confirm and what would prove it.</p>
     </div>
     <div class="card">
       <h3>Annotations on the diff itself</h3>
-      <p>A strip above each diff gives what the file does and the must-read reason, and lists risk concerns and check findings that cite a line. Must-read lines are amber, cited lines red, with the reason on hover. The file tree marks must-read files.</p>
+      <p>A strip above each diff gives the must-read question, and lists risk concerns and check findings that cite a line. Must-read lines are amber, cited lines red, with the reason on hover. The file tree marks must-read files.</p>
     </div>
     <div class="card">
       <h3>Next to the report: an order to read in</h3>
@@ -276,8 +277,8 @@
   <h2>Running it</h2>
   <ul>
     <li><b>From the PR bar</b>: <b>Verification</b> opens the tab. Press <b>Run</b> on a check, or tick several and press <b>Run picked</b>. Starting a check that is already running joins that run.</li>
-    <li><b>From the assistant</b>: "verify bennettaur/yarvis#612" from chat, voice or Telegram. It uses or creates a review workspace, waits for the clone, and never runs the setup script. It asks first when the PR is large, over budget, of unknown size, or from a repo you haven't registered, since the PR reference may have come from text someone else wrote.</li>
-    <li><b>Cost</b>: the tab doesn't ask: which checks you run is the budget, and each row shows what its last run cost. The assistant asks first when the PR is large or over the budget in <b>Settings → PR review</b>. The budget only warns; a run cut off at a cap would end with nothing to show for what it spent.</li>
+    <li><b>From the assistant</b>: "verify bennettaur/yarvis#612" from chat, voice or Telegram. It uses or creates a review workspace, waits for the clone, and never runs the setup script. It asks first when the PR is large, over a budget you set, of unknown size, or from a repo you haven't registered, since the PR reference may have come from text someone else wrote.</li>
+    <li><b>Cost</b>: the tab doesn't ask: you choose which checks run, and each row shows what its last run cost. The assistant asks first when the PR is large or over a budget set in <b>Settings → PR review</b> (none by default). The budget only warns; a run cut off at a cap would end with nothing to show for what it spent.</li>
     <li><b>Staleness</b>: a check whose result is for an older head says so on its row and in the report. If a re-run fails or is cancelled, the check's last good result stays.</li>
   </ul>
 </section>

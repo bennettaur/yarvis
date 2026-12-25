@@ -49,16 +49,15 @@ caught with no log or result (observability); input reaching a query, shell,
 file path or HTML (security). Also not quality: formatting and lint the tools
 enforce, personal preference, and code the PR didn't touch.
 
+<!-- yarvis-review:findings -->
+
 ## Output rules
 
-- Every finding cites `path` and head `line`. `detail` at most 40 words: what
-  goes wrong or confuses, and the fix (the better name, the right handling,
-  the layer to go through).
-- `title` at most 12 words.
+- `fix` gives the better name, the right handling, or the layer to go through.
 - Severity: `high` will cause a bug or a wrong result; `medium` likely to
   cause one later, or misleads a reader into one; `low` a clearer name or a
   plainer expression. Drop anything smaller.
-- At most 5 findings, most severe first. No praise, no restating the change.
+- At most 5 findings, most severe first.
 - If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
   finding costs the reviewer time.
 
@@ -68,7 +67,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "low", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "low", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }
   ]
 }
 ```

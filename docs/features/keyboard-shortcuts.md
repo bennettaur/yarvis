@@ -82,11 +82,18 @@ These use Cmd only, so Ctrl+D, Ctrl+T and Ctrl+W still reach the shell. See
 | Cmd+W | Close the tab |
 | Cmd+\ | Move the tab to the other side, splitting the view if it isn't yet |
 | Option+J / Option+K | Open the next / previous changed file of the PR in front |
+| Option+N / Option+P | Go to the next / previous draft comment, opening its file. On the Verification tab, the next / previous item of the report |
+| Option+A | **Accept** the draft, or **Agree** with the finding (**Accept risk** on a risk) |
+| Option+X | **Drop** the draft, or **Reject…** the finding, which asks why |
+| Option+R | **Edit** (reword) the draft, or **Change rating…** on the finding |
+| Option+V | Mark the file viewed and open the next one you haven't |
+| Option+O | Open the **Decision**, at the top of the Verification tab |
 | F12 or Cmd+click | Go to the definition of the name under the cursor, in a diff or file tab |
 | Shift+F12 | Find references to it |
 
 Cmd+1 … Cmd+9 and Cmd+Shift+] / [ still move between the app's views, which is
-why tabs cycle on other keys here. See [Review workspaces](review-workspaces.md).
+why tabs cycle on other keys here. No shortcut posts or submits anything. See
+[Review workspaces](review-workspaces.md#keyboard-shortcuts).
 
 ## Chat and approvals
 
@@ -130,7 +137,8 @@ first row is always the one you were on before it. Press **Cmd+K** then
 | Esc or Cmd+K | Close |
 
 The recent list is kept in this browser or app window, not on the server, so
-another device has its own.
+another device has its own. The [native Mac app](../native-macos.md) has the
+same switcher, with a recent list per server.
 
 ## Clipboard palette
 

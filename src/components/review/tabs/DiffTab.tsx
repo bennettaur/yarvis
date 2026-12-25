@@ -287,6 +287,8 @@ function ChangedFileDiff({
               type="checkbox"
               checked={isViewed}
               disabled={!viewed.ready}
+              // The last file has no "Viewed, next" button for the shortcut to press.
+              data-review-control={!next && !isViewed ? "viewed-next" : undefined}
               onChange={() => void viewed.toggle(path)}
               className="h-3.5 w-3.5 accent-emerald-500"
             />
@@ -295,8 +297,11 @@ function ChangedFileDiff({
           {next && (
             <button
               type="button"
+              // Until the list loads a click would go on without marking the file.
+              disabled={!viewed.ready && !viewed.error}
               onClick={viewedAndNext}
-              title={`Mark viewed and open ${next}`}
+              title={`Mark viewed and open ${next} (⌥V)`}
+              data-review-control="viewed-next"
               className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
             >
               {isViewed ? "Next unviewed →" : "Viewed, next →"}

@@ -17,8 +17,8 @@ use yarvis_agent_cli::plugins::PluginName;
 
 use crate::AppState;
 use crate::features::agent_runs::service::{
-    AfterAnswer, FanOutBackend, FanOutRunOptions, FollowUp, OutputSpec, RunActivity, RunDeps,
-    RunPart, start_claude_fan_out_run,
+    AfterAnswer, FanOutBackend, FanOutRunOptions, FollowUp, OutputSpec, Recheck, RunActivity,
+    RunDeps, RunPart, start_claude_fan_out_run,
 };
 use crate::features::core::{Core, HarnessRunEnv};
 use crate::features::lib::keyed_lock::KeyedLock;
@@ -56,10 +56,12 @@ use crate::features::review_workspaces::tripwires::{
 use crate::harness::{BUILTIN_HARNESS_ID, HarnessKind};
 
 use super::answer::MAX_REPO_COMMANDS;
+use super::citations::Citations;
 use super::material::{PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material};
 use super::report::{
     ReportAudit, ReportLimits, UNREAD_KEY, check_section_answer, combine_section_answers,
-    is_grouped, parse_report, report_schema, section_answer_schema, with_command_results,
+    findings_key, is_grouped, parse_report, report_schema, section_answer_schema,
+    with_command_results,
 };
 use super::second_opinion::{self, FINDINGS_FILE, FirstPass, RanOn};
 use super::{
@@ -829,6 +831,11 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         ..material.limits.clone()
     };
     let record = Arc::new(Mutex::new(RunRecord::default()));
+    let citations = Arc::new(Citations::new(
+        Path::new(&pr.worktree_path),
+        &context_dir,
+        &index,
+    ));
     let part_schema = OutputSpec::new(section_answer_schema(section, &limits), move |answer| {
         check_section_answer(section, &answer).map(|()| answer)
     });
@@ -1014,6 +1021,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         meta["instructionsBranch"] = instructions.get("branch").cloned().unwrap_or_default();
     }
 
+    let combined = record.clone();
     let options = FanOutRunOptions {
         kind: VERIFICATION_RUN_KIND.into(),
         target_key: target_key_for(&pr.ref_key, head_sha),
@@ -1029,6 +1037,18 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         },
         parts: section_parts(section, &task, material.groups.len()),
         part_schema,
+        recheck: findings_key(section).map(|_| Recheck {
+            ask: {
+                let citations = citations.clone();
+                Arc::new(move |answer: &Value| citations.ask_again(section, answer))
+            },
+            settle: {
+                let citations = citations.clone();
+                Arc::new(move |first: Value, second: Value| {
+                    citations.settle(section, first, &second)
+                })
+            },
+        }),
         follow_up: is_grouped(section).then(|| {
             unread_follow_up(
                 section.agent(),
@@ -1039,7 +1059,11 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                 context_str.clone(),
             )
         }),
-        combine: Box::new(move |answers, fell_back| {
+        combine: Box::new(move |mut answers, fell_back| {
+            let marked = citations.mark_all(section, &mut answers, &fell_back);
+            let mut record = combined.lock().expect("run record lock");
+            record.audit.unplaced_findings.extend(marked);
+            drop(record);
             Ok(combine_section_answers(section, &answers, &fell_back))
         }),
         output,
@@ -1106,11 +1130,12 @@ async fn record_audit(db: &PgPool, run_id: Uuid, audit: &ReportAudit) -> sqlx::R
     tracing::info!(
         "[verification] run {run_id}: dropped {} duplicate findings, {} must-reads for unchanged \
          paths, {} must-read flags a finding or concern already reported, {} claim verdicts with \
-         no place in the code",
+         no place in the code; {} findings with no line found",
         audit.dropped_duplicates.len(),
         audit.dropped_must_reads.len(),
         audit.dropped_flags.len(),
-        audit.unplaced_claims.len()
+        audit.unplaced_claims.len(),
+        audit.unplaced_findings.len()
     );
     merge_meta(db, run_id, serde_json::to_value(audit).unwrap_or_default()).await
 }

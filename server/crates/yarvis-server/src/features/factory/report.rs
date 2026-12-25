@@ -12,13 +12,14 @@ use uuid::Uuid;
 
 use super::app_identity::GithubIdentity;
 use super::app_identity::publish::{PublishError, Published, fenced, publish_build};
+use super::breakdown::{BreakdownData, numbered_criteria, report_breakdown_done};
 use super::engine::tick_soon;
 use super::protocol::{
-    APP_BUILD_TASK, BUILD_TASK, NEXT_AFTER_APP_BUILD, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED,
-    NEXT_AFTER_BUILD, NEXT_AFTER_PUBLISH_FAILED, NEXT_AFTER_WAITING, NO_LINKED_PR, NO_LONGER_LIVE,
-    NO_OPEN_QUESTION, NOTHING_TO_PUBLISH, OPEN_QUESTION_BLOCKS_DONE, PUBLISH_BUSY, PUBLISH_PAUSED,
-    QUESTION_ALREADY_OPEN, REFINE_ACCEPTED_TASK, REFINE_REVISE_TASK, REFINE_TASK,
-    SEVERAL_REPOS_REPORT, STEP_WAITING, not_on_published_message, pr_not_linked,
+    APP_BUILD_TASK, BREAKDOWN_TASK, BUILD_TASK, NEXT_AFTER_APP_BUILD, NEXT_AFTER_ASK,
+    NEXT_AFTER_BLOCKED, NEXT_AFTER_BUILD, NEXT_AFTER_PUBLISH_FAILED, NEXT_AFTER_WAITING,
+    NO_LINKED_PR, NO_LONGER_LIVE, NO_OPEN_QUESTION, NOTHING_TO_PUBLISH, OPEN_QUESTION_BLOCKS_DONE,
+    PUBLISH_BUSY, PUBLISH_PAUSED, QUESTION_ALREADY_OPEN, REFINE_ACCEPTED_TASK, REFINE_REVISE_TASK,
+    REFINE_TASK, SEVERAL_REPOS_REPORT, STEP_WAITING, not_on_published_message, pr_not_linked,
     question_rounds_used, wrong_pr_for_fix,
 };
 use super::refine::{question_rounds_allowed, question_rounds_asked, report_refine_done};
@@ -100,8 +101,10 @@ pub(super) fn step_ticket(ticket_id: Option<Uuid>, run: &FactoryRun) -> String {
 /// Whose words a step's session writes, for labelling them.
 fn session_source(kind: StepKind) -> BodySource {
     match kind {
-        StepKind::Refine => BodySource::Planner,
-        StepKind::CriteriaReview | StepKind::PrReview => BodySource::App,
+        StepKind::Refine | StepKind::Breakdown => BodySource::Planner,
+        StepKind::CriteriaReview | StepKind::BreakdownReview | StepKind::PrReview => {
+            BodySource::App
+        }
         StepKind::Build => BodySource::Builder,
     }
 }
@@ -109,8 +112,8 @@ fn session_source(kind: StepKind) -> BodySource {
 /// The session's role, as run errors name it.
 fn session_role(kind: StepKind) -> &'static str {
     match kind {
-        StepKind::Refine => "planner",
-        StepKind::CriteriaReview => "criteria checker",
+        StepKind::Refine | StepKind::Breakdown => "planner",
+        StepKind::CriteriaReview | StepKind::BreakdownReview => "criteria checker",
         StepKind::PrReview => "PR reviewer",
         StepKind::Build => "builder",
     }
@@ -123,14 +126,14 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
     require_running(step)?;
     let run = run_of(db, step).await?;
     let open = open_request_for_step(db, step.id).await?;
-    // The factory never reads a PR from the planning workspace, so a refine
-    // step isn't shown any.
+    // The factory never reads a PR from the planning workspace, so a
+    // planning step isn't shown any.
     let linked = match step.kind {
         StepKind::Build => linked_prs(db, step.id).await?,
-        StepKind::Refine | StepKind::CriteriaReview | StepKind::PrReview => Vec::new(),
+        _ => Vec::new(),
     };
     let fence = TicketTextFence::new();
-    let planning_many = step.kind == StepKind::Refine && run.has_many_tickets();
+    let planning_many = step.kind.is_planning() && run.has_many_tickets();
     let has_plan_criteria = run.shaping_run_id.is_some() && run.criteria_count() > 0;
     let mut step_json = json!({
         "id": step.id,
@@ -167,8 +170,16 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
                 step_json["task"] = json!(format!("{task} {SEVERAL_REPOS_REPORT}"));
             }
         }
+        StepKind::Breakdown => {
+            step_json["acceptanceCriteria"] = json!(fence.fence_text(&numbered_criteria(&run)));
+            // What a step after a send-back starts from.
+            if let Some(last) = &run.breakdown {
+                let tickets = serde_json::to_string(&last.tickets).unwrap_or_default();
+                step_json["lastTickets"] = json!(fence.fence_text(&tickets));
+            }
+        }
         // Never bound to a terminal, so no session asks for its context.
-        StepKind::CriteriaReview | StepKind::PrReview => {}
+        StepKind::CriteriaReview | StepKind::BreakdownReview | StepKind::PrReview => {}
         StepKind::Build => {
             step_json["acceptanceCriteria"] = json!(fenced_criteria(run.criteria(), &fence));
         }
@@ -208,6 +219,7 @@ fn fenced_criteria(criteria: &[String], fence: &TicketTextFence) -> Vec<String> 
 fn task(kind: StepKind, identity: GithubIdentity) -> &'static str {
     match kind {
         StepKind::Refine | StepKind::CriteriaReview => REFINE_TASK,
+        StepKind::Breakdown | StepKind::BreakdownReview => BREAKDOWN_TASK,
         StepKind::Build | StepKind::PrReview if identity == GithubIdentity::App => APP_BUILD_TASK,
         StepKind::Build | StepKind::PrReview => BUILD_TASK,
     }
@@ -292,6 +304,10 @@ pub async fn complete_step(
         StepOutcome::Done if step.kind == StepKind::Refine => {
             let refined = RefineData::parse(&data).map_err(caller)?;
             report_refine_done(state, step, &run, &report, &refined).await?
+        }
+        StepOutcome::Done if step.kind == StepKind::Breakdown => {
+            let split = BreakdownData::parse(&data).map_err(caller)?;
+            report_breakdown_done(state, step, &run, &report, &split).await?
         }
         StepOutcome::Done
             if step.kind == StepKind::Build
@@ -658,9 +674,9 @@ pub async fn ask_human(
     // Under the run and step locks, so a run ending now either sees this
     // request and cancels it or runs after and finds the step gone.
     lock_live(&mut tx, step).await?;
-    // Counted under the run lock, so two refine steps can't both take the
+    // Counted under the run lock, so two planning steps can't both take the
     // last round.
-    if step.kind == StepKind::Refine {
+    if step.kind.is_planning() {
         let allowed = question_rounds_allowed(&run);
         if question_rounds_asked(&mut *tx, run.id).await? >= allowed {
             return Err(caller(question_rounds_used(allowed)));

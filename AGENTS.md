@@ -235,7 +235,7 @@ pages, or to the API one of them reads, updates the Mac app in the
 same PR, so the two never drift: the same features, the same labels and the
 same rules. If the Mac side can't be done in that PR, say so in the PR's
 description and file an issue for it. `apps/android` is deliberately
-smaller (chat, the attention bell, workspaces and terminals); a change to
+smaller (chat, the attention bell, workspaces, terminals and tasks); a change to
 those follows the same rule there. A response change on a `/api/sidecar/api/` route that removes or
 renames a field is a change to every client that decodes it, so check `apps/` before making one.
 Each app folder's `AGENTS.md` repeats this for agents working only there.
@@ -660,11 +660,17 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   one run with `criteria_accepted` set and a ticket per repo. Refine and the checker still run on it,
   but can't change its criteria, and gate A opens only when the checker objects
   or wants a person to look.
-  A run (`factory_runs`) holds one ticket (`factory_tickets`) per repo. The
-  run owns the planning, gate A, pausing and cancelling. Everything about one
-  PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
+  A run (`factory_runs`) holds one ticket (`factory_tickets`) per repo. When
+  the work is too big for one PR, breakdown (`factory/breakdown.rs`) replaces
+  those at gate B with numbered tickets, which may share a repo, so never find
+  a ticket by its repo. The planner names the approved criteria each ticket
+  covers by number, so a split can't reword them, and a brief says the user
+  approved every criterion only when they passed both gates. A ticket waits in
+  `claim_build_start` for one it depends on to merge, and while one that may
+  change the same files is under way. The run owns the planning, gates A and
+  B, pausing and cancelling. Everything about one PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
   and merge, and the steps, requests and events that name it. `FactoryRun` is
-  a run seen from one of its tickets, so code past gate A takes a ticket id
+  a run seen from one of its tickets, so code past the planning takes a ticket id
   (`get_ticket_run`) and never writes `WHERE run_id = $1` to a ticket's
   columns. A build session is bound to its ticket's repo, and an approval to
   its ticket's published commit. A planner reads every repo of its run, so its
@@ -1071,7 +1077,14 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
 - Work that happens on a schedule is a `JobDefinition` in `features/jobs/`,
   not a timer loop of its own. The scheduler holds a database lease per job, so two
   instances sharing one database can both tick without doing the work twice, and
-  a crashed run's lease simply expires. `is_due` is pure and covers intervals and
+  a crashed run's lease simply expires. A tick starts due jobs side by side and
+  doesn't wait for them, so a slow one never holds up the per-minute ones. Each
+  job names its `JobLane`: `Model` for one that can spend minutes on model
+  calls, `Memory` for the ones that must run in `registry.rs`'s order because later
+  ones read what earlier ones wrote, and `Independent` for the rest. Two `Model`
+  and `Memory` jobs run at once, and a run by hand doesn't count.
+  `scheduled-tasks` is `Independent` although it runs chat turns, since a reminder
+  shouldn't wait behind an agent job. `is_due` is pure and covers intervals and
   a daily anchor; the anchor compares calendar days rather than elapsed time, so
   a machine asleep at 03:00 still gets its nightly run once, late. A job marks
   its input consumed only after its output is stored — `consolidate-events`
@@ -1134,7 +1147,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   With always-on, a pass (and only a pass: `origin: "heads-down"`, no
   `scheduledTaskId`, attempt 0) also gets `wakePass` on `schedule_task`. That
   row (`wakes_pass`) is skipped by the `scheduled-tasks` job and claimed by the
-  next pass instead (`claim_due_wakes`, after the pass knows it will run). The
+  next pass instead (`claim_due_wakes`, after the pass knows it will run). It is
+  delivered only once a pass given it calls `finish_pass`. Until then later
+  passes get it again, counted before each one runs and capped by
+  `MAX_WAKE_DELIVERIES`, so a crash can't replay it forever. A pass whose model
+  never answered gives its count back. The user's answers and dismissals are delivered the same way, with no cap. The
   loop sleeps no later than the soonest one, but never under the shortest
   sleep, so wake-ups can't drive a pass a minute. The prompt reaches the pass
   fenced, as a reminder of what to look at rather than an instruction. At most
@@ -1226,8 +1243,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   caller interpolates), and no session is saved, so the transcript never
   reaches the nightly session digest and from there memory.
   `yarvis-agent-cli`'s `tests/canary.rs` checks all of that against the real
-  CLI. A spend cap (`max_budget_usd`) is optional. The review runs leave it out: their budget
-  setting only warns, and a run cut off at a cap ends with nothing to show
+  CLI. A spend cap (`max_budget_usd`) is optional. No caller sets one: the review runs' budget
+  setting, itself optional, only warns, and a run cut off at a cap ends with nothing to show
   for what it spent. The timeout still bounds a runaway; `max_turns` limits
   only the main thread.
   Cancelling kills the process group, since the tools a run starts outlive a
@@ -1353,7 +1370,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   text quoted). The verification report is synced when the drafts list is
   read. Only `post_accepted_drafts`, from the reviewer's click, sends anything,
   and a sync puts an accepted draft whose text or line changed back to
-  undecided, so what posts is always what the reviewer saw.
+  undecided. A client must send the drafts it showed as `shown`, and an accept
+  or a post is refused when they changed. Without `shown`, the server acts on
+  the drafts as they are now.
 - Delegation is files, not rows. A specialist (`features/agents/`) is a
   markdown file: frontmatter for its tools, model (or complexity tier — see
   `yarvis-llm`'s `complexity.rs`), optional effort and step budget, body as its system prompt.

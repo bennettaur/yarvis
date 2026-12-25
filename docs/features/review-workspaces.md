@@ -112,8 +112,7 @@ head in a tab of its own. A markdown file also has **Diff** and **Preview**:
 - A **Must read** badge, from the verification report, says why the file
   matters and jumps to the lines it points at.
 - When the [verification report](#verification-report) has something to say
-  about the file, a strip above the diff says what the file's change does and
-  gives the must-read reason. It also lists each must-read flag, risk concern
+  about the file, a strip above the diff gives the must-read question. It also lists each must-read flag, risk concern
   and check finding that cites a line, with its source: **Looks off** for a flag, **Risk**, or the check's name. Click a
   line number to jump there. The must-read lines are marked in amber on the
   new side of the diff, and each cited line in red; hover one to read why.
@@ -144,9 +143,13 @@ markdown, the same way comments do.
 
 For each draft:
 
-- **Accept** keeps it to post as written.
+- **Accept** keeps it to post as written. If the draft changed since it was
+  shown, it isn't accepted, and you are asked to read it again.
 - **Edit** opens its text, in a box that grows to fit it. **Save and accept**
-  keeps your version.
+  keeps your version. While an accepted draft is being edited, posting waits
+  until you save or cancel. If the draft changes while you edit, its new line
+  and text show above yours, and **Keep my edit** lets you save. If the draft
+  goes away while you edit, the bar above the diff keeps your text to copy.
 - **Drop** removes it from the diff.
 - **Undo** on an accepted draft puts it back to undecided.
 
@@ -158,12 +161,13 @@ request changes. GitHub only takes a line comment on a line inside the diff,
 so a draft on an unchanged line goes into the review's summary under the file
 and line it is about. On Azure DevOps, which has no review summary, each draft
 posts as a thread of its own. If one fails there, the ones before it stay
-posted and a retry sends the rest.
+posted and a retry sends the rest. If the accepted drafts aren't the ones you
+were shown, nothing posts and you are asked to check them.
 
 When verification runs again, the drafts follow it. A finding it still
 reports moves to its new line and text. If you had accepted it and its line
-or text changed, it goes back to undecided, so you never post words you
-didn't see. A finding it no longer reports is removed if you hadn't touched
+or text changed, it goes back to undecided, so you can read it again before
+it posts. A finding it no longer reports is removed if you hadn't touched
 it. If you had edited or accepted it, it stays in the bar as **Stale**, with
 your text, and can only be dropped, since its line may point at different
 code now. Click its title to read the whole comment. After a push, every
@@ -344,7 +348,7 @@ set in **Settings → PR review**. On an OpenCode or Pi harness the model picker
 picks a tier, which runs on the model Settings gives it, and the
 effort picker doesn't apply. The second opinion ignores all three pickers and
 keeps its own settings.
-Nothing asks about cost first: which checks you run is the budget.
+Nothing asks about cost first: you choose which checks run.
 
 Beside the checks are rows for what other tools already reported on the PR,
 read from GitHub or Azure DevOps. They need no run, so they have no box to
@@ -549,11 +553,21 @@ contradicted one), the claim is marked **see** with that finding's section and
 isn't drafted as a comment of its own. An improvement idea never stands in
 for a claim.
 
-Each must-read file comes with what its change does or is trying to do, a
-question to answer while reading it, and why it matters: what goes wrong, and
-for whom, if the answer is no. **Show
+The report names at most four must-read files, each with one question to
+answer while reading it. (A report made before this limit can name eight, and
+also says what each change does and why it matters.) **Show
 the diff** opens the part of the diff the question is about, without leaving
 the report.
+
+Each finding, piece of unfinished work and risk concern says what goes wrong
+and when, gives the fix in a sentence, and cites the changed line it is about.
+Its agent also quotes that line, and Yarvis looks the quote up in the PR's
+code. If the text isn't there, the agent is asked once to correct it, unless
+it has already used its one retry or the run is short of time. A finding
+that still cites no real line is kept, but marked **No line given**, listed
+last and not drafted as a line comment. It still counts toward the
+suggested decision, since a wrong line doesn't make the problem unreal. A
+binary file has no text to quote, so a finding about one is marked too.
 
 Under each must-read file, the report lists anything in it that already looks
 off or unclear, marked **Looks off**, such as a branch that looks inverted or a
@@ -631,7 +645,9 @@ would drop out of its context. So the diffs are split into reading groups of
 about 512 KB (one huge diff is split by lines), and the risk check and each
 finding check run as one agent process per group. Yarvis merges their
 answers itself: a check keeps its five most severe findings across groups,
-and risk takes the highest level any group gave. An agent whose answer
+counting those with no line last, and risk takes the highest level any group
+gave. High findings, and any from the malicious intent and security checks,
+are kept past the five. An agent whose answer
 doesn't fit the report's shape, or whose process fails, is asked once more.
 If it fails again while other groups answered, the check says that group
 didn't complete, so you know to review that area by hand. Otherwise, as for
@@ -861,8 +877,8 @@ It runs the PR's code, so it waits for that to be allowed:
   tests without one first.
 
 Before a pass starts, the tab says how many mutants it may try, the budget for
-planning and explaining (set under **Settings → PR review**; nothing stops a
-pass that goes over it), and what the test
+planning and explaining if you set one (under **Settings → PR review**; nothing
+stops a pass that goes over it), and what the test
 sandbox does: no network beyond your machine, writes only to the scratch copy
 and a temp folder, and no reading your home folder beyond your toolchains. The
 sandbox is a second line of defence, not a guarantee, and setup itself is not
@@ -1078,8 +1094,9 @@ Yarvis checks the agent's answer rather than taking it on trust:
 - One agent writes the summary, so it has a limit: when the changes since
   your review are more than it can read at once (about 512 KB of interdiffs),
   **What's changed** won't run, and says so. Before a run the section names
-  the files it can't read whole, and asks first when the estimated cost is
-  over its budget. Auto-start never starts a run like that.
+  the files it can't read whole and about what it would cost. If you set a
+  budget, it asks first when the estimate is over it, and auto-start never
+  starts a run like that.
 - When it changed anything, the verdict's reason is Yarvis's own count, and a
   line under the summary says what it couldn't take as given.
 - **Ready to approve** never stands beside anything outstanding.
@@ -1092,12 +1109,13 @@ the PR has moved on since, the last summary stays in view with a note and
 **Re-run**. By default the agent waits for the button. To have it start when the
 tab opens on changes it hasn't summarised, turn on auto-start under
 **Settings → PR review → What's changed**, where its model and budget
-are set too ($1 by default). Like the verification report's, the budget only
-warns; a run you start finishes even if it goes over.
+are set too. There is no budget unless you set one; empty the field to go back
+to none. Like the verification report's, it only warns; a run you start finishes
+even if it goes over.
 
 When someone pushes to a PR you reviewed, Yarvis also runs it for you, with
-the same model and budget, whatever auto-start says. A run estimated over the
-budget isn't started that way: the alert asks for your go-ahead instead (see
+the same model and budget, whatever auto-start says. A run estimated over a
+budget you set isn't started that way: the alert asks for your go-ahead instead (see
 [PR updated since your review](#pr-updated-since-your-review)).
 
 ### New commits pushed
@@ -1130,7 +1148,7 @@ last push. Then it:
 3. Runs [What's changed](#whats-changed) over the new commits, whether or not
    its auto-start is on, and waits for its answer. It doesn't re-run the
    verification checks. A run that already covers the new commits is reused,
-   and at most two of these runs go at once. One over its budget isn't
+   and at most two of these runs go at once. One over a budget you set isn't
    started, and the item says it needs your go-ahead. When the changes are
    more than its agent can read, the item says so. When the new commits
    couldn't be fetched or the checkout isn't ready, nothing runs and the item
@@ -1296,7 +1314,7 @@ PR, it:
 
 If a check fails or the checkout doesn't finish, the item still comes, as
 **Review prep failed**, with the reason. A PR that would need your go-ahead
-for a report (a large PR, or one over your report budget) is checked out but
+for a report (a large PR, or one over a report budget you set) is checked out but
 not verified, and the item says **Review prep needs your go-ahead**; run the
 checks from the workspace. A PR in a repo you haven't registered gets no
 workspace and no item: whoever asked for it is told, and it is left to you. Review prep never runs the repo's setup script, since that
@@ -1375,13 +1393,30 @@ items are resolved on the job's next run.
 | Cmd+W | Close the tab |
 | Cmd+\ | Move the tab to the other side, splitting the view if it isn't yet |
 | Option+J / Option+K | Open the next / previous changed file of the PR in front |
+| Option+N / Option+P | Go to the next / previous draft comment, opening its file. On the Verification tab, the next / previous item of the report |
+| Option+A | **Accept** the draft, or **Agree** with the finding (**Accept risk** on a risk) |
+| Option+X | **Drop** the draft, or **Reject…** the finding, which asks why |
+| Option+R | **Edit** (reword) the draft, or **Change rating…** on the finding |
+| Option+V | Mark the file viewed and open the next one you haven't |
+| Option+O | Open the **Decision**, at the top of the Verification tab |
 | F12 or Cmd+click | Go to the definition of the name under the cursor |
 | Shift+F12 | Find references to it |
 
 They work while the focus is somewhere in the workspace. While you are typing
-in a box (a comment, a reply, the Add PR field), Cmd+W and Option+J / K are
-left to the box. The focused side is the one you last clicked in; its strip
+in a box (a comment, a reply, the Add PR field), Cmd+W and the Option keys are
+left to the box. The focused side is the one you last clicked or tabbed into; its strip
 has an indigo underline when the view is split.
+
+A blue outline marks the draft or finding that Option+A, X and R act on. They
+press its own buttons, so they do nothing where a button is missing or
+disabled, or while a dialog is open. Drafts go in file order, then by line, and
+wrap round. After you drop one with
+Option+X, Option+N goes on from where it was. If you have scrolled the outlined
+item out of view, the first press only scrolls back to it. Stale drafts
+are left out: they have no line, so drop them from the **Draft comments** bar.
+No shortcut posts a comment or submits a review. Option+O puts you at the
+Decision, where Tab reaches **Approve**, **Request changes** and **Review
+deeper**.
 
 In a browser tab, Chrome keeps Ctrl+Tab, Cmd+W and Cmd+Option+arrows, so tabs
 cycle on Ctrl+Option+→ / ← and close on Ctrl+Option+W instead. See
