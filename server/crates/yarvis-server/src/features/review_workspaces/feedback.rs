@@ -23,7 +23,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::features::parse_uuid;
 
 /// The parts of a report a reviewer can give feedback on.
-pub const FEEDBACK_KINDS: [&str; 10] = [
+pub const FEEDBACK_KINDS: [&str; 14] = [
     "summary",
     "mustRead",
     "mustReadFlag",
@@ -34,7 +34,14 @@ pub const FEEDBACK_KINDS: [&str; 10] = [
     "concern",
     "finding",
     "approach",
+    "verdict",
+    "riskLevel",
+    "impact",
+    MUTATION_KIND,
 ];
+
+/// Mutation testing's result: its run is in `mutation_runs`, not a verification run.
+const MUTATION_KIND: &str = "mutation";
 
 pub const FEEDBACK_VERDICTS: [&str; 3] = ["accepted", "rejected", "rerated"];
 /// What the reviewer did with an item. Each is kept once, with when it was
@@ -54,11 +61,13 @@ const MAX_ITEM_KEY_CHARS: usize = 1000;
 /// model can weigh.
 pub const MAX_FEEDBACK_READ: i64 = 200;
 
-/// One change to an item's feedback. `verdict` present (`Some(None)` clears
-/// it) sets the verdict, rating and reason together; `action` adds what the
+/// One change to an item's feedback. `verdict` present (`Some(None)` clears it)
+/// sets the verdict, rating and reason together; `action` adds what the
 /// reviewer did, once. Either or both.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedbackInput {
+    /// The verification run that wrote `section`, or for a `mutation` item,
+    /// the mutation run.
     pub run_id: Uuid,
     pub section: ReportSection,
     pub kind: String,
@@ -283,6 +292,21 @@ async fn verified_run_head(
         .map(str::to_string))
 }
 
+/// The head a mutation run of this PR tested. A 400 when it isn't one, or has no result.
+async fn mutation_run_head(db: &PgPool, ref_key: &str, run_id: Uuid) -> ReviewResult<String> {
+    sqlx::query_scalar(
+        "SELECT head_sha FROM mutation_runs \
+         WHERE id = $1 AND ref_key = $2 AND status = 'succeeded' AND summary IS NOT NULL",
+    )
+    .bind(run_id)
+    .bind(ref_key)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| {
+        ReviewWorkspaceError::bad_request("not a finished mutation run of this pull request")
+    })
+}
+
 /// Records feedback on one item, creating its row or updating the one already there.
 pub async fn save_feedback(
     db: &PgPool,
@@ -292,7 +316,11 @@ pub async fn save_feedback(
     now: Timestamp,
 ) -> ReviewResult<ReportFeedback> {
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
-    let head_sha = verified_run_head(db, &pr.ref_key, input.run_id, input.section).await?;
+    let head_sha = if input.kind == MUTATION_KIND {
+        Some(mutation_run_head(db, &pr.ref_key, input.run_id).await?)
+    } else {
+        verified_run_head(db, &pr.ref_key, input.run_id, input.section).await?
+    };
     let mut tx = db.begin().await?;
     // Inserted first so there is always a row to lock: two first saves at
     // once (a post and a verdict, say) would otherwise both insert, and one fail.

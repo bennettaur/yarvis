@@ -1,6 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import type { MutationRun } from "./mutation";
-import { type ItemTarget, type ReviewPageInput, reviewPage } from "./reviewPage";
+import {
+  type ItemTarget,
+  impactTarget,
+  mutationTarget,
+  type ReviewPageInput,
+  reviewPage,
+  verdictTarget,
+} from "./reviewPage";
 import {
   CHECK_LABEL,
   type ChecklistItem,
@@ -126,8 +133,8 @@ const clean: VerificationReport = {
   coverage: { examined: 3, total: 3, skimmed: [], notExamined: [], laneGaps: [] },
 };
 
-const page = (report: Partial<VerificationReport> = {}, input: Partial<ReviewPageInput> = {}) =>
-  reviewPage({
+const page = (report: Partial<VerificationReport> = {}, input: Partial<ReviewPageInput> = {}) => {
+  const shown = reviewPage({
     report: { ...clean, ...report },
     evidence: [evidence()],
     items: items(),
@@ -135,12 +142,17 @@ const page = (report: Partial<VerificationReport> = {}, input: Partial<ReviewPag
     headSha: HEAD,
     ...input,
   });
+  // Checked on every page here, so a rule added to the verdict can't leave it unexplained.
+  expect(shown.reasons.length > 0).toBe(shown.verdict !== "ready");
+  return shown;
+};
 const titles = (list: readonly { title: string }[]) => list.map((i) => i.title);
 
 describe("the verdict", () => {
   it("is ready only with every check clean at the head and CI passed", () => {
     const ready = page();
     expect(ready.verdict).toBe("ready");
+    expect(ready.reasons).toEqual([]);
     expect(ready.ci).toEqual({ text: "CI: All 4 passed", tone: "good" });
     expect(ready.ranAt).toBe("Checks ran at abc1234");
     expect(ready.needsAnswer).toEqual([]);
@@ -159,6 +171,14 @@ describe("the verdict", () => {
     ["a medium finding", { quality: check(finding("x")) }, {}],
     ["unfinished work", { claims: { items: [], gaps: [finding("x")] } }, {}],
     ["a missing claim", { claims: { items: [claim()], gaps: [] } }, {}],
+    [
+      "a missing claim on a low security finding",
+      {
+        security: check(finding("x", { severity: "low", path: "a.ts", line: 10 })),
+        claims: { items: [claim({ coveredBy: "security", path: "a.ts", line: 11 })], gaps: [] },
+      },
+      {},
+    ],
     ["a partial claim", { claims: { items: [claim({ status: "partial" })], gaps: [] } }, {}],
     ["a high risk", { risk: risk({ level: "high" }) }, {}],
     ["a high impact", { risk: risk({ impact: impact(4, []) }) }, {}],
@@ -197,6 +217,14 @@ describe("the verdict", () => {
       const shown = page(report, { ...input, verdictOn: () => "rejected" });
       expect(shown.verdict).not.toBe("ready");
       expect(shown.needsAnswer).toHaveLength(1);
+      const ci = shown.ci.tone === "bad";
+      expect(shown.reasons).toEqual([
+        {
+          kind: ci ? "ci" : "found",
+          text: ci ? shown.ci.text : "1 finding to answer",
+          listedIn: "needsAnswer",
+        },
+      ]);
     });
   }
 
@@ -208,6 +236,9 @@ describe("the verdict", () => {
     const noCi = page({}, { evidence: null, evidenceNote: "CI results are for 0ld5678" });
     expect(noCi.verdict).toBe("unknown");
     expect(noCi.ci.tone).toBe("warn");
+    expect(noCi.reasons).toEqual([
+      { kind: "ci", text: "CI: no results for this commit", listedIn: "notCovered" },
+    ]);
     expect(noCi.notCovered.map((n) => n.text)).toEqual(["CI results are for 0ld5678"]);
 
     for (const over of [
@@ -221,6 +252,169 @@ describe("the verdict", () => {
       expect(gap.verdict).toBe("unknown");
       expect(gap.notCovered.map((n) => n.text).join()).toContain("Security");
     }
+  });
+
+  it("says how each unfinished check is unfinished, apart from what was found", () => {
+    const shown = page(
+      { bugs: check(finding("x")), quality: check(finding("y", { severity: "high" })) },
+      {
+        items: items({
+          security: { latest: run({ status: "running" }), result: stale },
+          tests: { latest: stale, result: stale },
+          performance: { latest: stale, result: stale },
+          comments: { latest: run({ status: "failed" }), result: null },
+          claims: { latest: null, result: null },
+          approach: { latest: run({ status: "cancelled" }), result: null },
+          // A re-run doesn't undo the result it would replace.
+          complexity: { latest: run({ status: "running" }) },
+          observability: { latest: run({ status: "failed" }) },
+          risk: { result: run({ incomplete: "1 changed file not read" }) },
+          // Follow-ups never hold the verdict.
+          improvements: { latest: null, result: null },
+        }),
+      },
+    );
+    expect(shown.reasons[0]?.text).toBe("2 findings to answer");
+    expect(shown.reasons[1]?.kind).toBe("checks");
+    expect(shown.reasons[1]?.listedIn).toBe("notCovered");
+    expect(shown.reasons[1]?.text.replace("checks", "check").split(", ").sort()).toEqual([
+      "1 cancelled",
+      "1 check not run",
+      "1 failed",
+      "1 incomplete",
+      "1 still running",
+      "2 out of date",
+    ]);
+    expect(shown.reasons).toHaveLength(2);
+  });
+
+  it("gives CI as the reason until it finishes, pointing to Not covered when that says more", () => {
+    const muted = (over: Partial<EvidenceItem> = {}) =>
+      page({}, { evidence: [evidence({ tone: "muted", summary: "No checks", ...over })] }).reasons;
+    expect(muted()).toEqual([{ kind: "ci", text: "CI: No checks" }]);
+    const running = muted({
+      summary: "1 running",
+      entries: [entry({ title: "lint: running", severity: "info" })],
+    });
+    expect(running).toEqual([
+      { kind: "ci", text: "CI: 1 check without a result", listedIn: "notCovered" },
+    ]);
+    // The summary says all passed when a check left only notices.
+    const notice = entry({ severity: "info", path: "a.ts", line: 1 });
+    expect(muted({ summary: "All 4 passed", entries: [notice] })).toEqual([
+      { kind: "ci", text: "CI left notices", listedIn: "notCovered" },
+    ]);
+    expect(page({}, { evidence: null }).reasons).toEqual([
+      { kind: "ci", text: "CI: no results for this commit" },
+    ]);
+  });
+
+  it("keeps CI apart from the findings, and what it left from what it hasn't finished", () => {
+    const pending = entry({ title: "lint: running", severity: "info" });
+    const reasons = (over: Partial<EvidenceItem>) =>
+      page({ bugs: check(finding("x")) }, { evidence: [evidence(over)] }).reasons.map((r) => [
+        r.text,
+        r.listedIn,
+      ]);
+    const warning = entry({ severity: "medium", path: "a.ts", line: 1 });
+    expect(reasons({ tone: "warn", summary: "1 running", entries: [warning, pending] })).toEqual([
+      ["1 finding to answer", "needsAnswer"],
+      ["CI left warnings", "needsAnswer"],
+      ["CI: 1 check without a result", "notCovered"],
+    ]);
+    expect(
+      reasons({
+        tone: "bad",
+        summary: "2 of 8 failing",
+        entries: [entry(), entry()],
+        hiddenEntries: 7,
+      }),
+    ).toEqual([
+      ["1 finding to answer", "needsAnswer"],
+      ["CI: 2 of 8 failing", "needsAnswer"],
+    ]);
+    const error = entry({ path: "a.ts", line: 1 });
+    expect(reasons({ tone: "bad", entries: [error] })[1]?.[0]).toBe("CI left errors");
+  });
+
+  it("doesn't give as a reason what is listed but doesn't hold the verdict", () => {
+    const low = { severity: "low" as const };
+    const shown = page(
+      {
+        security: check(finding("s", low)),
+        improvements: check(finding("i", { alsoIn: ["security"] })),
+        risk: risk({ concerns: [finding("r")] }),
+      },
+      {
+        evidence: [
+          evidence(),
+          evidence({
+            id: "code-scanning",
+            entries: [entry(low), entry({ title: "m", severity: "medium" })],
+          }),
+        ],
+      },
+    );
+    expect(shown.needsAnswer).toHaveLength(5);
+    expect(shown.verdict).toBe("ready");
+    expect(shown.reasons).toEqual([]);
+  });
+
+  it("counts a security bot's comments, not the note that more are hidden", () => {
+    const bots = evidence({
+      id: "security-bots",
+      entries: [entry({ severity: "low" })],
+      hiddenEntries: 3,
+    });
+    expect(page({}, { evidence: [evidence(), bots] }).reasons.map((r) => r.text)).toEqual([
+      "1 finding to answer",
+    ]);
+  });
+
+  it("names a mixed mutation result that missed no bug", () => {
+    const run = { ...mixed, summary: { ...mixed.summary, survived: 0 } } as MutationRun;
+    const [item] = page({}, { mutation: run }).needsAnswer;
+    expect(item?.badge).toBe("tests: mixed");
+    expect(item?.title).toBe("Too few deliberate bugs reached a test to call the tests strong");
+  });
+});
+
+describe("feedback targets", () => {
+  it("keeps the verdict's key while its reasons change, and records which verdict it was", () => {
+    const one = verdictTarget(page({ bugs: check(finding("x")) }), "summary");
+    const two = verdictTarget(page({ bugs: check(finding("x"), finding("y")) }), "summary");
+    expect(one.item).toEqual({
+      title: "Can't tell yet",
+      detail: "Why: 1 finding to answer. Needs a closer look for: 1 medium finding.",
+      rating: "unknown",
+    });
+    expect(two.item.detail).toContain("2 medium findings");
+    expect(two.item.title).toBe(one.item.title);
+    expect(verdictTarget(page(), "summary").item.title).toBe("Ready");
+  });
+
+  it("offers an impact score only the levels it isn't at", () => {
+    const target = impactTarget(risk(), impact(4, []));
+    expect(target.item.rating).toBe("4/5");
+    expect(target.ratings).toEqual(["low", "medium"]);
+  });
+
+  it("files a mutation result under its own run, once it has one for this commit", () => {
+    const done = {
+      id: "m1",
+      status: "succeeded",
+      isCurrentHead: true,
+      summary: { verdict: "weak", killed: 3, survived: 5, uncovered: 1, valid: 8 },
+    } as MutationRun;
+    const target = mutationTarget(done);
+    expect(target?.runId).toBe("m1");
+    expect(target?.item).toEqual({
+      title: "Mutation testing",
+      detail: "Of 8 mutants scored, 3 caught and 5 missed; 1 in code no test runs.",
+      rating: "weak",
+    });
+    expect(mutationTarget({ ...done, isCurrentHead: false })).toBeNull();
+    expect(mutationTarget({ ...done, status: "running" })).toBeNull();
   });
 });
 
@@ -448,7 +642,7 @@ describe("the list", () => {
       ["old", false],
       ["new", true],
     ]);
-    expect(shown.ranAt).toBe("Checks ran at abc1234, 1 check at an older commit");
+    expect(shown.ranAt).toBe("Checks ran at abc1234");
   });
 });
 
@@ -513,7 +707,8 @@ describe("what isn't covered", () => {
     });
     expect(none.verdict).toBe("unknown");
     expect(none.anyResult).toBe(false);
-    expect(none.ranAt).toBe("No check has run");
+    // The reasons count the checks not run.
+    expect(none.ranAt).toBe("");
     expect(none.notCovered.map((n) => n.text)).toEqual(["No check has run on this PR yet."]);
   });
 
@@ -645,6 +840,11 @@ describe("what isn't covered", () => {
       const p = page({ repoVerify });
       expect(p.verdict).toBe("unknown");
       expect(p.notCovered.map((g) => g.text)).toEqual([gap]);
+      expect(p.reasons).toContainEqual({
+        kind: "checks",
+        text: "2 repo commands without a result",
+        listedIn: "notCovered",
+      });
     }
     const both = page(
       { repoVerify: { status: "incomplete", findings: [], commands } },
@@ -671,6 +871,7 @@ describe("what isn't covered", () => {
       },
     });
     expect(failed.verdict).toBe("unknown");
+    expect(failed.reasons.map((r) => r.text)).toEqual(["Repo verification is incomplete"]);
     expect(failed.notCovered.map((g) => g.text)).toEqual([
       "Repo verification is incomplete. Not every command passed; see Checks and scores.",
     ]);

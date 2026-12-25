@@ -7,7 +7,7 @@
  * behind a suggestion in view (`reviewPage.ts`), so the reviewer can disagree.
  */
 
-import type { MutationRun } from "./mutation";
+import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
   CHECK_LABEL,
   type ChecklistItem,
@@ -16,6 +16,7 @@ import {
   DEFAULT_SECTIONS,
   type EvidenceItem,
   findingCommentBody,
+  type ReportSection,
   type Severity,
   VERIFICATION_CHECKS,
   type VerificationReport,
@@ -55,6 +56,10 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  */
 export const FOLLOW_UP_CHECKS: ReadonlySet<string> = new Set(["improvements"]);
 
+/** Whether a section's check has to run, whole, before the verdict can be ready. */
+export const isRequiredCheck = (section: ReportSection) =>
+  DEFAULT_SECTIONS.includes(section) && !FOLLOW_UP_CHECKS.has(section);
+
 function countFindings(report: VerificationReport, severity: Severity): number {
   const inChecks = VERIFICATION_CHECKS.filter((key) => !FOLLOW_UP_CHECKS.has(key)).flatMap(
     (key) => report[key]?.findings ?? [],
@@ -76,7 +81,8 @@ function ciReasons(
 }
 
 /**
- * The suggested decision. Changes are needed when CI fails, a scanner raised a
+ * The suggested decision. A reason added here is also counted by
+ * `verdictReasons` in `reviewPage.ts`, so the page can say it. Changes are needed when CI fails, a scanner raised a
  * high alert, a claim isn't met, or a check found something high. A closer
  * look is due for a risky change, an outlier, a partial claim, a medium
  * finding, a simpler approach, a security bot's comment, CI that hasn't
@@ -95,9 +101,7 @@ export function assessReview(
 ): Assessment {
   const blockers: string[] = [];
   const concerns: string[] = [];
-  const judged = items.filter(
-    (i) => DEFAULT_SECTIONS.includes(i.section) && !FOLLOW_UP_CHECKS.has(i.section),
-  );
+  const judged = items.filter((i) => isRequiredCheck(i.section));
   const notRun = judged.filter((i) => !i.result?.current).map((i) => i.label);
 
   ciReasons(evidence, blockers, concerns);
@@ -177,8 +181,7 @@ export function assessReview(
   }
 
   // Mutation testing runs the PR's code, so it is opt-in: not having run it isn't a gap.
-  const summary =
-    mutation?.isCurrentHead && mutation.status === "succeeded" ? mutation.summary : null;
+  const summary = currentMutationSummary(mutation);
   if (summary && (summary.verdict === "weak" || summary.verdict === "mixed")) {
     concerns.push(
       `Mutation testing: ${summary.verdict}, ${plural(summary.survived, "mutant", "mutants")} the tests missed`,

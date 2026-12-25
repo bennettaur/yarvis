@@ -283,7 +283,9 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   in a review workspace: what you accepted, rejected or rerated, your reasons,
   and what you posted or asked about. It weighs that above the comment
   matching. Sections whose items you keep rejecting, and ratings you keep
-  changing, become suggestions aimed at your reasons. The review comments
+  changing, become suggestions aimed at your reasons. Rejecting the suggested
+  verdict, the risk level, the impact score or a mutation testing result says
+  it was wrong, so it becomes a suggestion about what produced it, not noise. The review comments
   Yarvis drafted that you accepted, edited or dropped count too, on any PR. A PR with no
   verification report is skipped, and a week with fewer than three reports,
   no feedback and no decided drafts has too little to learn from.
