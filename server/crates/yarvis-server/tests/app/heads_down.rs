@@ -1081,6 +1081,7 @@ mod routes {
     use yarvis_llm::registry::default_provider_model;
     use yarvis_server::features::chat::service::create_session;
     use yarvis_server::features::heads_down::attention::ask_user;
+    use yarvis_server::features::heads_down::config::HeadsDownConfig;
     use yarvis_server::features::heads_down::control::PASS_LEASE_NAME;
     use yarvis_server::features::heads_down::service::start_pass;
     use yarvis_server::features::jobs::store::{DEFAULT_LEASE, claim_job};
@@ -1263,6 +1264,42 @@ mod routes {
         post(&api, "/start", Some(json!({ "stopAt": stop_at }))).await;
         seed_finished_pass(api.db(), 30).await;
         assert_eq!(get(&api, "").await["nextPassAt"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn looks_again_sooner_for_a_wake_up_but_never_under_the_shortest_sleep() {
+        let api = Api::new().await;
+        post(&api, "/start", Some(json!({}))).await;
+        seed_finished_pass(api.db(), 120).await;
+        let minutes_away = || async {
+            let next = get(&api, "").await["nextPassAt"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let next = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
+            (next.to_utc() - Utc::now()).num_seconds() as f64 / 60.0
+        };
+        assert!(minutes_away().await > 115.0);
+        let session = create_session(api.db(), None, false).await.unwrap();
+        let wake = |delay: i32| {
+            sqlx::query(
+                "INSERT INTO chat_scheduled_tasks (session_id, title, prompt, wakes_pass, due_at)
+                 VALUES ($1, 'Check the deploy', 'look', true, now() + $2 * interval '1 minute')",
+            )
+            .bind(session.id)
+            .bind(delay)
+            .execute(api.db())
+        };
+        // Due after the sleep ends, so it moves nothing.
+        wake(300).await.unwrap();
+        assert!((115.0..121.0).contains(&minutes_away().await));
+        wake(60).await.unwrap();
+        let next = minutes_away().await;
+        assert!((55.0..61.0).contains(&next), "{next}");
+        let shortest = HeadsDownConfig::default().min_sleep_minutes as f64;
+        wake(-5).await.unwrap();
+        let next = minutes_away().await;
+        assert!((shortest - 1.0..=shortest).contains(&next), "{next}");
     }
 
     #[tokio::test]

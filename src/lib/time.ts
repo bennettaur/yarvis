@@ -30,3 +30,10 @@ export function formatRelativeTime(iso: string | null | undefined): string {
   }
   return "";
 }
+
+/** A cadence the way the user writes it: 30m, 3h, 1d. */
+export function everyLabel(minutes: number): string {
+  if (minutes % (24 * 60) === 0) return `${minutes / (24 * 60)}d`;
+  if (minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}

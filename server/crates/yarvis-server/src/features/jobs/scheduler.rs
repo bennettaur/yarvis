@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use yarvis_db::Timestamp;
 use yarvis_llm::error::redact_secrets;
 
-use super::schedule::{JobSchedule, is_due};
+use super::schedule::{JobSchedule, is_due, next_due};
 use super::store::{
     DEFAULT_LEASE, FinishJob, FinishStatus, JobRunRow, anchor_job, claim_job, finish_job,
     get_job_run, list_job_runs, renew_lease,
@@ -515,6 +515,9 @@ pub struct JobStatus {
     pub last_error: Option<String>,
     pub running: bool,
     pub due: bool,
+    /// When it next comes due, or came due if that has passed. `None` when it
+    /// has never run, which makes it due.
+    pub next_run_at: Option<Timestamp>,
 }
 
 /// The jobs with their stored state, in one query.
@@ -540,6 +543,8 @@ pub async fn job_statuses(
                     .and_then(|r| r.lease_until)
                     .is_some_and(|until| until.0 > now),
                 due: is_due(&job.schedule, last_started_at.map(|t| t.0), &local_now),
+                next_run_at: next_due(&job.schedule, last_started_at.map(|t| t.0), &local_now)
+                    .map(Timestamp),
                 last_status: run.and_then(|r| r.last_status.clone()),
                 last_error: run.and_then(|r| r.last_error.clone()),
             }

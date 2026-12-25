@@ -45,7 +45,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: "memory", label: "Memory", icon: "memory" },
   { id: "calendar", label: "Calendar", icon: "calendar" },
   { id: "alarms", label: "Alarms", icon: "alarms" },
-  { id: "jobs", label: "Jobs", icon: "jobs" },
+  { id: "jobs", label: "Automations", icon: "jobs" },
   { id: "sessions", label: "Sessions", icon: "sessions" },
   { id: "heads-down", label: "Heads down", icon: "headsdown" },
   { id: "factory", label: "Factory", icon: "factory", noDigit: true },
