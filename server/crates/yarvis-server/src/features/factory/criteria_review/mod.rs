@@ -84,8 +84,9 @@ pub struct CriteriaReview {
     pub id: Uuid,
     pub run_id: Uuid,
     pub step_id: Uuid,
-    /// `criteria`, or `breakdown` for a review of the run's tickets. Its
-    /// `problems` and `evidence` are then numbered by ticket.
+    /// `criteria`, `breakdown` for a review of the run's tickets, whose
+    /// `problems` and `evidence` are numbered by ticket, or `integration` for
+    /// the final check, whose are numbered by its own `criteria`.
     pub subject: String,
     pub round: i32,
     pub agent_run_id: Option<Uuid>,
@@ -93,7 +94,8 @@ pub struct CriteriaReview {
     pub verdict: Option<String>,
     /// The checker's words.
     pub problems: Option<Json<Vec<Problem>>>,
-    /// The criteria it reviewed, or the tickets' titles.
+    /// The criteria it reviewed, or the tickets' titles. For the final check,
+    /// the criteria and then the planner's checks.
     pub criteria: Json<Vec<String>>,
     pub checkout_dirty: Option<bool>,
     pub error: Option<String>,

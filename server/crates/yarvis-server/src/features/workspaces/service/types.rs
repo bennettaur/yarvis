@@ -102,6 +102,9 @@ pub struct Repo {
     pub min_builder_isolation: Option<String>,
     /// Whether the repo builds and tests on Linux, which `container` needs.
     pub container_builds: bool,
+    /// Files and folders, from the repo's root, whose changes a person always
+    /// looks at before a factory PR ships.
+    pub protected_paths: Vec<String>,
     /// `KEY=op://…` and `KEY=value` lines, made into an env file on request;
     /// see `env_template.rs`. What a reference points to is never here.
     pub env_template: Option<String>,

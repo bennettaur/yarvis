@@ -13,6 +13,7 @@ use sqlx::types::Json;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
+use super::attention::settle_question_attention;
 use super::config::{HeadsDownConfig, start_of_local_day};
 use crate::features::chat::types::{CUT_SHORT_RESULT, ToolActivity};
 use crate::features::work_streams::service::OPEN_STREAM_STATUSES;
@@ -97,6 +98,8 @@ pub struct HeadsDownQuestion {
     pub action: Option<String>,
     pub tool_args: Option<Json<Value>>,
     pub args_hash: Option<String>,
+    /// The MCP tool's content hash when the approval was raised.
+    pub tool_hash: Option<String>,
     pub status: QuestionStatus,
     pub choice: Option<String>,
     pub answer: Option<String>,
@@ -521,6 +524,8 @@ pub struct QuestionInput {
     pub options: Vec<String>,
     pub action: Option<String>,
     pub tool_args: Option<Value>,
+    /// The content hash of the MCP tool the call is to.
+    pub tool_hash: Option<String>,
 }
 
 impl QuestionInput {
@@ -534,6 +539,7 @@ impl QuestionInput {
             options: Vec::new(),
             action: None,
             tool_args: None,
+            tool_hash: None,
         }
     }
 }
@@ -571,14 +577,30 @@ pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<He
         }
     };
     if let Some(existing) = existing {
-        return Ok(existing);
+        if input.tool_hash.is_none() || input.tool_hash == existing.tool_hash {
+            return Ok(existing);
+        }
+        // Its server has changed the tool since. A new question, so an answer
+        // to the one on the user's screen can't approve what they never saw.
+        if dismiss_question(db, existing.id).await? {
+            // The user didn't dismiss it, so no pass is told they did.
+            mark_replies_delivered(db, &[existing.id]).await?;
+        }
+        settle_question_attention(db, existing.id).await?;
+    }
+    // After the dismissal, so an answer that beat it is retired as well.
+    if let (QuestionKind::Approval, Some(action), Some(tool_hash)) =
+        (input.kind, &input.action, &input.tool_hash)
+    {
+        let args = input.tool_args.as_ref().unwrap_or(&Value::Null);
+        retire_outdated_approvals(db, action, tool_hash, args).await?;
     }
     let tool_args = (input.kind == QuestionKind::Approval)
         .then(|| Json(input.tool_args.clone().unwrap_or(Value::Null)));
     sqlx::query_as(
         "INSERT INTO heads_down_questions
-             (kind, question, stream_id, situation, options, action, tool_args, args_hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
+             (kind, question, stream_id, situation, options, action, tool_args, args_hash, tool_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *",
     )
     .bind(input.kind)
     .bind(&input.question)
@@ -588,6 +610,7 @@ pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<He
     .bind(&input.action)
     .bind(tool_args)
     .bind(args_hash)
+    .bind(&input.tool_hash)
     .fetch_one(db)
     .await
 }
@@ -882,10 +905,12 @@ pub async fn put_away_questions(db: &PgPool) -> sqlx::Result<Vec<Uuid>> {
 }
 
 /// Spends the user's approval for this exact call, if they gave one since
-/// `since` that hasn't been used. Returns whether the call may run.
+/// `since` that hasn't been used. One given for another definition of the tool
+/// doesn't count. Returns whether the call may run.
 pub async fn spend_approval(
     db: &PgPool,
     action: &str,
+    tool_hash: Option<&str>,
     args: &Value,
     since: DateTime<Utc>,
 ) -> sqlx::Result<bool> {
@@ -896,15 +921,42 @@ pub async fn spend_approval(
              SELECT id FROM heads_down_questions
              WHERE kind = 'approval' AND status = 'answered' AND choice = 'approve'
                AND action = $1 AND args_hash = $2 AND used_at IS NULL AND answered_at >= $3
+               AND tool_hash IS NOT DISTINCT FROM $4
              LIMIT 1 FOR UPDATE SKIP LOCKED)
          AND used_at IS NULL",
     )
     .bind(action)
     .bind(hash_args(args))
     .bind(since)
+    .bind(tool_hash)
     .execute(db)
     .await?;
     Ok(spent.rows_affected() > 0)
+}
+
+/// Dismisses unspent approvals of this call given for another definition of
+/// the tool. They can't be spent, and passes would be told to make the call
+/// for as long as they stayed. Marked delivered, so no pass is told the user
+/// dismissed them.
+pub async fn retire_outdated_approvals(
+    db: &PgPool,
+    action: &str,
+    tool_hash: &str,
+    args: &Value,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE heads_down_questions
+         SET status = 'dismissed', delivered_at = COALESCE(delivered_at, now())
+         WHERE kind = 'approval' AND status = 'answered' AND choice = 'approve'
+           AND action = $1 AND args_hash = $2 AND used_at IS NULL
+           AND tool_hash IS DISTINCT FROM $3",
+    )
+    .bind(action)
+    .bind(hash_args(args))
+    .bind(tool_hash)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Whether the user denied this exact call since `since`, so asking again
@@ -981,14 +1033,6 @@ pub async fn set_tool_unattended(db: &PgPool, id: &str, unattended: bool) -> sql
     .execute(db)
     .await?;
     Ok(done.rows_affected() > 0)
-}
-
-pub async fn is_tool_unattended(db: &PgPool, id: &str) -> sqlx::Result<bool> {
-    let row: Option<bool> = sqlx::query_scalar("SELECT unattended FROM agent_tools WHERE id = $1")
-        .bind(id)
-        .fetch_optional(db)
-        .await?;
-    Ok(row.unwrap_or(false))
 }
 
 /// Records a pass as started. The routines it is given are recorded now
@@ -1245,10 +1289,11 @@ pub async fn last_pass_notes(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<P
 /// When the user last did something here: started the run, sent a message,
 /// or answered.
 pub async fn last_user_activity_at(db: &PgPool, run: &HeadsDownRun) -> sqlx::Result<DateTime<Utc>> {
+    // Any status: the user was here to give an answer that was retired since.
     let latest: (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as(
         "SELECT (SELECT max(created_at) FROM heads_down_messages),
                 (SELECT max(answered_at) FROM heads_down_questions
-                 WHERE status = 'answered' AND answered_by IS DISTINCT FROM 'decision-model')",
+                 WHERE answered_by IS DISTINCT FROM 'decision-model')",
     )
     .fetch_one(db)
     .await?;

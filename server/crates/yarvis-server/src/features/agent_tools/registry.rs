@@ -66,6 +66,7 @@ pub fn descriptors_for(families: &[ToolFamily]) -> Vec<ToolDescriptor> {
                     name: spec.name.clone(),
                     description: spec.description.clone().unwrap_or_default(),
                     input_schema: None,
+                    annotations: None,
                     default_policy: Some(family.policy),
                 }
             })

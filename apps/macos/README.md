@@ -472,7 +472,7 @@ Native:
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
   - Repositories: repos (scripts, env template, issues, tracker,
-    playbooks, verification checks), the workspace agent with its harnesses and
+    protected paths, playbooks, verification checks), the workspace agent with its harnesses and
     their secrets, allowed slash commands, channel messaging, the
     terminal session limit, and disk space (free space per volume, the
     warning and pause thresholds, the shared Cargo build folder, and

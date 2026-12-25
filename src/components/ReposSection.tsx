@@ -50,6 +50,8 @@ interface Draft {
   /** "" means no floor. */
   minBuilderIsolation: "" | BuilderIsolation;
   containerBuilds: boolean;
+  /** One path per line. */
+  protectedPaths: string;
   envTemplate: string;
   envPath: string;
   /** As typed; "" keeps the file until archive. */
@@ -80,6 +82,7 @@ function blankDraft(): Draft {
     githubIdentity: "user",
     minBuilderIsolation: "",
     containerBuilds: false,
+    protectedPaths: "",
     envTemplate: "",
     envPath: "",
     envTtlMinutes: "",
@@ -105,6 +108,7 @@ function draftFromRepo(r: Repo): Draft {
     githubIdentity: r.githubIdentity ?? "user",
     minBuilderIsolation: r.minBuilderIsolation ?? "",
     containerBuilds: r.containerBuilds ?? false,
+    protectedPaths: (r.protectedPaths ?? []).join("\n"),
     envTemplate: r.envTemplate ?? "",
     envPath: r.envPath ?? "",
     envTtlMinutes: r.envTtlMinutes?.toString() ?? "",
@@ -236,6 +240,7 @@ export default function ReposSection() {
           githubIdentity: draft.githubIdentity,
           minBuilderIsolation: draft.minBuilderIsolation || null,
           containerBuilds: draft.containerBuilds,
+          protectedPaths: draft.protectedPaths.split("\n"),
         });
         if (signingChanged && !offFirst) {
           await setRequireSignedApproval(id, requireSignedApproval);
@@ -525,6 +530,22 @@ function DraftEditor({
               </span>
             </span>
           </label>
+        )}
+        {draft.id && (
+          <Labeled label="Protected paths">
+            <textarea
+              aria-label="Protected paths"
+              value={draft.protectedPaths}
+              rows={3}
+              placeholder={"src/billing\ndb/schema.sql"}
+              onChange={(e) => setDraft((d) => ({ ...d, protectedPaths: e.target.value }))}
+              className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 font-mono text-sm outline-none focus:border-zinc-500"
+            />
+            <span className="mt-1 block normal-case tracking-normal text-zinc-500">
+              One file or folder per line, from the repo's root. A factory PR that changes one
+              always waits for you, whatever its reviewer says.
+            </span>
+          </Labeled>
         )}
         {draft.trackerProvider === "azure-boards" && (
           <>

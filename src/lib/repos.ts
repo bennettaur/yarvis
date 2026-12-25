@@ -19,6 +19,11 @@ export const PLAYBOOK_FIELDS = [
     hint: "Tools to use here and what each is for: CLIs, internal dashboards, MCP servers by name.",
   },
   {
+    key: "testEnvironment",
+    label: "Test environment",
+    hint: "What to test a change against and how: a URL, how to get a test user, how to seed data. Factory builders try each acceptance criterion there before they report done.",
+  },
+  {
     key: "containerSetup",
     label: "Container setup",
     hint: "A shell script run as root, with the network on, when this repo's container image is built: system packages, toolchain versions, services its tests need. Package install scripts run only if this script runs them. Don't put secrets here: what it installs stays in an image every builder for this repo runs.",
@@ -106,6 +111,8 @@ export interface Repo {
   minBuilderIsolation: BuilderIsolation | null;
   /** Whether the repo builds and tests on Linux, which container builds need. */
   containerBuilds: boolean;
+  /** Files and folders whose changes a person always looks at before a factory PR ships. */
+  protectedPaths: string[];
   /** `KEY=op://vault/item/field` and `KEY=value` lines, made into an env file on request; null for none. */
   envTemplate: string | null;
   /** Where the filled file goes in a worktree; null for `.env`. */
@@ -151,6 +158,7 @@ export interface UpdateRepoInput {
   githubIdentity?: GithubIdentity;
   minBuilderIsolation?: BuilderIsolation | null;
   containerBuilds?: boolean;
+  protectedPaths?: string[];
   envTemplate?: string | null;
   envPath?: string | null;
   envTtlMinutes?: number | null;

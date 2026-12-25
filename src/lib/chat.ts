@@ -147,6 +147,8 @@ export interface ChatEvent {
   id?: string;
   /** `tool_approval_request`: the tool's registry id, for a standing "always allow". */
   toolId?: string;
+  /** `tool_approval_request`: the MCP tool's content hash when the call was made. */
+  contentHash?: string;
   /** `tool_approval_request` and `tool_call`: the tool, its server, its arguments. */
   name?: string;
   server?: string;
@@ -163,6 +165,8 @@ export interface PendingApproval {
   id: string;
   /** The tool's registry id (`mcp:<serverId>:<tool>`), for "always allow". */
   toolId?: string;
+  /** The MCP tool's content hash, so nothing is saved for a definition not shown here. */
+  contentHash?: string;
   name: string;
   server: string;
   args: unknown;

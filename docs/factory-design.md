@@ -508,6 +508,14 @@ The builder's harness comes from the line.
   Its evidence is the checker's own claim, recorded by code. It is not proof,
   and it's labelled that way where gates use it.
 
+  **Not built.** A second unattended session that needs a browser, a deployed
+  copy of the change and test accounts has too many ways to fail that say
+  nothing about the change, and each would stop a run. Instead the builder gets
+  the **Test environment** playbook, tries the change there, and reports what
+  it did and saw for each criterion. Heads-down still runs **Test in staging**
+  before a PR merges, on a repo with that playbook. The other mentions of an
+  environment checker below describe the part that isn't built.
+
 ### How a session reports back
 
 Today an instruction to a session is confirmed as delivered, never as done. The
@@ -592,9 +600,9 @@ New keys:
 | `buildAndTest` | How to build, lint and run tests locally, beyond the setup script. Which commands are slow or flaky. |
 | `testEnvironment` | What to test against and how. For example: "Use Playwright against https://staging.example.com. Create a test user with the `test-users` MCP tool. Seed data with `bin/seed`." |
 | `tooling` | Tools and what each is for: CLIs, internal dashboards, and MCP servers by name. MCP servers named here are the ones factory sessions may get (see [Credentials and tools per role](#credentials-and-tools-per-role)). |
-| `deployStaging`, `deployProduction` | An optional split of `deploy` when the two differ. |
 
-Each key is plain text, up to 4000 characters, as today.
+Each key is plain text, up to 4000 characters, as today. `deploy` stays one key:
+a repo whose staging and production deploys differ says so in it.
 
 ### Repo gates
 
@@ -617,7 +625,9 @@ stream's merge stage checks them instead of only judging `reviewBeforeMerge`.
 ### Protected paths
 
 A repo also lists **protected paths**. A PR touching one never merges without
-you, whatever the line says. The engine enforces this at the ship stream's merge stage. See
+you, whatever the line says. The engine checks the files a PR touches when its
+review ends, and a protected one sends the PR to you whatever the verdict. A
+path is a file or folder from the repo's root, with no wildcards. See
 [Safety](#safety) for the yarvis repo's list.
 
 ### Portability
@@ -851,6 +861,15 @@ How PRs link to tickets: on GitHub, PR bodies get `Closes #N`, or
 goes in the branch name and PR title. On Azure Boards, the work item gets an
 artifact link to the PR. That needs new client work (see
 [What we reuse, change and add](#what-we-reuse-change-and-add)).
+
+As built (`factory/tracker.rs`), a job of its own files the tickets once planning is
+done, on a line whose `tracker` is set. A repo's own `repos.tracker` isn't
+used. On GitHub each is an issue in its own repo that says "Part of #N", not a
+sub-issue. The builder never sees the item: the job comments the PR's link
+on a GitHub issue, or adds it to a work item as a hyperlink, and closes the
+item itself once the PR merges. That works whether or not the item was filed
+before the builder started. Each ticket is filed at most once, since a create
+whose reply was lost may have worked.
 
 How tickets get filed is a line setting rather than a playbook, because the
 engine does it in code, not an agent. Text conventions such as title format or
@@ -1866,16 +1885,26 @@ Settled with you on 2026-12-15:
 Every factory PR on the yarvis repo needs your approval, so protected paths
 don't block merges there. They raise the PR's risk in your approval request, so
 you know to read it closely. The list lives in `repos.protected_paths` like any
-repo's, and should include:
+repo's, one path per line:
 
-- the factory engine and its embedded skills (`features/factory/**`, once they
-  exist);
-- `harness.rs`, `src/pty/guards.rs`, `src/pty/env.rs`, `session_tokens.rs`,
-  `ssh_agent.rs`, `secret_store/`;
-- `heads_down/policy.rs`, `heads_down/auto_approve.rs`;
-- `workspaces/sandbox_paths.rs`, `features/channel/`;
-- the agent policy module, `yarvis-agent-cli`'s `args.rs`;
-- `review_workspaces/verification/`, `.github/workflows/`, `AGENTS.md`.
+```
+server/crates/yarvis-server/src/features/factory
+server/crates/yarvis-server/src/features/channel
+server/crates/yarvis-server/src/features/heads_down/policy.rs
+server/crates/yarvis-server/src/features/heads_down/auto_approve.rs
+server/crates/yarvis-server/src/features/workspaces/sandbox_paths.rs
+server/crates/yarvis-server/src/features/review_workspaces/verification
+server/crates/yarvis-server/src/features/review_workspaces/verification.rs
+server/crates/yarvis-server/src/pty
+server/crates/yarvis-server/src/secret_store
+server/crates/yarvis-server/src/harness.rs
+server/crates/yarvis-server/src/agent_policy.rs
+server/crates/yarvis-server/src/session_tokens.rs
+server/crates/yarvis-server/src/ssh_agent.rs
+server/crates/yarvis-agent-cli/src/args.rs
+.github/workflows
+AGENTS.md
+```
 
 ### Credentials and tools per role
 
@@ -1928,9 +1957,9 @@ New tables in the `public` schema:
 - `factory_runs`: `id, line_id, stream_id, title, description, source_kind,
   stage, status (active, done, abandoned, failed), paused_at, config jsonb (the
   line as it was at admission), state jsonb, repo_ids, planning_workspace_id,
-  created_at, updated_at`. As built, `stage` covers only the planning
-  (`refine`, `criteria_review`, `gate_a`, `breakdown`, `breakdown_review`,
-  `gate_b`), `breakdown` holds the split last proposed, and `status` is `queued`,
+  created_at, updated_at`. As built, `stage` covers the planning and
+  what follows the builds (`refine`, `criteria_review`, `gate_a`, `breakdown`, `breakdown_review`,
+  `gate_b`, `integration`, `gate_c`), `breakdown` holds the split last proposed, and `status` is `queued`,
   `building`, `pr_open` or how the run ended. `repo_id` is the repo the source
   ticket lives in, or the plan's first. Everything about one PR, its criteria
   included, is on a ticket. The run's `status` follows its tickets: `building`
@@ -1960,8 +1989,9 @@ New tables in the `public` schema:
   is written with it in the same transaction. Building a failed or closed
   ticket again adds a row at the next `position` and sets `replaced_at` on the
   old one. The ticket at position 0 names its container, quarantine repo and
-  refs by the run's id, and any other by its own. `tracker_ref` comes with
-  tracker tickets.
+  refs by the run's id, and any other by its own. Its tracker item is
+  in `tracker_kind`, `tracker_number` and `tracker_url`, and what was done to it
+  in `tracker_tried_at`, `tracker_linked_at` and `tracker_closed_at`.
 - `factory_checks`: `run_id, ticket_id, key, kind, description, plan`.
 - `factory_steps`: `run_id, ticket_id, role, round, harness, workspace_id,
   session_key, agent_run_id, status, outcome, summary, output jsonb,
@@ -2057,8 +2087,7 @@ requests mid-run and bug triage. The last two are in phase 4.
 
 **Change:**
 
-- **Ship streams:** let the engine open one (today only you can). Check repo
-  gates and protected paths at merge. Add an Azure DevOps merge check, which is
+- **Ship streams:** let the engine open one (today only you can). Add an Azure DevOps merge check, which is
   GitHub-only today.
 - **Work streams:** a `factory` kind whose status only the engine writes.
 - **Repo settings:** the new playbook keys, repo gates and protected paths.

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import type { Repo, UpdateRepoInput } from "../lib/repos";
-import { mountForInteraction, waitFor } from "../test/render";
+import { mountForInteraction, typeInto, waitFor } from "../test/render";
 import { resetReposApi, stubReposApi } from "../test/reposApi";
 import { stubServerRoutes } from "../test/serverRoutes";
 import ReposSection from "./ReposSection";
@@ -211,6 +211,21 @@ describe("ReposSection signed approvals", () => {
     button(host, "Save")?.click();
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
     expect(order).toEqual(["identity: app"]);
+  });
+});
+
+describe("ReposSection protected paths", () => {
+  it("shows the saved paths and saves one per line", async () => {
+    listed = { ...REPO, protectedPaths: ["src/billing", "db/schema.sql"] };
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    const field = () => host.querySelector<HTMLTextAreaElement>("[aria-label='Protected paths']");
+    await waitFor(() => field()?.value === "src/billing\ndb/schema.sql", "the saved paths");
+    typeInto(field() as HTMLTextAreaElement, "src/billing\ninfra");
+    await waitFor(() => field()?.value.endsWith("infra") ?? false, "the edit");
+    button(host, "Save")?.click();
+    await waitFor(() => updates.length === 1, "the save");
+    expect(updates[0]?.input.protectedPaths).toEqual(["src/billing", "infra"]);
   });
 });
 

@@ -1,18 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type DisplayError, formatError } from "../lib/errors";
 import {
+  effectiveRisk,
   listAgentTools,
   listMcpServers,
   type McpServer,
   type RegistryTool,
+  runsByRating,
+  setServerTrust,
   setToolSettings,
   setToolsConsent,
+  setToolsRisk,
+  TOOL_RISKS,
   type ToolApproval,
   type ToolConsent,
+  type ToolConsentOutcome,
   type ToolPolicy,
+  type ToolRisk,
 } from "../lib/mcp";
 import ErrorNotice from "./ErrorNotice";
+import RiskControl from "./RiskControl";
 import ServerText from "./ServerText";
+import ServerTrust from "./ServerTrust";
 import ToolConsentResetNotice, { ToolArguments } from "./ToolConsentResetNotice";
 
 const POLICY_HINTS: Record<ToolPolicy, string> = {
@@ -26,10 +35,22 @@ const CHAT_HINTS: Record<ToolApproval, string> = {
   auto: "Chat runs it without asking, on turns you typed rather than spoke.",
 };
 
-const headsDownHint = (allowed: boolean) =>
-  allowed
-    ? "Heads-down mode calls it without asking, except for calls that always need you, such as a merge outside working hours."
-    : "Heads-down mode asks you before every call to this tool.";
+const RATING_HINT =
+  "Runs without asking whatever is set here, because you confirmed it only reads and you trust its server. Change its risk to have it ask.";
+
+const chatHint = (approval: ToolApproval, byRating: boolean) =>
+  byRating && approval === "ask" ? RATING_HINT : CHAT_HINTS[approval];
+
+function headsDownHint(allowed: boolean, risk: ToolRisk | null, byRating: boolean): string {
+  if (byRating && !allowed) return RATING_HINT;
+  if (risk === "high") {
+    return "Heads-down mode always asks before a high-risk tool, even when it is allowed here.";
+  }
+  if (allowed) {
+    return "Heads-down mode calls it without asking, except for calls that always need you, such as a merge outside working hours.";
+  }
+  return "Heads-down mode asks you before every call to this tool.";
+}
 
 const BUTTON =
   "rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50";
@@ -44,12 +65,47 @@ const BULK_ACTIONS: { label: string; consent: ToolConsent }[] = [
   { label: "Ask everywhere", consent: { chat: "ask", headsDown: false } },
 ];
 
+type RiskFilter = "" | ToolRisk | "unconfirmed";
+
+const RISK_FILTERS: { value: RiskFilter; label: string }[] = [
+  { value: "", label: "Any risk" },
+  ...TOOL_RISKS,
+  { value: "unconfirmed", label: "Not confirmed" },
+];
+
+const matchesRisk = (tool: RegistryTool, filter: RiskFilter) =>
+  filter === "" ||
+  (filter === "unconfirmed"
+    ? tool.suggestedRisk !== null && tool.confirmedRisk === null
+    : effectiveRisk(tool) === filter);
+
+const isUnconfirmed = (tool: RegistryTool) => matchesRisk(tool, "unconfirmed");
+
+/** One request, and the tools it was about. */
+interface ToolChange {
+  tools: RegistryTool[];
+  save: (tools: RegistryTool[]) => Promise<ToolConsentOutcome>;
+}
+
+/** Rates each tool as `risk`, or as suggested when left out. */
+const rate = (tools: RegistryTool[], risk?: ToolRisk): ToolChange => ({
+  tools,
+  save: (wanted) =>
+    setToolsRisk(
+      wanted.flatMap((t) => {
+        const rating = risk ?? t.suggestedRisk;
+        return rating ? [{ ...t, risk: rating }] : [];
+      }),
+    ),
+});
+
 /**
  * The unified Tool Manager: lists every tool the agent can use — built-in and
  * MCP-sourced — grouped by source, and lets the user set each tool's policy
  * (always mounted, available via search, or disabled) and, for MCP tools,
  * whether chat and heads-down mode ask before calling it, one tool at a time or
- * for the ticked ones together. Changes take effect on the next chat turn; no
+ * for the ticked ones together. An MCP tool also has a risk rating and its server
+ * a trust switch, which decide when it may run without either. Changes take effect on the next chat turn; no
  * restart needed. Each group starts collapsed so a server with dozens of tools
  * doesn't turn the tab into a long scroll.
  *
@@ -63,6 +119,7 @@ export default function ToolManagerSection() {
   const [error, setError] = useState<DisplayError | null>(null);
   const [search, setSearch] = useState("");
   const [serverFilter, setServerFilter] = useState("");
+  const [riskFilter, setRiskFilter] = useState<RiskFilter>("");
   // The hash each tool had when it was ticked, so one that changes under the
   // selection drops out of it.
   const [ticked, setTicked] = useState<ReadonlyMap<string, string>>(new Map());
@@ -96,16 +153,16 @@ export default function ToolManagerSection() {
     }
   }, []);
 
-  /** Saves consent changes and reloads the list. Returns whether all were saved. */
-  const saveConsent = useCallback(
-    async (changes: { tools: RegistryTool[]; consent: ToolConsent }[]) => {
+  /** Saves changes and reloads the list. Returns whether all were saved. */
+  const save = useCallback(
+    async (changes: ToolChange[]) => {
       setBusy(true);
       setSkipped([]);
       const names = new Set<string>();
       let failure: DisplayError | null = null;
       try {
-        for (const { tools: wanted, consent } of changes) {
-          const { changed, missing } = await setToolsConsent(wanted, consent);
+        for (const { tools: wanted, save: send } of changes) {
+          const { changed, missing } = await send(wanted);
           const skippedIds = new Set([...changed, ...missing]);
           for (const t of wanted) if (skippedIds.has(t.id)) names.add(t.name);
         }
@@ -122,12 +179,34 @@ export default function ToolManagerSection() {
     [refresh],
   );
 
+  const saveConsent = (changes: { tools: RegistryTool[]; consent: ToolConsent }[]) =>
+    save(
+      changes.map(({ tools: wanted, consent }) => ({
+        tools: wanted,
+        save: (which) => setToolsConsent(which, consent),
+      })),
+    );
+
+  const trustServer = async (server: McpServer, trusted: boolean) => {
+    setBusy(true);
+    let failure: DisplayError | null = null;
+    try {
+      await setServerTrust(server, trusted);
+    } catch (e) {
+      failure = formatError(e);
+    }
+    await refresh();
+    if (failure) setError(failure);
+    setBusy(false);
+  };
+
   const groups = useMemo(() => {
-    const serverName = new Map(servers.map((s) => [s.id, s.name]));
+    const serverById = new Map(servers.map((s) => [s.id, s]));
     const wanted = search.trim().toLowerCase();
     const shown = tools.filter(
       (t) =>
         (!serverFilter || t.serverId === serverFilter) &&
+        matchesRisk(t, riskFilter) &&
         (!wanted || `${t.name}\n${t.description}`.toLowerCase().includes(wanted)),
     );
     const builtins = shown.filter((t) => t.source === "builtin");
@@ -140,13 +219,14 @@ export default function ToolManagerSection() {
     }
     const mcpGroups = [...byServer.entries()].map(([id, list]) => ({
       id,
-      title: serverName.get(id) ?? "Unknown server",
+      title: serverById.get(id)?.name ?? "Unknown server",
+      server: serverById.get(id),
       tools: list,
     }));
     return { builtins, mcpGroups };
-  }, [tools, servers, search, serverFilter]);
+  }, [tools, servers, search, serverFilter, riskFilter]);
 
-  const filtering = search.trim() !== "" || serverFilter !== "";
+  const filtering = search.trim() !== "" || serverFilter !== "" || riskFilter !== "";
   const isTicked = (t: RegistryTool) => ticked.get(t.id) === t.contentHash;
   // Only what the filter shows: a ticked tool it hides isn't acted on.
   const picked = groups.mcpGroups.flatMap((g) => g.tools).filter(isTicked);
@@ -159,9 +239,10 @@ export default function ToolManagerSection() {
       }
       return next;
     });
-  const applyToPicked = async (consent: ToolConsent) => {
-    if (await saveConsent([{ tools: picked, consent }])) tick(picked, false);
+  const applyToPicked = async (saved: Promise<boolean>) => {
+    if (await saved) tick(picked, false);
   };
+  const unconfirmed = picked.filter(isUnconfirmed);
 
   return (
     <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
@@ -172,14 +253,17 @@ export default function ToolManagerSection() {
         Control how each tool is exposed to the agent. <strong>Always</strong> keeps it in context;{" "}
         <strong>Search</strong> makes it discoverable on demand; <strong>Disabled</strong> hides it.
         An MCP tool asks before every call unless you allow it, in chat and in heads-down mode
-        separately. Tick tools to change several at once.
+        separately. A tool you confirmed as <strong>Read</strong> on a server you trust runs without
+        asking in both. A <strong>High risk</strong> tool always asks in heads-down mode. Tick tools
+        to change several at once.
       </p>
 
       {error && <ErrorNotice error={error} onDismiss={() => setError(null)} className="mb-3" />}
 
       {skipped.length > 0 && (
         <p role="status" className="mb-3 break-words text-xs text-amber-300">
-          Not changed, because the server changed or removed them since this list was read:{" "}
+          Not changed, because they or their suggested risk changed, or the server removed them,
+          since this list was read:{" "}
           {skipped.map((name, i) => (
             <span key={name}>
               {i > 0 && ", "}
@@ -222,6 +306,18 @@ export default function ToolManagerSection() {
               </option>
             ))}
           </select>
+          <select
+            value={riskFilter}
+            onChange={(e) => setRiskFilter(e.target.value as RiskFilter)}
+            aria-label="Risk"
+            className={FIELD}
+          >
+            {RISK_FILTERS.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
         </div>
       )}
 
@@ -235,14 +331,40 @@ export default function ToolManagerSection() {
               key={label}
               type="button"
               disabled={busy}
-              onClick={() => void applyToPicked(consent)}
+              onClick={() => void applyToPicked(saveConsent([{ tools: picked, consent }]))}
               className={BUTTON}
             >
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            disabled={busy || unconfirmed.length === 0}
+            onClick={() => void applyToPicked(save([rate(unconfirmed)]))}
+            title="Confirms the suggested rating of each ticked tool you haven't rated yet."
+            className={BUTTON}
+          >
+            Confirm suggested ratings
+          </button>
+          <select
+            value=""
+            disabled={busy}
+            aria-label="Rate the ticked tools as"
+            onChange={(e) => void applyToPicked(save([rate(picked, e.target.value as ToolRisk)]))}
+            className={FIELD}
+          >
+            <option value="" disabled>
+              Rate as…
+            </option>
+            {TOOL_RISKS.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
           <p className="w-full text-xs text-zinc-500">
-            Heads-down calls already waiting for you still need their own answer.
+            Heads-down calls already waiting for you still need their own answer. Heads-down mode
+            always asks before a high-risk tool, even when you allow it there.
           </p>
         </fieldset>
       )}
@@ -269,6 +391,9 @@ export default function ToolManagerSection() {
                 isTicked,
                 onTick: tick,
                 onSet: (t, consent) => void saveConsent([{ tools: [t], consent }]),
+                onRate: (t, risk) => void save([rate([t], risk)]),
+                server: g.server,
+                onTrust: (server, trusted) => void trustServer(server, trusted),
               }}
             />
           ))}
@@ -299,6 +424,9 @@ function ToolGroup({
     isTicked: (tool: RegistryTool) => boolean;
     onTick: (tools: RegistryTool[], on: boolean) => void;
     onSet: (tool: RegistryTool, consent: ToolConsent) => void;
+    onRate: (tool: RegistryTool, risk: ToolRisk) => void;
+    server: McpServer | undefined;
+    onTrust: (server: McpServer, trusted: boolean) => void;
   };
 }) {
   const [expanded, setExpanded] = useState(open);
@@ -307,6 +435,8 @@ function ToolGroup({
   // Shown in the header so a collapsed group still says which tools skip the prompt.
   const inChat = consentControls ? tools.filter((t) => t.approval === "auto").length : 0;
   const inHeadsDown = consentControls ? tools.filter((t) => t.headsDown).length : 0;
+  const server = consentControls?.server;
+  const byRating = tools.filter((t) => runsByRating(t, server)).length;
   const allTicked = consentControls !== undefined && tools.every(consentControls.isTicked);
   return (
     <details className="group" open={expanded} onToggle={(e) => setExpanded(e.currentTarget.open)}>
@@ -329,7 +459,21 @@ function ToolGroup({
             · {inHeadsDown} allowed in heads-down
           </span>
         )}
+        {byRating > 0 && (
+          <span className="font-normal normal-case text-amber-500">
+            · {byRating} run as confirmed read
+          </span>
+        )}
       </summary>
+      {expanded && consentControls && server && (
+        <div className="mb-2 px-3">
+          <ServerTrust
+            server={server}
+            disabled={consentControls.busy}
+            onSet={(trusted) => consentControls.onTrust(server, trusted)}
+          />
+        </div>
+      )}
       {expanded && consentControls && (
         <label className="mb-2 flex items-center gap-2 px-3 text-xs text-zinc-400">
           <input
@@ -372,6 +516,18 @@ function ToolGroup({
                   </div>
                 )}
                 {ticked && <ToolArguments tool={t} />}
+                {consentControls && (
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <RiskControl
+                      tool={t}
+                      disabled={consentControls.busy}
+                      onSet={(risk) => consentControls.onRate(t, risk)}
+                    />
+                    {runsByRating(t, server) && (
+                      <span className="text-xs text-amber-500">Runs without asking</span>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
                 {consentControls && (
@@ -380,7 +536,7 @@ function ToolGroup({
                       value={t.approval}
                       disabled={consentControls.busy}
                       aria-label={`Chat approval for ${t.name}`}
-                      title={CHAT_HINTS[t.approval]}
+                      title={chatHint(t.approval, runsByRating(t, server))}
                       onChange={(e) =>
                         consentControls.onSet(t, { chat: e.target.value as ToolApproval })
                       }
@@ -393,7 +549,7 @@ function ToolGroup({
                       value={t.headsDown ? "allowed" : "ask"}
                       disabled={consentControls.busy}
                       aria-label={`Heads-down approval for ${t.name}`}
-                      title={headsDownHint(t.headsDown)}
+                      title={headsDownHint(t.headsDown, effectiveRisk(t), runsByRating(t, server))}
                       onChange={(e) =>
                         consentControls.onSet(t, { headsDown: e.target.value === "allowed" })
                       }

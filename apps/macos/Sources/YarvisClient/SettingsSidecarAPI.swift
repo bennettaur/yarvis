@@ -417,6 +417,8 @@ public struct RepoInput: Sendable, Equatable {
     public var playbooks: [String: String]
     /// Nil keeps Yarvis's default checks.
     public var verificationChecks: [String]?
+    /// Nil when adding a repo, since only a saved one has the field.
+    public var protectedPaths: [String]?
     public var envTemplate: String?
     public var envPath: String?
     public var envTtlMinutes: Int?
@@ -435,6 +437,7 @@ public struct RepoInput: Sendable, Equatable {
             "envTtlMinutes": envTtlMinutes.map { .number(Double($0)) } ?? .null,
         ]
         if let name { o["name"] = .string(name) }
+        if let protectedPaths { o["protectedPaths"] = .array(protectedPaths.map(JSONValue.string)) }
         return .object(o)
     }
 }

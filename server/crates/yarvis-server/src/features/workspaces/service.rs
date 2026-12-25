@@ -36,7 +36,8 @@ pub use remote::{
 pub use repos::{
     CreateRepoInput, EnvSettings, REQUIRES_SIGNED_APPROVAL, UpdateRepoInput, create_repo,
     delete_repo, find_registered_repo, get_repo, list_repo_branches, list_repos,
-    repo_requires_signed_approval, set_require_signed_approval, update_repo,
+    normalize_protected_paths, repo_requires_signed_approval, set_require_signed_approval,
+    update_repo,
 };
 pub use sync::{
     RepoActionResult, RepoSyncOutcome, SyncMerge, SyncWorkspaceOptions, WorkspaceRepoSync,

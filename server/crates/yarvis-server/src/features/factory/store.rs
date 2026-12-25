@@ -21,8 +21,8 @@ use super::steps::{
     start_step, steps_for_runs,
 };
 use crate::factory_lines::{
-    FactoryLine, InFlight, InFlightMode, MAX_FACTORY_IN_FLIGHT, MAX_LINE_IN_FLIGHT,
-    WARN_MAX_IN_FLIGHT,
+    CriteriaReviewMode, FactoryLine, GateMode, InFlight, InFlightMode, MAX_FACTORY_IN_FLIGHT,
+    MAX_LINE_IN_FLIGHT, WARN_MAX_IN_FLIGHT,
 };
 use crate::features::attention::raise::resolve_raised_attention;
 use crate::features::attention::service::AttentionSource;
@@ -70,13 +70,15 @@ pub struct FactoryRun {
     /// (the PR closed unmerged and the user accepted it) or `handed_off` (the
     /// user took the PR over). `failed` and `cancelled` can come from
     /// `queued`, `building` or `pr_open`. Past gate A it follows its tickets'
-    /// ([`FactoryTicket::status`]): in progress while any is, and ended once
-    /// all have. They change in one transaction.
+    /// ([`FactoryTicket::status`]): in progress while any is. Once all have
+    /// ended the run has too, unless several merged: then the final check and
+    /// gate C come first. They change in one transaction.
     pub status: String,
     /// Where a building run is: `refine`, `criteria_review`, `gate_a`,
     /// `breakdown`, `breakdown_review`, `gate_b`, `build_queued`, `build` or
-    /// `pr_review` ([`Stage`]). Null outside `building`. The run stores those up to `gate_b`; the rest are its ticket's
-    /// status.
+    /// `pr_review`, `integration` or `gate_c` ([`Stage`]). Null outside
+    /// `building`. `build_queued` to `pr_review` are its ticket's status; the
+    /// run stores the rest.
     #[sqlx(rename = "current_stage")]
     pub stage: Option<String>,
     /// Where the planner reads the repo. It makes no PRs.
@@ -276,6 +278,9 @@ pub struct TicketSummary {
     pub workspace_id: Option<Uuid>,
     pub pr_number: Option<i32>,
     pub pr_url: Option<String>,
+    /// The issue or work item it is filed as in its line's tracker.
+    #[serde(default)]
+    pub tracker_url: Option<String>,
     pub ship_stage: Option<String>,
     /// [`FactoryTicket::builder_isolation`].
     pub builder_isolation: Option<String>,
@@ -421,6 +426,11 @@ impl FactoryRun {
         self.ticket.title.as_deref().unwrap_or(&self.source_title)
     }
 
+    /// Whether this ticket fixes what the final check found.
+    pub fn is_fix(&self) -> bool {
+        self.ticket.title.as_deref() == Some(FIX_TITLE)
+    }
+
     /// Whether the source's work is split over several tickets, so none of
     /// their PRs finishes it alone.
     pub fn is_split(&self) -> bool {
@@ -492,6 +502,14 @@ impl FactoryRun {
 
     /// This ticket as a PR reviewer's prompt names it.
     pub fn ticket_name(&self) -> String {
+        if self.is_fix() {
+            return format!(
+                "a follow-up in {}/{} to the work below. The rest of that work has merged, and \
+                 this is only the part its criteria name: fixing what a check of the merged code \
+                 found",
+                self.ticket.repo_owner, self.ticket.repo_name
+            );
+        }
         if let Some(number) = self.ticket.number.filter(|_| self.is_split()) {
             return format!(
                 "ticket {number} of the {count} a planner split the work below into. This is only \
@@ -539,6 +557,7 @@ impl TicketSummary {
             workspace_id: None,
             pr_number: None,
             pr_url: None,
+            tracker_url: None,
             ship_stage: None,
             builder_isolation: None,
             github_identity: None,
@@ -632,6 +651,9 @@ impl FactoryRun {
     }
 }
 
+/// The title of a ticket for what the final check found.
+pub const FIX_TITLE: &str = "Fix what the final check found";
+
 /// Where a building run is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -654,6 +676,10 @@ pub enum Stage {
     Build,
     /// The PR reviewer reviews the PR against the criteria.
     PrReview,
+    /// Every ticket has merged, and a checker reads the result.
+    Integration,
+    /// The finished run waits for the user to sign it off.
+    GateC,
 }
 
 impl Stage {
@@ -668,6 +694,8 @@ impl Stage {
             "build_queued" => Some(Self::BuildQueued),
             "build" => Some(Self::Build),
             "pr_review" => Some(Self::PrReview),
+            "integration" => Some(Self::Integration),
+            "gate_c" => Some(Self::GateC),
             _ => None,
         }
     }
@@ -683,7 +711,15 @@ impl Stage {
             Self::BuildQueued => "build_queued",
             Self::Build => "build",
             Self::PrReview => "pr_review",
+            Self::Integration => "integration",
+            Self::GateC => "gate_c",
         }
+    }
+
+    /// Whether the run has nothing left to build, so it doesn't count toward
+    /// its line's limit ([`claim_next`]).
+    pub fn after_builds(self) -> bool {
+        matches!(self, Self::Integration | Self::GateC)
     }
 
     /// Whether the stage is the ticket's status rather than the run's own
@@ -727,6 +763,7 @@ macro_rules! select_run {
                                 'criteria', COALESCE(a.criteria, '[]'::jsonb),
                                 'workspaceId', a.workspace_id,
                                 'prNumber', a.pr_number, 'prUrl', a.pr_url,
+                                'trackerUrl', a.tracker_url,
                                 'shipStage', a.ship_stage,
                                 'builderIsolation', a.builder_isolation,
                                 'githubIdentity', a.github_identity,
@@ -1155,7 +1192,11 @@ pub async fn claim_next(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Opti
     lock_claims(&mut tx).await?;
     // Keyed by line id; `None` counts runs queued before lines existed.
     let building: HashMap<Option<String>, i64> = sqlx::query_as::<_, (Option<String>, i64)>(
-        "SELECT line_id, COUNT(*) FROM factory_runs WHERE status = 'building' GROUP BY line_id",
+        // One whose tickets have all merged builds nothing, and can wait at gate C
+        // for days.
+        "SELECT line_id, COUNT(*) FROM factory_runs
+         WHERE status = 'building' AND COALESCE(stage, '') NOT IN ('integration', 'gate_c')
+         GROUP BY line_id",
     )
     .fetch_all(&mut *tx)
     .await?
@@ -1390,7 +1431,8 @@ fn status_from_tickets(tickets: &[String]) -> &'static str {
 }
 
 /// Sets a run's own status after one of its tickets changed, under the
-/// caller's run lock.
+/// caller's run lock. When the last of several merged, the run goes on to its
+/// final check rather than ending, unless its line has that and gate C off.
 async fn follow_tickets(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<()> {
     let tickets: Vec<String> = sqlx::query_scalar(
         "SELECT status FROM factory_tickets WHERE run_id = $1 AND replaced_at IS NULL",
@@ -1399,6 +1441,80 @@ async fn follow_tickets(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<(
     .fetch_all(&mut *conn)
     .await?;
     let status = status_from_tickets(&tickets);
+    if status == "merged" && tickets.len() > 1 && start_final_check(&mut *conn, run_id).await? {
+        return Ok(());
+    }
+    set_run_status(conn, run_id, status).await
+}
+
+/// Moves a run whose tickets have all merged to `integration`, where the tick
+/// picks it up. False when its line has nothing for it there.
+async fn start_final_check(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<bool> {
+    let config: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT line_config FROM factory_runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let line: Option<FactoryLine> = config.and_then(|c| serde_json::from_value(c).ok());
+    if line.is_some_and(|l| l.final_check == CriteriaReviewMode::Skip && l.gate_c == GateMode::Auto)
+    {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE factory_runs
+         SET status = 'building', stage = 'integration', stage_changed_at = now(),
+             updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(run_id)
+    .execute(&mut *conn)
+    .await?;
+    record_event(conn, run_id, Stage::Integration.as_str(), None).await?;
+    Ok(true)
+}
+
+/// Ends a run whose tickets have all merged, once it is through its final
+/// check. Under the caller's run lock.
+pub(super) async fn finish_run_in(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<()> {
+    set_run_status(&mut *conn, run_id, "merged").await?;
+    record_event(conn, run_id, "run_finished", None).await
+}
+
+/// Adds a ticket to a run whose tickets have all merged, in the repo of
+/// `beside`, one of them. The run is building again. Under the caller's run
+/// lock.
+pub(super) async fn add_fix_ticket(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    beside: Uuid,
+    title: &str,
+    scope: &str,
+    criteria: &[String],
+) -> sqlx::Result<()> {
+    let ticket: Uuid = sqlx::query_scalar(
+        "INSERT INTO factory_tickets
+            (run_id, position, repo_id, criteria, repo_private, status, number, title, scope)
+         SELECT $1, n.position, b.repo_id, $3, b.repo_private, 'build_queued', n.number, $4, $5
+         FROM factory_tickets b,
+              -- A run in several repos that was never split has no numbers.
+              (SELECT max(position) + 1 AS position,
+                      GREATEST(COALESCE(max(number), 0), COUNT(*))::int + 1 AS number
+               FROM factory_tickets WHERE run_id = $1) n
+         WHERE b.id = $2
+         RETURNING id",
+    )
+    .bind(run_id)
+    .bind(beside)
+    .bind(Json(criteria))
+    .bind(title)
+    .bind(scope)
+    .fetch_one(&mut *conn)
+    .await?;
+    follow_tickets(&mut *conn, run_id).await?;
+    insert_event(conn, run_id, Some(ticket), "fix_queued", None).await
+}
+
+async fn set_run_status(conn: &mut PgConnection, run_id: Uuid, status: &str) -> sqlx::Result<()> {
     sqlx::query(
         // A pause outlasts the last build and holds the PRs that ship: only the
         // user's Resume or the run's end lifts it.
@@ -2065,10 +2181,12 @@ pub async fn replace_ticket_in(
     let ticket_id: Uuid = sqlx::query_scalar(
         "INSERT INTO factory_tickets
             (run_id, position, repo_id, criteria, repo_private, status,
-             number, title, scope, depends_on, expected_paths)
+             number, title, scope, depends_on, expected_paths,
+             tracker_kind, tracker_number, tracker_url, tracker_tried_at)
          SELECT run_id, (SELECT max(position) + 1 FROM factory_tickets WHERE run_id = $2),
                 repo_id, criteria, repo_private, 'build_queued',
-                number, title, scope, depends_on, expected_paths
+                number, title, scope, depends_on, expected_paths,
+                tracker_kind, tracker_number, tracker_url, tracker_tried_at
          FROM factory_tickets WHERE id = $1
          RETURNING id",
     )

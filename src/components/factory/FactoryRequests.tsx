@@ -44,6 +44,7 @@ const NOTES_SPEAKER: Record<FactoryRequestPurpose, string | null> = {
   unreported: null,
   gate: "The criteria checker says:",
   gate_b: "The criteria checker says:",
+  gate_c: "The final check says:",
   vague_refine: "The criteria checker says:",
   review_failed: "The criteria checker says:",
   pr_review_unresolved: "The PR reviewer says:",
@@ -82,6 +83,8 @@ function notePlaceholder(request: FactoryRequest): string {
     case "gate":
     case "gate_b":
       return "What the planner should change (needed to send back)";
+    case "gate_c":
+      return "Optional note, sent to whoever builds a fix";
     case "vague_refine":
       return "What the ticket is missing (needed to refine again)";
     case "pr_review_unresolved":

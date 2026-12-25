@@ -327,6 +327,9 @@ fn approval_frame(request: &ApprovalRequest, names: &HashMap<String, String>) ->
         "server": server,
         "args": request.args,
     });
+    if let Some(hash) = &request.content_hash {
+        frame["contentHash"] = json!(hash);
+    }
     if let Some(reason) = &request.reason {
         frame["reason"] = json!(reason);
     }
@@ -526,6 +529,7 @@ mod tests {
             args: json!({ "q": 1 }),
             reason: reason.map(str::to_string),
             description: None,
+            content_hash: id.starts_with("mcp:").then(|| "h1".to_string()),
             messages: Arc::new(Vec::new()),
         }
     }
@@ -542,6 +546,7 @@ mod tests {
                 "name": "search:pages",
                 "server": "Notion",
                 "args": { "q": 1 },
+                "contentHash": "h1",
                 "reason": "asked",
             })
         );
