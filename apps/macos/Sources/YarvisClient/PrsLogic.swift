@@ -11,6 +11,11 @@ public func prsTabs(for provider: PrProvider) -> [PrsTab] {
     provider == .github ? [.mine, .review, .reviewing, .filters] : [.mine, .review, .filters]
 }
 
+/// The Ready to merge queue is GitHub-only, and sits at the top of My PRs.
+public func mergeQueueShows(on tab: PrsTab, provider: PrProvider, available: Set<PrProvider>) -> Bool {
+    tab == .mine && provider == .github && available.contains(.github)
+}
+
 /// What to tell the user when Azure DevOps is set up but doesn't work. A
 /// missing token says nothing: that is how a GitHub-only setup looks.
 public func azureSetupMessage(_ probe: AzureProbe?) -> String? {
@@ -176,6 +181,107 @@ public func involvementNotes(_ items: [PrInvolvement]) -> [String: String] {
         if let note = involvementNote(item) { out[item.summary.url] = note }
     }
     return out
+}
+
+// MARK: Saved filters
+
+/// The Filters tab's search: which saved filter it is for and what it found.
+/// Each start and clear begins a new run, and an answer for an older run is
+/// dropped, so a slow search can't land under a filter the user has moved off.
+public struct PrFilterSearch: Sendable, Equatable {
+    private var run = 0
+    /// Counts provider switches, which also switch the add form.
+    private var switches = 0
+    /// The saved filter whose PRs are on show, or being searched for.
+    public private(set) var activeId: String?
+    public private(set) var isSearching = false
+    public private(set) var error: String?
+    /// Why the last add failed. It shows by the form, so results stay up.
+    public private(set) var addError: String?
+    private var found: [PrSummary]?
+
+    public init() {}
+
+    /// The PRs to list; nil while `message` or `error` shows instead.
+    public var results: [PrSummary]? {
+        guard !isSearching, error == nil, let found, !found.isEmpty else { return nil }
+        return found
+    }
+
+    /// What to say when there is no list and no error.
+    public var message: String? {
+        if error != nil { return nil }
+        if isSearching { return "Searching…" }
+        guard let found else { return "Pick a filter to list its PRs." }
+        return found.isEmpty ? "No PRs match this filter." : nil
+    }
+
+    /// Returns the run to finish or fail with.
+    public mutating func start(_ id: String) -> Int {
+        run += 1
+        activeId = id
+        isSearching = true
+        error = nil
+        addError = nil
+        return run
+    }
+
+    public mutating func finish(_ run: Int, _ prs: [PrSummary]) {
+        guard run == self.run else { return }
+        found = prs
+        isSearching = false
+    }
+
+    public mutating func fail(_ run: Int, _ message: String) {
+        guard run == self.run else { return }
+        found = nil
+        isSearching = false
+        error = message
+    }
+
+    /// What was on show when an add began, to tell what the user has left since.
+    public struct Add: Sendable {
+        fileprivate var run: Int
+        fileprivate var switches: Int
+    }
+
+    /// Doesn't begin a run, so a search in flight still lands.
+    public mutating func startAdd() -> Add {
+        addError = nil
+        return Add(run: run, switches: switches)
+    }
+
+    /// Starts searching for a filter just added. Nil when the user moved to
+    /// another filter or provider while it saved, which leaves theirs on show.
+    public mutating func added(_ id: String, since add: Add) -> Int? {
+        add.run == run ? start(id) : nil
+    }
+
+    /// Shows even when the user picked another filter while it saved, since the
+    /// form is still up. Another provider has a form of its own.
+    public mutating func failToAdd(_ message: String, since add: Add) {
+        if add.switches == switches { addError = message }
+    }
+
+    /// For a provider switch.
+    public mutating func clear() {
+        switches += 1
+        addError = nil
+        clearSearch()
+    }
+
+    private mutating func clearSearch() {
+        run += 1
+        activeId = nil
+        found = nil
+        isSearching = false
+        error = nil
+    }
+
+    /// A deleted filter takes its results with it.
+    public mutating func deleted(_ id: String) {
+        if activeId == id { clearSearch() }
+    }
 }
 
 // MARK: The detail's section summaries

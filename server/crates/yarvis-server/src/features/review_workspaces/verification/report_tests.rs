@@ -1794,6 +1794,19 @@ fn a_failed_repo_command_is_a_medium_finding_sorted_in_and_sets_issues() {
     with_command_results(clean, &[result(CommandStatus::Passed, Some(0))]);
     assert_eq!(clean["status"], "pass");
     assert_eq!(clean["findings"], json!([]));
+
+    for unrun in [CommandStatus::CouldntRun, CommandStatus::NotRun] {
+        with_command_results(
+            clean,
+            &[
+                result(CommandStatus::Passed, Some(0)),
+                result(unrun, Some(127)),
+            ],
+        );
+        assert_eq!(clean["status"], "incomplete", "{unrun:?}");
+        assert_eq!(clean["findings"], json!([]));
+    }
+    assert_eq!(clean["commands"][1]["status"], "not-run");
 }
 
 #[test]

@@ -7,9 +7,10 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::features::pr::models::budget_or_zero;
 use crate::settings::{SectionError, SectionUpdate, SettingsStore};
 
 /// `MUTATION_LIMITS` in `src/lib/pr/mutationTestingConfig.ts` mirrors these limits.
@@ -19,7 +20,7 @@ const MIN_EXPLANATION_BUDGET_USD: f64 = 0.05;
 const MIN_TEST_TIMEOUT_SECONDS: i64 = 30;
 const MAX_TEST_TIMEOUT_SECONDS: i64 = 3_600;
 
-const SETTINGS_KEY: &str = "mutationTesting";
+pub(crate) const SETTINGS_KEY: &str = "mutationTesting";
 
 /// A Claude Code `--model` value: an alias (`sonnet`, `opus`, `haiku`) or a
 /// full model id. It becomes one argv entry, so nothing that could pass for a
@@ -27,30 +28,32 @@ const SETTINGS_KEY: &str = "mutationTesting";
 static MODEL_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}$").expect("valid pattern"));
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MutationTestingConfig {
     /// `None` runs Claude Code's own default model.
     pub planning_model: Option<String>,
-    pub planning_budget_usd: f64,
+    #[serde(serialize_with = "budget_or_zero")]
+    pub planning_budget_usd: Option<f64>,
     pub explanation_model: Option<String>,
-    pub explanation_budget_usd: f64,
+    #[serde(serialize_with = "budget_or_zero")]
+    pub explanation_budget_usd: Option<f64>,
     pub max_mutants: u32,
     /// A mutant's tests get three times the baseline's time, up to this.
     pub test_timeout_cap_seconds: u64,
 }
 
 /// Sonnet rather than Claude Code's default, which may be a pricier model than
-/// reading a diff and writing up a few survivors needs. The budgets are what
-/// the user agrees to before a pass starts, not a cap: a run that goes over
-/// them still finishes.
+/// reading a diff and writing up a few survivors needs. A budget the user sets
+/// is shown before a pass starts, not a cap: a run that goes over it still
+/// finishes.
 impl Default for MutationTestingConfig {
     fn default() -> Self {
         Self {
             planning_model: Some("sonnet".into()),
-            planning_budget_usd: 1.0,
+            planning_budget_usd: None,
             explanation_model: Some("sonnet".into()),
-            explanation_budget_usd: 0.5,
+            explanation_budget_usd: None,
             max_mutants: 12,
             test_timeout_cap_seconds: 300,
         }
@@ -81,9 +84,11 @@ fn model(value: &Value) -> Result<Option<String>, String> {
     }
 }
 
-fn number_at_least(value: &Value, min: f64) -> Result<f64, String> {
+/// A budget, or `None` for 0, which is how a response says there is none.
+fn budget_at_least(value: &Value, min: f64) -> Result<Option<f64>, String> {
     match value.as_f64() {
-        Some(n) if n >= min => Ok(n),
+        Some(0.0) => Ok(None),
+        Some(n) if n >= min => Ok(Some(n)),
         Some(_) => Err(format!("must be at least {min}")),
         None => Err("expected a number".into()),
     }
@@ -105,11 +110,11 @@ fn apply_field(config: &mut MutationTestingConfig, key: &str, value: &Value) -> 
     match key {
         "planningModel" => config.planning_model = model(value)?,
         "planningBudgetUsd" => {
-            config.planning_budget_usd = number_at_least(value, MIN_PLANNING_BUDGET_USD)?
+            config.planning_budget_usd = budget_at_least(value, MIN_PLANNING_BUDGET_USD)?
         }
         "explanationModel" => config.explanation_model = model(value)?,
         "explanationBudgetUsd" => {
-            config.explanation_budget_usd = number_at_least(value, MIN_EXPLANATION_BUDGET_USD)?
+            config.explanation_budget_usd = budget_at_least(value, MIN_EXPLANATION_BUDGET_USD)?
         }
         "maxMutants" => config.max_mutants = integer_in(value, 1, MAX_MUTANTS_LIMIT)? as u32,
         "testTimeoutCapSeconds" => {
@@ -191,7 +196,7 @@ mod tests {
         assert_eq!(
             parse_stored_config(Some(&stored)),
             MutationTestingConfig {
-                planning_budget_usd: 3.0,
+                planning_budget_usd: Some(3.0),
                 ..MutationTestingConfig::default()
             }
         );
@@ -207,9 +212,9 @@ mod tests {
             serde_json::to_value(MutationTestingConfig::default()).unwrap(),
             json!({
                 "planningModel": "sonnet",
-                "planningBudgetUsd": 1.0,
+                "planningBudgetUsd": 0.0,
                 "explanationModel": "sonnet",
-                "explanationBudgetUsd": 0.5,
+                "explanationBudgetUsd": 0.0,
                 "maxMutants": 12,
                 "testTimeoutCapSeconds": 300,
             })

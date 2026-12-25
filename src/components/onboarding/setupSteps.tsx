@@ -8,10 +8,10 @@ import { configuredChatProviders } from "../../lib/onboarding";
 import { clearResourceCache } from "../../lib/resourceCache";
 import { activeSecretBackend, getSettings, secretStoreName } from "../../lib/settings";
 import CustomProviderSection from "../CustomProviderSection";
-import { StatusDot } from "../Dashboard";
 import DatabaseUrlRow from "../DatabaseUrlRow";
 import { MaskedInput } from "../MaskedInput";
 import SecretBackendSection from "../SecretBackendSection";
+import { StatusDot } from "../StatusDot";
 
 const errorMessage = (e: unknown): string => formatError(e).message;
 

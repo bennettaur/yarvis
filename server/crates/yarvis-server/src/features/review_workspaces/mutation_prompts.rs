@@ -17,7 +17,7 @@ use super::git::ChangeStatus;
 use super::mutants::LineRange;
 use super::mutation_report::{FindingSeverity, MutantResult, MutationFinding};
 use super::service::ChangedFile;
-use super::test_commands::test_runner_prefixes;
+use super::test_commands::AllowedCommands;
 use crate::features::agent_runs::service::spotlight;
 
 pub const PLANNING_INSTRUCTIONS: &str = include_str!("prompts/mutation-planning.md");
@@ -162,7 +162,8 @@ pub struct PlanningPromptInput<'a> {
 }
 
 pub fn build_planning_prompt(input: &PlanningPromptInput<'_>) -> String {
-    let runners = test_runner_prefixes()
+    let runners = AllowedCommands::TestRunners
+        .prefixes()
         .iter()
         .map(|p| format!("`{p}`"))
         .collect::<Vec<_>>()

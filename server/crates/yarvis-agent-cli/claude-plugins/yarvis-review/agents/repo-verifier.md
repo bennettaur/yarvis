@@ -43,15 +43,16 @@ The exception covers only the files under REPO_INSTRUCTIONS:
    about, keeping to READ_BUDGET_KB of patches in all. Use Grep and Read in the
    checkout where an instruction needs the surrounding code.
 3. Do every step you can do by reading.
-4. A step that runs the repo's tests goes in `commands`, when it is one of the
-   test runners your task lists as RUNNABLE_COMMANDS (for example
-   `["bun", "test", "src/a.test.ts"]`), with plain relative arguments: no
-   absolute paths, no `..`, no shell. At most MAX_COMMANDS, the ones the
+4. A step that runs the repo's tests, type check, linter, format check or
+   build goes in `commands`, when it starts with one of the commands your task
+   lists as RUNNABLE_COMMANDS (for example `["bun", "test", "src/a.test.ts"]`
+   or `["bun", "run", "lint"]`), with plain relative arguments: no absolute
+   paths, no `..`, no shell, and never a flag that fixes or writes files.
+   Commands start in the repo's root. At most MAX_COMMANDS, the ones the
    instructions care most about first. You never run them: once you answer,
    Yarvis runs them itself, in a sandbox with no network, on a copy of the
-   checkout, only if the user agreed to run this PR's code, and reports how
-   each went.
-5. Any other step (a linter, a build or a script not in that list; anything
+   checkout, when the user's settings allow it, and reports how each went.
+5. Any other step (a command or script not in that list; anything
    needing the network, credentials or CI; posting a report; asking someone)
    goes in `skipped` with what it would have checked and why it can't run.
    Don't guess the outcome of a step you didn't do.
@@ -87,6 +88,6 @@ Reply with one JSON object and nothing else:
     { "title": "…", "detail": "…", "severity": "low", "path": "src/x.ts", "line": 12 }
   ],
   "commands": [{ "argv": ["bun", "test"], "why": "AGENTS.md: the tests must pass before merging." }],
-  "skipped": [{ "step": "Run bun run lint", "reason": "Not a test runner Yarvis can run." }]
+  "skipped": [{ "step": "Run make verify", "reason": "Not a command Yarvis can run." }]
 }
 ```

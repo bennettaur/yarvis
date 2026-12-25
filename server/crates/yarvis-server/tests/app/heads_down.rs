@@ -296,6 +296,28 @@ mod questions {
     }
 
     #[tokio::test]
+    async fn gives_each_stream_its_own_question_when_they_ask_the_same_thing() {
+        let api = Api::new().await;
+        let db = api.db();
+        let mut asked = Vec::new();
+        for title in ["Ship billing", "Ship search"] {
+            let stream = create_stream(db, CreateStreamInput::new(title))
+                .await
+                .unwrap()
+                .id;
+            let input = QuestionInput {
+                stream_id: Some(stream),
+                ..QuestionInput::question("Which channel?")
+            };
+            let question = ask_question(db, &input).await.unwrap();
+            assert_eq!(question.stream_id, Some(stream));
+            assert_eq!(ask_question(db, &input).await.unwrap().id, question.id);
+            asked.push(question.id);
+        }
+        assert_ne!(asked[0], asked[1]);
+    }
+
+    #[tokio::test]
     async fn dismissing_a_question_leaves_a_stream_waiting_on_something_else_alone() {
         let api = Api::new().await;
         let db = api.db();

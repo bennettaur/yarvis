@@ -266,7 +266,7 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   at most five per run, keeps at most five PRs ready for you at once (you
   can change that) and [backlogs the rest](review-workspaces.md#review-prep),
   and never comments on, approves or requests anything on a PR. Preparing
-  spends a verification report on each PR, within your report budget. A
+  spends a verification report on each PR, within your report budget if you set one. A
   large or over-budget PR is checked out but waits for you to run the
   checks; a PR in a repo you haven't registered is skipped. While review
   prep has PRs ready or backlogged, a **Review stream** box on the Heads down
@@ -583,8 +583,9 @@ nothing up. A pass can't create a specialist itself.
   specialist for PRs to review (unless your own definition of it grants tools
   that act unattended), and [preparing](review-workspaces.md#review-prep) up
   to five PRs. Preparing clones a PR in a repo you registered and runs its
-  verification report within your budget. It never runs the PR's code or
-  setup script, and posts nothing. Any other pass asks first.
+  verification report, within your budget if you set one. It never runs the
+  setup script, runs the PR's code only where you already agreed to on that
+  commit, and posts nothing. Any other pass asks first.
 
 Anything else that can't be undone or reaches other people waits for your
 approval. That includes starting work on a ticket it found or filed itself, since the ticket's text becomes the session's

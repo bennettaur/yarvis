@@ -9,7 +9,7 @@ mod agent_job_runs {
     use yarvis_server::features::jobs::agent_jobs::*;
     use yarvis_server::features::jobs::runners::{AgentJobRunInput, AgentJobRunner, RunnerSet};
     use yarvis_server::features::jobs::scheduler::{
-        JobTrigger, RunOutcome, RunStatus, run_job, tick,
+        JobLane, JobTrigger, RunOutcome, RunStatus, Scheduler, run_job,
     };
     use yarvis_server::features::jobs::store::get_job_run;
 
@@ -155,6 +155,46 @@ mod agent_job_runs {
     }
 
     #[tokio::test]
+    async fn a_scheduled_run_uses_the_job_as_it_is_once_its_turn_comes() {
+        let api = Api::new().await;
+        let queued = create_agent_job(api.db(), input()).await.unwrap();
+        let edited = AgentJobInput {
+            prompt: "the new prompt".into(),
+            ..input()
+        };
+        update_agent_job(api.db(), queued.id, edited.clone())
+            .await
+            .unwrap();
+        let echo = || {
+            runners(Arc::new(|input: AgentJobRunInput| {
+                Box::pin(async move { Ok(input.prompt) })
+            }))
+        };
+        run(&api, queued.clone(), echo(), JobTrigger::Schedule).await;
+        assert_eq!(
+            runs(&api, &queued).await[0].output.as_deref(),
+            Some("the new prompt")
+        );
+
+        let paused = AgentJobInput {
+            enabled: false,
+            ..edited
+        };
+        update_agent_job(api.db(), queued.id, paused).await.unwrap();
+        let outcome = run(&api, queued.clone(), echo(), JobTrigger::Schedule).await;
+        assert_eq!(outcome.status, RunStatus::Skipped);
+        assert_eq!(runs(&api, &queued).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn waits_for_a_model_slot() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        let definition = to_job_definition(job, answering(Ok("done")), RUN_TIMEOUT);
+        assert_eq!(definition.lane, JobLane::Model);
+    }
+
+    #[tokio::test]
     async fn leases_under_the_jobs_id_so_renaming_it_keeps_the_same_lease() {
         let api = Api::new().await;
         let job = create_agent_job(api.db(), input()).await.unwrap();
@@ -274,7 +314,7 @@ mod agent_job_runs {
 
     async fn tick_once(api: &Api, job: &AgentJob) {
         let definition = to_job_definition(job.clone(), answering(Ok("done")), RUN_TIMEOUT);
-        tick(&[definition], &api.state, Utc::now()).await.unwrap();
+        crate::jobs::tick(&Scheduler::default(), &[definition], api).await;
     }
 
     // #626: a job saved in the panel never ran, because a cron job that had

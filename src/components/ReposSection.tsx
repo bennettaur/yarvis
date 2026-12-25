@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { GITHUB_ISSUES_PREFIX } from "../lib/issues/cacheKeys";
 import {
   type CreateRepoInput,
+  checkEnvTemplate,
   createRepo,
   deleteRepo,
+  type EnvTemplateWarning,
   type GithubIdentity,
   listRepos,
   PLAYBOOK_FIELDS,
@@ -48,6 +50,10 @@ interface Draft {
   /** "" means no floor. */
   minBuilderIsolation: "" | BuilderIsolation;
   containerBuilds: boolean;
+  envTemplate: string;
+  envPath: string;
+  /** As typed; "" keeps the file until archive. */
+  envTtlMinutes: string;
   requireSignedApproval: boolean;
 }
 
@@ -74,6 +80,9 @@ function blankDraft(): Draft {
     githubIdentity: "user",
     minBuilderIsolation: "",
     containerBuilds: false,
+    envTemplate: "",
+    envPath: "",
+    envTtlMinutes: "",
     requireSignedApproval: false,
   };
 }
@@ -96,6 +105,9 @@ function draftFromRepo(r: Repo): Draft {
     githubIdentity: r.githubIdentity ?? "user",
     minBuilderIsolation: r.minBuilderIsolation ?? "",
     containerBuilds: r.containerBuilds ?? false,
+    envTemplate: r.envTemplate ?? "",
+    envPath: r.envPath ?? "",
+    envTtlMinutes: r.envTtlMinutes?.toString() ?? "",
     requireSignedApproval: r.requireSignedApproval ?? false,
   };
 }
@@ -188,6 +200,11 @@ export default function ReposSection() {
         setError("Pick at least one verification check, or use Yarvis's defaults");
         return;
       }
+      const envTtl = draft.envTtlMinutes.trim();
+      if (envTtl && !/^[1-9]\d*$/.test(envTtl)) {
+        setError("The env file's time limit must be a whole number of minutes, or blank.");
+        return;
+      }
       const payload: CreateRepoInput = {
         cloneUrl: draft.cloneUrl.trim(),
         name: draft.name.trim() || undefined,
@@ -197,6 +214,9 @@ export default function ReposSection() {
         tracker: tracker.tracker,
         playbooks: draft.playbooks,
         verificationChecks: draft.verificationChecks,
+        envTemplate: draft.envTemplate.trim() || null,
+        envPath: draft.envPath.trim() || null,
+        envTtlMinutes: envTtl ? Number(envTtl) : null,
       };
       if (draft.id) {
         const id = draft.id;
@@ -352,6 +372,33 @@ function DraftEditor({
         value={draft.runScript}
         setValue={(v) => setDraft((d) => ({ ...d, runScript: v }))}
       />
+      <ScriptEditor
+        label="Env template"
+        helper="One variable per line: KEY=op://vault/item/field is read from 1Password when you press Fill in a workspace, and KEY=value is written as it is. Plain values are saved and shown like any other setting, so use a reference for anything secret."
+        placeholder={"PORT=3000\nAPI_KEY=op://Dev/my-service/api-key"}
+        value={draft.envTemplate}
+        setValue={(v) => setDraft((d) => ({ ...d, envTemplate: v }))}
+      />
+      <EnvTemplateWarnings template={draft.envTemplate} />
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <Labeled label="Env file path">
+          <input
+            value={draft.envPath}
+            placeholder=".env"
+            onChange={(e) => setDraft((d) => ({ ...d, envPath: e.target.value }))}
+            className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
+          />
+        </Labeled>
+        <Labeled label="Remove env file after (minutes)">
+          <input
+            value={draft.envTtlMinutes}
+            inputMode="numeric"
+            placeholder="blank keeps it until archive"
+            onChange={(e) => setDraft((d) => ({ ...d, envTtlMinutes: e.target.value }))}
+            className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
+          />
+        </Labeled>
+      </div>
 
       <label className="mt-4 flex items-start gap-2 text-sm text-zinc-300">
         <input
@@ -596,6 +643,41 @@ function ScriptEditor({
 const REPO_DEFAULT_CHOICES = REPORT_SECTIONS.filter((s) => s !== "secondOpinion");
 
 /**
+ * The server's warnings about a template, checked again once typing pauses. A
+ * failed check shows nothing, since saving doesn't depend on it.
+ */
+function EnvTemplateWarnings({ template }: { template: string }) {
+  const [warnings, setWarnings] = useState<EnvTemplateWarning[]>([]);
+  useEffect(() => {
+    // Line numbers go stale with any edit, so old warnings don't stay up.
+    setWarnings([]);
+    if (!template.trim()) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      checkEnvTemplate(template)
+        .then((found) => {
+          if (!stale) setWarnings(found);
+        })
+        .catch(() => {});
+    }, 400);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [template]);
+  if (warnings.length === 0) return null;
+  return (
+    <ul role="status" className="mt-1 space-y-0.5 text-xs text-amber-400">
+      {warnings.map((w) => (
+        <li key={w.line}>
+          Line {w.line}: {w.message}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
  * The checks a PR in this repo runs when a run names none, review prep's
  * included. Repo verification follows the repo's own instructions, so it runs
  * only once ticked here.
@@ -631,7 +713,9 @@ function VerificationChecks({
           </button>
         )}{" "}
         Repo verification follows this repo's own AGENTS.md and skills from its default branch, and
-        runs only when ticked. Playbook verification needs a Verify a PR playbook above.
+        runs only when ticked. It runs the tests, linters and builds they name in a sandbox, without
+        asking first if the repo has no setup script. Playbook verification needs a Verify a PR
+        playbook above.
       </p>
       <div className="grid grid-cols-2 gap-x-4 gap-y-1">
         {REPO_DEFAULT_CHOICES.map((section) => (
@@ -704,6 +788,7 @@ function RepoCard({
       <div className="mt-2 flex gap-3 text-xs text-zinc-500">
         <span>{repo.setupScript ? "setup ✓" : "no setup"}</span>
         <span>{repo.runScript ? "run ✓" : "no run"}</span>
+        {repo.envTemplate && <span>env ✓</span>}
         {repo.pullIssues && <span className="text-indigo-400">issues ✓</span>}
         {repo.tracker && <span>tickets: {trackerLabel(repo.tracker)}</span>}
         {playbookCount > 0 && <span>playbooks: {playbookCount}</span>}

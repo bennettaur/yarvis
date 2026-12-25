@@ -540,7 +540,8 @@ impl QuestionInput {
 
 /// Asks the user something, or returns the same question when it is already
 /// open, so a pass that asks again doesn't stack duplicates. An approval is
-/// the same question when it is for the same call.
+/// the same question when it is for the same call. Two streams asking the same
+/// words get a question each, since each waits on its own.
 pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<HeadsDownQuestion> {
     let args_hash = (input.kind == QuestionKind::Approval)
         .then(|| hash_args(input.tool_args.as_ref().unwrap_or(&Value::Null)));
@@ -559,10 +560,12 @@ pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<He
         _ => {
             sqlx::query_as(
                 "SELECT * FROM heads_down_questions
-                 WHERE status = 'open' AND kind = $1 AND question = $2",
+                 WHERE status = 'open' AND kind = $1 AND question = $2
+                   AND stream_id IS NOT DISTINCT FROM $3",
             )
             .bind(input.kind)
             .bind(&input.question)
+            .bind(input.stream_id)
             .fetch_optional(db)
             .await?
         }

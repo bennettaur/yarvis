@@ -1,7 +1,6 @@
 //! The heads-down loop: while a run is active, run a pass, sleep for as long
 //! as the pass decided, and repeat. Its own worker rather than a scheduled
-//! job, because a pass can take many minutes and the job scheduler runs its
-//! jobs one after another.
+//! job, because each pass decides when the next one runs.
 //!
 //! A database lease keeps two instances sharing one database from running
 //! passes at once. The loop is started only on the instance that runs

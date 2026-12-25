@@ -543,7 +543,7 @@ fn reviewer_for_turn(options: &ToolsetOptions) -> Option<ToolCallReviewer> {
 fn build_toolset(
     registry: &[RegistryTool],
     options: ToolsetOptions,
-    live_tools: Vec<McpLiveTool>,
+    mut live_tools: Vec<McpLiveTool>,
     meta: Vec<Arc<dyn Tool>>,
     mounted: MountedTools,
     approvals: ToolApprovals,
@@ -628,6 +628,9 @@ fn build_toolset(
         let mut collided: HashSet<String> = HashSet::new();
         let mut mcp_tools: HashMap<String, Arc<dyn Tool>> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
+        // Servers are listed in no fixed order, and the provider's prompt
+        // cache only holds while the tools are sent in the same one.
+        live_tools.sort_by(|a, b| a.registry_id.cmp(&b.registry_id));
         for live in live_tools {
             let id = live.registry_id;
             if disabled(&id) {
