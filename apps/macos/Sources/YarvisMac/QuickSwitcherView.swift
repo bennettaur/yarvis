@@ -270,6 +270,15 @@ private struct QuickSwitchField: NSViewRepresentable {
 /// the focus, and what's typed next would go to its shell or agent.
 @MainActor
 final class QuickSwitchKeys {
+    private static weak var current: QuickSwitchKeys?
+
+    /// True from the summon until the panel is gone, so also before the search
+    /// field is drawn. Other key monitors on `window` leave its keys alone then.
+    static func hold(_ window: NSWindow) -> Bool {
+        guard let current else { return false }
+        return current.monitor != nil && current.window === window
+    }
+
     weak var window: NSWindow? {
         didSet { if window !== oldValue { watchFocus() } }
     }
@@ -282,6 +291,7 @@ final class QuickSwitchKeys {
     func install(_ model: QuickSwitchModel) {
         guard monitor == nil else { return }
         self.model = model
+        Self.current = self
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated { self?.handle(event) ?? false } ? nil : event
         }
