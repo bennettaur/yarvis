@@ -35,11 +35,11 @@ final class FactoryModel {
     private(set) var busy = false
     private(set) var actionError: String?
     var form = FactoryQueueForm()
-    var timeLimit = ""
+    var timeLimit = FactoryTimeLimitField()
 
     private var generation = 0
+    private var surroundingsGeneration = 0
     private var configGeneration = 0
-    private var timeLimitWaiting = false
     private var started = false
 
     init(app: AppModel, client: YarvisClient) {
@@ -49,6 +49,7 @@ final class FactoryModel {
 
     func stop() {
         generation += 1
+        surroundingsGeneration += 1
         refreshing = false
     }
 
@@ -61,11 +62,26 @@ final class FactoryModel {
     /// the board leaves the screen.
     func follow() async {
         started = true
-        await load()
+        // Side by side, so a slow config or repo read doesn't hold up the requests.
+        async let board: Void = followBoard()
+        async let around: Void = followSurroundings()
+        _ = await (board, around)
+    }
+
+    private func followBoard() async {
+        while !Task.isCancelled {
+            await refresh()
+            do { try await Task.sleep(for: Self.pollInterval) } catch { return }
+        }
+    }
+
+    /// Reads the config, lines and repos again only after a failure, since
+    /// without them there's no pause button or working queue form.
+    private func followSurroundings() async {
+        await loadSurroundings()
         while !Task.isCancelled {
             do { try await Task.sleep(for: Self.pollInterval) } catch { return }
-            // Without these there's no pause button or queue form, so a failed read is tried again.
-            if surroundingsError != nil { await load() } else { await refresh() }
+            if surroundingsError != nil { await loadSurroundings() }
         }
     }
 
@@ -75,20 +91,13 @@ final class FactoryModel {
         _ = await (board, around)
     }
 
-    /// Reads one thing, so that its failure doesn't hide the others read beside it.
-    private nonisolated static func read<Value: Sendable>(
-        _ load: @Sendable () async throws -> Value
-    ) async -> Result<Value, any Error> {
-        do { return .success(try await load()) } catch { return .failure(error) }
-    }
-
     /// The runs and the open requests.
     func refresh() async {
         generation += 1
         let (generation, client) = (generation, client)
         refreshing = true
-        async let readRuns = Self.read { try await client.factoryRuns() }
-        async let readRequests = Self.read { try await client.factoryRequests() }
+        async let readRuns = outcome { try await client.factoryRuns() }
+        async let readRequests = outcome { try await client.factoryRequests() }
         let (runs, requests) = await (readRuns, readRequests)
         guard generation == self.generation else { return }
         refreshing = false
@@ -101,14 +110,16 @@ final class FactoryModel {
     }
 
     /// The config, the lines and the repos, which change only when the user
-    /// changes them.
+    /// changes them, and the issues feeders passed over, which the web
+    /// doesn't poll either.
     private func loadSurroundings() async {
-        let (configGeneration, client) = (configGeneration, client)
-        async let readConfig = Self.read { try await client.factoryConfig() }
-        async let readSettings = Self.read { try await client.coreSettings() }
-        async let readRepos = Self.read { try await client.repos() }
+        surroundingsGeneration += 1
+        let (generation, configGeneration, client) = (surroundingsGeneration, configGeneration, client)
+        async let readConfig = outcome { try await client.factoryConfig() }
+        async let readSettings = outcome { try await client.coreSettings() }
+        async let readRepos = outcome { try await client.repos() }
         let (config, settings, repos) = await (readConfig, readSettings, readRepos)
-        guard !Task.isCancelled else { return }
+        guard generation == surroundingsGeneration, !Task.isCancelled else { return }
         var failure: (any Error)?
         do {
             let config = try config.get()
@@ -121,16 +132,14 @@ final class FactoryModel {
             warningAt = settings.factoryInFlightWarning
         } catch { failure = failure ?? error }
         do { self.repos = try repos.get() } catch { failure = failure ?? error }
-        do { skips = fedLines.isEmpty ? [] : try await client.factoryFeedSkips() } catch { failure = failure ?? error }
-        guard !Task.isCancelled else { return }
+        let skips = fedLines.isEmpty ? .success([]) : await outcome { try await client.factoryFeedSkips() }
+        guard generation == surroundingsGeneration, !Task.isCancelled else { return }
+        do { self.skips = try skips.get() } catch { failure = failure ?? error }
         surroundingsError = failure?.localizedDescription
     }
 
     private func show(_ config: FactoryConfig) {
-        // A limit being typed stays unless the saved one changed.
-        if config.buildTimeoutMinutes != self.config?.buildTimeoutMinutes {
-            timeLimit = String(config.buildTimeoutMinutes)
-        }
+        timeLimit.show(saved: config.buildTimeoutMinutes)
         self.config = config
     }
 
@@ -142,7 +151,7 @@ final class FactoryModel {
 
     func cardsShown(_ outcomes: [String: FactoryCardOutcome]) -> FactoryCardsShown {
         FactoryCardsShown(requests: requests, outcomes: outcomes, paused: config?.paused, inFlight: inFlight,
-                          noLines: hasNoLines, unreadableLines: unreadableLines, form: form.kind)
+                          noLines: hasNoLines, unreadableLines: unreadableLines, form: form)
     }
 
     /// The lines whose feeder may have passed over issues.
@@ -161,9 +170,11 @@ final class FactoryModel {
             actionError = error.localizedDescription
         }
         busy = false
-        if timeLimitWaiting {
-            timeLimitWaiting = false
-            await saveTimeLimit()
+        if let minutes = timeLimit.submitWaiting() {
+            // Saving the limit clears the error, but this action's failure should still show.
+            let failure = actionError
+            await saveConfig { $0.buildTimeoutMinutes = minutes }
+            actionError = failure ?? actionError
         }
     }
 
@@ -188,7 +199,10 @@ final class FactoryModel {
         await act {
             // Drops a load that overlaps the save, since it may hold the config from before it.
             configGeneration += 1
-            defer { configGeneration += 1 }
+            defer {
+                configGeneration += 1
+                timeLimit.finish()
+            }
             do {
                 show(try await client.updateFactoryConfig(change))
             } catch {
@@ -204,22 +218,9 @@ final class FactoryModel {
         await saveConfig { $0.paused = !config.paused }
     }
 
-    /// Saves the typed time limit, or puts the saved one back when it isn't
-    /// valid. During another action it waits for that to finish.
     func saveTimeLimit() async {
-        guard let config else { return }
-        guard !busy else {
-            timeLimitWaiting = true
-            return
-        }
-        guard let minutes = factoryTimeLimit(timeLimit, saved: config.buildTimeoutMinutes) else {
-            timeLimit = String(config.buildTimeoutMinutes)
-            return
-        }
-        let typed = timeLimit
+        guard let minutes = timeLimit.submit(busy: busy) else { return }
         await saveConfig { $0.buildTimeoutMinutes = minutes }
-        // Go back to the saved limit when the save failed, unless another was typed meanwhile.
-        if timeLimit == typed, let config = self.config { timeLimit = String(config.buildTimeoutMinutes) }
     }
 }
 
@@ -312,4 +313,9 @@ final class FactoryRunModel {
         }
         sendingNote = false
     }
+}
+
+/// Runs one read, so that its failure doesn't hide the others read beside it.
+private func outcome<Value: Sendable>(_ read: @Sendable () async throws -> Value) async -> Result<Value, any Error> {
+    do { return .success(try await read()) } catch { return .failure(error) }
 }

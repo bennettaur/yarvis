@@ -81,11 +81,11 @@ private struct FactoryBoardPage: View {
             Spacer()
             if let config = model.config {
                 Text("Time limit (min)").foregroundStyle(.secondary)
-                TextField("Time limit (min)", text: $model.timeLimit)
+                TextField("Time limit (min)", text: $model.timeLimit.text)
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 60)
-                    .onSubmitOrBlur(model.timeLimit) { Task { await model.saveTimeLimit() } }
+                    .onSubmitOrBlur(model.timeLimit.text) { Task { await model.saveTimeLimit() } }
                 Button(config.paused ? "Resume factory" : "Pause factory") { Task { await model.togglePaused() } }
                     .disabled(model.busy)
             }

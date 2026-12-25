@@ -373,8 +373,63 @@ public struct FactoryQueueForm: Sendable, Equatable {
 /// The build time limit typed into the header, in minutes, or nil when there's
 /// nothing valid to save. The server sets the 5 minute minimum. The 24 hour
 /// maximum is the web form's.
-public func factoryTimeLimit(_ text: String, saved: Int) -> Int? {
+func factoryTimeLimit(_ text: String, saved: Int) -> Int? {
     guard let minutes = Int(text.trimmingCharacters(in: .whitespaces)), (5...24 * 60).contains(minutes),
           minutes != saved else { return nil }
     return minutes
+}
+
+/// The time limit field in the header. A limit entered while something else
+/// is saving waits its turn, and a save never replaces what was typed since.
+public struct FactoryTimeLimitField: Sendable, Equatable {
+    public var text = ""
+    private var saved: Int?
+    /// What was entered, while its save runs.
+    private var saving: String?
+    /// What was entered during another action.
+    private var waiting: String?
+
+    public init() {}
+
+    /// Takes the server's limit. Something typed over the last one stays.
+    public mutating func show(saved minutes: Int) {
+        if saved == nil || text == saved.map(String.init) { text = String(minutes) }
+        saved = minutes
+    }
+
+    /// The user entered what's in the field. Returns the minutes to save now, if any.
+    public mutating func submit(busy: Bool) -> Int? {
+        guard !busy else {
+            waiting = text
+            return nil
+        }
+        return start(text)
+    }
+
+    /// Another action ended. Returns the minutes that waited for it, if any.
+    public mutating func submitWaiting() -> Int? {
+        guard let entered = waiting else { return nil }
+        waiting = nil
+        return start(entered)
+    }
+
+    /// The save ended, whether or not it worked.
+    public mutating func finish() {
+        if let saving { settle(saving) }
+        saving = nil
+    }
+
+    private mutating func start(_ entered: String) -> Int? {
+        guard let saved, let minutes = factoryTimeLimit(entered, saved: saved) else {
+            settle(entered)
+            return nil
+        }
+        saving = entered
+        return minutes
+    }
+
+    /// Shows the saved limit in place of `entered`, unless something else was typed since.
+    private mutating func settle(_ entered: String) {
+        if let saved, text == entered { text = String(saved) }
+    }
 }

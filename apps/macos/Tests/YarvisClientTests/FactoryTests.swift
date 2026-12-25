@@ -259,6 +259,56 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
     }
 }
 
+@Suite struct FactoryTimeLimitFieldTests {
+    /// A field showing the saved limit, with `typed` over it.
+    private func field(saved: Int = 60, typed: String) -> FactoryTimeLimitField {
+        var field = FactoryTimeLimitField()
+        field.show(saved: saved)
+        #expect(field.text == String(saved))
+        field.text = typed
+        return field
+    }
+
+    @Test func anInvalidLimitGoesBackToTheSavedOne() {
+        var field = field(typed: "4")
+        #expect(field.submit(busy: false) == nil)
+        #expect(field.text == "60")
+    }
+
+    @Test func aFailedSavePutsTheSavedLimitBack() {
+        var field = field(typed: "90")
+        #expect(field.submit(busy: false) == 90)
+        field.finish()
+        #expect(field.text == "60")
+    }
+
+    @Test func whatIsTypedButNotEnteredStays() {
+        var field = field(typed: "12")
+        field.show(saved: 60)
+        #expect(field.text == "12")
+        // As when a pause reads back a limit changed on another device.
+        field.show(saved: 80)
+        field.finish()
+        #expect(field.text == "12")
+    }
+
+    /// The first save ends either way, and the second limit may be the one saved before it.
+    @Test(arguments: [("120", true), ("120", false), ("60", true)])
+    func aLimitEnteredDuringAnotherSaveIsSavedNext(second: String, firstWorks: Bool) {
+        var field = field(typed: "90")
+        #expect(field.submit(busy: false) == 90)
+        field.text = second
+        #expect(field.submit(busy: true) == nil)
+        if firstWorks { field.show(saved: 90) }
+        field.finish()
+        #expect(field.submitWaiting() == Int(second))
+        field.show(saved: Int(second)!)
+        field.finish()
+        #expect(field.text == second)
+        #expect(field.submitWaiting() == nil)
+    }
+}
+
 @Suite struct FactoryRequestTests {
     @Test func someOptionsNeedTheUsersWords() {
         #expect(request(.gate).needsText("Send back"))
@@ -354,14 +404,25 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         "inFlight":{"limit":1,"mode":"hold"},"maxQuestionRounds":3,"onVague":"stop","gateA":"auto",
         "criteriaReview":"on","criteriaReviewRounds":2,"fixRounds":2}
         """#))
-        func board(paused: Bool? = false, runs: [FactoryRun] = [], noLines: Bool = false, unreadable: Int = 0,
-                   form: FactoryQueueForm.Kind = .issue) -> FactoryCardsShown {
-            FactoryCardsShown(requests: [open], outcomes: [:], paused: paused,
-                              inFlight: FactoryInFlightSummary(runs: runs, lines: [line], warningAt: nil),
+        var renamed = line
+        renamed.name = "Other"
+        var describing = FactoryQueueForm()
+        describing.kind = .description
+        var described = FactoryQueueForm()
+        described.description = "Build it"
+        func board(_ requests: [FactoryRequest]? = nil, outcomes: [String: FactoryCardOutcome] = [:],
+                   paused: Bool? = false, runs: [FactoryRun] = [], line shownLine: FactoryLine? = nil,
+                   noLines: Bool = false, unreadable: Int = 0,
+                   form: FactoryQueueForm = FactoryQueueForm()) -> FactoryCardsShown {
+            FactoryCardsShown(requests: requests ?? [open], outcomes: outcomes, paused: paused,
+                              inFlight: FactoryInFlightSummary(runs: runs, lines: [shownLine ?? line], warningAt: nil),
                               noLines: noLines, unreadableLines: unreadable, form: form)
         }
-        let changes = [board(paused: true), board(paused: nil), board(runs: [run()]), board(noLines: true),
-                       board(unreadable: 1), board(form: .description)]
+        let changes = [
+            board([request(.approvePr) { $0.body = "Approve def5678?" }]), board(outcomes: ["q1": .needsSignature]),
+            board(paused: true), board(paused: nil), board(runs: [run()]), board(line: renamed), board(noLines: true),
+            board(unreadable: 1), board(form: describing), board(form: described),
+        ]
         #expect(changes.allSatisfy { $0 != board() })
         #expect(board() == board())
     }
@@ -841,15 +902,10 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
 
     @Test func changingTheTimeLimitKeepsAPauseMadeElsewhere() async throws {
         let (c, id) = client(#"{"paused":true,"buildTimeoutMinutes":60}"#)
-        _ = try await c.updateFactoryConfig { $0.buildTimeoutMinutes = 90 }
+        let saved = try await c.updateFactoryConfig { $0.buildTimeoutMinutes = 90 }
+        // The stub answers with the same config whatever it's sent.
+        #expect(saved.paused && saved.buildTimeoutMinutes == 60)
         #expect(StubProtocol.recorded(id).map { $0.0.httpMethod } == ["GET", "PUT"])
-        #expect(try sent(id).1 == .object(["paused": .bool(true), "buildTimeoutMinutes": .number(90)]))
-    }
-
-    @Test func savesTheConfigWhole() async throws {
-        let (c, id) = client(#"{"paused":true,"buildTimeoutMinutes":90}"#)
-        let saved = try await c.saveFactoryConfig(FactoryConfig(paused: true, buildTimeoutMinutes: 90))
-        #expect(saved.paused && saved.buildTimeoutMinutes == 90)
         #expect(try sent(id) == ("PUT /api/sidecar/api/factory/config",
                                  .object(["paused": .bool(true), "buildTimeoutMinutes": .number(90)])))
     }

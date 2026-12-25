@@ -118,10 +118,12 @@ public struct FactoryCardsShown: Equatable, Sendable {
 
     /// The cards on the board page, under the header, the intro, the counts and the form.
     public init(requests: [FactoryRequest], outcomes: [String: FactoryCardOutcome], paused: Bool?,
-                inFlight: FactoryInFlightSummary?, noLines: Bool, unreadableLines: Int, form: FactoryQueueForm.Kind) {
+                inFlight: FactoryInFlightSummary?, noLines: Bool, unreadableLines: Int, form: FactoryQueueForm) {
         self.requests = requests
         self.outcomes = outcomes
-        above = [paused.map(String.init), noLines ? "no lines" : nil, String(unreadableLines), form.rawValue, inFlight?.text]
+        // Queueing empties the description, which can shrink its editor.
+        above = [paused.map(String.init), noLines ? "no lines" : nil, String(unreadableLines), form.kind.rawValue,
+                 form.description.isEmpty ? nil : "description", inFlight?.text]
             + (inFlight?.lines.map(\.text) ?? [])
     }
 }

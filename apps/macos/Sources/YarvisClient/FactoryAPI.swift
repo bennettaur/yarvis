@@ -74,7 +74,7 @@ extension YarvisClient {
 
     /// Answers a request with one of its options, the user's own words, or
     /// both. Nil once it is sent. Approving a PR on a repo that wants a
-    /// security key's signature sends nothing and answers `needsSignature`.
+    /// security key's signature sends nothing and returns `needsSignature`.
     public func answer(_ request: FactoryRequest, choice: String?, text: String?) async throws -> FactoryCardOutcome? {
         // Read when the user approves, since the setting covers requests that
         // were already waiting.
@@ -83,7 +83,7 @@ extension YarvisClient {
         return nil
     }
 
-    /// Kept from the app, which goes through `answer` for its signature check.
+    /// Not public, so the app has to go through `answer`, which checks whether a signature is needed.
     func answerFactoryRequest(id: String, choice: String?, answer: String?) async throws {
         var body: [String: JSONValue] = [:]
         if let choice { body["choice"] = .string(choice) }
@@ -105,7 +105,7 @@ extension YarvisClient {
         return try await saveFactoryConfig(config)
     }
 
-    func saveFactoryConfig(_ config: FactoryConfig) async throws -> FactoryConfig {
+    private func saveFactoryConfig(_ config: FactoryConfig) async throws -> FactoryConfig {
         try Self.decode(FactoryConfig.self, await send("PUT", Self.factoryPath("/config"), body: .object([
             "paused": .bool(config.paused), "buildTimeoutMinutes": .number(Double(config.buildTimeoutMinutes)),
         ])))
