@@ -25,7 +25,7 @@ use yarvis_server::harness::{AgentHarness, HarnessKind};
 
 use crate::common::features::{Api, clone_path};
 use crate::common::{until, until_or_explain};
-use crate::factory_steps::call_factory_tool;
+use crate::factory_steps::{call_factory_tool, fenced};
 use crate::github::{json_reply, setup};
 use crate::issues::offline_workspaces;
 
@@ -1434,6 +1434,19 @@ async fn timing_sums_up_each_stage_and_flags_what_outlasts_every_stay_before_it(
     .execute(api.db())
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO factory_requests
+             (run_id, ticket_id, kind, title, purpose, status, created_at, answered_at)
+         SELECT $1, t.id, 'escalation', 'Asked', q.purpose, 'answered',
+                now() - make_interval(mins => q.asked), now() - make_interval(mins => q.answered)
+         FROM factory_tickets t, (VALUES ('gate', 550, 545),
+                                         ('pr_review_unresolved', 240, 60)) q (purpose, asked, answered)
+         WHERE t.run_id = $1",
+    )
+    .bind(past.id)
+    .execute(api.db())
+    .await
+    .unwrap();
     let live = queue(&api, repo, 2).await;
     sqlx::query("UPDATE factory_runs SET status = 'building', stage = 'refine' WHERE id = $1")
         .bind(live.id)
@@ -1460,10 +1473,13 @@ async fn timing_sums_up_each_stage_and_flags_what_outlasts_every_stay_before_it(
     assert_eq!(
         stages,
         [
-            ("shipping", 1, 14400.0, 14400.0),
+            ("your_answer", 2, 5550.0, 10800.0),
             ("pr_review", 1, 3600.0, 3600.0),
+            ("shipping", 1, 3600.0, 3600.0),
             ("refine", 4, 1500.0, 2400.0),
-        ]
+            ("gate_a", 1, 300.0, 300.0),
+        ],
+        "shipping starts once the user settled the review"
     );
 
     timed_step(&api, past.id, "refine", 600, Some(45)).await;
@@ -1483,6 +1499,20 @@ async fn timing_sums_up_each_stage_and_flags_what_outlasts_every_stay_before_it(
     assert_eq!(status, StatusCode::OK);
     let (_, timing) = api.call("GET", "/api/factory/timing", None).await;
     assert_eq!(timing["slow"], json!([]), "a paused run isn't slow");
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/api/factory/runs/{}/resume", live.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, timing) = api.call("GET", "/api/factory/timing", None).await;
+    assert_eq!(
+        timing["slow"],
+        json!([]),
+        "the pause would count as time in the stage"
+    );
 }
 
 #[tokio::test]
@@ -1499,8 +1529,8 @@ async fn the_retro_gathers_what_needed_correcting() {
         .unwrap();
     sqlx::query(
         "INSERT INTO factory_requests (run_id, kind, title, purpose, status, choice, answer, answered_at)
-         VALUES ($1, 'escalation', 'Gate A', 'gate_a', 'answered', 'Send back', 'Cover the empty list', now()),
-                ($1, 'escalation', 'Gate A', 'gate_a', 'answered', 'Approve', NULL, now())",
+         VALUES ($1, 'escalation', 'Gate A', 'gate', 'answered', 'Send back', 'Cover the empty list', now()),
+                ($1, 'escalation', 'Gate A', 'gate', 'answered', 'Approve', NULL, now())",
     )
     .bind(queued.id)
     .execute(api.db())
@@ -1510,7 +1540,7 @@ async fn the_retro_gathers_what_needed_correcting() {
         "INSERT INTO factory_pr_reviews
              (run_id, step_id, ticket_id, round, pr_number, criteria, verdict, findings, finished_at)
          SELECT $1, s.id, s.ticket_id, r.round, 41, '[]', r.verdict, r.findings, now()
-         FROM factory_steps s, (VALUES (1, 'fix', '[{\"detail\": \"No test for retries\"}]'::jsonb),
+         FROM factory_steps s, (VALUES (1, 'fix', '[{\"kind\": \"bug\", \"detail\": \"No test for retries\"}]'::jsonb),
                                        (2, 'pass', '[]'::jsonb)) r (round, verdict, findings)
          WHERE s.run_id = $1",
     )
@@ -1522,12 +1552,32 @@ async fn the_retro_gathers_what_needed_correcting() {
         "INSERT INTO factory_events (run_id, kind, detail, created_at)
          VALUES ($1, 'user_note', 'Use the v2 API', now()),
                 ($1, 'user_note', 'An old note', now() - interval '20 days'),
+                ($1, 'failed', 'The build timed out', now()),
                 ($1, 'building', 'not a correction', now())",
     )
     .bind(queued.id)
     .execute(api.db())
     .await
     .unwrap();
+
+    sqlx::query(
+        "INSERT INTO factory_criteria_reviews
+             (run_id, step_id, round, criteria, subject, verdict, problems, finished_at)
+         SELECT $1, s.id, r.round, '[]', r.subject, r.verdict, '[]', now()
+         FROM factory_steps s, (VALUES (1, 'criteria', 'revise'), (2, 'criteria', 'pass'),
+                                       (1, 'breakdown', 'revise'),
+                                       (1, 'integration', 'revise')) r (round, subject, verdict)
+         WHERE s.run_id = $1",
+    )
+    .bind(queued.id)
+    .execute(api.db())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE factory_runs SET status = 'failed', finished_at = now() WHERE id = $1")
+        .bind(queued.id)
+        .execute(api.db())
+        .await
+        .unwrap();
 
     let retro = gather_retro(api.db(), 7).await.unwrap();
     let mut found: Vec<(&str, Option<&str>, &str)> = retro
@@ -1539,16 +1589,42 @@ async fn the_retro_gathers_what_needed_correcting() {
     assert_eq!(
         found,
         [
+            ("criteria_sent_back", None, "[]"),
+            ("final_check_failed", None, "[]"),
             (
                 "pr_sent_back",
                 Some("acme/widget#41"),
-                "[{\"detail\": \"No test for retries\"}]"
+                "[{\"kind\": \"bug\", \"detail\": \"No test for retries\"}]"
             ),
+            ("run_failed", None, "The build timed out"),
+            ("tickets_sent_back", None, "[]"),
             ("user_answer", None, "Send back: Cover the empty list"),
             ("user_note", None, "Use the v2 API"),
         ]
     );
     assert!(!retro.truncated);
+
+    let reply = call_factory_tool(&api, "gather_factory_retro", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["outcomes"],
+        json!([{ "outcome": "failed", "runs": 1 }])
+    );
+    for correction in reply["corrections"].as_array().unwrap() {
+        assert!(
+            fenced(&correction["runTitle"], &reply["warning"]),
+            "{correction}"
+        );
+        assert!(
+            fenced(&correction["detail"], &reply["warning"]),
+            "{correction}"
+        );
+    }
+    let finished = call_factory_tool(&api, "factory_queue", json!({ "includeFinished": true }))
+        .await
+        .unwrap();
+    assert!(finished["runs"][0]["finishedAt"].is_string(), "{finished}");
 }
 
 #[tokio::test]

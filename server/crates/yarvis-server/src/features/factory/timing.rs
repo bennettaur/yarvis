@@ -44,18 +44,21 @@ pub struct SlowStay {
 
 /// Every stay in a stage, with `left_at` null while it lasts, and `usual`,
 /// which sums up the finished ones. `$1` is the window in days. A step that
-/// failed or was cancelled says nothing about how long the stage takes.
+/// failed or was cancelled says nothing about how long the stage takes, and
+/// neither does a stay the user paused. A review the user had to settle ends
+/// with their answer, so shipping starts there.
 macro_rules! stays {
     ($rest:literal) => {
         concat!(
-            "WITH stays AS (
+            "WITH every_stay AS (
                 SELECT s.run_id, s.ticket_id, s.kind AS stage, s.created_at AS entered_at,
                        s.finished_at AS left_at
                 FROM factory_steps s WHERE s.status IN ('running', 'waiting', 'done')
                 UNION ALL
                 SELECT q.run_id, q.ticket_id, w.stage, q.created_at, q.answered_at
                 FROM factory_requests q
-                CROSS JOIN LATERAL (VALUES (q.purpose), ('your_answer')) w (stage)
+                CROSS JOIN LATERAL (VALUES (CASE q.purpose WHEN 'gate' THEN 'gate_a' ELSE q.purpose END),
+                                           ('your_answer')) w (stage)
                 WHERE q.status IN ('open', 'answered')
                   AND w.stage IN ('gate_a', 'gate_b', 'gate_c', 'your_answer')
                 UNION ALL
@@ -63,10 +66,25 @@ macro_rules! stays {
                        CASE WHEN t.status = 'merged' THEN t.status_changed_at END
                 FROM factory_tickets t
                 JOIN LATERAL (
-                    SELECT max(s.finished_at) AS reviewed_at FROM factory_steps s
-                    WHERE s.ticket_id = t.id AND s.kind = 'pr_review' AND s.status = 'done'
-                ) r ON r.reviewed_at IS NOT NULL
-                WHERE t.status IN ('pr_open', 'merged')
+                    SELECT greatest(max(s.finished_at),
+                                    (SELECT max(q.answered_at) FROM factory_requests q
+                                     WHERE q.run_id = t.run_id AND q.ticket_id = t.id
+                                       AND q.purpose = 'pr_review_unresolved')) AS reviewed_at
+                    FROM factory_steps s
+                    WHERE s.run_id = t.run_id AND s.ticket_id = t.id
+                      AND s.kind = 'pr_review' AND s.status = 'done'
+                    HAVING count(*) > 0
+                ) r ON true
+                WHERE t.status = 'pr_open'
+                   OR (t.status = 'merged' AND t.status_changed_at > r.reviewed_at)
+             ),
+             stays AS (
+                SELECT * FROM every_stay y
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM factory_events e
+                    WHERE e.run_id = y.run_id AND e.kind = 'paused'
+                      AND e.created_at BETWEEN y.entered_at AND COALESCE(y.left_at, now())
+                )
              ),
              usual AS (
                 SELECT f.line_id, max(f.line_config->>'name') AS line_name, y.stage,

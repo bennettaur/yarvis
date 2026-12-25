@@ -1,6 +1,6 @@
 ---
 name: factory-note
-description: Once a day, leaves a note on what the factory merged, what moved, and what is waiting on whom.
+description: Once a day, leaves a note on what the factory merged, what ended another way, and what is waiting on whom.
 every: 1d
 workingHours: true
 enabled: false

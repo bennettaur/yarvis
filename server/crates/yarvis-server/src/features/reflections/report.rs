@@ -220,7 +220,7 @@ fn render_reflection(kind: ReflectionKind, report: &ReflectionReport, week: &str
     }
     lines.extend(["## Applying these".into(), String::new()]);
     lines.push(if kind == ReflectionKind::Factory {
-        "These suggestions were written by a model from your answers, reviewers' findings and ticket text, so check each against its runs before applying it. Nothing has been changed. Playbooks are in Settings under Repos and lines under Factory lines; for an instruction or skill file, ask Yarvis to open a workspace on the repo and make the edit.".into()
+        "These suggestions were written by a model from your answers, reviewers' findings and ticket text, so check each against its runs before applying it. Nothing has been changed. Playbooks are under Settings → Repositories, and lines under Settings → Repositories → Factory lines. For AGENTS.md or your Claude instructions, ask Yarvis to open a workspace and make the edit.".into()
     } else {
         "These suggestions were written by a model from other people's comments, so check each against the PRs before applying it. Nothing has been changed. To apply them, ask Yarvis to open a workspace on the repo and make these edits; you review the diff before anything is pushed.".into()
     });

@@ -1492,8 +1492,8 @@ its stage and its PR.
 
 A card says **Slower than usual** when the run, or one of its tickets, has been
 in its stage longer than every one that left that stage on the same line in the
-last 30 days. It takes at least five to compare with, and a paused run is never
-flagged. It's a note to look, not a failure: nothing is stopped.
+last 30 days. It takes at least five to compare with. Work you paused partway
+through a stage is never flagged, and doesn't count towards the times. It's a note to look, not a failure: nothing is stopped.
 
 **Where time goes**, under the board, lists each line's stages over the last 30
 days, slowest first: the time half of its work took less than, the longest, and
@@ -1596,8 +1596,9 @@ To change work that is still going, leave the run a note instead.
 
 ## Learning from corrections
 
-What you write at a gate, your notes to runs, the problems you report, and what
-the criteria checker and the PR reviewer send back all stay with their runs.
+What you write at a gate or in answer to a question, your notes to runs, the
+problems you report, what the checkers and the PR reviewer send back, and why
+runs failed all stay with their runs.
 Two [heads-down routines](heads-down.md#routines), both off until you turn them
 on, read them:
 

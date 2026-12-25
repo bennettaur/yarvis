@@ -937,8 +937,8 @@ answers. These features aim at that wait:
   at the end of each: one run's corrections are rarely a pattern, and a model
   run per merged PR would mostly report nothing.
 - **Optional daily note.** A shipped routine, off by default, leaves a note in
-  the bell: what merged, what moved, what's waiting on you and what's waiting on
-  others.
+  the bell: what merged, what ended another way, what's waiting on you and
+  what's waiting on others.
 
 ## The three example lines
 

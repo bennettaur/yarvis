@@ -15,7 +15,8 @@ const MAX_CORRECTIONS: i64 = 100;
 #[serde(rename_all = "camelCase")]
 pub struct Correction {
     /// `user_answer`, `user_note`, `problem_reported`, `criteria_sent_back`,
-    /// `pr_sent_back` or `run_failed`.
+    /// `tickets_sent_back`, `final_check_failed`, `pr_sent_back` or
+    /// `run_failed`.
     pub kind: String,
     pub repo: String,
     pub line: Option<String>,
@@ -71,7 +72,11 @@ pub async fn gather_retro(db: &PgPool, days: i32) -> sqlx::Result<Retro> {
              FROM factory_events
              WHERE kind IN ('user_note', 'problem_reported', 'failed') AND detail IS NOT NULL
              UNION ALL
-             SELECT run_id, NULL, 'criteria_sent_back', NULL, problems::text, finished_at
+             SELECT run_id, NULL,
+                    CASE subject WHEN 'breakdown' THEN 'tickets_sent_back'
+                                 WHEN 'integration' THEN 'final_check_failed'
+                                 ELSE 'criteria_sent_back' END,
+                    NULL, problems::text, finished_at
              FROM factory_criteria_reviews WHERE verdict = 'revise' AND problems IS NOT NULL
              UNION ALL
              SELECT run_id, ticket_id, 'pr_sent_back', NULL, findings::text, finished_at

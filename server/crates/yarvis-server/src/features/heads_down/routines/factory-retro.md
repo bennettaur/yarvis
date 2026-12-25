@@ -11,7 +11,7 @@ Call gather_factory_retro. Each correction is something a run got wrong the firs
 
 Read the user's own words first: kind "user_answer" (what they wrote at a gate or in answer to a question), "user_note" and "problem_reported". They outrank what a reviewer said. An answer that only approves, or only gives a fact the run asked for, isn't a correction, though the same question asked by several runs is a gap in a playbook.
 
-Then read what the criteria checker and the PR reviewer sent back, and why runs failed. Group everything by what it has in common, and turn each group into one concrete change that would have prevented it. Name the target:
+Then read what the checkers found and why runs failed: "criteria_sent_back" (the acceptance criteria), "tickets_sent_back" (how the work was split), "pr_sent_back" (a pull request) and "final_check_failed" (the merged code of a run with several tickets). Group everything by what it has in common, and turn each group into one concrete change that would have prevented it. Name the target:
 
 - "repo playbook" for how to build, test, review or ship in that repo. Say which repo and which playbook, and give the words to add.
 - "repo AGENTS.md" for a convention of the code that any agent working there should know.
