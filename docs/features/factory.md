@@ -165,14 +165,15 @@ Under **Move this setup** in Settings → Repositories → Factory lines:
 
 - **Export factory config** makes one file with your saved lines, the
   factory-wide warning, the time limit, and the playbooks and protected paths
-  of the repos you tick. Read it before you copy it: playbooks are in it word
+  of the repos you tick. Click **Make the file**, then **Copy**. Read it before you copy it: playbooks are in it word
   for word. It warns when something in the file looks like a key or a token.
   Nothing you saved as a secret is added. Harnesses are in it by name only.
 - **Import factory config** takes that file. **See what it changes** lists every
   setting that differs and shows each new playbook in full, and nothing is saved
   until you click **Import**. Anything that lets a line do more than it does
-  here has a box of its own to tick first, such as merging its own PRs, a gate
-  turned off, or a new author it is fed from. A new line is compared with what
+  here without you has a box of its own to tick first: merging its own PRs, a
+  gate or a checker turned off, another repo or harness, less isolation, another
+  local model URL, or a wider feeder. A new line is compared with what
   **Add line** starts with.
 
 An import only adds and replaces. Lines and playbooks the file doesn't name

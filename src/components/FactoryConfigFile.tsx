@@ -8,6 +8,7 @@ import {
   parseConfigFile,
   planImport,
   repoKey,
+  textsToScan,
 } from "../lib/factoryConfigFile";
 import { listRepos } from "../lib/repos";
 import { invalidate } from "../lib/resourceCache";
@@ -52,8 +53,10 @@ function ExportPanel({ current }: { current: CurrentConfig }) {
     setError(null);
     setCopied(false);
     try {
-      const text = JSON.stringify(buildConfigFile(current, picked), null, 2);
-      setFile({ text, found: await scanFactoryConfigFile(text) });
+      // The lines above may have been saved since this opened.
+      const built = buildConfigFile(await loadCurrent(), picked);
+      const text = JSON.stringify(built, null, 2);
+      setFile({ text, found: await scanFactoryConfigFile(textsToScan(built, text)) });
     } catch (e) {
       setError(errorText(e));
     }
@@ -83,11 +86,15 @@ function ExportPanel({ current }: { current: CurrentConfig }) {
       <button type="button" className={buttonClass} onClick={() => void make()}>
         Make the file
       </button>
-      {error && <p className="text-sm text-red-400">{error}</p>}
+      {error && (
+        <p role="alert" className="text-sm text-red-400">
+          {error}
+        </p>
+      )}
       {file && (
         <>
           {file.found && (
-            <p className="text-sm text-amber-400">
+            <p role="alert" className="text-sm text-amber-400">
               This holds what looks like {file.found}. Take it out of where you wrote it, then make
               the file again.
             </p>
@@ -113,10 +120,12 @@ function ExportPanel({ current }: { current: CurrentConfig }) {
 
 function PlanView({
   plan,
+  current,
   confirmed,
   onToggle,
 }: {
   plan: ConfigImport;
+  current: CurrentConfig;
   confirmed: ReadonlySet<string>;
   onToggle: (key: string) => void;
 }) {
@@ -134,7 +143,7 @@ function PlanView({
           </p>
           <ul className="mt-1 text-zinc-400">
             {changes.map((c) => (
-              <li key={c} className="break-words font-mono">
+              <li key={c} className="break-words">
                 {c}
               </li>
             ))}
@@ -173,16 +182,27 @@ function PlanView({
         </div>
       ))}
       {plan.inFlightWarning !== null && (
-        <p>Warns past {plan.inFlightWarning} building across every line.</p>
+        <p>
+          Warn past this many building: {current.settings.factoryInFlightWarning ?? "no warning"} →{" "}
+          {plan.inFlightWarning}
+        </p>
       )}
       {plan.buildTimeoutMinutes !== null && (
-        <p>Gives a build {plan.buildTimeoutMinutes} minutes to open its PR.</p>
+        <p>
+          Time limit (min): {current.factory.buildTimeoutMinutes} → {plan.buildTimeoutMinutes}
+        </p>
       )}
     </div>
   );
 }
 
-function ImportPanel({ onImported }: { onImported: (next: Settings) => void }) {
+function ImportPanel({
+  onSaved,
+  onDone,
+}: {
+  onSaved: (next: Settings, reposChanged: boolean) => void;
+  onDone: () => void;
+}) {
   const [text, setText] = useState("");
   const [checked, setChecked] = useState<{ plan: ConfigImport; current: CurrentConfig } | null>(
     null,
@@ -207,23 +227,40 @@ function ImportPanel({ onImported }: { onImported: (next: Settings) => void }) {
       setBusy(false);
     }
   };
+  const compare = async () => {
+    const file = parseConfigFile(text);
+    const current = await loadCurrent();
+    return { plan: planImport(file, current), current };
+  };
   const check = () =>
     run(async () => {
-      const file = parseConfigFile(text);
-      const current = await loadCurrent();
+      const next = await compare();
       setConfirmed(new Set());
-      setChecked({ plan: planImport(file, current), current });
+      setChecked(next);
     });
-  const save = ({ plan, current }: NonNullable<typeof checked>) =>
+  const save = (shown: ConfigImport) =>
     run(async () => {
-      // Whatever happens next, a second try has to compare with what is saved by then.
+      const now = await compare();
+      // Saving replaces whole lines and playbooks, so it only goes ahead on
+      // what the user was shown.
+      if (JSON.stringify(now.plan) !== JSON.stringify(shown)) {
+        setConfirmed(new Set());
+        setChecked(now);
+        throw new Error(
+          "Something here changed since you looked, so nothing was saved. Look again.",
+        );
+      }
       setChecked(null);
       try {
-        onImported(await applyImport(plan, current));
+        await applyImport(now.plan, now.current);
+        onDone();
+      } catch (e) {
+        throw new Error(`It stopped partway, so some of it may be saved: ${errorText(e)}`);
       } finally {
         invalidate(FACTORY_CACHE_KEYS.settings);
         invalidate(FACTORY_CACHE_KEYS.config);
         invalidate(FACTORY_CACHE_KEYS.repos);
+        onSaved(await getSettings(), now.plan.repos.length > 0);
       }
     });
 
@@ -269,11 +306,16 @@ function ImportPanel({ onImported }: { onImported: (next: Settings) => void }) {
       >
         See what it changes
       </button>
-      {error && <p className="text-sm text-red-400">{error}</p>}
+      {error && (
+        <p role="alert" className="text-sm text-red-400">
+          {error}
+        </p>
+      )}
       {checked && plan && (
         <>
           <PlanView
             plan={plan}
+            current={checked.current}
             confirmed={confirmed}
             onToggle={(key) =>
               setConfirmed((was) => {
@@ -288,14 +330,12 @@ function ImportPanel({ onImported }: { onImported: (next: Settings) => void }) {
           ) : (
             <>
               {waiting.length > 0 && (
-                <p className="text-xs text-zinc-400">
-                  Tick each amber change to a line to allow it.
-                </p>
+                <p className="text-xs text-zinc-400">Tick every box above to allow the import.</p>
               )}
               <button
                 type="button"
                 disabled={busy || waiting.some((key) => !confirmed.has(key))}
-                onClick={() => void save(checked)}
+                onClick={() => void save(plan)}
                 className="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 Import
@@ -311,11 +351,12 @@ function ImportPanel({ onImported }: { onImported: (next: Settings) => void }) {
 /** Moves the factory's setup between machines, as one file the user reads. */
 export default function FactoryConfigFile({
   hasUnsavedLines,
-  onImported,
+  onSaved,
 }: {
   /** Whether the lines above have edits an import would throw away. */
   hasUnsavedLines: boolean;
-  onImported: (next: Settings) => void;
+  /** An import saved something, also when it then failed. */
+  onSaved: (next: Settings, reposChanged: boolean) => void;
 }) {
   const [open, setOpen] = useState<"import" | CurrentConfig | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -359,15 +400,23 @@ export default function FactoryConfigFile({
           would replace them.
         </p>
       )}
-      {error && <p className="mt-2 text-sm text-red-400">{error}</p>}
-      {done && <p className="mt-2 text-sm text-emerald-400">Imported.</p>}
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-red-400">
+          {error}
+        </p>
+      )}
+      {done && (
+        <p role="status" className="mt-2 text-sm text-emerald-400">
+          Imported.
+        </p>
+      )}
       {open === "import"
         ? !hasUnsavedLines && (
             <ImportPanel
-              onImported={(next) => {
+              onSaved={onSaved}
+              onDone={() => {
                 setOpen(null);
                 setDone(true);
-                onImported(next);
               }}
             />
           )

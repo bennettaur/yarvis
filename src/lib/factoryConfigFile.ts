@@ -1,4 +1,4 @@
-import { type FactoryConfig, saveFactoryConfig } from "./factory";
+import { type FactoryConfig, saveFactoryConfig, type TextToScan } from "./factory";
 import { showInvisible } from "./hiddenText";
 import {
   PLAYBOOK_FIELDS,
@@ -72,6 +72,18 @@ export function buildConfigFile(
   };
 }
 
+/** What to look for credentials in: each playbook as the user wrote it, since
+ *  JSON escapes its line breaks, then the file for everything else. */
+export function textsToScan(file: FactoryConfigFile, text: string): TextToScan[] {
+  const playbooks = file.repos.flatMap(({ repo, playbooks }) =>
+    PLAYBOOK_FIELDS.flatMap(({ key, label }) => {
+      const written = playbooks[key];
+      return written ? [{ place: `the ${label} playbook of ${repo}`, text: written }] : [];
+    }),
+  );
+  return [...playbooks, { place: "the file", text }];
+}
+
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const isStrings = (v: unknown): v is string[] =>
@@ -82,9 +94,31 @@ const isUnique = (keys: string[]) => new Set(keys).size === keys.length;
 
 const PLAYBOOK_KEYS: ReadonlySet<string> = new Set(PLAYBOOK_FIELDS.map((f) => f.key));
 
+/** Settings the server takes as one word. It also reads `{"auto": null}` as
+ *  `auto`, which the comparison wouldn't, so only the word itself is let in. */
+const ONE_WORD: (keyof FactoryLine)[] = [
+  "priority",
+  "merge",
+  "onVague",
+  "gateA",
+  "breakdown",
+  "gateB",
+  "criteriaReview",
+  "finalCheck",
+  "gateC",
+  "builderIsolation",
+  "containerCredential",
+  "localModelUrl",
+];
+
 function isLine(v: unknown): boolean {
   if (!isRecord(v) || !isStrings(v.repos)) return false;
   if (![v.id, v.name, v.harness].every((s) => typeof s === "string")) return false;
+  if (!ONE_WORD.every((key) => (v[key] ?? null) === null || typeof v[key] === "string")) {
+    return false;
+  }
+  if (!isRecord(v.inFlight) || typeof v.inFlight.mode !== "string") return false;
+  if (v.confirmFed !== undefined && typeof v.confirmFed !== "boolean") return false;
   const feeder = v.feeder ?? null;
   return (
     feeder === null ||
@@ -151,7 +185,7 @@ export function parseConfigFile(text: string): FactoryConfigFile {
 export interface LineImport {
   line: FactoryLine;
   isNew: boolean;
-  /** Each setting that differs, as "setting: before → after". */
+  /** Each setting that differs, as "setting: before → after", named as in Settings. */
   changes: string[];
   /** What the change lets the factory do that it couldn't, each to be confirmed. */
   loosens: string[];
@@ -222,6 +256,9 @@ function loosened(beforeLine: FactoryLine, afterLine: FactoryLine): string[] {
   ) {
     found.push(`Isolates its builders less: ${after.builderIsolation}`);
   }
+  if (after.localModelUrl && after.localModelUrl !== before.localModelUrl) {
+    found.push(`Sends its builders' model calls to ${after.localModelUrl}`);
+  }
   if (after.feeder) {
     const was = before.feeder?.repo === after.feeder.repo ? before.feeder : null;
     for (const id of after.feeder.authorIds) {
@@ -234,6 +271,58 @@ function loosened(beforeLine: FactoryLine, afterLine: FactoryLine): string[] {
     }
   }
   return found;
+}
+
+const LINE_LABELS: Record<string, string> = {
+  name: "Name",
+  priority: "Priority",
+  repos: "Repos",
+  harness: "Harness",
+  merge: "Merge",
+  maxQuestionRounds: "Questions the planner may ask",
+  onVague: "Too vague to build",
+  gateA: "Criteria approval",
+  breakdown: "Split into tickets",
+  gateB: "Ticket approval",
+  finalCheck: "Final check",
+  gateC: "Sign-off",
+  tracker: "File tickets in",
+  criteriaReview: "Criteria checker",
+  criteriaReviewRounds: "Checker rounds",
+  fixRounds: "PR fix rounds",
+  confirmFed: "Ask before building a fed ticket",
+  builderIsolation: "Builder isolation",
+  containerCredential: "Container model credential",
+  localModelUrl: "Local model URL",
+};
+
+function showValue(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "none";
+  if (Array.isArray(value)) return value.map(showValue).join(", ") || "none";
+  if (isRecord(value)) {
+    return Object.keys(value)
+      .sort()
+      .map((key) => `${key} ${showValue(value[key])}`)
+      .join(", ");
+  }
+  return String(value);
+}
+
+/** A line's settings under the names the user knows. A setting this version
+ *  doesn't know keeps the file's name for it, so nothing is left unshown. */
+function describeLine(line: FactoryLine, repoName: (id: string) => string): Map<string, string> {
+  const { inFlight, feeder, repos, id: _, ...rest } = withDefaults(line);
+  const settings: [string, unknown][] = [
+    ["Repos", repos.map(repoName)],
+    ["Builds at once", inFlight?.limit],
+    ["At the limit", inFlight?.mode],
+    ["Fed issues from", feeder && repoName(feeder.repo)],
+    ["Fed issues by GitHub users", feeder?.authorIds],
+    ["Fed issues labelled", feeder?.labels],
+    ["Fed issues kept queued", feeder?.keepQueued],
+    ...Object.entries(rest).map(([key, v]): [string, unknown] => [LINE_LABELS[key] ?? key, v]),
+  ];
+  return new Map(settings.map(([label, value]) => [label, showValue(value)]));
 }
 
 /** What importing `file` would change here. Lines and playbooks the file
@@ -277,19 +366,20 @@ export function planImport(file: FactoryConfigFile, current: CurrentConfig): Con
     };
     const before = saved.find((l) => l.id === line.id);
     const from = before ?? { ...newFactoryLine([]), id: line.id };
-    const shown = (l: FactoryLine): Record<string, unknown> => ({
-      ...withDefaults(l),
-      repos: l.repos.map((id) => nameOf.get(id) ?? id),
-      feeder: l.feeder ? { ...l.feeder, repo: nameOf.get(l.feeder.repo) ?? l.feeder.repo } : null,
-    });
-    const was = shown(from);
-    const now = shown(line);
-    const changes = [...new Set([...Object.keys(was), ...Object.keys(now)])].flatMap((key) => {
-      const [a, b] = [JSON.stringify(was[key] ?? null), JSON.stringify(now[key] ?? null)];
-      return a === b ? [] : [before ? `${key}: ${a} → ${b}` : `${key}: ${b}`];
+    const repoName = (id: string) => nameOf.get(id) ?? id;
+    const was = describeLine(from, repoName);
+    const now = describeLine(line, repoName);
+    const changes = [...new Set([...was.keys(), ...now.keys()])].flatMap((label) => {
+      const [a, b] = [was.get(label) ?? "none", now.get(label) ?? "none"];
+      return a === b ? [] : [before ? `${label}: ${a} → ${b}` : `${label}: ${b}`];
     });
     if (before && changes.length === 0) continue;
-    lines.push({ line, isNew: !before, changes, loosens: loosened(from, line) });
+    const added = before ? repos.filter((id) => !before.repos.includes(id)) : [];
+    const loosens = [
+      ...added.map((id) => `Also builds in ${repoName(id)}`),
+      ...loosened(from, line),
+    ];
+    lines.push({ line, isNew: !before, changes, loosens });
   }
 
   const repos: RepoImport[] = [];
@@ -326,19 +416,18 @@ export function planImport(file: FactoryConfigFile, current: CurrentConfig): Con
  * strictly, and refuses the whole list before anything else is written. A
  * failure after that leaves part of it saved, and importing again saves the rest.
  */
-export async function applyImport(plan: ConfigImport, current: CurrentConfig): Promise<Settings> {
-  let settings = current.settings;
+export async function applyImport(plan: ConfigImport, current: CurrentConfig): Promise<void> {
   if (plan.lines.length) {
     const next = new Map(plan.lines.map((l) => [l.line.id, l.line]));
-    const kept = (settings.factoryLines ?? []).map((l) => {
+    const kept = (current.settings.factoryLines ?? []).map((l) => {
       const replacement = next.get(l.id) ?? l;
       next.delete(l.id);
       return replacement;
     });
-    settings = await setFactoryLines([...kept, ...next.values()]);
+    await setFactoryLines([...kept, ...next.values()]);
   }
   if (plan.inFlightWarning !== null) {
-    settings = await setFactoryInFlightWarning(plan.inFlightWarning);
+    await setFactoryInFlightWarning(plan.inFlightWarning);
   }
   if (plan.buildTimeoutMinutes !== null) {
     await saveFactoryConfig({ ...current.factory, buildTimeoutMinutes: plan.buildTimeoutMinutes });
@@ -352,5 +441,4 @@ export async function applyImport(plan: ConfigImport, current: CurrentConfig): P
       protectedPaths: [...repo.protectedPaths, ...addedPaths],
     });
   }
-  return settings;
 }

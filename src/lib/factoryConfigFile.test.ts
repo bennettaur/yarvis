@@ -6,6 +6,7 @@ import {
   type FactoryConfigFile,
   parseConfigFile,
   planImport,
+  textsToScan,
 } from "./factoryConfigFile";
 import type { Repo } from "./repos";
 import { type FactoryLine, newFactoryLine, type Settings } from "./settings";
@@ -83,6 +84,15 @@ describe("factory config file", () => {
     ]);
   });
 
+  it("has each playbook checked for credentials as it was written", () => {
+    const here = current({ repos: [repo("r1", "widget", { playbooks: { ci: "One\nTwo" } })] });
+    const built = buildConfigFile(here, new Set(["r1"]));
+    expect(textsToScan(built, "{}")).toEqual([
+      { place: "the CI playbook of acme/widget", text: "One\nTwo" },
+      { place: "the file", text: "{}" },
+    ]);
+  });
+
   it("names an Azure repo by its organization and project too", () => {
     const azure = repo("r1", "widget", { cloneUrl: "https://dev.azure.com/org/team/_git/widget" });
     expect(buildConfigFile(current({ repos: [azure] }), new Set()).lines[0]?.repos).toEqual([
@@ -90,8 +100,8 @@ describe("factory config file", () => {
     ]);
   });
 
-  it("finds nothing to do in what is already saved, whatever order it is in", () => {
-    const { lines, repos } = changed({});
+  it("finds nothing to do in what is already saved, whatever order its settings are in", () => {
+    const { lines, repos } = changed({ inFlight: { mode: "hold", limit: 1 } });
     expect([lines, repos]).toEqual([[], []]);
   });
 
@@ -142,6 +152,17 @@ describe("factory config file", () => {
     ]);
   });
 
+  it("asks before a line builds in another repo or sends its model calls elsewhere", () => {
+    const plan = changed({
+      repos: ["acme/widget", "acme/gadget"],
+      localModelUrl: "http://127.0.0.1:11434",
+    });
+    expect(plan.lines[0]?.loosens).toEqual([
+      "Also builds in acme/gadget",
+      "Sends its builders' model calls to http://127.0.0.1:11434",
+    ]);
+  });
+
   it("asks about a gate the file leaves out, since that turns it off", () => {
     const bare = { ...line({ repos: ["acme/widget"] }), gateA: undefined } as unknown;
     const plan = planImport(file({ lines: [bare as FactoryLine] }), current());
@@ -154,10 +175,7 @@ describe("factory config file", () => {
   it("doesn't ask about a change that only tightens a line", () => {
     const plan = changed({ gateC: "ask", inFlight: { limit: 2, mode: "hold" } });
     expect(plan.lines[0]?.loosens).toEqual([]);
-    expect(plan.lines[0]?.changes).toEqual([
-      'inFlight: {"limit":1,"mode":"hold"} → {"limit":2,"mode":"hold"}',
-      'gateC: "auto" → "ask"',
-    ]);
+    expect(plan.lines[0]?.changes).toEqual(["Builds at once: 1 → 2", "Sign-off: auto → ask"]);
   });
 
   it("says what it can't bring over", () => {
@@ -195,6 +213,8 @@ describe("factory config file", () => {
       { ...file(), yarvisFactory: 2 },
       { ...file(), lines: [{ id: "a" }] },
       { ...file(), lines: twice },
+      { ...file(), lines: [{ ...line({ repos: [] }), merge: { auto: null } }] },
+      { ...file(), lines: [{ ...line({ repos: [] }), confirmFed: 0 }] },
       { ...file(), repos: [{ repo: "a/b", playbooks: { nope: "x" }, protectedPaths: [] }] },
     ]) {
       expect(() => parseConfigFile(JSON.stringify(wrong))).toThrow("can read");

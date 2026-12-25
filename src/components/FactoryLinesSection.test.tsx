@@ -38,10 +38,12 @@ let stored: Partial<Settings>;
 const calls: { command: string; args: unknown }[] = [];
 let rejectWith: string | null = null;
 
+let repoRejects: string | null = null;
 const repoPatches: { id: string; patch: UpdateRepoInput }[] = [];
 stubReposApi({
   listRepos: async () => REPOS,
   updateRepo: async (id: string, patch: UpdateRepoInput) => {
+    if (repoRejects) throw new Error(repoRejects);
     repoPatches.push({ id, patch });
     return REPOS[0] as Repo;
   },
@@ -96,6 +98,7 @@ beforeEach(() => {
   lookups.length = 0;
   lookupGate = null;
   scanFound = null;
+  repoRejects = null;
   repoPatches.length = 0;
   rejectWith = null;
   stored = {
@@ -683,6 +686,8 @@ describe("moving the factory's setup", () => {
   });
 
   it("shows what an import changes, and saves it once each loosening is ticked", async () => {
+    const other = { ...SAVED, id: "other", name: "Other" };
+    stored = { ...stored, factoryLines: [SAVED, other] };
     let reposChanged = 0;
     const { host, unmount } = await mountForInteraction(
       createElement(FactoryLinesSection, {
@@ -709,7 +714,7 @@ describe("moving the factory's setup", () => {
     await waitFor(() => !button(host, "See what it changes").disabled, "the text to be read");
     button(host, "See what it changes").click();
     await waitFor(() => host.textContent?.includes("Changed line: Main") ?? false, "the changes");
-    expect(host.textContent).toContain('merge: "ask" → "auto"');
+    expect(host.textContent).toContain("Merge: ask → auto");
     expect(host.textContent).toContain("Use mise.");
     expect(button(host, "Import").disabled).toBe(true);
     expect(calls.some((c) => c.command.startsWith("set_factory"))).toBe(false);
@@ -721,7 +726,10 @@ describe("moving the factory's setup", () => {
     await waitFor(() => !button(host, "Import").disabled, "the import to be allowed");
     button(host, "Import").click();
     await waitFor(() => host.textContent?.includes("Imported.") ?? false, "the import");
-    expect(stored.factoryLines?.[0]).toMatchObject({ merge: "auto", repos: ["r1"] });
+    expect(stored.factoryLines?.map((l) => [l.id, l.merge, l.repos])).toEqual([
+      ["main", "auto", ["r1"]],
+      ["other", "ask", ["r1"]],
+    ]);
     expect(stored.factoryInFlightWarning).toBe(4);
     expect(repoPatches).toEqual([
       {
@@ -733,6 +741,53 @@ describe("moving the factory's setup", () => {
       },
     ]);
     expect(reposChanged).toBe(1);
+    unmount();
+  });
+
+  async function checkImport(host: HTMLElement, over: Record<string, unknown>) {
+    await waitFor(() => host.querySelector("[data-line]") !== null, "the line");
+    button(host, "Import factory config").click();
+    await waitFor(() => host.querySelector(TO_IMPORT) !== null, "the import form");
+    typeInto(
+      host.querySelector<HTMLTextAreaElement>(TO_IMPORT) as HTMLTextAreaElement,
+      JSON.stringify({
+        yarvisFactory: 1,
+        lines: [{ ...SAVED, name: "Renamed", repos: ["acme/widget"] }],
+        inFlightWarning: null,
+        buildTimeoutMinutes: 120,
+        repos: [],
+        ...over,
+      }),
+    );
+    await waitFor(() => !button(host, "See what it changes").disabled, "the text to be read");
+    button(host, "See what it changes").click();
+    await waitFor(() => host.textContent?.includes("Changed line: Renamed") ?? false, "the plan");
+  }
+
+  it("saves nothing when something changed after it was shown", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await checkImport(host, {});
+    stored = { ...stored, factoryLines: [{ ...SAVED, fixRounds: 5 }] };
+    button(host, "Import").click();
+    await waitFor(() => host.textContent?.includes("nothing was saved") ?? false, "the refusal");
+    expect(host.textContent).toContain("PR fix rounds: 5 → 2");
+    expect(calls.some((c) => c.command === "set_factory_lines")).toBe(false);
+    unmount();
+  });
+
+  it("shows the lines it saved when a playbook is then refused", async () => {
+    repoRejects = "too long";
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await checkImport(host, {
+      repos: [{ repo: "acme/widget", playbooks: { tooling: "Use mise." }, protectedPaths: [] }],
+    });
+    button(host, "Import").click();
+    await waitFor(() => host.textContent?.includes("too long") ?? false, "the error");
+    expect(host.textContent).toContain("some of it may be saved");
+    await waitFor(
+      () => host.querySelector<HTMLInputElement>("[aria-label='Line name']")?.value === "Renamed",
+      "the saved line",
+    );
     unmount();
   });
 

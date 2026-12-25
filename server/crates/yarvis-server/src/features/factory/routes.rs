@@ -309,6 +309,13 @@ async fn put_config_route(
 
 #[derive(Deserialize)]
 struct ConfigFileBody {
+    texts: Vec<TextToScan>,
+}
+
+#[derive(Deserialize)]
+struct TextToScan {
+    /// Named in the answer.
+    place: String,
     text: String,
 }
 
@@ -319,7 +326,11 @@ async fn scan_config_file_route(State(state): State<AppState>, body: Bytes) -> A
     let held = HeldSecrets::read_shared(&state)
         .await
         .map_err(ApiError::internal)?;
-    let found = scan("the file", input.text.as_bytes(), &held).map(|f| f.located());
+    let found = input
+        .texts
+        .iter()
+        .find_map(|t| scan(&t.place, t.text.as_bytes(), &held))
+        .map(|f| f.located());
     Ok(Json(json!({ "found": found })).into_response())
 }
 

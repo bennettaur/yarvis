@@ -515,7 +515,9 @@ The builder's harness comes from the line.
   the **Test environment** playbook, tries the change there, and reports what
   it did and saw for each criterion. Heads-down still runs **Test in staging**
   before a PR merges, on a repo with that playbook. The other mentions of an
-  environment checker below describe the part that isn't built.
+  environment checker describe the part that isn't built, and so do those of
+  the **check plan**: it was the list this session would have worked through.
+  The PR reviewer already goes through the ticket's criteria one by one.
 
 ### How a session reports back
 
@@ -637,14 +639,14 @@ a work setup to a personal machine is your call to make.
 
 **Import** writes nothing until you confirm, and it is strict about loosening:
 
-- It shows every playbook in full, and refuses invisible characters, as routine
+- It shows every new or changed playbook in full, and refuses invisible characters, as routine
   proposals do.
 - Each change that lets a line do more needs its own confirmation:
   - a line moving from `merge: ask` to `auto`;
   - a run gate set to `auto`, or left out where that means `auto`;
   - a checker skipped, or fed tickets no longer confirmed;
   - a feeder author added, or a label it needed dropped;
-  - another harness, or less isolation.
+  - another repo, harness or local model URL, or less isolation.
 
 It adds and replaces, and removes nothing, so a protected path can't be lost to
 an import. Settings saves it through the calls it already had, so there is no
@@ -2067,8 +2069,9 @@ What's different:
 | Model choice | Claude only, per role, auto-sized by ticket | Any harness for coding, any provider for orchestration |
 
 What slack-intake has that this design leaves for later: feature-flag rollouts,
-design mocks (its Gate D), deploy hours, automatic monitoring verdicts, change
-requests mid-run and bug triage. The last two are in phase 4.
+design mocks (its Gate D), deploy hours and automatic monitoring verdicts.
+A note to the run stands in for its change requests, and **Report a problem**
+for its bug triage.
 
 ## What we reuse, change and add
 

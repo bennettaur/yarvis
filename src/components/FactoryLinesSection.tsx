@@ -820,11 +820,14 @@ export default function FactoryLinesSection({
       </p>
       <FactoryConfigFile
         hasUnsavedLines={JSON.stringify(draft) !== JSON.stringify(settings.factoryLines ?? [])}
-        onImported={(next) => {
+        onSaved={(next, reposChanged) => {
+          const was = settings.factoryInFlightWarning?.toString() ?? "";
           setSettings(next);
           setDraft(next.factoryLines ?? []);
-          setWarningDraft(next.factoryInFlightWarning?.toString() ?? "");
-          onReposChanged?.();
+          setWarningDraft((typed) =>
+            typed === was ? (next.factoryInFlightWarning?.toString() ?? "") : typed,
+          );
+          if (reposChanged) onReposChanged?.();
         }}
       />
     </section>

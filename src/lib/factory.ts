@@ -602,14 +602,20 @@ export async function saveFactoryConfig(config: FactoryConfig): Promise<FactoryC
   return request<FactoryConfig>("/api/factory/config", "PUT", config);
 }
 
-/** What looks like a credential in a factory config file, and on which line;
- *  null for nothing. */
-export async function scanFactoryConfigFile(text: string): Promise<string | null> {
+export interface TextToScan {
+  /** Named in the answer, such as "the CI playbook of acme/widget". */
+  place: string;
+  text: string;
+}
+
+/** The first thing in `texts` that looks like a credential, and where; null
+ *  for nothing. */
+export async function scanFactoryConfigFile(texts: TextToScan[]): Promise<string | null> {
   const { found } = await request<{ found: string | null }>(
     "/api/factory/config-file/scan",
     "POST",
     {
-      text,
+      texts,
     },
   );
   return found;
