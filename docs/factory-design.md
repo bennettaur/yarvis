@@ -2165,7 +2165,8 @@ Each phase is usable on its own.
    - ADO support in ship streams.
    - The ranked "on you" list.
 5. **Learning and portability.**
-   - Change requests mid-run and bug reports against a run.
+   - Bug reports against a finished run, each queued as a new run. A change
+     request mid-run is a note to the run.
    - Retro and corrections, and stage timing.
    - Export and import, and the daily note.
 

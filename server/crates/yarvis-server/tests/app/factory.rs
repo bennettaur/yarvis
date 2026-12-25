@@ -1313,6 +1313,72 @@ async fn a_description_queues_and_builds_with_no_issue() {
 }
 
 #[tokio::test]
+async fn a_problem_with_merged_work_is_queued_with_what_the_work_was() {
+    let mut api = Api::new().await;
+    no_background_ticks(&mut api);
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    one_line(&api, repo).await;
+    let earlier = queue(&api, repo, 7).await;
+    let path = format!(
+        "/api/factory/runs/{}/tickets/{}/problem",
+        earlier.id, earlier.ticket.id
+    );
+    let report = json!({ "title": "Saving twice loses text", "details": "Press Save quickly." });
+
+    let (status, reply) = api.call("POST", &path, Some(report.clone())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "still queued: {reply}");
+
+    sqlx::query(
+        "WITH ended AS (UPDATE factory_runs SET status = 'merged', finished_at = now()
+                        WHERE id = $1)
+         UPDATE factory_tickets SET status = 'merged', pr_number = 41,
+             pr_url = 'https://github.com/acme/widget/pull/41',
+             criteria = '[\"Saves the text\"]'
+         WHERE run_id = $1",
+    )
+    .bind(earlier.id)
+    .execute(api.db())
+    .await
+    .unwrap();
+    let other = format!(
+        "/api/factory/runs/{}/tickets/{}/problem",
+        Uuid::new_v4(),
+        earlier.ticket.id
+    );
+    let (status, _) = api.call("POST", &other, Some(report.clone())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "another run's ticket");
+
+    let (status, reply) = api.call("POST", &path, Some(report)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let id: Uuid = reply["run"]["id"].as_str().unwrap().parse().unwrap();
+    let fix = run(&api, id).await;
+    assert_eq!(fix.source_title, "Saving twice loses text");
+    assert_eq!(fix.line_id, earlier.line_id);
+    assert_eq!(fix.ticket.repo_id, repo);
+    let body = &fix.source_body;
+    assert!(body.starts_with("Press Save quickly."), "{body}");
+    assert!(body.contains("\"Ticket 7\""), "{body}");
+    assert!(body.contains("acme/widget#41"), "{body}");
+    assert!(body.contains("1. Saves the text"), "{body}");
+
+    let events: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT run_id, detail FROM factory_events
+         WHERE kind IN ('problem_reported', 'follows_up') ORDER BY kind DESC",
+    )
+    .fetch_all(api.db())
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        [
+            (earlier.id, "Saving twice loses text".to_string()),
+            (id, "Ticket 7 (acme/widget#41)".to_string()),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_enqueue_route_takes_an_issue_or_a_description_not_both() {
     let api = Api::new().await;
     let repo = add_repo(&api).await;

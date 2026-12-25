@@ -322,8 +322,9 @@ function planRun(over: Partial<FactoryRun>): FactoryRun {
 const labelled = (host: HTMLElement, label: string) =>
   host.querySelector(`[aria-label="${label}"]`);
 
-async function typeInto(input: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+async function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
+  const setter = Object.getOwnPropertyDescriptor(proto.prototype, "value")?.set;
   setter?.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await waitFor(() => input.value === value, "the typed text");
@@ -1727,6 +1728,38 @@ describe("FactoryRunPage pause and notes", () => {
     const { host, unmount } = await mountForInteraction(runPage());
     await waitFor(() => host.textContent?.includes("Tell the run something") ?? false, "the page");
     expect(host.querySelector("[aria-label='Run metrics']")).toBeNull();
+    unmount();
+  });
+
+  it("reports a problem with merged work, and offers it for nothing else", async () => {
+    runs = [run({ status: "building", stage: "build" })];
+    const live = await mountForInteraction(runPage());
+    await waitFor(() => live.host.textContent?.includes("Tell the run") ?? false, "the page");
+    expect(live.host.textContent).not.toContain("Report a problem");
+    live.unmount();
+
+    clearResourceCache();
+    runs = [run({ status: "merged", tickets: [ticket({ id: "t9", status: "merged" })] })];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Report a problem") ?? false, "the form");
+    const title = host.querySelector<HTMLInputElement>('input[aria-label="What\'s wrong"]');
+    const details = host.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Details of the problem"]',
+    );
+    if (!title || !details) throw new Error("no form");
+    expect(buttonNamed(host, "Queue a fix")?.disabled).toBe(true);
+    await typeInto(title, "Saving twice loses text");
+    await typeInto(details, "Press Save quickly.");
+    await waitFor(() => buttonNamed(host, "Queue a fix")?.disabled === false, "the button");
+    buttonNamed(host, "Queue a fix")?.click();
+    await waitFor(() => host.textContent?.includes("Queued as a new run") ?? false, "the result");
+    expect(posts).toEqual([
+      {
+        path: "/api/factory/runs/f1/tickets/t9/problem",
+        body: { title: "Saving twice loses text", details: "Press Save quickly." },
+      },
+    ]);
+    expect(title.value).toBe("");
     unmount();
   });
 
