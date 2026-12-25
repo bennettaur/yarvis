@@ -322,6 +322,7 @@ async fn a_paused_factory_starts_nothing() {
 #[tokio::test]
 async fn a_linked_pr_finishes_the_build_and_sends_it_to_review() {
     let mut api = Api::new().await;
+    no_background_ticks(&mut api);
     let _root = offline_workspaces(&mut api);
     let repo = add_repo(&api).await;
     let queued = queue(&api, repo, 3).await;
@@ -990,7 +991,7 @@ async fn the_core_refuses_an_invalid_line_and_saves_nothing() {
         ("at least one repo", vec![with("repos", json!([]))]),
         ("may not start", vec![with("harness", json!("unticked"))]),
         ("no agent harness", vec![with("harness", json!("missing"))]),
-        ("merge must be", vec![with("merge", json!("auto"))]),
+        ("bad arguments", vec![with("merge", json!("always"))]),
         ("needs a name", vec![with("name", json!(" "))]),
         ("isn't a line id", vec![with("id", json!("Main Line"))]),
         ("share the id", vec![good.clone(), good.clone()]),
@@ -1168,7 +1169,7 @@ async fn a_rejected_save_keeps_the_lines_saved_before() {
     let repo = add_repo(&api).await;
     let saved = one_line(&api, repo).await;
     let mut bad = line_json("main", &[repo], "hold", 1);
-    bad["merge"] = json!("auto");
+    bad["merge"] = json!("always");
     let (status, _) = api
         .core("set_factory_lines", json!({ "lines": [bad] }))
         .await;
