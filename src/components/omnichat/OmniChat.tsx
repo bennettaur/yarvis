@@ -218,7 +218,7 @@ export default function OmniChat({
         approvals={approvals}
         visible={open}
         onRespond={(id, approved) => void respondApproval(id, approved)}
-        onAlwaysAllow={(a) => void alwaysAllow(a)}
+        onAlwaysAllow={(a, headsDownToo) => void alwaysAllow(a, headsDownToo)}
       />
 
       {headsDownMode ? (

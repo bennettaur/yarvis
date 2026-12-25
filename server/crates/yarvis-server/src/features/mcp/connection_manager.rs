@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -52,12 +52,17 @@ type Service = RunningService<RoleClient, ClientConfig>;
 struct Connection {
     service: Service,
     tools: Vec<McpLiveTool>,
+    /// False until the registry describes these tools, since consent is read
+    /// from there.
+    offered: bool,
 }
 
 #[derive(Default)]
 struct Inner {
     connections: RwLock<HashMap<String, Connection>>,
-    /// Every connected server's tools, rebuilt on connect and disconnect.
+    /// One lock per server, held from connecting through the registry sync.
+    connecting: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Every offered tool, rebuilt on connect, offer and disconnect.
     /// Every chat turn reads it, so a read is a clone and nothing more.
     live: RwLock<Arc<Vec<McpLiveTool>>>,
     oauth: OAuthProviders,
@@ -182,9 +187,39 @@ impl McpManager {
             .unwrap_or_else(|e| e.into_inner()) = Some(writer);
     }
 
-    /// (Re)connects to a server and keeps its tools ready. Replaces any
-    /// connection the server already had. Returns the tools as listed, for
-    /// the registry sync.
+    /// Held while connecting to a server and syncing its tools, so an older
+    /// tool list can't be synced over a newer one.
+    pub(crate) async fn lock_connecting(
+        &self,
+        server_id: &str,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .inner
+            .connecting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(server_id.to_string())
+            .or_default()
+            .clone();
+        lock.lock_owned().await
+    }
+
+    /// Makes a connected server's tools callable, once the registry has them.
+    pub fn offer(&self, server_id: &str) {
+        let mut connections = self
+            .inner
+            .connections
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(conn) = connections.get_mut(server_id) {
+            conn.offered = true;
+            self.rebuild_live(&connections);
+        }
+    }
+
+    /// (Re)connects to a server. Replaces any connection the server already
+    /// had. Returns the tools as listed, for the registry sync; they are
+    /// callable only after [`Self::offer`].
     pub async fn connect(
         &self,
         server_id: &str,
@@ -234,7 +269,14 @@ impl McpManager {
                 .connections
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            let replaced = connections.insert(server_id.to_string(), Connection { service, tools });
+            let replaced = connections.insert(
+                server_id.to_string(),
+                Connection {
+                    service,
+                    tools,
+                    offered: false,
+                },
+            );
             self.rebuild_live(&connections);
             replaced
         };
@@ -266,16 +308,17 @@ impl McpManager {
     fn rebuild_live(&self, connections: &HashMap<String, Connection>) {
         let tools: Vec<McpLiveTool> = connections
             .values()
+            .filter(|conn| conn.offered)
             .flat_map(|conn| conn.tools.iter().cloned())
             .collect();
         *self.inner.live.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(tools);
     }
 
-    /// Whether a server is connected, and how many tools it offers.
+    /// Whether a server's tools can be called, and how many it offers.
     pub fn status(&self, server_id: &str) -> (bool, usize) {
         match self.connections().get(server_id) {
-            Some(conn) => (true, conn.tools.len()),
-            None => (false, 0),
+            Some(conn) if conn.offered => (true, conn.tools.len()),
+            _ => (false, 0),
         }
     }
 

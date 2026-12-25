@@ -36,7 +36,7 @@ use super::merge_feedback::{
 };
 use super::service::{
     AutoApprovalInput, HeadsDownRun, QuestionInput, QuestionKind, denied_approval_exists,
-    is_tool_unattended, may_run_passes, record_auto_approval, spend_approval,
+    is_tool_unattended, may_run_passes, open_approval_exists, record_auto_approval, spend_approval,
 };
 use crate::AppState;
 use crate::features::agents::find_specialist;
@@ -380,9 +380,6 @@ pub async fn decide_call(
     {
         return Ok(CallDecision::Run);
     }
-    if tool.starts_with("mcp:") && !needs_user && is_tool_unattended(db, tool).await? {
-        return Ok(CallDecision::Run);
-    }
     // Grants are good for this run only, and for a day: what was approved may
     // not hold later. The user's own approval is their go-ahead at any hour.
     let since = run.started_at.0.max(Utc::now() - APPROVAL_TTL);
@@ -391,6 +388,16 @@ pub async fn decide_call(
     }
     if denied_approval_exists(db, tool, args, run.started_at.0).await? {
         return Ok(CallDecision::Denied);
+    }
+    // Checked after the user's answers to this exact call, which outrank what
+    // they allowed for the tool. One still waiting for an answer keeps waiting,
+    // since the user may not have read it.
+    if tool.starts_with("mcp:")
+        && !needs_user
+        && is_tool_unattended(db, tool).await?
+        && !open_approval_exists(db, tool, args).await?
+    {
+        return Ok(CallDecision::Run);
     }
     Ok(CallDecision::Ask)
 }

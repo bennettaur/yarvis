@@ -6,7 +6,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,8 +24,8 @@ use crate::custom_providers::validate_header_name;
 use crate::error::{ApiError, ApiResult};
 use crate::features::agent_tools::registry::sync_builtins;
 use crate::features::agent_tools::store::{
-    RegistryHit, RegistryTool, ToolApproval, ToolSettings, list_registry_tools_in,
-    search_registry_in, set_tool_settings,
+    ConsentChange, ConsentOutcome, ManagedTool, RegistryHit, RegistryTool, SeenTool, ToolApproval,
+    ToolSettings, list_managed_tools, search_registry_in, set_tool_settings, set_tools_consent,
 };
 use crate::features::chat::tool_family::ToolPolicy;
 use crate::features::memory::embedder::choose_embedder;
@@ -34,6 +34,7 @@ use crate::features::{MAX_CALLBACK_QUERY, Patch, json_body};
 const MAX_URL_LEN: usize = 2048;
 const MAX_SCOPE_LEN: usize = 512;
 const MAX_SEARCH_LIMIT: i64 = 50;
+const MAX_CONSENT_TOOLS: usize = 1000;
 
 /// `/api/sidecar/api/mcp`.
 pub fn router() -> Router<AppState> {
@@ -49,6 +50,7 @@ pub fn router() -> Router<AppState> {
         .route("/servers/{id}/oauth/disconnect", post(disconnect_route))
         .route("/tools", get(list_tools_route))
         .route("/tools/search", post(search_tools_route))
+        .route("/tools/consent", put(tools_consent_route))
         .route("/tools/{id}", patch(tool_settings_route))
 }
 
@@ -322,18 +324,57 @@ async fn ensure_builtins(state: &AppState) -> ApiResult<()> {
     Ok(())
 }
 
-async fn list_tools_route(State(state): State<AppState>) -> ApiResult<Json<Vec<RegistryTool>>> {
+async fn list_tools_route(State(state): State<AppState>) -> ApiResult<Json<Vec<ManagedTool>>> {
     let db = state.db.pool()?;
     ensure_builtins(&state).await?;
-    Ok(Json(list_registry_tools_in(db).await?))
+    Ok(Json(list_managed_tools(db).await?))
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConsentBody {
+    /// The tools the user picked, as they saw them. Never a filter: a tool that
+    /// appeared since would be allowed unseen.
+    tools: Vec<SeenTool>,
+    #[serde(default)]
+    chat: Option<ToolApproval>,
+    #[serde(default)]
+    heads_down: Option<bool>,
+}
+
+async fn tools_consent_route(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<Json<ConsentOutcome>> {
+    let body: ConsentBody = json_body(&body)?;
+    if body.chat.is_none() && body.heads_down.is_none() {
+        return Err(bad("provide chat, headsDown, or both"));
+    }
+    if !(1..=MAX_CONSENT_TOOLS).contains(&body.tools.len()) {
+        return Err(bad(format!("give between 1 and {MAX_CONSENT_TOOLS} tools")));
+    }
+    if body.tools.iter().any(|t| !t.id.starts_with("mcp:")) {
+        return Err(bad("consent can only be set on an MCP tool"));
+    }
+    let change = ConsentChange {
+        chat: body.chat,
+        heads_down: body.heads_down,
+    };
+    Ok(Json(
+        set_tools_consent(state.db.pool()?, &body.tools, change).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ToolSettingsBody {
     #[serde(default)]
     policy: Option<ToolPolicy>,
     #[serde(default)]
     approval: Option<ToolApproval>,
+    /// Whether heads-down mode may call it without asking.
+    #[serde(default)]
+    heads_down: Option<bool>,
 }
 
 async fn tool_settings_route(
@@ -342,20 +383,20 @@ async fn tool_settings_route(
     body: Bytes,
 ) -> ApiResult<Json<RegistryTool>> {
     let body: ToolSettingsBody = json_body(&body)?;
-    if body.policy.is_none() && body.approval.is_none() {
-        return Err(bad("provide policy, approval, or both"));
+    if body.policy.is_none() && body.approval.is_none() && body.heads_down.is_none() {
+        return Err(bad("provide policy, approval or headsDown"));
     }
     // Standing consent is only for MCP tools. Whether a built-in asks follows
     // from how the turn was composed, so no row may say one is auto-approved.
-    if body.approval.is_some() && !id.starts_with("mcp:") {
+    if (body.approval.is_some() || body.heads_down.is_some()) && !id.starts_with("mcp:") {
         return Err(bad("approval can only be set on an MCP tool"));
     }
-    let db = state.db.pool()?;
     let settings = ToolSettings {
         policy: body.policy,
         approval: body.approval,
+        heads_down: body.heads_down,
     };
-    set_tool_settings(db, &id, settings)
+    set_tool_settings(state.db.pool()?, &id, settings)
         .await?
         .map(Json)
         .ok_or_else(ApiError::not_found)

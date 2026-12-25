@@ -1,5 +1,7 @@
 import { ensureOk, sidecarFetch } from "./api";
 import { core } from "./core";
+import { HEADS_DOWN_CACHE_KEYS } from "./headsDown";
+import { invalidate } from "./resourceCache";
 
 /**
  * Two sides of MCP. Most of this file is the client: the servers Yarvis connects
@@ -63,6 +65,13 @@ export interface RegistryTool {
   inputSchema: unknown;
   policy: ToolPolicy;
   approval: ToolApproval;
+  /** Heads-down mode may call it without asking. */
+  headsDown: boolean;
+  /** It was allowed in chat until its server changed it, and the user hasn't decided since. */
+  resetChat: boolean;
+  /** The same, for heads-down mode. */
+  resetHeadsDown: boolean;
+  /** Changes with the name, description or schema. */
   contentHash: string;
   createdAt: string;
   updatedAt: string;
@@ -177,20 +186,59 @@ export async function listAgentTools(): Promise<RegistryTool[]> {
   return res.json();
 }
 
+/** The consent to set on MCP tools. Fields left out are unchanged. */
+export interface ToolConsent {
+  chat?: ToolApproval;
+  headsDown?: boolean;
+}
+
+/** What came of a consent change, as tool ids. */
+export interface ToolConsentOutcome {
+  updated: string[];
+  /** Skipped, since the server changed them after the user saw them. */
+  changed: string[];
+  missing: string[];
+}
+
 /**
- * Updates what the user controls about a tool — how it is exposed to the model,
- * whether calling it asks first, or both. Fields left out are unchanged.
+ * Sets consent for the MCP tools the user picked. `contentHash` is the one the
+ * user was shown, so a tool redefined since is skipped rather than allowed unseen.
+ */
+export async function setToolsConsent(
+  tools: Pick<RegistryTool, "id" | "contentHash">[],
+  consent: ToolConsent,
+): Promise<ToolConsentOutcome> {
+  const res = await sidecarFetch("/api/mcp/tools/consent", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      tools: tools.map(({ id, contentHash }) => ({ id, contentHash })),
+      ...consent,
+    }),
+  });
+  await ensureOk(res, "set tool consent");
+  if (consent.headsDown !== undefined) invalidate(HEADS_DOWN_CACHE_KEYS.allowedTools);
+  return res.json();
+}
+
+/** What a settings update returns, which leaves out heads-down consent and resets. */
+export type UpdatedTool = Omit<RegistryTool, "headsDown" | "resetChat" | "resetHeadsDown">;
+
+/**
+ * Updates what the user controls about a tool: how it is exposed to the model
+ * and what may call it without asking. Fields left out are unchanged.
  */
 export async function setToolSettings(
   id: string,
-  settings: { policy?: ToolPolicy; approval?: ToolApproval },
-): Promise<RegistryTool> {
+  settings: { policy?: ToolPolicy; approval?: ToolApproval; headsDown?: boolean },
+): Promise<UpdatedTool> {
   const res = await sidecarFetch(`/api/mcp/tools/${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(settings),
   });
   await ensureOk(res, "set tool settings");
+  if (settings.headsDown !== undefined) invalidate(HEADS_DOWN_CACHE_KEYS.allowedTools);
   return res.json();
 }
 

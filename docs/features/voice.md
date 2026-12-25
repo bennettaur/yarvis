@@ -206,7 +206,7 @@ spoken turn, the assistant asks before anything irreversible:
 - sending an instruction to a running session,
 - delegating to a specialist.
 
-Every MCP tool asks too, even one you set to auto-approve. The assistant is
+Every MCP tool asks too, even one you allowed. The assistant is
 told to warn you that it's waiting on an approval. Reading, recalling and creating tasks run
 without asking.
 

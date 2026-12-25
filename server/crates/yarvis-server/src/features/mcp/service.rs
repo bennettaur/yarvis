@@ -518,6 +518,7 @@ pub async fn refresh_server(
 }
 
 async fn connect_and_sync(state: &AppState, server: &McpServerRow) -> RefreshResult {
+    let _connecting = state.mcp.lock_connecting(&server.id).await;
     let secrets = match read_server_secrets(state, &server.id).await {
         Ok(secrets) => secrets,
         Err(e) => return RefreshResult::failed(e),
@@ -533,17 +534,28 @@ async fn connect_and_sync(state: &AppState, server: &McpServerRow) -> RefreshRes
 
     match state.mcp.connect(&server.id, &server.name, transport).await {
         Ok(listed) => match sync_server_tools(state, &server.id, listed).await {
-            Ok(tool_count) => RefreshResult {
-                connected: true,
-                tool_count,
-                ..RefreshResult::default()
-            },
+            Ok(tool_count) => {
+                // The user may have removed or turned it off while it connected.
+                let current = get_mcp_server(state, &server.id).await;
+                if !matches!(current, Ok(Some(row)) if row.enabled) {
+                    state.mcp.disconnect(&server.id).await;
+                    return RefreshResult::failed("the server was removed or turned off".into());
+                }
+                state.mcp.offer(&server.id);
+                RefreshResult {
+                    connected: true,
+                    tool_count,
+                    ..RefreshResult::default()
+                }
+            }
             Err(e) => {
                 tracing::error!(
                     "[mcp] syncing tools of {} ({}) failed: {e}",
                     server.name,
                     server.id
                 );
+                // Its tools were never offered, so don't show it as connected.
+                state.mcp.disconnect(&server.id).await;
                 RefreshResult::failed(redact_secrets(&e))
             }
         },
