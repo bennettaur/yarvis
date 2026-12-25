@@ -16,8 +16,8 @@ natively, and lists what in the API gets in its way.
 
 The app is laid out like the web UI: a sidebar with every page in the
 web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
-Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Voice and
-Agent Field), Dashboard and Settings at the bottom, and the attention
+Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Factory,
+Voice and Agent Field), Dashboard and Settings at the bottom, and the attention
 bar on the right, opened from the toolbar bell.
 `AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
 returns nothing while a client exists, and `connect` stops the old
@@ -251,6 +251,14 @@ Native:
   Always allow answers the question first, then sends
   `PUT /api/mcp/tools/consent` with the hash of the tool as it was asked about
   (`approveAndAlwaysAllow`).
+- Factory: the web's Factory page over `/api/factory`. What a run waits
+  on, its column and its timeline are worked out in `FactoryBoard.swift` and
+  `FactoryRunLogic.swift`, ported from the web's `factory/board.ts` and
+  `FactoryRunPage.tsx`, and a stage or request purpose this build doesn't
+  know still decodes. Approving a PR on a repo with `requireSignedApproval`
+  isn't sent from here, since only the web UI can sign it. The request cards
+  disable their buttons for a moment when anything they show or sit under
+  changes (`FactoryCardsShown`).
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
@@ -434,7 +442,7 @@ core settings (`FactoryLines.swift`). A status, stage, purpose or step kind
 the app doesn't know reads as `unknown`, so a newer server doesn't fail the
 whole list. The board's and a run page's rules are in `FactoryBoard.swift` and
 `FactoryRunLogic.swift`, after the web's `board.ts`, `FactoryRequests.tsx` and
-`FactoryRunPage.tsx`. No page shows them yet.
+`FactoryRunPage.tsx`.
 
 ## What in the API gets in the way
 
