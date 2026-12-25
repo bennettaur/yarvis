@@ -33,6 +33,9 @@ use yarvis_server::features::pr::types::{
 use yarvis_server::features::review_workspaces::fake_agents::{
     print_agent_answer, write_agent_answers,
 };
+use yarvis_server::features::review_workspaces::kickoff::{
+    KickoffOptions, KickoffResult, kick_off_verification,
+};
 use yarvis_server::features::review_workspaces::mutation_config::MutationTestingConfig;
 use yarvis_server::features::review_workspaces::mutation_executor::ExecutorDeps;
 use yarvis_server::features::review_workspaces::mutation_testing::MutationTestingDeps;
@@ -190,7 +193,7 @@ impl VerificationDeps for FakeVerification {
         };
         let tier = |model: &str| BTreeMap::from([(VerificationModel::Haiku, model.to_string())]);
         Ok(VerificationRunConfig {
-            max_budget_usd: *self.budget.lock().unwrap(),
+            max_budget_usd: Some(*self.budget.lock().unwrap()),
             sections: REPORT_SECTIONS
                 .iter()
                 .map(|s| (section_name(*s), haiku))
@@ -299,6 +302,7 @@ impl FakeSandbox {
                     aborted: false,
                     duration_ms: 10,
                     output,
+                    over_limit: None,
                 })
             })
         })
@@ -386,6 +390,7 @@ fi
                     check_sandbox: Some(Arc::new(|_, _, _| Box::pin(async { Ok(()) }))),
                     kill_strays: Some(Arc::new(|_, _| Box::pin(async { Vec::new() }))),
                     make_temp_dir: None,
+                    preflight: Some(Arc::new(|| Ok(Vec::new()))),
                 },
                 config: Some(MutationTestingConfig::default()),
                 ..MutationTestingDeps::default()
@@ -961,8 +966,9 @@ async fn follows_the_repos_instructions_from_its_default_branch_never_the_prs_ow
 }
 
 #[tokio::test]
-async fn doesnt_run_the_commands_it_names_until_the_user_agreed_to_run_the_prs_code() {
+async fn doesnt_run_the_commands_of_a_repo_with_a_setup_script_until_the_user_agreed() {
     let v = Verify::new().await;
+    v.env.set_setup_script(Some("true"));
     *v.deps.repo.lock().unwrap() = enabled();
     let (ws, pr, _) = v.ready().await;
     let (status, _) = v.verify_sections(&ws, &pr, &["repoVerify"]).await;
@@ -984,8 +990,25 @@ async fn doesnt_run_the_commands_it_names_until_the_user_agreed_to_run_the_prs_c
 }
 
 #[tokio::test]
-async fn runs_the_commands_in_the_sandbox_once_agreed_refusing_what_isnt_a_test_runner() {
+async fn runs_the_commands_without_asking_when_the_repo_has_no_setup_script() {
     let v = Verify::new().await;
+    *v.deps.repo.lock().unwrap() = enabled();
+    *v.sandbox.answer.lock().unwrap() = (0, " 4 pass\n 0 fail\nRan 4 tests across 1 file.".into());
+    let (ws, pr, _) = v.ready().await;
+    let (status, _) = v.verify_sections(&ws, &pr, &["repoVerify"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    v.release();
+    v.wait_for_result(&ws, &pr, "repoVerify").await;
+    assert_eq!(v.sandbox.ran(), [["bun", "test"]]);
+    let commands = v.commands(&ws, &pr).await;
+    assert_eq!(commands[0]["status"], "passed", "{commands:?}");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn runs_the_commands_in_the_sandbox_once_agreed_refusing_what_isnt_on_the_list() {
+    let v = Verify::new().await;
+    v.env.set_setup_script(Some("true"));
     *v.deps.repo.lock().unwrap() = enabled();
     let (ws, pr, worktree) = v.ready().await;
     v.consent(&pr).await;
@@ -1019,7 +1042,7 @@ async fn runs_the_commands_in_the_sandbox_once_agreed_refusing_what_isnt_a_test_
         commands[1]["reason"]
             .as_str()
             .unwrap()
-            .contains("is not an allowed test runner"),
+            .contains("is not an allowed command"),
         "{commands:?}"
     );
     // A failed command is the server's finding, beside the agent's.
@@ -1082,6 +1105,7 @@ async fn passes_a_command_on_exit_code_0_unless_it_ran_no_tests() {
         workspace_id: ws,
         pr_id: pr.clone(),
         head_sha: v.head_sha(&pr).await,
+        user_asked: true,
     };
     let results = run_repo_commands(
         &v.env.api.state,
@@ -1097,6 +1121,39 @@ async fn passes_a_command_on_exit_code_0_unless_it_ran_no_tests() {
 }
 
 #[tokio::test]
+async fn a_run_nobody_asked_for_leaves_the_repos_commands_unrun() {
+    for user_asked in [false, true] {
+        let v = Verify::new().await;
+        *v.deps.repo.lock().unwrap() = enabled();
+        let (ws, pr, _) = v.ready().await;
+        let started = kick_off_verification(
+            &v.env.api.state,
+            &github(1),
+            KickoffOptions {
+                sections: Some(vec![ReportSection::RepoVerify]),
+                confirmed: true,
+                user_asked,
+                ..KickoffOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(started, KickoffResult::Started(_)), "{started:?}");
+        v.release();
+        v.wait_for_result(&ws, &pr, "repoVerify").await;
+        let commands = v.commands(&ws, &pr).await;
+        assert!(!commands.is_empty());
+        assert_eq!(v.sandbox.ran().is_empty(), !user_asked, "{commands:?}");
+        if !user_asked {
+            assert_eq!(commands[0]["status"], "not-run", "{commands:?}");
+            let reason = commands[0]["reason"].as_str().unwrap();
+            assert!(reason.contains("review prep"), "{reason}");
+        }
+        v.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn runs_nothing_on_a_head_other_than_the_one_the_check_read() {
     let v = Verify::new().await;
     let (ws, pr, _) = v.ready().await;
@@ -1106,6 +1163,7 @@ async fn runs_nothing_on_a_head_other_than_the_one_the_check_read() {
         workspace_id: ws,
         pr_id: pr,
         head_sha: "0".repeat(40),
+        user_asked: true,
     };
     let results = run_repo_commands(
         &v.env.api.state,

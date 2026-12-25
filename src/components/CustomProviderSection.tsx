@@ -21,9 +21,9 @@ import {
 } from "../lib/customProviders";
 import type { DisplayError } from "../lib/errors";
 import { CAPABILITY_HINTS, MODEL_CAPABILITIES } from "../lib/modelCatalog";
-import { StatusDot } from "./Dashboard";
 import ErrorNotice from "./ErrorNotice";
 import { MaskedInput } from "./MaskedInput";
+import { StatusDot } from "./StatusDot";
 
 interface Draft {
   id?: string;

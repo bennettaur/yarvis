@@ -100,6 +100,11 @@ public func assessReview(report: VerificationReport?, evidence: [EvidenceItem]?,
         let medium = countFindings(report, severity: "medium")
         if medium > 0 { concerns.append(reportPlural(medium, "medium finding", "medium findings")) }
 
+        let unrun = report.repoVerify?.commands?.filter(\.hasNoResult).count ?? 0
+        if unrun > 0 {
+            concerns.append("Repo verification: \(reportPlural(unrun, "command", "commands")) didn't run, so nothing is known from \(unrun == 1 ? "it" : "them")")
+        }
+
         if let risk = report.risk, risk.level == "high" || (risk.impact?.band ?? 0) >= highImpactBand {
             concerns.append("High risk: \(risk.clientImpact)")
         }

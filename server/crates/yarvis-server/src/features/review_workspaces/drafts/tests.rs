@@ -207,3 +207,38 @@ fn puts_drafts_outside_the_diff_in_the_review_body_with_their_path_made_inert() 
         "Overall fine\n\n---\n\n**`evil??@\u{200b}team/approve.ts`, line 9**\n\nbody b"
     );
 }
+
+#[test]
+fn knows_a_draft_that_moved_or_was_reworded_from_the_one_shown() {
+    let current = row(Uuid::nil(), "src/a.ts", 3, None);
+    let shown = ShownDraft::of(&current);
+    assert_eq!(shown, ShownDraft::of(&current));
+
+    let mut reworded = current.clone();
+    reworded.body = "other".into();
+    let mut pushed = current;
+    pushed.head_sha = "b".repeat(40);
+    for changed in [
+        reworded,
+        pushed,
+        row(Uuid::nil(), "src/a.ts", 3, Some("mine")),
+        row(Uuid::nil(), "src/a.ts", 4, None),
+        row(Uuid::nil(), "src/b.ts", 3, None),
+        row(Uuid::from_u128(1), "src/a.ts", 3, None),
+    ] {
+        assert_ne!(shown, ShownDraft::of(&changed));
+    }
+}
+
+#[test]
+fn posts_only_the_accepted_drafts_shown_in_any_order() {
+    let a = row(Uuid::from_u128(1), "src/a.ts", 3, None);
+    let b = row(Uuid::from_u128(2), "src/b.ts", 9, Some("mine"));
+    let shown = [ShownDraft::of(&b), ShownDraft::of(&a)];
+    assert!(posts_as_shown(&shown, &[a.clone(), b.clone()]));
+    assert!(!posts_as_shown(&shown, std::slice::from_ref(&a)));
+    assert!(!posts_as_shown(&shown[..1], &[a.clone(), b.clone()]));
+    let mut reworded = a;
+    reworded.body = "other".into();
+    assert!(!posts_as_shown(&shown, &[reworded, b]));
+}

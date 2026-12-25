@@ -4,8 +4,8 @@
 //! and leaves its files there; the user gets an attention item when it ends.
 //!
 //! It goes through `start_claude_run`, so it has the same lockdown as the
-//! review runs: no settings files, no MCP servers, no network, and a spend
-//! ceiling. On top of that it can only read and write inside its own folder.
+//! review runs: no settings files, no MCP servers and no network. On top of
+//! that it can only read and write inside its own folder.
 //! The task text is the chat model's own words, which may have been composed
 //! after reading a ticket or a web page, so the run gets nothing it could
 //! publish with and nothing of the user's it could gather up and hand back.
@@ -43,12 +43,10 @@ pub const MAX_MATERIAL_CHARS: usize = 100_000;
 
 /// A task is a one-off piece of work, not a project: these cap a run that
 /// loses its way.
-const MAX_BUDGET_USD: f64 = 5.0;
 const MAX_TURNS: u32 = 150;
 pub const MAX_RUN_MINUTES: u64 = 30;
 
-/// Each run can spend up to the budget above, so a looping turn can't start
-/// them without bound.
+/// So a looping turn can't start runs without bound.
 pub const MAX_RUNNING_TASKS: i64 = 3;
 
 /// Longest bell body; the full summary is one tool call away.
@@ -128,7 +126,7 @@ pub async fn start_claude_task(
 ) -> Result<StartedClaudeTask, String> {
     let pool = state.db.pool().map_err(|e| e.to_string())?.clone();
     // Counted before starting rather than locked: two turns racing past the
-    // check start one run too many, which the per-run budget still bounds.
+    // check start one run too many, which the turn and time limits still bound.
     let running: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM agent_runs WHERE kind = $1 AND status = 'running'",
     )
@@ -158,7 +156,6 @@ pub async fn start_claude_task(
     };
     let mut policy = task_run_policy(&output_text);
     policy.append_system_prompt = Some(SYSTEM_PROMPT.to_string());
-    policy.max_budget_usd = Some(MAX_BUDGET_USD);
     policy.max_turns = Some(MAX_TURNS);
     let folder = output_dir.clone();
     let options = ClaudeRunOptions {

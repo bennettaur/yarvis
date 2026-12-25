@@ -31,8 +31,9 @@
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::{SecretBackend, SecretError};
@@ -232,16 +233,45 @@ enum Detail {
 /// Runs `op` with `args`, writing `stdin_data` to its standard input and
 /// enforcing [`OP_TIMEOUT`].
 ///
-/// The child's stdout and stderr are pipes read only after it exits, so a
-/// command whose output could exceed the pipe buffer would deadlock rather than
-/// time out. Everything here is one JSON blob or one short error, well inside
-/// that buffer; the same reasoning covers the template written below, which
-/// goes in before the wait begins.
-///
 /// With no template to send, stdin is closed rather than left open, so `op`
 /// fails instead of waiting on a prompt when it cannot reach the desktop app.
 fn run_op(args: &[String], stdin_data: Option<&str>, detail: Detail) -> Result<Outcome, String> {
-    let mut child = Command::new(op_bin())
+    let (status, stdout, stderr) = run_op_raw(op_bin(), args, stdin_data)?;
+    if status.success() {
+        return Ok(Outcome::Ok(stdout));
+    }
+    if vault_not_found(&stderr) {
+        return Ok(Outcome::MissingVault);
+    }
+    if item_not_found(&stderr) {
+        return Ok(Outcome::MissingItem);
+    }
+    let message = stderr.trim();
+    Err(match (detail, message.is_empty()) {
+        (Detail::Show, false) => format!("1Password: {message}"),
+        _ => format!("the 1Password CLI failed ({status})"),
+    })
+}
+
+/// Reads a pipe to its end on a thread of its own, so `op` never blocks on a
+/// full one.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_string(&mut text);
+        }
+        text
+    })
+}
+
+/// Runs `op` and returns its exit status, stdout and stderr, uninterpreted.
+fn run_op_raw(
+    bin: OsString,
+    args: &[String],
+    stdin_data: Option<&str>,
+) -> Result<(ExitStatus, String, String), String> {
+    let mut child = Command::new(bin)
         .args(args)
         .stdin(if stdin_data.is_some() {
             Stdio::piped()
@@ -255,6 +285,8 @@ fn run_op(args: &[String], stdin_data: Option<&str>, detail: Detail) -> Result<O
             format!("could not run the 1Password CLI ('op'): {e}. Install it, or set {OP_BIN_ENV}.")
         })?;
 
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
     if let Some(data) = stdin_data {
         // Dropped immediately after writing: `op` reads the template to EOF,
         // so leaving the pipe open would hang until the timeout.
@@ -267,7 +299,7 @@ fn run_op(args: &[String], stdin_data: Option<&str>, detail: Detail) -> Result<O
         if let Err(e) = written {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("could not send the item to the 1Password CLI: {e}"));
+            return Err(format!("could not send input to the 1Password CLI: {e}"));
         }
     }
 
@@ -287,29 +319,48 @@ fn run_op(args: &[String], stdin_data: Option<&str>, detail: Detail) -> Result<O
         }
     };
 
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        let _ = pipe.read_to_string(&mut stdout);
-    }
-    if let Some(mut pipe) = child.stderr.take() {
-        let _ = pipe.read_to_string(&mut stderr);
-    }
+    let read = |pipe: JoinHandle<String>| {
+        pipe.join()
+            .map_err(|_| "could not read the 1Password CLI's answer".to_string())
+    };
+    Ok((status, read(stdout)?, read(stderr)?))
+}
 
-    if status.success() {
-        return Ok(Outcome::Ok(stdout));
+/// Reads the value of each `op://` reference, in order, with one `op inject`
+/// call and so one authorization prompt. The values come back over a pipe;
+/// `op` writes no file. `bin` replaces the usual `op` in tests.
+///
+/// A random separator goes around each value, so a value with line breaks or
+/// quotes in it is still read whole. The references must be checked already
+/// (`env_template`): anything else in them would become part of the template.
+///
+/// No error carries `op`'s stdout. Its stderr is shown, since `op` was handed
+/// only references, but not when stdout already held values.
+pub fn read_references(bin: Option<PathBuf>, references: &[&str]) -> Result<Vec<String>, String> {
+    let separator = format!("--{}--", uuid::Uuid::new_v4().simple());
+    let mut template = separator.clone();
+    for reference in references {
+        template.push_str(&format!("{{{{ {reference} }}}}{separator}"));
     }
-    if vault_not_found(&stderr) {
-        return Ok(Outcome::MissingVault);
+    let bin = bin.map_or_else(op_bin, OsString::from);
+    let (status, stdout, stderr) = run_op_raw(bin, &["inject".to_string()], Some(&template))?;
+    if !status.success() {
+        let message = stderr.trim();
+        return Err(if message.is_empty() || !stdout.is_empty() {
+            format!("the 1Password CLI failed ({status})")
+        } else {
+            format!("1Password: {message}")
+        });
     }
-    if item_not_found(&stderr) {
-        return Ok(Outcome::MissingItem);
+    let parts: Vec<&str> = stdout.split(separator.as_str()).collect();
+    // The text before the first separator and after the last isn't a value.
+    if parts.len() != references.len() + 2 {
+        return Err("the 1Password CLI answered in a form Yarvis can't read".into());
     }
-    let message = stderr.trim();
-    Err(match (detail, message.is_empty()) {
-        (Detail::Show, false) => format!("1Password: {message}"),
-        _ => format!("the 1Password CLI failed ({status})"),
-    })
+    Ok(parts[1..=references.len()]
+        .iter()
+        .map(|value| value.to_string())
+        .collect())
 }
 
 fn no_such_vault(item: &ItemRef) -> String {

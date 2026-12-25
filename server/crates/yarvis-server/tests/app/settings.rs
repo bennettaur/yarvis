@@ -439,6 +439,53 @@ mod store {
     }
 }
 
+mod clear_default_budgets {
+    use super::*;
+    use yarvis_server::features::settings::clear_default_budgets;
+
+    fn section(store: &SettingsStore, key: &str) -> Value {
+        store.read_section::<Value>(key).unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn drops_the_old_defaults_once_and_keeps_what_the_user_chose() {
+        let (_dir, store) = temp_store();
+        put(
+            &store,
+            "prVerification",
+            json!({ "maxBudgetUsd": 2, "harness": "oc" }),
+        );
+        put(
+            &store,
+            "prRereview",
+            json!({ "maxBudgetUsd": 1, "autoStart": true }),
+        );
+        put(
+            &store,
+            "mutationTesting",
+            json!({ "planningBudgetUsd": 3, "explanationBudgetUsd": 0.5, "maxMutants": 5 }),
+        );
+        clear_default_budgets(&store).await.unwrap();
+        assert_eq!(
+            section(&store, "prVerification"),
+            json!({ "harness": "oc" })
+        );
+        assert_eq!(section(&store, "prRereview"), json!({ "autoStart": true }));
+        assert_eq!(
+            section(&store, "mutationTesting"),
+            json!({ "planningBudgetUsd": 3, "maxMutants": 5 })
+        );
+
+        // The same amount set after that is the user's choice.
+        put(&store, "prVerification", json!({ "maxBudgetUsd": 2 }));
+        clear_default_budgets(&store).await.unwrap();
+        assert_eq!(
+            section(&store, "prVerification"),
+            json!({ "maxBudgetUsd": 2 })
+        );
+    }
+}
+
 mod migrate_structural_config {
     use super::*;
     use sqlx::PgPool;

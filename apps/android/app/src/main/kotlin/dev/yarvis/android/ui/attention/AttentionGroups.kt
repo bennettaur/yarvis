@@ -151,7 +151,7 @@ sealed interface AttentionDestination {
     /** The Workspaces tab, on the workspace, with [terminal] on top when set. */
     data class Workspace(val workspaceId: String, val name: String, val terminal: String?) : AttentionDestination
 
-    /** The Terminal tab, on that session. */
+    /** The Terminal page, on that session. */
     data class Terminal(val sessionKey: String) : AttentionDestination
 
     data class ChatThread(val sessionId: String) : AttentionDestination
@@ -175,7 +175,7 @@ fun attentionDestination(item: AttentionItem): AttentionDestination? {
     }
 }
 
-/** A workspace's session opens over its workspace; any other opens on the Terminal tab. */
+/** A workspace's session opens over its workspace; any other opens on the Terminal page. */
 private fun terminalDestination(target: AttentionNavTarget.Terminal, name: String): AttentionDestination? {
     val key = target.sessionKey
     val workspaceId = when {

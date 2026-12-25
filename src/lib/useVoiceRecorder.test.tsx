@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { waitFor } from "../test/render";
 import { saveMicrophoneId } from "./microphone";
 import { MAX_UTTERANCE_MS, useVoiceRecorder } from "./useVoiceRecorder";
 
@@ -263,7 +264,48 @@ describe("useVoiceRecorder", () => {
     grantPermission?.();
 
     expect(await starting).toBe(false);
+    await settle();
     // The mic must not stay live with no component left to stop it.
+    expect(openStreams).toBe(0);
+  });
+
+  it("cancels a start when stopped before the permission prompt is answered", async () => {
+    active = await mountRecorder();
+    permissionMode = "hold";
+    const starting = active.recorder.start();
+    await settle();
+    expect(active.recorder.starting).toBe(true);
+
+    active.recorder.stop();
+    // Settles now, not once the prompt is answered.
+    expect(await starting).toBe(false);
+    await settle();
+    expect(active.recorder.starting).toBe(false);
+
+    grantPermission?.();
+    await settle();
+    expect(openStreams).toBe(0);
+    expect(currentRecorder).toBeNull();
+    expect(active.recorder.recording).toBe(false);
+  });
+
+  it("keeps a new recording when a cancelled start's stream arrives during it", async () => {
+    active = await mountRecorder();
+    permissionMode = "hold";
+    const first = active.recorder.start();
+    const grantFirst = grantPermission;
+    active.recorder.stop({ discard: true });
+    expect(await first).toBe(false);
+
+    permissionMode = "grant";
+    expect(await active.recorder.start()).toBe(true);
+    grantFirst?.();
+    await settle();
+
+    expect(openStreams).toBe(1);
+    active.recorder.stop();
+    await settle();
+    expect(active.utterances).toHaveLength(1);
     expect(openStreams).toBe(0);
   });
 
@@ -301,6 +343,58 @@ describe("useVoiceRecorder", () => {
 
     expect(active.recorder.recording).toBe(false);
     expect(active.recorder.error).toMatch(/microphone unavailable/);
+  });
+
+  for (const broken of ["MediaRecorder", "AudioContext"] as const) {
+    it(`releases the microphone and says why when ${broken} can't start`, async () => {
+      active = await mountRecorder();
+      const g = globalThis as Record<string, unknown>;
+      const working = g[broken];
+      g[broken] = class {
+        static isTypeSupported = () => true;
+        constructor() {
+          throw new Error("not supported here");
+        }
+      };
+
+      expect(await active.recorder.start()).toBe(false);
+      await settle();
+      expect(openStreams).toBe(0);
+      expect(active.recorder.starting).toBe(false);
+      expect(active.recorder.error).toBe("could not start audio capture: not supported here");
+
+      g[broken] = working;
+      expect(await active.recorder.start()).toBe(true);
+    });
+  }
+
+  it("releases the microphone and says so when a recording fails partway", async () => {
+    active = await mountRecorder();
+    await active.recorder.start();
+    currentRecorder?.onerror?.();
+    await waitFor(() => active?.recorder.error === "recording failed", "the error");
+    expect(openStreams).toBe(0);
+    expect(active.ended).toBe(1);
+    expect(active.utterances).toHaveLength(0);
+    expect(await active.recorder.start()).toBe(true);
+  });
+
+  it("drops a recording discarded before the browser finished ending it", async () => {
+    active = await mountRecorder();
+    await active.recorder.start();
+    await settle();
+    const recorder = currentRecorder as FakeMediaRecorder;
+    // A real recorder reports its end a moment after `stop`.
+    recorder.stop = () => {
+      recorder.state = "inactive";
+    };
+    active.recorder.stop();
+    active.recorder.stop({ discard: true });
+    recorder.onstop?.();
+    await settle();
+
+    expect(active.utterances).toHaveLength(0);
+    expect(openStreams).toBe(0);
   });
 
   it("stops the microphone when unmounted mid-recording", async () => {

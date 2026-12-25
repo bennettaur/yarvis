@@ -122,7 +122,7 @@ impl VerificationDeps for FakeVerification {
             effort: None,
         };
         Ok(VerificationRunConfig {
-            max_budget_usd: 100.0,
+            max_budget_usd: None,
             sections: REPORT_SECTIONS
                 .iter()
                 .map(|s| (section_name(*s), haiku))
@@ -366,6 +366,9 @@ async fn creates_a_review_workspace_waits_for_its_checkout_and_asks_before_a_lar
     // Counts only: the file lists name paths the PR's author chose.
     assert!(again["size"].get("binary").is_none());
     assert!(again["size"].get("skimmed").is_none());
+    // No budget is set, so there is none to quote.
+    assert!(again["size"].get("budgetUsd").is_none());
+    assert!(!body.contains("budget"), "{body}");
     k.finish().await;
 }
 
