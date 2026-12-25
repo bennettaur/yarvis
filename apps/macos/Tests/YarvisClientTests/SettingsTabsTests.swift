@@ -237,6 +237,25 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(r.body?["playbooks"]?["ci"] == .string(""))
     }
 
+    @Test func sendsProtectedPathsOnlyForASavedRepo() throws {
+        var d = ReposRules.Draft()
+        d.cloneUrl = "git@github.com:o/r.git"
+        d.protectedPaths = "src/billing\n\ndb/schema.sql"
+        #expect(try ReposRules.input(d).get().json["protectedPaths"] == nil)
+        d.id = "r1"
+        #expect(try ReposRules.input(d).get().json["protectedPaths"]
+            == .array([.string("src/billing"), .string("db/schema.sql")]))
+    }
+
+    @Test func savingARepoKeepsAPlaybookTheFormDoesNotShow() throws {
+        var d = ReposRules.Draft()
+        d.cloneUrl = "git@github.com:o/r.git"
+        d.playbooks = ["containerSetup": "apt-get install -y jq", "tooling": "Use jq"]
+        let playbooks = try ReposRules.input(d).get().playbooks
+        #expect(playbooks["containerSetup"] == "apt-get install -y jq")
+        #expect(playbooks["tooling"] == "Use jq" && playbooks["revert"] == "")
+    }
+
     @Test func readsAGithubSignInOutcome() async throws {
         let (c, id) = client(200, #"{"state":"authorized","login":"octo"}"#)
         let status = try await c.githubSignInStatus(id: "f1")

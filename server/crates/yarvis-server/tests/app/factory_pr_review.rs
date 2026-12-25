@@ -1353,6 +1353,25 @@ async fn a_pr_touching_ci_config_needs_a_person_even_on_a_pass() {
     assert_eq!(review.run().await.status, "building");
 }
 
+#[tokio::test]
+async fn a_pr_touching_a_protected_path_needs_a_person_even_on_a_pass() {
+    let review = Review::start(2, vec![pass()]).await;
+    sqlx::query("UPDATE repos SET protected_paths = '{src/billing}'")
+        .execute(review.api.db())
+        .await
+        .unwrap();
+    review.forge.set_names("M\tsrc/billing/charge.rs\n");
+    let request = review.request_until("pr_review_unresolved").await;
+    assert!(
+        request["body"]
+            .as_str()
+            .unwrap()
+            .contains("(src/billing/charge.rs)"),
+        "{request}"
+    );
+    assert_eq!(review.reviews().await[0]["verdict"], "pass");
+}
+
 /// A token shape no real credential has: the scan matches on its prefix.
 const FAKE_GITHUB_TOKEN: &str = "ghp_FAKEFAKEFAKEFAKEFAKE0000";
 
