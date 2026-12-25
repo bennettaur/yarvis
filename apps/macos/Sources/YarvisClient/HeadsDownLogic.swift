@@ -652,11 +652,8 @@ public struct StreamCardsShown: Equatable, Sendable {
     var cards: QuestionCardsShown
     var approvals: [HeadsDownQuestion]
     var streams: [WorkStream]
-    /// Which streams say "Not before", a line that goes away as time passes
-    /// without the stream changing.
-    var snoozed: Set<String>
 
-    public init(cards: QuestionCardsShown, approvals: [HeadsDownQuestion], streams: [WorkStream], now: Date = Date()) {
+    public init(cards: QuestionCardsShown, approvals: [HeadsDownQuestion], streams: [WorkStream]) {
         self.cards = cards
         self.approvals = approvals
         // `updatedAt` isn't on the card, and a pass moves it without changing what the card says.
@@ -665,7 +662,6 @@ public struct StreamCardsShown: Equatable, Sendable {
             shown.updatedAt = ""
             return shown
         }
-        snoozed = Set(streams.filter { isSnoozed($0, now: now) }.map(\.id))
     }
 }
 

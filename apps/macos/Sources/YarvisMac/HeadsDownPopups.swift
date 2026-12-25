@@ -291,7 +291,7 @@ private struct HeadsDownMergeReviewSheet: View {
                     case nil:
                         EmptyView()
                     }
-                    if let heldCallError { Text(heldCallError).foregroundStyle(.red) }
+                    if review.unchecked != nil, let heldCallError { Text(heldCallError).foregroundStyle(.red) }
                     ForEach(review.prs, id: \.number) { HeadsDownPrFeedbackView(pr: $0) }
                     TextField("If you don't approve, what should heads down do instead? (optional)",
                               text: $directions, axis: .vertical)
@@ -339,6 +339,7 @@ private struct HeadsDownMergeReviewSheet: View {
                 heldCall = HeldCall(questionId: review.questionId, in: try await model.client.headsDownQuestions())
                 heldCallError = nil
             } catch {
+                if Task.isCancelled { return }
                 heldCallError = "Couldn't load the call it would make: \(error.localizedDescription)"
                 try? await Task.sleep(for: .seconds(2))
             }

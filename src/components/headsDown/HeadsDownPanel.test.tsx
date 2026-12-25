@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { createElement } from "react";
 import { clearResourceCache, invalidate } from "../../lib/resourceCache";
 import { PromptToolApi, promptTool } from "../../test/promptTool";
@@ -1053,19 +1053,43 @@ describe("HeadsDownPanel", () => {
   });
 
   it("holds the stream buttons when a stream's Not before line goes away", async () => {
-    streamsAnswer = [{ ...STREAM, wakeAt: new Date(Date.now() + 1_000).toISOString() }, WATCH];
-    const host = await mount(100);
+    const wakeAt = Date.now() + 60 * 60_000;
+    streamsAnswer = [{ ...STREAM, wakeAt: new Date(wakeAt).toISOString() }, WATCH];
+    const host = await mount(300);
     const drop = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Drop Ship"]');
-    await waitForText(host, "Not before");
     await waitFor(() => drop()?.disabled === false, "arming");
+    expect(host.textContent).toContain("Not before");
 
-    // The line only goes on the next render, so keep causing one that changes no list.
-    await waitFor(() => {
+    setSystemTime(new Date(wakeAt + 1_000));
+    try {
       invalidate(HEADS_DOWN_CACHE_KEYS.streams);
-      return !host.textContent?.includes("Not before");
-    }, "the line to go");
-    expect(drop()?.disabled).toBe(true);
-    await waitFor(() => drop()?.disabled === false, "arming again");
+      await waitFor(() => !host.textContent?.includes("Not before"), "the line to go");
+      expect(drop()?.disabled).toBe(true);
+      await waitFor(() => drop()?.disabled === false, "arming again");
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  it("never shows an error above buttons that are still live", async () => {
+    answerError = "already answered";
+    const host = await mount(300);
+    const approve = () => buttonNamed(host, "Approve this call");
+    await waitFor(() => !approve().disabled, "arming");
+
+    // Looks as soon as the page changes, before a later render could catch up.
+    let liveWithError: boolean | null = null;
+    const observer = new MutationObserver(() => {
+      if (liveWithError === null && host.textContent?.includes("already answered")) {
+        liveWithError = !approve().disabled;
+      }
+    });
+    observer.observe(host, { childList: true, subtree: true, characterData: true });
+    buttonNamed(host, "#billing-reviews").click();
+    await waitFor(() => liveWithError !== null, "the error");
+    observer.disconnect();
+    expect(liveWithError as boolean | null).toBe(false);
+    await waitFor(() => !approve().disabled, "arming again");
   });
 
   it("holds the question and work stream buttons until the page has stayed the same", async () => {

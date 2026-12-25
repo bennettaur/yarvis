@@ -119,7 +119,9 @@ export default function QuestionCard({
           ...(inChatToo && { chat: "auto" }),
         });
         if (updated.length === 0) {
-          throw new Error("it or its suggested risk changed after this prompt was shown.");
+          throw new Error(
+            "it or its suggested risk changed after this prompt was shown, or the server removed it.",
+          );
         }
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);

@@ -80,10 +80,11 @@ private var utc: Calendar {
     @Test func aQuestionWithNullArgsHasNone() throws {
         let q = try JSONDecoder().decode(HeadsDownQuestion.self, from: json(#"""
         {"id":"q","kind":"approval","streamId":null,"question":"Run it?","situation":null,"options":[],
-         "action":"mcp:gh:merge","toolArgs":null,"status":"open","choice":null,"answer":null,"answeredBy":null,
+         "action":"mcp:gh:merge","toolArgs":null,"toolHash":"v1","status":"open","choice":null,"answer":null,"answeredBy":null,
          "createdAt":"x","answeredAt":null}
         """#))
         #expect(q.toolArgs == nil)
+        #expect(q.toolHash == "v1")
         #expect(q.mcpTool == "mcp:gh:merge")
         #expect(HeadsDownQuestion(id: "b", kind: "approval", question: "", action: "github_merge", createdAt: "").mcpTool == nil)
         #expect(HeadsDownQuestion(id: "c", question: "", action: "mcp:x:y", createdAt: "").mcpTool == nil)
@@ -635,7 +636,7 @@ private var utc: Calendar {
         let (c, _) = answering([:], allowed: "[]")
         let error = try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q")
         #expect(error?.message == "The call was approved, but mcp:gh:merge still asks each time: "
-            + "it or its suggested risk changed after this prompt was shown.")
+            + "it or its suggested risk changed after this prompt was shown, or the server removed it.")
     }
 
     @Test func aRefusedApprovalAllowsNothing() async throws {
@@ -946,18 +947,6 @@ private var utc: Calendar {
         #expect(streams(try stream("Ship billing", updatedAt: "2")) == before)
         #expect(streams(try stream("Ship search", updatedAt: "1")) != before)
         #expect(streams(try stream("Ship billing", updatedAt: "1"), cards: shown(loadError: "offline")) != before)
-    }
-
-    @Test func aNotBeforeLineThatRunsOutCounts() throws {
-        let stream = try JSONDecoder().decode(WorkStream.self, from: json("""
-        {"id":"s","title":"t","status":"active","priority":"high","updatedAt":"1","links":[],"wakeAt":"2026-10-19T10:00:00.000Z"}
-        """))
-        let wake = try #require(parseISODate("2026-10-19T10:00:00.000Z"))
-        func streams(_ offset: TimeInterval) -> StreamCardsShown {
-            StreamCardsShown(cards: shown(), approvals: [], streams: [stream], now: wake.addingTimeInterval(offset))
-        }
-        #expect(streams(-60) == streams(-30))
-        #expect(streams(-60) != streams(60))
     }
 
     @Test func onlyAWatchIsMarkedAsOne() throws {

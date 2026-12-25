@@ -320,7 +320,10 @@ export default function StreamList({
   /** False while a click may have been aimed at something else; the cards' buttons wait for it. */
   armed: boolean;
   onChanged: () => void;
-  /** Told the error a card shows, or null for none, since showing one moves the cards below. */
+  /**
+   * Told what a card shows beyond its stream (an error, the "Not before" line,
+   * an open comment box), or null for nothing. A change moves the cards below.
+   */
   onDetail: (id: string, detail: string | null) => void;
 }) {
   if (streams.length === 0) {

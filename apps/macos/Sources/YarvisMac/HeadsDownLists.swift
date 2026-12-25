@@ -83,7 +83,10 @@ private struct HeadsDownStreamCard: View {
             }
         }
         .headsDownCard()
-        .onChange(of: error, initial: true) { _, error in model.noteCardDetail(stream.id, error) }
+        // The "Not before" line goes away as time passes, without the stream changing.
+        .onChange(of: isSnoozed(stream) ? "snoozed \(error ?? "")" : error, initial: true) { _, detail in
+            model.noteCardDetail(stream.id, detail)
+        }
         .sheet(item: $confirmingMark) { ask in
             ArmedWhileUnchanged(shown: ask, delay: popupArmingDelay) { armed in
                 ReviewConfirmSheet(title: ask.title, message: ask.message, action: "Mark safe to ship",

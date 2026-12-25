@@ -89,8 +89,8 @@ export default function MergeReviewDialog({
   onDefer: () => void;
   /**
    * How long both buttons stay disabled, and Escape ignored, after the dialog
-   * appears, and again whenever what it shows changes. It pops up over whatever the user is doing, so input already on
-   * its way mustn't answer it or put it away.
+   * appears, and again whenever what it shows changes. It pops up over
+   * whatever the user is doing, so input already on its way mustn't answer it or put it away.
    */
   armingMs?: number;
 }) {
@@ -205,7 +205,7 @@ export default function MergeReviewDialog({
               )}
             </div>
           )}
-          {callError && <p className="text-sm text-red-300">{callError}</p>}
+          {couldNotCheck && callError && <p className="text-sm text-red-300">{callError}</p>}
           {review.prs.map((pr) => (
             <PrFeedbackView key={`${pr.repo}#${pr.number}`} pr={pr} />
           ))}

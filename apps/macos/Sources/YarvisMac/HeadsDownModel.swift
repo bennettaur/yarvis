@@ -52,7 +52,8 @@ final class HeadsDownModel {
     private(set) var settingsError: String?
     /// Why a tool the user just allowed still asks. Its card is gone by then, so the page says it.
     private(set) var allowError: ToolAllowError?
-    /// The errors shown in the header and on the cards, by what they are on. Showing one moves the cards below.
+    /// What the header and the cards show beyond the lists, such as an error or
+    /// an open comment box, by what it is on. A change moves the cards below.
     private(set) var cardDetails: [String: String] = [:]
     private(set) var refreshing = false
     /// A reload was asked for while one ran, so one more runs after it.

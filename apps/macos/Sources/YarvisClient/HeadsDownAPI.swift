@@ -159,14 +159,14 @@ extension YarvisClient {
         let why: String
         do {
             if try await allowInHeadsDown(tool, hash: hash) { return nil }
-            why = "it or its suggested risk changed after this prompt was shown."
+            why = "it or its suggested risk changed after this prompt was shown, or the server removed it."
         } catch {
             why = error.localizedDescription
         }
         return ToolAllowError(tool: tool, message: "The call was approved, but \(tool) still asks each time: \(why)")
     }
 
-    /// False when the tool's definition is no longer the one `hash` names, so nothing was allowed.
+    /// False when nothing was allowed: the tool is gone, or no longer the definition `hash` names.
     private func allowInHeadsDown(_ tool: String, hash: String) async throws -> Bool {
         struct Outcome: Decodable { var updated: [String] }
         let outcome = try Self.decode(Outcome.self, await send(
