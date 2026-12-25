@@ -17,6 +17,7 @@ pub mod policy;
 pub mod prompt;
 pub mod routes;
 pub mod routines;
+pub mod scorecard;
 pub mod service;
 pub mod state;
 pub mod tools;

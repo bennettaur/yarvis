@@ -13,6 +13,7 @@ import {
 } from "../../lib/factory";
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import type { FactoryLine } from "../../lib/settings";
+import { formatDuration } from "../../lib/time";
 
 /** A stable empty list, so a run with no open requests doesn't re-render. */
 export const NO_REQUESTS: FactoryRequest[] = [];
@@ -331,14 +332,6 @@ export function boardLanes(runs: FactoryRun[], lines: FactoryLine[]): BoardLane[
 
 export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
-}
-
-/** A duration in short: "42s", "7m", "2h 5m". */
-export function formatDuration(seconds: number): string {
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
 export const TIMED_STAGE_LABEL: Record<TimedStage, string> = {

@@ -39,6 +39,7 @@ use super::routines::{
     RoutineSource, delete_routine_file, is_routine_name, reload_routines, routine_catalog,
     routine_schedules, set_routine_enabled, with_switches, write_routine_file,
 };
+use super::scorecard::{Scorecard, scorecard};
 use super::service::{
     AnswerError, AnswerInput, DeleteComment, HeadsDownPass, ListQuestionsOptions, QuestionStatus,
     StopAtChange, add_message, add_stream_comment, answer_question, count_passes_since,
@@ -85,6 +86,7 @@ pub fn router() -> Router<AppState> {
         .route("/allowed-tools/{id}", put(allow_tool_route))
         .route("/auto-approvals", get(auto_approvals_route))
         .route("/passes", get(passes_route))
+        .route("/scorecard", get(scorecard_route))
         .route("/passes/{id}", get(pass_route))
         .route("/conversation", get(conversation_route))
         .route("/messages", get(messages_route).post(add_message_route))
@@ -684,6 +686,10 @@ async fn passes_route(State(state): State<AppState>) -> ApiResult<Json<Vec<Value
             })
             .collect(),
     ))
+}
+
+async fn scorecard_route(State(state): State<AppState>) -> ApiResult<Json<Scorecard>> {
+    Ok(Json(scorecard(state.db.pool()?, &Local::now()).await?))
 }
 
 fn with_summary(

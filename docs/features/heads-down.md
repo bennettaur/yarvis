@@ -1124,6 +1124,20 @@ pass delegates to, a model call cut off part way, passes from before Yarvis kept
 count, a provider that reports no usage, and the smaller calls around a pass,
 such as auto mode's reviews and summaries of a long chat.
 
+**Show week by week**, on **History**, compares the last four weeks, each
+starting on Monday:
+
+- how many passes failed, one cut off by a crash included, and how many changed
+  nothing because they only looked things up or their actions were refused. An
+  MCP call that reported an error may still count as a change
+- tool calls that were invalid
+- questions it had asked you before, and how long you usually take to answer
+- with auto mode on trial or on, how many of the calls that asked you the
+  decision model approved, and how many of those you denied
+- work streams done, and how many per million tokens. The rate is left out of a
+  week with a pass whose tokens weren't counted
+- how often you denied each tool
+
 ## When a pass fails
 
 A rate limit or a server error from the model's provider is retried a few

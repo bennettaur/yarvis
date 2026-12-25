@@ -1,5 +1,6 @@
 import type { StageTime } from "../../lib/factory";
-import { formatDuration, TIMED_STAGE_LABEL } from "./board";
+import { formatDuration } from "../../lib/time";
+import { TIMED_STAGE_LABEL } from "./board";
 
 /** How long each line's work took in each stage lately, slowest first. */
 export default function StageTimes({ stages }: { stages: StageTime[] }) {

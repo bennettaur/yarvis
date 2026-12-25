@@ -228,6 +228,10 @@ impl From<AnnouncedRisk> for MergeRisk {
     }
 }
 
+/// How `announce_merge` opens its answer when it holds a merge back. The
+/// scorecard looks for it.
+pub const NOT_ANNOUNCED: &str = "Not announced:";
+
 const ANNOUNCE_MERGE: &str = "Call when a merge can go ahead now, right before you merge the PR yourself, with a merge tool or the auto-merge, merge queue, label or comment a playbook names. Not while the merge still waits on the user's approval: announce it on the pass that makes it. It pops up an alert over whatever the user has open; it doesn't merge anything or wait for them. Judge the risk from the files the PR changes first, and ask with ask_user instead when it is high or you can't tell.";
 
 fn announce_merge_tool(deps: PassToolDeps) -> Arc<dyn Tool> {
@@ -249,13 +253,13 @@ fn announce_merge_tool(deps: PassToolDeps) -> Arc<dyn Tool> {
                     .await;
                     if holds_merge(Some(&feedback)) {
                         let why = if feedback.unchecked.is_some() {
-                            "Not announced: Yarvis can't check this PR for open review feedback before the merge call."
+                            "Yarvis can't check this PR for open review feedback before the merge call."
                         } else {
-                            "Not announced: the PR has open review feedback, so the merge won't run yet."
+                            "the PR has open review feedback, so the merge won't run yet."
                         };
                         return Ok(json!({
                             "ok": false,
-                            "message": format!("{why} If the merging rules let the merge go ahead, make the merge call: it is checked then, and goes to the PR's workspace or the user."),
+                            "message": format!("{NOT_ANNOUNCED} {why} If the merging rules let the merge go ahead, make the merge call: it is checked then, and goes to the PR's workspace or the user."),
                         }));
                     }
                 }
