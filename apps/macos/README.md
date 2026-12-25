@@ -534,8 +534,8 @@ Native:
   it shows a prompt.
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
-Stack tab, Link work, the Run pane and the inline repo creator; voice in
-chat.
+Stack tab, Link work, the Run pane, the inline repo creator and grouping by
+factory run; voice in chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 
