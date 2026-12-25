@@ -110,7 +110,7 @@ class YarvisClientTest {
             json(
                 200,
                 """[
-                  {"id":"m1","sessionId":"s1","role":"user","content":"What's on today?","toolCalls":null,"metadata":null,"createdAt":"2026-11-20T10:00:00.000Z"},
+                  {"id":"m1","sessionId":"s1","role":"user","content":"What's on today?","toolCalls":null,"metadata":{"source":"voice"},"createdAt":"2026-11-20T10:00:00.000Z"},
                   {"id":"m2","sessionId":"s1","role":"assistant","content":"Two meetings.","metadata":null,"createdAt":"2026-11-20T10:00:05.000Z",
                    "toolCalls":[{"id":"call_1","name":"list_events","server":"calendar","args":{"day":"today"},"status":"ok","result":"2 events","durationMs":412}]}
                 ]""",
@@ -119,6 +119,7 @@ class YarvisClientTest {
         val messages = client.messages("s1")
 
         assertEquals(listOf("user", "assistant"), messages.map { it.role })
+        assertEquals(listOf("voice", null), messages.map { it.metadata?.source })
         val call = messages[1].toolCalls!!.single()
         assertEquals("list_events", call.name)
         assertEquals("ok", call.status)

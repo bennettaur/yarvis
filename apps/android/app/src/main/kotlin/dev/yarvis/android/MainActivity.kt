@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -92,6 +93,7 @@ import dev.yarvis.android.ui.tasks.TasksViewModel
 import dev.yarvis.android.ui.tasks.workspaceNameFor
 import dev.yarvis.android.ui.terminal.TerminalScreen
 import dev.yarvis.android.ui.terminal.TerminalSessionsScreen
+import dev.yarvis.android.ui.voice.ChatVoiceViewModel
 import dev.yarvis.android.ui.workspaces.NewWorkspaceScreen
 import dev.yarvis.android.ui.workspaces.NewWorkspaceViewModel
 import dev.yarvis.android.ui.workspaces.TerminalTarget
@@ -450,7 +452,16 @@ private fun RouteContent(
                     threadKey = top.key,
                 )
             }
-            ChatThreadScreen(vm, session.client)
+            val voice = viewModel(key = "voice:${session.id}:${top.key}") {
+                ChatVoiceViewModel(
+                    session.client,
+                    container.voiceDevices,
+                    vm,
+                    ProcessLifecycleOwner.get().lifecycle,
+                    session.signingOut,
+                )
+            }
+            ChatThreadScreen(vm, voice.session, session.client)
         }
         Route.WorkspaceList -> {
             val vm = viewModel(key = "workspaces:${session.id}") { WorkspaceListViewModel(session.client) }

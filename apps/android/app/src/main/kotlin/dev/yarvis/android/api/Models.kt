@@ -96,7 +96,20 @@ data class ChatMessage(
     val content: String,
     val toolCalls: List<ToolActivity>? = null,
     val createdAt: String,
+    val metadata: ChatMessageMetadata? = null,
 )
+
+/** Where a message came from: `voice` for one the user spoke, or another surface's name. */
+@Serializable
+data class ChatMessageMetadata(val source: String? = null)
+
+/** How the user composed a turn, when they didn't type it. */
+@Serializable
+enum class TurnSource {
+    /** The server asks before destructive and MCP tools, since nobody proofread the transcript. */
+    @SerialName("voice")
+    Voice,
+}
 
 @Serializable
 data class ChatRequest(
@@ -104,6 +117,8 @@ data class ChatRequest(
     val message: String,
     val provider: String,
     val model: String,
+    /** Left out for a typed turn. */
+    val source: TurnSource? = null,
 )
 
 /** One frame of a turn's SSE stream. Which fields are set depends on [type]. */
