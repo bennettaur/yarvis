@@ -78,7 +78,7 @@ class HeadsDownClientTest {
             json(
                 200,
                 """[{"id":"h1","kind":"approval","streamId":null,"question":"Merge #12?","situation":null,"options":["approve","deny"],
-                   "action":"merge","toolArgs":null,"status":"open","choice":null,"answer":null,"answeredBy":null,"argsHash":null,
+                   "action":"merge","toolArgs":null,"toolHash":"h1","status":"open","choice":null,"answer":null,"answeredBy":null,"argsHash":null,
                    "usedAt":null,"createdAt":"2026-11-20T10:00:00.000Z","answeredAt":null}]""",
             ),
         )
@@ -87,17 +87,32 @@ class HeadsDownClientTest {
         val question = client.headsDownQuestions().single()
         client.answerHeadsDown(question.id, HeadsDownAnswer(choice = "approve"))
         client.dismissHeadsDown("a/b")
-        client.setHeadsDownToolAllowed("mcp:slack:send", true)
+        client.setHeadsDownToolAllowed("mcp:slack:send", false)
 
         assertEquals(listOf("approve", "deny"), question.options)
+        assertEquals("h1", question.toolHash)
         assertEquals("GET $root/questions", server.next().line)
         val answer = server.next()
         assertEquals("POST $root/questions/h1/answer", answer.line)
         assertEquals("""{"choice":"approve"}""", answer.text)
         assertEquals("POST $root/questions/a%2Fb/dismiss", server.next().line)
+        val stop = server.next()
+        assertTrue(stop.line, stop.line.startsWith("PUT $root/allowed-tools/mcp"))
+        assertEquals("""{"allowed":false}""", stop.text)
+    }
+
+    @Test
+    fun `a tool is allowed by the hash the user was asked about, and one that changed isn't`() = runTest {
+        server.enqueue(json(200, """{"updated":["mcp:slack:send"],"changed":[],"missing":[]}"""))
+        server.enqueue(json(200, """{"updated":[],"changed":["mcp:slack:send"],"missing":[]}"""))
+        val tool = SeenTool("mcp:slack:send", "h1")
+
+        assertTrue(client.allowHeadsDownTool(tool))
+        assertFalse(client.allowHeadsDownTool(tool))
+
         val allow = server.next()
-        assertTrue(allow.line, allow.line.startsWith("PUT $root/allowed-tools/mcp"))
-        assertEquals("""{"allowed":true}""", allow.text)
+        assertEquals("PUT /api/sidecar/api/mcp/tools/consent", allow.line)
+        assertEquals("""{"tools":[{"id":"mcp:slack:send","contentHash":"h1"}],"headsDown":true}""", allow.text)
     }
 
     @Test

@@ -3,9 +3,12 @@ package dev.yarvis.android.ui.headsdown
 import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.YarvisJson
 import dev.yarvis.android.item
+import java.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuestionCardsTest {
@@ -18,13 +21,27 @@ class QuestionCardsTest {
     fun `a held merge that couldn't be checked still says what it would do`() {
         val unchecked = MergeReview("q1", prs = emptyList(), unchecked = "rate limit")
 
-        val content = questionCardContent(approval, unchecked, names)
+        val held = approval.copy(action = "merge_pr")
+        val content = questionCardContent(held, unchecked, names)
 
         assertEquals("Heads down wants to merge a PR it couldn't check for feedback", content.label)
         assertEquals("Question q1", content.question)
         assertEquals("CI is green", content.situation)
+        assertEquals("It would call merge_pr with:", content.call)
         assertEquals(args, content.arguments)
         assertEquals(unchecked, content.review)
+        assertTrue(content.canApprove)
+        assertEquals("It would call merge_pr with no arguments.", questionCardContent(held.copy(toolArgs = null), unchecked, names).call)
+    }
+
+    @Test
+    fun `a merge that names neither its PR nor its tool can't be approved`() {
+        val unnamed = questionCardContent(approval, MergeReview("q1", prs = emptyList(), unchecked = "rate limit"), names)
+
+        assertEquals("It doesn't say which tool it would call.", unnamed.call)
+        assertFalse(unnamed.canApprove)
+        assertTrue(questionCardContent(approval, review, names).canApprove)
+        assertTrue(questionCardContent(approval, null, names).canApprove)
     }
 
     @Test
@@ -73,9 +90,14 @@ class QuestionCardsTest {
     @Test
     fun `streams that swap places or move down count as a change`() {
         val page = HeadsDownPage(streams = listOf(stream("s1"), stream("s2")))
-        fun shown(page: HeadsDownPage) = streamsShown(cardsShown(page, page.questions, emptyMap(), emptyList()), page)
+        val now = Instant.parse("2026-12-20T12:00:00Z")
+        fun shown(page: HeadsDownPage, at: Instant = now) = streamsShown(cardsShown(page, page.questions, emptyMap(), emptyList()), page, at)
+        fun commenting(text: String) = page.copy(drafts = mapOf(ActionKey.comment("s1") to text))
+        val asleep = page.copy(streams = listOf(stream("s1").copy(wakeAt = "2026-12-20T13:00:00Z")))
 
-        assertEquals(shown(page), shown(page.copy(drafts = mapOf(ActionKey.comment("s1") to "Hi"))))
+        assertEquals(shown(commenting("")), shown(commenting("Hi")))
+        assertNotEquals("comment box opened", shown(page), shown(commenting("")))
+        assertNotEquals("Not before line gone", shown(asleep), shown(asleep, at = now.plusSeconds(3600)))
         assertNotEquals(shown(page), shown(page.copy(streams = page.streams!!.reversed())))
         assertNotEquals(shown(page), shown(page.copy(questions = listOf(approval))))
         assertNotEquals(shown(page), shown(page.copy(autoApprovals = listOf(question("q9")))))

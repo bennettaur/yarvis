@@ -297,8 +297,9 @@ class HeadsDownViewModel(
 
     /**
      * Approves this call, then lets heads-down mode make it unasked from now on.
-     * In that order, so a refused answer allows nothing. The card is gone by the
-     * second step, so its failure shows over the page.
+     * In that order, so a refused answer allows nothing. Only the definition the
+     * user was asked about is allowed. The card is gone by the second step, so
+     * its failure shows over the page.
      */
     fun allowTool(question: HeadsDownQuestion) {
         val tool = allowableTool(question) ?: return
@@ -306,14 +307,16 @@ class HeadsDownViewModel(
             dropDraft(ActionKey.ALLOW_TOOL)
             api.answerHeadsDown(question.id, HeadsDownAnswer(choice = "approve"))
             settle(question)
-            try {
-                api.setHeadsDownToolAllowed(tool, true)
+            val why = try {
+                if (api.allowHeadsDownTool(tool)) return@act
+                "it or its suggested risk changed after this prompt was shown, or the server removed it."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val error = "The call was approved, but $tool still asks each time: ${e.message ?: "no answer from the server"}"
-                _state.update { it.copy(actionErrors = it.actionErrors + (ActionKey.ALLOW_TOOL to error)) }
+                e.message ?: "no answer from the server"
             }
+            val error = "The call was approved, but ${tool.id} still asks each time: $why"
+            _state.update { it.copy(actionErrors = it.actionErrors + (ActionKey.ALLOW_TOOL to error)) }
         }
     }
 

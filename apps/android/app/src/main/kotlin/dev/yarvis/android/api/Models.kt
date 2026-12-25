@@ -319,6 +319,8 @@ data class HeadsDownQuestion(
     val options: List<String> = emptyList(),
     val action: String? = null,
     val toolArgs: JsonElement? = null,
+    /** The MCP tool's content hash when the approval was raised, sent back to allow only that definition. */
+    val toolHash: String? = null,
     /** "open", "answered" or "dismissed". */
     val status: String,
     val choice: String? = null,

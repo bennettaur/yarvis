@@ -48,7 +48,7 @@ internal fun QuestionCard(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             CardContent(content, links)
             when {
-                review != null -> MergeReviewActions(question, review, draft, onDraft, enabled, viewModel)
+                review != null -> MergeReviewActions(question, review, draft, onDraft, enabled, content.canApprove, viewModel)
                 question.kind == "approval" -> ApprovalActions(question, draft, onDraft, enabled, viewModel)
                 else -> QuestionActions(question, draft, onDraft, enabled, viewModel)
             }
@@ -100,6 +100,7 @@ private fun CardContent(content: QuestionCardContent, links: WorkspaceLinks) {
         review.unchecked?.let { Text("It couldn't check the PR for open review feedback: $it", style = MaterialTheme.typography.bodyMedium) }
         review.prs.forEach { PrFeedbackView(it) }
     }
+    content.call?.let { Note(it) }
     content.arguments?.let { ArgumentsBlock(it) }
 }
 
@@ -139,12 +140,15 @@ private fun MergeReviewActions(
     draft: String,
     onDraft: (String) -> Unit,
     enabled: Boolean,
+    canApprove: Boolean,
     viewModel: HeadsDownViewModel,
 ) {
     Directions("If you don't approve, what should heads down do instead? (optional)", draft, onDraft)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(enabled = enabled, onClick = { viewModel.denyMerge(question, review, draft) }) { Text(review.denyLabel) }
-        Button(enabled = enabled, onClick = { viewModel.answer(question, HeadsDownAnswer(choice = "approve")) }) { Text(review.approveLabel) }
+        Button(enabled = enabled && canApprove, onClick = { viewModel.answer(question, HeadsDownAnswer(choice = "approve")) }) {
+            Text(review.approveLabel)
+        }
     }
 }
 

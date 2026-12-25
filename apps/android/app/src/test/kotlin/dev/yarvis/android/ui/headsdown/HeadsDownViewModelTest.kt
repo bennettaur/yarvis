@@ -199,19 +199,19 @@ class HeadsDownViewModelTest {
     }
 
     @Test
-    fun `always allow approves the call, then allows the tool`() = runTest {
+    fun `always allow approves the call, then allows the tool the user was asked about`() = runTest {
         val vm = loaded()
-        vm.allowTool(question("q1", kind = "approval", action = "mcp:slack:send"))
+        vm.allowTool(toolApproval("q1"))
         vm.allowTool(question("q2", kind = "approval", action = "merge_pr"))
         advanceUntilIdle()
 
-        assertEquals(listOf("answer:q1:approve:null", "tool:mcp:slack:send:true"), api.calls)
+        assertEquals(listOf("answer:q1:approve:null", "allow:mcp:slack:send@h1"), api.calls)
         assertTrue(vm.state.value.actionErrors.isEmpty())
     }
 
     @Test
     fun `always allow whose answer is refused allows nothing`() = runTest {
-        api.questions = listOf(question("q1", kind = "approval", action = "mcp:slack:send"))
+        api.questions = listOf(toolApproval("q1"))
         val vm = loaded()
         for (refusal in listOf(IOException("already answered"), ReauthCancelledException())) {
             api.actionError = refusal
@@ -226,8 +226,24 @@ class HeadsDownViewModelTest {
     }
 
     @Test
+    fun `a tool that changed since the user was asked still asks, and the page says so`() = runTest {
+        api.questions = listOf(toolApproval("q1"))
+        val vm = loaded()
+        api.toolChanged = true
+
+        vm.allowTool(api.questions.single())
+        advanceUntilIdle()
+
+        assertEquals(
+            "The call was approved, but mcp:slack:send still asks each time: " +
+                "it or its suggested risk changed after this prompt was shown, or the server removed it.",
+            vm.state.value.actionErrors[ActionKey.ALLOW_TOOL],
+        )
+    }
+
+    @Test
     fun `a tool that couldn't be allowed says so after its card is gone`() = runTest {
-        api.questions = listOf(question("q1", kind = "approval", action = "mcp:slack:send"))
+        api.questions = listOf(toolApproval("q1"))
         val vm = loaded()
         api.allowToolError = IOException("timeout")
 

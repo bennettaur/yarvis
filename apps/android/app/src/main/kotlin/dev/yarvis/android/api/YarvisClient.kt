@@ -463,6 +463,11 @@ class YarvisClient(
         }
     }
 
+    override suspend fun allowHeadsDownTool(tool: SeenTool): Boolean = withFreshAuth {
+        val body = ToolConsent(listOf(tool), headsDown = true)
+        rest.put("$SIDECAR/mcp/tools/consent", body, ToolConsent.serializer(), ToolConsentOutcome.serializer()).updated.isNotEmpty()
+    }
+
     override suspend fun keepAwakeConfig(): KeepAwakeConfig = rest.get("$SIDECAR/keep-awake/config", KeepAwakeConfig.serializer())
 
     override suspend fun saveKeepAwakeConfig(config: KeepAwakeConfig): KeepAwakeConfig =

@@ -18,6 +18,7 @@ import dev.yarvis.android.api.KeepAwakeConfig
 import dev.yarvis.android.api.NewHeadsDownRoutine
 import dev.yarvis.android.api.PassMessage
 import dev.yarvis.android.api.ReviewStream
+import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.WorkStream
 import dev.yarvis.android.api.WorkStreamShip
 import kotlinx.coroutines.CompletableDeferred
@@ -30,6 +31,9 @@ fun run(pausedAt: String? = null, stopAt: String? = null) =
 
 fun question(id: String, kind: String = "question", action: String? = null, status: String = "open", choice: String? = null, answer: String? = null) =
     HeadsDownQuestion(id, kind, "Question $id", action = action, status = status, choice = choice, answer = answer, createdAt = "")
+
+/** An approval of an MCP tool's call, which the user could always allow. */
+fun toolApproval(id: String) = question(id, kind = "approval", action = "mcp:slack:send").copy(toolHash = "h1")
 
 fun pass(id: String, finishedAt: String? = "2026-12-20T11:00:00.000Z") = HeadsDownPass(id, "2026-12-20T10:30:00.000Z", finishedAt)
 
@@ -54,6 +58,9 @@ class FakeHeadsDownApi : HeadsDownApi {
 
     /** Thrown when a tool is allowed, for a second step that fails alone. */
     var allowToolError: Exception? = null
+
+    /** The tool changed since the user was asked, so allowing it allows nothing. */
+    var toolChanged = false
 
     /** While set, changes wait on it before they answer. */
     var actionGate: CompletableDeferred<Unit>? = null
@@ -173,9 +180,13 @@ class FakeHeadsDownApi : HeadsDownApi {
     }
     override suspend fun headsDownAllowedTools() = side(tools)
     override suspend fun setHeadsDownToolAllowed(id: String, allowed: Boolean) {
-        allowToolError?.let { throw it }
         change("tool:$id:$allowed")
         if (!allowed) tools = tools.filterNot { it.id == id }
+    }
+    override suspend fun allowHeadsDownTool(tool: SeenTool): Boolean {
+        allowToolError?.let { throw it }
+        change("allow:${tool.id}@${tool.contentHash}")
+        return !toolChanged
     }
     override suspend fun keepAwakeConfig() = side(keepAwake)
     override suspend fun saveKeepAwakeConfig(config: KeepAwakeConfig): KeepAwakeConfig {

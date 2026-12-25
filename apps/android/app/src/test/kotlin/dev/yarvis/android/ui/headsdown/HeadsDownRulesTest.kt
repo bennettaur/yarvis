@@ -14,6 +14,7 @@ import dev.yarvis.android.api.ReviewBacklogItem
 import dev.yarvis.android.api.ReviewSlot
 import dev.yarvis.android.api.ReviewStream
 import dev.yarvis.android.api.SafeToShip
+import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.ShipLogEntry
 import dev.yarvis.android.api.ShipReviewGate
 import dev.yarvis.android.api.ShipStageResult
@@ -97,9 +98,11 @@ class HeadsDownRulesTest {
 
     @Test
     fun `only an MCP tool's approval can be allowed from now on`() {
-        assertEquals("mcp:slack:send", allowableTool(question("q", kind = "approval", action = "mcp:slack:send")))
-        assertNull(allowableTool(question("q", kind = "approval", action = "merge_pr")))
-        assertNull(allowableTool(question("q", action = "mcp:slack:send")))
+        val approval = toolApproval("q")
+        assertEquals(SeenTool("mcp:slack:send", "h1"), allowableTool(approval))
+        assertNull(allowableTool(approval.copy(toolHash = null)))
+        assertNull(allowableTool(approval.copy(action = "merge_pr")))
+        assertNull(allowableTool(approval.copy(kind = "question")))
     }
 
     @Test

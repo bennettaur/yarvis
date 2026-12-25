@@ -80,6 +80,9 @@ interface HeadsDownApi {
     suspend fun headsDownAllowedTools(): List<AllowedTool>
     suspend fun setHeadsDownToolAllowed(id: String, allowed: Boolean)
 
+    /** Lets heads-down mode call [tool] without asking. False when it changed since, or is gone, so nothing was allowed. */
+    suspend fun allowHeadsDownTool(tool: SeenTool): Boolean
+
     suspend fun keepAwakeConfig(): KeepAwakeConfig
     suspend fun saveKeepAwakeConfig(config: KeepAwakeConfig): KeepAwakeConfig
 }
@@ -377,7 +380,18 @@ data class HeadsDownConfig(
 @Serializable
 data class AllowedTool(val id: String, val name: String)
 
-/** How the server keeps its Mac awake (server /api/keep-awake/config). */
+/** One definition of a tool. [contentHash] changes when the tool does, so a tool that changed isn't allowed unseen. */
+@Serializable
+data class SeenTool(val id: String, val contentHash: String)
+
+@Serializable
+internal data class ToolConsent(val tools: List<SeenTool>, val headsDown: Boolean)
+
+/** [updated] holds the ids that changed. A tool that no longer matches its hash is left out. */
+@Serializable
+internal data class ToolConsentOutcome(val updated: List<String>)
+
+/** How the server keeps its Mac awake(server /api/keep-awake/config). */
 @Serializable
 data class KeepAwakeConfig(val keepDisplayOn: Boolean, val duringHeadsDown: Boolean)
 

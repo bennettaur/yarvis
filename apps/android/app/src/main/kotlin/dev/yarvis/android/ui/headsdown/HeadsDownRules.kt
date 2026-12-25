@@ -15,6 +15,7 @@ import dev.yarvis.android.api.HeadsDownRun
 import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.NewHeadsDownRoutine
 import dev.yarvis.android.api.ReviewStream
+import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.WorkStream
 import dev.yarvis.android.api.WorkStreamLink
 import dev.yarvis.android.api.WorkStreamShip
@@ -140,9 +141,14 @@ fun modelLine(model: HeadsDownPassModel?): String {
 
 // ---- questions ----
 
-/** The tool an approval could allow from now on. Only an MCP tool can be allowed. */
-fun allowableTool(question: HeadsDownQuestion): String? =
-    question.action?.takeIf { question.kind == "approval" && it.startsWith("mcp:") }
+/**
+ * The tool an approval could allow from now on. Only an MCP tool can be
+ * allowed, and only when it is known which definition the user is asked about.
+ */
+fun allowableTool(question: HeadsDownQuestion): SeenTool? {
+    val id = question.action?.takeIf { question.kind == "approval" && it.startsWith("mcp:") } ?: return null
+    return question.toolHash?.let { SeenTool(id, it) }
+}
 
 /** A denial, with the user's directions for the next pass when they gave any. */
 fun denial(directions: String): HeadsDownAnswer = HeadsDownAnswer(choice = "deny", answer = directions.trim().ifEmpty { null })
