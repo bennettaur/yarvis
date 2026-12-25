@@ -523,6 +523,9 @@ class VoiceSessionTest {
         startTurn("$GREEN ")
         speaker.finish()
         assertFalse(voice.state.value.speaking)
+        // More is coming: the screen must not time out, and Stop still silences it.
+        assertTrue(voice.state.value.keepScreenOn)
+        assertTrue(voice.state.value.canStop)
 
         reply("$GREEN $NEXT ")
         assertEquals(NEXT, speaker.playing)
@@ -531,7 +534,31 @@ class VoiceSessionTest {
         endTurn()
         assertEquals(listOf(GREEN, NEXT), api.spoken)
         assertFalse(voice.state.value.speaking)
+        assertFalse(voice.state.value.keepScreenOn)
+        assertFalse(voice.state.value.canStop)
         assertFalse(focus.held)
+    }
+
+    @Test
+    fun `just after the audio ends its echo is dropped, though the reply still runs`() = runTest {
+        val voice = listening()
+        startTurn("$GREEN ")
+        speaker.finish()
+        detector.speechStart()
+        api.transcript = "the deploy finished a couple of minutes ago"
+        detector.turn()
+        assertEquals(0, voice.state.value.queued)
+    }
+
+    @Test
+    fun `speech that was cut off leaves no echo to look for`() = runTest {
+        val voice = listening()
+        startTurn("$GREEN ")
+        voice.silenceReply()
+        detector.speechStart()
+        api.transcript = "the deploy finished a couple of minutes ago"
+        detector.turn()
+        assertEquals(1, voice.state.value.queued)
     }
 
     @Test

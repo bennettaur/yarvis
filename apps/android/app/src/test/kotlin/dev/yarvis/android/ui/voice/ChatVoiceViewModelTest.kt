@@ -124,6 +124,9 @@ class ChatVoiceViewModelTest {
         assertEquals(1, microphone.open)
         signingOut.value = true
         assertEquals(0, microphone.open)
+        // Leaving the app and coming back before the server answers.
+        voice.setVisible(false)
+        voice.setVisible(true)
         voice.startListening()
         assertEquals(0, microphone.open)
     }

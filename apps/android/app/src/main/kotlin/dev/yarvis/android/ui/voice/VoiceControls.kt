@@ -54,30 +54,23 @@ fun VoiceControls(voice: VoiceSession, modifier: Modifier = Modifier) {
     val activity = LocalActivity.current
     FollowScreen(voice, activity)
     AskForMicrophone(voice, state.permission, activity)
-    // A screen that times out would stop a hands-free chat.
     val view = LocalView.current
-    val keepOn = state.recording || state.starting || state.speaking
-    DisposableEffect(view, keepOn) {
-        view.keepScreenOn = keepOn
+    DisposableEffect(view, state.keepScreenOn) {
+        view.keepScreenOn = state.keepScreenOn
         onDispose { view.keepScreenOn = false }
     }
 
-    Box(modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp)) {
-        if (state.loaded && !state.configured) {
-            Note("Set up speech under Settings → Voice in the web UI to talk to this chat.")
-            return@Box
-        }
-        // Always the same controls, disabled when they do nothing. A row that grew or shrank
-        // would move the approval bar's buttons above it under the user's finger.
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            MicButton(voice, state)
-            Toggle("Speak replies", state.config.speakReplies && state.config.canSpeak, state.config.canSpeak, voice::setSpeakReplies)
-            Toggle("Continuous", state.config.continuous, state.config.canTranscribe, voice::setContinuous)
-            TextButton(onClick = voice::cancel, enabled = state.canStop) { Text("Stop") }
-        }
+    // Always the same controls, disabled when they do nothing. A row that grew or shrank
+    // would move the approval bar's buttons above it under the user's finger.
+    FlowRow(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        MicButton(voice, state)
+        Toggle("Speak replies", state.config.speakReplies && state.config.canSpeak, state.config.canSpeak, voice::setSpeakReplies)
+        Toggle("Continuous", state.config.continuous, state.config.canTranscribe, voice::setContinuous)
+        TextButton(onClick = voice::cancel, enabled = state.canStop) { Text("Stop") }
     }
 }
 
@@ -91,6 +84,9 @@ fun VoiceStatus(voice: VoiceSession, modifier: Modifier = Modifier) {
     val activity = LocalActivity.current
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         state.loadError?.let { error -> ErrorLine(error, action = "Retry", onAction = voice::loadConfig) }
+        if (state.loaded && !state.configured) {
+            Note("Set up speech under Settings → Voice in the web UI to talk to this chat.")
+        }
         val queued = if (state.queued > 0) "${state.queued} queued" else null
         listOfNotNull(state.status, queued).takeIf { it.isNotEmpty() }?.let { Note(it.joinToString(" · ")) }
         state.startingDetail?.let {

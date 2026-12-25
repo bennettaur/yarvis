@@ -144,7 +144,8 @@ class ChatTurns(
      */
     fun stopAll() {
         closed = true
-        jobs.values.forEach { it.cancel() }
+        // A copy, since a cancelled turn can take itself out of [jobs] at once.
+        jobs.values.toList().forEach { it.cancel() }
         jobs.clear()
         turns.value = emptyList()
     }

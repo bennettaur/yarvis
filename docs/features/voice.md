@@ -140,8 +140,8 @@ A few things differ from the web:
   speech, and drops the recording and any queued turns. So does a call, or
   another app taking over the sound. Opening another chat closes a continuous
   microphone too, where the web keeps it open for the new chat.
-- Other apps' sound stops while the microphone is open or a reply is being
-  spoken. During a call the microphone doesn't open and replies aren't spoken.
+- Other apps' sound stops while the microphone is open, and from when a reply
+  starts being spoken until it ends, pauses for tools included. During a call the microphone doesn't open and replies aren't spoken.
 - There is no microphone to pick. The phone chooses one.
 - Stopping the reply with the message box's own **Stop** silences it too.
 - Unplugging or disconnecting headphones stops the spoken reply, so it doesn't
@@ -151,7 +151,8 @@ A few things differ from the web:
 - In continuous mode the microphone turns off after 5 minutes with no speech and
   no reply running or being spoken. A line above the message box says so.
   **Continuous** stays on, so tap the microphone to carry on.
-- The screen stays on while the microphone is open or a reply is being spoken.
+- The screen stays on while the microphone is open, and until a reply being
+  spoken ends.
 
 ## The Voice page
 

@@ -123,7 +123,7 @@ class AppContainer(private val context: Context) {
     private var stopStreamsJob: Job? = null
 
     /** The session [signOut] is revoking, so a 401 or 4401 it causes is not a second sign-out. */
-    private var signingOut: SignedInSession? = null
+    private var revoking: SignedInSession? = null
 
     init {
         scope.launch {
@@ -179,8 +179,8 @@ class AppContainer(private val context: Context) {
     /** Revokes the device on the server when it can, then forgets the token. */
     fun signOut() {
         val session = (auth.value as? AuthState.SignedIn)?.session ?: return
-        if (signingOut === session) return
-        signingOut = session
+        if (revoking === session) return
+        revoking = session
         session.signingOut.value = true
         // Close the streams first so they don't reconnect on the 4401. The guard is what
         // keeps that 4401, or a 401, from signing out a second time.
@@ -213,8 +213,8 @@ class AppContainer(private val context: Context) {
      */
     private suspend fun forget(session: SignedInSession, notice: String? = null, bySignOut: Boolean = false) {
         if ((auth.value as? AuthState.SignedIn)?.session !== session) return
-        if (signingOut === session && !bySignOut) return
-        signingOut = null
+        if (revoking === session && !bySignOut) return
+        revoking = null
         // Signed out before the first suspension, so a second forget() that was
         // waiting can't pass the identity check above and overwrite the notice.
         _auth.value = AuthState.SignedOut(session.serverUrl.toString(), notice)

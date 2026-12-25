@@ -185,7 +185,7 @@ class VoiceClientTest {
     }
 
     @Test
-    fun `speech uses its own HTTP client, so it can't hold up an approval's answer`() = runTest {
+    fun `speech uses its own HTTP client, and an approval's answer doesn't`() = runTest {
         val voiceHttp = testHttp.newBuilder()
             .addInterceptor { it.proceed(it.request().newBuilder().header("X-Client", "voice").build()) }
             .build()

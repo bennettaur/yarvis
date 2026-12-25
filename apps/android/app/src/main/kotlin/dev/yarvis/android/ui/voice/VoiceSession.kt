@@ -53,6 +53,8 @@ data class VoiceState(
     val transcribing: Boolean = false,
     /** A reply is being read aloud. */
     val speaking: Boolean = false,
+    /** A reply has started being read aloud and isn't over, though it can be silent for a while, such as while a tool runs. */
+    val replyOpen: Boolean = false,
     val error: String? = null,
     /** Why continuous mode closed the microphone by itself, until the next tap on it, Continuous goes off or the user leaves the chat. */
     val notice: String? = null,
@@ -66,7 +68,10 @@ data class VoiceState(
     val micEnabled: Boolean get() = config.canTranscribe && (!transcribing || config.continuous)
 
     /** Queued turns count, so the user can take one back before it is sent. */
-    val canStop: Boolean get() = recording || starting || transcribing || speaking || queued > 0
+    val canStop: Boolean get() = recording || starting || transcribing || replyOpen || queued > 0
+
+    /** A screen that times out would stop a hands-free chat, or the rest of a reply being read. */
+    val keepScreenOn: Boolean get() = recording || starting || replyOpen
 
     /** The microphone is open and nothing the user said is being heard, transcribed, held or answered aloud. */
     val quiet: Boolean get() = recording && !hearing && !transcribing && !speaking && queued == 0
@@ -152,6 +157,7 @@ class VoiceSession(
 
     /** The chat is on screen. The microphone is never open while it isn't. */
     private var visible = false
+    private var closed = false
 
     // The microphone. [mic] covers push-to-talk and continuous mode, from the tap on.
     private var mic: Job? = null
@@ -181,7 +187,7 @@ class VoiceSession(
     /** The reply text queued for speech so far, for spotting echo. */
     private var spokenText = ""
 
-    /** The reply text queued for speech when the user's current turn started; "" when none was. */
+    /** The reply text the user's current turn may be an echo of; "" when none was playing or had just played. */
     private var echoReference = ""
 
     /** The user's current turn started after the reply's speech ended, inside [ECHO_TAIL]. */
@@ -254,7 +260,14 @@ class VoiceSession(
 
     // ---- what the user does ----
 
+    /** Ends voice for good: returning to the chat doesn't bring it back. */
+    fun close() {
+        closed = true
+        setVisible(false)
+    }
+
     fun setVisible(visible: Boolean) {
+        if (visible && closed) return
         // A reply that started while the chat was off screen isn't read from its start.
         if (visible && !this.visible && busy) silenced = true
         this.visible = visible
@@ -566,17 +579,18 @@ class VoiceSession(
             silenceReply()
             return null
         }
+        _state.update { it.copy(replyOpen = true) }
         return SentenceSplitter().also { splitter = it }
     }
 
     private fun speakChunk(chunk: String) {
-        val playing = queue ?: return
+        val speech = queue ?: return
         spokenText += " $chunk"
-        playing.push(chunk)
+        speech.push(chunk)
         _state.update { it.copy(speaking = true) }
         scope.launch {
-            playing.drain()
-            if (queue === playing && !playing.playing) onPlayed()
+            speech.drain()
+            if (queue === speech && !speech.playing) onPlayed()
         }
     }
 
@@ -598,11 +612,13 @@ class VoiceSession(
     }
 
     private fun endSpeech() {
-        queue?.cancel()
+        // Cleared first: cancelling can wake [speakChunk]'s wait at once, which would take this for the audio ending.
+        val ending = queue
         queue = null
+        ending?.cancel()
         splitter = null
         spokenThrough = 0
-        _state.update { it.copy(speaking = false) }
+        _state.update { it.copy(speaking = false, replyOpen = false) }
         releaseFocusWhenIdle()
     }
 

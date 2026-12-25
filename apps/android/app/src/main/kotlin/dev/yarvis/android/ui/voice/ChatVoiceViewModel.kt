@@ -31,7 +31,7 @@ class ChatVoiceViewModel(
     init {
         appLifecycle.addObserver(closeInBackground)
         // The chat can stay on screen for a while after the tap, waiting for the server.
-        viewModelScope.launch { signingOut.collect { if (it) session.setVisible(false) } }
+        viewModelScope.launch { signingOut.collect { if (it) session.close() } }
     }
 
     override fun onCleared() {
