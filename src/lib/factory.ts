@@ -199,6 +199,7 @@ export type FactoryRequestPurpose =
   | "gate_c"
   | "vague_refine"
   | "review_failed"
+  | "publish_failed"
   | "pr_review_unresolved"
   | "pr_review_failed"
   | "ship_stalled"
@@ -254,6 +255,9 @@ export interface FactoryRequest {
   sourceTitle: string;
   /** How many tickets the run has. */
   runTickets?: number;
+  /** How many unfinished tickets wait on the answer. The list comes with the
+   *  request holding up the most first. */
+  holdsUp?: number;
 }
 
 /** Where a run's ticket is: `waiting` until the run's plan is approved, then
@@ -446,6 +450,7 @@ export const FACTORY_CACHE_KEYS = {
   /** The core settings, for the lines and the warning threshold. Settings'
    *  Factory lines section invalidates it on save. */
   settings: "factory:settings",
+  timing: "factory:timing",
   /** What the lines' feeders last passed over. */
   feedSkips: "factory:feed-skips",
   /** One run's page. */
@@ -460,6 +465,51 @@ async function request<T>(path: string, method = "GET", body?: unknown): Promise
   });
   await ensureOk(res, `${method} ${path}`);
   return res.json() as Promise<T>;
+}
+
+/** How long one line's work took in one stage, over the last 30 days. */
+export interface StageTime {
+  lineId: string;
+  lineName: string | null;
+  stage: TimedStage;
+  /** How many times work left the stage. */
+  stays: number;
+  medianSeconds: number;
+  longestSeconds: number;
+}
+
+/** `shipping` runs from the last PR review to the merge. `your_answer` is
+ *  every request, from asking to the answer, so it overlaps the others. */
+export type TimedStage =
+  | "refine"
+  | "criteria_review"
+  | "gate_a"
+  | "breakdown"
+  | "breakdown_review"
+  | "gate_b"
+  | "build"
+  | "pr_review"
+  | "shipping"
+  | "integration"
+  | "gate_c"
+  | "your_answer";
+
+/** Live work that has been in its stage longer than any before it. */
+export interface SlowStay {
+  runId: string;
+  ticketId: string | null;
+  stage: TimedStage;
+  since: string;
+  longestSeconds: number;
+}
+
+export interface FactoryTiming {
+  stages: StageTime[];
+  slow: SlowStay[];
+}
+
+export async function getFactoryTiming(): Promise<FactoryTiming> {
+  return request<FactoryTiming>("/api/factory/timing");
 }
 
 export async function listFactoryRuns(): Promise<FactoryRun[]> {
@@ -530,12 +580,45 @@ export async function tellFactoryRun(id: string, text: string): Promise<{ delive
   return { delivered };
 }
 
+/** Queues a run to fix a problem with the work of a ticket that merged. */
+export async function reportFactoryProblem(
+  runId: string,
+  ticketId: string,
+  input: { title: string; details: string },
+): Promise<FactoryRun> {
+  const { run } = await request<{ run: FactoryRun }>(
+    `/api/factory/runs/${encodeURIComponent(runId)}/tickets/${encodeURIComponent(ticketId)}/problem`,
+    "POST",
+    input,
+  );
+  return run;
+}
+
 export async function getFactoryConfig(): Promise<FactoryConfig> {
   return request<FactoryConfig>("/api/factory/config");
 }
 
 export async function saveFactoryConfig(config: FactoryConfig): Promise<FactoryConfig> {
   return request<FactoryConfig>("/api/factory/config", "PUT", config);
+}
+
+export interface TextToScan {
+  /** Named in the answer, such as "the CI playbook of acme/widget". */
+  place: string;
+  text: string;
+}
+
+/** The first thing in `texts` that looks like a credential, and where; null
+ *  for nothing. */
+export async function scanFactoryConfigFile(texts: TextToScan[]): Promise<string | null> {
+  const { found } = await request<{ found: string | null }>(
+    "/api/factory/config-file/scan",
+    "POST",
+    {
+      texts,
+    },
+  );
+  return found;
 }
 
 /** An issue a line's feeder last passed over, and why. */

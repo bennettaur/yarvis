@@ -61,7 +61,7 @@ use crate::features::scheduled_tasks::service::{
 use crate::features::work_streams::service::{
     ListStreamsOptions, list_streams, load_links_by_stream,
 };
-use crate::features::work_streams::ship::github_pr_state_check;
+use crate::features::work_streams::ship::pr_state_check;
 use crate::features::work_streams::types::WorkStreamStatus;
 use crate::features::work_streams::watches::{
     MAX_WATCHES_PER_PASS, due_watches, expire_watches, mark_watches_offered,
@@ -740,7 +740,7 @@ pub async fn run_pass(
                     merge_feedback: Some(merge_feedback.clone()),
                     send_instruction: None,
                     review_prep_since,
-                    check_pr: Some(github_pr_state_check(state.clone())),
+                    check_pr: Some(pr_state_check(state.clone())),
                 },
             ));
             params.confirm_builtins = Some(confirm_builtins.clone());

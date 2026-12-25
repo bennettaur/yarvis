@@ -120,9 +120,8 @@ lists what carries over and what doesn't.
 | **Checker session** | A session that starts fresh and sees only what it checks, so it can't be talked into agreeing with the work. Slack-intake calls these goldfish. | Headless run or fresh workspace session |
 | **Request** | Something waiting on a person: a run gate, a question, an escalation. | New table, raised into the bell |
 | **Run gate** | A point where a run waits for approval of its plan: A (criteria), B (tickets and checks), C (sign-off after all tickets merge). | Requests |
-| **Repo gate** | A rule a PR must meet before merge, such as `ci_green`. | `repos.gates` |
-| **Conductor turn** | A short LLM turn on the line's orchestrator model, scoped to one run, that makes a judgement call and returns a decision. | Hidden chat, like a heads-down pass |
-| **Retro** | A checker run at the end of a run that reviews what needed correcting and proposes playbook or skill changes. | Headless run |
+| **Conductor turn** (dropped) | A short LLM turn on the line's orchestrator model, scoped to one run, that makes a judgement call and returns a decision. | Hidden chat, like a heads-down pass |
+| **Retro** | A weekly heads-down routine that reads what runs needed correcting on and suggests playbook, line or instruction changes. | A shipped routine |
 
 ## Shaping
 
@@ -278,7 +277,7 @@ You can export it as markdown.
   gate C (sign-off once everything merges) and merging, you pick **check in**
   (`ask`) or **automatic** (`auto`), starting from the line's settings. An
   automatic gate still goes through its checks: breakdown review, PR review,
-  CI and the repo's gates. Repo gates and protected paths can't be turned off
+  CI and GitHub's branch rules. Protected paths can't be turned off
   here, as a line can't turn them off, and on yarvis merging is always a
   check-in (see [GitHub identity and merging](#github-identity-and-merging)).
 
@@ -364,8 +363,7 @@ shipped on its own. A plan has one live run at a time.
  └──────────────────────────────────────────────────────────────────────┘
   ▼
  Integration check ................. checker                   (multi-ticket runs)
- Run gate C ........................ you, or skipped per line
- Retro ─► Done
+ Run gate C ........................ you, or skipped per line ─► Done
 ```
 
 Run gates B and C still happen when breakdown is skipped, unless the line sets
@@ -410,9 +408,12 @@ one can't skip a gate.
 [Sessions and workspaces](#sessions-and-workspaces)). It reports its result
 through factory tools on Yarvis's MCP endpoint.
 
-**Conductor turns make judgement calls.** When the engine hits something code
-can't decide, it queues a conductor turn on the line's orchestrator model.
-Examples:
+**Conductor turns were dropped.** The engine reminds a session that goes quiet
+and then asks you, which has been enough, and a model judging stuck runs is one
+more thing that can go wrong. With them go the orchestrator model's turn
+limits. The rest of this section, and other mentions of conductor turns, record
+the original idea: when the engine hits something code can't decide, it queues
+a conductor turn on the line's orchestrator model. Examples:
 
 - A session went idle without reporting.
 - A failure needs reading.
@@ -514,7 +515,9 @@ The builder's harness comes from the line.
   the **Test environment** playbook, tries the change there, and reports what
   it did and saw for each criterion. Heads-down still runs **Test in staging**
   before a PR merges, on a repo with that playbook. The other mentions of an
-  environment checker below describe the part that isn't built.
+  environment checker describe the part that isn't built, and so do those of
+  the **check plan**: it was the list this session would have worked through.
+  The PR reviewer already goes through the ticket's criteria one by one.
 
 ### How a session reports back
 
@@ -606,21 +609,13 @@ a repo whose staging and production deploys differ says so in it.
 
 ### Repo gates
 
-`reviewBeforeMerge` today is text that a pass judges. The factory needs checks
-that code can run, so a repo also gets a list of **repo gates**:
-
-| Gate | Checked by |
-| --- | --- |
-| `ci_green` | code, from the PR's checks |
-| `human_pr_approval` | code: an approval on the head commit from a maintainer who is a person, isn't a bot and isn't the PR's own author identity (bot approvals don't count; on `app` repos, only approvals the engine submitted from your tap count) |
-| `verify_verdict` (with the highest verdict allowed, such as `agent`) | code, from the report the engine's own review run stored |
-| `env_check_passed` | code records the environment checker's claim; see above |
-| `chat_approval` | code, from a request you answered in the app |
-| `staging_test_passed` | the ship stream's stage result |
-| `custom` (text) | a conductor turn. It can block or escalate, but on a line that merges without you it can't pass a PR on its own. |
-
-A line can add repo gates but never remove one. When a repo has gates, the ship
-stream's merge stage checks them instead of only judging `reviewBeforeMerge`.
+Dropped. A list of gates per repo would mostly repeat what already holds a PR
+back: GitHub's branch rules cover CI and human approval, the factory's own
+review covers verification, and protected paths cover changes a person has to
+see. A `custom` gate judged by a model would also be the least dependable of
+the lot. A line with `merge: auto` merges once the reviewer passed the PR
+without needing a person, a check passed, none failed, and GitHub reports
+every branch rule met.
 
 ### Protected paths
 
@@ -632,28 +627,31 @@ path is a file or folder from the repo's root, with no wildcards. See
 
 ### Portability
 
-**Export factory config** writes one file with:
+**Export factory config** makes one file with:
 
-- your lines and factory settings;
-- the playbooks, repo gates and protected paths of the repos you pick.
+- your lines, the in-flight warning and the time limit;
+- the playbooks and protected paths of the repos you pick.
 
-Harnesses and MCP servers are referenced by name. Secrets stored in the secret
-store are left out. Playbook text is scanned for anything shaped like a
-credential, and export shows you the whole file before writing it. Export
-carries what you wrote into another environment, so moving a work setup to a
-personal machine is your call to make.
+Harnesses are referenced by name. Secrets stored in the secret store are left
+out. The file is scanned for credentials, and export shows you all of it before
+you copy it. Export carries what you wrote into another environment, so moving
+a work setup to a personal machine is your call to make.
 
 **Import** writes nothing until you confirm, and it is strict about loosening:
 
-- It shows every playbook in full, and refuses invisible characters, as routine
+- It shows every new or changed playbook in full, and refuses invisible characters, as routine
   proposals do.
-- Each change that loosens something needs its own confirmation:
+- Each change that lets a line do more needs its own confirmation:
   - a line moving from `merge: ask` to `auto`;
-  - a run gate or repo gate removed or set to `auto`;
-  - a feeder author added;
-  - a protected path removed;
-  - a new harness named.
-- It records on each key that it came from an import.
+  - a run gate set to `auto`, or left out where that means `auto`;
+  - a checker skipped, or fed tickets no longer confirmed;
+  - a feeder author added, or a label it needed dropped;
+  - another repo, harness or local model URL, or less isolation.
+
+It adds and replaces, and removes nothing, so a protected path can't be lost to
+an import. Settings saves it through the calls it already had, so there is no
+second way to write lines. Import doesn't mark what came from it: nothing would
+read the mark, and the confirmation is where it matters.
 
 ## Lines
 
@@ -673,7 +671,6 @@ them.
     breakdown: skip          # run | skip (refine can still force it)
     envCheck: run
     integration: skip
-    retro: run
   runGates:                  # ask: waits for you; auto: goes on after its
     A: auto                  #   review; skip: not used on this line
     B: auto
@@ -684,7 +681,7 @@ them.
   checkerHarness: claude     # environment check harness id
   orchestrator: { provider: "custom:qwen", model: "<local model id>" }
   tracker: github            # overrides the repo's tracker; none = internal only
-  merge: ask                 # ask: you approve; auto: merges once repo gates pass
+  merge: ask                 # ask: you approve; auto: merges once its review and CI pass
   maxFixRounds: 2
   inFlight: { limit: 1, mode: hold }   # mode: warn | hold
   feeder:                    # optional; keeps the queue topped up
@@ -703,7 +700,6 @@ default harness and limits. You can't edit it, but you can copy it into a line
 of your own.
 
 `auto` run gates still go through their reviews. They just don't wait for you.
-A line can't turn off a repo gate such as `human_pr_approval`.
 
 The harnesses a line names must be ones you ticked **The assistant may start
 this harness** for. The core already refuses others.
@@ -921,30 +917,33 @@ The factory spends most of its time waiting on people, for reviews, gates and
 answers. These features aim at that wait:
 
 - **Rank what's on you by what it unblocks.** A run gate B holding five tickets
-  ranks above a question holding one step. The bell and the Factory page use
-  that order.
-- **Walk through everything in one go.** **Work through what's on me** opens the
-  request window on the top-ranked request. Answering one moves to the next,
-  with each gate's summary ready.
+  ranks above a question holding one step. The Factory page uses that order.
+  The bell keeps its own, since it mixes factory items with everything else.
+- **Walk through everything in one go.** **Work through what's on me** shows the
+  top-ranked request by itself on the Factory page. Answering one moves to the
+  next, with each gate's summary ready.
 - **Chase reviews from playbooks.** The PR tail uses the repo's `pickReviewer`
-  playbook, plus a factory-wide default under **Factory settings → Getting
-  reviews**. At Wealthsimple that could be: "Post the PR in #team-reviews with a
-  one-line summary. If nobody picks it up in 4 working hours, DM the repo's
-  CODEOWNERS. Follow up once a day." Heads-down already bumps a review request on
-  the next working day. The factory adds an escalation to you after two bumps.
+  playbook, and heads-down's standing guidance where a repo has none. At
+  Wealthsimple that could be: "Post the PR in #team-reviews with a one-line
+  summary. If nobody picks it up in 4 working hours, DM the repo's CODEOWNERS.
+  Follow up once a day." Heads-down already bumps a review request on the next
+  working day. A separate factory-wide **Getting reviews** setting was cut: it
+  would be a second place for the same instructions, and the two could disagree.
 - **Flag stalls.** A run or ticket that has sat in one stage longer than usual
-  for that stage gets flagged on the board, with what it waits on. A conductor
-  turn tries to unstick it before it reaches you.
+  for that stage gets flagged on the board, with what it waits on. Longer than
+  usual means longer than every stay there on that line in the last 30 days.
 - **Track time per stage.** Each stage's time is recorded, so the board can show
   where each line's work waits longest. For most lines that will be review,
   which tells you whether to change the review playbook or the line's gates.
-- **Learn from corrections.** Gate edits, rejected findings and reviewer comments
-  are recorded as corrections. The retro proposes playbook and skill changes
-  from them, as suggestions you apply, like the review-reflection routine does
-  today.
+- **Learn from corrections.** Gate answers, notes, reported problems and the
+  checkers' findings are already stored with their runs. The retro suggests
+  playbook, line and instruction changes from them, which you apply, like the
+  review-reflection routine does. It runs once a week over every run rather than
+  at the end of each: one run's corrections are rarely a pattern, and a model
+  run per merged PR would mostly report nothing.
 - **Optional daily note.** A shipped routine, off by default, leaves a note in
-  the bell: what merged, what moved, what's waiting on you and what's waiting on
-  others.
+  the bell: what merged, what ended another way, what's waiting on you and
+  what's waiting on others.
 
 ## The three example lines
 
@@ -972,7 +971,7 @@ These are EcoVadis repos worked on from the personal Yarvis.
 - `tracker: azure-boards` with an area path: a parent item per run, a child per
   ticket, each PR linked.
 - PR tail: an ADO repo, so ship streams need ADO support (see
-  [Build order](#build-order)). `human_pr_approval` is a repo gate.
+  [Build order](#build-order)). Your approval is always needed.
 
 ### Wealthsimple, work environment
 
@@ -982,10 +981,10 @@ These are EcoVadis repos worked on from the personal Yarvis.
   the MCP servers named in each repo's `tooling` playbook. That gives discovery
   the docs, tickets and dashboards connected there.
 - `inFlight: { limit: N, mode: warn }`, with a factory-wide threshold too.
-- The factory-wide **Getting reviews** instructions use the Slack MCP tools, and
-  each repo's `pickReviewer` adds the channel or team for that repo. Posting runs
-  through heads-down, which asks before reaching people unless you allowed the
-  tool for heads-down.
+- Heads-down's standing guidance says how to get reviews, with the Slack MCP
+  tools, and each repo's `pickReviewer` adds the channel or team for that repo.
+  Posting runs through heads-down, which asks before reaching people unless you
+  allowed the tool for heads-down.
 
 ## Safety
 
@@ -1016,8 +1015,8 @@ hardening the verify gate.
 **The yarvis bot opens PRs, and you approve them.** On the yarvis repo, the
 existing yarvis bot GitHub App becomes the factory's identity. Factory PRs are
 authored by the bot. You are a different account, so GitHub lets you approve
-them, and that approval is the `human_pr_approval` repo gate. After your
-approval, CI and the other repo gates, the engine merges through the app. No
+them, and that approval is always needed. After your
+approval and CI, the engine merges through the app. No
 model can produce the thing that allows a merge.
 
 This replaces `verify.yml`'s approve-and-auto-merge flow (see
@@ -1169,8 +1168,8 @@ Two options I didn't pick:
 - `user` (the default): sessions use your `gh` login, as every workspace
   session does today. This is the only option where the app can't be
   installed, such as the work org. The factory can't be a PR author separate
-  from you, so `human_pr_approval` has to come from another maintainer.
-  `merge: auto` isn't offered.
+  from you, so an approval GitHub requires has to come from another maintainer.
+  `merge: auto` merges with your login, within GitHub's branch rules.
 - `app`: the engine opens PRs and pushes as the app. In practice this means the
   yarvis repo. Main's ruleset requires a review and the bot can't approve its
   own PR, so `merge: ask` is the only option here too, until credential hiding
@@ -2023,8 +2022,7 @@ Changes to existing tables:
 Settings: `factory.lines`, `factory.orchestratorLimits` (turns per provider)
 and the factory-wide warning threshold are core-owned. So is
 `factory.githubApp`, the app's client ID. Its private key goes in the secret
-store. `factory.reviews` (the factory-wide review instructions) is a normal
-setting.
+store.
 
 The engine is a loop owned by one instance through `instance.rs`, like
 heads-down's. It isn't only a scheduled job, because events wake it too:
@@ -2071,8 +2069,9 @@ What's different:
 | Model choice | Claude only, per role, auto-sized by ticket | Any harness for coding, any provider for orchestration |
 
 What slack-intake has that this design leaves for later: feature-flag rollouts,
-design mocks (its Gate D), deploy hours, automatic monitoring verdicts, change
-requests mid-run and bug triage. The last two are in phase 4.
+design mocks (its Gate D), deploy hours and automatic monitoring verdicts.
+A note to the run stands in for its change requests, and **Report a problem**
+for its bug triage.
 
 ## What we reuse, change and add
 
@@ -2090,7 +2089,7 @@ requests mid-run and bug triage. The last two are in phase 4.
 - **Ship streams:** let the engine open one (today only you can). Add an Azure DevOps merge check, which is
   GitHub-only today.
 - **Work streams:** a `factory` kind whose status only the engine writes.
-- **Repo settings:** the new playbook keys, repo gates and protected paths.
+- **Repo settings:** the new playbook keys and protected paths.
 - **Workspace list:** group by run.
 - **Azure Boards client:** write parent/child relations and PR artifact links.
   It writes fields and comments only today.
@@ -2103,7 +2102,6 @@ requests mid-run and bug triage. The last two are in phase 4.
 
 - the factory engine;
 - the queue, lines and feeders;
-- conductor turns;
 - the factory tables;
 - the Factory page;
 - the factory skills;
@@ -2133,7 +2131,7 @@ Each phase is usable on its own.
    - The builder in a ticket workspace.
    - The factory MCP tools, with role scoping and no memory writes.
    - The verification report as PR review, then hand-off to a ship stream.
-   - A missing report escalates to you (conductor turns come in phase 3).
+   - A missing report escalates to you (conductor turns were dropped).
    - A basic Factory page with the queue and board, and assistant tools to
      enqueue, reorder and read status.
 
@@ -2168,13 +2166,13 @@ Each phase is usable on its own.
      writes.
    - Group workspaces by run.
 4. **Environments and reviews.**
-   - The new playbook keys, repo gates and protected paths for other repos.
+   - The new playbook keys and protected paths for other repos.
    - The environment checker, with its own worktree, evidence and captures.
-   - ADO support in ship streams, and factory-wide review instructions.
-   - Conductor turns and orchestrator turn limits.
+   - ADO support in ship streams.
    - The ranked "on you" list.
 5. **Learning and portability.**
-   - Change requests mid-run and bug reports against a run.
+   - Bug reports against merged work, each queued as a new run. A change
+     request mid-run is a note to the run.
    - Retro and corrections, and stage timing.
    - Export and import, and the daily note.
 

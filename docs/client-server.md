@@ -502,10 +502,10 @@ bodies (`{ "error": "...", "detail": "..." }`), and WebSocket messages as
 tagged JSON (`{"type": "...", ...}`).
 
 **Android app.** A Kotlin and Jetpack Compose app in `apps/android/`, scoped to
-chat, the attention stream, workspaces, terminals and tasks: answering tool approvals,
+chat, the attention stream, workspaces, terminals, tasks and artifacts: answering tool approvals,
 permission prompts, questions and server approvals from a phone, creating,
 following and archiving workspaces, attaching to their agent sessions and
-shells over `/api/pty/{id}`, and working through the task list. Terminals render with xterm.js in a local WebView.
+shells over `/api/pty/{id}`, working through the task list, and reading what the assistant wrote. Terminals render with xterm.js in a local WebView.
 It signs in with the passphrase and a code, keeps its token encrypted with a
 Keystore key, and needs an HTTPS origin, normally a `tailscale serve` name. It follows the attention
 SSE stream for the bell's items and `/api/events` for server approvals. It has
@@ -973,7 +973,8 @@ Features:
   `GET /api/sidecar/api/mcp-server/connection`, which hands the frontend the
   MCP endpoint and token for outside clients. Answers to tool
   approvals, permission prompts and agent questions need `approve`, and so
-  does merging a PR past its branch rules (`POST .../merge-bypass`).
+  do merging a PR past its branch rules (`POST .../merge-bypass`) and marking
+  one safe to ship (`POST` or `DELETE .../safe-to-ship`).
   Saving a file into a worktree, or filling or removing its env file, needs
   `terminal`; every other workspace route, starting a workspace or an agent run included, is `chat`. Rules are
   matched on the percent-decoded path, as the router decodes it before

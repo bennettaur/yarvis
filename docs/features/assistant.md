@@ -98,11 +98,14 @@ These are the questions it is built to answer:
 - **"What should I work on next?"** It ranks what's waiting on you: reviews
   you started and never finished, reviews [review prep](review-workspaces.md#review-prep)
   got ready that you haven't opened, heads-down questions waiting on your
-  answer, reviews requested of you, live workspaces, your open PRs, overdue
-  tasks and its own todos. It explains why each one is
+  answer, reviews requested of you, live workspaces, tickets in progress, your
+  open PRs, tasks overdue or in progress and its own todos. It explains why each one is
   on the list. If you've done little reviewing this week, it moves reviews up.
-- **"What's hanging?"** It lists everything left open, across GitHub and your
-  workspaces.
+- **"What's hanging?"** It lists everything left open, across GitHub, Azure
+  DevOps, JIRA and your workspaces. A PR's ticket, task and workspace are listed
+  with it, as in the [In progress list](workspaces.md#in-progress), and it says
+  so when a source couldn't be read. **Settings → Work in progress** doesn't
+  limit it, apart from the label filter, which it uses too.
 - **"Give me a plan for today."** It hands this to the `planner` specialist.
   The planner reads your projects and their priorities along with everything
   waiting on you, and comes back with three suggestions, each with a first
@@ -245,8 +248,8 @@ bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
 
 Ask "what did I get done this week?" The assistant gathers the week's
 activity, the reviews you gave, your PRs and their state, the tasks you
-finished and the workspaces you archived, then writes it up with each PR
-named. It works well for status updates and brag docs.
+finished, the workspaces you archived and what is still in progress, then
+writes it up with each PR named. It works well for status updates and brag docs.
 
 ## What it keeps track of
 
@@ -315,6 +318,10 @@ chat, or **Open beside chat** in Memory → Artifacts, opens it beside the
 current chat on the Chat tab. An untrusted artifact's links open where they say rather
 than inside Yarvis.
 
+In the Android app, the artifact opens over the chat's messages, and you can keep
+typing below it. ✕ or Back closes it. Tap a tool call that wrote or read an
+artifact and **Open artifact** opens it too.
+
 Ask for a diagram ("sketch how the checkout services talk to each other") and
 the assistant draws one in Excalidraw: boxes, ellipses, diamonds, free text,
 arrows, lines and frames, with Excalidraw's own styling. It writes Excalidraw
@@ -326,7 +333,8 @@ such as boxes that overlap, labels that don't fit or arrows that cross a box,
 so it can tidy its own drawing. The view follows the drawing until you pan or
 zoom it yourself. Diagrams are view-only: you can pan, zoom and save one as an
 image, but only the assistant edits them. Text is drawn in Helvetica, since
-the app can't load Excalidraw's hand-drawn font.
+the app can't load Excalidraw's hand-drawn font. The Android app draws diagrams
+itself, with clean lines and flat fills, and can't save one as an image.
 
 Changing a diagram never asks for approval, spoken turns included, so you can
 talk it into shape while you watch. Yarvis doesn't keep the earlier
@@ -343,7 +351,8 @@ pass or specialist adds marks the diagram as written by an agent. In Memory → 
 Open **Memory → Artifacts** to find them later. Each one shows where it came
 from (a chat, heads-down mode, or a specialist or job) and whether it's
 untrusted. Delete one with its ✕, or tick several (or all) and delete them
-together; deleting can't be undone. Only the assistant edits them. Each one is
+together; deleting can't be undone. In the Android app they are under **More →
+Artifacts**, where a diagram opens like any other and deleting one asks first. Only the assistant edits them. Each one is
 capped at 100,000 characters.
 
 The pane hears about changes from the app instance it's running in. If you run

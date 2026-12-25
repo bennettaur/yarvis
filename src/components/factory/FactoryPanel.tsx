@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   enqueueFactoryRun,
   FACTORY_CACHE_KEYS,
   type FactoryConfig,
   type FactoryRequest,
   type FactoryRun,
+  type FactoryTiming,
   getFactoryConfig,
+  getFactoryTiming,
   listFactoryRequests,
   listFactoryRuns,
   moveFactoryRun,
@@ -16,13 +18,14 @@ import { listRepos, type Repo } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
 import { type FactoryLine, getSettings, type Settings } from "../../lib/settings";
 import RefreshingIndicator from "../RefreshingIndicator";
-import { errorText, NO_REQUESTS } from "./board";
+import { errorText, NO_REQUESTS, NO_SLOW } from "./board";
 import FactoryBoard from "./FactoryBoard";
 import FactoryRequests from "./FactoryRequests";
 import FactoryRunPage from "./FactoryRunPage";
 import FeedSkips from "./FeedSkips";
 import ShapingRunPage from "./ShapingRunPage";
 import ShapingSection from "./ShapingSection";
+import StageTimes from "./StageTimes";
 
 /**
  * The Factory page: the form that queues a ticket, the requests waiting on
@@ -49,14 +52,25 @@ function ConfigNumber({
   value: number;
   min: number;
   max: number;
-  onSave: (value: number) => Promise<unknown>;
+  /** Answers whether the number was saved. */
+  onSave: (value: number) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState(String(value));
-  useEffect(() => setDraft(String(value)), [value]);
-  const commit = () => {
+  const lastSaved = useRef(value);
+  // A number being typed stays when a reload brings a different saved one.
+  useEffect(() => {
+    const previous = String(lastSaved.current);
+    lastSaved.current = value;
+    setDraft((typed) => (typed === previous ? String(value) : typed));
+  }, [value]);
+  const commit = async () => {
     const next = Number(draft);
     if (Number.isInteger(next) && next >= min && next <= max && next !== value) {
-      void onSave(next);
+      // Show the number as it is saved, so a typed "090" becomes "90".
+      setDraft(String(next));
+      if (await onSave(next)) return;
+      // Go back to the saved number, unless another was typed meanwhile.
+      setDraft((typed) => (typed === String(next) ? String(lastSaved.current) : typed));
     } else {
       setDraft(String(value));
     }
@@ -71,9 +85,9 @@ function ConfigNumber({
         className="w-16 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-100"
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
+        onBlur={() => void commit()}
         onKeyDown={(e) => {
-          if (e.key === "Enter") commit();
+          if (e.key === "Enter") void commit();
         }}
       />
     </label>
@@ -98,6 +112,7 @@ export default function FactoryPanel({
     FACTORY_CACHE_KEYS.requests,
     listFactoryRequests,
   );
+  const timingRes = useCachedResource<FactoryTiming>(FACTORY_CACHE_KEYS.timing, getFactoryTiming);
   const configRes = useCachedResource<FactoryConfig>(FACTORY_CACHE_KEYS.config, getFactoryConfig);
   const reposRes = useCachedResource<Repo[]>(FACTORY_CACHE_KEYS.repos, listRepos);
   const settingsRes = useCachedResource<Settings>(FACTORY_CACHE_KEYS.settings, getSettings);
@@ -126,12 +141,16 @@ export default function FactoryPanel({
   const [error, setError] = useState<string | null>(null);
 
   const { refresh } = runsRes;
+  const { refresh: refreshTiming } = timingRes;
   // The run page polls its own run, and refreshes the list after an action.
   useEffect(() => {
     if (openRunId) return;
-    const timer = setInterval(() => void refresh(), POLL_MS);
+    const timer = setInterval(() => {
+      void refresh();
+      void refreshTiming();
+    }, POLL_MS);
     return () => clearInterval(timer);
-  }, [refresh, openRunId]);
+  }, [refresh, refreshTiming, openRunId]);
 
   // Until the user picks, the form queues on the first line, for the first of
   // that line's repos. A line only builds in its own repos, so the repo list
@@ -168,11 +187,20 @@ export default function FactoryPanel({
     });
   const canQueue = kind === "issue" ? number !== "" : title.trim() !== "";
 
-  const setConfig = (next: FactoryConfig) =>
-    act(async () => {
-      await saveFactoryConfig(next);
-      await configRes.refresh();
+  /** Answers whether the config was saved. */
+  const setConfig = async (next: FactoryConfig) => {
+    let saved = false;
+    await act(async () => {
+      try {
+        await saveFactoryConfig(next);
+        saved = true;
+      } finally {
+        // After an error too, since the server may still have saved it.
+        await configRes.refresh();
+      }
     });
+    return saved;
+  };
 
   const config = configRes.data;
 
@@ -232,7 +260,7 @@ export default function FactoryPanel({
         planner writes acceptance criteria, your line approves them or asks you to, then a builder
         writes the code in a workspace of its own and opens a draft PR. A PR reviewer checks it
         against the criteria and sends fixes back, then a ship stream carries it. It stays a draft
-        until you mark it ready, and you merge it.
+        until you mark it ready and merge it, unless its line merges its own PRs.
         {config?.paused ? " Paused: queued tickets wait until you resume." : ""}
       </p>
 
@@ -367,10 +395,13 @@ export default function FactoryPanel({
         runs={runs}
         lines={lines}
         requests={requests}
+        slow={timingRes.data?.slow ?? NO_SLOW}
         busy={busy}
         onOpen={setOpenRunId}
         onMove={(id, direction) => void act(() => moveFactoryRun(id, direction))}
       />
+
+      <StageTimes stages={timingRes.data?.stages ?? []} />
 
       <FeedSkips lines={lines} />
     </div>

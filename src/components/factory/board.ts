@@ -8,12 +8,15 @@ import {
   type FactoryTicket,
   hasManyTickets,
   isPaused,
+  type SlowStay,
+  type TimedStage,
 } from "../../lib/factory";
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import type { FactoryLine } from "../../lib/settings";
 
 /** A stable empty list, so a run with no open requests doesn't re-render. */
 export const NO_REQUESTS: FactoryRequest[] = [];
+export const NO_SLOW: SlowStay[] = [];
 
 /** The Factory board's columns, in the order a run moves through them. */
 export const BOARD_COLUMNS = [
@@ -233,6 +236,7 @@ const REQUEST_SHORT: Record<FactoryRequestPurpose, string> = {
   gate_c: "Gate C",
   vague_refine: "Vague ticket",
   review_failed: "Plan check failed",
+  publish_failed: "Publish failed",
   pr_review_unresolved: "PR review",
   pr_review_failed: "PR review failed",
   ship_stalled: "Ship stream stalled",
@@ -327,4 +331,34 @@ export function boardLanes(runs: FactoryRun[], lines: FactoryLine[]): BoardLane[
 
 export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** A duration in short: "42s", "7m", "2h 5m". */
+export function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+export const TIMED_STAGE_LABEL: Record<TimedStage, string> = {
+  refine: "Refine",
+  criteria_review: "Criteria review",
+  gate_a: "Gate A",
+  breakdown: "Breakdown",
+  breakdown_review: "Ticket review",
+  gate_b: "Gate B",
+  build: "Building",
+  pr_review: "PR review",
+  shipping: "Shipping",
+  integration: "Final check",
+  gate_c: "Gate C",
+  your_answer: "Waiting for your answer",
+};
+
+/** Why a stay is flagged: how long it has lasted, and the longest before it. */
+export function slowNote(stay: SlowStay, now = Date.now()): string {
+  const seconds = Math.round((now - Date.parse(stay.since)) / 1000);
+  const longest = formatDuration(Math.round(stay.longestSeconds));
+  return `${TIMED_STAGE_LABEL[stay.stage]} for ${formatDuration(seconds)}, longest before was ${longest}`;
 }

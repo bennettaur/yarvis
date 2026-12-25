@@ -94,8 +94,8 @@ The shaping page shows how each repo's part is doing, with a link to the run.
 The session stays open, so you can carry on shaping. A plan has one run at a
 time: accept it again once that run has ended.
 
-The factory can only build in GitHub repos so far, and a clone URL can't hold a
-password. A device needs the admin permission to accept a plan, as it does to
+A repo can be on GitHub or [Azure DevOps](#repos-in-azure-devops), and a clone
+URL can't hold a password. A device needs the admin permission to accept a plan, as it does to
 change repo settings. A setup script isn't part of
 the plan, because it runs outside the sandbox: add it to the repo in Settings.
 A build that starts before you do runs without one.
@@ -140,7 +140,9 @@ Every ticket is queued on a line. A line is a named profile that says:
   [the final check](#the-final-check);
 - where its tickets are also filed (**File tickets in**): nowhere, to start
   with, or [a tracker](#tickets-in-a-tracker);
-- how its PRs merge. Only **You merge every PR** exists for now.
+- how its PRs merge (**Merge**): **You merge every PR**, to start with, or
+  **When its review and CI pass**. See
+  [PRs the factory merges](#prs-the-factory-merges);
 - how its builders are isolated from your credentials (**Builder isolation**;
   see [Builder isolation](#builder-isolation)). **Host**, **Locked** and
   **Container** all build.
@@ -156,6 +158,29 @@ lines**, and press **Save lines**. Settings refuses the whole list when a line
 is incomplete, names a repo that isn't registered or a harness the assistant
 may not start. Only you can change lines: no route or assistant tool writes
 them, so neither the assistant nor a build can change what the factory runs.
+
+### Moving your setup to another machine
+
+Under **Move this setup** in Settings → Repositories → Factory lines:
+
+- **Export factory config** makes one file with your saved lines, the
+  factory-wide warning, the time limit, and the playbooks and protected paths
+  of the repos you tick. Click **Make the file**, then **Copy**. Read it before you copy it: playbooks are in it word
+  for word. It warns when something in the file looks like a key or a token.
+  Nothing you saved as a secret is added. Harnesses are in it by name only.
+- **Import factory config** takes that file. **See what it changes** lists every
+  setting that differs and shows each new playbook in full, and nothing is saved
+  until you click **Import**. Anything that lets a line do more than it does
+  here without you has a box of its own to tick first: merging its own PRs, a
+  gate or a checker turned off, another repo or harness, less isolation, another
+  local model URL, or a wider feeder. A new line is compared with what
+  **Add line** starts with.
+
+An import only adds and replaces. Lines and playbooks the file doesn't name
+stay as they are, and it never removes a protected path. A file holding
+invisible characters is refused. Repos are matched by owner and name, so add
+them under Repositories first: a line with none of its repos here is left out.
+A harness that isn't set up here is replaced with the built-in one.
 
 ## Feeding a line from GitHub issues
 
@@ -678,10 +703,11 @@ When the review passes, the factory opens a ship stream for the PR on the
 Work page, as you would with "ship this PR", or takes over one already
 shipping it. The run is **Shipping** from then on. The ship stream is where
 its progress shows. The attention bell says "Factory PR ready" with a link to
-the PR.
+the PR, unless the factory [merges it for you](#prs-the-factory-merges).
 
 The PR stays a draft. The stream waits at its reviewer stage until you mark
-the PR ready, and you merge it: no line merges on its own. While the PR has
+the PR ready, and you merge it, unless its line
+[merges its own PRs](#prs-the-factory-merges). While the PR has
 commits its review didn't read, or a "changed after review" question is
 open, Yarvis won't merge it or turn on auto-merge; answer the question first,
 or merge on GitHub yourself. It also won't while the run is still building or
@@ -710,13 +736,44 @@ and its stream once a minute:
   branch the review read and the ones the PR has now. The run's page shows the
   commit the run ships ("Reviewed at …").
 
-Besides that, it reads each shipping run's PR from GitHub every 10 minutes,
+Besides that, it reads each shipping run's PR from GitHub every 10 minutes
+(2 on a line that merges its own PRs),
 since the poller stops once the build workspace is archived and doesn't
 report a retargeted base. A merge it finds there ends the run as **Merged**,
 and a close or a change asks as above.
 
 While a run ships, its ticket counts as live, so it can't be queued again
 until the run ends.
+
+### PRs the factory merges
+
+On a line whose **Merge** is **When its review and CI pass**, Yarvis finishes
+the PR for you, on repos that build with your login. It looks every couple of
+minutes, and once the reviewer passed the PR it:
+
+1. marks the PR ready for review;
+2. waits for CI. At least one check has to pass and none may fail, so a repo
+   with no CI never merges on its own;
+3. merges the commit the reviewer read, once GitHub says every branch rule is
+   met. It squashes, or uses a method the repo allows if squashing is off.
+
+It leaves the PR to you when:
+
+- any of its reviews was sent to you, for a safety flag, a protected path, or
+  because the reviewer or the fix rounds needed a person. That holds whether
+  you chose **Ship it as is** or **Fix again**;
+- a reviewer on GitHub asked for changes, or the repo uses a merge queue;
+- the PR changed after its review;
+- you put it back to draft, or pause the run;
+- you set the line back to **You merge every PR**, which also covers runs
+  already under way;
+- the repo builds as the GitHub App, where every merge needs your approval.
+
+The bell says so once if a check fails, or if the PR is still waiting an hour
+after it was marked ready, for a human review your branch rules ask for, say.
+Yarvis keeps looking, and merges it if that clears. Make your main CI checks
+required on GitHub: without that, any one passing check with none pending
+counts as CI.
 
 ## Building as the GitHub App
 
@@ -1379,7 +1436,16 @@ or a ticket too vague to refine shows on the Factory page under **Waiting on
 you** and in the attention bell's Build group, opening the run's page. The
 title is always the app's. Text a session wrote, such as a question, the
 reason it gave for being blocked, or the planner's criteria, is labelled as
-the builder's or the planner's words.
+the builder's or the planner's words. Invisible characters in a request are
+written out, and the request says what a rendered page would hide, as the plan
+review does.
+
+The request holding up the most tickets comes first, then the oldest. A
+request about a run counts all its unfinished tickets, and one about a ticket
+also counts those that build on it. **Work through what's on me** shows them
+one at a time in that order: answering one brings up the next, **Skip** leaves
+one for later, and **Show all** goes back to the whole list. A request's
+buttons work a moment after it comes up, so a double-click can't answer two.
 
 - Answer a question by picking one of its options, writing your own answer, or
   both. The session gets it as its next instruction and carries on.
@@ -1447,6 +1513,18 @@ runs of the same priority. A run with several tickets is still one card, in the
 column of its ticket that is least far along. The card lists each ticket with
 its stage and its PR.
 
+A card says **Slower than usual** when the run, or one of its tickets, has been
+in its stage longer than every one that left that stage on the same line in the
+last 30 days. It takes at least five to compare with. Work you paused partway
+through a stage is never flagged, and doesn't count towards the times. It's a note to look, not a failure: nothing is stopped.
+
+**Where time goes**, under the board, lists each line's stages over the last 30
+days, slowest first: the time half of its work took less than, the longest, and
+how many times work went through. **Shipping** runs from the last PR review to
+the merge. **Waiting for your answer** counts every request, from asking to your
+answer, so it overlaps the stages those came from. If it is near the top, the
+line's gates may be asking more than you need.
+
 Click a card to open the run's page. It shows:
 
 - where the run is, with links to the issue, the PR and the ship stream
@@ -1455,6 +1533,8 @@ Click a card to open the run's page. It shows:
   **Cancel**, while the run can still take them;
 - **Tell the run something**, a box for a note to the run (see
   [Pausing a run and leaving it a note](#pausing-a-run-and-leaving-it-a-note));
+- **Report a problem**, once something has merged (see
+  [Reporting a problem](#reporting-a-problem));
 - the requests waiting on you, answered there as on the Factory page;
 - the acceptance criteria, labelled as the planner's unless you accepted them
   with a shaped plan;
@@ -1520,6 +1600,37 @@ If no such step comes, say because the PR passes review and ships, the note
 is never delivered. The run's page marks a note as "not delivered yet" until
 a session has it, or with several builders at work, until they all do. The note box doesn't ask you to confirm, since you typed
 the note yourself.
+
+## Reporting a problem
+
+When work the factory merged turns out to have a bug, open its run's page and
+use **Report a problem**. Say what's wrong in a line, add details if you have
+them, and press **Queue a fix**. With several tickets, pick the one it is about
+from those that have merged. A PR you took over isn't offered, since Yarvis
+can't tell whether it merged: queue a description instead.
+
+That queues a new run in the same repo, on the same line. Its ticket holds your
+report, the earlier PR and the criteria that work had to meet, so the planner
+knows what the fix must keep. The timelines of both runs mention the other. It is
+refused if the run had no line, or its line was deleted or no longer builds in
+that repo.
+
+To change work that is still going, leave the run a note instead.
+
+## Learning from corrections
+
+What you write at a gate or in answer to a question, your notes to runs, the
+problems you report, what the checkers and the PR reviewer send back, and why
+runs failed all stay with their runs.
+Two [heads-down routines](heads-down.md#routines), both off until you turn them
+on, read them:
+
+- **factory-retro**, weekly, looks for what those corrections have in common and
+  suggests changes that would have prevented them: to a repo's playbooks, a
+  line's settings, a repo's `AGENTS.md` or your Claude instructions. You get a
+  report to read. Nothing is changed for you.
+- **factory-note**, daily, leaves a note in the bell: what merged, what ended
+  another way, and what waits on you or on someone else.
 
 ## Asking the assistant
 
@@ -1651,12 +1762,25 @@ warning threshold are `factoryLines` and `factoryInFlightWarning`; see
 Only the Yarvis instance that runs background workers starts builds. See
 `docs/configuration.md` for `YARVIS_BACKGROUND_WORKERS`.
 
+## Repos in Azure DevOps
+
+The factory also builds in Azure DevOps repos. Set up Azure DevOps in Settings
+for the organization the repo is in, and make sure your git login and the
+builder's tools (the `az` CLI or an MCP server) can push and open pull requests
+there. Planning, the PR review, shipping and the final check then work as on
+GitHub. What differs:
+
+- you queue a description or an accepted plan, since there are no GitHub issues
+  to queue or feed from;
+- **File tickets in** can be **Azure Boards**, not **GitHub issues**;
+- you merge every PR yourself, also on a line that merges its own;
+- the build always uses your own login: the yarvis GitHub App and the isolation
+  that needs it are GitHub only;
+- a PR from a fork is refused.
+
 ## What it doesn't do yet
 
 The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
-- feeding tickets in from a tracker other than GitHub;
-- merging on repos that build with your login, and the line settings that
-  go with it. You mark those factory PRs ready and merge them as you would
-  any other.
+- feeding tickets in from a tracker other than GitHub.

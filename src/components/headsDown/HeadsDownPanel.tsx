@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import {
   type AllowedTool,
   clearHeadsDown,
@@ -34,6 +34,7 @@ import {
   stopHeadsDown,
   wakeHeadsDown,
 } from "../../lib/headsDown";
+import { CARD_ARMING_MS, questionCardsKey, streamCardsKey } from "../../lib/headsDownArming";
 import {
   combineResources,
   invalidate,
@@ -45,6 +46,8 @@ import {
   REVIEW_STREAM_CACHE_KEY,
   type ReviewStream as ReviewStreamData,
 } from "../../lib/reviewPrep";
+import { useArmed } from "../../lib/useArmed";
+import { useWorkspaceNames } from "../../lib/workspaceMentions";
 import KeepAwakeSettings from "../KeepAwakeSettings";
 import RefreshingIndicator from "../RefreshingIndicator";
 import AgentMark, { type AgentState } from "./AgentMark";
@@ -53,7 +56,7 @@ import Conversation from "./Conversation";
 import HeadsDownSettings from "./HeadsDownSettings";
 import MessageBox from "./MessageBox";
 import PassList from "./PassList";
-import QuestionCard from "./QuestionCard";
+import QuestionCard, { type AllowError } from "./QuestionCard";
 import ReviewStream from "./ReviewStream";
 import RoutineList from "./RoutineList";
 import StreamList from "./StreamList";
@@ -209,18 +212,23 @@ function RunHeader({
   state,
   working,
   onChanged,
+  onError,
 }: {
   /** Null while the first load is in flight. */
   state: HeadsDownState | null;
   /** A pass is running now. */
   working: boolean;
   onChanged: () => void;
+  /** Told the error the header shows, or null for none, since showing one moves the cards below. */
+  onError: (id: string, error: string | null) => void;
 }) {
   const [focus, setFocus] = useState("");
   const [stopTime, setStopTime] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = state?.run ?? null;
+
+  useLayoutEffect(() => onError("run", error), [onError, error]);
 
   const runAction = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -422,7 +430,12 @@ const RECENT_PASSES = 3;
  * the user, what it has done, and a place to tell it things. The user can keep
  * chatting with the assistant elsewhere while this runs.
  */
-export default function HeadsDownPanel() {
+export default function HeadsDownPanel({
+  armingMs = CARD_ARMING_MS,
+}: {
+  /** How long the cards' buttons ignore clicks after what they show changes. */
+  armingMs?: number;
+}) {
   const state = useCachedResource<HeadsDownState>(HEADS_DOWN_CACHE_KEYS.state, getHeadsDownState);
   const questions = useCachedResource<HeadsDownQuestion[]>(
     HEADS_DOWN_CACHE_KEYS.questions,
@@ -473,6 +486,7 @@ export default function HeadsDownPanel() {
   const refreshRoutines = routines.refresh;
   const refreshConfig = config.refresh;
   const refreshReviewStream = reviewStream.refresh;
+  const refreshAllowedTools = allowedTools.refresh;
   const refreshAll = useCallback(() => {
     void refreshState();
     void refreshQuestions();
@@ -482,6 +496,7 @@ export default function HeadsDownPanel() {
     void refreshAutoApprovals();
     void refreshRoutines();
     void refreshReviewStream();
+    void refreshAllowedTools();
     // Dropped rather than refreshed, so opening its tab later doesn't show an old copy.
     invalidate(HEADS_DOWN_CACHE_KEYS.conversation);
   }, [
@@ -493,11 +508,36 @@ export default function HeadsDownPanel() {
     refreshAutoApprovals,
     refreshRoutines,
     refreshReviewStream,
+    refreshAllowedTools,
   ]);
   const live = useLivePass(refreshAll);
   const combined = combineResources([state, questions, streams, passes, messages]);
 
   const openQuestions = questions.data ?? NO_QUESTIONS;
+
+  const [allowError, setAllowError] = useState<AllowError | null>(null);
+  // Allowed since, from a later approval or another client, so it no longer asks.
+  const allowedSince = allowedTools.data?.some((tool) => tool.id === allowError?.tool) ?? false;
+  useEffect(() => {
+    if (allowedSince) setAllowError(null);
+  }, [allowedSince]);
+  const [cardDetails, setCardDetails] = useState<Record<string, string | null>>({});
+  const noteCardDetail = useCallback((id: string, detail: string | null) => {
+    setCardDetails((prev) => ((prev[id] ?? null) === detail ? prev : { ...prev, [id]: detail }));
+  }, []);
+  const questionCards = questionCardsKey({
+    questions: openQuestions,
+    state: state.data,
+    loadError: combined.error,
+    allowError: allowError?.message ?? null,
+    cardDetails,
+    workspaceNames: useWorkspaceNames(),
+  });
+  const armed = useArmed(questionCards, armingMs);
+  const streamsArmed = useArmed(
+    streamCardsKey(questionCards, autoApprovals.data ?? NO_QUESTIONS, streams.data ?? NO_STREAMS),
+    armingMs,
+  );
 
   const primeRoutines = (data: RoutinesResponse) =>
     primeCache(HEADS_DOWN_CACHE_KEYS.routines, data);
@@ -506,18 +546,38 @@ export default function HeadsDownPanel() {
 
   return (
     <div className="mx-auto w-[90%] space-y-4">
-      <RunHeader state={state.data} working={live !== null} onChanged={refreshAll} />
-      {(combined.error || combined.refreshing) && (
-        <div className="flex items-center gap-3">
-          {combined.error && <p className="text-xs text-red-400">{combined.error}</p>}
+      <div className="relative">
+        <RunHeader
+          state={state.data}
+          working={live !== null}
+          onChanged={refreshAll}
+          onError={noteCardDetail}
+        />
+        {/* Out of the flow, so a refresh doesn't move the cards under the pointer. */}
+        <div className="pointer-events-none absolute bottom-1 right-4">
           <RefreshingIndicator active={combined.refreshing} />
         </div>
+      </div>
+      {combined.error && <p className="text-xs text-red-400">{combined.error}</p>}
+      {allowError && (
+        <p role="alert" className="text-xs text-red-400">
+          {allowError.message}
+        </p>
       )}
 
       {openQuestions.length > 0 && (
         <Section title={`Needs you (${openQuestions.length})`}>
           {openQuestions.map((q) => (
-            <QuestionCard key={q.id} question={q} onAnswered={refreshAll} />
+            <QuestionCard
+              key={q.id}
+              question={q}
+              armed={armed}
+              onAnswered={(allowError) => {
+                setAllowError(allowError);
+                refreshAll();
+              }}
+              onDetail={noteCardDetail}
+            />
           ))}
         </Section>
       )}
@@ -546,7 +606,9 @@ export default function HeadsDownPanel() {
                 <StreamList
                   streams={streams.data ?? NO_STREAMS}
                   loading={streams.loading}
+                  armed={streamsArmed}
                   onChanged={refreshAll}
+                  onDetail={noteCardDetail}
                 />
               </Section>
 

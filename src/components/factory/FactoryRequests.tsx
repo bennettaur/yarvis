@@ -15,11 +15,14 @@ import {
   SEND_BACK_OPTION,
   STOP_RUN_OPTION,
 } from "../../lib/factory";
+import { showInvisible } from "../../lib/hiddenText";
 import { listRepos } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
 import type { ApprovalSignature } from "../../lib/securityKeys";
+import { AUTO_OPEN_ARMING_MS, useArmed } from "../../lib/useArmed";
 import SignApprovalDialog from "../SignApprovalDialog";
 import { errorText, NO_REQUESTS } from "./board";
+import HiddenWarning from "./HiddenWarning";
 
 /** Run gates A and B, where the user approves what the planner wrote. */
 function isPlanGate(request: FactoryRequest): boolean {
@@ -47,6 +50,7 @@ const NOTES_SPEAKER: Record<FactoryRequestPurpose, string | null> = {
   gate_c: "The final check says:",
   vague_refine: "The criteria checker says:",
   review_failed: "The criteria checker says:",
+  publish_failed: null,
   pr_review_unresolved: "The PR reviewer says:",
   pr_review_failed: "The PR reviewer says:",
   ship_stalled: null,
@@ -133,15 +137,18 @@ const POLL_MS = 10_000;
 export function RequestCard({
   request,
   onAnswered,
+  armed = true,
 }: {
   request: FactoryRequest;
   onAnswered: () => Promise<unknown>;
+  /** False while a click meant for whatever was here before could still land. */
+  armed?: boolean;
 }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [signingPr, setSigningPr] = useState<number | null>(null);
-  const waiting = busy || signingPr !== null;
+  const waiting = !armed || busy || signingPr !== null;
   const isQuestion = request.kind === "question";
   const label = bodyLabel(request);
 
@@ -178,11 +185,16 @@ export function RequestCard({
   return (
     <li className="space-y-2 rounded-xl border border-amber-900/60 bg-amber-950/20 px-4 py-3">
       <p className="text-sm font-medium text-zinc-100">{request.title}</p>
-      <p className="text-xs text-zinc-500">{request.sourceTitle}</p>
+      <p className="text-xs text-zinc-500">{showInvisible(request.sourceTitle)}</p>
+      <HiddenWarning text={request.sourceTitle} subject="The ticket's title" />
+      {(request.holdsUp ?? 1) > 1 ? (
+        <p className="text-xs text-amber-400">Holds up {request.holdsUp} tickets</p>
+      ) : null}
       {request.body ? (
         <div className="space-y-1">
           {label ? <p className="text-xs text-zinc-500">{label}</p> : null}
-          <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.body}</p>
+          <HiddenWarning text={request.body} />
+          <p className="whitespace-pre-wrap text-sm text-zinc-300">{showInvisible(request.body)}</p>
         </div>
       ) : null}
       {request.checkerNotes ? (
@@ -190,10 +202,17 @@ export function RequestCard({
           {NOTES_SPEAKER[request.purpose] ? (
             <p className="text-xs text-zinc-500">{NOTES_SPEAKER[request.purpose]}</p>
           ) : null}
-          <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.checkerNotes}</p>
+          <HiddenWarning text={request.checkerNotes} />
+          <p className="whitespace-pre-wrap text-sm text-zinc-300">
+            {showInvisible(request.checkerNotes)}
+          </p>
         </div>
       ) : null}
       {endsOneTicket(request) ? <p className="text-xs text-zinc-400">{ENDS_ONE_TICKET}</p> : null}
+      <HiddenWarning
+        text={request.options.map((o) => o.label).join("\n")}
+        subject="The text on the buttons below"
+      />
       {request.options.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {request.options.map((option) => (
@@ -208,7 +227,7 @@ export function RequestCard({
               }`}
               onClick={() => void send(option.label)}
             >
-              {option.label}
+              {showInvisible(option.label)}
               {option.recommended ? " (recommended)" : ""}
             </button>
           ))}
@@ -220,7 +239,7 @@ export function RequestCard({
           e.preventDefault();
           // An escalation is answered by picking an option; Enter in its note
           // field would send a note with no choice, which the server refuses.
-          if (isQuestion && text.trim()) void send();
+          if (isQuestion && !waiting && text.trim()) void send();
         }}
       >
         <input
@@ -258,10 +277,14 @@ export function RequestCard({
   );
 }
 
+const walkButton =
+  "rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600";
+
 /**
  * What the factory is waiting on the user for: a session's question, an
  * escalation, or gate A's criteria to approve. The title is the app's; a body
- * a session wrote is labelled as that session's words.
+ * a session wrote is labelled as that session's words. The user can also work
+ * through them one at a time, in the order the server lists them.
  */
 export default function FactoryRequests({ onAnswered }: { onAnswered: () => Promise<unknown> }) {
   const res = useCachedResource<FactoryRequest[]>(FACTORY_CACHE_KEYS.requests, listFactoryRequests);
@@ -271,6 +294,21 @@ export default function FactoryRequests({ onAnswered }: { onAnswered: () => Prom
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
   }, [refresh]);
+  const loaded = res.data !== undefined && res.data !== null;
+  // While working through the list: the request on screen, and those passed over.
+  const [walk, setWalk] = useState<{ id: string | null; skipped: string[] } | null>(null);
+  const left = walk ? requests.filter((r) => !walk.skipped.includes(r.id)) : [];
+  const current = left.find((r) => r.id === walk?.id) ?? left[0] ?? null;
+  // The next request takes the place of the one just answered, buttons included.
+  const armed = useArmed(current?.id ?? null, AUTO_OPEN_ARMING_MS);
+  // Holds on to the request on screen, so a re-read that puts another first
+  // doesn't swap it out while the user is answering. Once every one has been
+  // answered or skipped, the whole list comes back.
+  useEffect(() => {
+    if (!loaded || !walk) return;
+    if (!current) setWalk(null);
+    else if (walk.id !== current.id) setWalk({ ...walk, id: current.id });
+  }, [loaded, walk, current]);
   if (requests.length === 0) {
     return res.error ? <p className="text-sm text-red-400">{res.error}</p> : null;
   }
@@ -279,10 +317,39 @@ export default function FactoryRequests({ onAnswered }: { onAnswered: () => Prom
   };
   return (
     <section className="space-y-2">
-      <h2 className="text-sm font-semibold text-zinc-200">Waiting on you ({requests.length})</h2>
+      <div className="flex items-center gap-3">
+        <h2 className="text-sm font-semibold text-zinc-200">Waiting on you ({requests.length})</h2>
+        {walk && current ? (
+          <>
+            <button
+              type="button"
+              className={walkButton}
+              onClick={() => setWalk({ id: null, skipped: [...walk.skipped, current.id] })}
+            >
+              Skip
+            </button>
+            <button type="button" className={walkButton} onClick={() => setWalk(null)}>
+              Show all
+            </button>
+          </>
+        ) : requests.length > 1 ? (
+          <button
+            type="button"
+            className={walkButton}
+            onClick={() => setWalk({ id: null, skipped: [] })}
+          >
+            Work through what's on me
+          </button>
+        ) : null}
+      </div>
       <ul className="space-y-2">
-        {requests.map((request) => (
-          <RequestCard key={request.id} request={request} onAnswered={answered} />
+        {(current ? [current] : requests).map((request) => (
+          <RequestCard
+            key={request.id}
+            request={request}
+            onAnswered={answered}
+            armed={current === null || armed}
+          />
         ))}
       </ul>
     </section>

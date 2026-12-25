@@ -219,6 +219,17 @@ public func splitThreads(_ threads: [PrThread], path: String) -> (inline: [PrThr
     return (inline, outdated)
 }
 
+/// Whether the user is writing a comment or a reply: in the diff of `path`,
+/// which folding would lose, or anywhere on the PR when it is nil.
+/// `composing` holds the paths with a comment box open, `replying` the ids of
+/// the threads with a reply box open.
+public func hasOpenCommentBox(in path: String?, composing: Set<String>, replying: Set<String>,
+                              threads: [PrThread]) -> Bool {
+    guard let path else { return !composing.isEmpty || threads.contains { replying.contains($0.id) } }
+    return composing.contains(path)
+        || splitThreads(threads, path: path).inline.contains { replying.contains($0.id) }
+}
+
 /// Every line with comments below it, one per side and line, top to bottom
 /// with the old side first on a shared line.
 public func commentAnchors(threads: [PrThread], pending: [ZoneAnchor], composer: ZoneAnchor?) -> [ZoneAnchor] {

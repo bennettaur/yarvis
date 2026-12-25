@@ -3,6 +3,7 @@
 //! `docs/features/factory.md` describes it for users.
 
 pub mod app_identity;
+mod auto_merge;
 pub mod breakdown;
 pub mod config;
 pub mod containers;
@@ -10,6 +11,8 @@ pub mod created_issues;
 pub mod criteria_review;
 pub mod engine;
 pub mod feeder;
+pub mod follow_up;
+mod forge;
 pub mod gh_read;
 pub mod integration;
 pub mod isolation;
@@ -23,12 +26,14 @@ pub mod queue;
 pub mod refine;
 pub mod report;
 pub mod requests;
+pub mod retro;
 mod review_run;
 pub mod routes;
 pub mod shaping;
 pub mod ship;
 pub mod steps;
 pub mod store;
+pub mod timing;
 pub mod tools;
 pub mod tracker;
 pub mod turn_end;

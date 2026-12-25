@@ -1,6 +1,8 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { recordEvent } from "../lib/events";
+import { buildFileTree, flattenFileTree } from "../lib/fileTree";
 import { usePrDetail, usePrFiles, usePrStack } from "../lib/pr/cache";
+import { nextUnviewedFile, stepSelection } from "../lib/pr/pageNav";
 import { refKey } from "../lib/pr/ref";
 import { isStacked, layerIndexOf, needsUpdateCount } from "../lib/pr/stack";
 import type { CheckItem, PrRef, PrStack, PrSummary, Reviewer } from "../lib/pr/types";
@@ -12,8 +14,17 @@ import PrFileList from "./pr/PrFileList";
 import PrFloatingHeader from "./pr/PrFloatingHeader";
 import PrFlowDiagramSection from "./pr/PrFlowDiagramSection";
 import PrGuidePanel, { PrGuideStart } from "./pr/PrGuidePanel";
+import PrNewCommits from "./pr/PrNewCommits";
 import PrReviewers from "./pr/PrReviewers";
 import PrStackList from "./pr/PrStackList";
+import {
+  askFileDiff,
+  JUMP_TO_FILE_EVENT,
+  prFileAnchorId,
+  TOGGLE_FILE_VIEWED_EVENT,
+} from "./pr/shared";
+import { useLivePr } from "./pr/useLivePr";
+import { isWriting, usePageKeys } from "./pr/usePageKeys";
 import { usePrGuide } from "./pr/usePrGuide";
 import SplitPane, { usePersistedBoolean, usePersistedRatio } from "./SplitPane";
 
@@ -22,10 +33,13 @@ const FILE_LIST_RATIO_KEY = "yarvis.pr.fileListRatio";
 
 function Section({
   title,
+  hint,
   action,
   children,
 }: {
   title: string;
+  /** Tooltip on the heading. */
+  hint?: string;
   /** Optional control shown beside the heading. */
   action?: ReactNode;
   children: ReactNode;
@@ -33,7 +47,9 @@ function Section({
   return (
     <section>
       <div className="mb-2 flex items-center gap-3">
-        <h3 className="text-sm font-medium uppercase tracking-wide text-zinc-500">{title}</h3>
+        <h3 title={hint} className="text-sm font-medium uppercase tracking-wide text-zinc-500">
+          {title}
+        </h3>
         {action}
       </div>
       {children}
@@ -151,6 +167,7 @@ export default function PrDetailView({
   pr,
   onBack,
   recordView = true,
+  wholePage = false,
   starred,
   onToggleStar,
 }: {
@@ -163,14 +180,19 @@ export default function PrDetailView({
    * log with the same PR.
    */
   recordView?: boolean;
+  /** Whether this is the page itself, rather than an Omni widget; see `usePageKeys`. */
+  wholePage?: boolean;
   starred: boolean;
   onToggleStar: (pr: PrSummary, starred: boolean) => Promise<void>;
 }) {
   const prRef = pr.ref;
-  const { data: detail, error, loading, refreshing } = usePrDetail(prRef);
-  // The same request the diffs below render, so a merge is pinned to the
-  // commit on screen rather than to a detail that may have reloaded since.
-  const fileSet = usePrFiles(prRef).data;
+  const detailRes = usePrDetail(prRef);
+  const { data: detail, loading, refreshing } = detailRes;
+  // Handed to the file list and diffs below, so a review or merge is pinned to
+  // the commit on screen. Read there instead, showing or hiding the file list
+  // remounts them, and an old list would reload onto a newer push.
+  const filesRes = usePrFiles(prRef);
+  const fileSet = filesRes.data;
   // Null for a provider with no stacks (Azure), and a one-entry stack for a PR
   // that simply isn't stacked — the section renders for neither.
   const { data: fetchedStack } = usePrStack(prRef);
@@ -180,6 +202,68 @@ export default function PrDetailView({
   // The last argument is what ticks off a step's files as the reader moves past
   // it; the hook decides which files that is.
   const guide = usePrGuide(prRef, pr.title, pr.url, viewedFiles.markAllViewed);
+
+  const root = useRef<HTMLDivElement | null>(null);
+  const live = useLivePr(prRef, root, {
+    detail: detailRes,
+    files: filesRes,
+    reloadViewed: viewedFiles.reload,
+  });
+  const error = detailRes.error ?? live.error;
+
+  // Kept with the PR it belongs to, since moving through a stack keeps this view mounted.
+  const [picked, setPicked] = useState<{ pr: string; path: string } | null>(null);
+  const pickedFile = picked?.pr === refKey(prRef) ? picked.path : null;
+  const pickFile = (path: string) => setPicked({ pr: refKey(prRef), path });
+  const fileOrder = useMemo(
+    () =>
+      flattenFileTree(buildFileTree(fileSet?.files ?? [], (f) => f.filename)).map(
+        ({ file }) => file.filename,
+      ),
+    [fileSet],
+  );
+  const jumpTo = (path: string | null) => {
+    if (path === null) return;
+    pickFile(path);
+    askFileDiff(prRef, path, JUMP_TO_FILE_EVENT);
+  };
+
+  /** Whether folding a file's diff would throw away a comment being written in it. */
+  const hasDraft = (path: string) =>
+    isWriting(document.getElementById(prFileAnchorId(prRef, path)));
+
+  usePageKeys(root, wholePage, (e) => {
+    switch (e.key.toLowerCase()) {
+      case "escape":
+        // Going back would throw away a comment being written.
+        if (isWriting(root.current)) return false;
+        onBack();
+        return true;
+      case "j":
+        jumpTo(stepSelection(fileOrder, pickedFile, 1));
+        return true;
+      case "k":
+        jumpTo(stepSelection(fileOrder, pickedFile, -1));
+        return true;
+      case "n":
+        if (!viewedFiles.loading) {
+          jumpTo(nextUnviewedFile(fileOrder, viewedFiles.viewed, pickedFile));
+        }
+        return true;
+      case "v":
+        if (pickedFile && !viewedFiles.loading && !e.repeat && !hasDraft(pickedFile)) {
+          askFileDiff(prRef, pickedFile, TOGGLE_FILE_VIEWED_EVENT);
+        }
+        return true;
+      default:
+        return false;
+    }
+  });
+
+  // The row that opened this is gone, and its focus with it. A widget's keys need focus inside it.
+  useEffect(() => {
+    if (document.activeElement === document.body) root.current?.focus({ preventScroll: true });
+  }, []);
 
   // The file list panel is resizable (ratio) and fully collapsible, both
   // persisted so a chosen layout survives navigating between PRs.
@@ -209,18 +293,29 @@ export default function PrDetailView({
   }, [refKey(prRef), recordView]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={root} tabIndex={-1} className="flex h-full min-h-0 flex-col outline-none">
       <PrFloatingHeader
         pr={pr}
         detail={detail}
         diffHeadSha={fileSet?.headSha ?? null}
         diffIncomplete={fileSet?.incomplete ?? false}
+        outdatedServer={fileSet?.outdatedServer}
         loading={loading}
-        refreshing={refreshing}
+        refreshing={refreshing || live.refreshing}
+        onRefresh={live.refresh}
         onBack={onBack}
         starred={starred}
         onToggleStar={onToggleStar}
       />
+
+      {live.newCommits && (
+        <PrNewCommits
+          newCommits={live.newCommits}
+          diffHead={fileSet?.headSha ?? null}
+          provider={prRef.provider}
+          outdatedServer={fileSet?.outdatedServer}
+        />
+      )}
 
       {/* The vertical padding lives on the inner wrapper, not this scroll
           container: a sticky file header uses `top-0` against this container, and
@@ -256,7 +351,16 @@ export default function PrDetailView({
 
           <CollapsibleSection
             title="Checks"
-            summary={detail ? checksSummary(detail.checks) : undefined}
+            summary={
+              detail
+                ? [
+                    checksSummary(detail.checks),
+                    live.newCommits?.detailIsNewer && "for the new commits, not this diff",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : undefined
+            }
             defaultOpen={false}
           >
             <PrChecks prRef={prRef} />
@@ -264,7 +368,11 @@ export default function PrDetailView({
 
           <PrFlowDiagramSection guide={guide.guide} />
 
-          <Section title="Files" action={<PrGuideStart guide={guide} />}>
+          <Section
+            title="Files"
+            hint="J/K: next or previous file · N: next unviewed · V: mark viewed"
+            action={<PrGuideStart guide={guide} />}
+          >
             {fileListCollapsed ? (
               <div className="flex gap-2">
                 <button
@@ -279,6 +387,7 @@ export default function PrDetailView({
                 <div className="min-w-0 flex-1">
                   <PrFileDiffs
                     prRef={prRef}
+                    files={filesRes}
                     prUrl={pr.url}
                     viewed={viewedFiles.viewed}
                     onToggleViewed={viewedFiles.toggle}
@@ -296,10 +405,13 @@ export default function PrDetailView({
                   <div className="sticky top-0 max-h-[80vh] overflow-auto pr-2">
                     <PrFileList
                       prRef={prRef}
+                      files={filesRes}
                       prUrl={pr.url}
                       viewed={viewedFiles.viewed}
                       onToggleViewed={viewedFiles.toggle}
                       onCollapse={() => setFileListCollapsed(true)}
+                      selected={pickedFile}
+                      onSelect={pickFile}
                     />
                   </div>
                 }
@@ -307,6 +419,7 @@ export default function PrDetailView({
                   <div className="min-w-0 pl-2">
                     <PrFileDiffs
                       prRef={prRef}
+                      files={filesRes}
                       prUrl={pr.url}
                       viewed={viewedFiles.viewed}
                       onToggleViewed={viewedFiles.toggle}

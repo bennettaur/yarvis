@@ -399,7 +399,7 @@ has written your providers and MCP servers into it.
 | `revertInvestigation` | `autoStart` (off by default): starts the investigation of a detected revert of your PR straight away instead of raising a bell item to ask first. It still asks when your default agent isn't Claude Code. See [Revert investigations](features/workspaces.md#revert-investigations) | Edit `settings.json`, or `PUT /api/revert-investigations/settings` |
 | `stalledWork` | [Reminders about stalled work](features/assistant.md#reminders-about-stalled-work): `enabled` (on by default) and `thresholdHours`, the hours an item waits before its first reminder, by attention category: `review` (24), `build` (48), `slack` (8) and `general` (24), each from 1 to 720 | Edit the file by hand |
 | `mutationTesting` | Mutation testing in a review workspace: the Claude Code `planningModel` and `explanationModel` (`sonnet`; `null` uses Claude Code's default) with optional budgets, `planningBudgetUsd` (at least 0.1) and `explanationBudgetUsd` (at least 0.05), both none by default, which is also what 0 means, `maxMutants` (12, up to 30) and `testTimeoutCapSeconds` (300, from 30 to 3600), the longest one test command, or one repo verification command, may run. A mutant's tests get three times the baseline's time, at least 30 seconds, up to that cap. The budgets have no upper limit and stop nothing: they are shown before a pass starts, and a run that goes over them still finishes. | Settings → PR review |
-| `wipConfig` | Which sources feed the **In progress** list in the attention bar (the bell in the top bar), and a GitHub issue label filter | Settings → Work in progress |
+| `wipConfig` | Which sources feed the [In progress list](features/workspaces.md#in-progress) in the attention bar and on the Tasks page, and a GitHub issue label filter, which the assistant also uses | Settings → Work in progress |
 | `keepAwake` | The [Keep awake](features/heads-down.md#keep-the-mac-awake) switch's settings: `keepDisplayOn` (false), which keeps the display on as well, and `duringHeadsDown` (false), which keeps the Mac awake while a heads-down run is going. The switch itself isn't saved: it starts off with the server | Settings → Assistant, Heads down → Settings |
 | `browserHistory` | The pages the Chrome extension records when you turn that on (see [Browsing history](features/browser.md#browsing-history)): `retentionDays` (30, from 1 to 365), after which they are deleted, and `clearedAt`, when you last pressed **Delete everything**, so a page that was open then isn't stored again. The switch and the list of excluded sites are in the extension, per Chrome profile | Settings → Assistant → Browsing history |
 | `jobConfig` | `ccDigestEnabled`, `ccDigestProjectDirs` and `ccDigestAllWorkspaces` for the Claude Code transcript digest | Settings → Assistant |
@@ -550,6 +550,7 @@ copy of the app, or for debugging.
 | `YARVIS_BACKGROUND_WORKERS` | `1` or `0`: whether this instance runs the pollers, jobs and Telegram bot, and starts the speech server automatically |
 | `YARVIS_GITHUB_CLIENT_ID` | The OAuth App that **Sign in with GitHub** uses, in place of the built-in one. The app needs **Enable Device Flow** ticked. |
 | `YARVIS_GLOBAL_SHORTCUTS` | `1` or `0`: whether this instance owns the global hotkeys |
+| `YARVIS_DEV_POSTGRES_URL` | The Postgres server `bun run dev:server` creates its database on. Default `postgres://localhost:5432`. |
 | `YARVIS_DEV_PORT` | Pin the Vite dev-server port. Default 1420. |
 | `YARVIS_DEBUG_MCP` | `1` logs raw MCP server replies |
 | `YARVIS_DEBUG_MEMORY` | `1` logs memory store operations |
@@ -606,8 +607,8 @@ The tabs in **Settings**, in order:
 7. **Embeddings.** The embeddings endpoint.
 8. **Telegram.** Bot token, allowed chats, and the optional second factor.
 9. **Work in progress.** Which sources feed the **In progress** list in the
-   attention bar: your open PRs, starred PRs, guided reviews you haven't
-   finished, issues, today's tasks and active workspaces.
+   attention bar and on the Tasks page: your open PRs, starred PRs, guided
+   reviews you haven't finished, issues, today's tasks and active workspaces.
 10. **Assistant.** Turn budget, complexity tiers, offloaded tasks,
     [suggestions from Yarvis](features/assistant.md#suggestions-from-yarvis),
     specialists, background jobs, and how

@@ -48,7 +48,7 @@ the sign-in screen.
 | `read` | Reading data and following events |
 | `chat` | Chatting, and starting and driving workspaces and their agent sessions, directly or through the assistant |
 | `terminal` | Opening terminals, and saving files into a workspace, since both run code as the server's user |
-| `approve` | Answering approvals, and merging a PR past its branch rules |
+| `approve` | Answering approvals, merging a PR past its branch rules, and marking one safe to ship |
 | `admin` | Managing devices and changing settings and secrets |
 
 A sign-in gets all five. A token created in Settings can't have

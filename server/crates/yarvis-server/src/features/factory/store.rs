@@ -178,6 +178,10 @@ pub struct FactoryTicket {
     #[sqlx(rename = "ticket_repo_name")]
     #[serde(skip)]
     pub repo_name: String,
+    /// What says whether the repo is in GitHub or Azure DevOps.
+    #[sqlx(rename = "ticket_repo_clone_url")]
+    #[serde(skip)]
+    pub repo_clone_url: String,
     /// The ticket's number in the run's breakdown, from 1. `None` when the run
     /// wasn't broken down. A ticket built again keeps its number.
     #[sqlx(rename = "ticket_number")]
@@ -607,6 +611,7 @@ impl FactoryRun {
                 repo_id: Uuid::nil(),
                 repo_owner: "o".into(),
                 repo_name: "r".into(),
+                repo_clone_url: "https://github.com/o/r.git".into(),
                 number: None,
                 title: None,
                 scope: None,
@@ -782,6 +787,7 @@ macro_rules! select_run {
                     t.repo_id AS ticket_repo_id, t.number AS ticket_number,
                     t.title AS ticket_title, t.scope AS ticket_scope,
                     tr.owner AS ticket_repo_owner, tr.repo AS ticket_repo_name,
+                    tr.clone_url AS ticket_repo_clone_url,
                     t.status AS ticket_status,
                     t.workspace_id, t.pr_number, t.pr_url, t.work_stream_id,
                     t.work_stream_owned, t.ship_stage, t.ship_stage_changed_at,
@@ -2112,6 +2118,30 @@ pub async fn end_shipping_in(
     let run_id = end_ticket(&mut *conn, ticket_id, end.as_str(), error).await?;
     let cancelled = cancel_ticket_requests(&mut *conn, ticket_id).await?;
     insert_event(conn, run_id, Some(ticket_id), end.as_str(), error).await?;
+    Ok(Some(cancelled))
+}
+
+/// Ends a ticket whose PR was merged before its review could read it. Under
+/// the caller's run lock. Returns the cancelled requests, or `None` when the
+/// ticket isn't in review.
+pub async fn end_merged_in_review_in(
+    conn: &mut PgConnection,
+    ticket_id: Uuid,
+) -> sqlx::Result<Option<Vec<Uuid>>> {
+    let reviewing: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM factory_tickets WHERE id = $1 AND status = 'pr_review')",
+    )
+    .bind(ticket_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !reviewing {
+        return Ok(None);
+    }
+    let merged = ShipEnd::Merged.as_str();
+    let run_id = end_ticket(&mut *conn, ticket_id, merged, None).await?;
+    end_ticket_step(&mut *conn, ticket_id, StepStatus::Done, None).await?;
+    let cancelled = cancel_ticket_requests(&mut *conn, ticket_id).await?;
+    insert_event(conn, run_id, Some(ticket_id), merged, None).await?;
     Ok(Some(cancelled))
 }
 

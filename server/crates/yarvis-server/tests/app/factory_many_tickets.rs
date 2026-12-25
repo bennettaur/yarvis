@@ -1276,6 +1276,20 @@ async fn a_cancel_drops_the_shipping_stream_and_leaves_a_merged_ticket_merged() 
 }
 
 #[tokio::test]
+async fn a_request_about_a_run_in_two_repos_holds_up_both_tickets() {
+    let plan = Plan::building().await;
+    sqlx::query(
+        "INSERT INTO factory_requests (run_id, kind, title, purpose)
+         VALUES ($1, 'escalation', 't', 'gate')",
+    )
+    .bind(plan.run_id)
+    .execute(plan.db())
+    .await
+    .unwrap();
+    assert_eq!(plan.open_requests().await[0]["holdsUp"], 2);
+}
+
+#[tokio::test]
 async fn the_list_names_the_request_that_has_waited_longest() {
     let plan = Plan::building().await;
     for (repo, purpose, minutes) in [("widget", "question", 1), ("gadget", "blocked", 5)] {

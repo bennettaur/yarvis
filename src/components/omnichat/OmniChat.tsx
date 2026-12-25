@@ -317,6 +317,7 @@ export default function OmniChat({
       {/* Wider and a fixed height while an artifact is open, so the pane has room beside the thread. */}
       <div
         ref={panelRef}
+        {...(open ? { role: "dialog", "aria-label": "Omni Chat" } : {})}
         className={`relative z-10 flex flex-col rounded-xl border border-zinc-700 bg-zinc-900 text-zinc-100 shadow-2xl ${
           artifactPane.openId
             ? "h-[80vh] w-[1400px] max-w-[95vw]"

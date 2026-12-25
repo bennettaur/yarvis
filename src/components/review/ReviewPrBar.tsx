@@ -11,6 +11,7 @@ import { prWebUrl } from "../../lib/reviewWorkspaces/open";
 import {
   invalidateLastReview,
   markReviewedHere,
+  reviewRefusal,
   seenAt,
 } from "../../lib/reviewWorkspaces/sinceReview";
 import { userIsLooking } from "../../lib/userIsLooking";
@@ -178,7 +179,7 @@ export default function ReviewPrBar({
 }) {
   const { data: detail, loading, refreshing } = usePrDetail(pr.ref);
   const { data: prStatus, refresh: refreshStatus } = usePrStatus(pr.ref);
-  const actions = usePrActions(pr.ref, seenAt(pr));
+  const actions = usePrActions(pr.ref, seenAt(pr), { reviewRefusal: reviewRefusal(seenAt(pr)) });
   const linked = useLinkedWorkspace(pr.ref);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);

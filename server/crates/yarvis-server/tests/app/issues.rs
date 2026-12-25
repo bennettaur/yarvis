@@ -574,6 +574,9 @@ pub mod fake_github {
 
     use crate::common::features::Api;
 
+    /// Answered with this status, a request is left waiting for good.
+    pub const STALLED: u16 = 0;
+
     pub type Answer = dyn Fn(&Method, &str, &str) -> (u16, String) + Send + Sync;
 
     #[derive(Clone, Default)]
@@ -607,6 +610,15 @@ pub mod fake_github {
         api: &mut Api,
         answer: impl Fn(&Method, &str, &str) -> (u16, String) + Send + Sync + 'static,
     ) -> Calls {
+        let (endpoints, calls) = serve(answer).await;
+        api.state.forge = yarvis_server::features::github::State::new(endpoints);
+        calls
+    }
+
+    /// Starts the fake, for a test that puts another provider's beside it.
+    pub async fn serve(
+        answer: impl Fn(&Method, &str, &str) -> (u16, String) + Send + Sync + 'static,
+    ) -> (GithubEndpoints, Calls) {
         let calls = Calls::default();
         let answer: Arc<Answer> = Arc::new(answer);
         let recorded = calls.clone();
@@ -625,6 +637,9 @@ pub mod fake_github {
                     .unwrap()
                     .push((format!("{method} {path}"), body.clone()));
                 let (status, reply) = answer(&method, &path, &body);
+                if status == STALLED {
+                    std::future::pending::<()>().await;
+                }
                 (StatusCode::from_u16(status).unwrap(), reply).into_response()
             }
         });
@@ -634,8 +649,7 @@ pub mod fake_github {
         let endpoints =
             GithubEndpoints::loopback(&format!("http://{addr}"), &format!("http://{addr}/graphql"))
                 .unwrap();
-        api.state.forge = yarvis_server::features::github::State::new(endpoints);
-        calls
+        (endpoints, calls)
     }
 }
 

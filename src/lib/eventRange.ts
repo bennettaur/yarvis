@@ -1,3 +1,5 @@
+import { localDay } from "./localDay";
+
 /**
  * The activity log's date and time filter. Both ends are `datetime-local`
  * values (`YYYY-MM-DDTHH:mm`) in the user's own time zone, or "" for no bound,
@@ -19,18 +21,6 @@ export const QUICK_RANGES = [
 ] as const;
 
 export type QuickRange = (typeof QUICK_RANGES)[number]["id"];
-
-function pad(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
-/** The calendar day `daysAgo` before `now`, as `YYYY-MM-DD` in local time. */
-function localDay(now: Date, daysAgo: number): string {
-  // The Date constructor rolls over months and years, and counts calendar days
-  // where subtracting 24 hours would slip on a clock change.
-  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo);
-  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
-}
 
 /** Whole days, ending today or yesterday. "Last 7 days" counts today as one. */
 export function quickRange(id: QuickRange, now = new Date()): EventRange {
