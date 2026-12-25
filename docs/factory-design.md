@@ -1928,9 +1928,9 @@ New tables in the `public` schema:
 - `factory_runs`: `id, line_id, stream_id, title, description, source_kind,
   stage, status (active, done, abandoned, failed), paused_at, config jsonb (the
   line as it was at admission), state jsonb, repo_ids, planning_workspace_id,
-  created_at, updated_at`. As built, `stage` covers only the planning
-  (`refine`, `criteria_review`, `gate_a`, `breakdown`, `breakdown_review`,
-  `gate_b`), `breakdown` holds the split last proposed, and `status` is `queued`,
+  created_at, updated_at`. As built, `stage` covers the planning and
+  what follows the builds (`refine`, `criteria_review`, `gate_a`, `breakdown`, `breakdown_review`,
+  `gate_b`, `integration`, `gate_c`), `breakdown` holds the split last proposed, and `status` is `queued`,
   `building`, `pr_open` or how the run ended. `repo_id` is the repo the source
   ticket lives in, or the plan's first. Everything about one PR, its criteria
   included, is on a ticket. The run's `status` follows its tickets: `building`

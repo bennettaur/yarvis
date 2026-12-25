@@ -303,6 +303,30 @@ function LineEditor({
             <option value="skip">Skip</option>
           </select>
         </Field>
+        <Field label="Final check">
+          <select
+            aria-label="Final check"
+            value={line.finalCheck ?? "on"}
+            onChange={(e) =>
+              onChange({ ...line, finalCheck: e.target.value as FactoryLine["finalCheck"] })
+            }
+            className={inputClass}
+          >
+            <option value="on">On: read the merged code</option>
+            <option value="skip">Skip</option>
+          </select>
+        </Field>
+        <Field label="Sign-off">
+          <select
+            aria-label="Sign-off"
+            value={line.gateC ?? "auto"}
+            onChange={(e) => onChange({ ...line, gateC: e.target.value as FactoryLine["gateC"] })}
+            className={inputClass}
+          >
+            <option value="auto">Auto: finish once checked</option>
+            <option value="ask">Ask: I sign off</option>
+          </select>
+        </Field>
         <Field label="Checker rounds">
           <input
             aria-label="Checker rounds"

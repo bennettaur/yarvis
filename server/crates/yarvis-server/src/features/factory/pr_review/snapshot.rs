@@ -160,6 +160,48 @@ async fn has_commit(runner: &dyn GitRunner, repo: &Path, sha: &str) -> Result<bo
     Ok(found.trim() == sha)
 }
 
+/// Fetches `branch` of `repo_id`'s repo into its snapshot repo, and returns
+/// the commit it is at.
+pub(crate) async fn fetch_branch(
+    state: &AppState,
+    repo_id: uuid::Uuid,
+    remote_url: &str,
+    branch: &str,
+) -> Result<String, String> {
+    let branch = checked_branch(branch)?;
+    if remote_url.is_empty() || remote_url.starts_with('-') {
+        return Err("the repo has no remote URL git can be given".into());
+    }
+    let runner = state.workspaces.git();
+    let repo = snapshot_repo(state, repo_id);
+    let _lock = state
+        .workspaces
+        .repo_locks()
+        .lock(&snapshot_lock(repo_id))
+        .await;
+    ensure_repo(runner, &repo).await?;
+    let fetched = format!("refs/factory/base/{branch}");
+    let spec = format!("+refs/heads/{branch}:{fetched}");
+    run_git(
+        runner,
+        &repo,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--",
+            remote_url,
+            &spec,
+        ],
+        Some(FETCH_TIMEOUT),
+    )
+    .await
+    .map_err(|e| format!("couldn't fetch {branch} from the remote: {e}"))?;
+    let commit = format!("{fetched}^{{commit}}");
+    let sha = run_git(runner, &repo, &["rev-parse", "--verify", &commit], None).await?;
+    Ok(sha.trim().to_string())
+}
+
 /// Fetches the PR's head and base into the snapshot repo, writes the
 /// changed-file list, the diff and an export of the head commit into
 /// `context`, and works out the app's own reason a person must look. Refused

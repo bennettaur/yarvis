@@ -667,8 +667,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   covers by number, so a split can't reword them, and a brief says the user
   approved every criterion only when they passed both gates. A ticket waits in
   `claim_build_start` for one it depends on to merge, and while one that may
-  change the same files is under way. The run owns the planning, gates A and
-  B, pausing and cancelling. Everything about one PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
+  change the same files is under way. Once several tickets have all merged, the
+  final check (`factory/integration.rs`) reads an export of each repo's base
+  branch, and gate C can add tickets for what it found, so a run whose tickets
+  have all merged isn't over until its own status says so. The run owns the
+  planning, gates A to C, pausing and cancelling. Everything about one PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
   and merge, and the steps, requests and events that name it. `FactoryRun` is
   a run seen from one of its tickets, so code past the planning takes a ticket id
   (`get_ticket_run`) and never writes `WHERE run_id = $1` to a ticket's

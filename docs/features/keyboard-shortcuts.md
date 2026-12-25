@@ -87,7 +87,7 @@ These use Cmd only, so Ctrl+D, Ctrl+T and Ctrl+W still reach the shell. See
 | Option+X | **Drop** the draft, or **Reject…** the finding, which asks why |
 | Option+R | **Edit** (reword) the draft, or **Change rating…** on the finding |
 | Option+V | Mark the file viewed and open the next one you haven't |
-| Option+O | Open the **Decision**, at the top of the Verification tab |
+| Option+O | Open the **Decision** bar, at the bottom of the Verification tab |
 | F12 or Cmd+click | Go to the definition of the name under the cursor, in a diff or file tab |
 | Shift+F12 | Find references to it |
 

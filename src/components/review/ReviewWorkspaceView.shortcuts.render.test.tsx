@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import type { NewComment } from "../../lib/pr/types";
+import { invalidate } from "../../lib/resourceCache";
 import type { ReviewWorkspace, ReviewWorkspacePr } from "../../lib/reviewWorkspaces/api";
 import type { ReviewDraft } from "../../lib/reviewWorkspaces/drafts";
 import type { FeedbackInput } from "../../lib/reviewWorkspaces/feedback";
@@ -196,6 +197,25 @@ describe("review shortcuts on the report", () => {
     await waitFor(() => feedback.length === 1, "the answer");
     expect(feedback[0]).toMatchObject({ verdict: "accepted", item: { title: "First gap" } });
     expect(posted).toEqual([]);
+  });
+
+  it("goes on from where a finding was once it has left the list", async () => {
+    invalidate("");
+    const findings = [finding("First gap", 1), finding("Second gap", 2), finding("Third gap", 3)];
+    stubReviewApi({
+      verificationChecklist: async () => ({
+        ...checklist,
+        report: { mustRead: [], tests: { status: "issues", findings } },
+      }),
+    });
+    await mount();
+    press("N");
+    press("N");
+    expect(focusedText()).toContain("Second gap");
+    (document.activeElement as HTMLElement).closest("li")?.remove();
+    press("N");
+    expect(focusedText()).toContain("Third gap");
+    invalidate("");
   });
 
   it("asks why on a drop, and leaves the keys to the box while typing", async () => {
