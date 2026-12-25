@@ -60,7 +60,7 @@ similar = "3"
 # Runtime queries only, so builds need no database.
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "derive", "json", "chrono", "uuid"] }
 ssh-agent-lib = "0.6"
-ssh-key = { version = "0.6", features = ["ed25519"] }
+ssh-key = { version = "0.7", features = ["ed25519"] }
 tempfile = "3"
 thiserror = "2"
 tokio-util = "0.7"
