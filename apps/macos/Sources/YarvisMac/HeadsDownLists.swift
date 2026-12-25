@@ -182,6 +182,7 @@ private struct HeadsDownShipStages: View {
             .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
             .foregroundStyle(color)
             .help(chip.status)
+            .accessibilityLabel(shipStageLabel(chip.stage))
             .accessibilityValue(chip.status)
             .accessibilityAddTraits(chip.isCurrent ? .isSelected : [])
     }

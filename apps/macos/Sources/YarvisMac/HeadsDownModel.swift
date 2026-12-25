@@ -53,7 +53,7 @@ final class HeadsDownModel {
     private(set) var refreshing = false
     /// A reload was asked for while one ran, so one more runs after it.
     @ObservationIgnored private var reloadAgain = false
-    /// Bumped when a safe-to-ship change lands, so a read of the streams that
+    /// Bumped when a safe-to-ship change ends, so a read of the streams that
     /// started before it can't put the old mark back.
     @ObservationIgnored private var shipGeneration = 0
     /// True while the page is on screen and following the live stream.
@@ -236,10 +236,13 @@ final class HeadsDownModel {
     /// once: until the lists are read again, the card would offer the button
     /// just pressed.
     func changeShip(_ id: String, _ action: @Sendable (YarvisClient) async throws -> WorkStreamShip) async throws {
+        // Also on a failure: the server may have saved the change and only its answer got lost.
+        defer {
+            shipGeneration += 1
+            reload()
+        }
         let ship = try await action(client)
-        shipGeneration += 1
         if let index = streams?.firstIndex(where: { $0.id == id }) { streams?[index].ship = ship }
-        reload()
     }
 
     /// A question on the page was answered. Its card may have allowed a tool,

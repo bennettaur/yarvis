@@ -611,12 +611,16 @@ private var utc: Calendar {
     }
 
     @Test func theSafeToShipMarkIsSetAndTakenBack() async throws {
-        let (c, id) = client(200, #"""
-        {"id":"s","title":"t","status":"active","priority":"high","updatedAt":"x","ship":{"repo":"acme/api","number":12,
-          "stage":"ci","stages":{},"log":[],"safeToShip":{"headSha":"abc1234def","at":"x"}}}
-        """#)
+        let (session, id) = StubProtocol.session { req, _ in
+            let mark = req.httpMethod == "POST" ? #","safeToShip":{"headSha":"abc1234def","at":"x"}"# : ""
+            return (200, json(#"""
+            {"id":"s","title":"t","status":"active","priority":"high","updatedAt":"x","ship":{"repo":"acme/api","number":12,
+              "stage":"ci","stages":{},"log":[]\#(mark)}}
+            """#))
+        }
+        let c = YarvisClient(baseURL: base, token: "tok", session: session)
         #expect(try await c.markSafeToShip(id: "s").safeToShip?.headSha == "abc1234def")
-        _ = try await c.unmarkSafeToShip(id: "s")
+        #expect(try await c.unmarkSafeToShip(id: "s").safeToShip == nil)
         let reqs = recorded(id)
         #expect(reqs.map(\.method) == ["POST", "DELETE"])
         #expect(reqs.map(\.path) == Array(repeating: "/api/sidecar/api/work-streams/s/safe-to-ship", count: 2))
@@ -695,7 +699,9 @@ private var utc: Calendar {
 
     @Test func onlyAnUnfinishedShipStreamCanBeMarked() throws {
         let mark = #","safeToShip":{"headSha":"abc1234def","at":"x"}"#
-        #expect(try safeToShipControl(stream(ship: ship(stage: "ci"))) == .mark)
+        for status in ["active", "waiting-on-user", "waiting-on-others"] {
+            #expect(try safeToShipControl(stream(status: status, ship: ship(stage: "ci"))) == .mark)
+        }
         #expect(try safeToShipControl(stream(ship: ship(stage: "ci", extra: mark))) == .marked(sha: "abc1234"))
         #expect(try safeToShipControl(stream(ship: nil)) == nil)
         #expect(try safeToShipControl(stream(ship: ship(stage: "done", extra: mark))) == nil)
