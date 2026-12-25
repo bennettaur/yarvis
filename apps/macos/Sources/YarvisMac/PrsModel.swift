@@ -92,11 +92,11 @@ final class PrsModel {
 
     private var generation = 0
 
-    init(app: AppModel, client: YarvisClient, persistsPlace: Bool = true) {
+    init(app: AppModel, client: YarvisClient, mergeQueue: MergeQueueModel, persistsPlace: Bool = true) {
         self.app = app
         self.client = client
         self.persistsPlace = persistsPlace
-        mergeQueue = MergeQueueModel(client: client)
+        self.mergeQueue = mergeQueue
         serverDefaults = ServerDefaults(server: client.baseURL)
         let place = persistsPlace ? PrsPlace.restored(from: serverDefaults.data("prs.place")) : PrsPlace()
         provider = place.provider
@@ -416,7 +416,7 @@ final class PrsModel {
     var newAzureFilterScope = AzureScope.mine
     var newAzureFilterProject = ""
 
-    private func search(_ run: Int, _ read: @escaping @Sendable (YarvisClient) async throws -> [PrSummary]) {
+    private func finishSearch(_ run: Int, _ read: @escaping @Sendable (YarvisClient) async throws -> [PrSummary]) {
         Task { [client] in
             do {
                 filterSearch.finish(run, try await read(client))
@@ -426,18 +426,18 @@ final class PrsModel {
         }
     }
 
-    func runGithubFilter(_ filter: GithubFilter) { search(filter, filterSearch.start(filter.id)) }
+    func runGithubFilter(_ filter: GithubFilter) { search(filter, run: filterSearch.start(filter.id)) }
 
-    private func search(_ filter: GithubFilter, _ run: Int) {
+    private func search(_ filter: GithubFilter, run: Int) {
         let query = filter.query
-        search(run) { try await $0.githubSearch(query) }
+        finishSearch(run) { try await $0.githubSearch(query) }
     }
 
-    func runAzureFilter(_ filter: AzureFilter) { search(filter, filterSearch.start(filter.id)) }
+    func runAzureFilter(_ filter: AzureFilter) { search(filter, run: filterSearch.start(filter.id)) }
 
-    private func search(_ filter: AzureFilter, _ run: Int) {
+    private func search(_ filter: AzureFilter, run: Int) {
         let (scope, project) = (filter.scope, filter.project)
-        search(run) { try await $0.azureSearch(scope: scope, project: project) }
+        finishSearch(run) { try await $0.azureSearch(scope: scope, project: project) }
     }
 
     func addGithubFilter() {
@@ -450,7 +450,7 @@ final class PrsModel {
                 let created = try await client.createGithubFilter(name: name, query: query)
                 newGithubFilterName = ""
                 newGithubFilterQuery = ""
-                if let run = filterSearch.added(created.id, since: adding) { search(created, run) }
+                if let run = filterSearch.added(created.id, since: adding) { search(created, run: run) }
                 reloadLists()
             } catch {
                 filterSearch.failToAdd(error.localizedDescription, since: adding)
@@ -470,7 +470,7 @@ final class PrsModel {
                 newAzureFilterName = ""
                 newAzureFilterScope = .mine
                 newAzureFilterProject = ""
-                if let run = filterSearch.added(created.id, since: adding) { search(created, run) }
+                if let run = filterSearch.added(created.id, since: adding) { search(created, run: run) }
                 reloadLists()
             } catch {
                 filterSearch.failToAdd(error.localizedDescription, since: adding)

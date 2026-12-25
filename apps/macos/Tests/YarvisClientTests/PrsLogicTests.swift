@@ -430,7 +430,21 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         #expect(search.addError == nil)
     }
 
-    @Test func aFailedAddIsDroppedOnceTheUserMovedOn() {
+    @Test func aFailedAddShowsAfterPickingOrDeletingAnotherFilter() {
+        var search = PrFilterSearch()
+        let adding = search.startAdd()
+        search.finish(search.start("b"), [pr(1)])
+        search.failToAdd("Name taken", since: adding)
+        #expect(search.addError == "Name taken")
+        #expect(search.results == [pr(1)])
+
+        let again = search.startAdd()
+        search.deleted("b")
+        search.failToAdd("Name taken", since: again)
+        #expect(search.addError == "Name taken")
+    }
+
+    @Test func aFailedAddIsDroppedOnceTheProviderChanged() {
         var search = PrFilterSearch()
         let adding = search.startAdd()
         search.clear()

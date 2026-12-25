@@ -188,7 +188,6 @@ extension YarvisClient {
         try await get([GithubFilter].self, Self.sidecar("/api/github/filters"))
     }
 
-    @discardableResult
     public func createGithubFilter(name: String, query: String) async throws -> GithubFilter {
         try await post(GithubFilter.self, Self.sidecar("/api/github/filters"),
                        body: .object(["name": .string(name), "query": .string(query)]))
@@ -202,7 +201,6 @@ extension YarvisClient {
         try await get([AzureFilter].self, Self.sidecar("/api/azure/filters"))
     }
 
-    @discardableResult
     public func createAzureFilter(name: String, scope: AzureScope, project: String?) async throws -> AzureFilter {
         try await post(AzureFilter.self, Self.sidecar("/api/azure/filters"), body: .object([
             "name": .string(name), "scope": .string(scope.rawValue),

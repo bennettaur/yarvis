@@ -115,7 +115,7 @@ private let ghSummaryJSON = #"""
 
     @Test func filtersAreCreatedAndDeletedByTheirRoutes() async throws {
         let (c, id) = client(200, #"{"id":"f1","name":"Mine","scope":"mine","project":null,"createdAt":"c"}"#)
-        try await c.createAzureFilter(name: "Mine", scope: .mine, project: nil)
+        _ = try await c.createAzureFilter(name: "Mine", scope: .mine, project: nil)
         let (req, body) = try last(id)
         #expect(path(req) == "/api/sidecar/api/azure/filters")
         #expect(body == .object(["name": .string("Mine"), "scope": .string("mine"), "project": .null]))

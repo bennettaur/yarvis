@@ -127,7 +127,9 @@ Native:
   user has moved off. The merge queue's state is `MergeQueueState` in
   `MergeQueue.swift`: a merge needs the inline confirm, a double
   click can't give it, and a reload that changes the ready PRs, their
-  commits or their merge methods withdraws it.
+  commits or their merge methods withdraws it. The page and Omni's
+  PullRequests widgets share one `MergeQueueModel`, so only one merge runs
+  at a time. Coming back to the section keeps a queue under a minute old.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the server's

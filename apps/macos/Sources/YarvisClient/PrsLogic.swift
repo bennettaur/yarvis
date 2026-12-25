@@ -185,6 +185,8 @@ public func involvementNotes(_ items: [PrInvolvement]) -> [String: String] {
 /// dropped, so a slow search can't land under a filter the user has moved off.
 public struct PrFilterSearch: Sendable, Equatable {
     private var run = 0
+    /// Counts provider switches, which also switch the add form.
+    private var switches = 0
     /// The saved filter whose PRs are on show, or being searched for.
     public private(set) var activeId: String?
     public private(set) var isSearching = false
@@ -232,34 +234,48 @@ public struct PrFilterSearch: Sendable, Equatable {
         error = message
     }
 
-    /// Returns the run to end the add with.
-    public mutating func startAdd() -> Int {
+    /// What was on show when an add began, to tell what the user has left since.
+    public struct Add: Sendable {
+        fileprivate var run: Int
+        fileprivate var switches: Int
+    }
+
+    /// Doesn't begin a run, so a search in flight still lands.
+    public mutating func startAdd() -> Add {
         addError = nil
-        return run
+        return Add(run: run, switches: switches)
     }
 
     /// Starts searching for a filter just added. Nil when the user moved to
     /// another filter or provider while it saved, which leaves theirs on show.
-    public mutating func added(_ id: String, since run: Int) -> Int? {
-        run == self.run ? start(id) : nil
+    public mutating func added(_ id: String, since add: Add) -> Int? {
+        add.run == run ? start(id) : nil
     }
 
-    public mutating func failToAdd(_ message: String, since run: Int) {
-        if run == self.run { addError = message }
+    /// Shows even when the user picked another filter while it saved, since the
+    /// form is still up. Another provider has a form of its own.
+    public mutating func failToAdd(_ message: String, since add: Add) {
+        if add.switches == switches { addError = message }
     }
 
+    /// For a provider switch.
     public mutating func clear() {
+        switches += 1
+        addError = nil
+        clearSearch()
+    }
+
+    private mutating func clearSearch() {
         run += 1
         activeId = nil
         found = nil
         isSearching = false
         error = nil
-        addError = nil
     }
 
     /// A deleted filter takes its results with it.
     public mutating func deleted(_ id: String) {
-        if activeId == id { clear() }
+        if activeId == id { clearSearch() }
     }
 }
 

@@ -29,7 +29,7 @@ struct MergeQueueSection: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.2)))
-        .onAppear { model.mergeQueue.load() }
+        .onAppear { model.mergeQueue.loadIfStale() }
         .onChange(of: model.resyncs) { model.mergeQueue.load() }
         .onDisappear { model.mergeQueue.wentOffScreen() }
     }

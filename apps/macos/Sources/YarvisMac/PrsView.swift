@@ -193,8 +193,8 @@ struct OmniPrsWidget: View {
             if let model { PrsView(model: model) }
         }
         .onAppear {
-            guard model == nil, let client = app.client else { return }
-            model = PrsModel(app: app, client: client, persistsPlace: false)
+            guard model == nil, let client = app.client, let mergeQueue = app.mergeQueue else { return }
+            model = PrsModel(app: app, client: client, mergeQueue: mergeQueue, persistsPlace: false)
         }
     }
 }

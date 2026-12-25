@@ -2,7 +2,9 @@ import AppKit
 import Observation
 import YarvisClient
 
-/// Loads and merges the My PRs tab's Ready to merge queue.
+/// Loads and merges the My PRs tab's Ready to merge queue. The PRs page and the
+/// Omni PullRequests widgets share one, so a run started in either blocks a
+/// second from the other, and still shows once a widget is closed and reopened.
 @MainActor @Observable
 final class MergeQueueModel {
     private let client: YarvisClient
@@ -10,8 +12,13 @@ final class MergeQueueModel {
 
     init(client: YarvisClient) { self.client = client }
 
-    func load() {
-        guard let run = state.startLoad() else { return }
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    func load() { load(state.startLoad(at: now)) }
+    func loadIfStale() { load(state.startLoadIfStale(at: now)) }
+
+    private func load(_ run: Int?) {
+        guard let run else { return }
         Task { [client] in
             do {
                 state.loaded(run, try await client.mergeQueue())
@@ -21,14 +28,13 @@ final class MergeQueueModel {
         }
     }
 
-    func askToMerge() { state.askToMerge(at: ProcessInfo.processInfo.systemUptime) }
-    func cancelMerge() { state.cancelMerge() }
+    func askToMerge() { state.askToMerge(at: now) }
+    func cancelMerge() { state.cancelMerge(at: now, doubleClick: NSEvent.doubleClickInterval) }
     func wentOffScreen() { state.wentOffScreen() }
 
     /// `reloadLists` runs after a run that merged something, or may have.
     func mergeAll(reloadLists: @escaping @MainActor () -> Void) {
-        guard let entries = state.startMerge(at: ProcessInfo.processInfo.systemUptime,
-                                             doubleClick: NSEvent.doubleClickInterval) else { return }
+        guard let entries = state.startMerge(at: now, doubleClick: NSEvent.doubleClickInterval) else { return }
         Task { [client] in
             do {
                 let result = try await client.mergeQueued(entries)

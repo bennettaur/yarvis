@@ -17,7 +17,7 @@ private func entry(_ n: Int, _ head: String, ready: Bool = true, method: MergeMe
 private func queue(_ entries: MergeQueueEntry...) -> MergeQueue { MergeQueue(entries: entries, truncated: false) }
 
 private func begin(_ state: inout MergeQueueState) throws -> Int {
-    let run = state.startLoad()
+    let run = state.startLoad(at: 0)
     return try #require(run)
 }
 
@@ -74,6 +74,25 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
         #expect(result == QueueMergeResult(merged: [ref(2)], stopped: .init(ref: ref(1), reason: "Checks failing")))
     }
 
+    @Test func aRefusedMergeKeepsTheServersReason() async {
+        let (c, _) = client(#"{"error":"expected a commit sha"}"#, status: 400)
+        do {
+            _ = try await c.mergeQueued([entry(1, head1)])
+            Issue.record("expected the merge to be refused")
+        } catch {
+            #expect(queueMergeFailure(error) == "expected a commit sha")
+        }
+    }
+
+    @Test func aMergeSignsOutOnA401() async throws {
+        let (session, _) = StubProtocol.session { _, _ in (401, json(#"{"error":"sign in first"}"#)) }
+        let lost = Counter()
+        let c = YarvisClient(baseURL: URL(string: "https://yarvis.test")!, token: "t", session: session,
+                             onUnauthorized: { lost.bump() })
+        await #expect(throws: YarvisError.unauthorized) { _ = try await c.mergeQueued([entry(1, head1)]) }
+        #expect(lost.value == 1)
+    }
+
     @Test func aRunThatMergedEverythingHasNoStop() async throws {
         let (c, _) = client(#"{"merged":[{"owner":"o","repo":"r","number":1}],"stopped":null}"#)
         #expect(try await c.mergeQueued([entry(1, head1)]) == QueueMergeResult(merged: [ref(1)], stopped: nil))
@@ -101,7 +120,7 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
         let unasked = state.startMerge(at: 20, doubleClick: 0.5)
         #expect(unasked == nil)
         state.askToMerge(at: 10)
-        state.cancelMerge()
+        state.cancelMerge(at: 20, doubleClick: 0.5)
         let cancelled = state.startMerge(at: 20, doubleClick: 0.5)
         #expect(cancelled == nil)
         state.askToMerge(at: 10)
@@ -135,7 +154,7 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
         let stale = try begin(&state)
         state.askToMerge(at: 10)
         _ = state.startMerge(at: 20, doubleClick: 0.5)
-        let whileMerging = state.startLoad()
+        let whileMerging = state.startLoad(at: 0)
         #expect(whileMerging == nil)
         state.merged(QueueMergeResult(merged: [ref(1)], stopped: nil))
         let fresh = try begin(&state)
@@ -167,6 +186,61 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
         #expect(!state.merging)
         let answer = state.startMerge(at: 10.6, doubleClick: 0.5)
         #expect(answer == [entry(1, head1)])
+    }
+
+    @Test func aDoubleClickOnMergeAllDoesNotCancelEither() throws {
+        var state = try loadedState(queue(entry(1, head1)))
+        state.askToMerge(at: 10)
+        state.cancelMerge(at: 10.3, doubleClick: 0.5)
+        #expect(state.confirming)
+        state.cancelMerge(at: 10.6, doubleClick: 0.5)
+        #expect(!state.confirming)
+    }
+
+    @Test func aReloadThatAddsRemovesOrReordersReadyPrsWithdrawsTheConfirm() throws {
+        for changed in [queue(entry(1, head1), entry(2, head2), entry(3, head1)),
+                        queue(entry(1, head1)),
+                        queue(entry(2, head2), entry(1, head1))] {
+            var state = try loadedState(queue(entry(1, head1), entry(2, head2)))
+            state.askToMerge(at: 10)
+            let run = try begin(&state)
+            state.loaded(run, changed)
+            #expect(!state.confirming)
+        }
+    }
+
+    @Test func aNewRunClearsTheLastResult() throws {
+        var state = try loadedState(queue(entry(1, head1)))
+        state.askToMerge(at: 10)
+        _ = state.startMerge(at: 20, doubleClick: 0.5)
+        state.mergeFailed("Timed out")
+        state.askToMerge(at: 30)
+        _ = state.startMerge(at: 40, doubleClick: 0.5)
+        #expect(state.mergeError == nil)
+        state.merged(QueueMergeResult(merged: [ref(1)], stopped: nil))
+        state.askToMerge(at: 50)
+        _ = state.startMerge(at: 60, doubleClick: 0.5)
+        #expect(state.message == nil)
+    }
+
+    @Test func comingOnScreenReadsOnlyAnOldQueueAgain() throws {
+        var state = MergeQueueState()
+        let first = state.startLoadIfStale(at: 100)
+        let whileLoading = state.startLoadIfStale(at: 101)
+        #expect(whileLoading == nil)
+        state.loaded(try #require(first), queue(entry(1, head1)))
+        let fresh = state.startLoadIfStale(at: 159)
+        #expect(fresh == nil)
+        let old = state.startLoadIfStale(at: 160)
+        state.loadFailed(try #require(old), "Offline")
+        let afterFailure = state.startLoadIfStale(at: 161)
+        state.loaded(try #require(afterFailure), queue(entry(1, head1)))
+
+        state.askToMerge(at: 162)
+        _ = state.startMerge(at: 163, doubleClick: 0.5)
+        state.merged(QueueMergeResult(merged: [ref(1)], stopped: nil))
+        let afterMerge = state.startLoadIfStale(at: 164)
+        #expect(afterMerge != nil)
     }
 
     @Test func aReloadThatChangesTheMergeMethodWithdrawsTheConfirm() throws {
@@ -216,5 +290,8 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
         #expect(queueMergeFailure(YarvisError.badResponse).hasSuffix(maybe))
         #expect(queueMergeFailure(YarvisError.http(status: 502, error: "Bad gateway", detail: nil)).hasSuffix(maybe))
         #expect(queueMergeFailure(YarvisError.http(status: 400, error: "Bad body", detail: nil)) == "Bad body")
+        for error in [YarvisError.unauthorized, .reauthRequired, .invalidURL] {
+            #expect(!queueMergeFailure(error).hasSuffix(maybe))
+        }
     }
 }

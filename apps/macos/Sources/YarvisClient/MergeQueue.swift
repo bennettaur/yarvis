@@ -116,16 +116,33 @@ public struct MergeQueueState: Sendable, Equatable {
     public private(set) var message: String?
     public private(set) var mergeError: String?
     private var loadRun = 0
+    private var loading = false
+    private var loadStartedAt: TimeInterval = 0
+    /// When the queue on show was asked for. Nil when it has to be read again.
+    private var queueAsOf: TimeInterval?
     private var askedAt: TimeInterval = 0
 
     public init() {}
 
+    /// Every `now` below is a time on one clock.
+    ///
     /// Returns the run to finish the load with, or nil while a merge runs,
     /// since the queue is read again when it ends.
-    public mutating func startLoad() -> Int? {
+    public mutating func startLoad(at now: TimeInterval) -> Int? {
         guard !merging else { return nil }
         loadRun += 1
+        loading = true
+        loadStartedAt = now
         return loadRun
+    }
+
+    /// `startLoad` for the section coming on screen. A load costs several
+    /// GitHub calls, so, as on the web, a queue under a minute old is kept.
+    /// A load already running is waited for.
+    public mutating func startLoadIfStale(at now: TimeInterval) -> Int? {
+        if loading { return nil }
+        if let queueAsOf, now - queueAsOf < 60 { return nil }
+        return startLoad(at: now)
     }
 
     public mutating func loaded(_ run: Int, _ queue: MergeQueue) {
@@ -134,21 +151,29 @@ public struct MergeQueueState: Sendable, Equatable {
         if self.queue?.ready.map(Pin.init) != queue.ready.map(Pin.init) { confirming = false }
         self.queue = queue
         loadError = nil
+        loading = false
+        queueAsOf = loadStartedAt
     }
 
     public mutating func loadFailed(_ run: Int, _ message: String) {
         guard run == loadRun else { return }
         loadError = message
+        loading = false
+        queueAsOf = nil
     }
 
-    /// `now` is on the same clock as `startMerge`'s.
     public mutating func askToMerge(at now: TimeInterval) {
         guard !merging, let queue, !queue.ready.isEmpty else { return }
         askedAt = now
         confirming = true
     }
 
-    public mutating func cancelMerge() { confirming = false }
+    /// Cancel appears where the button that asked was, so the second click of
+    /// a double click lands on it. That click isn't an answer.
+    public mutating func cancelMerge(at now: TimeInterval, doubleClick: TimeInterval) {
+        guard now - askedAt > doubleClick else { return }
+        confirming = false
+    }
 
     /// The PRs to merge, in the order shown. Nil unless the user was asked
     /// first, so a second click can't start a second run. A click within
@@ -161,6 +186,8 @@ public struct MergeQueueState: Sendable, Equatable {
         mergeError = nil
         // A load already on its way could answer with the queue from before the merge.
         loadRun += 1
+        loading = false
+        queueAsOf = nil
         return queue.ready
     }
 
