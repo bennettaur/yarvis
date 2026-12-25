@@ -317,7 +317,12 @@ struct AppCommands: Commands {
                 if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
                 // Read before the main window is brought forward.
                 let inFront = mainWindow()?.isKeyWindow == true
-                inMainWindow { app.toggleQuickSwitch(inFront: inFront) }
+                inMainWindow {
+                    // Takes the keyboard from the Omni Chat panel at once, or a
+                    // quick A or D could answer an approval waiting there.
+                    showMainWindow()
+                    app.toggleQuickSwitch(inFront: inFront)
+                }
             }
             .keyboardShortcut("k", modifiers: .command)
             .disabled(app.client == nil || app.settings?.vaultNeedsUnlock == true)
