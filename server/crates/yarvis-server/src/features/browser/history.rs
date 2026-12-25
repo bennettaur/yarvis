@@ -30,7 +30,7 @@ use super::routes::{BrowserToken, is_hidden, parse_profile};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::jobs::schedule::every_hours;
-use crate::features::jobs::scheduler::{JobDefinition, JobResult};
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 use crate::features::{json_body, read_body};
 use crate::settings::{SectionError, SectionUpdate, SettingsStore};
 
@@ -260,6 +260,7 @@ pub fn jobs() -> Vec<JobDefinition> {
             .into(),
         schedule: every_hours(1),
         lease: None,
+        lane: JobLane::Independent,
         run: Arc::new(|ctx| {
             Box::pin(async move {
                 let deleted = prune(&ctx.state).await.map_err(|e| format!("{e:?}"))?;
