@@ -199,7 +199,7 @@ describe("ToolApprovalBar", () => {
     // Its row holds only Deny and, grouped at the other end, the approving buttons.
     expect(Array.from(deny?.parentElement?.children ?? [], (c) => c.textContent)).toEqual([
       "Deny D",
-      "Always allowApprove A",
+      "Always allow in chatAlways allow in chat and heads-downApprove A",
     ]);
   });
 
@@ -318,17 +318,32 @@ describe("ToolApprovalBar", () => {
   });
 
   it("offers to remember an MCP tool, but not a built-in", async () => {
-    const remembered: string[] = [];
+    const remembered: Array<[string, boolean | undefined]> = [];
     const mounted = await mountForInteraction(
       <ToolApprovalBar
         approvals={[approval()]}
         onRespond={() => {}}
-        onAlwaysAllow={(a) => remembered.push(a.id)}
+        onAlwaysAllow={(a, headsDownToo) => remembered.push([a.id, headsDownToo])}
       />,
     );
     cleanup = mounted.unmount;
-    click(mounted.host, "Always allow");
-    expect(remembered).toEqual(["call-1"]);
+    click(mounted.host, "Always allow in chat");
+    click(mounted.host, "Always allow in chat and heads-down");
+    expect(remembered).toEqual([
+      ["call-1", undefined],
+      ["call-1", true],
+    ]);
+
+    const floating = await renderToHtml(
+      <ToolApprovalBar
+        approvals={[approval()]}
+        onRespond={() => {}}
+        onAlwaysAllow={() => {}}
+        shortcuts={false}
+      />,
+    );
+    expect(textOf(floating)).toContain("Always allow in chat");
+    expect(textOf(floating)).not.toContain("heads-down");
 
     const builtin = await renderToHtml(
       <ToolApprovalBar

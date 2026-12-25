@@ -2210,6 +2210,56 @@ mod routes {
         );
     }
 
+    /// The user may not have read a call that was already waiting, so allowing
+    /// its tool doesn't answer it.
+    #[tokio::test]
+    async fn a_call_already_waiting_still_asks_after_its_tool_is_allowed() {
+        use yarvis_server::features::heads_down::policy::{
+            CallDecision, DecideOptions, decide_call,
+        };
+        use yarvis_server::features::heads_down::service::hash_args;
+
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap();
+        let tool = "mcp:slack:post_message";
+        let waiting = json!({ "text": "hello" });
+        sqlx::query(
+            "INSERT INTO agent_tools (id, source, name, content_hash, unattended)
+             VALUES ($1, 'mcp', 'post_message', 'h', true)",
+        )
+        .bind(tool)
+        .execute(db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO heads_down_questions (kind, question, options, action, tool_args, args_hash)
+             VALUES ('approval', 'Post it?', '[]', $1, $2, $3)",
+        )
+        .bind(tool)
+        .bind(&waiting)
+        .bind(hash_args(&waiting))
+        .execute(db)
+        .await
+        .unwrap();
+        let decide = |args: Value| {
+            let (api, run) = (&api, &run);
+            async move {
+                decide_call(&api.state, db, run, tool, &args, DecideOptions::default())
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(decide(waiting.clone()).await, CallDecision::Ask);
+        assert_eq!(decide(json!({ "text": "bye" })).await, CallDecision::Run);
+
+        sqlx::query("UPDATE heads_down_questions SET status = 'dismissed'")
+            .execute(db)
+            .await
+            .unwrap();
+        assert_eq!(decide(waiting).await, CallDecision::Run);
+    }
+
     #[tokio::test]
     async fn answers_404_for_a_pass_that_doesnt_exist() {
         let api = Api::new().await;

@@ -425,11 +425,13 @@ pub async fn assemble_agent_toolset(
     state: &AppState,
     mut options: ToolsetOptions,
 ) -> Result<AgentToolset, ApiError> {
-    let registry = read_registry_with_builtins(state, &options.families).await?;
+    // Read before the registry, so a tool redefined in between is never paired
+    // with the consent its old definition had.
     let live = options
         .live_tools
         .take()
         .unwrap_or_else(|| state.mcp.live_tools());
+    let registry = read_registry_with_builtins(state, &options.families).await?;
     let meta = meta_tools(state, &options.session_id);
     Ok(build_toolset(
         &registry,

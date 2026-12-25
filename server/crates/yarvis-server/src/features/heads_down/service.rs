@@ -927,6 +927,18 @@ pub async fn denied_approval_exists(
     .await
 }
 
+/// Whether this exact call is waiting for the user's answer.
+pub async fn open_approval_exists(db: &PgPool, action: &str, args: &Value) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM heads_down_questions
+         WHERE kind = 'approval' AND status = 'open' AND action = $1 AND args_hash = $2)",
+    )
+    .bind(action)
+    .bind(hash_args(args))
+    .fetch_one(db)
+    .await
+}
+
 /// Approvals answered since `since` and not yet spent: every pass is
 /// reminded of them, not only the one right after the answer.
 pub async fn unspent_approvals(
@@ -961,7 +973,7 @@ pub async fn list_unattended_tools(db: &PgPool) -> sqlx::Result<Vec<UnattendedTo
 
 pub async fn set_tool_unattended(db: &PgPool, id: &str, unattended: bool) -> sqlx::Result<bool> {
     let done = sqlx::query(
-        "UPDATE agent_tools SET unattended = $2, updated_at = now()
+        "UPDATE agent_tools SET unattended = $2, reset_heads_down = false, updated_at = now()
          WHERE id = $1 AND source = 'mcp'",
     )
     .bind(id)

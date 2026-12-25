@@ -301,7 +301,7 @@ export default function ChatPanel({
         approvals={approvals}
         visible={active && !covered && !overlayOpen}
         onRespond={(id, approved) => void respondApproval(id, approved)}
-        onAlwaysAllow={(a) => void alwaysAllow(a)}
+        onAlwaysAllow={(a, headsDownToo) => void alwaysAllow(a, headsDownToo)}
       />
 
       {sessionsError && (

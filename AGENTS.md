@@ -926,7 +926,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   never proof-read — which no stored preference may waive. That reasoning binds
   the stored consent too: a spoken turn ignores it and asks for every MCP tool,
   and a resync that finds a tool's description or schema changed resets it to
-  "ask", since consent was given for the tool as it was described then. Neither
+  "ask", since consent was given for the tool as it was described then. Heads-down
+  mode's consent is a second column (`unattended`) that resets with it, and
+  `reset_chat`/`reset_heads_down` remember what was lost until the user decides.
+  A bulk change (`set_tools_consent`) names tool ids with the content hash the
+  user was shown, never a filter, and allows a tool only when the hash still
+  matches. No agent tool sets consent. A server's tools are callable only once
+  the registry sync that resets consent has succeeded (`McpManager::offer`). In
+  heads-down mode the user's answer to an exact call outranks what they allowed
+  for its tool, and a call already waiting keeps waiting (`decide_call`). Neither
   mechanism gives MCP tools to a surface that cannot prompt: that still requires
   `approval` hooks to exist at all. Auto mode (`chat/tool_review.rs`) is a third
   gate in front of the same prompt, and it can only say yes: the decision model

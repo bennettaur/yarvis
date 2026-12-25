@@ -6,6 +6,7 @@ import {
   type HeadsDownQuestion,
   MAX_ANSWER_CHARS,
 } from "../../lib/headsDown";
+import { setToolSettings } from "../../lib/mcp";
 import { useWorkspaceNames } from "../../lib/workspaceMentions";
 import WorkspaceMentionText from "../WorkspaceMentionText";
 
@@ -68,13 +69,14 @@ export default function QuestionCard({
   const isApproval = question.kind === "approval";
   const mcpTool = isApproval && question.action?.startsWith("mcp:") ? question.action : null;
 
-  const allowTool = async () => {
+  const allowTool = async (inChatToo = false) => {
     if (!mcpTool || !onAllowTool) return;
     setBusy(true);
     setError(null);
     onSending?.();
     try {
-      await onAllowTool(mcpTool);
+      if (inChatToo) await setToolSettings(mcpTool, { approval: "auto", headsDown: true });
+      else await onAllowTool(mcpTool);
       await answerQuestion(question.id, { choice: "approve" });
       onAnswered();
     } catch (e) {
@@ -123,6 +125,16 @@ export default function QuestionCard({
                   className="rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
                 >
                   Always allow this tool in heads-down mode
+                </button>
+              )}
+              {mcpTool && onAllowTool && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void allowTool(true)}
+                  className="rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  Always allow in heads-down mode and chat
                 </button>
               )}
               <button

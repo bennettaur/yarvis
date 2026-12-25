@@ -31,8 +31,11 @@ export default function ToolApprovalBar({
 }: {
   approvals: PendingApproval[];
   onRespond: (id: string, approved: boolean) => void;
-  /** Records standing consent for the tool, then approves this call. */
-  onAlwaysAllow?: (approval: PendingApproval) => void;
+  /**
+   * Records standing consent for the tool, in chat and, when `headsDownToo`, in
+   * heads-down mode. Then approves this call.
+   */
+  onAlwaysAllow?: (approval: PendingApproval, headsDownToo?: boolean) => void;
   /**
    * False while the host is mounted but this bar isn't on screen — a hidden
    * Omni Chat or Chat tab keeps streaming, and its shortcuts must not answer for it.
@@ -40,7 +43,8 @@ export default function ToolApprovalBar({
   visible?: boolean;
   /**
    * False for a copy floating over other pages, where the user's focus is on
-   * something else and a stray `A` must not approve a call.
+   * something else and a stray `A` must not approve a call. Such a copy
+   * doesn't offer heads-down consent either.
    */
   shortcuts?: boolean;
 }) {
@@ -153,9 +157,21 @@ export default function ToolApprovalBar({
               variant="outline"
               size="xs"
               onClick={() => onAlwaysAllow?.(current)}
-              title="Approve this call and skip the prompt for this tool on future typed turns (not spoken ones)."
+              title="Approve this call and skip the prompt for this tool on future typed turns (not spoken ones). Heads-down mode still asks."
             >
-              Always allow
+              Always allow in chat
+            </Button>
+          )}
+          {/* The floating copy has no chat around it to judge the tool by, and
+              nobody watches heads-down mode, so only the chat itself offers this. */}
+          {canRemember && shortcuts && (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => onAlwaysAllow?.(current, true)}
+              title="Approve this call, and let both your typed chat turns and heads-down mode call this tool without asking."
+            >
+              Always allow in chat and heads-down
             </Button>
           )}
           <Button

@@ -87,7 +87,8 @@ and can't be a custom header on either kind.
 
 The Tool manager groups tools by where they come from: built-in, then one
 group per MCP server. Each group starts collapsed; click its name to open it. A
-group's header shows how many of its tools are set to auto-approve.
+group's header shows how many of its tools are allowed in chat and in heads-down
+mode. Search by name or description, or pick one server, to narrow the list.
 The Tool manager sets two things per tool.
 
 How the tool is offered:
@@ -102,9 +103,10 @@ How the tool is offered:
   it stays until the pass ends.
 - **Disabled.** Hidden from the assistant.
 
-Whether it needs approval:
+Whether it needs approval, set separately for chat and for
+[heads-down mode](heads-down.md):
 
-- **Ask** (the default). Each call raises the approval bar above the chat's
+- **Ask** (the default). In chat, each call raises the approval bar above the
   message box. It shows the call at the front of the queue and how many are
   waiting. **Approve** (`A`) and **Deny** (`D`) answer it, and **Arguments**
   shows what the tool was called with. **Deny** is on the left and the buttons
@@ -113,9 +115,18 @@ Whether it needs approval:
   every page until you answer it (with the buttons; the keys only work in the
   chat itself). On Agent Field it's
   [a prompt in the field](agent-field.md#answer-agents-from-the-field) instead.
-- **Auto.** Runs without asking. **Always allow** on the approval bar sets
-  this for that tool. A button at the top of each open MCP server group
-  auto-approves, or asks for, every tool on that server.
+- **Allowed.** Runs without asking. On the approval bar, **Always allow in
+  chat** sets this for that tool in chat only, and **Always allow in chat and
+  heads-down** sets both. The bar that floats over other pages, and the
+  prompt on Agent Field, offer only the first. Allowing a tool for heads-down mode doesn't answer a call that is
+  already waiting for you, and some calls
+  [always need you](heads-down.md#what-it-does-without-asking).
+
+To change several tools at once, tick them (or tick everything a server's group
+shows), then press **Allow in chat**, **Allow in heads-down**, **Allow in both**
+or **Ask everywhere**. Only ticked tools the list is showing change. A tool the
+server changed after you were shown it is skipped and named, so a change
+is never allowed unseen.
 
 A denied call is not retried or worked around.
 
@@ -163,13 +174,22 @@ question so you can see how it answers. See
 [Decision specialists](assistant.md#decision-specialists).
 
 Your consent is for the tool as it was described. If a resync finds a tool's
-description or schema changed, its approval resets to **Ask**.
+description or schema changed, it goes back to **Ask** in chat and in heads-down
+mode. The Tool manager then lists the tools that ask again at the top, with what
+their servers now say about them. **Allow again where they were** gives each one
+back what it had, and **Keep asking** clears the list. A tool that drops off its
+server's list and comes back with the same name, description and schema keeps
+your settings; one that comes back changed asks again.
+
+Names and descriptions come from the server, so the Tool manager shows them as
+plain text and writes hidden characters out, such as `⟦U+200B⟧`. Tick a tool to
+read its whole description and the arguments it takes.
 
 Two cases where MCP tools behave differently:
 
-- **Spoken turns.** A turn that came from the microphone ignores Auto and auto
-  mode, and asks for every MCP tool, because a transcript was never proofread. See
-  [Voice](voice.md).
+- **Spoken turns.** A turn that came from the microphone ignores what you
+  allowed and auto mode, and asks for every MCP tool, because a transcript was
+  never proofread. See [Voice](voice.md).
 - **Delegated runs.** Specialists and scheduled Yarvis jobs get no MCP tools at
   all. They have no way to hold an approval prompt open. See
   [The assistant](assistant.md).

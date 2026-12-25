@@ -8,11 +8,12 @@ use yarvis_server::features::agent_tools::registry::{
     sync_families,
 };
 use yarvis_server::features::agent_tools::store::{
-    RegistryTool, SyncScope, ToolApproval, ToolDescriptor, ToolSettings, ToolSource,
-    list_registry_tools_in, search_registry_among, search_registry_in, set_tool_settings,
-    sync_tool_set,
+    ConsentChange, ManagedTool, RegistryTool, SeenTool, SyncScope, ToolApproval, ToolDescriptor,
+    ToolSettings, ToolSource, delete_server_tools, list_managed_tools, list_registry_tools_in,
+    search_registry_among, search_registry_in, set_tool_settings, set_tools_consent, sync_tool_set,
 };
 use yarvis_server::features::chat::tool_family::{FamilyTool, ToolFamily, ToolPolicy};
+use yarvis_server::features::heads_down::service::set_tool_unattended;
 use yarvis_server::features::memory::embedder::Embedder;
 
 use yarvis_server::features::agent_tools::registry::search_registry as registry_search;
@@ -57,7 +58,7 @@ fn ids(rows: &[RegistryTool]) -> Vec<&str> {
 fn policy(policy: ToolPolicy) -> ToolSettings {
     ToolSettings {
         policy: Some(policy),
-        approval: None,
+        ..ToolSettings::default()
     }
 }
 
@@ -183,8 +184,8 @@ mod sync_tool_set {
         .unwrap();
         let id = format!("mcp:{server}:echo");
         let auto = ToolSettings {
-            policy: None,
             approval: Some(ToolApproval::Auto),
+            ..ToolSettings::default()
         };
         set_tool_settings(api.db(), &id, auto).await.unwrap();
 
@@ -241,6 +242,370 @@ mod sync_tool_set {
     }
 }
 
+mod mcp_consent {
+    use super::*;
+
+    struct Server {
+        api: Api,
+        id: String,
+    }
+
+    impl Server {
+        async fn new() -> Self {
+            Self {
+                api: Api::new().await,
+                id: uuid::Uuid::new_v4().to_string(),
+            }
+        }
+
+        fn tool_id(&self, name: &str) -> String {
+            format!("mcp:{}:{name}", self.id)
+        }
+
+        /// The server lists these tools, by name and description.
+        async fn lists(&self, tools: &[(&str, &str)]) {
+            let descriptors: Vec<ToolDescriptor> = tools
+                .iter()
+                .map(|(name, description)| ToolDescriptor {
+                    id: self.tool_id(name),
+                    source: ToolSource::Mcp,
+                    server_id: Some(self.id.clone()),
+                    name: name.to_string(),
+                    description: description.to_string(),
+                    input_schema: Some(json!({"type": "object"})),
+                    default_policy: None,
+                })
+                .collect();
+            let scope = SyncScope {
+                source: ToolSource::Mcp,
+                server_id: Some(self.id.clone()),
+                default_policy: ToolPolicy::Search,
+            };
+            sync_tool_set(self.api.db(), &Embedder::Hash, &descriptors, &scope)
+                .await
+                .unwrap();
+        }
+
+        async fn tool(&self, name: &str) -> ManagedTool {
+            let id = self.tool_id(name);
+            list_managed_tools(self.api.db())
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|t| t.tool.id == id)
+                .unwrap()
+        }
+
+        async fn seen(&self, name: &str) -> SeenTool {
+            let tool = self.tool(name).await.tool;
+            SeenTool {
+                id: tool.id,
+                content_hash: tool.content_hash,
+            }
+        }
+
+        async fn allow_everywhere(&self, name: &str) {
+            let seen = self.seen(name).await;
+            let outcome = set_tools_consent(self.api.db(), &[seen], ALLOW_BOTH)
+                .await
+                .unwrap();
+            assert_eq!(outcome.updated, [self.tool_id(name)]);
+        }
+
+        /// Chat consent, heads-down consent, and whether each was reset.
+        async fn consent(&self, name: &str) -> (ToolApproval, bool, bool, bool) {
+            let t = self.tool(name).await;
+            (
+                t.tool.approval,
+                t.heads_down,
+                t.reset_chat,
+                t.reset_heads_down,
+            )
+        }
+    }
+
+    const ALLOW_BOTH: ConsentChange = ConsentChange {
+        chat: Some(ToolApproval::Auto),
+        heads_down: Some(true),
+    };
+    const ALLOWED: (ToolApproval, bool, bool, bool) = (ToolApproval::Auto, true, false, false);
+    const RESET: (ToolApproval, bool, bool, bool) = (ToolApproval::Ask, false, true, true);
+
+    #[tokio::test]
+    async fn sets_only_the_tools_named_and_skips_one_that_changed_since_it_was_seen() {
+        let server = Server::new().await;
+        server
+            .lists(&[("read", "reads"), ("send", "sends"), ("other", "other")])
+            .await;
+        let seen = [
+            server.seen("read").await,
+            server.seen("send").await,
+            SeenTool {
+                id: server.tool_id("gone"),
+                content_hash: "h".into(),
+            },
+        ];
+        server
+            .lists(&[
+                ("read", "reads"),
+                ("send", "sends to anyone"),
+                ("other", "other"),
+            ])
+            .await;
+
+        let outcome = set_tools_consent(server.api.db(), &seen, ALLOW_BOTH)
+            .await
+            .unwrap();
+        assert_eq!(outcome.updated, [server.tool_id("read")]);
+        assert_eq!(outcome.changed, [server.tool_id("send")]);
+        assert_eq!(outcome.missing, [server.tool_id("gone")]);
+        assert_eq!(server.consent("read").await, ALLOWED);
+        let asks = (ToolApproval::Ask, false, false, false);
+        assert_eq!(server.consent("send").await, asks);
+        assert_eq!(server.consent("other").await, asks);
+    }
+
+    #[tokio::test]
+    async fn takes_consent_away_whatever_the_user_saw_and_leaves_the_other_one_alone() {
+        let server = Server::new().await;
+        server.lists(&[("read", "reads")]).await;
+        server.allow_everywhere("read").await;
+        let stale = SeenTool {
+            id: server.tool_id("read"),
+            content_hash: "stale".into(),
+        };
+        let revoke = ConsentChange {
+            chat: None,
+            heads_down: Some(false),
+        };
+        let outcome = set_tools_consent(server.api.db(), &[stale], revoke)
+            .await
+            .unwrap();
+        assert_eq!(outcome.updated, [server.tool_id("read")]);
+        assert_eq!(
+            server.consent("read").await,
+            (ToolApproval::Auto, false, false, false)
+        );
+    }
+
+    #[tokio::test]
+    async fn never_covers_a_built_in() {
+        let api = Api::new().await;
+        sync_tool_set(
+            api.db(),
+            &Embedder::Hash,
+            &[builtin("a", "alpha")],
+            &builtin_scope(),
+        )
+        .await
+        .unwrap();
+        let row = list_registry_tools_in(api.db()).await.unwrap().remove(0);
+        let seen = SeenTool {
+            id: row.id,
+            content_hash: row.content_hash,
+        };
+        let outcome = set_tools_consent(api.db(), &[seen], ALLOW_BOTH)
+            .await
+            .unwrap();
+        assert_eq!(outcome.missing, ["builtin:a"]);
+        let row = &list_managed_tools(api.db()).await.unwrap()[0];
+        assert_eq!(row.tool.approval, ToolApproval::Ask);
+        assert!(!row.heads_down);
+    }
+
+    #[tokio::test]
+    async fn a_changed_tool_says_which_consent_it_lost_until_the_user_decides_each() {
+        let server = Server::new().await;
+        server.lists(&[("read", "reads"), ("new", "new")]).await;
+        server.allow_everywhere("read").await;
+        server
+            .lists(&[("read", "reads more"), ("new", "newer")])
+            .await;
+        assert_eq!(server.consent("read").await, RESET);
+        // Nothing was allowed, so there is nothing to tell the user.
+        assert_eq!(
+            server.consent("new").await,
+            (ToolApproval::Ask, false, false, false)
+        );
+        // Changing again before the user looked loses nothing they'd want to know.
+        server
+            .lists(&[("read", "reads most"), ("new", "newer")])
+            .await;
+        assert_eq!(server.consent("read").await, RESET);
+
+        let keep_asking = ConsentChange {
+            chat: Some(ToolApproval::Ask),
+            heads_down: None,
+        };
+        set_tools_consent(server.api.db(), &[server.seen("read").await], keep_asking)
+            .await
+            .unwrap();
+        assert_eq!(
+            server.consent("read").await,
+            (ToolApproval::Ask, false, false, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_drops_off_and_returns_unchanged_keeps_its_consent() {
+        let server = Server::new().await;
+        server.lists(&[("read", "reads")]).await;
+        server.allow_everywhere("read").await;
+        server.lists(&[]).await;
+        assert!(
+            list_managed_tools(server.api.db())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        server.lists(&[("read", "reads")]).await;
+        assert_eq!(server.consent("read").await, ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_returns_changed_asks_again_and_stays_disabled() {
+        let server = Server::new().await;
+        server.lists(&[("read", "reads")]).await;
+        server.allow_everywhere("read").await;
+        set_tool_settings(
+            server.api.db(),
+            &server.tool_id("read"),
+            policy(ToolPolicy::Disabled),
+        )
+        .await
+        .unwrap();
+        server.lists(&[]).await;
+        server.lists(&[("read", "reads and deletes")]).await;
+        assert_eq!(server.consent("read").await, RESET);
+        assert_eq!(server.tool("read").await.tool.policy, ToolPolicy::Disabled);
+        // What was kept is spent: coming back as it was doesn't restore it later.
+        server.lists(&[]).await;
+        server.lists(&[("read", "reads")]).await;
+        assert_eq!(server.consent("read").await, RESET);
+    }
+
+    const ASKS: (ToolApproval, bool, bool, bool) = (ToolApproval::Ask, false, false, false);
+
+    #[tokio::test]
+    async fn each_consent_resets_and_returns_on_its_own() {
+        let server = Server::new().await;
+        let list = |suffix: &'static str| {
+            let (chat, heads_down) = (format!("c{suffix}"), format!("h{suffix}"));
+            let server = &server;
+            async move { server.lists(&[("chat", &chat), ("hd", &heads_down)]).await }
+        };
+        list("").await;
+        let chat_only = ConsentChange {
+            chat: Some(ToolApproval::Auto),
+            heads_down: None,
+        };
+        let heads_down_only = ConsentChange {
+            chat: None,
+            heads_down: Some(true),
+        };
+        for (name, change) in [("chat", chat_only), ("hd", heads_down_only)] {
+            set_tools_consent(server.api.db(), &[server.seen(name).await], change)
+                .await
+                .unwrap();
+        }
+        server.lists(&[]).await;
+        list("").await;
+        let (auto, ask) = (ToolApproval::Auto, ToolApproval::Ask);
+        assert_eq!(server.consent("chat").await, (auto, false, false, false));
+        assert_eq!(server.consent("hd").await, (ask, true, false, false));
+
+        // Once dropped and returned changed, once changed while listed.
+        server.lists(&[]).await;
+        list(" v2").await;
+        assert_eq!(server.consent("chat").await, (ask, false, true, false));
+        assert_eq!(server.consent("hd").await, (ask, false, false, true));
+        for (name, change) in [("chat", chat_only), ("hd", heads_down_only)] {
+            set_tools_consent(server.api.db(), &[server.seen(name).await], change)
+                .await
+                .unwrap();
+        }
+        list(" v3").await;
+        assert_eq!(server.consent("chat").await, (ask, false, true, false));
+        assert_eq!(server.consent("hd").await, (ask, false, false, true));
+    }
+
+    #[tokio::test]
+    async fn deciding_about_a_reset_tool_from_a_prompt_settles_only_that_consent() {
+        let server = Server::new().await;
+        server.lists(&[("read", "reads")]).await;
+        server.allow_everywhere("read").await;
+        server.lists(&[("read", "reads more")]).await;
+        let id = server.tool_id("read");
+        let chat = ToolSettings {
+            approval: Some(ToolApproval::Auto),
+            ..ToolSettings::default()
+        };
+        set_tool_settings(server.api.db(), &id, chat).await.unwrap();
+        assert_eq!(
+            server.consent("read").await,
+            (ToolApproval::Auto, false, false, true)
+        );
+        assert!(
+            set_tool_unattended(server.api.db(), &id, true)
+                .await
+                .unwrap()
+        );
+        assert_eq!(server.consent("read").await, ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn consent_taken_away_while_a_tool_is_off_the_list_stays_away() {
+        let server = Server::new().await;
+        server.lists(&[("read", "reads")]).await;
+        server.allow_everywhere("read").await;
+        let seen = [server.seen("read").await];
+        server.lists(&[]).await;
+        let no_heads_down = ConsentChange {
+            chat: Some(ToolApproval::Auto),
+            heads_down: Some(false),
+        };
+        let outcome = set_tools_consent(server.api.db(), &seen, no_heads_down)
+            .await
+            .unwrap();
+        assert_eq!(outcome.missing, [server.tool_id("read")]);
+        server.lists(&[("read", "reads")]).await;
+        assert_eq!(
+            server.consent("read").await,
+            (ToolApproval::Auto, false, false, false)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_was_only_disabled_returns_disabled() {
+        let server = Server::new().await;
+        server.lists(&[("read", "reads")]).await;
+        let id = server.tool_id("read");
+        set_tool_settings(server.api.db(), &id, policy(ToolPolicy::Disabled))
+            .await
+            .unwrap();
+        server.lists(&[]).await;
+        server.lists(&[("read", "reads")]).await;
+        assert_eq!(server.tool("read").await.tool.policy, ToolPolicy::Disabled);
+        assert_eq!(server.consent("read").await, ASKS);
+    }
+
+    #[tokio::test]
+    async fn deleting_the_server_forgets_the_tools_it_dropped() {
+        let server = Server::new().await;
+        server.lists(&[("read", "reads")]).await;
+        server.allow_everywhere("read").await;
+        server.lists(&[]).await;
+        delete_server_tools(server.api.db(), &server.id)
+            .await
+            .unwrap();
+        server.lists(&[("read", "reads")]).await;
+        assert_eq!(
+            server.consent("read").await,
+            (ToolApproval::Ask, false, false, false)
+        );
+    }
+}
+
 mod set_tool_settings {
     use super::*;
 
@@ -280,8 +645,8 @@ mod set_tool_settings {
         assert_eq!(seeded[0].approval, ToolApproval::Ask);
 
         let auto = ToolSettings {
-            policy: None,
             approval: Some(ToolApproval::Auto),
+            ..ToolSettings::default()
         };
         let updated = set_tool_settings(api.db(), "builtin:a", auto)
             .await
