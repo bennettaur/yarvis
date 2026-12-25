@@ -30,7 +30,7 @@
 //! once; a second failure asks the user.
 
 mod floor;
-mod reviewer;
+pub(super) mod reviewer;
 pub(super) mod snapshot;
 
 use std::path::Path;

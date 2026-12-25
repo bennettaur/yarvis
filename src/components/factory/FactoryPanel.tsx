@@ -9,6 +9,7 @@ import {
   listFactoryRequests,
   listFactoryRuns,
   moveFactoryRun,
+  pastBuilds,
   saveFactoryConfig,
 } from "../../lib/factory";
 import { listRepos, type Repo } from "../../lib/repos";
@@ -139,7 +140,7 @@ export default function FactoryPanel({
   const lineRepos = chosenLine ? repos.filter((r) => chosenLine.repos.includes(r.id)) : NO_REPOS;
   const chosenRepo = lineRepos.find((r) => r.id === repoId)?.id ?? lineRepos[0]?.id ?? "";
 
-  const building = runs.filter((r) => r.status === "building");
+  const building = runs.filter((r) => r.status === "building" && !pastBuilds(r));
   const buildingOn = (id: string) => building.filter((r) => r.lineId === id).length;
   const overWarning = warningAt !== null && building.length > warningAt;
 

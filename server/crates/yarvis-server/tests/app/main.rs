@@ -35,6 +35,7 @@ mod factory_container_wiring;
 mod factory_containers;
 mod factory_criteria_review;
 mod factory_feeder;
+mod factory_integration;
 mod factory_isolation;
 mod factory_many_tickets;
 mod factory_pr_review;

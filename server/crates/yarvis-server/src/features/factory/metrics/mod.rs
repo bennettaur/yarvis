@@ -174,7 +174,9 @@ async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
                 extract(epoch FROM b.started)::float8 AS build_started,
                 b.seconds AS build_seconds,
                 CASE WHEN f.status = 'merged'
-                     THEN extract(epoch FROM f.finished_at - b.started)::float8 END
+                     THEN extract(epoch FROM (
+                         SELECT max(m.status_changed_at) FROM factory_tickets m
+                         WHERE m.run_id = f.id AND m.status = 'merged') - b.started)::float8 END
                     AS merge_seconds,
                 (SELECT count(*) FROM factory_events e
                  WHERE e.run_id = f.id AND e.kind = 'pr_sent_back') AS reviewer_fix_rounds,

@@ -30,7 +30,8 @@ export type FactoryStepKind =
   | "breakdown"
   | "breakdown_review"
   | "build"
-  | "pr_review";
+  | "pr_review"
+  | "integration";
 
 /** What a step's session reported with `factory_complete_step`. */
 export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "failed";
@@ -39,7 +40,8 @@ export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "fai
  *  the acceptance criteria), `criteria_review` (the checker reviews them; no
  *  session, so it never reports), `breakdown` (the planner splits the work into
  *  tickets), `breakdown_review` (the checker reviews those), `build` (the builder opens the PR, or fixes
- *  what the PR reviewer found) or `pr_review` (the PR reviewer; no session). */
+ *  what the PR reviewer found), `pr_review` (the PR reviewer; no session) or
+ *  `integration` (the final check of the merged code; no session). */
 export interface FactoryStep {
   id: string;
   runId: string;
@@ -63,7 +65,9 @@ export type FactoryBodySource = "builder" | "planner" | "app";
 /** Where a building run is: the planner writing criteria, the checker
  *  reviewing them, the criteria waiting at gate A, the planner splitting the
  *  work, the checker reviewing the tickets, the tickets waiting at gate B, the
- *  plan approved and about to build, building, or the PR reviewer reviewing. */
+ *  plan approved and about to build, building, or the PR reviewer reviewing.
+ *  A run with several tickets goes on, once all have merged, to the final check
+ *  (`integration`) and then gate C, where the user signs it off. */
 export type FactoryStage =
   | "refine"
   | "criteria_review"
@@ -73,7 +77,14 @@ export type FactoryStage =
   | "gate_b"
   | "build_queued"
   | "build"
-  | "pr_review";
+  | "pr_review"
+  | "integration"
+  | "gate_c";
+
+/** Whether a run's builds are done, so it no longer counts toward a limit. */
+export function pastBuilds(run: Pick<FactoryRun, "stage">): boolean {
+  return run.stage === "integration" || run.stage === "gate_c";
+}
 
 /** One thing the criteria checker found, in its words. */
 export interface CriteriaProblem {
@@ -81,6 +92,8 @@ export interface CriteriaProblem {
   /** The 1-based criterion it is about, or ticket on a review of the tickets;
    *  null for them all. */
   criterion: number | null;
+  /** The `owner/name` to fix it in, on the final check only. */
+  repo?: string;
   detail: string;
 }
 
@@ -90,14 +103,16 @@ export interface CriteriaReview {
   id: string;
   runId: string;
   stepId: string;
-  /** `breakdown` for a review of the run's tickets. */
-  subject?: "criteria" | "breakdown";
+  /** `breakdown` for a review of the run's tickets, `integration` for the
+   *  final check of the merged code. */
+  subject?: "criteria" | "breakdown" | "integration";
   round: number;
   agentRunId: string | null;
   /** Null while it runs and when it failed. */
   verdict: "pass" | "revise" | null;
   problems: CriteriaProblem[] | null;
-  /** The criteria it reviewed, as they were then, or the tickets' titles. */
+  /** The criteria it reviewed, as they were then, or the tickets' titles. The
+   *  final check adds the planner's checks. */
   criteria: string[];
   /** The checker asks for a person to look at the criteria. */
   needsHuman: boolean | null;
@@ -181,6 +196,7 @@ export type FactoryRequestPurpose =
   | "unreported"
   | "gate"
   | "gate_b"
+  | "gate_c"
   | "vague_refine"
   | "review_failed"
   | "pr_review_unresolved"

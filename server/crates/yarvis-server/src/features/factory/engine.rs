@@ -11,6 +11,7 @@ use super::config::get_factory_config;
 use super::containers;
 use super::containers::reconcile::reconcile as reconcile_containers;
 use super::criteria_review::advance_all;
+use super::integration::{advance_all as advance_final_checks, close_finished_issues};
 use super::isolation::{IsolationError, snapshot_isolation};
 use super::lines::current_lines;
 use super::metrics::record_ended_runs;
@@ -81,6 +82,12 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     }
     if let Err(e) = follow_shipping_runs(state, db).await {
         tracing::warn!("[factory] couldn't follow the shipping runs: {e}");
+    }
+    if let Err(e) = advance_final_checks(state, db).await {
+        tracing::warn!("[factory] couldn't move the final checks on: {e}");
+    }
+    if let Err(e) = close_finished_issues(state, db).await {
+        tracing::warn!("[factory] couldn't close the finished runs' issues: {e}");
     }
     if let Err(e) = archive_finished_planning(state, db).await {
         tracing::warn!("[factory] couldn't archive finished planning workspaces: {e}");
@@ -232,7 +239,9 @@ fn judge(
             | Stage::BreakdownReview
             | Stage::GateB
             | Stage::BuildQueued
-            | Stage::PrReview,
+            | Stage::PrReview
+            | Stage::Integration
+            | Stage::GateC,
         ) => {
             return Judgement::StillBuilding;
         }
@@ -371,18 +380,20 @@ async fn settle(
 
 /// Names a ticket's build workspace, which its branch is named after. A ticket
 /// built again gets a name of its own: archiving the first build's workspace
-/// frees its name, but its branch may still be on GitHub. The id comes first
-/// because a long name is cut at the end to make the branch.
+/// frees its name, but its branch may still be on GitHub. So does a fix ticket,
+/// since they all have one title. The id comes first because a long name is cut
+/// at the end to make the branch.
 fn build_workspace_name(run: &FactoryRun) -> String {
     let again = run
         .tickets
         .iter()
         .any(|t| t.replaced && (t.repo_id, t.number) == (run.ticket.repo_id, run.ticket.number));
-    if !again {
-        return run.build_title().to_string();
-    }
     let id = run.ticket.id.simple().to_string();
-    format!("Rebuild {}: {}", &id[..8], run.build_title())
+    match (again, run.is_fix()) {
+        (true, _) => format!("Rebuild {}: {}", &id[..8], run.build_title()),
+        (false, true) => format!("Fix {}: {}", &id[..8], run.source_title),
+        (false, false) => run.build_title().to_string(),
+    }
 }
 
 /// Opens a ticket's workspace and starts its builder session in the
@@ -709,6 +720,22 @@ fn part_section(run: &FactoryRun, fence: &TicketTextFence) -> String {
     let Some(number) = run.ticket.number.filter(|_| run.is_split()) else {
         return String::new();
     };
+    if run.is_fix() {
+        return format!(
+            "## Your part of it
+
+The ticket above was built as several pull requests, and they have merged. A
+checker then read the merged code and found what is below. You fix that in
+{}/{}, and nothing else.
+
+{}
+
+",
+            run.ticket.repo_owner,
+            run.ticket.repo_name,
+            fence.fence_text(run.ticket.scope.as_deref().unwrap_or_default()),
+        );
+    }
     let others: Vec<String> = run
         .current_tickets()
         .filter(|t| t.id != run.ticket.id)

@@ -11,6 +11,7 @@ pub mod criteria_review;
 pub mod engine;
 pub mod feeder;
 pub mod gh_read;
+pub mod integration;
 pub mod isolation;
 pub mod lines;
 pub mod metrics;
