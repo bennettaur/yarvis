@@ -475,11 +475,18 @@ fn replay_messages(rows: &[ChatMessage]) -> Vec<Message> {
 }
 
 /// What the user typed, whose links they gave. One said in a meeting may be
-/// anyone's.
+/// anyone's, and the assistant wrote a scheduled task's prompt.
 fn typed_messages(history: &[ChatMessage]) -> impl Iterator<Item = &str> {
     history
         .iter()
-        .filter(|m| m.role == Role::User && !is_meeting(m))
+        .filter(|m| {
+            let source = m.metadata().and_then(|d| d.source);
+            m.role == Role::User
+                && !matches!(
+                    source,
+                    Some(MessageSource::Meeting | MessageSource::ScheduledTask)
+                )
+        })
         .map(|m| m.content.as_str())
 }
 
@@ -1173,7 +1180,7 @@ mod tests {
     }
 
     #[test]
-    fn leaves_meeting_speech_out_of_what_the_user_typed() {
+    fn leaves_meeting_speech_and_scheduled_prompts_out_of_what_the_user_typed() {
         let row = |content: &str, source| ChatMessage {
             id: Uuid::new_v4(),
             session_id: Uuid::nil(),
@@ -1189,6 +1196,7 @@ mod tests {
         let history = [
             row("https://typed.example", MessageSource::Browser),
             row("https://said.example", MessageSource::Meeting),
+            row("https://scheduled.example", MessageSource::ScheduledTask),
         ];
         assert_eq!(
             typed_messages(&history).collect::<Vec<_>>(),

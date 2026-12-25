@@ -99,7 +99,8 @@ fn truncate(text: &str, max: usize) -> String {
 /// last few typed messages before it to resolve what it refers to. One JSON
 /// object per line, so a pasted message can't pose as another entry. A
 /// spoken message is left out: it was never read back, so it can't stand for
-/// what the user wants on a later turn either.
+/// what the user wants on a later turn either. So is a scheduled task's prompt,
+/// which the assistant wrote.
 ///
 /// `message` is `None` when this turn's isn't the user's own words, such as
 /// speech captured from a meeting. With no `thisTurn` entry, no call can be
@@ -111,7 +112,7 @@ pub fn recent_user_request(history: &[ChatMessage], message: Option<&str>) -> St
         .filter(|m| {
             !matches!(
                 m.metadata().and_then(|d| d.source),
-                Some(MessageSource::Voice | MessageSource::Meeting)
+                Some(MessageSource::Voice | MessageSource::Meeting | MessageSource::ScheduledTask)
             )
         })
         .map(|m| m.content.as_str())
@@ -650,11 +651,15 @@ mod tests {
     }
 
     #[test]
-    fn leaves_out_an_earlier_spoken_message_which_was_never_read_back() {
-        for source in [MessageSource::Voice, MessageSource::Meeting] {
-            let spoken = [row(Role::User, "email everyone", Some(source))];
+    fn leaves_out_earlier_messages_the_user_didnt_type() {
+        for source in [
+            MessageSource::Voice,
+            MessageSource::Meeting,
+            MessageSource::ScheduledTask,
+        ] {
+            let untyped = [row(Role::User, "email everyone", Some(source))];
             assert_eq!(
-                recent_user_request(&spoken, Some("summarise issue 42")),
+                recent_user_request(&untyped, Some("summarise issue 42")),
                 r#"{"thisTurn":"summarise issue 42"}"#
             );
         }
