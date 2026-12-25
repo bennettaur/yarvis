@@ -13,16 +13,17 @@ private func folder(_ workspace: String, _ reason: String?, _ gb: Int64, path: S
         let t = DiskStatus.Thresholds(warningBytes: 100 * gigabyte, criticalBytes: 25 * gigabyte)
         #expect(DiskRules.level(100 * gigabyte, t) == .ok)
         #expect(DiskRules.level(42 * gigabyte, t) == .warning)
+        #expect(DiskRules.level(25 * gigabyte, t) == .warning)
         #expect(DiskRules.level(24 * gigabyte, t) == .critical)
         #expect(DiskRules.level(0, .init(warningBytes: 0, criticalBytes: 0)) == .ok)
     }
 
     @Test func readsAThresholdField() {
-        #expect(DiskRules.gb("  ", label: "Warn below") == .success(nil))
-        #expect(DiskRules.gb("0", label: "Warn below") == .success(0))
-        #expect(DiskRules.gb(" 80 ", label: "Warn below") == .success(80))
+        #expect(DiskRules.parseGb("  ", label: "Warn below") == .success(nil))
+        #expect(DiskRules.parseGb("0", label: "Warn below") == .success(0))
+        #expect(DiskRules.parseGb(" 80 ", label: "Warn below") == .success(80))
         for bad in ["2.5", "-1", "abc", "inf", "1e30"] {
-            #expect(DiskRules.gb(bad, label: "Warn below") == .failure(SettingsFormError(
+            #expect(DiskRules.parseGb(bad, label: "Warn below") == .failure(SettingsFormError(
                 "Warn below: enter a whole number of GB, or leave it blank for the default.")))
         }
     }
@@ -31,6 +32,23 @@ private func folder(_ workspace: String, _ reason: String?, _ gb: Int64, path: S
         #expect(DiskRules.cargoFolder("") == nil)
         #expect(DiskRules.cargoFolder("  \n ") == nil)
         #expect(DiskRules.cargoFolder("  /a b/target \n") == "/a b/target")
+    }
+
+    @Test func aSaveAdoptsOnlyItsOwnFields() {
+        var saved = CoreSettings()
+        saved.diskWarningFreeGb = 80
+        saved.sharedCargoTargetDir = "/saved"
+        var typed = DiskRules.Drafts()
+        typed.warning = "1"
+        typed.critical = "2"
+        typed.sharedCargo = "/typed"
+
+        var thresholds = typed
+        thresholds.adoptThresholds(saved)
+        #expect(thresholds.warning == "80" && thresholds.critical == "" && thresholds.sharedCargo == "/typed")
+        var cargo = typed
+        cargo.adoptSharedCargo(saved)
+        #expect(cargo.warning == "1" && cargo.critical == "2" && cargo.sharedCargo == "/saved")
     }
 
     @Test func plansOnlyArchivedAndMergedFoldersIncludingUnlistedOnes() {
@@ -60,12 +78,30 @@ private func folder(_ workspace: String, _ reason: String?, _ gb: Int64, path: S
     }
 
     @Test func savesThresholdsWithNullForTheDefault() async throws {
-        let (c, id) = client(#"{"diskWarningFreeGb":80,"diskCriticalFreeGb":null,"defaultDiskCriticalFreeGb":25}"#)
-        let saved = try await c.setDiskThresholds(warningGb: 80, criticalGb: nil)
-        #expect(saved.diskWarningFreeGb == 80 && saved.defaultDiskCriticalFreeGb == 25)
-        let (req, body) = try #require(StubProtocol.recorded(id).first)
-        #expect(req.url?.path == "/api/core/set_disk_thresholds")
-        #expect(bodyJSON(body) == .object(["warningGb": .number(80), "criticalGb": .null]))
+        let (c, id) = client(#"{"diskWarningFreeGb":80,"diskCriticalFreeGb":20,"defaultDiskWarningFreeGb":100,"defaultDiskCriticalFreeGb":25}"#)
+        var drafts = DiskRules.Drafts()
+        drafts.warning = "80"
+        let saved = try await c.saveDiskThresholds(drafts)
+        #expect(saved.diskWarningFreeGb == 80 && saved.diskCriticalFreeGb == 20)
+        #expect(saved.defaultDiskWarningFreeGb == 100 && saved.defaultDiskCriticalFreeGb == 25)
+        drafts.warning = ""
+        drafts.critical = "20"
+        _ = try await c.saveDiskThresholds(drafts)
+        let sent = StubProtocol.recorded(id)
+        #expect(sent.map { $0.0.url?.path } == Array(repeating: "/api/core/set_disk_thresholds", count: 2))
+        #expect(sent.map { bodyJSON($0.1) } == [.object(["warningGb": .number(80), "criticalGb": .null]),
+                                                .object(["warningGb": .null, "criticalGb": .number(20)])])
+    }
+
+    @Test func anInvalidThresholdSendsNothing() async throws {
+        let (c, id) = client("{}")
+        var drafts = DiskRules.Drafts()
+        drafts.warning = "80"
+        drafts.critical = "2.5"
+        await #expect(throws: SettingsFormError("Pause agents below: enter a whole number of GB, or leave it blank for the default.")) {
+            _ = try await c.saveDiskThresholds(drafts)
+        }
+        #expect(StubProtocol.recorded(id).isEmpty)
     }
 
     @Test func savesTheCargoFolderAndSendsNullToTurnItOff() async throws {
@@ -92,6 +128,13 @@ private func folder(_ workspace: String, _ reason: String?, _ gb: Int64, path: S
         #expect(StubProtocol.recorded(id).first?.0.url?.path == "/api/sidecar/api/workspaces/disk")
     }
 
+    @Test func readsWhichScannedFoldersCanBeCleaned() async throws {
+        let (c, _) = client(#"{"folders":[{"workspaceId":"old","workspaceName":"Old","cleanReason":"archived","path":"/old/target","bytes":2},{"workspaceId":"w","workspaceName":"Live","cleanReason":null,"path":"/ws/target","bytes":1}],"sharedCargoTarget":{"path":"/shared","bytes":3}}"#)
+        let scan = try await c.scanBuildFolders()
+        #expect(scan.sharedCargoTarget == SizedFolder(path: "/shared", bytes: 3))
+        #expect(DiskRules.CleanPlan(scan).workspaceIds == ["old"])
+    }
+
     @Test func scansAndReadsAnUnmarkedFolder() async throws {
         let (c, id) = client(#"{"folders":[{"workspaceId":"w","workspaceName":"Live","workspaceStatus":"active","cleanReason":null,"path":"/ws/target","kind":"cargo","bytes":1}],"sharedCargoTarget":null}"#)
         let scan = try await c.scanBuildFolders()
@@ -109,5 +152,25 @@ private func folder(_ workspace: String, _ reason: String?, _ gb: Int64, path: S
         #expect(req.httpMethod == "POST" && req.url?.path == "/api/sidecar/api/workspaces/disk/build-folders/clean")
         #expect(req.timeoutInterval == 10 * 60)
         #expect(bodyJSON(body) == .object(["workspaceIds": .array([.string("old"), .string("done")])]))
+    }
+
+    private static let cleaned = #"{"removed":[{"path":"/a","bytes":1}],"skipped":[],"errors":[],"freedBytes":1}"#
+    private let plan = DiskRules.CleanPlan(BuildFolderScan(folders: [folder("old", "archived", 1, path: "/a")]))
+
+    @Test func aCleanupScansAgain() async throws {
+        let (session, id) = StubProtocol.session { req, _ in
+            (200, json(req.httpMethod == "POST" ? Self.cleaned : #"{"folders":[],"sharedCargoTarget":null}"#))
+        }
+        let (outcome, scan) = try await YarvisClient(baseURL: base, token: "t", session: session).cleanAndRescan(plan)
+        #expect(outcome.freedBytes == 1 && scan == BuildFolderScan(folders: []))
+        #expect(StubProtocol.recorded(id).map { $0.0.httpMethod } == ["POST", "GET"])
+    }
+
+    @Test func aFailedRescanStillSaysWhatWasRemoved() async throws {
+        let (session, _) = StubProtocol.session { req, _ in
+            req.httpMethod == "POST" ? (200, json(Self.cleaned)) : (500, json(#"{"error":"boom"}"#))
+        }
+        let (outcome, scan) = try await YarvisClient(baseURL: base, token: "t", session: session).cleanAndRescan(plan)
+        #expect(outcome.removed.map(\.path) == ["/a"] && scan == nil)
     }
 }

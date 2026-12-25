@@ -454,12 +454,12 @@ private struct DiskCard: View {
             }
             HStack(alignment: .bottom) {
                 LabeledField(label: "Warn below (GB)") {
-                    TextField("", text: $model.diskWarning.onEdit(model.diskEdited), prompt: Text(model.core?.defaultDiskWarningFreeGb.map(String.init) ?? ""))
+                    TextField("", text: $model.diskDrafts.warning.onEdit(model.diskEdited), prompt: Text(model.core?.defaultDiskWarningFreeGb.map(String.init) ?? ""))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 90)
                 }
                 LabeledField(label: "Pause agents below (GB)") {
-                    TextField("", text: $model.diskCritical.onEdit(model.diskEdited), prompt: Text(model.core?.defaultDiskCriticalFreeGb.map(String.init) ?? ""))
+                    TextField("", text: $model.diskDrafts.critical.onEdit(model.diskEdited), prompt: Text(model.core?.defaultDiskCriticalFreeGb.map(String.init) ?? ""))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 90)
                 }
@@ -468,7 +468,7 @@ private struct DiskCard: View {
                 Text("Blank uses the default; 0 turns a check off.").font(.caption).foregroundStyle(.secondary)
             }
             LabeledField(label: "Shared Cargo build folder") {
-                TextField("", text: $model.sharedCargo.onEdit(model.diskEdited), prompt: Text("Off: each worktree builds into its own target/"))
+                TextField("", text: $model.diskDrafts.sharedCargo.onEdit(model.diskEdited), prompt: Text("Off: each worktree builds into its own target/"))
                     .textFieldStyle(.roundedBorder)
             }
             Text("An absolute path given to workspace terminals and agent sessions as CARGO_TARGET_DIR, so Rust worktrees share one build folder instead of one each. Builds in different workspaces then wait on each other's lock, and binaries at the same path overwrite each other.")
@@ -479,9 +479,9 @@ private struct DiskCard: View {
                 .disabled(model.diskBusy != nil)
             if let scan = model.buildScan, !scan.folders.isEmpty { results(scan) }
         }
-        .confirmationDialog(model.cleaning?.confirmation ?? "",
-                            isPresented: Binding(get: { model.cleaning != nil }, set: { if !$0 { model.cleaning = nil } }),
-                            presenting: model.cleaning) { plan in
+        .confirmationDialog(model.pendingClean?.confirmation ?? "",
+                            isPresented: Binding(get: { model.pendingClean != nil }, set: { if !$0 { model.pendingClean = nil } }),
+                            presenting: model.pendingClean) { plan in
             Button("Delete", role: .destructive) { Task { await model.clean(plan) } }
         }
     }
@@ -521,7 +521,7 @@ private struct DiskCard: View {
             Text("Shared Cargo folder: \(DiskRules.formatGb(shared.bytes)) (\(shared.path))")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        Button(model.diskBusy == .clean ? "Cleaning…" : plan.buttonLabel) { model.cleaning = plan }
+        Button(model.diskBusy == .clean ? "Cleaning…" : plan.buttonLabel) { model.pendingClean = plan }
             .disabled(model.diskBusy != nil || plan.folderCount == 0)
     }
 

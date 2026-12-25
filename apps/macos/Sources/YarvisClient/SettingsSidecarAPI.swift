@@ -487,8 +487,9 @@ public struct CleanOutcome: Codable, Sendable, Equatable {
 }
 
 extension YarvisClient {
-    /// A scan or a cleanup walks every workspace folder and answers only when
-    /// done, which can outlast the default 60 seconds.
+    /// A scan measures every workspace's build folders and a cleanup deletes
+    /// the asked ones. Each answers only when done, which can outlast the
+    /// default 60 seconds.
     static let buildFolderTimeout: TimeInterval = 10 * 60
 
     public func diskStatus() async throws -> DiskStatus {
@@ -496,23 +497,31 @@ extension YarvisClient {
     }
 
     public func scanBuildFolders() async throws -> BuildFolderScan {
-        try await buildFolders(BuildFolderScan.self, "GET", "/api/workspaces/disk/build-folders")
+        try Self.decode(BuildFolderScan.self, await send(
+            "GET", Self.sidecar("/api/workspaces/disk/build-folders"), timeout: Self.buildFolderTimeout))
     }
 
     /// The server checks each workspace again and skips any that is no longer
     /// archived or merged.
     public func cleanBuildFolders(workspaceIds: [String]) async throws -> CleanOutcome {
-        try await buildFolders(CleanOutcome.self, "POST", "/api/workspaces/disk/build-folders/clean",
-                               body: .object(["workspaceIds": .array(workspaceIds.map(JSONValue.string))]))
+        try Self.decode(CleanOutcome.self, await send(
+            "POST", Self.sidecar("/api/workspaces/disk/build-folders/clean"),
+            body: .object(["workspaceIds": .array(workspaceIds.map(JSONValue.string))]),
+            timeout: Self.buildFolderTimeout))
     }
 
-    private func buildFolders<T: Decodable>(_ type: T.Type, _ method: String, _ path: String,
-                                            body: JSONValue? = nil) async throws -> T {
-        var req = try request(method, Self.sidecar(path), body: body)
-        req.timeoutInterval = Self.buildFolderTimeout
-        let (data, res) = try await session.data(for: req, delegate: SameOriginRedirects(origin: baseURL))
-        try checkAuthed(data, res)
-        return try Self.decode(type, data)
+    /// Cleans, then scans again. The folders are gone whatever the rescan
+    /// does, so a failed one gives a nil scan rather than hiding the outcome.
+    public func cleanAndRescan(_ plan: DiskRules.CleanPlan) async throws -> (outcome: CleanOutcome, scan: BuildFolderScan?) {
+        let outcome = try await cleanBuildFolders(workspaceIds: plan.workspaceIds)
+        return (outcome, try? await scanBuildFolders())
+    }
+
+    /// Saves the thresholds as typed; a field that isn't valid sends nothing.
+    public func saveDiskThresholds(_ drafts: DiskRules.Drafts) async throws -> CoreSettings {
+        let warning = try DiskRules.parseGb(drafts.warning, label: "Warn below").get()
+        let critical = try DiskRules.parseGb(drafts.critical, label: "Pause agents below").get()
+        return try await setDiskThresholds(warningGb: warning, criticalGb: critical)
     }
 }
 

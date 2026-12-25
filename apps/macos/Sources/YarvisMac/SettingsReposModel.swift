@@ -61,14 +61,13 @@ final class ReposTabModel {
     // Disk space
     enum DiskBusy { case thresholds, cargo, scan, clean }
     private(set) var diskStatus: DiskStatus?
-    var diskWarning = ""
-    var diskCritical = ""
-    var sharedCargo = ""
+    var diskDrafts = DiskRules.Drafts()
     private(set) var buildScan: BuildFolderScan?
     private(set) var diskBusy: DiskBusy?
     private(set) var diskError: String?
     private(set) var diskNotice: String?
-    var cleaning: DiskRules.CleanPlan?
+    /// The cleanup waiting for the user's confirmation.
+    var pendingClean: DiskRules.CleanPlan?
 
     init(settings: SettingsModel) {
         self.settings = settings
@@ -140,8 +139,8 @@ final class ReposTabModel {
             adoptHarnesses(next)
             slashCommands = ReposRules.formatCommands(next.allowedSlashCommands)
             ptyCap = next.maxPtySessions.map(String.init) ?? ""
-            adoptThresholds(next)
-            adoptSharedCargo(next)
+            diskDrafts.adoptThresholds(next)
+            diskDrafts.adoptSharedCargo(next)
         } catch {
             agentError = error.localizedDescription
             ptyError = error.localizedDescription
@@ -349,17 +348,6 @@ final class ReposTabModel {
 
     // MARK: Disk space
 
-    private func adoptThresholds(_ next: CoreSettings) {
-        core = next
-        diskWarning = next.diskWarningFreeGb.map(String.init) ?? ""
-        diskCritical = next.diskCriticalFreeGb.map(String.init) ?? ""
-    }
-
-    private func adoptSharedCargo(_ next: CoreSettings) {
-        core = next
-        sharedCargo = next.sharedCargoTargetDir ?? ""
-    }
-
     func diskEdited() {
         diskNotice = nil
         diskError = nil
@@ -387,9 +375,9 @@ final class ReposTabModel {
 
     func saveDiskThresholds() async {
         await runDisk(.thresholds) {
-            let warning = try DiskRules.gb(diskWarning, label: "Warn below").get()
-            let critical = try DiskRules.gb(diskCritical, label: "Pause agents below").get()
-            adoptThresholds(try await client.setDiskThresholds(warningGb: warning, criticalGb: critical))
+            let next = try await client.saveDiskThresholds(diskDrafts)
+            core = next
+            diskDrafts.adoptThresholds(next)
             await refreshDiskStatus()
             return "Saved. Applies to the next check and the next agent session."
         }
@@ -397,7 +385,9 @@ final class ReposTabModel {
 
     func saveSharedCargo() async {
         await runDisk(.cargo) {
-            adoptSharedCargo(try await client.setSharedCargoTargetDir(DiskRules.cargoFolder(sharedCargo)))
+            let next = try await client.setSharedCargoTargetDir(DiskRules.cargoFolder(diskDrafts.sharedCargo))
+            core = next
+            diskDrafts.adoptSharedCargo(next)
             return "Saved. Applies to terminals and agent sessions started from now on."
         }
     }
@@ -412,12 +402,18 @@ final class ReposTabModel {
 
     func clean(_ plan: DiskRules.CleanPlan) async {
         await runDisk(.clean) {
-            let outcome = try await client.cleanBuildFolders(workspaceIds: plan.workspaceIds)
-            await refreshDiskStatus()
-            // The folders are gone whatever the rescan does, so a failed rescan
-            // clears the list rather than hiding what was removed.
-            buildScan = try? await client.scanBuildFolders()
-            return DiskRules.cleanNotice(outcome)
+            do {
+                let (outcome, scan) = try await client.cleanAndRescan(plan)
+                buildScan = scan
+                await refreshDiskStatus()
+                return DiskRules.cleanNotice(outcome)
+            } catch {
+                // The server may have deleted folders, or still be deleting
+                // them after a timeout, so the old list can't be trusted.
+                buildScan = nil
+                await refreshDiskStatus()
+                throw error
+            }
         }
     }
 }

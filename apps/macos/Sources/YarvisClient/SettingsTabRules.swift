@@ -711,7 +711,7 @@ public enum DiskRules {
     }
 
     /// A whole number of GB, or nil for a blank field.
-    public static func gb(_ raw: String, label: String) -> Result<Int?, SettingsFormError> {
+    public static func parseGb(_ raw: String, label: String) -> Result<Int?, SettingsFormError> {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return .success(nil) }
         guard let number = Double(trimmed), let value = Int(exactly: number), value >= 0 else {
@@ -726,7 +726,26 @@ public enum DiskRules {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func buildFolders(_ n: Int) -> String {
+    /// The section's fields as typed. Each save adopts only its own fields, so
+    /// it keeps an unsaved edit to the others.
+    public struct Drafts: Sendable, Equatable {
+        public var warning = ""
+        public var critical = ""
+        public var sharedCargo = ""
+
+        public init() {}
+
+        public mutating func adoptThresholds(_ saved: CoreSettings) {
+            warning = saved.diskWarningFreeGb.map(String.init) ?? ""
+            critical = saved.diskCriticalFreeGb.map(String.init) ?? ""
+        }
+
+        public mutating func adoptSharedCargo(_ saved: CoreSettings) {
+            sharedCargo = saved.sharedCargoTargetDir ?? ""
+        }
+    }
+
+    private static func countLabel(_ n: Int) -> String {
         "\(n) build folder\(n == 1 ? "" : "s")"
     }
 
@@ -748,16 +767,16 @@ public enum DiskRules {
         }
 
         public var buttonLabel: String {
-            "Clean \(DiskRules.buildFolders(folderCount)) of archived or merged workspaces (\(DiskRules.formatGb(bytes)))"
+            "Clean \(DiskRules.countLabel(folderCount)) of archived or merged workspaces (\(DiskRules.formatGb(bytes)))"
         }
 
         public var confirmation: String {
-            "Delete \(DiskRules.buildFolders(folderCount)) (\(DiskRules.formatGb(bytes))) from archived or merged workspaces? They are build caches; the next build in that workspace recreates them."
+            "Delete \(DiskRules.countLabel(folderCount)) (\(DiskRules.formatGb(bytes))) from archived or merged workspaces? They are build caches; the next build in that workspace recreates them."
         }
     }
 
     public static func cleanNotice(_ outcome: CleanOutcome) -> String {
         let failed = outcome.errors.isEmpty ? "" : " \(outcome.errors.count) couldn't be removed."
-        return "Removed \(buildFolders(outcome.removed.count)), freeing \(formatGb(outcome.freedBytes)).\(failed)"
+        return "Removed \(countLabel(outcome.removed.count)), freeing \(formatGb(outcome.freedBytes)).\(failed)"
     }
 }
