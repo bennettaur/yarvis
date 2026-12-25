@@ -305,6 +305,33 @@ fn keyed(key: &str, tool: Arc<dyn Tool>) -> Arc<dyn Tool> {
     Arc::new(KeyedTool { spec, inner: tool })
 }
 
+/// A tool whose use keeps it mounted.
+struct MountedTool {
+    registry_id: String,
+    session_id: String,
+    mounted: MountedTools,
+    inner: Arc<dyn Tool>,
+}
+
+impl Tool for MountedTool {
+    fn spec(&self) -> &ToolSpec {
+        self.inner.spec()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: Value,
+        context: ToolContext,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let result = self.inner.execute(input, context).await;
+            // After the call, which may have waited a long time for approval.
+            self.mounted.refresh(&self.session_id, &self.registry_id);
+            result
+        })
+    }
+}
+
 /// A connected MCP server's tool, as chat mounts it.
 #[derive(Clone)]
 pub struct McpLiveTool {
@@ -535,6 +562,14 @@ fn build_toolset(
         keys.insert(tool.spec().name.clone());
         tools.insert(tool);
     };
+    let keep_mounted = |registry_id: String, inner: Arc<dyn Tool>| -> Arc<dyn Tool> {
+        Arc::new(MountedTool {
+            registry_id,
+            session_id: options.session_id.clone(),
+            mounted: mounted.clone(),
+            inner,
+        })
+    };
 
     // A built-in this turn wants confirmed is wrapped like an MCP tool, but
     // only when there is a channel to ask on. With none, it is dropped:
@@ -556,7 +591,8 @@ fn build_toolset(
     let mut extra_names = Vec::new();
     for (index, (tool, confirm)) in builtins.enumerate() {
         let name = tool.spec().name.clone();
-        if disabled(&format!("builtin:{name}")) {
+        let id = format!("builtin:{name}");
+        if disabled(&id) {
             continue;
         }
         let wrapped = match builtin_gate(&name, &confirm, &options) {
@@ -579,7 +615,7 @@ fn build_toolset(
         if index >= family_tool_count {
             extra_names.push(name);
         }
-        add(&mut tools, wrapped);
+        add(&mut tools, keep_mounted(id, wrapped));
     }
 
     // Live MCP tools, keyed by `model_tool_key` and behind approval. A
@@ -628,7 +664,7 @@ fn build_toolset(
             if !mcp_tools.contains_key(&key) {
                 order.push(key.clone());
             }
-            mcp_tools.insert(key, wrapped);
+            mcp_tools.insert(key, keep_mounted(id, wrapped));
         }
         // Neither side of a collision is offered: keeping either would let one
         // server's tool answer to the name the model has for another's.
@@ -712,7 +748,7 @@ struct UnmountToolsInput {
 }
 
 const SEARCH_TOOLS_DESCRIPTION: &str = "Search for tools you don't currently have mounted, by what you want to do, by category, or both. Every tool has a category: a built-in's area (browser, jira, workspaces, prReview, ...) or mcp:<server name> for a tool from an MCP server, and results list every category there is. A category without a query lists that category's tools. Returns candidate tools ranked by relevance — it does NOT make them callable. Review the results, then call mount_tools with the ids you actually need.";
-const MOUNT_TOOLS_DESCRIPTION: &str = "Make one or more searched tools callable for the rest of this conversation, by their ids (from search_tools). Mounted tools stay available until you unmount them or 30 minutes pass. The result lists other tools in the same categories that aren't mounted yet. Mount only what you need to keep your context focused.";
+const MOUNT_TOOLS_DESCRIPTION: &str = "Make one or more searched tools callable for the rest of this conversation, by their ids (from search_tools). Mounted tools stay available until you unmount them or go 30 minutes without using them. The result lists other tools in the same categories that aren't mounted yet. Mount only what you need to keep your context focused.";
 const UNMOUNT_TOOLS_DESCRIPTION: &str = "Remove tools from your working set when you're done with them, to keep your context lean. Pass specific ids, or all: true to unmount everything.";
 
 /// The always-present meta tools: search the registry, mount chosen tools so

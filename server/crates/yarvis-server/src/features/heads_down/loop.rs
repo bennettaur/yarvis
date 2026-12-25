@@ -19,6 +19,7 @@ use tokio::task::AbortHandle;
 
 use super::config::{HeadsDownConfig, heads_down_config_or_default, start_of_local_day};
 use super::control::{PASS_LEASE_NAME, stop_heads_down};
+use super::decision_memory::save_due_decisions;
 use super::hub::HeadsDownStreamEvent;
 use super::pass::{PassOptions, PassResult, run_pass};
 use super::service::{
@@ -342,6 +343,9 @@ impl Inner {
             flags.running = true;
             flags.wake_requested = false;
         }
+        // Beside the cycle, so a slow embeddings provider doesn't hold up a pass.
+        let state = self.deps.state.clone();
+        tokio::spawn(async move { save_due_decisions(&state).await });
         let (next, until_stop) = match self.cycle_inner().await {
             Ok(times) => times,
             Err(e) => {

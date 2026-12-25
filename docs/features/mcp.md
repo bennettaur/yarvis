@@ -98,6 +98,8 @@ How the tool is offered:
   do: a built-in's category is its area (`browser`, `jira`, `workspaces`,
   `prReview` and so on), and an MCP tool's is `mcp:` and its server's name. When it mounts
   a tool, it is told the other tools in that category it hasn't mounted yet.
+  A mounted tool goes away after 30 minutes without use. In a heads-down pass
+  it stays until the pass ends.
 - **Disabled.** Hidden from the assistant.
 
 Whether it needs approval:

@@ -5,8 +5,8 @@ use yarvis_server::features::heads_down::auto_approve::{
     AutoApproveCall, LlmReviewDeps, auto_approve_reason, user_approved_before,
 };
 use yarvis_server::features::heads_down::service::{
-    Answerer, add_stream_comment, answered_since, claim_stream_comments, last_user_activity_at,
-    list_auto_approvals,
+    Answerer, add_stream_comment, claim_stream_comments, last_user_activity_at,
+    list_auto_approvals, undelivered_replies,
 };
 
 use yarvis_server::features::work_streams::service::{
@@ -673,7 +673,7 @@ mod in_a_pass {
             .unwrap();
         user_approves_others(api.db()).await;
         let epoch = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
-        let user_answer_at = answered_since(api.db(), epoch)
+        let user_answer_at = undelivered_replies(api.db(), epoch)
             .await
             .unwrap()
             .last()
@@ -684,7 +684,7 @@ mod in_a_pass {
         hooks.request("auto-2", TOOL, args()).await;
         approved(&api, "auto-2").await;
 
-        let answerers: Vec<Option<Answerer>> = answered_since(api.db(), epoch)
+        let answerers: Vec<Option<Answerer>> = undelivered_replies(api.db(), epoch)
             .await
             .unwrap()
             .into_iter()
