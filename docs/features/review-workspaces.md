@@ -1302,13 +1302,30 @@ items are resolved on the job's next run.
 | Cmd+W | Close the tab |
 | Cmd+\ | Move the tab to the other side, splitting the view if it isn't yet |
 | Option+J / Option+K | Open the next / previous changed file of the PR in front |
+| Option+N / Option+P | Go to the next / previous draft comment, opening its file. On the Verification tab, the next / previous item of the report |
+| Option+A | **Accept** the draft, or **Agree** with the finding (**Accept risk** on a risk) |
+| Option+X | **Drop** the draft, or **Reject…** the finding, which asks why |
+| Option+R | **Edit** (reword) the draft, or **Change rating…** on the finding |
+| Option+V | Mark the file viewed and open the next one you haven't |
+| Option+O | Open the **Decision**, at the top of the Verification tab |
 | F12 or Cmd+click | Go to the definition of the name under the cursor |
 | Shift+F12 | Find references to it |
 
 They work while the focus is somewhere in the workspace. While you are typing
-in a box (a comment, a reply, the Add PR field), Cmd+W and Option+J / K are
-left to the box. The focused side is the one you last clicked in; its strip
+in a box (a comment, a reply, the Add PR field), Cmd+W and the Option keys are
+left to the box. The focused side is the one you last clicked or tabbed into; its strip
 has an indigo underline when the view is split.
+
+A blue outline marks the draft or finding that Option+A, X and R act on. They
+press its own buttons, so they do nothing where a button is missing or
+disabled, or while a dialog is open. Drafts go in file order, then by line, and
+wrap round. After you drop one with
+Option+X, Option+N goes on from where it was. If you have scrolled the outlined
+item out of view, the first press only scrolls back to it. Stale drafts
+are left out: they have no line, so drop them from the **Draft comments** bar.
+No shortcut posts a comment or submits a review. Option+O puts you at the
+Decision, where Tab reaches **Approve**, **Request changes** and **Review
+deeper**.
 
 In a browser tab, Chrome keeps Ctrl+Tab, Cmd+W and Cmd+Option+arrows, so tabs
 cycle on Ctrl+Option+→ / ← and close on Ctrl+Option+W instead. See
